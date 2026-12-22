@@ -71,7 +71,8 @@ export class PictureStore {
     }
     const host = this.#host;
     if (host === null) return { status: "loading" };
-    this.#kept.set(assetId, { status: "loading" });
+    const pending: Kept = { status: "loading" };
+    this.#kept.set(assetId, pending);
     this.#trim();
     void host
       .resolve(assetId)
@@ -81,7 +82,8 @@ export class PictureStore {
         (): Kept => ({ status: "failed", retryAt: performance.now() + retryMs }),
       )
       .then((next) => {
-        if (!this.#kept.has(assetId)) return;
+        // Forgotten meanwhile, and perhaps asked for anew.
+        if (this.#kept.get(assetId) !== pending) return;
         this.#kept.set(assetId, next);
         this.#onLoad();
       });

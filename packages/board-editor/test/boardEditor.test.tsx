@@ -140,6 +140,16 @@ describe("the list of items", () => {
     expect(document.activeElement).toBe(list());
   });
 
+  it("starts from the first item when the one last visited is gone", async () => {
+    const { canvas, user, ydoc } = open(three);
+    act(() => list().focus());
+    await user.keyboard("{End}");
+    act(() => canvas.focus());
+    act(() => ydoc.getMap("items").delete("c"));
+    act(() => list().focus());
+    expect(screen.getByRole("option", { selected: true }).textContent).toBe("Sticky, First");
+  });
+
   it("keeps few items in the page, however many there are", () => {
     open(Array.from({ length: 2_000 }, (_, index) => sticky(`s${index}`, index * 200, 0)));
     act(() => list().focus());

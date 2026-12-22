@@ -163,4 +163,25 @@ describe("pictures", () => {
     expect(resolve).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
+
+  it("are not replaced by an answer from before they were cleared", async () => {
+    const onLoad = vi.fn<() => void>();
+    const store = new PictureStore(onLoad, () => Promise.resolve(new Image()));
+    const answers: Array<PromiseWithResolvers<string>> = [];
+    const resolve = () => {
+      const answer = Promise.withResolvers<string>();
+      answers.push(answer);
+      return answer.promise;
+    };
+    store.setHost({ resolve, upload: () => Promise.resolve(null) });
+    store.get("p");
+    store.clear();
+    store.get("p");
+    answers[1]!.resolve("blob:2");
+    await vi.waitFor(() => expect(store.get("p").status).toBe("ready"));
+    answers[0]!.reject(new Error("gone"));
+    await new Promise((done) => setTimeout(done));
+    expect(store.get("p").status).toBe("ready");
+    expect(onLoad).toHaveBeenCalledTimes(1);
+  });
 });

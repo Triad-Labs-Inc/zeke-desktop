@@ -55,8 +55,9 @@ export function ItemList({
         setIsFocused(true);
         // Nothing is announced for an empty selection, so the first item is taken.
         if (controller.selected.size === 0) {
-          const first = last ?? controller.readingOrder()[0];
-          if (first !== undefined && controller.model.get(first) !== undefined) {
+          const isLastThere = last !== null && controller.model.get(last) !== undefined;
+          const first = isLastThere ? last : controller.readingOrder()[0];
+          if (first !== undefined) {
             setLast(first);
             controller.select([first]);
             controller.reveal(first);

@@ -6,7 +6,7 @@ import type { WhiteboardColor } from "@zeke/shared/whiteboard";
  *
  * Light values are the design file's. Two kinds of clay are deeper than
  * its `#C2603F`, which gives text only 4.1:1 on the board and 4.2:1 under
- * white: `fills.clay` and `texts.clay`. `boardTheme.test.ts` holds every
+ * white: `fills.clay` and `texts.clay`. `looks.test.ts` holds every
  * text colour to 4.5:1.
  */
 
