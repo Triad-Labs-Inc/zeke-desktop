@@ -1,10 +1,13 @@
 import {
+  type DocBoardCursor,
   type DocSyncFrame,
+  docMaxCursorBoardItems,
   docMaxCursorConnections,
+  docMaxCursorStrokePoints,
   docSyncCloseCodes,
 } from "@zeke/shared/docSyncProtocol";
 import { describe, expect, it } from "vitest";
-import { makeDocRoomCore } from "../src/docs/docRoomCore.ts";
+import { makeDocRoomCore, maxCursorFrameBytes } from "../src/docs/docRoomCore.ts";
 import { maxCursorFramesPerWindow } from "../src/docs/docRoomPresence.ts";
 import { type FakeSocket, frame, makeRoom, start, typed } from "./testDocRoom.ts";
 
@@ -552,5 +555,75 @@ describe("people's places in a deck", () => {
     );
     expect(jonah.frames.at(-1)).toMatchObject({ kind: "Error", code: "invalid_frame" });
     expect(remoteCursors(priya)).toEqual([]);
+  });
+});
+
+describe("people's places on a whiteboard", () => {
+  const board: DocBoardCursor = {
+    pointer: { x: 10, y: 20 },
+    itemIds: ["a1"],
+    drag: { dx: 5, dy: 0 },
+    stroke: { points: [0, 0, 3, 4], color: "ink", width: 5 },
+  };
+  const boardCursor = (place: DocBoardCursor = board) =>
+    frame({ kind: "Cursor", anchor: null, head: null, board: place });
+
+  it("relays an editor's pointer, selection, drag and stroke, and stores nothing", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    room.statements.length = 0;
+    room.core.receive(jonah, boardCursor(), start + 1);
+    expect(remoteCursors(priya)).toMatchObject([{ userId: "jonah", board }]);
+    expect(onlyReads(room)).toBe(true);
+    room.core.receive(jonah, cursor(null), start + 2);
+    expect(remoteCursors(priya).at(-1)).not.toHaveProperty("board");
+  });
+
+  it("relays a commenter's place without a drag or a stroke, and a viewer's not at all", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const alex = room.connect("comment", { userId: "alex" });
+    const viewer = room.connect("view", { userId: "viewer" });
+    room.core.receive(alex, boardCursor(), start + 1);
+    room.core.receive(viewer, boardCursor(), start + 2);
+    expect(remoteCursors(priya)).toMatchObject([
+      { userId: "alex", board: { ...board, drag: null, stroke: null } },
+    ]);
+  });
+
+  it("takes a downgraded editor's drag off everyone's screen at once", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    room.core.receive(jonah, boardCursor(), start + 1);
+    room.core.accessChanged(
+      { readAtMicros: start + 10, roles: [{ userId: "jonah", role: "comment" }] },
+      start + 2,
+    );
+    expect(remoteCursors(priya).at(-1)).not.toHaveProperty("board");
+  });
+
+  it("refuses a place that is not exactly one", () => {
+    const room = makeRoom();
+    const priya = room.connect("edit", { userId: "priya" });
+    const jonah = room.connect("edit", { userId: "jonah" });
+    room.core.receive(jonah, boardCursor({ ...board, itemIds: ["a/b"] }), start + 1);
+    expect(jonah.frames.at(-1)).toMatchObject({ kind: "Error", code: "invalid_frame" });
+    expect(remoteCursors(priya)).toEqual([]);
+  });
+
+  it("fits the largest one a client can send in a cursor frame", () => {
+    const largest = boardCursor({
+      pointer: { x: -999_999.75, y: -999_999.75 },
+      itemIds: Array.from({ length: docMaxCursorBoardItems }, () => "i".repeat(64)),
+      drag: { dx: -1_999_999.75, dy: -1_999_999.75 },
+      stroke: {
+        points: Array.from({ length: docMaxCursorStrokePoints * 2 }, () => -999_999.75),
+        color: "c".repeat(32),
+        width: 99.75,
+      },
+    });
+    expect(largest.byteLength).toBeLessThanOrEqual(maxCursorFrameBytes);
   });
 });

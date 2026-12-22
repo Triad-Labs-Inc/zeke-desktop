@@ -1,9 +1,15 @@
 import { type DocAccessRole, docAccessRoles } from "./docRules.ts";
+import {
+  isWhiteboardCoordinate,
+  isWhiteboardItemId,
+  whiteboardMaxCoordinate,
+  whiteboardMaxPenWidth,
+} from "./whiteboard.ts";
 
 /**
  * The binary protocol of a doc's live connection, between an app and the
  * doc's room (`apps/server/src/docs/`). It imports nothing but
- * `docRules.ts`, so the desktop main process, the desktop window, the
+ * `docRules.ts` and `whiteboard.ts`, so the desktop main process, the desktop window, the
  * server and the phone's editor can all use it without bundling Effect.
  *
  * Every frame is a binary WebSocket message: one kind byte, then its body.
@@ -102,6 +108,12 @@ export const docMaxCursorSlideObjects = 16;
 /** The largest character offset a deck cursor's caret names in its text box. */
 export const docMaxCursorTextOffset = 1_000_000;
 
+/** The most items a whiteboard cursor names as selected; a larger selection sends its first ones. */
+export const docMaxCursorBoardItems = 50;
+
+/** The most points of a stroke still being drawn; a longer one is simplified to fit. */
+export const docMaxCursorStrokePoints = 100;
+
 /**
  * Where someone is in a workbook, carried beside (not instead of) a prose
  * cursor's positions: one sheet, a range of cells (1-based, start before
@@ -138,6 +150,39 @@ export interface DocSlidesCursorText {
   readonly head: number;
 }
 
+/**
+ * Where someone is on a whiteboard, carried beside a cursor's positions as
+ * a workbook's cells are: their pointer (`null` when it left the board),
+ * the items they selected (at most {@link docMaxCursorBoardItems}), how far
+ * they have dragged those since picking them up, and the stroke they are
+ * drawing. A drag or a stroke is written to the document once, when it
+ * ends; until then it is only here. Numbers are board units, sent rounded
+ * to a quarter of one.
+ */
+export interface DocBoardCursor {
+  readonly pointer: { readonly x: number; readonly y: number } | null;
+  readonly itemIds: ReadonlyArray<string>;
+  /** Moves every item of `itemIds`; `null` when not dragging. */
+  readonly drag: { readonly dx: number; readonly dy: number } | null;
+  readonly stroke: DocBoardCursorStroke | null;
+}
+
+/** A pen stroke in progress. */
+export interface DocBoardCursorStroke {
+  /** `x, y, x, y, …`: 1 to {@link docMaxCursorStrokePoints} points. */
+  readonly points: ReadonlyArray<number>;
+  /** A colour name (`whiteboardColors`); one a client does not know draws as its default. */
+  readonly color: string;
+  readonly width: number;
+}
+
+/**
+ * `board` as someone who may not edit shows it: where they are, without
+ * the drag or the stroke, which they could never save.
+ */
+export const boardCursorWithoutEdits = (board: DocBoardCursor): DocBoardCursor =>
+  board.drag === null && board.stroke === null ? board : { ...board, drag: null, stroke: null };
+
 /** One person in a doc right now, as the room names them. */
 export interface DocPresencePerson {
   readonly userId: string;
@@ -157,18 +202,22 @@ export interface DocRemoteCursor {
   readonly cells?: DocCellsCursor;
   /** Their place in a deck; absent outside one, and when the cursor left. */
   readonly slides?: DocSlidesCursor;
+  /** Their place on a whiteboard; absent outside one, and when the cursor left. */
+  readonly board?: DocBoardCursor;
 }
 
-/** Whether a cursor shows anywhere: a prose caret or selection, cells, or a slide. */
+/** Whether a cursor shows anywhere: a prose caret or selection, cells, a slide, or a board. */
 export const docCursorHasPlace = (cursor: {
   readonly anchor: string | null;
   readonly head: string | null;
   readonly cells?: DocCellsCursor | undefined;
   readonly slides?: DocSlidesCursor | undefined;
+  readonly board?: DocBoardCursor | undefined;
 }): boolean =>
   (cursor.anchor !== null && cursor.head !== null) ||
   cursor.cells !== undefined ||
-  cursor.slides !== undefined;
+  cursor.slides !== undefined ||
+  cursor.board !== undefined;
 
 /** `cursor` gone from the doc: who it was, with no place. */
 export const clearedCursorOf = (cursor: DocRemoteCursor): DocRemoteCursor => ({
@@ -182,13 +231,15 @@ export const clearedCursorOf = (cursor: DocRemoteCursor): DocRemoteCursor => ({
 /**
  * Where this window is in an open doc, as it hands it to its sync: a prose
  * caret or selection (base64 Yjs `RelativePosition`s), a workbook's cells,
- * or `null` when it left the doc. The `Cursor` frame carries it as its
- * `anchor`/`head`/`cells` fields.
+ * a deck's slide, a whiteboard's pointer and selection, or `null` when it
+ * left the doc. The `Cursor` frame carries it as its
+ * `anchor`/`head`/`cells`/`slides`/`board` fields.
  */
 export type DocLocalPlace =
   | { readonly kind: "text"; readonly anchor: string; readonly head: string }
   | { readonly kind: "cells"; readonly cells: DocCellsCursor }
   | { readonly kind: "slides"; readonly slides: DocSlidesCursor }
+  | { readonly kind: "board"; readonly board: DocBoardCursor }
   | null;
 
 /** Why the room refused a frame without closing the connection. */
@@ -219,8 +270,8 @@ export type DocSyncErrorCode = (typeof docSyncErrorCodes)[number];
  *   (`cursorConnections`). A client drops every cursor not listed, so a
  *   cursor the room forgot (after hibernation) never stays on screen.
  * - `Cursor`: from a client: its own caret or selection (both `null` on
- *   blur), its cells in a workbook (`cells`), or its slide in a deck
- *   (`slides`). It names nobody; the room knows who sent it. A reader
+ *   blur), its cells in a workbook (`cells`), its slide in a deck
+ *   (`slides`), or its place on a whiteboard (`board`). It names nobody; the room knows who sent it. A reader
  *   ignores a field it does not know, so an older app reads a deck's
  *   cursor as one with no place.
  * - `RemoteCursor`: from the room: someone else's `Cursor`, with who sent
@@ -256,6 +307,7 @@ export type DocSyncFrame =
       readonly head: string | null;
       readonly cells?: DocCellsCursor;
       readonly slides?: DocSlidesCursor;
+      readonly board?: DocBoardCursor;
     }
   | ({ readonly kind: "RemoteCursor" } & DocRemoteCursor);
 
@@ -402,6 +454,113 @@ const cellsJson = (cells: DocCellsCursor | undefined) =>
         },
       };
 
+/** How far a drag can go: from one edge of the board to the other. */
+const maxDragDistance = 2 * whiteboardMaxCoordinate;
+
+const isDragDistance = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= maxDragDistance;
+
+const colorNamePattern = /^[a-z][a-z-]{0,31}$/;
+
+const readBoardStroke = (value: unknown): DocBoardCursorStroke | null => {
+  if (!isJsonObject(value)) {
+    return null;
+  }
+  const { points, color, width } = value;
+  if (
+    !Array.isArray(points) ||
+    points.length < 2 ||
+    points.length % 2 !== 0 ||
+    points.length > docMaxCursorStrokePoints * 2 ||
+    !(points as ReadonlyArray<unknown>).every(isWhiteboardCoordinate) ||
+    typeof color !== "string" ||
+    !colorNamePattern.test(color) ||
+    typeof width !== "number" ||
+    !(width > 0 && width <= whiteboardMaxPenWidth)
+  ) {
+    return null;
+  }
+  return { points: points as ReadonlyArray<number>, color, width };
+};
+
+/** The whiteboard cursor `value` holds, or `null` when it is not exactly one. */
+const readBoardCursor = (value: unknown): DocBoardCursor | null => {
+  if (!isJsonObject(value)) {
+    return null;
+  }
+  const { pointer, itemIds, drag, stroke } = value;
+  if (
+    !Array.isArray(itemIds) ||
+    itemIds.length > docMaxCursorBoardItems ||
+    !(itemIds as ReadonlyArray<unknown>).every(isWhiteboardItemId)
+  ) {
+    return null;
+  }
+  let readPointer: DocBoardCursor["pointer"] = null;
+  if (pointer !== null) {
+    if (!isJsonObject(pointer)) {
+      return null;
+    }
+    const { x, y } = pointer;
+    if (!isWhiteboardCoordinate(x) || !isWhiteboardCoordinate(y)) {
+      return null;
+    }
+    readPointer = { x, y };
+  }
+  let readDrag: DocBoardCursor["drag"] = null;
+  if (drag !== null) {
+    if (!isJsonObject(drag)) {
+      return null;
+    }
+    const { dx, dy } = drag;
+    if (!isDragDistance(dx) || !isDragDistance(dy)) {
+      return null;
+    }
+    readDrag = { dx, dy };
+  }
+  const readStroke = stroke === null ? null : readBoardStroke(stroke);
+  if (stroke !== null && readStroke === null) {
+    return null;
+  }
+  return {
+    pointer: readPointer,
+    itemIds: itemIds as ReadonlyArray<string>,
+    drag: readDrag,
+    stroke: readStroke,
+  };
+};
+
+/** Whether `value` is exactly one whiteboard cursor (the frame reader's own check). */
+export const isDocBoardCursor = (value: unknown): value is DocBoardCursor =>
+  readBoardCursor(value) !== null;
+
+/** Keeps the largest cursor within the room's cursor frame limit: long fractions would not fit. */
+const quarter = (value: number) => Math.round(value * 4) / 4;
+
+/** `board` as a frame's JSON carries it: only the known fields, and nothing when absent. */
+const boardJson = (board: DocBoardCursor | undefined) =>
+  board === undefined
+    ? {}
+    : {
+        board: {
+          pointer:
+            board.pointer === null
+              ? null
+              : { x: quarter(board.pointer.x), y: quarter(board.pointer.y) },
+          itemIds: [...board.itemIds],
+          drag:
+            board.drag === null ? null : { dx: quarter(board.drag.dx), dy: quarter(board.drag.dy) },
+          stroke:
+            board.stroke === null
+              ? null
+              : {
+                  points: board.stroke.points.map(quarter),
+                  color: board.stroke.color,
+                  width: board.stroke.width,
+                },
+        },
+      };
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -471,6 +630,7 @@ export const encodeDocSyncFrame = (frame: DocSyncFrame): Uint8Array => {
         head: frame.head,
         ...cellsJson(frame.cells),
         ...slidesJson(frame.slides),
+        ...boardJson(frame.board),
       });
     case "RemoteCursor":
       return withJson(kindBytes.RemoteCursor, {
@@ -481,6 +641,7 @@ export const encodeDocSyncFrame = (frame: DocSyncFrame): Uint8Array => {
         head: frame.head,
         ...cellsJson(frame.cells),
         ...slidesJson(frame.slides),
+        ...boardJson(frame.board),
       });
   }
   return frame satisfies never;
@@ -615,7 +776,8 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
       }
       const cells = json["cells"] === undefined ? undefined : readCellsCursor(json["cells"]);
       const slides = json["slides"] === undefined ? undefined : readSlidesCursor(json["slides"]);
-      if (cells === null || slides === null) {
+      const board = json["board"] === undefined ? undefined : readBoardCursor(json["board"]);
+      if (cells === null || slides === null || board === null) {
         return null;
       }
       return {
@@ -624,6 +786,7 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
         head: json["head"],
         ...(cells === undefined ? {} : { cells }),
         ...(slides === undefined ? {} : { slides }),
+        ...(board === undefined ? {} : { board }),
       };
     }
     case kindBytes.RemoteCursor: {
@@ -640,7 +803,8 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
       }
       const cells = json["cells"] === undefined ? undefined : readCellsCursor(json["cells"]);
       const slides = json["slides"] === undefined ? undefined : readSlidesCursor(json["slides"]);
-      if (cells === null || slides === null) {
+      const board = json["board"] === undefined ? undefined : readBoardCursor(json["board"]);
+      if (cells === null || slides === null || board === null) {
         return null;
       }
       return {
@@ -652,6 +816,7 @@ export const decodeDocSyncFrame = (bytes: Uint8Array): DocSyncFrame | null => {
         head: json["head"],
         ...(cells === undefined ? {} : { cells }),
         ...(slides === undefined ? {} : { slides }),
+        ...(board === undefined ? {} : { board }),
       };
     }
     default:
