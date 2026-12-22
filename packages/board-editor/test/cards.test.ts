@@ -262,6 +262,16 @@ describe("a card's content", () => {
     items.keepCurrentCards(contentNow);
     painter.drawScene(controller, 1);
     expect(drawn).toHaveBeenCalledTimes(2);
+    // Nor is a slide kept that the card stopped showing between two drawings, or whose card is gone.
+    const other = { ...picture, image: new Image() };
+    cards.set(ready({ body: { kind: "picture", picture: other } }));
+    painter.drawScene(controller, 1);
+    cards.set(card);
+    painter.drawScene(controller, 1);
+    expect(drawn).toHaveBeenCalledTimes(4);
+    items.forgetItem("a");
+    painter.drawScene(controller, 1);
+    expect(drawn).toHaveBeenCalledTimes(5);
     vi.restoreAllMocks();
   });
 });

@@ -32,6 +32,14 @@ import { type BoardCardNames, boardCardOf, isLockedCard } from "./boardCardWords
  *   it, and when the app hears that a card's document or message changed.
  * - A deck or workbook itself only when it was edited since, or another part
  *   of it is wanted; its parts only after its card said it may be opened.
+ *
+ * Nothing of a card stays once this person may have lost what it shows:
+ * the card is let go of as a whole (`#drop`) and asked for anew, and what
+ * is on its way for it lands nowhere. That is so for a doc that left the
+ * docs list, which holds every doc the person may open; for one the list
+ * never held, unless it is on the screen, where it is only asked for
+ * again: it may have been shared since the list was read; and for the
+ * messages off the screen when channels changed, which are not named.
  */
 
 /** As many as a request takes (`whiteboardCardsMaxTargets`). */
@@ -77,8 +85,14 @@ interface Entry {
   readonly drawn: Map<string, DrawnPart>;
   /** Until when what is drawn of it stays, whatever was edited meanwhile. */
   readsAgainAt: number;
-  /** Changes with everything above, so a card is put into words once. */
-  version: number;
+  /** Each card of it in words, by where it points, until anything above changes. */
+  words: WeakMap<WhiteboardCardTarget, { readonly at: string; readonly card: BoardCard }>;
+}
+
+/** What the docs list says of a doc that a card of it shows too. */
+export interface ListedDoc {
+  readonly title: string;
+  readonly editedAt: string;
 }
 
 export interface BoardCardsOptions {
@@ -129,8 +143,21 @@ const editOf = (answer: BoardCardAnswer | null): string | null =>
     ? (answer.card.editedAt ?? "")
     : null;
 
+const titleOf = (answer: BoardCardAnswer | null): string | null =>
+  answer !== null && "card" in answer && "title" in answer.card ? answer.card.title : null;
+
+const isLocked = (answer: BoardCardAnswer | null) =>
+  answer !== null && "card" in answer && isLockedCard(answer.card);
+
+/** The edit named for a part that could not be drawn: none is it, so it is asked for again. */
+const notDrawn = "";
+
+const loadingCard: BoardCard = { status: "loading" };
 const notShown: BoardCardBody = { kind: "note", text: "Preview not available" };
 const loadingBody: BoardCardBody = { kind: "loading" };
+
+const hasFailedParts = ({ drawn }: Entry) =>
+  [...drawn.values()].some(({ editedAt }) => editedAt === notDrawn);
 
 const noNames: BoardCardNames = { personOf: () => undefined, conversationOf: () => undefined };
 
@@ -140,14 +167,13 @@ export class BoardCards {
   readonly #viewId = crypto.randomUUID();
   readonly #entries = new Map<string, Entry>();
   readonly #listeners = new Set<() => void>();
-  /** Each card in words, by where it points, until any of what it is made of changes. */
-  readonly #words = new WeakMap<
-    WhiteboardCardTarget,
-    { readonly version: string; readonly card: BoardCard }
-  >();
   #shown: ReadonlyArray<WhiteboardCardTarget> = [];
   /** The parts wanted of each card near the screen, by its key. */
   #near: ReadonlyMap<string, ReadonlyMap<string, Part>> = new Map();
+  /** The docs the list held last; `null` until it was read. */
+  #listed: ReadonlyMap<string, ListedDoc> | null = null;
+  /** How often anything at all may have changed, as after being offline. */
+  #catchUps = 0;
   #names = noNames;
   #namesVersion = 0;
   #isVisible = true;
@@ -201,16 +227,15 @@ export class BoardCards {
 
   readonly get = (target: WhiteboardCardTarget): BoardCard => {
     const entry = this.#entries.get(keyOf(sourceOf(target)));
+    if (entry === undefined || entry.answer === null) return loadingCard;
     const now = this.#now();
-    const version = `${entry?.version ?? "none"} ${this.#namesVersion} ${Math.floor(now / 30_000)}`;
-    const known = this.#words.get(target);
-    if (known?.version === version) return known.card;
-    const drawn = entry?.drawn.get(partKeyOf(partOf(target)));
-    const card = boardCardOf(entry?.answer ?? null, drawn?.body ?? loadingBody, this.#names, {
-      now,
-      changedAt: entry?.changedAt ?? null,
-    });
-    this.#words.set(target, { version, card });
+    const at = `${this.#namesVersion} ${Math.floor(now / 30_000)}`;
+    const known = entry.words.get(target);
+    if (known?.at === at) return known.card;
+    const { answer, changedAt } = entry;
+    const body = entry.drawn.get(partKeyOf(partOf(target)))?.body ?? loadingBody;
+    const card = boardCardOf(answer, body, this.#names, { now, changedAt });
+    entry.words.set(target, { at, card });
     return card;
   };
 
@@ -321,22 +346,59 @@ export class BoardCards {
 
   /** The app heard that messages of these channels may have changed, or anything at all. */
   messagesChanged({ channelIds }: Pick<BoardCardsChangedEvent, "channelIds">): void {
+    if (channelIds === null) {
+      this.#catchUps += 1;
+      for (const entry of this.#entries.values()) {
+        if (entry.source.kind === "message" && !this.#isWanted(entry)) this.#drop(entry);
+        else if (hasFailedParts(entry)) entry.readsAgainAt = 0;
+      }
+      this.#tell();
+    }
     this.#ask(
       ({ source }) =>
         channelIds === null || (source.kind === "message" && channelIds.includes(source.channelId)),
     );
   }
 
-  /** The workspace's docs as listed now: a card edited since, listed anew or no longer listed is asked for. */
-  docsChanged(editedAt: ReadonlyMap<string, string>): void {
+  /**
+   * The workspace's docs as the server lists them now: a card renamed or
+   * edited since, or listed anew, is asked for; one no longer listed is
+   * let go of (see the top of this file).
+   */
+  docsChanged(docs: ReadonlyMap<string, ListedDoc>): void {
+    const before = this.#listed;
+    this.#listed = docs;
+    let hasDropped = false;
+    // One dropped may start over, at the end of the entries.
+    for (const entry of Array.from(this.#entries.values())) {
+      const { source, answer } = entry;
+      if (source.kind === "message" || docs.has(source.docId)) continue;
+      const wasListed = before?.has(source.docId) === true;
+      if (!wasListed && (isLocked(answer) || this.#isWanted(entry))) continue;
+      this.#drop(entry);
+      hasDropped = true;
+    }
+    if (hasDropped) this.#tell();
     this.#ask(({ source, answer }) => {
       if (source.kind === "message" || answer === null) return false;
-      const listed = editedAt.get(source.docId);
+      const listed = docs.get(source.docId);
       const edit = editOf(answer);
-      return edit === null
-        ? listed !== undefined
-        : listed === undefined || Date.parse(listed) > Date.parse(edit);
+      if (edit === null || listed === undefined) return (edit === null) !== (listed === undefined);
+      return listed.title !== titleOf(answer) || Date.parse(listed.editedAt) > Date.parse(edit);
     });
+  }
+
+  #isWanted({ key }: Entry): boolean {
+    return this.#near.has(key) || this.#held.has(key);
+  }
+
+  /**
+   * Lets go of all of `entry`: what is on its way for it lands on nothing
+   * shown. One still wanted starts over, as if it was never answered.
+   */
+  #drop(entry: Entry) {
+    this.#entries.delete(entry.key);
+    if (this.#isWanted(entry)) this.#entryOf(entry.source);
   }
 
   #ask(isWanted: (entry: Entry) => boolean) {
@@ -365,7 +427,7 @@ export class BoardCards {
       contents: null,
       drawn: new Map(),
       readsAgainAt: 0,
-      version: 0,
+      words: new WeakMap(),
     };
     this.#entries.set(key, entry);
     return entry;
@@ -381,7 +443,7 @@ export class BoardCards {
       if (near.has(key) || this.#held.has(key)) continue;
       if (entry.drawn.size > 0 && drawn > maxKeptDrawn) {
         entry.drawn.clear();
-        entry.version += 1;
+        entry.words = new WeakMap();
         drawn -= 1;
       }
       if (extra > 0) {
@@ -427,21 +489,26 @@ export class BoardCards {
     const { zeke, accountId, workspaceId } = this.#options;
     const load = this.#asking.then(async () => {
       if (this.#isClosed) return;
-      const askedAt = this.#now();
+      const dueBefore = entries.map(({ dueAt }) => dueAt);
       const answers = await zeke
         .loadBoardCards({ accountId, workspaceId, sources: entries.map(({ source }) => source) })
         .catch((): ReadonlyArray<BoardCardAnswer> => []);
       if (this.#isClosed) return;
-      entries.forEach((entry, index) =>
-        this.#settle(entry, answers[index] ?? { status: "failed" }, askedAt),
-      );
+      entries.forEach((entry, index) => {
+        const answer = answers[index] ?? { status: "failed" };
+        // Heard to change while it was asked for: asked once more.
+        const isHeardSince = entry.dueAt !== dueBefore[index];
+        // Main keeps back an answer that something changed under. An export has to know of it.
+        const isKeptBack = isHeardSince && answer.status === "failed" && !this.#held.has(entry.key);
+        if (!isKeptBack) this.#settle(entry, answer, isHeardSince);
+      });
       this.#tell();
     });
     this.#asking = load;
     return load;
   }
 
-  #settle(entry: Entry, answer: BoardCardAnswer, askedAt: number) {
+  #settle(entry: Entry, answer: BoardCardAnswer, isHeardSince: boolean) {
     const now = this.#now();
     const [before, after] = [editOf(entry.answer), editOf(answer)];
     if (before !== null && after !== null && Date.parse(after) > (Date.parse(before) || 0)) {
@@ -449,17 +516,14 @@ export class BoardCards {
     }
     const isAnswered = answer.status === "current";
     entry.failures = isAnswered ? 0 : entry.failures + 1;
-    // Heard to change while it was asked for: asked once more.
-    const isHeardSince = entry.dueAt > askedAt;
     entry.dueAt = isHeardSince
       ? entry.dueAt
       : now +
         (isAnswered ? refreshMs : Math.min(refreshMs, firstRetryMs * 2 ** (entry.failures - 1)));
     entry.answeredAt = now;
     entry.answer = answer;
-    if (after === null || !("card" in answer) || isLockedCard(answer.card))
-      this.#forgetParts(entry);
-    entry.version += 1;
+    if (after === null) this.#forgetParts(entry);
+    entry.words = new WeakMap();
   }
 
   #forgetParts(entry: Entry) {
@@ -518,6 +582,7 @@ export class BoardCards {
     const read = this.#reading.then(async () => {
       const edit = editOf(entry.answer);
       if (this.#isClosed || edit === null) return;
+      const catchUps = this.#catchUps;
       const answer = await this.#askParts(entry.source, parts);
       const bodies = await Promise.all(
         parts.map((_, index) => this.#bodyOf(entry.source, answer, index)),
@@ -536,15 +601,17 @@ export class BoardCards {
           entry.drawn.set(
             key,
             body === null || body === undefined
-              ? { part, body: known?.body ?? notShown, editedAt: "" }
+              ? { part, body: known?.body ?? notShown, editedAt: notDrawn }
               : { part, body, editedAt: edit },
           );
         });
         const isWhole = bodies.every((body) => body !== null);
-        entry.readsAgainAt = this.#now() + (isWhole ? readAgainMs : refreshMs);
+        // One that failed while the server came back is tried again now, not in a minute.
+        const waits = isWhole ? readAgainMs : catchUps === this.#catchUps ? refreshMs : 0;
+        entry.readsAgainAt = this.#now() + waits;
         if (answer.status === "done") entry.contents = answer.contents;
       }
-      entry.version += 1;
+      entry.words = new WeakMap();
       this.#tell();
     });
     this.#reading = read;
@@ -622,6 +689,12 @@ export class BoardCards {
         signal.throwIfAborted();
         await this.#load(all.slice(from, from + cardsPerRequest));
         step();
+      }
+      // Let go of while they were asked for: once more, for what the server says now.
+      const dropped = entries().filter(({ answer }) => answer === null);
+      for (let from = 0; from < dropped.length; from += cardsPerRequest) {
+        signal.throwIfAborted();
+        await this.#load(dropped.slice(from, from + cardsPerRequest));
       }
       for (const entry of entries().filter(({ source }) => hasParts(source))) {
         const missing = this.#missingParts(entry, wanted.get(entry.key)!);

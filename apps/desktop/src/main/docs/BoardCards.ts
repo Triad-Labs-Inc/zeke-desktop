@@ -33,6 +33,7 @@ import {
   workbookContents,
   workbookOfState,
 } from "./boardCardParts.ts";
+import { Docs } from "./Docs.ts";
 import { validateWorkbookCalcInput, WorkbookCalc } from "./WorkbookCalc.ts";
 
 /**
@@ -43,6 +44,11 @@ import { validateWorkbookCalcInput, WorkbookCalc } from "./WorkbookCalc.ts";
  *
  * - The server's last answer is kept to show while it cannot be reached. A
  *   lock is an answer too: it replaces what was there.
+ * - What the person may have lost is forgotten before the server is asked
+ *   again: a doc's answer once the docs list, which holds every doc they may
+ *   open, does not hold it; and every message's once channels changed, since
+ *   the notice names none and the channel list lacks the public channels one
+ *   may read without joining. An answer on its way at that moment is not kept.
  * - A source asked for while an answer is on its way waits for that one, so
  *   an older answer never lands on a newer one.
  * - A deck or workbook can be megabytes and is let go of once its parts are
@@ -110,15 +116,29 @@ const linkOf = (
     : null;
 };
 
+interface Asked {
+  readonly source: BoardCardSource;
+  readonly wait: Deferred.Deferred<BoardCardAnswer>;
+}
+
 /** Everything known of one account's workspace, dropped as a whole. */
 interface Held {
   readonly accountId: string;
   readonly workspaceId: string;
   readonly answers: Map<string, typeof WhiteboardCard.Encoded>;
-  readonly asking: Map<string, Deferred.Deferred<BoardCardAnswer>>;
+  /** Each source being asked for; one forgotten meanwhile is taken out, and asked for anew. */
+  readonly asking: Map<string, Asked>;
   /** The boards waiting for parts, each with what ends its waiting. */
   readonly views: Map<string, Deferred.Deferred<void>>;
+  /** The docs the server listed last, whatever their kind; `null` until it has. */
+  listed: ReadonlySet<string> | null;
+  /** Whether a board asked for a card yet: until then nobody waits to hear of changes. */
+  hasShown: boolean;
 }
+
+/** The answers' keys, as {@link keyOf} makes them. */
+const isMessageKey = (key: string) => key.startsWith("message ");
+const docIdOfKey = (key: string) => key.slice(key.indexOf(" ") + 1);
 
 const makeBoardCards = (settings: { readonly serverAddress: string | undefined }) =>
   Effect.gen(function* () {
@@ -127,6 +147,7 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
     const server = yield* ServerApi;
     const calc = yield* WorkbookCalc;
     const live = yield* Live;
+    const docs = yield* Docs;
     const listener = yield* BoardCardsListener;
     const scope = yield* Effect.scope;
     const oneState = yield* Semaphore.make(1);
@@ -153,6 +174,8 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
               answers: new Map(),
               asking: new Map(),
               views: new Map(),
+              listed: null,
+              hasShown: false,
             };
       if (dropped !== null) yield* letGo(dropped);
     });
@@ -172,12 +195,33 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
       return card === undefined ? failed : { status: "last", card };
     };
 
+    /** Forgets every message: any of them may be in a channel the person lost. */
+    const forgetMessages = ({ answers, asking }: Held) => {
+      for (const key of answers.keys()) if (isMessageKey(key)) answers.delete(key);
+      for (const key of asking.keys()) if (isMessageKey(key)) asking.delete(key);
+    };
+
+    /** Forgets the docs `docIds` lacks. One asked for since is let answer unless it was listed before. */
+    const docsListed = (of: Held, docIds: ReadonlySet<string>) => {
+      const before = of.listed;
+      of.listed = docIds;
+      const isGone = (key: string) => !isMessageKey(key) && !docIds.has(docIdOfKey(key));
+      for (const [key, card] of of.answers) {
+        if (isGone(key) && !Predicate.isTagged(card, "WhiteboardCardLocked"))
+          of.answers.delete(key);
+      }
+      for (const key of of.asking.keys()) {
+        if (isGone(key) && before?.has(docIdOfKey(key)) === true) of.asking.delete(key);
+      }
+    };
+
     const checkToken = Effect.forkIn(accounts.checkAccounts, scope).pipe(Effect.asVoid);
 
-    /** One answer for each of `sources`, asked of the server together. */
-    const ask = (of: Held, sources: ReadonlyArray<BoardCardSource>) =>
+    /** One answer for each of `asked`, asked of the server together. */
+    const ask = (of: Held, asked: ReadonlyArray<Asked>) =>
       Effect.gen(function* () {
         const { accountId, workspaceId } = of;
+        const sources = asked.map(({ source }) => source);
         const lookup = yield* findSession(accounts, accountId);
         if (!lookup.found) return sources.map((source) => lastAnswer(of, keyOf(source)));
         const answer = yield* server
@@ -193,19 +237,22 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
             return sources.map((source) => lastAnswer(of, keyOf(source)));
           }
           for (const source of sources) of.answers.delete(keyOf(source));
+          if (failure instanceof NotSignedIn || endsAccess(failure)) of.answers.clear();
           if (failure instanceof NotSignedIn) yield* checkToken;
           return endsAccess(failure)
             ? sources.map((): BoardCardAnswer => ({ status: "current", card: lockedCard }))
             : sources.map(() => failed);
         }
         const { cards } = answer.success;
-        return sources.map((source, index): BoardCardAnswer => {
+        return asked.map(({ source, wait }, index): BoardCardAnswer => {
+          const key = keyOf(source);
           const card = cards[index];
           if (card === undefined || cards.length !== sources.length || !isAbout(card, source)) {
             return failed;
           }
+          if (of.asking.get(key)?.wait !== wait) return failed;
           const encoded = encodeCard(card);
-          keep(of, keyOf(source), encoded);
+          keep(of, key, encoded);
           return { status: "current", card: encoded };
         });
       });
@@ -214,37 +261,31 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
       Effect.gen(function* () {
         const of = heldFor(accountId, workspaceId);
         if (of === null) return sources.map(() => failed);
-        const mine: Array<{
-          readonly key: string;
-          readonly source: BoardCardSource;
-          readonly wait: Deferred.Deferred<BoardCardAnswer>;
-        }> = [];
+        of.hasShown = true;
+        const mine: Array<Asked> = [];
         const waits = sources.map((source) => {
           const key = keyOf(source);
           const asked = of.asking.get(key);
-          if (asked !== undefined) return asked;
-          const wait = Deferred.makeUnsafe<BoardCardAnswer>();
-          of.asking.set(key, wait);
-          mine.push({ key, source, wait });
-          return wait;
+          if (asked !== undefined) return asked.wait;
+          const mineToAsk = { source, wait: Deferred.makeUnsafe<BoardCardAnswer>() };
+          of.asking.set(key, mineToAsk);
+          mine.push(mineToAsk);
+          return mineToAsk.wait;
         });
         const settle = (answers: ReadonlyArray<BoardCardAnswer>) =>
           Effect.forEach(
             mine,
-            ({ key, wait }, index) => {
-              if (of.asking.get(key) === wait) of.asking.delete(key);
+            ({ source, wait }, index) => {
+              const key = keyOf(source);
+              if (of.asking.get(key)?.wait === wait) of.asking.delete(key);
               return Deferred.succeed(wait, answers[index] ?? failed);
             },
             { discard: true },
           );
         if (mine.length > 0) {
           // On its own, so a board that closes meanwhile strands no other.
-          const asking = ask(
-            of,
-            mine.map(({ source }) => source),
-          );
           yield* Effect.forkIn(
-            asking.pipe(Effect.flatMap(settle), Effect.ensuring(settle([]))),
+            ask(of, mine).pipe(Effect.flatMap(settle), Effect.ensuring(settle([]))),
             scope,
           );
         }
@@ -342,14 +383,21 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
     yield* live.followNotices(({ accountId, workspaceId, notice }) =>
       Effect.suspend(() => {
         const of = heldFor(accountId, workspaceId);
-        if (of === null || of.answers.size === 0) return Effect.void;
+        if (of === null || !of.hasShown) return Effect.void;
         const channelIds = channelsOf(notice);
+        if (channelIds === null) forgetMessages(of);
         return channelIds?.length === 0
           ? Effect.void
           : listener.changed({ accountId, workspaceId, channelIds });
       }),
     );
     yield* selectionChanged;
+    yield* docs.follow(({ accountId, workspaceId, docIds }) =>
+      Effect.sync(() => {
+        const of = heldFor(accountId, workspaceId);
+        if (of !== null) docsListed(of, docIds);
+      }),
+    );
 
     return BoardCards.of({
       load,

@@ -94,6 +94,7 @@ export class ItemPainter {
 
   forgetItem(id: string): void {
     this.#kept.delete(id);
+    this.#cards.forget(id);
   }
 
   /** Lets go of what was drawn of cards that show something else by now. */

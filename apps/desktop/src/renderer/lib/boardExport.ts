@@ -67,7 +67,10 @@ export const exportBoard = async ({
         signal,
         onProgress: (share) => onProgress("cards", share),
       });
-      const count = part.cards.filter((target) => cards.get(target).status === "failed").length;
+      // One let go of since it was asked for is loading again: missing here, too.
+      const count = part.cards.filter((target) =>
+        ["failed", "loading"].includes(cards.get(target).status),
+      ).length;
       if (count > 0 && !allowsMissing) return { status: "missing", count };
     }
     onProgress("drawing", 0);

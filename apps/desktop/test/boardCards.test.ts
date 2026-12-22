@@ -16,6 +16,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { BoardCards, BoardCardsListener } from "../src/main/docs/BoardCards.ts";
+import { Docs, type ListedDocs } from "../src/main/docs/Docs.ts";
 import { WorkbookCalc } from "../src/main/docs/WorkbookCalc.ts";
 import { Cache } from "../src/main/cache/Cache.ts";
 import { ServerApi } from "../src/main/ServerApi.ts";
@@ -67,6 +68,8 @@ interface World {
   readonly cacheFolder: string;
   readonly changes: Array<BoardCardsChangedEvent>;
   readonly logs: Array<string>;
+  /** The server lists these docs of a workspace now. */
+  readonly listDocs: (workspaceId: string, ...ns: ReadonlyArray<number>) => Effect.Effect<void>;
 }
 
 const run = <A, E>(
@@ -92,6 +95,16 @@ const run = <A, E>(
   const collectLogs = Logger.make((options) => {
     logs.push(JSON.stringify(Logger.formatStructured.log(options)));
   });
+  const followers: Array<(listed: ListedDocs) => Effect.Effect<void>> = [];
+  const docs = Layer.mock(Docs, {
+    follow: (follower) => Effect.sync(() => void followers.push(follower)),
+  });
+  const listDocs = (workspaceId: string, ...ns: ReadonlyArray<number>) =>
+    Effect.forEach(
+      followers,
+      (follower) => follower({ accountId: ada.id, workspaceId, docIds: new Set(ns.map(cardUuid)) }),
+      { discard: true },
+    );
   const server = ServerApi.layer({ serverAddress, scheme, fetch: world.server.fetch });
   return Effect.gen(function* () {
     yield* waitForView((view) => view.accounts.every((account) => account.status !== "checking"));
@@ -107,12 +120,14 @@ const run = <A, E>(
       cacheFolder,
       changes,
       logs,
+      listDocs,
     });
   }).pipe(
     Effect.provide(
       BoardCards.layer({ serverAddress }).pipe(
         Layer.provide([
           server,
+          docs,
           Layer.succeed(
             BoardCardsListener,
             BoardCardsListener.of({
@@ -282,15 +297,87 @@ describe("what a whiteboard's cards show", () => {
     ),
   );
 
-  it.live("locks every card once the person is no longer in the workspace", () =>
-    run(({ routes, engine }) =>
+  it.live("locks every card once the person is no longer in the workspace, asked for or not", () =>
+    run(({ routes, server, engine }) =>
       Effect.gen(function* () {
         routes.add(docCard("doc", cardUuid(1), secret));
-        yield* load(engine, [doc(1)]);
+        routes.add(docCard("doc", cardUuid(2), secret));
+        yield* load(engine, [doc(1), doc(2)]);
         routes.isMember = false;
         assert.deepStrictEqual(yield* load(engine, [doc(1)]), [
           { status: "current", card: { _tag: "WhiteboardCardLocked" } },
         ]);
+        server.mode = "down";
+        assert.deepStrictEqual(yield* load(engine, [doc(2)]), [{ status: "failed" }]);
+      }),
+    ),
+  );
+
+  it.live("forgets a doc that left the docs list before it is asked for again", () =>
+    run(({ routes, server, engine, other, listDocs }) =>
+      Effect.gen(function* () {
+        for (const n of [1, 2]) routes.add(docCard("doc", cardUuid(n), `${secret} ${n}`));
+        routes.add(messageCard(cardUuid(900), cardUuid(3), secret));
+        yield* load(engine, [doc(1), doc(2), doc(4), message(3)]);
+        yield* listDocs(other);
+        yield* listDocs(engine, 2);
+        server.mode = "down";
+        const answers = yield* load(engine, [doc(1), doc(2), doc(4), message(3)]);
+        assert.deepStrictEqual(
+          answers.map(({ status }) => status),
+          ["failed", "last", "last", "last"],
+        );
+      }),
+    ),
+  );
+
+  it.live(
+    "keeps no answer on its way for a doc that left the list, but one for a doc never on it",
+    () =>
+      run(({ routes, server, engine, world, listDocs }) =>
+        Effect.gen(function* () {
+          for (const n of [1, 2]) routes.add(docCard("doc", cardUuid(n), secret));
+          yield* listDocs(engine, 1);
+          const held = holdRequests(world, `/api/workspaces/${engine}/whiteboard-cards`);
+          const asked = yield* Effect.forkChild(load(engine, [doc(1), doc(2)]));
+          yield* waitUntil("the request", () => held.held() === 1);
+          yield* listDocs(engine);
+          // Asked for anew rather than joined to the answer from before.
+          const again = yield* Effect.forkChild(load(engine, [doc(1)]));
+          yield* waitUntil("another request", () => held.held() === 2);
+          held.release();
+          const [gone, linked] = yield* Fiber.join(asked);
+          assert.deepStrictEqual(gone, { status: "failed" });
+          assert.strictEqual(linked?.status, "current");
+          assert.strictEqual((yield* Fiber.join(again))[0]?.status, "current");
+          server.mode = "down";
+          assert.strictEqual((yield* load(engine, [doc(2)]))[0]?.status, "last");
+        }),
+      ),
+  );
+
+  it.live("forgets every message once channels changed, and keeps none on its way", () =>
+    run(({ routes, server, engine, world, liveWorld, changes }) =>
+      Effect.gen(function* () {
+        yield* waitUntil("a connection", () => liveWorld.room.openSockets(engine).length > 0);
+        routes.add(docCard("doc", cardUuid(1), "Plan"));
+        for (const n of [3, 4]) routes.add(messageCard(cardUuid(900), cardUuid(n), secret));
+        yield* load(engine, [doc(1), message(3)]);
+        yield* settle;
+        const held = holdRequests(world, `/api/workspaces/${engine}/whiteboard-cards`);
+        const asked = yield* Effect.forkChild(load(engine, [message(4)]));
+        yield* waitUntil("the request", () => held.held() === 1);
+        changes.length = 0;
+        liveWorld.room.openSockets(engine)[0]!.notify({ _tag: "ChannelsChanged" });
+        yield* waitUntil("a change", () => changes.length > 0);
+        held.release();
+        assert.deepStrictEqual(yield* Fiber.join(asked), [{ status: "failed" }]);
+        server.mode = "down";
+        const answers = yield* load(engine, [doc(1), message(3), message(4)]);
+        assert.deepStrictEqual(
+          answers.map(({ status }) => status),
+          ["last", "failed", "failed"],
+        );
       }),
     ),
   );

@@ -231,6 +231,45 @@ describe("Docs", () => {
     }),
   );
 
+  it.effect("tells what follows it the docs the server listed, never the cached ones", () =>
+    Effect.gen(function* () {
+      const cacheFolder = makeCacheFolder();
+      const setup = adaWorld(cacheFolder);
+      const heard: Array<number> = [];
+      const listen = Effect.flatMap(Docs, (docs) =>
+        docs.follow(({ accountId, workspaceId, docIds }) =>
+          Effect.sync(() => {
+            assert.deepStrictEqual([accountId, workspaceId], [ada.id, setup.engine]);
+            heard.push(docIds.size);
+          }),
+        ),
+      );
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          yield* listen;
+          assert.strictEqual(heard.at(-1), 1);
+          yield* (yield* Docs).deleteDoc(ada.id, setup.engine, setup.notes.id);
+          assert.strictEqual(heard.at(-1), 0);
+        }),
+      );
+      setup.routes.addDoc(setup.engine, ada, "Plan");
+      const held = holdRequests(setup.world, workspaceDocsPath(setup.engine));
+      heard.length = 0;
+      yield* run(
+        setup,
+        () =>
+          Effect.gen(function* () {
+            yield* listen;
+            assert.deepStrictEqual(heard, []);
+            held.release();
+            yield* waitForDocs((view) => view.workspace?.fromCache === false);
+            assert.include(heard, 1);
+          }),
+        (view) => view.workspace?.fromCache === true,
+      );
+    }),
+  );
+
   it.effect("comments, replies, resolves and lists, refusing a viewer and a bad comment", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

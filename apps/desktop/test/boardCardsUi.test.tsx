@@ -304,6 +304,35 @@ describe("a whiteboard's cards", () => {
     expect(document.body.innerHTML).not.toContain(secret);
   });
 
+  it("let go of a doc the moment the docs list lacks it, before main answers", async () => {
+    const asked: Array<number> = [];
+    const { zeke } = launch({
+      items: [card("a", { kind: "doc", docId: notesId })],
+      loadBoardCards: (sources) => {
+        asked.push(sources.length);
+        return asked.length === 1
+          ? Promise.resolve([{ status: "current", card: docCard("doc", notesId, secret) }])
+          : new Promise(() => undefined);
+      },
+    });
+    await openBoard();
+    act(() => itemList().focus());
+    await chosenItem(`Doc, ${secret}`);
+    act(() =>
+      zeke.pushDocs(
+        engineDocs([
+          fakeDoc(boardId, "Why new users leave", {
+            spaceId: q1,
+            isShared: true,
+            kind: "whiteboard",
+          }),
+        ]),
+      ),
+    );
+    await chosenItem("Card, loading");
+    expect(document.body.innerHTML).not.toContain(secret);
+  });
+
   it("let main go once the board closes, and another workspace starts with nothing", async () => {
     const { zeke, calls } = launch({ items: [card("a", { kind: "doc", docId: notesId })] });
     await openBoard();

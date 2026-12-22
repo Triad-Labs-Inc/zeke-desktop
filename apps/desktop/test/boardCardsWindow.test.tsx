@@ -37,6 +37,8 @@ const figure = (text: string): BoardCardPart => ({
   rows: [[{ text, align: "right", bold: false, isNumber: true }]],
 });
 
+const listedDoc = (editedAt = "2026-12-01T10:00:00.000Z", title = "Plan") => ({ title, editedAt });
+
 const open: Array<BoardCards> = [];
 
 const setUp = () => {
@@ -68,12 +70,14 @@ const setUp = () => {
     zeke: {
       loadBoardCards: async ({ sources }) => {
         asked.push(sources.map((source: BoardCardSource) => cardKey(source)));
+        // As the server read them, whatever changes while the answer is on its way.
+        const [read, answer] = [new Map(cards), state.answer];
         await during(state.hold);
-        if (state.answer === "throw") throw new Error("gone");
+        if (answer === "throw") throw new Error("gone");
         return sources.map((source): BoardCardAnswer => {
-          const card = cards.get(cardKey(source)) ?? { _tag: "WhiteboardCardLocked" };
-          if (state.answer === "failed") return { status: "failed" };
-          return { status: state.answer === "last" ? "last" : "current", card };
+          const card = read.get(cardKey(source)) ?? { _tag: "WhiteboardCardLocked" };
+          if (answer === "failed") return { status: "failed" };
+          return { status: answer === "last" ? "last" : "current", card };
         });
       },
       loadBoardCardParts: async (request) => {
@@ -201,18 +205,22 @@ describe("asking for cards", () => {
     cards.set(cardKey(message(5)), messageCard(channelId, cardUuid(5), "Hi"));
     board.show([doc(1), doc(2), message(5)]);
     await pass(restMs);
-    const listed = new Map([1, 2].map((n) => [cardUuid(n), edited]));
+    const listed = new Map([1, 2].map((n) => [cardUuid(n), listedDoc(edited)]));
     board.docsChanged(listed);
     board.messagesChanged({ channelIds: [cardUuid(901)] });
     await pass(10);
     expect(asked).toHaveLength(1);
-    board.docsChanged(new Map([...listed, [cardUuid(2), "2026-12-01T11:00:00.000Z"]]));
+    board.docsChanged(new Map([...listed, [cardUuid(2), listedDoc("2026-12-01T11:00:00.000Z")]]));
     await pass(10);
     expect(asked.at(-1)).toEqual([`doc ${cardUuid(2)}`]);
-    // No longer listed: the person may have lost it.
-    board.docsChanged(new Map([[cardUuid(2), edited]]));
+    // Renamed, which no edit is.
+    board.docsChanged(new Map([...listed, [cardUuid(1), listedDoc(edited, "New plan")]]));
     await pass(10);
     expect(asked.at(-1)).toEqual([`doc ${cardUuid(1)}`]);
+    // No longer listed: the person may have lost it.
+    board.docsChanged(new Map([[cardUuid(1), listedDoc(edited)]]));
+    await pass(10);
+    expect(asked.at(-1)).toEqual([`doc ${cardUuid(2)}`]);
     board.messagesChanged({ channelIds: [channelId] });
     await pass(10);
     expect(asked.at(-1)).toEqual([cardKey(message(5))]);
@@ -300,6 +308,124 @@ describe("a card's document changing while someone watches", () => {
   });
 });
 
+const listOf = (...ns: ReadonlyArray<number>) => new Map(ns.map((n) => [cardUuid(n), listedDoc()]));
+
+describe("what someone may have lost", () => {
+  it("goes at once when a doc leaves the list, on the screen and off it, and offline too", async () => {
+    const { board, cards, state, titleOf, figureOf } = setUp();
+    const [shown, off, stays] = [sheet(1), sheet(2), sheet(3)];
+    for (const n of [1, 2, 3]) {
+      cards.set(`sheets ${cardUuid(n)}`, docCard("sheets", cardUuid(n), "Plan"));
+    }
+    board.docsChanged(listOf(1, 2, 3));
+    board.show([shown, off, stays]);
+    await pass(restMs);
+    board.show([shown]);
+    expect([shown, off, stays].map(figureOf)).toEqual(["{}", "{}", "{}"]);
+    const heard = vi.fn<() => void>();
+    board.subscribe(heard);
+    state.answer = "failed";
+    board.docsChanged(listOf(3));
+    expect(heard).toHaveBeenCalled();
+    expect([shown, off, stays].map(titleOf)).toEqual(["loading", "loading", "Plan"]);
+    expect([shown, off].map((target) => board.choices(target))).toEqual([null, null]);
+    board.show([shown, off]);
+    await pass(restMs);
+    expect([shown, off].map(titleOf)).toEqual(["failed", "failed"]);
+  });
+
+  it("shows no answer or part that was on its way when the doc left the list", async () => {
+    const { board, cards, asked, partsAsked, state, titleOf } = setUp();
+    const [first, second] = [doc(1), sheet(2)];
+    cards.set(cardKey(first), docCard("doc", cardUuid(1), "Secret"));
+    cards.set(cardKey(second), docCard("sheets", cardUuid(2), "Secret"));
+    board.docsChanged(listOf(1, 2));
+    const [hold, holdParts] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    state.holdParts = holdParts.promise;
+    board.show([second]);
+    await pass(restMs);
+    expect(partsAsked).toHaveLength(1);
+    state.hold = hold.promise;
+    board.show([first, second]);
+    await pass(restMs);
+    board.docsChanged(new Map());
+    const seen = new Set<string>();
+    board.subscribe(() => {
+      for (const target of [first, second]) seen.add(titleOf(target));
+    });
+    hold.resolve();
+    // The one on its way was read by the server already; what is asked for from now on is locked.
+    cards.clear();
+    holdParts.resolve();
+    await pass(1_000);
+    expect(asked.at(-1)).toContain(cardKey(first));
+    expect([first, second].map(titleOf)).toEqual(["locked", "locked"]);
+    expect([...seen]).not.toContain("Secret");
+    expect(board.choices(second)).toBeNull();
+  });
+
+  it("goes on showing a doc that was never listed while it is on the screen, and checks it", async () => {
+    const { board, cards, asked, titleOf } = setUp();
+    const linked = doc(1);
+    cards.set(cardKey(linked), docCard("doc", cardUuid(1), "Shared just now"));
+    board.docsChanged(listOf(2));
+    board.show([linked]);
+    await pass(restMs);
+    for (const listed of [listOf(2), listOf(2, 3)]) {
+      const count = asked.length;
+      board.docsChanged(listed);
+      expect(titleOf(linked)).toBe("Shared just now");
+      await pass(10);
+      expect(titleOf(linked)).toBe("Shared just now");
+      expect(asked).toHaveLength(count + 1);
+    }
+    board.show([]);
+    board.docsChanged(listOf(2));
+    expect(titleOf(linked)).toBe("loading");
+    board.show([linked]);
+    await pass(restMs);
+    expect(titleOf(linked)).toBe("Shared just now");
+  });
+
+  it("lets go of the messages off the screen once channels changed, and asks for those on it", async () => {
+    const { board, cards, asked, titleOf } = setUp();
+    for (const n of [5, 6]) {
+      cards.set(cardKey(message(n)), messageCard(channelId, cardUuid(n), "Hi"));
+    }
+    cards.set(cardKey(doc(1)), docCard("doc", cardUuid(1), "Plan"));
+    const [shown, off, plan] = [message(5), message(6), doc(1)];
+    board.show([shown, off, plan]);
+    await pass(restMs);
+    board.show([shown]);
+    board.messagesChanged({ channelIds: [channelId] });
+    expect(titleOf(off)).toBe("Dev Malhotra");
+    board.messagesChanged({ channelIds: null });
+    expect([shown, off, plan].map(titleOf)).toEqual(["Dev Malhotra", "loading", "Plan"]);
+    await pass(10);
+    expect(asked.at(-1)).toEqual([cardKey(shown)]);
+  });
+
+  it("does not say a card failed when main kept back an answer that changed on its way", async () => {
+    const { board, cards, state, titleOf } = setUp();
+    cards.set(cardKey(message(5)), messageCard(channelId, cardUuid(5), "Hi"));
+    const target = message(5);
+    board.show([target]);
+    await pass(restMs);
+    const hold = Promise.withResolvers<void>();
+    state.hold = hold.promise;
+    state.answer = "failed";
+    await pass(refreshMs);
+    state.answer = undefined;
+    await pass(10);
+    board.messagesChanged({ channelIds: null });
+    const seen = new Set<string>();
+    board.subscribe(() => seen.add(titleOf(target)));
+    hold.resolve();
+    await pass(1_000);
+    expect([...seen]).toEqual(["Dev Malhotra"]);
+  });
+});
+
 describe("a deck's or sheet's own contents", () => {
   it("are read one document at a time, every part of it together, after its card opened", async () => {
     const { board, cards, state, partsAsked, figureOf } = setUp();
@@ -333,7 +459,7 @@ describe("a deck's or sheet's own contents", () => {
         Date.parse("2026-12-01T12:00:00.000Z") + second * 1_000,
       ).toISOString();
       cards.set(`sheets ${cardUuid(1)}`, docCard("sheets", cardUuid(1), "Plan", { editedAt }));
-      board.docsChanged(new Map([[cardUuid(1), editedAt]]));
+      board.docsChanged(new Map([[cardUuid(1), listedDoc(editedAt)]]));
     };
     editAt(0);
     board.show([target]);
@@ -359,6 +485,50 @@ describe("a deck's or sheet's own contents", () => {
     await pass(30_000);
     expect(partsAsked).toHaveLength(1);
     state.parts = parts;
+    await pass(60_000);
+    expect(figureOf(target)).toBe("{}");
+  });
+});
+
+const failing = () => {
+  const board = setUp();
+  const target = sheet(1);
+  const { parts } = board.state;
+  board.cards.set(cardKey(target), docCard("sheets", cardUuid(1), "Plan"));
+  board.state.parts = () => ({ status: "failed" });
+  board.board.show([target]);
+  return { ...board, target, parts };
+};
+
+describe("a preview that failed", () => {
+  it("is tried again at once when the app is back online", async () => {
+    const { board, state, parts, partsAsked, figureOf, target } = failing();
+    await pass(restMs);
+    expect(figureOf(target)).toBe("note");
+    state.parts = parts;
+    board.messagesChanged({ channelIds: [channelId] });
+    await pass(1_000);
+    expect(partsAsked).toHaveLength(1);
+    board.messagesChanged({ channelIds: null });
+    await pass(10);
+    expect(figureOf(target)).toBe("{}");
+    expect(partsAsked).toHaveLength(2);
+  });
+
+  it("is tried again when it failed only after the app was back", async () => {
+    const { board, state, parts, partsAsked, figureOf, target } = failing();
+    const hold = Promise.withResolvers<void>();
+    state.holdParts = hold.promise;
+    await pass(restMs);
+    board.messagesChanged({ channelIds: null });
+    await pass(10);
+    hold.resolve();
+    await vi.waitFor(() => expect(partsAsked).toHaveLength(2));
+    expect(figureOf(target)).toBe("note");
+    state.parts = parts;
+    await pass(30_000);
+    // It failed once more, now with the app online: that waits as any other.
+    expect(partsAsked).toHaveLength(2);
     await pass(60_000);
     expect(figureOf(target)).toBe("{}");
   });
@@ -409,6 +579,25 @@ describe("an export", () => {
     expect(titleOf(sheet(7))).toBe("Numbers");
     board.releaseAll();
     expect(titleOf(doc(1))).toBe("loading");
+  });
+
+  it("asks once more for a card let go of while it was asked for", async () => {
+    const { board, cards, state, titleOf } = setUp();
+    cards.set(cardKey(doc(1)), docCard("doc", cardUuid(1), "Plan"));
+    board.docsChanged(new Map([[cardUuid(1), listedDoc()]]));
+    const hold = Promise.withResolvers<void>();
+    state.hold = hold.promise;
+    const target = doc(1);
+    const loaded = board.loadAll([target], {
+      signal: new AbortController().signal,
+      onProgress: () => undefined,
+    });
+    await pass(1);
+    board.docsChanged(new Map());
+    cards.clear();
+    hold.resolve();
+    await loaded;
+    expect(titleOf(target)).toBe("locked");
   });
 
   it("stops when it is given up", async () => {

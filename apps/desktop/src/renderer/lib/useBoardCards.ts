@@ -95,7 +95,7 @@ export function useBoardCards({
   const listed = workspace?.status === "loaded" && !workspace.fromCache ? workspace.docs : null;
   useEffect(() => {
     if (listed !== null) {
-      cards?.docsChanged(new Map(listed.map(({ id, editedAt }) => [id, editedAt])));
+      cards?.docsChanged(new Map(listed.map((doc) => [doc.id, doc])));
     }
   }, [cards, listed]);
 

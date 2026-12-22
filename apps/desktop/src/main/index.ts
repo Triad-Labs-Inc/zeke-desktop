@@ -528,7 +528,7 @@ const servicesLayer = (
   );
   // On top of `Live`, whose notices say when a card's message changed.
   const boardCards = BoardCards.layer({ serverAddress }).pipe(
-    Layer.provide([server, electronBoardCardsListener(appPageUrl())]),
+    Layer.provide([server, electronBoardCardsListener(appPageUrl()), docs]),
     Layer.provideMerge(workbookLayers),
   );
   const boardExport = BoardExport.layer(electronWorkbookSaveCopy);

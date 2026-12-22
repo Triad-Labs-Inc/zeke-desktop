@@ -40,14 +40,18 @@ export class CardPainter {
    * those off the screen too, whose next drawing may never come.
    */
   keepCurrent(contentOf: (id: string) => BoardCardContent | null): void {
-    for (const [id, { content, layout }] of this.#laid) {
+    for (const [id, { content }] of this.#laid) {
       const now = contentOf(id);
-      if (now === content) continue;
-      this.#laid.delete(id);
-      const was = layout.picture?.picture;
-      const isSame = now?.body.kind === "picture" && now.body.picture === was;
-      if (was !== undefined && !isSame) this.#pictures.forget(was);
+      if (now !== content) this.forget(id, now);
     }
+  }
+
+  /** Lets go of what was drawn of card `id`, but the picture that `next` still shows. */
+  forget(id: string, next: BoardCardContent | null = null): void {
+    const was = this.#laid.get(id)?.layout.picture?.picture;
+    this.#laid.delete(id);
+    const isSame = next?.body.kind === "picture" && next.body.picture === was;
+    if (was !== undefined && !isSame) this.#pictures.forget(was);
   }
 
   /** Lets go of everything drawn from what the cards showed. */
@@ -58,7 +62,7 @@ export class CardPainter {
 
   draw(id: string, box: WhiteboardBox, card: BoardCard, paint: Paint): void {
     const [, , width, height] = box;
-    if (card.status !== "ready") this.#laid.delete(id);
+    if (card.status !== "ready") this.forget(id);
     if (card.status === "locked" || card.status === "failed") {
       this.#drawWords(card.status, width, height, paint);
     } else if (card.status === "loading" || paint.zoom * titleSize < smallestTitle) {
@@ -79,6 +83,7 @@ export class CardPainter {
     const key = `${themeName} ${look} ${width} ${height}`;
     const known = this.#laid.get(id);
     if (known?.key === key && known.content === content) return known;
+    this.forget(id, content);
     const measure = this.#measure;
     const laid = cardLayout(content, width, height, { look, theme, themeName, measure });
     const layout: CardLayout = {
