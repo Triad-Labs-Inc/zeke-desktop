@@ -5,9 +5,14 @@ import {
   readWhiteboardFromYDoc,
 } from "@zeke/doc-format/whiteboardEditing";
 import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
-import type { WhiteboardBox, WhiteboardItem } from "@zeke/shared/whiteboard";
+import {
+  type WhiteboardBox,
+  type WhiteboardItem,
+  whiteboardMaxTextLength,
+} from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
 import { BoardController, type BoardControllerOptions } from "../src/boardController.ts";
+import { storedBytesOf } from "../src/fullness.ts";
 import type { PointerInput } from "../src/gestures.ts";
 import type { MeasureText } from "../src/textLayout.ts";
 
@@ -173,4 +178,31 @@ export const click = (
 ) => {
   controller.pointerDown(at(x, y, more));
   controller.pointerUp(at(x, y, more));
+};
+
+/** Stickies that take `bytes`, or hardly less, in the document the server keeps, with `items` among them. */
+export const filledBoard = (bytes: number, items: ReadonlyArray<NewWhiteboardItem> = []): Y.Doc => {
+  const long = whiteboardMaxTextLength;
+  const withLast = (count: number, last: number) =>
+    boardWith([
+      ...items,
+      ...Array.from({ length: count }, (_, i) =>
+        sticky(`fill${i}`, 0, 2_000, { text: "x".repeat(long) }),
+      ),
+      sticky("last", 0, 2_000, { text: "x".repeat(last) }),
+    ]);
+  let count = 0;
+  let last = 1_000;
+  for (let tries = 0; tries < 8; tries += 1) {
+    const ydoc = withLast(count, last);
+    const missing = bytes - storedBytesOf(ydoc);
+    if (missing >= 0 && missing < 50) return ydoc;
+    last += missing;
+    // What the last cannot hold goes into others, each a little larger than its text.
+    const more = Math.floor(last / (long + 100));
+    count += more;
+    last -= more * (long + 100);
+    last = Math.min(last, long);
+  }
+  throw new Error("The board could not be filled so far.");
 };

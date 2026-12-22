@@ -25,9 +25,21 @@ const changeCapacityBytes = docMaxEncodedBytes - 5_000;
 const weighAgainMs = 5_000;
 
 /**
- * Follows how large the board's document is. Weighing it means encoding all
- * of it, so between weighings the size of each edit is added instead, which
- * is always at least as much.
+ * The bytes the server would keep of `ydoc`. The window's own copy holds on
+ * to deleted content for undo, so by itself it only ever grows.
+ */
+export const storedBytesOf = (ydoc: Y.Doc): number => {
+  const stored = new Y.Doc({ gc: true });
+  Y.applyUpdate(stored, Y.encodeStateAsUpdate(ydoc));
+  const bytes = Y.encodeStateAsUpdate(stored).byteLength;
+  stored.destroy();
+  return bytes;
+};
+
+/**
+ * Follows how large the board's document is. Weighing it takes tens of
+ * milliseconds on a large board, so between weighings the size of each edit
+ * is added instead, which is always at least as much.
  */
 export class FullnessGauge {
   readonly #ydoc: Y.Doc;
@@ -35,6 +47,7 @@ export class FullnessGauge {
   readonly #onChange: () => void;
   #bytes: number;
   #edited = 0;
+  #weighedItems: number;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #told: BoardFullness;
 
@@ -42,7 +55,8 @@ export class FullnessGauge {
     this.#ydoc = ydoc;
     this.#countItems = countItems;
     this.#onChange = onChange;
-    this.#bytes = Y.encodeStateAsUpdate(ydoc).byteLength;
+    this.#bytes = storedBytesOf(ydoc);
+    this.#weighedItems = countItems();
     this.#told = this.#measure();
     ydoc.on("update", this.#onUpdate);
   }
@@ -84,7 +98,8 @@ export class FullnessGauge {
   #weigh() {
     clearTimeout(this.#timer);
     this.#timer = undefined;
-    this.#bytes = Y.encodeStateAsUpdate(this.#ydoc).byteLength;
+    this.#bytes = storedBytesOf(this.#ydoc);
+    this.#weighedItems = this.#countItems();
     this.#edited = 0;
     this.#tell(this.#measure());
   }
@@ -98,9 +113,13 @@ export class FullnessGauge {
   readonly #onUpdate = (update: Uint8Array) => {
     this.#edited += update.byteLength;
     const next = this.#measure();
+    // Room made by deleting shows only on the scale.
+    const mayHaveShrunk =
+      next.level === "full" ||
+      (next.level === "nearly-full" && this.#countItems() < this.#weighedItems);
     if (next.level === this.#told.level) {
       this.#tell(next);
-      return;
+      if (!mayHaveShrunk) return;
     }
     // The sum may be too high: a new level is told only once it is weighed.
     this.#timer ??= setTimeout(() => this.#weigh(), weighAgainMs);

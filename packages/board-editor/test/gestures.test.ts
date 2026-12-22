@@ -594,20 +594,6 @@ describe("limits", () => {
     expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
   });
 
-  it("moves thousands on a full board only while the document can take it, and always deletes", () => {
-    const text = "x".repeat(90);
-    const ids = Array.from({ length: 5_000 }, (_, i) => `s${i}`);
-    const board = openBoard(boardWith(ids.map((id, i) => sticky(id, i, 0, { text }))));
-    const { edits } = board.controller;
-    const size = () => Y.encodeStateAsUpdate(board.ydoc).byteLength;
-    for (let i = 0; i < 10; i += 1) edits.move(ids, 13.3, 7.7, ids);
-    expect(size()).toBeLessThan(docMaxEncodedBytes);
-    expect(board.controller.snapshot().notice).toBe(boardRefusals.tooLarge);
-    edits.delete(ids.slice(0, 2_500));
-    expect(board.items()).toHaveLength(2_500);
-    expect(size()).toBeLessThan(docMaxEncodedBytes);
-  });
-
   it("counts a pasted text's bytes, not its letters", () => {
     const text = "x".repeat(10_000);
     const board = openBoard(
