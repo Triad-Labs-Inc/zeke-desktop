@@ -74,7 +74,7 @@ export const boardCursorOf = (place: LocalPlace): DocBoardCursor => {
   };
 };
 
-const sameList = <T>(a: ReadonlyArray<T>, b: ReadonlyArray<T>) =>
+export const sameList = <T>(a: ReadonlyArray<T>, b: ReadonlyArray<T>) =>
   a.length === b.length && a.every((value, index) => value === b[index]);
 
 const sameCursor = (a: DocBoardCursor | null, b: DocBoardCursor | null): boolean => {

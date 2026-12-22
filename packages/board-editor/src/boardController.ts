@@ -407,8 +407,9 @@ export class BoardController {
   }
 
   setPeople(people: ReadonlyArray<BoardPerson>): void {
+    const carried = this.people.shifts().length > 0;
     this.people.setPeople(people, this.#now());
-    this.#onRedraw(this.people.shifts().length > 0);
+    this.#onRedraw(carried || this.people.shifts().length > 0);
   }
 
   setLook(look: WhiteboardLook): void {

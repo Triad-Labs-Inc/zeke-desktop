@@ -112,10 +112,11 @@ const person = (cursor: DocBoardCursor) => ({
 
 /** Someone else's window on a copy of a board, and this window's clock. */
 const watch = (options: { reduced?: boolean } = {}) => {
+  const onRedraw = vi.fn<(scene: boolean) => void>();
   let now = 0;
   const theirs = boardWith([sticky("a", 100, 100), sticky("b", 300, 100)]);
   const { other: mine, sync } = copyOf(theirs);
-  const board: TestBoard = openBoard(mine, { now: () => now });
+  const board: TestBoard = openBoard(mine, { now: () => now, onRedraw });
   board.controller.setReducedMotion(options.reduced === true);
   const shownAt = (id: string) => {
     const box = board.controller.placement().boxes.get(id) ?? board.box(id)!;
@@ -123,6 +124,7 @@ const watch = (options: { reduced?: boolean } = {}) => {
   };
   return {
     board,
+    onRedraw,
     theirs,
     sync,
     shownAt,
@@ -240,6 +242,42 @@ describe("someone else's drag", () => {
     pass(1_000);
     expect(shownAt("a")).toEqual([100, 100]);
   });
+
+  it("is drawn back in its place at once for less motion when they leave", () => {
+    const { say, pass, shownAt, board, onRedraw } = watch({ reduced: true });
+    say(dragBy(100));
+    pass(16);
+    onRedraw.mockClear();
+    board.controller.setPeople([]);
+    expect(shownAt("a")).toEqual([100, 100]);
+    expect(onRedraw).toHaveBeenCalledWith(true);
+  });
+
+  it("lets go of one item and takes up another when what they hold changes", () => {
+    const { say, pass, shownAt } = watch();
+    say(dragBy(100));
+    pass(500);
+    say({ itemIds: ["b"], drag: { dx: 0, dy: 60 } });
+    expect(shownAt("a")).toEqual([200, 100]);
+    expect(shownAt("b")).toEqual([300, 100]);
+    pass(600);
+    expect(shownAt("a")).toEqual([100, 100]);
+    expect(shownAt("b")).toEqual([300, 160]);
+  });
+
+  it("carries an item on without a jump when another joins it", () => {
+    const { say, pass, shownAt, theirs, sync } = watch();
+    say(dragBy(100));
+    pass(500);
+    say({ itemIds: ["a", "b"], drag: { dx: 100, dy: 0 } });
+    for (const [x] of pass(600)) expect(x).toBe(200);
+    expect(shownAt("b")).toEqual([400, 100]);
+    moveWhiteboardItems(theirs, ["a"], 100, 0);
+    sync();
+    say({ itemIds: ["a"], drag: { dx: 100, dy: 0 } });
+    for (const [x] of pass(600)) expect(x).toBe(200);
+    expect(shownAt("b")).toEqual([300, 100]);
+  });
 });
 
 const strokeOf = (board: TestBoard) => board.controller.people.shown()[0]?.stroke ?? null;
@@ -263,6 +301,19 @@ describe("someone else's pointer and stroke", () => {
     say({});
     expect(board.controller.showPerson("priya")).toBe(false);
     expect(board.controller.showPerson("nobody")).toBe(false);
+  });
+
+  it("never moves a pointer backwards, whichever clock a frame goes by", () => {
+    const { say, board } = watch();
+    const xAt = (now: number) => {
+      board.controller.advance(now);
+      return board.controller.people.shown()[0]!.pointer![0];
+    };
+    say({ pointer: { x: 0, y: 0 } });
+    say({ pointer: { x: 100, y: 0 } });
+    const before = xAt(1_000);
+    expect(xAt(990)).toBe(before);
+    expect(xAt(1_006)).toBeGreaterThan(before);
   });
 
   it("holds a finished stroke until the saved one is there", () => {

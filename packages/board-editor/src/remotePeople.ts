@@ -7,7 +7,8 @@ import {
   type WhiteboardPoint,
 } from "@zeke/shared/whiteboard";
 import type { BoardItemChange, BoardModel } from "./boardModel.ts";
-import { type Bounds, boundsOfBox, boundsOfPoints, grown, holdsBounds } from "./geometry.ts";
+import { type Bounds, boundsOfBox, boundsOfPoints, clamp, grown, holdsBounds } from "./geometry.ts";
+import { sameList } from "./localCursor.ts";
 import { type Shift, withFrameContents } from "./placement.ts";
 import { pointsOfCursorStroke, strokeStart } from "./penStroke.ts";
 
@@ -46,6 +47,8 @@ export const landingWaitMs = 900;
 const earlyEditMs = 1_500;
 
 interface Drag {
+  /** The items the cursor named when it was picked up; `items` has what lies in their frames too. */
+  readonly itemIds: ReadonlyArray<string>;
   /** Each item, and whether the edit that ends the drag has arrived for it. */
   readonly items: Map<string, { landed: boolean }>;
   /** Where the drag is, and where it is shown. */
@@ -167,7 +170,15 @@ export class RemotePeople {
       this.#letGo(here.drag);
       here.drag = null;
     }
-    here.drag ??= this.#pickUp(itemIds, drag, now);
+    if (here.drag === null) {
+      here.drag = this.#pickUp(itemIds, drag, now);
+    } else if (!sameList(here.drag.itemIds, itemIds)) {
+      const { items: before } = here.drag;
+      // An item in both goes on without a jump: it eases out of the old drag as it does into the new.
+      this.#letGo(here.drag);
+      here.drag = this.#pickUp(itemIds, drag, now);
+      for (const [id, item] of here.drag.items) item.landed ||= before.get(id)?.landed === true;
+    }
     here.drag.dx = drag.dx;
     here.drag.dy = drag.dy;
   }
@@ -188,7 +199,7 @@ export class RemotePeople {
         Math.hypot(drag.dx - early.dx, drag.dy - early.dy) < Math.hypot(drag.dx, drag.dy) / 2;
       items.set(id, { landed });
     }
-    return { items, dx: 0, dy: 0, shownX: 0, shownY: 0, endedAt: null };
+    return { itemIds, items, dx: 0, dy: 0, shownX: 0, shownY: 0, endedAt: null };
   }
 
   /** Nothing holds these items any longer: they ease back to where the document has them. */
@@ -275,7 +286,8 @@ export class RemotePeople {
 
   /** Moves everything shown toward where it is; whether there is more to do. */
   advance(now: number): boolean {
-    const elapsed = this.#lastFrame === null ? 16 : Math.min(100, now - this.#lastFrame);
+    // A frame's time can lie before the moment a redraw outside of frames took from the clock.
+    const elapsed = this.#lastFrame === null ? 16 : clamp(now - this.#lastFrame, 0, 100);
     const share = this.reducedMotion ? 1 : 1 - Math.exp(-elapsed / easingMs);
     let moving = false;
     const ease = (shown: number, target: number) => {
