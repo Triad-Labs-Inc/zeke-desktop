@@ -238,7 +238,7 @@ const guideDocument: StudioDocumentOpsService["guideDocument"] = (rawRequest) =>
     return Effect.succeed(
       failDocOp(
         "invalid_payload",
-        'Document guide requires kind: "slides" or "sheets". Prose docs (.doc.json) are user-edited only.',
+        'Document guide requires kind: "slides" or "sheets". Prose docs (.doc.json) and whiteboards (.board.json) are user-edited only.',
       ),
     );
   }
