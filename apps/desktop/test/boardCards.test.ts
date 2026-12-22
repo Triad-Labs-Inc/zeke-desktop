@@ -131,9 +131,9 @@ const run = <A, E>(
             liveWorld,
           ),
         ),
+        Layer.provideMerge(Logger.layer([collectLogs])),
       ),
     ),
-    Effect.provide(Logger.layer([collectLogs])),
     Effect.provideService(Random.Random, middleRandom),
   );
 };
