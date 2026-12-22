@@ -12,7 +12,7 @@ import {
   type WhiteboardPenPoint,
   type WhiteboardPoint,
 } from "@zeke/shared/whiteboard";
-import { clamp, clampCoordinate } from "./geometry.ts";
+import { clamp, clampCoordinate, finiteOr } from "./geometry.ts";
 
 /** What this person is doing on the board, before it is cut to what a cursor carries. */
 export interface LocalPlace {
@@ -38,7 +38,7 @@ const strokeOf = (stroke: NonNullable<LocalPlace["stroke"]>): DocBoardCursorStro
     maxPoints: docMaxCursorStrokePoints,
   }).flatMap(([x, y]) => [quarter(clampCoordinate(x)), quarter(clampCoordinate(y))]),
   color: stroke.color,
-  width: clamp(stroke.width, 0.25, whiteboardMaxPenWidth),
+  width: clamp(finiteOr(stroke.width, 0.25), 0.25, whiteboardMaxPenWidth),
 });
 
 const firstOf = (ids: Iterable<string>): ReadonlyArray<string> => {
@@ -67,8 +67,8 @@ export const boardCursorOf = (place: LocalPlace): DocBoardCursor => {
       place.drag === null
         ? null
         : {
-            dx: quarter(clamp(place.drag.dx, -furthest, furthest)),
-            dy: quarter(clamp(place.drag.dy, -furthest, furthest)),
+            dx: quarter(clamp(finiteOr(place.drag.dx, 0), -furthest, furthest)),
+            dy: quarter(clamp(finiteOr(place.drag.dy, 0), -furthest, furthest)),
           },
     stroke: stroke === null || stroke.points.length < 2 ? null : stroke,
   };

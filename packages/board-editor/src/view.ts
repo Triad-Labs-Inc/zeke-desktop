@@ -1,5 +1,5 @@
 import { whiteboardMaxCoordinate, type WhiteboardPoint } from "@zeke/shared/whiteboard";
-import { type Bounds, clamp } from "./geometry.ts";
+import { type Bounds, clamp, finiteOr } from "./geometry.ts";
 
 /**
  * Where the window looks at the board: the board point in its top left
@@ -51,10 +51,15 @@ const held = ({ x, y, zoom }: BoardView): BoardView => ({
 
 /** `view` moved by screen pixels, as scrolling by them does. */
 export const pannedBy = (view: BoardView, dx: number, dy: number): BoardView =>
-  held({ ...view, x: view.x + dx / view.zoom, y: view.y + dy / view.zoom });
+  held({
+    ...view,
+    x: view.x + finiteOr(dx, 0) / view.zoom,
+    y: view.y + finiteOr(dy, 0) / view.zoom,
+  });
 
 /** `view` zoomed to `zoom`, the board point under the screen point `at` staying there. */
 export const zoomedTo = (view: BoardView, at: WhiteboardPoint, zoom: number): BoardView => {
+  if (![...at, zoom].every(Number.isFinite)) return view;
   const next = clamp(zoom, minZoom, maxZoom);
   const [x, y] = toBoard(view, at);
   return held({ x: x - at[0] / next, y: y - at[1] / next, zoom: next });
@@ -62,7 +67,7 @@ export const zoomedTo = (view: BoardView, at: WhiteboardPoint, zoom: number): Bo
 
 /** How much one wheel step of a pinch (or ctrl and the wheel) zooms. */
 export const wheelZoomFactor = (deltaY: number): number =>
-  Math.exp(-clamp(deltaY, -60, 60) * 0.0095);
+  Math.exp(-clamp(finiteOr(deltaY, 0), -60, 60) * 0.0095);
 
 export const viewCentredOn = ([x, y]: WhiteboardPoint, size: ScreenSize, zoom: number): BoardView =>
   held({ x: x - size.width / 2 / zoom, y: y - size.height / 2 / zoom, zoom });

@@ -8,6 +8,7 @@ import {
   viewDuring,
   viewRevealing,
   viewShowing,
+  wheelZoomFactor,
   zoomedTo,
 } from "../src/view.ts";
 
@@ -34,6 +35,15 @@ describe("the view", () => {
     expect(zoomedTo(view, [0, 0], 1_000).zoom).toBe(maxZoom);
     expect(zoomedTo(view, [0, 0], 0).zoom).toBe(minZoom);
     expect(pannedBy(view, 1e12, -1e12)).toMatchObject({ x: 1_000_000, y: -1_000_000 });
+  });
+
+  it("stays as it was when told to go nowhere that is a number", () => {
+    const view = { x: 10, y: 20, zoom: 2 };
+    expect(pannedBy(view, Number.NaN, 4)).toEqual({ x: 10, y: 22, zoom: 2 });
+    expect(pannedBy(view, 4, Number.NaN)).toEqual({ x: 12, y: 20, zoom: 2 });
+    expect(zoomedTo(view, [0, 0], Number.NaN)).toEqual(view);
+    expect(zoomedTo(view, [Number.NaN, 0], 1)).toEqual(view);
+    expect(wheelZoomFactor(Number.NaN)).toBe(1);
   });
 
   it("shows everything, clear of the tools, and never larger than life", () => {

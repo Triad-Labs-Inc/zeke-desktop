@@ -15,8 +15,12 @@ export interface Bounds {
 export const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
 
+/** `value`, or `fallback` for NaN and the infinities; {@link clamp} lets NaN through. */
+export const finiteOr = (value: number, fallback: number): number =>
+  Number.isFinite(value) ? value : fallback;
+
 export const clampCoordinate = (value: number): number =>
-  Number.isFinite(value) ? clamp(value, -whiteboardMaxCoordinate, whiteboardMaxCoordinate) : 0;
+  clamp(finiteOr(value, 0), -whiteboardMaxCoordinate, whiteboardMaxCoordinate);
 
 export const boundsOfBox = ([x, y, width, height]: WhiteboardBox): Bounds => ({
   left: x,

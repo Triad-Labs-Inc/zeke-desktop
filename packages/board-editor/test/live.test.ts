@@ -41,6 +41,25 @@ describe("this window's cursor", () => {
     expect(new TextEncoder().encode(JSON.stringify(cursor)).byteLength).toBeLessThan(8_192);
   });
 
+  it("is one the others take when a place could not be worked out", () => {
+    const cursor = boardCursorOf({
+      pointer: [Number.NaN, Number.NaN],
+      selected: [],
+      drag: { dx: Number.NaN, dy: Number.NaN },
+      stroke: {
+        points: [
+          [0, 0, 0.5],
+          [10, 10, 0.5],
+        ],
+        color: "ink",
+        width: Number.NaN,
+      },
+    });
+    expect(isDocBoardCursor(cursor)).toBe(true);
+    expect(cursor.drag).toEqual({ dx: 0, dy: 0 });
+    expect(cursor.stroke!.width).toBeGreaterThan(0);
+  });
+
   it("goes out between ten and fifteen times a second, ending on the last place", () => {
     const sent: Array<{ at: number; cursor: DocBoardCursor | null }> = [];
     const cursor = new LocalCursor((next) => sent.push({ at: Date.now(), cursor: next }));
