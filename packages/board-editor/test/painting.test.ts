@@ -33,6 +33,11 @@ const paintable = (
   };
 };
 
+const notes = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    sticky(`s${index}`, (index % 10) * 110, Math.floor(index / 10) * 110, { text: "Note" }),
+  );
+
 const priya = (x: number) => ({
   id: "p",
   name: "Priya",
@@ -100,10 +105,6 @@ describe("drawing the board", () => {
   });
 
   it("draws many items roughly while the zoom moves, and sharp again once it rests", () => {
-    const notes = (count: number) =>
-      Array.from({ length: count }, (_, index) =>
-        sticky(`s${index}`, (index % 10) * 110, Math.floor(index / 10) * 110, { text: "Note" }),
-      );
     const { controller, draw, scene } = paintable(notes(40));
     controller.setView({ x: 0, y: 0, zoom: 0.4 });
     expect(draw(2)).toBe(false);
