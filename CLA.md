@@ -2,7 +2,7 @@
 
 Thank you for contributing to Zeke Desktop.
 
-To keep Zeke Desktop available under the GNU Affero General Public License v3.0 ([LICENSE](LICENSE)) while allowing Triad Labs, Inc. ("Triad Labs") to offer commercial and enterprise licenses for the same codebase, every external contributor grants the permissions below when submitting a contribution (such as a pull request, patch, or commit) to this repository.
+To ensure clear copyright and patent permissions for Zeke Desktop under the MIT License ([LICENSE](LICENSE)) and allow Triad Labs, Inc. ("Triad Labs") to distribute and license the codebase across open-source and commercial offerings, every external contributor grants the permissions below when submitting a contribution (such as a pull request, patch, or commit) to this repository.
 
 ## 1. You Keep Ownership
 
@@ -10,7 +10,7 @@ You retain full copyright ownership of your contributions. This agreement grants
 
 ## 2. Copyright License
 
-You grant Triad Labs and recipients of software distributed by Triad Labs a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute your contributions and such derivative works under any license, including open-source licenses (such as AGPL-3.0) and commercial licenses.
+You grant Triad Labs and recipients of software distributed by Triad Labs a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense, and distribute your contributions and such derivative works under any license, including open-source licenses (such as MIT) and commercial licenses.
 
 ## 3. Patent License
 

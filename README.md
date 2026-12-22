@@ -51,7 +51,7 @@ pnpm --filter @zeke/mobile start    # Expo dev server (or `ios` / `android` for 
 
 ## License & Contributing
 
-- **Code license:** GNU Affero General Public License v3.0 — see [LICENSE](LICENSE). For commercial or white-label licensing, contact `founders@triadlabs.ai`.
+- **Code license:** MIT License — see [LICENSE](LICENSE). For trademark permission or other licensing questions, contact `founders@triadlabs.ai`.
 - **Trademarks:** The Zeke name, logo, and brand assets are reserved — see [TRADEMARK.md](TRADEMARK.md).
 - **Contributions:** External contributions are covered by our Contributor License Agreement — see [CLA.md](CLA.md).
 - **Security:** Please report vulnerabilities privately — see [SECURITY.md](SECURITY.md).
