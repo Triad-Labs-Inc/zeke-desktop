@@ -497,7 +497,7 @@ const servicesLayer = (
   const docSync = DocSync.layer({ serverAddress }).pipe(
     Layer.provide([
       server,
-      // A rescue copy keeps the deck pictures held here (`deckRescuePictures.ts`).
+      // A rescue copy keeps the pictures held here (`rescuePictures.ts`).
       docMediaPictures,
       DocSocket.layerWith(openNetWebSocket),
       electronDocSyncListener(appPageUrl()),
