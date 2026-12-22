@@ -348,8 +348,9 @@ export class BoardCards {
   messagesChanged({ channelIds }: Pick<BoardCardsChangedEvent, "channelIds">): void {
     if (channelIds === null) {
       this.#catchUps += 1;
-      for (const entry of this.#entries.values()) {
-        if (entry.source.kind === "message" && !this.#isWanted(entry)) this.#drop(entry);
+      // One dropped may start over, at the end of the entries.
+      for (const entry of Array.from(this.#entries.values())) {
+        if (entry.source.kind === "message" && !this.#isAskedAnew(entry)) this.#drop(entry);
         else if (hasFailedParts(entry)) entry.readsAgainAt = 0;
       }
       this.#tell();
@@ -374,7 +375,7 @@ export class BoardCards {
       const { source, answer } = entry;
       if (source.kind === "message" || docs.has(source.docId)) continue;
       const wasListed = before?.has(source.docId) === true;
-      if (!wasListed && (isLocked(answer) || this.#isWanted(entry))) continue;
+      if (!wasListed && (isLocked(answer) || this.#isAskedAnew(entry))) continue;
       this.#drop(entry);
       hasDropped = true;
     }
@@ -386,6 +387,14 @@ export class BoardCards {
       if (edit === null || listed === undefined) return (edit === null) !== (listed === undefined);
       return listed.title !== titleOf(answer) || Date.parse(listed.editedAt) > Date.parse(edit);
     });
+  }
+
+  /**
+   * Whether a change is answered by asking again while the old answer shows.
+   * Not so for an export, which draws what it holds and asks for nothing anew.
+   */
+  #isAskedAnew({ key }: Entry): boolean {
+    return this.#near.has(key) && !this.#held.has(key);
   }
 
   #isWanted({ key }: Entry): boolean {
@@ -490,6 +499,7 @@ export class BoardCards {
     const load = this.#asking.then(async () => {
       if (this.#isClosed) return;
       const dueBefore = entries.map(({ dueAt }) => dueAt);
+      const listedBefore = this.#listed;
       const answers = await zeke
         .loadBoardCards({ accountId, workspaceId, sources: entries.map(({ source }) => source) })
         .catch((): ReadonlyArray<BoardCardAnswer> => []);
@@ -501,11 +511,23 @@ export class BoardCards {
         // Main keeps back an answer that something changed under. An export has to know of it.
         const isKeptBack = isHeardSince && answer.status === "failed" && !this.#held.has(entry.key);
         if (!isKeptBack) this.#settle(entry, answer, isHeardSince);
+        // Read before a list that lacks it: the list may be the later word.
+        if (this.#listed !== listedBefore && this.#isShownUnlisted(entry))
+          entry.dueAt = this.#now();
       });
       this.#tell();
     });
     this.#asking = load;
     return load;
+  }
+
+  #isShownUnlisted({ source, answer }: Entry): boolean {
+    return (
+      source.kind !== "message" &&
+      editOf(answer) !== null &&
+      this.#listed !== null &&
+      !this.#listed.has(source.docId)
+    );
   }
 
   #settle(entry: Entry, answer: BoardCardAnswer, isHeardSince: boolean) {

@@ -313,6 +313,28 @@ describe("what a whiteboard's cards show", () => {
     ),
   );
 
+  it.live("locks every card once a document's own read says the workspace is gone", () =>
+    run(({ routes, server, engine }) =>
+      Effect.gen(function* () {
+        routes.add(docCard("doc", cardUuid(2), secret));
+        yield* load(engine, [doc(2)]);
+        routes.isMember = false;
+        const cards = yield* BoardCards;
+        const parts = yield* cards.loadParts({
+          accountId: ada.id,
+          workspaceId: engine,
+          viewId,
+          docId: cardUuid(1),
+          kind: "sheets",
+          parts: [{}],
+        });
+        assert.strictEqual(parts.status, "locked");
+        server.mode = "down";
+        assert.deepStrictEqual(yield* load(engine, [doc(2)]), [{ status: "failed" }]);
+      }),
+    ),
+  );
+
   it.live("forgets a doc that left the docs list before it is asked for again", () =>
     run(({ routes, server, engine, other, listDocs }) =>
       Effect.gen(function* () {

@@ -201,6 +201,12 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
       for (const key of asking.keys()) if (isMessageKey(key)) asking.delete(key);
     };
 
+    /** Forgets everything, what is on its way too: the session or the workspace is gone. */
+    const forgetAll = ({ answers, asking }: Held) => {
+      answers.clear();
+      asking.clear();
+    };
+
     /** Forgets the docs `docIds` lacks. One asked for since is let answer unless it was listed before. */
     const docsListed = (of: Held, docIds: ReadonlySet<string>) => {
       const before = of.listed;
@@ -237,7 +243,7 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
             return sources.map((source) => lastAnswer(of, keyOf(source)));
           }
           for (const source of sources) of.answers.delete(keyOf(source));
-          if (failure instanceof NotSignedIn || endsAccess(failure)) of.answers.clear();
+          if (failure instanceof NotSignedIn || endsAccess(failure)) forgetAll(of);
           if (failure instanceof NotSignedIn) yield* checkToken;
           return endsAccess(failure)
             ? sources.map((): BoardCardAnswer => ({ status: "current", card: lockedCard }))
@@ -351,9 +357,13 @@ const makeBoardCards = (settings: { readonly serverAddress: string | undefined }
           yield* Effect.logWarning(
             `Loading a whiteboard card's document failed: ${describeFailure(state.failure)}`,
           );
+          const key = keyOf({ kind, docId });
+          // An answer on its way was read before this: it must not undo it.
+          if (state.failure instanceof DocNotFound) of.asking.delete(key);
+          else if (state.failure instanceof NotSignedIn || endsAccess(state.failure)) forgetAll(of);
           if (state.failure instanceof NotSignedIn) yield* checkToken;
           if (!endsAccess(state.failure)) return failed;
-          keep(of, keyOf({ kind, docId }), lockedCard);
+          keep(of, key, lockedCard);
           return locked;
         });
         return yield* Effect.raceFirst(

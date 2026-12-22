@@ -387,6 +387,23 @@ describe("what someone may have lost", () => {
     expect(titleOf(linked)).toBe("Shared just now");
   });
 
+  it("asks once more for a doc read before a list without it, and then believes the answer", async () => {
+    const { board, cards, asked, state, titleOf } = setUp();
+    cards.set(cardKey(doc(1)), docCard("doc", cardUuid(1), "Plan"));
+    const hold = Promise.withResolvers<void>();
+    state.hold = hold.promise;
+    board.show([doc(1)]);
+    await pass(restMs);
+    cards.clear();
+    board.docsChanged(listOf(2));
+    hold.resolve();
+    await pass(10);
+    expect(titleOf(doc(1))).toBe("locked");
+    expect(asked).toHaveLength(2);
+    await pass(5_000);
+    expect(asked).toHaveLength(2);
+  });
+
   it("lets go of the messages off the screen once channels changed, and asks for those on it", async () => {
     const { board, cards, asked, titleOf } = setUp();
     for (const n of [5, 6]) {
@@ -599,6 +616,29 @@ describe("an export", () => {
     await loaded;
     expect(titleOf(target)).toBe("locked");
   });
+
+  it.each(["on the screen", "off it"])(
+    "does not draw a message %s whose channels changed before the export is drawn",
+    async (where) => {
+      const { board, cards, titleOf } = setUp();
+      const [lost, unlisted] = [message(5), doc(1)];
+      cards.set(cardKey(lost), messageCard(channelId, cardUuid(5), "Hi"));
+      cards.set(cardKey(unlisted), docCard("doc", cardUuid(1), "Plan"));
+      board.docsChanged(listOf(2));
+      if (where === "on the screen") board.show([lost, unlisted]);
+      await pass(restMs);
+      const loaded = board.loadAll([lost, unlisted], {
+        signal: new AbortController().signal,
+        onProgress: () => undefined,
+      });
+      await pass(1);
+      await loaded;
+      expect([lost, unlisted].map(titleOf)).toEqual(["Dev Malhotra", "Plan"]);
+      board.messagesChanged({ channelIds: null });
+      board.docsChanged(listOf(3));
+      expect([lost, unlisted].map(titleOf)).toEqual(["loading", "loading"]);
+    },
+  );
 
   it("stops when it is given up", async () => {
     const { board, asked } = setUp();
