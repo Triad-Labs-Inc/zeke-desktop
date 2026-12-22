@@ -156,6 +156,20 @@ export class BoardEdits {
     return true;
   }
 
+  /** Whether the person may add `items` and the board has room for them; says why when it is full. */
+  allowsAdding(items: ReadonlyArray<NewWhiteboardItem>): boolean {
+    if (!this.#rules.canEdit()) return false;
+    if (this.#model.storedCount + items.length > whiteboardMaxItems) {
+      this.#rules.refuse(boardRefusals.tooManyItems);
+      return false;
+    }
+    if (!this.#rules.hasRoom(roughSize(items))) {
+      this.#rules.refuse(boardRefusals.tooLarge);
+      return false;
+    }
+    return true;
+  }
+
   /**
    * Adds items in front of everything, and answers their ids; `null` when
    * the board has no room or the person may not edit.
@@ -167,15 +181,7 @@ export class BoardEdits {
       readonly fitText?: boolean;
     } = {},
   ): ReadonlyArray<string> | null {
-    if (!this.#rules.canEdit()) return null;
-    if (this.#model.storedCount + items.length > whiteboardMaxItems) {
-      this.#rules.refuse(boardRefusals.tooManyItems);
-      return null;
-    }
-    if (!this.#rules.hasRoom(roughSize(items))) {
-      this.#rules.refuse(boardRefusals.tooLarge);
-      return null;
-    }
+    if (!this.allowsAdding(items)) return null;
     let ids: ReadonlyArray<string> | null = null;
     this.#step(() => {
       ids = addWhiteboardItems(this.#ydoc, items, undoable);

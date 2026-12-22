@@ -59,6 +59,9 @@ const lineScroll = 16;
 /** Stands in where the page cannot draw, and so not measure. */
 const estimate: MeasureText = (text, font) => text.length * (0.55 + font.spacing);
 
+/** Stands for a picture not stored yet, to ask whether the board has room for one. */
+const unplacedPicture = { type: "picture", box: [0, 0, 1, 1], assetId: "" } as const;
+
 const pictureTypes = /^image\/(png|jpeg|gif|webp)$/;
 
 /** Whether a key pressed on `target` is that control's own. */
@@ -186,15 +189,19 @@ export class BoardStage {
     const [x, y] = at ?? controller.placeForNew();
     let placed = 0;
     for (const file of files) {
+      // An upload whose picture cannot be placed would stay in the host's storage unused.
+      if (this.#stop.signal.aborted || !controller.canEdit) return;
       if (!pictureTypes.test(file.type)) {
         controller.notify("A board takes PNG, JPEG, GIF and WebP pictures.");
         continue;
       }
+      if (!controller.edits.allowsAdding([unplacedPicture])) return;
       controller.announce("Adding a picture");
       let picture;
       try {
         picture = await host.upload(file);
       } catch {
+        if (this.#stop.signal.aborted) return;
         controller.notify("The picture could not be added. Try again.");
         continue;
       }
