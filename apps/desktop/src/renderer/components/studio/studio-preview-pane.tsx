@@ -265,6 +265,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         <StudioSheetsViewer
           key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
           fileId={readyPayload.fileId}
+          scope={scope}
           versionId={readyPayload.versionId}
           versionNumber={readyPayload.versionNumber}
           workbook={readyPayload.workbook}

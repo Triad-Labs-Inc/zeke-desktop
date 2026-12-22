@@ -20,6 +20,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { StudioSheetsViewer } from "../src/renderer/components/studio/studio-sheets-viewer.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import {
+  pendingDocSaveCountForTests,
+  resetPendingDocSavesForTests,
+} from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import type {
   StudioDocumentIpcAnswer,
   StudioLibraryFileSheetsPreviewPayload,
@@ -33,6 +37,7 @@ const scopeA: StudioScope = { accountId: "acct-a", workspaceId: "ws-a" };
 afterEach(() => {
   cleanup();
   studioStore.getState().actions.resetForTests();
+  resetPendingDocSavesForTests();
 });
 
 const formatTestNumber = (value: number, numberFormat: string | undefined): string => {
@@ -336,6 +341,25 @@ const getCell = (ref: string): HTMLElement => {
   return el;
 };
 
+/** Three edits, the first still on its way as the app moves to another workspace. */
+const editThenMoveOn = async () => {
+  const sheet = await setupRealSheetsPreview();
+  render(<StudioPreviewPane />);
+  const release = sheet.gateNextPatch();
+  const grid = screen.getByRole("grid", { name: "Spreadsheet Budget" });
+  for (const value of ["7", "8", "9"]) {
+    fireEvent.keyDown(grid, { key: value });
+    fireEvent.keyDown(screen.getByTestId("sheet-cell-editor"), { key: "Enter" });
+  }
+  await waitFor(() => expect(sheet.getPatchCalls()).toBe(1));
+  act(() => studioStore.getState().actions.setScope({ ...scopeA, workspaceId: "ws-b" }));
+  release();
+  await waitFor(() => expect(sheet.zeke.askToSaveStudioEdits()).toBeNull());
+  expect(sheet.getPatchCalls()).toBe(1);
+  expect(pendingDocSaveCountForTests()).toBe(1);
+  return sheet;
+};
+
 describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
   it("loads a .sheets.json preview, edits via cell typing & formula bar without double-committing, recalculates, and updates live bound SVG chart", async () => {
     const { getPatchCalls } = await setupRealSheetsPreview();
@@ -404,6 +428,45 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
       A2: { input: "8" },
     });
     await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
+  }, 15_000);
+
+  it("saves in its own workspace only, what was queued as the app moved on once it is back", async () => {
+    const { zeke, getWorkbook } = await editThenMoveOn();
+    act(() => studioStore.getState().actions.setScope(scopeA));
+    await waitFor(() =>
+      expect(getWorkbook().sheets[0]!.cells).toMatchObject({
+        A1: { input: "7" },
+        A2: { input: "8" },
+        A3: { input: "9" },
+      }),
+    );
+    const patches = zeke.studioCalls.filter((call) => call.name === "patchStudioDocument");
+    expect(patches.map((call) => call.args[0])).toMatchObject([
+      { expectedScope: scopeA },
+      { expectedScope: scopeA },
+    ]);
+  }, 15_000);
+
+  it("says so when what was queued as the app moved on can no longer be saved", async () => {
+    const { applyPatch, fileId, getWorkbook } = await editThenMoveOn();
+    await applyPatch({
+      fileId,
+      expectedBaseVersionNumber: 2,
+      ops: [
+        {
+          op: "replace_body",
+          body: {
+            sheetOps: [
+              { op: "set_cells", sheetId: "sheet-budget", cells: { A2: { input: "Theirs" } } },
+            ],
+          },
+        },
+      ],
+    });
+    vi.spyOn(console, "error").mockImplementationOnce(() => undefined);
+    act(() => studioStore.getState().actions.setScope(scopeA));
+    await waitFor(() => expect(studioStore.getState().actionError).toContain("could not be saved"));
+    expect(getWorkbook().sheets[0]!.cells["A2"]).toMatchObject({ input: "Theirs" });
   }, 15_000);
 
   it("handles real IME composition without prematurely committing on Enter while composing", async () => {

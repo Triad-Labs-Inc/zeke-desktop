@@ -1,11 +1,6 @@
 import type { StudioScope } from "@zeke/shared";
-import type { StudioDocumentPatchRequest } from "@zeke/shared/studioDocumentContracts";
 import { memo, type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type {
-  StudioDocumentIpcAnswer,
-  StudioDocumentPatchResult,
-  StudioLibraryFileSlidesPreviewPayload,
-} from "../../../studioIpc.ts";
+import type { StudioLibraryFileSlidesPreviewPayload } from "../../../studioIpc.ts";
 import {
   chartsOutsideDeck,
   createStudioSlidesSession,
@@ -13,7 +8,11 @@ import {
 } from "../../lib/studioSlidesSession.ts";
 import type { SlidesPresenterZekeApi } from "../../../slidesPresenterIpc.ts";
 import type { StudioStoreActions } from "../../lib/studioStoreTypes.ts";
-import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "../../lib/studioWorkspaceSwitch.ts";
+import {
+  patchInOpeningScope,
+  saveBeforeWorkspaceSwitch,
+  waitForClosingSave,
+} from "../../lib/studioWorkspaceSwitch.ts";
 import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { useReloadForMissingPreviews } from "../../lib/useReloadForMissingPreviews.ts";
 import { createWindowSlidesOutput } from "../../lib/windowSlidesOutput.ts";
@@ -32,9 +31,7 @@ export interface StudioSlidesDocumentProps {
   readonly payload: StudioLibraryFileSlidesPreviewPayload;
   readonly title: string;
   readonly menuGroups: ReadonlyArray<SlidesEditorMenuGroup>;
-  readonly onPatchDocument: (
-    request: StudioDocumentPatchRequest,
-  ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly onPatchDocument: StudioStoreActions["patchDocument"];
   readonly onRefreshLatest: () => Promise<void>;
   readonly onImportImage: StudioStoreActions["importSlidesImage"];
   /** The window's presenter view calls, if it has them. */
@@ -78,7 +75,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
   headerControls,
 }: StudioSlidesDocumentProps) {
   const [showPdf, setShowPdf] = useState(false);
-  // The workspace the deck was opened in: its pictures go there or nowhere.
+  // The workspace the deck was opened in: its saves and pictures go there or nowhere.
   const [deckScope] = useState(() => scope ?? undefined);
   const [session] = useState(() =>
     createStudioSlidesSession({
@@ -91,7 +88,9 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       versionId: payload.versionId,
       versionNumber: payload.versionNumber,
       canEdit: payload.isLatest,
-      save: makeStudioSlidesSave(payload.fileId, onPatchDocument),
+      save: makeStudioSlidesSave(payload.fileId, (request) =>
+        patchInOpeningScope(request, deckScope, onPatchDocument),
+      ),
       requestLatest: () => {
         void onRefreshLatest();
       },

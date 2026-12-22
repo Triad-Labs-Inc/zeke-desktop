@@ -92,6 +92,7 @@ export type StudioSheetsViewerProps = SheetsViewerOwnProps & SheetsSessionSource
 
 export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   fileId,
+  scope,
   versionId,
   versionNumber,
   workbook,
@@ -248,6 +249,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
 
   const mutations = useSheetsSession({
     fileId,
+    scope,
     versionId,
     versionNumber,
     workbook,

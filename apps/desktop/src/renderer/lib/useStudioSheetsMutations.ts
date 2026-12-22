@@ -15,7 +15,11 @@ import type {
   SheetsStoragePort,
   StudioSheetsSaving,
 } from "./sheetsSession.ts";
-import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "./studioWorkspaceSwitch.ts";
+import {
+  patchInOpeningScope,
+  saveBeforeWorkspaceSwitch,
+  waitForClosingSave,
+} from "./studioWorkspaceSwitch.ts";
 import { pushUndoEntry, type SheetUndoEntry } from "./studioSheetsGridModel.ts";
 import { useSheetCommands } from "./useSheetCommands.ts";
 
@@ -117,6 +121,7 @@ const appendCoalescedOps = (
  */
 export function useStudioSheetsMutations({
   fileId,
+  scope,
   versionId: givenVersionId,
   versionNumber: givenVersionNumber,
   workbook,
@@ -127,6 +132,8 @@ export function useStudioSheetsMutations({
   const { readOnly } = grid;
   const versionId: StudioSheetsSaving["versionId"] = givenVersionId ?? null;
   const versionNumber: StudioSheetsSaving["versionNumber"] = givenVersionNumber ?? null;
+  // Every save goes to the workspace the sheet was opened in, one queued before a switch too.
+  const [sheetScope] = useState(() => scope ?? undefined);
   const [undoStack, setUndoStack] = useState<ReadonlyArray<SheetUndoEntry>>([]);
   const [redoStack, setRedoStack] = useState<ReadonlyArray<SheetUndoEntry>>([]);
   const [savingCount, setSavingCount] = useState(0);
@@ -322,15 +329,17 @@ export function useStudioSheetsMutations({
       const sentBaseId = baseId;
       inFlightSelfCommitsRef.current += 1;
       try {
-        const answer = await studioSaving(
-          onPatchDocument,
-          "onPatchDocument",
-        )({
-          fileId,
-          ...(baseId !== null ? { expectedBaseVersionId: baseId } : {}),
-          ...(baseNum !== null ? { expectedBaseVersionNumber: baseNum } : {}),
-          ops: [{ op: "replace_body", body: { sheetOps: options.ops } }],
-        });
+        const answer = await patchInOpeningScope(
+          {
+            fileId,
+            ...(baseId !== null ? { expectedBaseVersionId: baseId } : {}),
+            ...(baseNum !== null ? { expectedBaseVersionNumber: baseNum } : {}),
+            ops: [{ op: "replace_body", body: { sheetOps: options.ops } }],
+          },
+          sheetScope,
+          studioSaving(onPatchDocument, "onPatchDocument"),
+          true,
+        );
 
         if (!answer.ok) {
           lastCommitFailedRef.current = true;
@@ -375,7 +384,16 @@ export function useStudioSheetsMutations({
         setSavingCount((c) => Math.max(0, c - 1));
       }
     },
-    [fileId, onPatchDocument, readOnly, setConflictBoth, setRedo, setUndo, wasAdvancedSolelyBySelf],
+    [
+      fileId,
+      onPatchDocument,
+      readOnly,
+      setConflictBoth,
+      setRedo,
+      setUndo,
+      sheetScope,
+      wasAdvancedSolelyBySelf,
+    ],
   );
 
   const enqueueSheetOps = useCallback(

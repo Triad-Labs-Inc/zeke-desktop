@@ -119,6 +119,38 @@ export const stashPendingDocSave = (scope: StudioScope, request: StudioDocumentP
 export const isTransientPendingDocSaveError = (error: string) =>
   error === "scope_mismatch" || error === "not_signed_in";
 
+/**
+ * Sends a deck's or a sheet's save to `docScope`, the workspace it was
+ * opened in, or nowhere. One the app left that workspace before is held
+ * like a doc's; `joinHeld` puts it after one already held, for a save that
+ * holds only what changed.
+ */
+export const patchInOpeningScope = async (
+  request: StudioDocumentPatchRequest,
+  docScope: StudioScope | undefined,
+  patchDocument: PatchDocument,
+  joinHeld = false,
+): ReturnType<PatchDocument> => {
+  const answer = await patchDocument(request, docScope);
+  if (docScope !== undefined && !answer.ok && isTransientPendingDocSaveError(answer.error)) {
+    const held = joinHeld
+      ? pendingDocSaves.get(pendingKeyOf(docScope, request.fileId))?.request
+      : undefined;
+    if (held === undefined) {
+      stashPendingDocSave(docScope, request);
+    } else {
+      // Both build on the older of their versions, so neither goes over a change it never saw.
+      const older = [held, request].toSorted(
+        (a, b) => (a.expectedBaseVersionNumber ?? 0) - (b.expectedBaseVersionNumber ?? 0),
+      )[0];
+      stashPendingDocSave(docScope, { ...older!, ops: [...held.ops, ...request.ops] });
+    }
+  } else if (docScope !== undefined && answer.ok && !joinHeld) {
+    dropPendingDocSave(docScope, request.fileId);
+  }
+  return answer;
+};
+
 /** Sends every save held for `scope`, now the active workspace; `onLost` hears of one that can never be saved. */
 export const flushPendingDocSavesForScope = (
   scope: StudioScope,
