@@ -1,6 +1,8 @@
 import {
   defaultRunnerLimits,
   type MainToRunnerMessage,
+  type ProviderSetupResult,
+  type ProviderSetupStep,
   type RunnerLimits,
   type RunnerProviderCapability,
   type RunnerSupervisorPhase,
@@ -135,6 +137,12 @@ export interface RunnerSupervisorService {
     },
     timeoutMillis?: number,
   ) => Effect.Effect<string | null>;
+  /** Runs one setup step the person clicked. Never fails: a stopped runner answers `failed`. */
+  readonly runProviderSetup: (
+    provider: StudioProvider,
+    step: ProviderSetupStep,
+  ) => Effect.Effect<ProviderSetupResult>;
+  readonly cancelProviderSetup: (provider: StudioProvider) => Effect.Effect<void>;
   readonly retireSessions: (input: {
     readonly provider: StudioProvider;
     readonly configDir: string | null;

@@ -1296,6 +1296,7 @@ const makeStudio = Effect.gen(function* () {
         store,
         capabilities,
         dispatcher,
+        supervisor,
         browser,
         clipboard,
       }),

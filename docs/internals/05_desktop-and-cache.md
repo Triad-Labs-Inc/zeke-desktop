@@ -32,7 +32,9 @@
 
 - Uses Electron's built-in `node:sqlite`. A lint rule restricts `node:sqlite` imports strictly to
   `src/main/cache/` (disposable server cache) and `src/main/studio/store/` (authoritative local
-  Studio store), and neither imports from the other.
+  Studio store), and neither imports from the other. One exception reads a file that is not ours:
+  `antigravityTurnOutcome.ts` opens `agy`'s own session record, read-only, because `agy` reports a
+  turn that Google's servers failed as finished.
 - **Per-account file:** Unencrypted owner-only file (`privateFile.ts`), deleted on sign-out,
   workspace leave, or removal. Only image/PDF previews (not full files) are cached beside it.
 - **Message runs (`messageRuns.ts`):** Tracks contiguous cached spans per channel and thread so
@@ -99,7 +101,8 @@
   storage, which leaves Git a stale worktree entry that `git worktree prune` clears.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
-  a worktree thread's main checkout, in any permission mode
+  a worktree thread's main checkout, in any permission mode. Antigravity has no sandbox to
+  enforce this, so there only file edits and commands that name such a folder are caught
   ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). A native session is
   resumed only in the folder it was bound in (`provider_sessions.work_dir`).
 
@@ -123,6 +126,15 @@
   (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
   enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
   handoffs or resume fallbacks (`capPermissionMode`).
+- **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
+  itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
+  login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through
+  interfaces such as ACP, and forbid using its tokens elsewhere, so never read them, and do not add
+  unattended or scheduled runs on a personal Google login. `agy` has no filesystem sandbox: Full
+  access runs its commands without asking, refuses ones that name a protected folder, and still
+  asks when one names a read-only codebase or could reach either through a wildcard. It cannot
+  see what a script does. The matching in `shellCommandText.ts` is best effort, and a needless
+  prompt or refusal there stalls a run, so check ordinary commands as well as evasions.
 - **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that read/write Studio
   documents over MCP connect to a per-run Streamable HTTP server bound strictly to `127.0.0.1:0`
   with a fresh 256-bit Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin`

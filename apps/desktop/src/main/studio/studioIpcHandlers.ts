@@ -343,7 +343,6 @@ const decodeProviderAction = Schema.decodeUnknownOption(
   Schema.Struct({
     provider: StudioProvider,
     action: Schema.Literals(studioProviderActionKinds),
-    authUrl: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048)))),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );

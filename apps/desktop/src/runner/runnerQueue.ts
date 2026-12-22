@@ -43,6 +43,7 @@ export const isControlBypassPayload = (payload: RunnerToMainMessage): boolean =>
     case "LivenessReport":
     case "CapabilitiesReport":
     case "TitleGenerated":
+    case "ProviderSetupFinished":
     case "ShutdownComplete":
     case "RunnerError":
     case "document_op_request":
