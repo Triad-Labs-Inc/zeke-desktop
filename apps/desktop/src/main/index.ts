@@ -856,7 +856,11 @@ const runApp = (
           ),
         );
       setMenu([]);
-      followTakenEditCommands((event) => isAppSender(ipcSenderOf(event), appPageUrl()), setMenu);
+      followTakenEditCommands(
+        ipcMain,
+        (event) => isAppSender(ipcSenderOf(event), appPageUrl()),
+        setMenu,
+      );
     }
 
     yield* createWindow(macOptions.isKeepRunningOn, hasActiveStudioRuns, windowLayout);

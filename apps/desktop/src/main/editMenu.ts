@@ -1,4 +1,4 @@
-import { type IpcMainEvent, ipcMain } from "electron";
+import type { IpcMain, IpcMainEvent, WebContents } from "electron";
 import { Option, Schema } from "effect";
 import { type EditCommand, editCommands } from "../editMenuIpc.ts";
 import { IpcChannel } from "../ipc.ts";
@@ -10,9 +10,11 @@ const decodeCommands = Schema.decodeUnknownOption(
 /**
  * Follows which Edit commands the app's window answers itself
  * (`editMenuIpc.ts`): calls `onChange` with them each time they change, and
- * with none once the page that took them is gone.
+ * with none once the page that took them is gone. `ipc` is Electron's
+ * `ipcMain`.
  */
 export const followTakenEditCommands = (
+  ipc: Pick<IpcMain, "on">,
   isFromApp: (event: IpcMainEvent) => boolean,
   onChange: (taken: ReadonlyArray<EditCommand>) => void,
 ) => {
@@ -22,8 +24,8 @@ export const followTakenEditCommands = (
     taken = next.join();
     onChange(next);
   };
-  const followed = new WeakSet<Electron.WebContents>();
-  ipcMain.on(IpcChannel.takeEditCommands, (event, input: unknown) => {
+  const followed = new WeakSet<WebContents>();
+  ipc.on(IpcChannel.takeEditCommands, (event, input: unknown) => {
     const commands = decodeCommands(input);
     if (!isFromApp(event) || Option.isNone(commands)) return;
     if (!followed.has(event.sender)) {
