@@ -39,6 +39,7 @@ import {
   createStudioPrivateCopyPreloadApi,
   createStudioPublishPreloadApi,
 } from "./studioBridge.ts";
+import type { BoardCardsChangedEvent } from "../whiteboardIpc.ts";
 import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 import { workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
 
@@ -700,6 +701,13 @@ const api: ZekeApi = {
   exportDeckCopy: (request) => ipcRenderer.invoke(IpcChannel.exportDeckCopy, request),
   showDeckExport: (exportId) => ipcRenderer.invoke(IpcChannel.showDeckExport, exportId),
   readDeckPictures: (request) => ipcRenderer.invoke(IpcChannel.readDeckPictures, request),
+  loadBoardCards: (request) => ipcRenderer.invoke(IpcChannel.loadBoardCards, request),
+  loadBoardCardParts: (request) => ipcRenderer.invoke(IpcChannel.loadBoardCardParts, request),
+  leaveBoardCards: (viewId) => ipcRenderer.invoke(IpcChannel.leaveBoardCards, { viewId }),
+  readBoardLink: (workspaceId, link) =>
+    ipcRenderer.invoke(IpcChannel.readBoardLink, { workspaceId, link }),
+  duplicateWhiteboard: (request) => ipcRenderer.invoke(IpcChannel.duplicateWhiteboard, request),
+  saveBoardPicture: (request) => ipcRenderer.invoke(IpcChannel.saveBoardPicture, request),
   openDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.openDoc, { accountId, workspaceId, docId }),
   closeDoc: (sessionId) => ipcRenderer.invoke(IpcChannel.closeDoc, { sessionId }),
@@ -750,6 +758,13 @@ const api: ZekeApi = {
   saveDocImage: (request) => ipcRenderer.invoke(IpcChannel.saveDocImage, request),
   listDocLinkPreviews: (request) => ipcRenderer.invoke(IpcChannel.listDocLinkPreviews, request),
   resolveDocLinkPreview: (request) => ipcRenderer.invoke(IpcChannel.resolveDocLinkPreview, request),
+  onBoardCardsChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, event: BoardCardsChangedEvent) => listener(event);
+    ipcRenderer.on(IpcChannel.boardCardsChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.boardCardsChanged, handler);
+    };
+  },
   onDocCommentsChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, event: DocCommentsChangedEvent) => listener(event);
     ipcRenderer.on(IpcChannel.docCommentsChanged, handler);

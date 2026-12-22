@@ -58,9 +58,11 @@ import {
 } from "./studioPrivateCopyIpc.ts";
 import type { SlidesPresenterZekeApi } from "./slidesPresenterIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
+import { WhiteboardIpcChannel, type WhiteboardZekeApi } from "./whiteboardIpc.ts";
 import { WorkbookIpcChannel, type WorkbookZekeApi } from "./workbookIpc.ts";
 
 export { deckChannels, type DeckChannel } from "./deckIpc.ts";
+export { whiteboardChannels, type WhiteboardChannel } from "./whiteboardIpc.ts";
 export {
   docMediaChannels,
   type DocMediaChannel,
@@ -329,6 +331,7 @@ export const IpcChannel = {
   ...StudioPrivateCopyIpcChannel,
   ...WorkbookIpcChannel,
   ...DeckIpcChannel,
+  ...WhiteboardIpcChannel,
   ...EditMenuIpcChannel,
 } as const;
 
@@ -736,7 +739,8 @@ export interface ZekeApi
     SlidesPresenterZekeApi,
     WorkbookZekeApi,
     EditMenuZekeApi,
-    DeckZekeApi {
+    DeckZekeApi,
+    WhiteboardZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */
   startSignIn(): Promise<AccountsViewEncoded>;

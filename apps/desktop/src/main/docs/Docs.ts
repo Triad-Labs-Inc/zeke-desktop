@@ -35,6 +35,7 @@ import type {
   DocShareSlackPerson,
   SavedDocCopy,
 } from "../../docsIpc.ts";
+import { boardNotDuplicated } from "../../whiteboardIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -333,6 +334,18 @@ const makeDocs = Effect.gen(function* () {
       return answer;
     });
 
+  /** A copy just saved joins the list. */
+  const listCopy = (
+    accountId: string,
+    workspaceId: string,
+    answer: DocsAnswer<SavedDocCopy<Doc>>,
+  ) =>
+    answer.status === "error"
+      ? Effect.void
+      : updateFor(accountId, workspaceId, (latest) =>
+          withActionApplied(withDoc(latest, answer.value.doc)),
+        ).pipe(Effect.andThen(list.reloadSoon(accountId, workspaceId)));
+
   /**
    * {@link ask} for a change of the workspace's public links; on success
    * the docs are read again, since their public-link marks may have
@@ -539,16 +552,18 @@ const makeDocs = Effect.gen(function* () {
         );
       }),
     saveUnsentDocCopy: (accountId, workspaceId, docId, title) =>
-      Effect.gen(function* () {
-        const answer = yield* docSync.saveUnsentDocCopy(accountId, workspaceId, docId, title);
-        if (answer.status === "done") {
-          yield* updateFor(accountId, workspaceId, (latest) =>
-            withActionApplied(withDoc(latest, answer.value.doc)),
-          );
-          yield* list.reloadSoon(accountId, workspaceId);
-        }
-        return answer;
-      }),
+      docSync
+        .saveUnsentDocCopy(accountId, workspaceId, docId, title)
+        .pipe(Effect.tap((answer) => listCopy(accountId, workspaceId, answer))),
+    duplicateWhiteboard: ({ accountId, workspaceId, docId, title, update }) =>
+      docSync.duplicateWhiteboard(accountId, workspaceId, docId, title, update).pipe(
+        Effect.tap((answer) => listCopy(accountId, workspaceId, answer)),
+        Effect.map((answer) =>
+          answer.status === "error" && answer.message === docNotices.copyFailed
+            ? refused(boardNotDuplicated)
+            : answer,
+        ),
+      ),
     discardUnsentDocUpdates: (accountId, workspaceId, docId) =>
       docSync
         .discardUnsentDocUpdates(accountId, workspaceId, docId)
@@ -760,6 +775,14 @@ export class Docs extends Context.Service<
       docId: string,
       title: string,
     ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
+    /** See `DocSync.duplicateWhiteboard`; the new board joins the list. */
+    duplicateWhiteboard(board: {
+      readonly accountId: string;
+      readonly workspaceId: string;
+      readonly docId: string;
+      readonly title: string;
+      readonly update: Uint8Array;
+    }): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
     discardUnsentDocUpdates(
       accountId: string,
       workspaceId: string,

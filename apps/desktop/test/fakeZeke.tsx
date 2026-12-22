@@ -44,6 +44,7 @@ import type { EditCommand } from "../src/editMenuIpc.ts";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import { type FakeBoardCardsOptions, fakeBoardCardsApi } from "./fakeBoardCards.ts";
 import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
 import { type FakeSpacesOptions, fakeSpacesApi } from "./fakeSpaces.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
@@ -546,6 +547,7 @@ export function stubZeke(
     FakeSearchOptions &
     FakePinsAndSavedOptions &
     FakeDocsOptions &
+    FakeBoardCardsOptions &
     FakeSpacesOptions &
     FakeStudioOptions & {
       /** Whether a second display is there for presenter view; none by default. */
@@ -797,6 +799,7 @@ export function stubZeke(
   const search = fakeSearchApi(options);
   const pinsAndSaved = fakePinsAndSavedApi(options);
   const docs = fakeDocsApi(options);
+  const boardCards = fakeBoardCardsApi(options);
   const spaces = fakeSpacesApi(options);
   const studio = fakeStudioApi(options);
   const presenter = fakePresenterApi({ offered: options.presenterViewOffered ?? false });
@@ -919,6 +922,7 @@ export function stubZeke(
     ...search.api,
     ...pinsAndSaved.api,
     ...docs.api,
+    ...boardCards.api,
     ...spaces.api,
     ...studio.api,
     ...presenter.api,
@@ -1705,6 +1709,8 @@ export function stubZeke(
     inboxCalls: inbox.inboxCalls,
     pushInbox: inbox.pushInbox,
     docCalls: docs.docCalls,
+    boardCardCalls: boardCards.calls,
+    pushBoardCardsChanged: boardCards.pushChanged,
     docUpdates: docs.docUpdates,
     docCursors: docs.docCursors,
     closedDocSessions: docs.closedSessions,

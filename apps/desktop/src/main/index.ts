@@ -44,6 +44,7 @@ import {
   spacesChannels,
   workbookChannels,
   deckChannels,
+  whiteboardChannels,
   workspaceStorageChannels,
   messageRetentionChannels,
   unreadChannels,
@@ -129,12 +130,19 @@ import { WorkbookCalc } from "./docs/WorkbookCalc.ts";
 import { DeckExport } from "./docs/DeckExport.ts";
 import { electronDeckExportShell } from "./docs/deckExportShell.ts";
 import { type DeckIpcHandlers, makeDeckIpcHandlers } from "./docs/deckIpcHandlers.ts";
+import { BoardCards } from "./docs/BoardCards.ts";
+import { BoardExport } from "./docs/BoardExport.ts";
+import {
+  makeWhiteboardIpcHandlers,
+  type WhiteboardIpcHandlers,
+} from "./docs/whiteboardIpcHandlers.ts";
 import { WorkbookExport } from "./docs/WorkbookExport.ts";
 import { makeWorkbookIpcHandlers, type WorkbookIpcHandlers } from "./docs/workbookIpcHandlers.ts";
 import { electronWorkbookSaveCopy } from "./docs/workbookSaveDialog.ts";
 import { DocMedia } from "./docs/DocMedia.ts";
 import { type DocMediaIpcHandlers, makeDocMediaIpcHandlers } from "./docs/docMediaIpc.ts";
 import {
+  electronBoardCardsListener,
   electronDocMediaShell,
   electronDocsListener,
   electronSpacesListener,
@@ -518,6 +526,12 @@ const servicesLayer = (
       ),
     ),
   );
+  // On top of `Live`, whose notices say when a card's message changed.
+  const boardCards = BoardCards.layer({ serverAddress }).pipe(
+    Layer.provide([server, electronBoardCardsListener(appPageUrl())]),
+    Layer.provideMerge(workbookLayers),
+  );
+  const boardExport = BoardExport.layer(electronWorkbookSaveCopy);
   // A Space deck's export and its pictures for presenter view, read with the account's token.
   const deckExport = DeckExport.layer(electronDeckExportShell);
   const studio = studioServiceLayer({
@@ -547,7 +561,8 @@ const servicesLayer = (
     docs,
     spaces,
     docMedia,
-    workbookLayers,
+    boardCards,
+    boardExport,
     deckExport,
     studio,
     studioPublish,
@@ -672,6 +687,7 @@ const runApp = (
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
     const workbookHandlers = Promise.withResolvers<WorkbookIpcHandlers>();
     const deckHandlers = Promise.withResolvers<DeckIpcHandlers>();
+    const whiteboardHandlers = Promise.withResolvers<WhiteboardIpcHandlers>();
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     const studioPublishHandlers = Promise.withResolvers<StudioPublishIpcHandlers>();
     const studioPrivateCopyHandlers = Promise.withResolvers<StudioPrivateCopyIpcHandlers>();
@@ -729,6 +745,7 @@ const runApp = (
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
     answerWindowCalls(workbookChannels, workbookHandlers.promise);
     answerWindowCalls(deckChannels, deckHandlers.promise);
+    answerWindowCalls(whiteboardChannels, whiteboardHandlers.promise);
     answerWindowCalls(studioChannels, studioHandlers.promise);
     answerWindowCalls(studioPublishChannels, studioPublishHandlers.promise);
     answerWindowCalls(studioPrivateCopyChannels, studioPrivateCopyHandlers.promise);
@@ -927,6 +944,7 @@ const runApp = (
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
       workbookHandlers.resolve(yield* makeWorkbookIpcHandlers);
       deckHandlers.resolve(yield* makeDeckIpcHandlers);
+      whiteboardHandlers.resolve(yield* makeWhiteboardIpcHandlers);
       const studioService = yield* Studio;
       studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
       studioHandlers.resolve(yield* makeStudioIpcHandlers);
