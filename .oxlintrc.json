@@ -125,6 +125,12 @@
       }
     },
     {
+      // Reads one row of Antigravity's own session record, read-only: the only
+      // place that says a turn failed. It never opens a Studio database.
+      "files": ["apps/desktop/src/runner/adapters/antigravityTurnOutcome.ts"],
+      "rules": { "no-restricted-imports": "off" }
+    },
+    {
       // Shared Studio security & filesystem helpers run in both Electron main
       // and the Studio runner, staying plain Node + Effect-free @zeke/shared.
       "files": ["apps/desktop/src/studio/**"],

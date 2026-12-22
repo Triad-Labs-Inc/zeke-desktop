@@ -550,6 +550,9 @@ const parseFileUriPath = (uri: string): string => {
   }
 };
 
+/** Longer runs of `=` are code, and checking each tail of one would take seconds. */
+const maxNestedValues = 8;
+
 /**
  * Every piece of a command that might be a path, mapped to whether it is only a
  * fragment of longer quoted text, such as a commit message or inline code.
@@ -572,13 +575,15 @@ const extractCandidatePathTokens = (command: string): ReadonlyMap<string, boolea
       }
       return;
     }
-    addToken(trimmed, isFragment);
-    const eqIdx = trimmed.indexOf("=");
-    if (eqIdx > 0 && eqIdx < trimmed.length - 1) {
-      const rhs = trimmed.slice(eqIdx + 1).replace(/^["'`]+|["'`]+$/g, "");
-      if (rhs.length > 0) {
-        addCandidate(rhs, isFragment);
+    // `--flag=NAME=path`: each value could be the path.
+    let value = trimmed;
+    for (let depth = 0; depth <= maxNestedValues && value.length > 0; depth += 1) {
+      addToken(value, isFragment);
+      const nameEnd = /^[^\s=]+=/.exec(value)?.[0].length;
+      if (nameEnd === undefined) {
+        break;
       }
+      value = value.slice(nameEnd).replace(/^["'`]+|["'`]+$/g, "");
     }
   };
 
@@ -724,14 +729,13 @@ const looksLikePathCandidate = (
   return protectedBasenames.has(folded);
 };
 
-/** `/` or `/*`: the whole disk, or just as often a separator or a code comment. */
-const isDiskRoot = (token: string): boolean => token === "/" || token === "/*";
+/** Only slashes and stars: a separator or code comment as often as the whole disk. */
 const isSlashesOnly = (token: string): boolean => /^\/[/*]*$/.test(token);
 
-const namesDiskRoot = (part: ShellCommandPart): boolean =>
-  part.words.some(({ value, quoted }) => !quoted && isDiskRoot(value));
-
-/** Whether one command removes, moves, or re-permissions files. */
+/**
+ * Whether a part removes, moves, or re-permissions files. For code and other
+ * quoted text this only looks for telling words, so a message can match too.
+ */
 const changesFiles = (part: ShellCommandPart): boolean =>
   part.kind !== "file" &&
   (part.words.some(
@@ -739,6 +743,12 @@ const changesFiles = (part: ShellCommandPart): boolean =>
       !quoted && /^(?:\S*\/)?(?:rm|rmdir|unlink|mv|chmod|chown|-delete)$/.test(value),
   ) ||
     /\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\b|\brm\s+-/.test(part.text));
+
+/** The whole disk as an argument of its own. `//` counts only where a comment can't be meant. */
+const diskRootWords = (part: ShellCommandPart): ReadonlyArray<string> => {
+  const pattern = changesFiles(part) ? /^\/+\*?$/ : /^\/\*?$/;
+  return part.words.flatMap(({ value, quoted }) => (!quoted && pattern.test(value) ? [value] : []));
+};
 
 /** The request's texts, with a command and its separate arguments also read as one. */
 const executeTexts = (
@@ -795,6 +805,7 @@ export const doesExecuteCommandTouchProtectedRoot = (
     walkBaseDir: string,
     targetCandidate: string,
     ignoreParents = false,
+    mayChangeFiles = true,
   ): boolean => {
     const walked = walkPathResolvingSymlinks(walkBaseDir, targetCandidate, allowedAncestors);
     if (!walked.ok) {
@@ -802,8 +813,12 @@ export const doesExecuteCommandTouchProtectedRoot = (
         walked.reason === "symlink_loop_or_unreadable" || walked.reason === "work_dir_unavailable"
       );
     }
+    // `"/users"` as an argument is a web address far more often than a misspelt `/Users`.
+    const isOtherCase =
+      walked.resolvedPath !== targetCandidate &&
+      walked.resolvedPath.toLowerCase() === targetCandidate;
     if (
-      ignoreParents &&
+      (ignoreParents || (isOtherCase && !mayChangeFiles)) &&
       (isWithinDirectory(walked.resolvedPath, canonicalWorkDir) ||
         canonicalProtectedRoots.some(
           (root) => root !== walked.resolvedPath && isWithinDirectory(walked.resolvedPath, root),
@@ -874,7 +889,7 @@ export const doesExecuteCommandTouchProtectedRoot = (
     ];
     for (const part of parts) {
       const removesFiles = changesFiles(part);
-      if (removesFiles && part.words.some(({ value, quoted }) => !quoted && value === "/")) {
+      if (removesFiles && diskRootWords(part).some((word) => !word.endsWith("*"))) {
         return true;
       }
       const tokens = extractCandidatePathTokens(part.text);
@@ -899,10 +914,10 @@ export const doesExecuteCommandTouchProtectedRoot = (
             partLogicalBase !== partBase && isRelative
               ? path.resolve(partLogicalBase, expanded)
               : expanded;
-          // `../..` inside a message or an import is not a request to use that folder.
-          const ignoreParents =
-            isRelative && !removesFiles && (isFragment || part.kind === "input");
-          if (checkResolvedPathProtected(partBase, candidateTarget, ignoreParents)) {
+          // `../..`, `~`, or `/users` inside a message or code is not a request to use
+          // that folder. Only the exact folders inside it are refused there.
+          const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
+          if (checkResolvedPathProtected(partBase, candidateTarget, ignoreParents, removesFiles)) {
             return true;
           }
         }
@@ -941,7 +956,7 @@ const couldExecuteCommandReachRoot = (
       ? canonicalWorkDir
       : path.resolve(canonicalWorkDir, expandShellPathVars(cwd, canonicalWorkDir));
 
-  const canMatchRoot = (pattern: string, patternDir: string): boolean => {
+  const canMatchRoot = (pattern: string, patternDir: string, ignoreParents: boolean): boolean => {
     const absolute = path.resolve(patternDir, expandShellPathVars(pattern, patternDir));
     // Resolve links in the part before the first wildcard, as the shell would.
     const wildcardAt = absolute.search(/[*?[]/);
@@ -955,7 +970,10 @@ const couldExecuteCommandReachRoot = (
       return guarded.some(({ dir, holdsWorkDir }) => {
         const actual = foldPathSegment(dir).split("/").filter(Boolean);
         // The working folder is the run's own, even below a root that holds it.
-        if (isInWorkDir && holdsWorkDir) {
+        if (
+          (isInWorkDir && holdsWorkDir) ||
+          (ignoreParents && wanted.length < actual.length && !wanted.includes("**"))
+        ) {
           return false;
         }
         for (let index = 0; index < Math.min(wanted.length, actual.length); index += 1) {
@@ -980,15 +998,15 @@ const couldExecuteCommandReachRoot = (
     return parts.some((part) => {
       const movedDirs = part.baseDirs.filter((dir) => dir !== baseDir);
       if (
-        namesDiskRoot(part) ||
+        diskRootWords(part).length > 0 ||
         movedDirs.some((moved) => guarded.some(({ dir }) => isWithinDirectory(moved, dir)))
       ) {
         return true;
       }
       const removesFiles = changesFiles(part);
-      return Array.from(extractCandidatePathTokens(part.text).keys()).some((token) => {
+      return Array.from(extractCandidatePathTokens(part.text)).some(([token, isFragment]) => {
         if (isSlashesOnly(token)) {
-          return removesFiles && isDiskRoot(token);
+          return removesFiles && /^\/\*?$/.test(token);
         }
         if (part.kind === "file" && !/^[/~$]/.test(token)) {
           return false;
@@ -998,10 +1016,13 @@ const couldExecuteCommandReachRoot = (
         if (flagPath === "/" || (flagPath === undefined && !/[*?[{]/.test(token))) {
           return false;
         }
+        const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
         const patterns = expandShellBraces(flagPath ?? token);
         return (
           patterns === null ||
-          patterns.some((pattern) => part.baseDirs.some((dir) => canMatchRoot(pattern, dir)))
+          patterns.some((pattern) =>
+            part.baseDirs.some((dir) => canMatchRoot(pattern, dir, ignoreParents)),
+          )
         );
       });
     });

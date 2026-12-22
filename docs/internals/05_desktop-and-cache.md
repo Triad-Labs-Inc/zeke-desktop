@@ -32,7 +32,9 @@
 
 - Uses Electron's built-in `node:sqlite`. A lint rule restricts `node:sqlite` imports strictly to
   `src/main/cache/` (disposable server cache) and `src/main/studio/store/` (authoritative local
-  Studio store), and neither imports from the other.
+  Studio store), and neither imports from the other. One exception reads a file that is not ours:
+  `antigravityTurnOutcome.ts` opens `agy`'s own session record, read-only, because `agy` reports a
+  turn that Google's servers failed as finished.
 - **Per-account file:** Unencrypted owner-only file (`privateFile.ts`), deleted on sign-out,
   workspace leave, or removal. Only image/PDF previews (not full files) are cached beside it.
 - **Message runs (`messageRuns.ts`):** Tracks contiguous cached spans per channel and thread so

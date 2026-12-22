@@ -202,12 +202,10 @@ const isShell = (name: string): boolean => /^(?:ba|z|da)?sh$/.test(name);
 const isExistingDirectory = (dir: string): boolean =>
   statSync(dir, { throwIfNoEntry: false })?.isDirectory() ?? false;
 
-const heredocKind = (
-  pipeline: ReadonlyArray<Statement>,
-): { readonly kind: "command" | "input" | "file" } => {
+const heredocKind = (pipeline: ReadonlyArray<Statement>): ShellCommandPart["kind"] => {
   const programs = pipeline.map(({ words }) => ({ name: programName(words), words }));
   if (programs.some(({ name }) => isShell(name))) {
-    return { kind: "command" };
+    return "command";
   }
   const values = programs.flatMap(({ words }) => words.map(({ value }) => value));
   const savesText =
@@ -218,11 +216,14 @@ const heredocKind = (
     (programs[0]?.name === "git" && values.includes("apply"));
   // A saved shell script most likely runs next, from this folder.
   const isShellScript = values.some((value) => value.endsWith(".sh"));
-  return { kind: (savesText && !isShellScript) || appliesPatch ? "file" : "input" };
+  return (savesText && !isShellScript) || appliesPatch ? "file" : "input";
 };
 
 const either = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): ReadonlyArray<string> =>
   Array.from(new Set([...left, ...right]));
+
+const leavesScript = (statement: Statement | undefined): boolean =>
+  statement !== undefined && /^(?:exit|return)$/.test(programName(statement.words));
 
 const maxParts = 2_000;
 const maxBaseDirs = 8;
@@ -238,10 +239,11 @@ export const splitShellCommand = (
 ): ReadonlyArray<ShellCommandPart> | null => {
   const parts: Array<ShellCommandPart> = [];
   const existing = new Map<string, boolean>();
+  const created = new Set<string>();
   const exists = (dir: string): boolean => {
     const known = existing.get(dir) ?? isExistingDirectory(dir);
     existing.set(dir, known);
-    return known;
+    return known || created.has(dir);
   };
 
   const visit = (script: string, startDirs: ReadonlyArray<string>, depth: number): boolean => {
@@ -251,8 +253,9 @@ export const splitShellCommand = (
     }
     let dirs = startDirs;
     let previousDirs = startDirs;
-    // Where the current `a && b` list began, in case its `cd` failed or ran elsewhere.
-    let listStart = startDirs;
+    // Every folder in the current `a && b` list, in case a `cd` failed or ran elsewhere.
+    let visited = startDirs;
+    const pushed: Array<ReadonlyArray<string>> = [];
     let isCertain = true;
     let sawBlock = false;
     const outer: Array<ReadonlyArray<string>> = [];
@@ -283,41 +286,62 @@ export const splitShellCommand = (
         parts.push({ text, words, baseDirs: dirs, kind: "command" });
       }
 
-      if (name === "cd" || name === "pushd") {
+      if (name === "mkdir") {
+        for (const { value } of program.slice(1)) {
+          for (const dir of dirs) {
+            created.add(path.resolve(dir, expandShellPathVars(value, dir)));
+          }
+        }
+      }
+      if (name === "cd" || name === "pushd" || name === "popd") {
         const target = program.slice(1).find(({ value }) => !/^(?:-[LPe@]+|--)$/.test(value));
         const folder =
-          target === undefined || /^(?:\d*[<>]|\d$)/.test(target.value) ? "~" : target.value;
+          target === undefined || /^(?:\d*[<>]|\d$)/.test(target.value) ? null : target.value;
         const before = dirs;
-        if (folder === "-") {
+        if (name === "popd") {
+          dirs = pushed.pop() ?? before;
+        } else if (folder === "-") {
           dirs = previousDirs;
+        } else if (folder === null && name === "pushd") {
+          // Swaps with the last pushed folder.
+          dirs = pushed.pop() ?? before;
+          pushed.push(before);
         } else {
-          const moved = before.map((dir) => ({ dir, to: expandShellPathVars(folder, dir) }));
+          const moved = before.map((dir) => ({ dir, to: expandShellPathVars(folder ?? "~", dir) }));
           // `$(...)` or another variable: it could be anywhere, so assume nothing.
           const isKnown =
             !/[$`]/.test(moved[0]?.to ?? "") && !(end === "(" && text.trimEnd().endsWith("$"));
           dirs = isKnown ? moved.map(({ dir, to }) => path.resolve(dir, to)) : before;
           isCertain &&= dirs.every(exists);
+          if (name === "pushd") {
+            pushed.push(before);
+          }
         }
         if (sawBlock) {
           dirs = either(before, dirs);
         }
         previousDirs = before;
+        visited = either(visited, dirs);
       }
 
       if (end === "(") {
         outer.push(dirs);
-        listStart = dirs;
+        visited = dirs;
       } else if (end === ")") {
         dirs = outer.pop() ?? dirs;
-        listStart = dirs;
+        visited = dirs;
+      } else if (end === "||" && leavesScript(statements[position + 1])) {
+        // `cd folder || exit`: whatever follows only runs in the new folder.
+        isCertain = true;
+        visited = dirs;
       } else if (end === "||" || end.startsWith("|") || end === "&" || end === "`") {
-        dirs = either(listStart, dirs);
+        dirs = either(visited, dirs);
         isCertain = false;
       } else if (end !== "&&") {
         if (!isCertain) {
-          dirs = either(listStart, dirs);
+          dirs = either(visited, dirs);
         }
-        listStart = dirs;
+        visited = dirs;
         isCertain = true;
       }
 
@@ -325,7 +349,7 @@ export const splitShellCommand = (
         const lineEnd = statements.findIndex(
           (statement, at) => at >= owner && !statement.end.startsWith("|"),
         );
-        const { kind } = heredocKind(statements.slice(owner, Math.min(lineEnd, position) + 1));
+        const kind = heredocKind(statements.slice(owner, Math.min(lineEnd, position) + 1));
         if (kind === "command") {
           if (!visit(body, dirs, depth + 1)) {
             return false;
@@ -347,22 +371,28 @@ export const splitShellCommand = (
 };
 
 const maxBraceExpansions = 64;
+/** Longer than any path macOS or Linux accepts. */
+const maxPathLength = 4_096;
+/** Marks of JSON or code rather than a list of folders. */
+const notFolderList = /["'`\s:]/;
 
 /**
  * Expands `{a,b}` the way a shell does. Past a limit, a list without folders
  * becomes `*`, which matches at least as much; `null` means it can't be checked.
  */
 export const expandShellBraces = (word: string): ReadonlyArray<string> | null => {
-  const pending = [word.replace(/\{[^{},/]*\.\.[^{},/]*\}/g, "*")];
+  if (word.length > maxPathLength) {
+    return notFolderList.test(word) ? [] : null;
+  }
+  const pending = [word.replace(/\{-?\w+\.\.[-\w.]+\}/g, "*")];
   const expanded: Array<string> = [];
   while (pending.length > 0) {
     if (pending.length + expanded.length > maxBraceExpansions) {
       const simplified = word.replace(/\{[^{}/]*\}/g, "*");
-      // Quotes, spaces, and colons mean JSON or code, not a list of folders.
-      return /\{[^{}]*\//.test(simplified) && !/["'`\s:]/.test(simplified) ? null : [simplified];
+      return /\{[^{}]*\//.test(simplified) && !notFolderList.test(simplified) ? null : [simplified];
     }
     const next = pending.pop()!;
-    const group = /\{([^{}]*,[^{}]*)\}/.exec(next);
+    const group = /\{([^{},]*(?:,[^{},]*)+)\}/.exec(next);
     if (group === null) {
       expanded.push(next);
       continue;
