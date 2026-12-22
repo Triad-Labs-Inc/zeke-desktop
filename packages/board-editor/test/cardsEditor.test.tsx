@@ -102,20 +102,20 @@ describe('"+"', () => {
   });
 });
 
-describe("cards that are only shown", () => {
-  const shownOnly = () => {
-    const asked: Array<string> = [];
-    const source: BoardCardSource = {
-      get: (_target, itemId) => {
-        asked.push(itemId);
-        return itemId === "a" ? ready() : { status: "blank" };
-      },
-      show: () => undefined,
-      subscribe: () => () => undefined,
-    };
-    return { source, asked };
+const shownOnly = () => {
+  const asked: Array<string> = [];
+  const source: BoardCardSource = {
+    get: (_target, itemId) => {
+      asked.push(itemId);
+      return itemId === "a" ? ready() : { status: "blank" };
+    },
+    show: () => undefined,
+    subscribe: () => () => undefined,
   };
+  return { source, asked };
+};
 
+describe("cards that are only shown", () => {
   it("draws each by its own id, and opens, finds and changes none", async () => {
     const { source, asked } = shownOnly();
     const { user, canvas, items } = open([cardItem("a"), cardItem("b")], source);

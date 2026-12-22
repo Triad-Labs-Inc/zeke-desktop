@@ -37,7 +37,13 @@ export interface BoardCardContent {
   /** What it is ("Sheet"), or where a message was written ("# support"). */
   readonly place: string;
   readonly body: BoardCardBody;
-  readonly footer: { readonly text: string; readonly isNew: boolean } | null;
+  readonly footer: {
+    readonly text: string;
+    /** It just changed: its figure and this line stand out. */
+    readonly isNew: boolean;
+    /** It is from an earlier day, and may be out of date: its figure is quiet. */
+    readonly isPast?: boolean;
+  } | null;
   /** What a screen reader calls it. */
   readonly label: string;
 }

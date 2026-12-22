@@ -112,7 +112,7 @@ const figureBody = (
   { value, words }: { readonly value: string; readonly words: string },
   area: Bounds,
   drawing: Drawing,
-  isNew: boolean,
+  color: string,
 ): Drawn => {
   const { theme } = drawing;
   const [width, height] = [area.right - area.left, area.bottom - area.top];
@@ -131,7 +131,7 @@ const figureBody = (
       y: baseline,
       size,
       weight: 700,
-      color: isNew ? theme.newText : theme.texts.ink,
+      color,
       align: "left",
     },
   ];
@@ -297,7 +297,13 @@ export const placeholderBars = (
 
 const bodyOf = (content: BoardCardContent, area: Bounds, drawing: Drawing): Drawn => {
   const { body, title, footer } = content;
-  const isNew = footer?.isNew === true;
+  const { theme } = drawing;
+  const figureColor =
+    footer?.isNew === true
+      ? theme.newText
+      : footer?.isPast === true
+        ? theme.mutedText
+        : theme.texts.ink;
   switch (body.kind) {
     case "text":
       return textBody(body.text, area, drawing);
@@ -305,7 +311,7 @@ const bodyOf = (content: BoardCardContent, area: Bounds, drawing: Drawing): Draw
       const figure = figureOf(body.rows);
       return figure === null
         ? cellsBody(body.rows, area, drawing)
-        : figureBody(figure, area, drawing, isNew);
+        : figureBody(figure, area, drawing, figureColor);
     }
     case "chart":
       return chartBody(body, title, area, drawing);
