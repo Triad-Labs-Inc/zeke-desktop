@@ -336,6 +336,10 @@ export class BoardController {
     return this.#theme;
   }
 
+  get isPhone(): boolean {
+    return this.#phone !== null;
+  }
+
   get tool(): BoardTool {
     return this.#tool;
   }

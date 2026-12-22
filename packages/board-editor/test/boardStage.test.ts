@@ -194,7 +194,7 @@ describe("a press whose release is never heard", () => {
 /** A host whose uploads wait, one at a time, until the test lets them finish. */
 const slowHost = () => {
   const waiting: Array<() => void> = [];
-  const upload = vi.fn<BoardPictureHost["upload"]>(
+  const upload = vi.fn<NonNullable<BoardPictureHost["upload"]>>(
     () =>
       new Promise((resolve) => {
         waiting.push(() =>

@@ -266,7 +266,7 @@ export class BoardStage {
   async addPictures(files: ReadonlyArray<File>, at?: WhiteboardPoint): Promise<void> {
     const host = this.#pictureHost;
     const { controller } = this;
-    if (host === null || !controller.canEdit) return;
+    if (host?.upload === undefined || !controller.canEdit) return;
     const [x, y] = at ?? controller.placeForNew();
     let placed = 0;
     for (const file of files) {
@@ -386,6 +386,7 @@ export class BoardStage {
       edit: (write) => edits.type(id, write),
       allows: (next, current) => edits.allowsText(next, current),
       onChange: () => this.#placeField(),
+      writesComposing: this.controller.isPhone,
     });
     this.#placeField();
     field.focus({ preventScroll: true });
@@ -569,7 +570,7 @@ export class BoardStage {
         const hasLink = data?.types.includes("text/uri-list") === true && controller.cards !== null;
         if (data === null || !(hasFiles || hasLink)) return;
         event.preventDefault();
-        const takes = controller.canEdit && (hasLink || this.#pictureHost !== null);
+        const takes = controller.canEdit && (hasLink || this.#pictureHost?.upload !== undefined);
         // A link may be offered as a link alone.
         data.dropEffect = !takes
           ? "none"
@@ -857,7 +858,7 @@ export class BoardStage {
       return;
     }
     const files = [...data.files].filter((file) => file.type.startsWith("image/"));
-    if (files.length > 0 && this.#pictureHost !== null) void this.addPictures(files);
+    if (files.length > 0 && this.#pictureHost?.upload !== undefined) void this.addPictures(files);
     else void this.#pasteText(data.getData("text/plain"));
   };
 

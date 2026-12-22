@@ -87,7 +87,7 @@ export interface BoardEditorProps {
   readonly people: ReadonlyArray<BoardPerson>;
   /** This window's place, at most about twelve times a second; `null` once it is gone. */
   readonly onCursor: (cursor: DocBoardCursor | null) => void;
-  /** Without it no picture can be added, and those there show as placeholders. */
+  /** Without it those there show as placeholders, and none can be added. */
   readonly pictures?: BoardPictureHost;
   /** What cards show this person: only a host's can be added and opened. Without it those there wait. */
   readonly cards?: BoardCardSource | BoardCardHost;
@@ -373,7 +373,7 @@ function Board({
   const focusBoard = () => stage?.focus();
   const leavePins = useCallback(() => holder.get()?.focus(), [holder]);
   const pickPicture = () => picker.current?.click();
-  const takesPictures = pictures !== undefined;
+  const takesPictures = pictures?.upload !== undefined;
   const cardHelp = cardHostOf(cards) === null ? "" : " Enter opens a card.";
 
   return (

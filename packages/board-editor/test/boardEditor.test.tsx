@@ -96,7 +96,7 @@ describe("the tools", () => {
     const plain = open([]);
     expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
     plain.unmount();
-    const upload = vi.fn<BoardPictureHost["upload"]>(() =>
+    const upload = vi.fn<NonNullable<BoardPictureHost["upload"]>>(() =>
       Promise.resolve({ assetId: "asset-1", width: 800, height: 400 }),
     );
     const pictures = { resolve: () => Promise.reject(new Error("gone")), upload };
