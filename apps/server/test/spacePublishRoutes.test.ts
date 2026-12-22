@@ -65,7 +65,7 @@ import { DocMedia } from "../src/DocMedia.ts";
 import { DocRooms, type DocRoomTransport } from "../src/DocRooms.ts";
 import { seededCreateMaxBodySize } from "../src/docSeeding.ts";
 import { Rooms } from "../src/Rooms.ts";
-import { Spaces } from "../src/Spaces.ts";
+import { publishDropped, publishImageMissing, Spaces } from "../src/Spaces.ts";
 import { publishToSpace } from "../src/spacePublish.ts";
 import { abandonedPublishesSweep } from "../src/spacesSweep.ts";
 import { makeSweepBudget } from "../src/sweepBudget.ts";
@@ -165,15 +165,21 @@ const roomsSharing = (team: Team, override: Partial<DocRoomTransport>) => {
   }).docRooms;
 };
 
-/** The route's steps as `session`, with `docRooms` for the doc rooms. */
+/**
+ * The route's steps as `session`, with `docRooms` for the doc rooms.
+ * `beforeImagesRead` runs between finding the publish pending and reading
+ * its staged images.
+ */
 const publishWith = (
   team: Team,
   session: TestSession,
   spaceId: string,
   body: PublishToSpaceRequest,
   docRooms: DocRooms["Service"],
+  beforeImagesRead: Effect.Effect<unknown> = Effect.void,
 ) =>
   Effect.gen(function* () {
+    const media = DocMedia.fromDatabase(team.database, team.memoryFiles.store);
     const { member, access } = yield* onDatabase(
       team.database,
       findSpaceAccessForUser({
@@ -186,7 +192,14 @@ const publishWith = (
       Effect.provideService(Spaces, team.spaces),
       Effect.provideService(DocRooms, docRooms),
       Effect.provideService(Rooms, team.rooms),
-      Effect.provideService(DocMedia, DocMedia.fromDatabase(team.database, team.memoryFiles.store)),
+      Effect.provideService(
+        DocMedia,
+        DocMedia.of({
+          ...media,
+          stagedPublishImageIds: (staging, docId) =>
+            Effect.andThen(beforeImagesRead, media.stagedPublishImageIds(staging, docId)),
+        }),
+      ),
     );
   });
 
@@ -1016,11 +1029,12 @@ describe("publishing a document with images into a Space", () => {
             otherPublish,
             crypto.randomUUID(),
           ]) {
-            yield* expectJson(
+            const refused = yield* expectJson(
               yield* publish(team, people.editor, spaceId, proseBody(requestId, [own, foreign])),
               400,
               InvalidWorkspaceRequest,
             );
+            assert.strictEqual(refused.message, publishImageMissing.message);
           }
           assert.deepStrictEqual(team.recordedDocRooms.seeds, []);
           assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), []);
@@ -1036,6 +1050,13 @@ describe("publishing a document with images into a Space", () => {
             (yield* readImage(team, people.viewer, doc.id, otherPublish)).status,
             404,
           );
+          // Another person's finished publish under the same request id is never answered.
+          const refused = yield* expectJson(
+            yield* publish(team, people.creator, spaceId, proseBody(requestId, [own])),
+            400,
+            InvalidWorkspaceRequest,
+          );
+          assert.strictEqual(refused.message, publishImageMissing.message);
         }),
       ),
     timeout,
@@ -1081,6 +1102,81 @@ describe("publishing a document with images into a Space", () => {
           }
           assert.strictEqual(yield* storageOf(team), 66);
           assert.deepStrictEqual(yield* removingIds(team), []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "answers the finished document when a simultaneous publish takes the images first",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const requestId = crypto.randomUUID();
+          const imageId = yield* staged(
+            team,
+            people.editor,
+            spaceId,
+            requestId,
+            crypto.randomUUID(),
+          );
+          const body = proseBody(requestId, [imageId]);
+          const first = yield* Deferred.make<string>();
+          const second = yield* publishWith(
+            team,
+            people.editor,
+            spaceId,
+            body,
+            roomsSharing(team, {}),
+            published(team, people.editor, spaceId, body).pipe(
+              Effect.flatMap((doc) => Deferred.succeed(first, doc.id)),
+              Effect.orDie,
+            ),
+          );
+          assert.strictEqual(second.id, yield* Deferred.await(first));
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), [second.id]);
+          assert.strictEqual(
+            (yield* readImage(team, people.viewer, second.id, imageId)).status,
+            200,
+          );
+          assert.deepStrictEqual(yield* removingIds(team), []);
+          assert.deepStrictEqual(team.recordedDocRooms.deleted, []);
+        }),
+      ),
+    timeout,
+  );
+
+  it.live(
+    "asks for a retry when a simultaneous publish is dropped with the images",
+    () =>
+      withSpace((team, people, spaceId) =>
+        Effect.gen(function* () {
+          team.recordedDocRooms.keepsSeeds.current = true;
+          const requestId = crypto.randomUUID();
+          const slot = crypto.randomUUID();
+          const imageId = yield* staged(team, people.editor, spaceId, requestId, slot);
+          const body = proseBody(requestId, [imageId]);
+          const refused = yield* publishWith(
+            team,
+            people.editor,
+            spaceId,
+            body,
+            roomsSharing(team, {}),
+            publishWith(
+              team,
+              people.editor,
+              spaceId,
+              body,
+              roomsSharing(team, { seedSnapshot: () => Effect.fail("down") }),
+            ).pipe(Effect.flip, Effect.orDie),
+          ).pipe(Effect.flip);
+          assert.strictEqual(refused, publishDropped);
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), []);
+
+          const again = yield* staged(team, people.editor, spaceId, requestId, slot);
+          const doc = yield* published(team, people.editor, spaceId, proseBody(requestId, [again]));
+          assert.deepStrictEqual(yield* docsInSpace(team, people.creator, spaceId), [doc.id]);
         }),
       ),
     timeout,
@@ -1528,7 +1624,7 @@ const deckBody = (requestId: string, background: string, picture: string) =>
     seed: { snapshot: Base64.encode(deckWith(background, picture)) },
   }) satisfies PublishToSpaceRequest;
 
-/** Stages a deck's picture and answers its id. */
+/** Stages a deck's picture and answers its id, or its slot's once the publish finished, as the app sends. */
 const stagedForDeck = (
   team: Team,
   session: TestSession,
@@ -1549,8 +1645,7 @@ const stagedForDeck = (
       200,
       SpacePublishImageResult,
     );
-    assert.isTrue(Predicate.isTagged(answer, "SpacePublishImageStaged"));
-    return "imageId" in answer ? answer.imageId : "";
+    return "imageId" in answer ? answer.imageId : slotId;
   });
 
 const readDeckImage = (team: Team, session: TestSession, docId: string, imageId: string) =>
@@ -1646,6 +1741,10 @@ describe("publishing a deck with pictures into a Space", () => {
           team.recordedDocRooms.keepsSeeds.current = true;
           const requestId = uuid();
           const slots = [uuid(), uuid()];
+          // Stored first: of tries storing one slot at once, only the newest is kept.
+          yield* Effect.forEach(slots, (slot) =>
+            stagedForDeck(team, people.editor, spaceId, requestId, slot),
+          );
           const docs = yield* Effect.all(
             Array.from({ length: 6 }, () =>
               Effect.gen(function* () {
