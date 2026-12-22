@@ -1,0 +1,89 @@
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { whiteboardMaxItems, whiteboardSizeWarningShare } from "@zeke/shared/whiteboard";
+import * as Y from "yjs";
+
+export interface BoardFullness {
+  /** How much of the board's room is used, 0 to 1: of its bytes or its items, whichever is more. */
+  readonly share: number;
+  readonly level: "roomy" | "nearly-full" | "full";
+}
+
+const levelOf = (share: number): BoardFullness["level"] =>
+  share >= 1 ? "full" : share >= whiteboardSizeWarningShare ? "nearly-full" : "roomy";
+
+/** How soon after an edit the board is weighed again, at the earliest. */
+const weighAgainMs = 5_000;
+
+/**
+ * Follows how large the board's document is. Weighing it means encoding all
+ * of it, so between weighings the size of each edit is added instead, which
+ * is always at least as much.
+ */
+export class FullnessGauge {
+  readonly #ydoc: Y.Doc;
+  readonly #countItems: () => number;
+  readonly #onChange: () => void;
+  #bytes: number;
+  #edited = 0;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #told: BoardFullness;
+
+  constructor(ydoc: Y.Doc, countItems: () => number, onChange: () => void) {
+    this.#ydoc = ydoc;
+    this.#countItems = countItems;
+    this.#onChange = onChange;
+    this.#bytes = Y.encodeStateAsUpdate(ydoc).byteLength;
+    this.#told = this.#measure();
+    ydoc.on("update", this.#onUpdate);
+  }
+
+  get current(): BoardFullness {
+    return this.#told;
+  }
+
+  destroy(): void {
+    clearTimeout(this.#timer);
+    this.#ydoc.off("update", this.#onUpdate);
+  }
+
+  /** Whether the document has room for `more` bytes; weighs the board when it may not. */
+  hasRoom(more: number): boolean {
+    const fits = () => this.#bytes + this.#edited + more <= docMaxEncodedBytes;
+    if (!fits() && this.#edited > 0) this.#weigh();
+    return fits();
+  }
+
+  #measure(): BoardFullness {
+    const share = Math.max(
+      (this.#bytes + this.#edited) / docMaxEncodedBytes,
+      this.#countItems() / whiteboardMaxItems,
+    );
+    // In whole percent, so a listener is not called for every letter typed.
+    return { share: Math.min(1, Math.floor(share * 100) / 100), level: levelOf(share) };
+  }
+
+  #weigh() {
+    clearTimeout(this.#timer);
+    this.#timer = undefined;
+    this.#bytes = Y.encodeStateAsUpdate(this.#ydoc).byteLength;
+    this.#edited = 0;
+    this.#tell(this.#measure());
+  }
+
+  #tell(next: BoardFullness) {
+    if (next.level === this.#told.level && next.share === this.#told.share) return;
+    this.#told = next;
+    this.#onChange();
+  }
+
+  readonly #onUpdate = (update: Uint8Array) => {
+    this.#edited += update.byteLength;
+    const next = this.#measure();
+    if (next.level === this.#told.level) {
+      this.#tell(next);
+      return;
+    }
+    // The sum may be too high: a new level is told only once it is weighed.
+    this.#timer ??= setTimeout(() => this.#weigh(), weighAgainMs);
+  };
+}
