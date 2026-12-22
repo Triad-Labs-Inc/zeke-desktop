@@ -204,20 +204,41 @@ export class BoardEdits {
     return ids?.[0] ?? null;
   }
 
-  /** Whether changing so many items still fits; says why when not. */
-  #allowsChanging(changed: number, reordered: number): boolean {
-    // All of them at once keep the order they have.
-    const moved = reordered < this.#model.storedCount ? reordered : 0;
-    const bytes = changed * changedItemBytes + moved * reorderedItemBytes;
+  /** Whether the person may change items and a change of about `bytes` fits; says why when it does not. */
+  #allowsChanging(bytes: number): boolean {
+    if (!this.#rules.canEdit()) return false;
     if (this.#rules.hasRoomToChange(bytes)) return true;
     this.#rules.refuse(boardRefusals.tooLarge);
     return false;
   }
 
+  #bytesToMove(ids: ReadonlyArray<string>): number {
+    return ids.reduce((sum, id) => {
+      const item = this.#model.item(id);
+      if (item?.type !== "arrow") return sum + boxBytes;
+      const free = [item.from, item.to].filter(
+        ({ itemId }) => itemId === null || this.#model.targetOf(itemId) === null,
+      );
+      return sum + free.length * arrowEndBytes;
+    }, 0);
+  }
+
+  #bytesToReorder(ids: ReadonlyArray<string>): number {
+    // All of them at once keep the order they have.
+    return ids.length < this.#model.storedCount ? ids.length * entryBytes : 0;
+  }
+
+  #bytesToStyle(ids: ReadonlyArray<string>, { fontSize, ...others }: WhiteboardStylePatch): number {
+    const each = Object.keys(others).length * entryBytes;
+    const isText = (id: string) => this.#model.item(id)?.type === "text";
+    const texts = fontSize === undefined ? 0 : ids.filter(isText).length;
+    return ids.length * each + texts * (entryBytes + boxBytes);
+  }
+
   /** Ends a drag: moves `ids`, and brings `raised` in front. */
   move(ids: Iterable<string>, dx: number, dy: number, raised: Iterable<string>): void {
     const [moved, inFront] = [[...ids], [...raised]];
-    if (!this.#allowsChanging(moved.length, inFront.length)) return;
+    if (!this.#allowsChanging(this.#bytesToMove(moved) + this.#bytesToReorder(inFront))) return;
     this.#step(() => {
       moveWhiteboardItems(this.#ydoc, moved, dx, dy, undoable);
       reorderWhiteboardItems(this.#ydoc, inFront, "front", undoable);
@@ -225,6 +246,7 @@ export class BoardEdits {
   }
 
   setBox(id: string, box: WhiteboardBox, fontSize?: number): void {
+    if (!this.#allowsChanging(entryBytes + boxBytes)) return;
     this.#step(() => {
       if (fontSize !== undefined) {
         styleWhiteboardItems(this.#ydoc, [id], { fontSize: clampFontSize(fontSize) }, undoable);
@@ -235,13 +257,15 @@ export class BoardEdits {
   }
 
   setArrowEnd(id: string, end: "from" | "to", value: WhiteboardArrowEnd): void {
+    if (!this.#allowsChanging(arrowEndBytes + arrowTargetBytes)) return;
     this.#step(() => setWhiteboardArrowEnd(this.#ydoc, id, end, value, undoable));
   }
 
-  style(ids: Iterable<string>, patch: WhiteboardStylePatch): void {
+  /** Answers whether it did: `false` when the person may not edit or the board is full. */
+  style(ids: Iterable<string>, patch: WhiteboardStylePatch): boolean {
     const all = [...ids];
-    if (!this.#allowsChanging(all.length, 0)) return;
-    this.#step(() => {
+    if (!this.#allowsChanging(this.#bytesToStyle(all, patch))) return false;
+    return this.#step(() => {
       styleWhiteboardItems(this.#ydoc, all, patch, undoable);
       if (patch.fontSize !== undefined) for (const id of all) this.#fitText(id);
     });
@@ -249,7 +273,7 @@ export class BoardEdits {
 
   reorder(ids: Iterable<string>, to: "front" | "back"): void {
     const all = [...ids];
-    if (!this.#allowsChanging(0, all.length)) return;
+    if (!this.#allowsChanging(this.#bytesToReorder(all))) return;
     this.#step(() => reorderWhiteboardItems(this.#ydoc, all, to, undoable));
   }
 
@@ -274,7 +298,7 @@ export class BoardEdits {
   }
 
   setLook(look: WhiteboardLook): void {
-    if (this.#rules.canEdit()) setWhiteboardLook(this.#ydoc, look, lasting);
+    if (this.#allowsChanging(entryBytes)) setWhiteboardLook(this.#ydoc, look, lasting);
   }
 
   /**
@@ -305,7 +329,7 @@ export class BoardEdits {
     const { inserted, grownBy } = textChange(current, next.slice(0, whiteboardMaxTextLength));
     if (inserted !== "") {
       const fits =
-        grownBy > 0 ? this.#rules.hasRoom(grownBy) : this.#rules.hasRoomToChange(changedItemBytes);
+        grownBy > 0 ? this.#rules.hasRoom(grownBy) : this.#rules.hasRoomToChange(entryBytes);
       if (!fits) {
         this.#rules.refuse(boardRefusals.tooLarge);
         return false;
@@ -329,12 +353,17 @@ export class BoardEdits {
 }
 
 /**
- * The most a moved or restyled item adds to the document, and one brought to
- * another place in the order. Little for one, but thousands at once outgrow
- * the part kept free.
+ * What a change adds to the document as the server keeps it, the old value's
+ * trace included. Little for one item, but thousands at once outgrow the part
+ * kept free. Each is what was measured and about half again: 14 bytes for a
+ * colour, a font size, an order key or a box (19 when whole numbers become
+ * quarters), and 11 for an arrow's free end.
  */
-const changedItemBytes = 40;
-const reorderedItemBytes = 20;
+const entryBytes = 20;
+const boxBytes = 27;
+const arrowEndBytes = 18;
+/** An arrow's end that takes hold of an item stores that item's id too. */
+const arrowTargetBytes = 80;
 
 /** An item's order key among many others can be this much longer than alone. */
 const orderKeyBytes = 16;

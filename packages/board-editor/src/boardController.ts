@@ -905,10 +905,10 @@ export class BoardController {
   }
 
   colorSelected(color: WhiteboardColor): void {
-    this.edits.style(this.#selected, { color });
+    if (!this.edits.style(this.#selected, { color })) return;
     const isSticky = [...this.#selected].some((id) => this.model.item(id)?.type === "sticky");
     // The next sticky takes the colour last chosen.
-    if (isSticky && this.canEdit) this.#stickyColor = color;
+    if (isSticky) this.#stickyColor = color;
   }
 
   /** Makes the selected text one step larger or smaller. */
