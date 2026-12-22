@@ -561,6 +561,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "Slides image import not mocked.",
       });
     },
+    readStudioDocImage: (request) => {
+      record("readStudioDocImage", request);
+      return (
+        options.studioHandlers?.readStudioDocImage?.(request) ??
+        Promise.resolve({ ok: true, data: null })
+      );
+    },
     importStudioDocImage: (request) => {
       record("importStudioDocImage", request);
       if (options.studioHandlers?.importStudioDocImage !== undefined) {

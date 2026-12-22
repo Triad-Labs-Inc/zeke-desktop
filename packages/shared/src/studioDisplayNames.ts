@@ -6,7 +6,7 @@ import {
 
 /**
  * Pure, Effect-free names Studio shows for library files. Studio's own
- * documents keep `.slides.json`, `.sheets.json` and `.doc.json` on disk and in
+ * documents keep a suffix such as `.slides.json` or `.board.json` on disk and in
  * `relativePath` (Main reads a file's kind from that suffix), but the window
  * never shows those suffixes: it shows the document's human title instead.
  */
@@ -30,7 +30,7 @@ export const nativeStudioDocumentKindOf = (pathOrName: string): StudioDocumentKi
   return nativeSuffixes.find((entry) => lower.endsWith(entry.suffix))?.kind ?? null;
 };
 
-/** Whether a path or name is one of Studio's own documents (`.slides.json`, `.sheets.json`, `.doc.json`). */
+/** Whether a path or name is one of Studio's own documents (`.slides.json`, `.board.json`). */
 export const isNativeStudioDocumentPath = (pathOrName: string): boolean =>
   nativeStudioDocumentKindOf(pathOrName) !== null;
 

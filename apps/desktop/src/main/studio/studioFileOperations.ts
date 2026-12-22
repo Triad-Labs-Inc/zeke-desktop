@@ -119,8 +119,8 @@ export interface StudioFileOperationsService {
   ) => Effect.Effect<StudioAnswer<StudioDocImageImport>>;
   /**
    * The checked bytes of a library image (`studioDocImages.ts`), or `null`
-   * for one gone or not an image a doc takes: a publish's images. Main
-   * process only.
+   * for one gone or not an image a doc takes: a publish's images, and a
+   * private whiteboard's as they show.
    */
   readonly readLibraryDocImage: (request: {
     readonly expectedScope: StudioScope;

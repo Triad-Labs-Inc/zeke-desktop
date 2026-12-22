@@ -12,14 +12,14 @@ import { isWellFormedText } from "./wellFormedText.ts";
 
 export const studioDocumentSchemaVersion = 1 as const;
 
-export const studioDocumentKinds = ["slides", "sheets", "doc"] as const;
+export const studioDocumentKinds = ["slides", "sheets", "doc", "whiteboard"] as const;
 export type StudioDocumentKind = (typeof studioDocumentKinds)[number];
 
 /**
  * The kinds an agent may create and patch through the Studio document tools.
- * A prose doc (`doc`) is written by its owner in the editor only: agents
- * editing prose is a later feature, so the tools never offer it and Main
- * refuses an agent's create or patch of one.
+ * A prose doc (`doc`) and a whiteboard are changed by their owner in the
+ * editor only, so the tools never offer them and Main refuses an agent's
+ * create or patch of one.
  */
 export const studioAgentDocumentKinds = ["slides", "sheets"] as const;
 export type StudioAgentDocumentKind = (typeof studioAgentDocumentKinds)[number];
@@ -110,6 +110,7 @@ const documentKindExtensions: Readonly<Record<StudioDocumentKind, string>> = {
   slides: ".slides.json",
   sheets: ".sheets.json",
   doc: ".doc.json",
+  whiteboard: ".board.json",
 };
 
 export const defaultExtensionForDocumentKind = (kind: StudioDocumentKind): string =>

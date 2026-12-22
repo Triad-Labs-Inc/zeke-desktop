@@ -8,7 +8,7 @@ import { Button } from "../ui/button.tsx";
  * share them so all read the same.
  */
 
-export type StudioDocumentNoun = "sheet" | "deck" | "doc";
+export type StudioDocumentNoun = "sheet" | "deck" | "doc" | "whiteboard";
 
 export interface StudioConflictBannerProps {
   /** What changed, in the banner's words: "sheet", "deck" or "doc". */
