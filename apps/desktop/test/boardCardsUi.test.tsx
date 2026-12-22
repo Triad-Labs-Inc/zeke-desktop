@@ -700,7 +700,9 @@ describe("Take a private copy to Studio", () => {
       within(dialog).getByText("Comments and version history stay in Q1 planning"),
     ).toBeTruthy();
     expect(within(dialog).getByText(/That text stays in your copy, even if/)).toBeTruthy();
-    expect(within(dialog).queryByText(/agents/)).toBeNull();
+    expect(dialog.textContent).toContain(
+      "your agents can work on it there. An agent you ask reads what the copy keeps, its cards too, and that goes to the agent's provider.",
+    );
     const before = calls("loadBoardCards").length;
     await user.click(within(dialog).getByRole("button", { name: "Take a copy" }));
     await screen.findByText("Copy saved to Studio");
