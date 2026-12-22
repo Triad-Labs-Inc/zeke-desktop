@@ -907,6 +907,7 @@ export function stubZeke(
 
   const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
   const openSettingsListeners = new Set<(section: unknown) => void>();
+  let saveStudioEdits: (() => Promise<unknown>) | null = null;
   const editCommandListeners = new Set<(command: EditCommand) => void>();
   const takenEditCommands: Array<ReadonlyArray<EditCommand>> = [];
 
@@ -1640,6 +1641,12 @@ export function stubZeke(
     takeEditCommands: (commands) => {
       takenEditCommands.push(commands);
     },
+    onSaveStudioEdits: (save) => {
+      saveStudioEdits = save;
+      return () => {
+        saveStudioEdits = null;
+      };
+    },
     onEditCommand: (listener) => {
       editCommandListeners.add(listener);
       return () => editCommandListeners.delete(listener);
@@ -1802,6 +1809,8 @@ export function stubZeke(
     pushEditCommand(command: EditCommand) {
       for (const listener of editCommandListeners) listener(command);
     },
+    /** As the main process does before the window closes; `null` while no Studio editor is open. */
+    askToSaveStudioEdits: () => saveStudioEdits?.() ?? null,
     studioCalls: studio.studioCalls,
     presenter,
     setStudioSnapshot: studio.setStudioSnapshot,

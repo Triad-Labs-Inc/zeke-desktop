@@ -9,11 +9,19 @@ import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../s
  */
 const savers = new Set<() => Promise<unknown>>();
 
-/** Runs `save` before every workspace switch, until the answer is called. */
+const saveEveryStudioEditor = () => Promise.allSettled([...savers].map((save) => save()));
+let stopSavingOnClose: (() => void) | null = null;
+
+/** Runs `save` before every workspace switch and before the window closes, until the answer is called. */
 export const saveBeforeWorkspaceSwitch = (save: () => Promise<unknown>): (() => void) => {
   savers.add(save);
+  // Main asks for the same before the window closes or the app quits.
+  stopSavingOnClose ??= window.zeke.onSaveStudioEdits(saveEveryStudioEditor);
   return () => {
     savers.delete(save);
+    if (savers.size > 0) return;
+    stopSavingOnClose?.();
+    stopSavingOnClose = null;
   };
 };
 
@@ -23,7 +31,7 @@ export const saveBeforeWorkspaceSwitch = (save: () => Promise<unknown>): (() => 
  * or joining a workspace) goes through it.
  */
 export const afterStudioSaves = async <T>(action: () => Promise<T>): Promise<T> => {
-  await Promise.allSettled([...savers].map((save) => save()));
+  await saveEveryStudioEditor();
   return action();
 };
 
