@@ -128,7 +128,7 @@ export const newCardSizes: Readonly<
   Record<WhiteboardCardTarget["kind"], readonly [width: number, height: number]>
 > = {
   doc: [300, 146],
-  message: [312, 118],
+  message: [312, 128],
   sheets: [320, 216],
   slides: [320, 250],
 };

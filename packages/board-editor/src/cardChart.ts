@@ -11,12 +11,14 @@ import type { BoardTheme, BoardThemeName } from "./boardTheme.ts";
 import type { Bounds } from "./geometry.ts";
 import { clamp } from "./geometry.ts";
 
-/** Room for the names of what the bars or colours stand for. */
+/** Room for a row of names: of what the colours stand for, or of the columns. */
 const legendHeight = 20;
 const barNames = 72;
 const nameSize = 11.5;
 /** With more, their names would run into each other. */
 const maxNamedColumns = 8;
+/** The most colours named, the last of them "and 3 more". */
+const maxNames = 4;
 
 /** The layout whose plot fills `width` by `height`, and how far it lies from that. */
 const layoutFilling = (
@@ -69,7 +71,8 @@ export const chartMarks = (
       : [];
   const isColumnNamed = chart.kind === "column" && chart.categories.length <= maxNamedColumns;
   const left = area.left + (isBar ? barNames : 0);
-  const plotBottom = area.bottom - (named.length > 0 || isColumnNamed ? legendHeight : 0);
+  const plotBottom =
+    area.bottom - (named.length > 0 ? legendHeight : 0) - (isColumnNamed ? legendHeight : 0);
   const [width, height] = [area.right - left, plotBottom - area.top];
   if (width < 40 || height < 24) return { shapes: [], texts: [] };
   const layout = layoutFilling(spec, width, height, themeName);
@@ -122,13 +125,19 @@ export const chartMarks = (
       width: band,
     });
   }
-  const share = (area.right - area.left) / Math.max(1, Math.min(named.length, 4));
-  named.slice(0, 4).forEach(({ label, color }, index) => {
+  const isCut = named.length > maxNames;
+  const shown = named.slice(0, isCut ? maxNames - 1 : maxNames);
+  const share = (area.right - area.left) / Math.max(1, Math.min(named.length, maxNames));
+  const name = { ...quiet, y: area.bottom - 3, align: "left" } as const;
+  shown.forEach(({ label, color }, index) => {
     const x = area.left + index * share;
     shapes.push({ path: `M${x} ${area.bottom - 11}h9v9h-9z`, fill: color });
-    const text = named.length > 4 && index === 3 ? `${label} and ${named.length - 4} more` : label;
-    texts.push({ ...quiet, text, x: x + 14, y: area.bottom - 3, align: "left", width: share - 20 });
+    texts.push({ ...name, text: label, x: x + 14, width: share - 20 });
   });
+  if (isCut) {
+    const text = `and ${named.length - shown.length} more`;
+    texts.push({ ...name, text, x: area.left + shown.length * share, width: share });
+  }
   return { shapes, texts };
 };
 
