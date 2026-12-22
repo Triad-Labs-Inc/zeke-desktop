@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import {
-  addWhiteboardItems,
+  deleteWhiteboardItems,
   readWhiteboardFromYDoc,
+  setWhiteboardLook,
   whiteboardFormatVersionKey,
   whiteboardRootNames,
   whiteboardToYjsUpdate,
@@ -15,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocEncoded, DocSessionState } from "../src/docsIpc.ts";
 import { App } from "../src/renderer/App.tsx";
+import { sizeWarningDismissals } from "../src/renderer/components/doc-banners.tsx";
 import {
   channelsView,
   docsNav,
@@ -79,6 +81,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  sizeWarningDismissals.reset();
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -140,6 +143,15 @@ const launch = ({
     if (state === null) throw new Error("No board is open");
     return state;
   };
+  const fromRoom = (update: Uint8Array) =>
+    act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: now().sessionId, update }));
+  /** The board as main holds it: what it opened with and every edit the window sent. */
+  const held = () => {
+    const ydoc = new Y.Doc();
+    if (snapshot !== null) Y.applyUpdate(ydoc, snapshot);
+    for (const { update } of zeke.docUpdates) Y.applyUpdate(ydoc, update);
+    return ydoc;
+  };
   return {
     zeke,
     setState: (change: Partial<DocSessionState>) => {
@@ -160,8 +172,7 @@ const launch = ({
         }),
       );
     },
-    fromRoom: (update: Uint8Array) =>
-      act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: now().sessionId, update })),
+    fromRoom,
     here: (...people: ReadonlyArray<Pick<DocRemoteCursor, "connectionId" | "userId" | "name">>) =>
       act(() =>
         zeke.pushDocSessionEvent({
@@ -184,13 +195,13 @@ const launch = ({
           },
         }),
       ),
-    /** The board as main holds it: what it opened with and every edit the window sent. */
-    saved: () => {
-      const ydoc = new Y.Doc();
-      if (snapshot !== null) Y.applyUpdate(ydoc, snapshot);
-      for (const { update } of zeke.docUpdates) Y.applyUpdate(ydoc, update);
-      return readWhiteboardFromYDoc(ydoc);
+    /** Someone else's `edit`, on top of everything this window made. */
+    room: (edit: (ydoc: Y.Doc) => void) => {
+      const ydoc = held();
+      edit(ydoc);
+      fromRoom(Y.encodeStateAsUpdate(ydoc));
     },
+    saved: () => readWhiteboardFromYDoc(held()),
   };
 };
 
@@ -296,7 +307,7 @@ describe("A whiteboard's header", () => {
   });
 
   it("switches the look for everyone, and follows theirs", async () => {
-    const { saved, fromRoom } = launch();
+    const { saved, room } = launch();
     const { user, main } = await openBoard();
     await canvasOf(main);
     const look = await foundLookSwitch(main);
@@ -306,13 +317,9 @@ describe("A whiteboard's header", () => {
     await user.click(within(look).getByRole("radio", { name: "Sketchy" }));
     expect(saved().look).toBe("sketchy");
     expect(isChosen("Sketchy")).toBe("true");
-    const room = new Y.Doc();
-    Y.applyUpdate(room, oneSticky);
-    addWhiteboardItems(room, [
-      { id: "b", type: "text", box: [0, 0, 1, 1], color: "ink", fontSize: 24, text: "Hi" },
-    ]);
-    fromRoom(Y.encodeStateAsUpdate(room));
-    expect(isChosen("Sketchy")).toBe("true");
+    room((ydoc) => setWhiteboardLook(ydoc, "clean"));
+    expect(isChosen("Clean")).toBe("true");
+    expect(isChosen("Sketchy")).toBe("false");
   });
 
   it("is a private board's own: Move to a Space, no Share and no faces", async () => {
@@ -479,6 +486,28 @@ describe("What a role and a state allow", () => {
   });
 });
 
+describe("A copy main replaced", () => {
+  it("takes the last one's look switch and words with it, until its own board shows", async () => {
+    const { startOver, setState } = launch();
+    const { main } = await openBoard();
+    await canvasOf(main);
+    await foundLookSwitch(main);
+    startOver(Y.encodeStateAsUpdate(new Y.Doc()), {
+      synced: false,
+      sizeLimit: "reached",
+      canEdit: false,
+    });
+    expect(lookSwitch(main)).toBeNull();
+    expect(within(main).getByRole("alert").textContent).toContain("You can still read it.");
+    startOver(oneSticky, { synced: true });
+    const look = await foundLookSwitch(main);
+    expect(look.getAttribute("aria-disabled")).toBe("true");
+    expect(within(main).getByRole("alert").textContent).toContain("You can still read it.");
+    setState({ sizeLimit: "near", canEdit: true });
+    expect(within(main).getByText(/or starting another one/)).toBeTruthy();
+  });
+});
+
 describe("Opening", () => {
   it("waits for the room rather than show an empty board, then opens it", async () => {
     const { setState, fromRoom } = launch({
@@ -583,7 +612,7 @@ describe("The window around the canvas", () => {
   });
 
   it("takes the Edit menu's commands only while the board has the focus", async () => {
-    const { zeke, saved } = launch();
+    const { zeke, saved, room } = launch();
     const { user, main } = await openBoard();
     const canvas = await canvasOf(main);
     const taken = () => zeke.takenEditCommands.at(-1) ?? [];
@@ -610,6 +639,24 @@ describe("The window around the canvas", () => {
     act(() => zeke.pushEditCommand("undo"));
     await user.keyboard("vsp{Delete}{Control>}z{/Control}");
     expect(zeke.docUpdates.length).toBe(before);
+
+    // A control taken away while it has the focus, which here says nothing of it.
+    act(() => canvas.focus());
+    await user.keyboard("{Control>}a{/Control}");
+    const bar = await within(main).findByRole("toolbar", { name: "Selection" });
+    act(() => within(bar).getByRole("button", { name: "Delete" }).focus());
+    // Someone else deletes everything.
+    room((ydoc) =>
+      deleteWhiteboardItems(
+        ydoc,
+        saved().items.map((item) => item.id),
+      ),
+    );
+    expect(document.activeElement).toBe(document.body);
+    const sent = zeke.docUpdates.length;
+    act(() => zeke.pushEditCommand("undo"));
+    expect(zeke.docUpdates.length).toBe(sent);
+    expect(taken()).toEqual([]);
 
     act(() => canvas.focus());
     // Another window, or a system panel, has the keys.

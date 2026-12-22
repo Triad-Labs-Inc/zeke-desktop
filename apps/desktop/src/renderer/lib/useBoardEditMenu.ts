@@ -24,20 +24,26 @@ export function useBoardEditMenu(
       taken = commands;
       window.zeke.takeEditCommands(commands);
     };
-    const follow = () => {
+    const wanted = () => {
       const focused = document.activeElement;
-      const isHere =
-        document.hasFocus() && focused !== null && area.current?.contains(focused) === true;
-      take(!isHere ? none : isEditableTarget(focused) ? inText : onCanvas);
+      if (focused === null || area.current?.contains(focused) !== true) return none;
+      return isEditableTarget(focused) ? inText : onCanvas;
     };
+    const follow = () => take(document.hasFocus() ? wanted() : none);
     // The focus is nowhere for a moment while it moves: `focusin` follows at once.
     const left = (event: FocusEvent) => {
       if (event.relatedTarget === null) follow();
     };
     const release = () => take(none);
     const stop = window.zeke.onEditCommand((command) => {
+      // The focus may have moved since the menu was told, or left without an
+      // event, with a control taken away while it had it.
+      if (!wanted().includes(command)) {
+        follow();
+        return;
+      }
       const handle = board.current;
-      if (handle === null || !taken.includes(command)) return;
+      if (handle === null) return;
       if (command === "undo") handle.undo();
       else if (command === "redo") handle.redo();
       else if (command === "delete") handle.deleteSelected();
