@@ -345,9 +345,10 @@ export const mergeStudioBoard = (
   const after = new Map(theirs.items.map((item) => [item.id, item]));
   ydoc.transact(() => {
     const meta = ydoc.getMap<unknown>(whiteboardRootNames.meta);
-    if (theirs.version > Math.max(base.version, studioBoardVersion)) {
+    if (theirs.version !== base.version && theirs.version > studioBoardVersion) {
       meta.set(whiteboardFormatVersionKey(theirs.version), true);
-    } else if (theirs.version < base.version) {
+    }
+    if (theirs.version < base.version) {
       // An earlier state was put back, in a format from before.
       for (const key of meta.keys()) {
         if (Number(formatMarkerPattern.exec(key)?.[1] ?? 0) > theirs.version) meta.delete(key);

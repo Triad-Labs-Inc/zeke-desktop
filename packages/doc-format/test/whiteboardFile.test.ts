@@ -355,6 +355,17 @@ describe("a change made to the file elsewhere", () => {
     expect(sameStudioBoard(studioBoardFromYDoc(ydoc), base)).toBe(true);
   });
 
+  it("keeps the format of the file when an older one is put back that is still a newer app's", () => {
+    const { ydoc, base } = open();
+    const [third, second] = [
+      { ...base, version: 3 },
+      { ...base, version: 2 },
+    ];
+    mergeStudioBoard(ydoc, base, third, outside);
+    mergeStudioBoard(ydoc, third, second, outside);
+    expect(sameStudioBoard(studioBoardFromYDoc(ydoc), second)).toBe(true);
+  });
+
   it("is not this person's to undo, and leaves what is", () => {
     const { ydoc, base } = open();
     const undo = new Y.UndoManager(whiteboardUndoScope(ydoc), { trackedOrigins: new Set(["me"]) });
