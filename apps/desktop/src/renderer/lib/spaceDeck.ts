@@ -20,7 +20,7 @@ import {
 } from "@zeke/shared/studioSlidesCommands";
 import { newStudioSlideFromLayout } from "@zeke/shared/studioSlidesLayouts";
 import * as Y from "yjs";
-import type { DocSessionState } from "../../docsIpc.ts";
+import { type DocumentPageView, documentPageViewOf } from "./documentPageView.ts";
 import type { SlidesApplyOptions } from "./slidesSession.ts";
 
 /**
@@ -263,47 +263,10 @@ export function makeSpaceDeck(
   };
 }
 
-/**
- * How a Space deck's page stands (board C22, in "deck" words), as a
- * workbook's does (`sheetPageViewOf`):
- *
- * - `loading`: nothing to show yet: main has not answered, or this
- *   computer has no copy and the room's has not arrived. A copy cached
- *   here opens without it.
- * - `failed`: it could not open, or the connection failed with no copy
- *   here: Try again, and a way back to the Space.
- * - `ready`: the editor. A deck that was ready once never goes back to
- *   loading or failed (`everReady`). A synced deck with no slides is
- *   ready too (never one only connected: its slides may be on their way): the page offers to add one (`SpaceDeck.addInitialSlide`).
- */
-export type DeckPageView = "loading" | "failed" | "ready";
-
-export function deckPageViewOf(input: {
-  /** Why opening failed, or `null`. */
-  readonly error: string | null;
-  readonly state: DocSessionState | null;
-  /** How many slides the window's copy holds now. */
+/** How a Space deck's page stands, by how many slides the window's copy holds (`documentPageViewOf`). */
+export const deckPageViewOf = ({
+  slideCount,
+  ...input
+}: Omit<Parameters<typeof documentPageViewOf>[0], "hasContent"> & {
   readonly slideCount: number;
-  /** Whether this page was `ready` before. */
-  readonly everReady: boolean;
-}): DeckPageView {
-  if (input.everReady) {
-    return "ready";
-  }
-  if (input.error !== null) {
-    return "failed";
-  }
-  if (input.slideCount > 0) {
-    return "ready";
-  }
-  const state = input.state;
-  if (state === null || state.status === "connecting") {
-    return "loading";
-  }
-  // Synced, or ended: whatever the copy holds is all there is to show.
-  if (state.synced || (state.status !== "offline" && state.status !== "live")) {
-    return "ready";
-  }
-  // Connected but the room's copy not here yet: an empty copy is not an empty deck.
-  return state.status === "offline" ? "failed" : "loading";
-}
+}): DocumentPageView => documentPageViewOf({ ...input, hasContent: slideCount > 0 });

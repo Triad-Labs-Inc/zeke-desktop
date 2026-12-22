@@ -14,7 +14,7 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { App } from "../src/renderer/App.tsx";
-import { deckOfflineLineOf } from "../src/renderer/components/deck-page.tsx";
+import { offlineLineOf } from "../src/renderer/components/document-header.tsx";
 import { isSafeSlideImageUrl } from "../src/renderer/components/studio/studio-slide-canvas.tsx";
 import { slideOfSearchExcerpt } from "../src/renderer/lib/deckSearchHit.ts";
 import { docEditorOf } from "../src/renderer/lib/docEditors.ts";
@@ -481,8 +481,8 @@ describe("A Space deck's header", () => {
     expect(within(main).getByText("Saving…")).toBeTruthy();
 
     setState((state) => ({ ...state, status: "offline", unsentCount: 0 }));
-    expect(within(main).getByText(deckOfflineLineOf(0))).toBeTruthy();
-    expect(deckOfflineLineOf(0)).toBe("Offline");
+    expect(within(main).getByText(offlineLineOf(0))).toBeTruthy();
+    expect(offlineLineOf(0)).toBe("Offline");
     expect(within(main).queryByText(/Edited/)).toBeNull();
 
     setState((state) => ({ ...state, unsentCount: 1 }));
