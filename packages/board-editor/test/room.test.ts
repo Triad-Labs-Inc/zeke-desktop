@@ -363,6 +363,37 @@ describe("undo and redo on a full board", () => {
     expect(board.item("mine0")).toBeUndefined();
   });
 
+  it.each([
+    ["last", 3, true],
+    ["first", 0, false],
+  ] as const)(
+    "tell which words are left when others took the %s of what was undone twice",
+    (_which, from, goesFurther) => {
+      const ydoc = boardWith([sticky("a", 0, 0), sticky("big", 200, 0, { text: long })]);
+      const { edits, of } = noted(ydoc);
+      const { other, sync } = copyOf(ydoc);
+      const type = (change: (text: Y.Text) => void) => {
+        edits.type("a", change);
+        edits.endTyping();
+      };
+      type((text) => text.insert(0, "abc"));
+      edits.delete(["big"]);
+      type((text) => text.insert(3, "def"));
+      type((text) => text.delete(0, 6));
+      edits.undo();
+      edits.redo();
+      edits.undo();
+      sync();
+      other.getMap<Y.Map<Y.Text>>("items").get("a")!.get("text")!.delete(from, 3);
+      sync();
+      // Nothing of "def" is left to take away: the undo goes on to what was deleted before it.
+      const { asked, took } = of(() => edits.undo());
+      expect(took > 5_000).toBe(goesFurther);
+      expect(asked > 5_000).toBe(goesFurther);
+      expect(asked + 100).toBeGreaterThanOrEqual(took);
+    },
+  );
+
   it("never ask for much less than they take, whatever others did in between", () => {
     let seed = 7;
     const random = (below: number) => {

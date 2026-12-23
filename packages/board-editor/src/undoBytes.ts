@@ -7,11 +7,18 @@ const restoredStructBytes = 12;
 /** What stays in the document of a struct that is deleted. */
 const deletedStructBytes = 16;
 
-/** Whether `item`, or what an earlier undo or redo put in its place, is on the board. */
+/**
+ * Whether `item`, or what an earlier undo or redo put in its place, is on
+ * the board. Someone may have split what took its place, so its position in
+ * each is followed along, as Yjs does.
+ */
 const isLive = (ydoc: Y.Doc, item: Y.Item): boolean => {
   let latest: Y.Item | Y.GC = item;
+  let offset = 0;
   while (latest instanceof Y.Item && latest.redone !== null) {
-    latest = Y.getItem(ydoc.store, latest.redone);
+    const { client, clock }: Y.ID = latest.redone;
+    latest = Y.getItem(ydoc.store, Y.createID(client, clock + offset));
+    offset += clock - latest.id.clock;
   }
   return latest instanceof Y.Item && !latest.deleted;
 };
