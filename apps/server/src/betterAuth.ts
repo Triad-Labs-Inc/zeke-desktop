@@ -138,6 +138,20 @@ export const makeBetterAuth = (
       },
     },
     logger: { log: logBetterAuth },
+    // Persist auth rate-limit counters in Postgres (`rate_limits` table) so
+    // limits hold across stateless Cloudflare Worker isolates.
+    rateLimit: {
+      enabled: true,
+      window: 60,
+      max: 60,
+      storage: "database",
+      customRules: {
+        "/sign-in/social": { window: 60, max: 20 },
+        "/electron/token": { window: 60, max: 30 },
+        "/sign-out": { window: 60, max: 30 },
+        "/get-session": { window: 60, max: 120 },
+      },
+    },
     advanced: {
       // Better Auth skips its Origin check by default when NODE_ENV is
       // `test`. Turning it on everywhere makes the tests check the origins

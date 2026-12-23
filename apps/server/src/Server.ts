@@ -61,6 +61,7 @@ import { noPushWork, type PushWork } from "./push/pushJobs.ts";
 import { connectPushQueue, consumePushQueue } from "./push/pushQueue.ts";
 import { makePushDelivery, type PushResult } from "./push/pushService.ts";
 import { PushDevices } from "./PushDevices.ts";
+import { HttpRateLimit, makeCloudflareHttpRateLimit, rateLimitTierConfigs } from "./RateLimit.ts";
 import { Rooms } from "./Rooms.ts";
 import { RoutingNotes } from "./RoutingNotes.ts";
 import { abandonedPublishesSweep, spacesSweep } from "./spacesSweep.ts";
@@ -406,6 +407,87 @@ export default class Server extends Cloudflare.Worker<Server>()(
             namespaceId: 4011,
             simple: { limit: 2000, period: 60 },
           });
+    // Tiered HTTP rate limits for auth, public lookups, authenticated APIs, and
+    // webhooks (`RateLimit.ts`), enforced centrally in `handleRequest.ts`.
+    const authRateLimit =
+      serverDatabase.kind === "none"
+        ? undefined
+        : yield* Cloudflare.Workers.RateLimit("AUTH_RATE_LIMIT", {
+            namespaceId: 4012,
+            simple: {
+              limit: rateLimitTierConfigs.auth.limit,
+              period: rateLimitTierConfigs.auth.period,
+            },
+          });
+    const publicRateLimit =
+      serverDatabase.kind === "none"
+        ? undefined
+        : yield* Cloudflare.Workers.RateLimit("PUBLIC_RATE_LIMIT", {
+            namespaceId: 4013,
+            simple: {
+              limit: rateLimitTierConfigs.public.limit,
+              period: rateLimitTierConfigs.public.period,
+            },
+          });
+    const apiUserRateLimit =
+      serverDatabase.kind === "none"
+        ? undefined
+        : yield* Cloudflare.Workers.RateLimit("API_USER_RATE_LIMIT", {
+            namespaceId: 4014,
+            simple: {
+              limit: rateLimitTierConfigs.apiUser.limit,
+              period: rateLimitTierConfigs.apiUser.period,
+            },
+          });
+    const apiIpRateLimit =
+      serverDatabase.kind === "none"
+        ? undefined
+        : yield* Cloudflare.Workers.RateLimit("API_IP_RATE_LIMIT", {
+            namespaceId: 4015,
+            simple: {
+              limit: rateLimitTierConfigs.apiIp.limit,
+              period: rateLimitTierConfigs.apiIp.period,
+            },
+          });
+    const webhookRateLimit =
+      serverDatabase.kind === "none"
+        ? undefined
+        : yield* Cloudflare.Workers.RateLimit("WEBHOOK_RATE_LIMIT", {
+            namespaceId: 4016,
+            simple: {
+              limit: rateLimitTierConfigs.webhook.limit,
+              period: rateLimitTierConfigs.webhook.period,
+            },
+          });
+    const httpRateLimit =
+      authRateLimit === undefined ||
+      publicRateLimit === undefined ||
+      apiIpRateLimit === undefined ||
+      apiUserRateLimit === undefined ||
+      webhookRateLimit === undefined
+        ? HttpRateLimit.none
+        : makeCloudflareHttpRateLimit({
+            auth: {
+              limit: (options) =>
+                authRateLimit.limit(options).pipe(Effect.provide(RuntimeContext.phantom)),
+            },
+            public: {
+              limit: (options) =>
+                publicRateLimit.limit(options).pipe(Effect.provide(RuntimeContext.phantom)),
+            },
+            apiIp: {
+              limit: (options) =>
+                apiIpRateLimit.limit(options).pipe(Effect.provide(RuntimeContext.phantom)),
+            },
+            apiUser: {
+              limit: (options) =>
+                apiUserRateLimit.limit(options).pipe(Effect.provide(RuntimeContext.phantom)),
+            },
+            webhook: {
+              limit: (options) =>
+                webhookRateLimit.limit(options).pipe(Effect.provide(RuntimeContext.phantom)),
+            },
+          });
     const {
       analytics,
       analyticsPreferences,
@@ -583,6 +665,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       fetch: handleRequest
         .pipe(
           Effect.provideService(Analytics, analytics),
+          Effect.provideService(HttpRateLimit, httpRateLimit),
           Effect.provideService(
             IngestProxy,
             ingestRateLimit === undefined

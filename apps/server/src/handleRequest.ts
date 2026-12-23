@@ -29,6 +29,7 @@ import { pageStylePath, pageStyleResponse, pageThemeResponse } from "./pages.ts"
 import { pageThemePath } from "./pageTheme.ts";
 import { handlePublicDocRequest, isPublicDocPath } from "./publicDocPage.ts";
 import { isPushDevicesPath, routePushDevices } from "./push/pushRoutes.ts";
+import { checkRequestRateLimit, HttpRateLimit, trustedClientIp } from "./RateLimit.ts";
 import { signInPageResponse } from "./signInPage/signInPage.ts";
 import { handleSlackRequest, isSlackPath } from "./slack/slackRoutes.ts";
 import { tellSessionEnded } from "./tellRooms.ts";
@@ -91,6 +92,28 @@ const signOut = Effect.gen(function* () {
 });
 
 /**
+ * Enforces the generous per-IP burst cap and, when signed in, the per-user
+ * quota for authenticated API route families. Unauthenticated requests skip
+ * the per-user check so the route handler returns its normal 401/503.
+ */
+const enforceAuthenticatedApiRateLimit = (clientIp: string) =>
+  Effect.gen(function* () {
+    const ipDenied = yield* checkRequestRateLimit("apiIp", "ip", `api:ip:${clientIp}`);
+    if (ipDenied !== undefined) {
+      return ipDenied;
+    }
+    const limiter = yield* HttpRateLimit;
+    if (!limiter.enforced) {
+      return undefined;
+    }
+    const user = yield* (yield* Auth).currentUser.pipe(Effect.option);
+    if (Option.isSome(user)) {
+      return yield* checkRequestRateLimit("apiUser", "user", `api:user:${user.value.id}`);
+    }
+    return undefined;
+  });
+
+/**
  * Each route, matched by path (and method where it matters); anything else
  * is 404.
  */
@@ -98,6 +121,7 @@ const routeRequest = Effect.gen(function* () {
   const request = yield* HttpServerRequest;
   const { pathname } = new URL(request.originalUrl);
   const isGet = request.method === "GET";
+  const clientIp = trustedClientIp(request.headers);
 
   if (isGet && pathname === "/health") {
     return yield* health;
@@ -112,31 +136,55 @@ const routeRequest = Effect.gen(function* () {
   // A doc's public page takes its token alone, never a session: it is
   // matched before anything asks `Auth`, so no cookie is ever read.
   if (isGet && isPublicDocPath(pathname)) {
+    const denied = yield* checkRequestRateLimit("public", "ip", `public:ip:${clientIp}`);
+    if (denied !== undefined) {
+      return denied;
+    }
     return yield* handlePublicDocRequest(pathname);
   }
 
   // Slack's events address checks Slack's signature, never a session: it
   // is matched before anything asks `Auth`.
   if (isSlackPath(pathname)) {
+    const denied = yield* checkRequestRateLimit("webhook", "ip", `webhook:ip:${clientIp}`);
+    if (denied !== undefined) {
+      return denied;
+    }
     return yield* handleSlackRequest;
   }
 
   if (request.method === "POST" && pathname === signOutPath) {
+    const denied = yield* checkRequestRateLimit("auth", "ip", `auth:ip:${clientIp}`);
+    if (denied !== undefined) {
+      return denied;
+    }
     return yield* signOut;
   }
 
   if (isAuthPath(pathname)) {
+    const denied = yield* checkRequestRateLimit("auth", "ip", `auth:ip:${clientIp}`);
+    if (denied !== undefined) {
+      return denied;
+    }
     const auth = yield* Auth;
     return yield* auth.handleAuthRequest;
   }
 
   if (isGet && pathname === currentUserPath) {
+    const denied = yield* enforceAuthenticatedApiRateLimit(clientIp);
+    if (denied !== undefined) {
+      return denied;
+    }
     return yield* currentUser;
   }
 
   if (isAccountPath(pathname)) {
     const route = routeAccount(request.method, pathname);
     if (route !== undefined) {
+      const denied = yield* enforceAuthenticatedApiRateLimit(clientIp);
+      if (denied !== undefined) {
+        return denied;
+      }
       return yield* route;
     }
   }
@@ -144,19 +192,39 @@ const routeRequest = Effect.gen(function* () {
   if (isPushDevicesPath(pathname)) {
     const route = routePushDevices(request.method, pathname);
     if (route !== undefined) {
+      const denied = yield* enforceAuthenticatedApiRateLimit(clientIp);
+      if (denied !== undefined) {
+        return denied;
+      }
       return yield* route;
     }
   }
 
   if (isWorkspacesPath(pathname)) {
+    const denied = yield* enforceAuthenticatedApiRateLimit(clientIp);
+    if (denied !== undefined) {
+      return denied;
+    }
     return yield* handleWorkspacesRequest;
   }
 
   if (isInvitesPath(pathname)) {
+    const publicDenied = yield* checkRequestRateLimit("public", "ip", `public:ip:${clientIp}`);
+    if (publicDenied !== undefined) {
+      return publicDenied;
+    }
+    const userDenied = yield* enforceAuthenticatedApiRateLimit(clientIp);
+    if (userDenied !== undefined) {
+      return userDenied;
+    }
     return yield* handleInvitesRequest;
   }
 
   if (isDownloadsPath(pathname)) {
+    const denied = yield* checkRequestRateLimit("public", "ip", `public:ip:${clientIp}`);
+    if (denied !== undefined) {
+      return denied;
+    }
     return yield* handleDownloadsRequest;
   }
 

@@ -384,10 +384,21 @@ export const verifications = pgTable(
 );
 
 /**
+ * Persistent Better Auth rate-limit counters shared across stateless Cloudflare
+ * Worker isolates (`storage: "database"` in `apps/server/src/betterAuth.ts`).
+ */
+export const rateLimits = pgTable("rate_limits", {
+  id: text("id").primaryKey(),
+  key: text("key").notNull().unique(),
+  count: integer("count").notNull(),
+  lastRequest: bigint("last_request", { mode: "number" }).notNull(),
+});
+
+/**
  * Better Auth's tables under the keys its adapter looks them up by: the
  * model name plus `s`, because the adapter runs with `usePlural: true`.
  */
-export const authTables = { users, sessions, accounts, verifications };
+export const authTables = { users, sessions, accounts, verifications, rateLimits };
 
 /**
  * The relations Better Auth's adapter joins on, for example a session with
