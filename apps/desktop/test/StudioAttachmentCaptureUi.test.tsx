@@ -8,10 +8,12 @@ import type {
   StudioLibraryFile,
   StudioLibraryFileVersion,
   StudioMessage,
+  StudioProject,
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { type StudioChatPage, studioChatStream, type StudioChatSummary } from "../src/studioIpc.ts";
@@ -127,10 +129,7 @@ const makeAttachmentBatch = (offset: number, count: number): ReadonlyArray<Studi
     };
   });
 
-/** Stands in for layout: the conversation is as tall as its file chips. */
-const contentHeight = () => screen.queryAllByRole("button", { name: /^Preview / }).length * 100;
-
-describe("Studio attachment picker, captured files bar, and Start new chat with file UI", () => {
+describe("Studio attachment picker, thread files drawer, and Start new chat with file UI", () => {
   it("attaches files from composer, allows removing chips, and submits attachments with startStudioRun", async () => {
     const user = userEvent.setup();
     const chat1 = makeChat("chat-1", "Budget Review");
@@ -322,14 +321,20 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
       });
     });
 
-    // Captured file appears in the chat files bar with "Start new chat with q4-summary.md" button.
+    // Captured file surfaces in the quiet header button (never as a bottom files strip) and opens the Thread files drawer.
     await waitFor(() => {
-      expect(screen.getByText("Saved to your library (1)")).toBeTruthy();
-      expect(screen.getByText("q4-summary.md")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Thread files (1)" })).toBeTruthy();
     });
+    expect(screen.queryByText(/Saved to your library/)).toBeNull();
 
-    // Clicking "Start new chat with file" invokes IPC, switches to chat-2, seeds the attachment chip, and resets permission mode to supervised!
-    await user.click(screen.getByRole("button", { name: "Start new chat with q4-summary.md" }));
+    await user.click(screen.getByRole("button", { name: "Thread files (1)" }));
+    const drawer = await screen.findByRole("complementary", { name: "Thread files" });
+    expect(within(drawer).getByText("q4-summary.md")).toBeTruthy();
+
+    // Clicking "Start new chat with file" in the drawer invokes IPC, switches to chat-2, seeds the attachment chip, and resets permission mode to supervised!
+    await user.click(
+      within(drawer).getByRole("button", { name: "Start new chat with q4-summary.md" }),
+    );
 
     await waitFor(() => {
       expect(studioStore.getState().selectedChatId).toBe(chat2.chatId);
@@ -856,35 +861,8 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
     expect(studioStore.getState().fileVersionsById["file-race-1"]).toBeUndefined();
   });
 
-  it("shows the first few of a long file list until asked for the rest", async () => {
+  it("shows up to 3 turn deliverables inline and collapses 4+ into one summary card opening Thread files", async () => {
     const user = userEvent.setup();
-    const resizeCallbacks = new Set<() => void>();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        readonly #callback: ResizeObserverCallback;
-        #notify: (() => void) | undefined;
-        constructor(callback: ResizeObserverCallback) {
-          this.#callback = callback;
-        }
-        observe(target: Element) {
-          // Only the conversation's own content, which grows and shrinks with its lists.
-          if (target.parentElement?.dataset["studioScrollViewport"] === undefined) {
-            return;
-          }
-          target.getBoundingClientRect = () => new DOMRect(0, 0, 0, contentHeight());
-          this.#notify = () => this.#callback([], this);
-          resizeCallbacks.add(this.#notify);
-        }
-        unobserve() {}
-        disconnect() {
-          if (this.#notify !== undefined) {
-            resizeCallbacks.delete(this.#notify);
-          }
-        }
-      },
-    );
-    const resize = () => act(() => resizeCallbacks.forEach((notify) => notify()));
     const chat = makeChat("chat-1", "Clone and run");
     const files = Array.from({ length: 40 }, (_, index) =>
       makeLibraryFile({
@@ -893,13 +871,116 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
         relativePath: `part-${index}.md`,
       }),
     );
-    const run: StudioRun = {
-      runId: "run-1",
+    const makeRun = (runId: string): StudioRun => ({
+      runId,
       chatId: chat.chatId,
-      userMessageId: "m-0",
-      assistantMessageId: "m-1",
-      clientRequestId: "req-1",
-      requestHash: "hash",
+      userMessageId: `u-${runId}`,
+      assistantMessageId: `a-${runId}`,
+      clientRequestId: `req-${runId}`,
+      requestHash: `hash-${runId}`,
+      target: chat.lastTarget!,
+      origin: "studio",
+      parentRunId: null,
+      recoveryOfRunId: null,
+      providerSessionId: null,
+      status: "completed",
+      plan: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: now,
+      startedAt: now,
+      finishedAt: now,
+      suspendedAt: null,
+    });
+    const smallRun = makeRun("run-small");
+    const largeRun = makeRun("run-large");
+    const messages: ReadonlyArray<StudioMessage> = [
+      {
+        messageId: "a-run-small",
+        chatId: chat.chatId,
+        runId: smallRun.runId,
+        role: "assistant",
+        content: "First batch.",
+        attachments: [],
+        finalized: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        messageId: "a-run-large",
+        chatId: chat.chatId,
+        runId: largeRun.runId,
+        role: "assistant",
+        content: "Done.",
+        attachments: [],
+        finalized: true,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        chats: [{ chat, activeRunStatus: null, pendingApprovalCount: 0, hasInterruptedRun: false }],
+        capabilities,
+      },
+      studioHandlers: {
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: {
+            ...makeChatPage(chat, messages, files),
+            runs: [smallRun, largeRun],
+            filesByRun: {
+              [smallRun.runId]: files.slice(0, 3),
+              [largeRun.runId]: files,
+            },
+          },
+        }),
+      },
+    });
+    studioStore.getState().actions.setScope(scopeA);
+    studioStore.getState().actions.setVisible(true);
+    await studioStore.getState().actions.selectChat(chat.chatId);
+    render(<StudioPage />);
+
+    // Turn with 3 files renders all 3 inline cards; no bottom files strip exists.
+    const smallList = await screen.findByRole("list", { name: "Files from this turn" });
+    expect(within(smallList).getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.queryByRole("region", { name: "Conversation files" })).toBeNull();
+
+    // Turn with 40 files collapses into a single summary card that opens the Thread files drawer.
+    const summaryButton = screen.getByRole("button", { name: "40 files created — View in panel" });
+    await user.click(summaryButton);
+
+    const drawer = await screen.findByRole("complementary", { name: "Thread files" });
+    const outputs = within(drawer).getByRole("list", { name: "Thread outputs" });
+    expect(within(outputs).getAllByRole("listitem")).toHaveLength(40);
+
+    // Header Files · 40 button reflects the open state and closes the drawer on click.
+    const toggleBtn = screen.getByRole("button", { name: "Thread files (40)" });
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+    await user.click(toggleBtn);
+    expect(screen.queryByRole("complementary", { name: "Thread files" })).toBeNull();
+  });
+
+  it("includes run-touched files from other chats in Thread files and closes the drawer when opening preview or pressing Escape", async () => {
+    const user = userEvent.setup();
+    const chat = makeChat("chat-1", "Edit shared docs");
+    const externalFiles = Array.from({ length: 4 }, (_, index) =>
+      makeLibraryFile({
+        fileId: `ext-${index}`,
+        sourceChatId: "other-chat",
+        displayName: `shared-${index}.md`,
+        relativePath: `shared-${index}.md`,
+      }),
+    );
+    const run: StudioRun = {
+      runId: "run-ext",
+      chatId: chat.chatId,
+      userMessageId: "u-ext",
+      assistantMessageId: "a-ext",
+      clientRequestId: "req-ext",
+      requestHash: "hash-ext",
       target: chat.lastTarget!,
       origin: "studio",
       parentRunId: null,
@@ -914,30 +995,32 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
       finishedAt: now,
       suspendedAt: null,
     };
-    const message: StudioMessage = {
-      messageId: "m-1",
+    const msg: StudioMessage = {
+      messageId: "a-ext",
       chatId: chat.chatId,
       runId: run.runId,
       role: "assistant",
-      content: "Done.",
+      content: "Updated all four.",
       attachments: [],
       finalized: true,
       createdAt: now,
       updatedAt: now,
     };
+
     stubZeke({
       studioSnapshot: {
         ...emptyStudioSnapshot(scopeA),
         chats: [{ chat, activeRunStatus: null, pendingApprovalCount: 0, hasInterruptedRun: false }],
+        libraryFiles: externalFiles,
         capabilities,
       },
       studioHandlers: {
         getStudioChatPage: async () => ({
           ok: true,
           data: {
-            ...makeChatPage(chat, [message], files),
+            ...makeChatPage(chat, [msg], []),
             runs: [run],
-            filesByRun: { [run.runId]: files },
+            filesByRun: { [run.runId]: externalFiles },
           },
         }),
       },
@@ -945,38 +1028,250 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
     studioStore.getState().actions.setScope(scopeA);
     studioStore.getState().actions.setVisible(true);
     await studioStore.getState().actions.selectChat(chat.chatId);
-    const { container } = render(<StudioPage />);
+    render(<StudioPage />);
 
-    const cards = await screen.findByRole("list", { name: "Files from this turn" });
-    const bar = screen.getByRole("region", { name: "Conversation files" });
-    const chips = () => within(bar).getAllByRole("button", { name: /^Preview / });
-    expect(within(cards).getAllByRole("listitem")).toHaveLength(6);
-    expect(chips()).toHaveLength(6);
+    // Header counts the 4 run-touched files even though page.libraryFiles is empty.
+    expect(await screen.findByRole("button", { name: "Thread files (4)" })).toBeTruthy();
 
-    // At the end of a conversation taller than the viewport.
-    const viewport = container.querySelector<HTMLDivElement>("[data-studio-scroll-viewport]")!;
-    Object.defineProperty(viewport, "clientHeight", { value: 400 });
-    Object.defineProperty(viewport, "scrollHeight", { get: contentHeight });
-    expect(resizeCallbacks.size).toBe(1);
-    resize();
-    viewport.scrollTop = 200;
-    fireEvent.scroll(viewport);
-    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "4 files created — View in panel" }));
+    const drawer = await screen.findByRole("complementary", { name: "Thread files" });
+    expect(within(drawer).getAllByRole("listitem")).toHaveLength(4);
 
-    // Opening the list leaves the person at its start.
-    await user.click(within(bar).getByRole("button", { name: "Show 34 more files" }));
-    expect(chips()).toHaveLength(40);
-    resize();
-    expect(viewport.scrollTop).toBe(200);
-    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+    // Escape closes the drawer.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("complementary", { name: "Thread files" })).toBeNull();
 
-    // Closing it brings the end back into view, so the conversation is followed again.
-    await user.click(within(bar).getByRole("button", { name: "Show fewer files" }));
-    expect(chips()).toHaveLength(6);
-    resize();
-    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+    // Reopen and click a file: preview opens and replaces the drawer.
+    await user.click(screen.getByRole("button", { name: "Thread files (4)" }));
+    const reopened = await screen.findByRole("complementary", { name: "Thread files" });
+    await user.click(within(reopened).getByRole("button", { name: "Open shared-0.md" }));
+    await waitFor(() => {
+      expect(studioStore.getState().filesDrawerChatId).toBeNull();
+      expect(studioStore.getState().previewTarget?.fileId).toBe("ext-0");
+    });
+  });
 
-    await user.click(screen.getAllByRole("button", { name: "Show 34 more files" })[0]!);
-    expect(within(cards).getAllByRole("listitem")).toHaveLength(40);
+  it("shows reused attachments from other chats in Attached and stays stable across streamed text deltas", async () => {
+    const user = userEvent.setup();
+    const chat = makeChat("chat-reused", "Follow up on Q4");
+    const reusedFile = makeLibraryFile({
+      fileId: "file-from-chat-a",
+      sourceChatId: "chat-a",
+      origin: "generated",
+      displayName: "q4-from-a.md",
+      relativePath: "q4-from-a.md",
+    });
+    const userMsg: StudioMessage = {
+      messageId: "msg-reused-1",
+      chatId: chat.chatId,
+      runId: "run-reused-1",
+      role: "user",
+      content: "Summarize this file",
+      attachments: [
+        {
+          fileId: reusedFile.fileId,
+          name: reusedFile.displayName,
+          relativePath: reusedFile.storagePath,
+          mimeType: reusedFile.mimeType,
+          sizeBytes: reusedFile.sizeBytes,
+        },
+      ],
+      finalized: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        chats: [{ chat, activeRunStatus: null, pendingApprovalCount: 0, hasInterruptedRun: false }],
+        libraryFiles: [reusedFile],
+        capabilities,
+      },
+      studioHandlers: {
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: makeChatPage(chat, [userMsg], []),
+        }),
+      },
+    });
+
+    studioStore.getState().actions.setScope(scopeA);
+    studioStore.getState().actions.setVisible(true);
+    await studioStore.getState().actions.selectChat(chat.chatId);
+    render(<StudioPage />);
+
+    // Reused file appears in Files · 1 even though page.libraryFiles and filesByRun are empty.
+    const toggleBtn = await screen.findByRole("button", { name: "Thread files (1)" });
+    await user.click(toggleBtn);
+    const drawer = await screen.findByRole("complementary", { name: "Thread files" });
+    const attachedSection = within(drawer).getByRole("region", { name: "Attached files" });
+    expect(within(attachedSection).getByText("q4-from-a.md")).toBeTruthy();
+
+    // Streaming assistant text deltas keep the reused attachment intact without duplicating it.
+    act(() => {
+      studioStore.getState().actions.applyChangedEvent({
+        accountId: scopeA.accountId,
+        workspaceId: scopeA.workspaceId,
+        stream: studioChatStream(chat.chatId),
+        baseRevision: 1,
+        nextRevision: 2,
+        patches: [
+          {
+            kind: "text_delta",
+            chatId: chat.chatId,
+            runId: "run-reused-1",
+            messageId: "assistant-reused-1",
+            delta: "Here is the summary...",
+            createdAt: now,
+          },
+        ],
+      });
+    });
+
+    expect(screen.getByRole("button", { name: "Thread files (1)" })).toBeTruthy();
+    expect(within(attachedSection).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("keeps failed files selected on partial bulk failure and closes preview when bulk-deleting the previewed file", async () => {
+    const user = userEvent.setup();
+    const file1 = makeLibraryFile({
+      fileId: "file-ok",
+      displayName: "keep-trying.md",
+      relativePath: "keep-trying.md",
+    });
+    const file2 = makeLibraryFile({
+      fileId: "file-fail",
+      displayName: "locked.md",
+      relativePath: "locked.md",
+    });
+
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        libraryFiles: [file1, file2],
+        capabilities,
+      },
+      studioHandlers: {
+        deleteStudioLibraryFile: async (req) => {
+          if (req.fileId === "file-fail") {
+            return { ok: false, error: "storage_error", message: "Could not delete locked.md." };
+          }
+          return { ok: true, data: { ...file1, deletedAt: now } };
+        },
+      },
+    });
+
+    studioStore.getState().actions.setScope(scopeA);
+    await studioStore.getState().actions.loadSnapshot();
+    studioStore.setState({
+      previewTarget: { fileId: "file-ok", versionNumber: null },
+    });
+    render(<StudioFilesView />);
+
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    const toolbar = screen.getByRole("toolbar", { name: "Bulk file actions" });
+    await user.click(within(toolbar).getByRole("button", { name: "Select all" }));
+    await user.click(within(toolbar).getByRole("button", { name: "Delete selected" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    await user.click(within(dialog).getByRole("button", { name: "Delete 2 files" }));
+
+    await waitFor(() => {
+      expect(studioStore.getState().libraryFiles.map((f) => f.fileId)).toEqual(["file-fail"]);
+      expect(studioStore.getState().previewTarget).toBeNull();
+      expect(studioStore.getState().actionError).toBe("Could not delete locked.md.");
+      expect(within(toolbar).getByText("1 selected")).toBeTruthy();
+    });
+  });
+
+  it("supports multi-select bulk move and bulk delete in StudioFilesView", async () => {
+    const user = userEvent.setup();
+    const projectA: StudioProject = {
+      projectId: "proj-a",
+      name: "OpenDive",
+      tintIndex: 1,
+      instructions: "",
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    };
+    const file1 = makeLibraryFile({
+      fileId: "file-1",
+      displayName: "report.md",
+      relativePath: "report.md",
+    });
+    const file2 = makeLibraryFile({
+      fileId: "file-2",
+      displayName: "chart.png",
+      relativePath: "chart.png",
+      mimeType: "image/png",
+    });
+    const file3 = makeLibraryFile({
+      fileId: "file-3",
+      displayName: "notes.md",
+      relativePath: "notes.md",
+    });
+
+    const movedCalls: Array<{ readonly fileId: string; readonly projectId: string | null }> = [];
+    const deletedCalls: Array<string> = [];
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        projects: [projectA],
+        libraryFiles: [file1, file2, file3],
+        capabilities,
+      },
+      studioHandlers: {
+        moveStudioFileToProject: async (req) => {
+          movedCalls.push({ fileId: req.fileId, projectId: req.projectId });
+          const target = [file1, file2, file3].find((f) => f.fileId === req.fileId)!;
+          return { ok: true, data: { ...target, projectId: req.projectId } };
+        },
+        deleteStudioLibraryFile: async (req) => {
+          deletedCalls.push(req.fileId);
+          const target = [file1, file2, file3].find((f) => f.fileId === req.fileId)!;
+          return { ok: true, data: { ...target, deletedAt: now } };
+        },
+      },
+    });
+
+    studioStore.getState().actions.setScope(scopeA);
+    await studioStore.getState().actions.loadSnapshot();
+    render(<StudioFilesView />);
+
+    // Enter select mode and pick two files to move to OpenDive.
+    await user.click(screen.getByRole("button", { name: "Select" }));
+    const toolbar = screen.getByRole("toolbar", { name: "Bulk file actions" });
+    expect(within(toolbar).getByText("0 selected")).toBeTruthy();
+
+    await user.click(screen.getByRole("checkbox", { name: "Select report.md" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select chart.png" }));
+    expect(within(toolbar).getByText("2 selected")).toBeTruthy();
+
+    await user.click(within(toolbar).getByRole("button", { name: "Move to project" }));
+    await user.click(await screen.findByRole("menuitem", { name: "OpenDive" }));
+
+    await waitFor(() => {
+      expect(movedCalls).toEqual([
+        { fileId: "file-1", projectId: "proj-a" },
+        { fileId: "file-2", projectId: "proj-a" },
+      ]);
+    });
+    expect(within(toolbar).getByText("0 selected")).toBeTruthy();
+
+    // Select all visible files and bulk delete with confirmation.
+    await user.click(within(toolbar).getByRole("button", { name: "Select all" }));
+    expect(within(toolbar).getByText("3 selected")).toBeTruthy();
+
+    await user.click(within(toolbar).getByRole("button", { name: "Delete selected" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Delete 3 files?")).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Delete 3 files" }));
+
+    await waitFor(() => {
+      expect(deletedCalls).toEqual(["file-1", "file-2", "file-3"]);
+      expect(studioStore.getState().libraryFiles).toHaveLength(0);
+    });
   });
 });

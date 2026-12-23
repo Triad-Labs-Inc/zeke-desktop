@@ -232,6 +232,8 @@ export interface StudioStoreState {
   readonly diffPane: StudioDiffPaneTarget | null;
   /** The thread whose Commit & PR panel is open in the right pane. */
   readonly prPanelChatId: string | null;
+  /** The thread whose Thread files drawer is open in the right pane. */
+  readonly filesDrawerChatId: string | null;
   /** The doc a New doc just made: its title takes the caret when its editor opens. */
   readonly pendingTitleFocusFileId: string | null;
   readonly fileSearchQuery: string;
@@ -382,6 +384,8 @@ export interface StudioStoreActions {
   readonly importLibraryFiles: (projectId?: string | null) => Promise<number>;
   /** Takes a file out of the private library (its versions stay on disk). */
   readonly deleteLibraryFile: (fileId: string) => Promise<boolean>;
+  /** Takes several files out of the private library; answers the ids that were deleted. */
+  readonly deleteLibraryFiles: (fileIds: ReadonlyArray<string>) => Promise<ReadonlyArray<string>>;
   /**
    * Whether the editor of `fileId` takes the caret into its title: once,
    * for the doc New doc just made.
@@ -444,6 +448,11 @@ export interface StudioStoreActions {
   readonly deleteSettledChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<void>;
   readonly moveChatToProject: (chatId: string, projectId: string | null) => Promise<void>;
   readonly moveFileToProject: (fileId: string, projectId: string | null) => Promise<void>;
+  /** Moves several library files to `projectId` (or no project); answers the ids that moved. */
+  readonly moveFilesToProject: (
+    fileIds: ReadonlyArray<string>,
+    projectId: string | null,
+  ) => Promise<ReadonlyArray<string>>;
   readonly updateStudioSettings: (patch: Partial<StudioSettings>) => Promise<boolean>;
   /** Sets the sticky mode new threads start in, as the composer's pill does. */
   readonly setDefaultPermissionMode: (mode: StudioPermissionMode) => void;
@@ -487,6 +496,9 @@ export interface StudioStoreActions {
   readonly closeDiffPane: () => void;
   readonly openPrPanel: (chatId: string) => void;
   readonly closePrPanel: () => void;
+  /** Opens the right-side Thread files drawer (closing any other right pane). */
+  readonly openFilesDrawer: (chatId: string) => void;
+  readonly closeFilesDrawer: () => void;
   readonly refreshPrStatus: (chatId: string) => Promise<StudioCodebaseResult<StudioChatPrStatus>>;
   readonly commitChatChanges: (
     chatId: string,
@@ -576,6 +588,7 @@ export const initialScopedFields = (): Omit<
   turnSnapshots: {},
   diffPane: null,
   prPanelChatId: null,
+  filesDrawerChatId: null,
   pendingTitleFocusFileId: null,
   fileSearchQuery: "",
   fileSearchFilter: "all",

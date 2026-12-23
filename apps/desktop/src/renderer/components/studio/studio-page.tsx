@@ -44,13 +44,14 @@ import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-c
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioClayScanner } from "./studio-clay-scanner.tsx";
-import { StudioChatFilesBar, StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
+import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { studioAskStudioShortcut, studioExpandPreviewShortcut } from "./studio-focus-controls.tsx";
 import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioPageHeading } from "./studio-page-heading.tsx";
 import { StudioThreadCheckoutActions } from "./studio-thread-checkout-actions.tsx";
+import { StudioThreadFilesButton, StudioThreadFilesPane } from "./studio-thread-files-pane.tsx";
 import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioChangesSummaryBar, StudioUndoTurn } from "./studio-changes-chrome.tsx";
 import { StudioDiffPane } from "./studio-diff-pane.tsx";
@@ -305,7 +306,7 @@ function StudioMessageTimeline({
   onRecoverRun,
   onStartNewChatWithFile,
   onPreviewFile,
-  onExpandFiles,
+  onOpenFilesPanel,
 }: {
   readonly messages: ReadonlyArray<StudioMessage>;
   readonly runs: ReadonlyArray<StudioRun>;
@@ -325,7 +326,7 @@ function StudioMessageTimeline({
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
-  readonly onExpandFiles: () => void;
+  readonly onOpenFilesPanel: () => void;
 }) {
   const runsById = useMemo(() => new Map(runs.map((run) => [run.runId, run])), [runs]);
   const hasActiveRun = useMemo(() => runs.some((run) => !isTerminalRunStatus(run.status)), [runs]);
@@ -476,7 +477,7 @@ function StudioMessageTimeline({
                   <StudioRunArtifacts
                     files={filesByRun?.[run.runId]}
                     onOpen={onPreviewFile}
-                    onExpand={onExpandFiles}
+                    onOpenFilesPanel={onOpenFilesPanel}
                   />
                   <StudioUndoTurn run={run} />
                 </div>
@@ -509,7 +510,7 @@ function StudioMessageTimeline({
                 <StudioRunArtifacts
                   files={filesByRun?.[run.runId]}
                   onOpen={onPreviewFile}
-                  onExpand={onExpandFiles}
+                  onOpenFilesPanel={onOpenFilesPanel}
                 />
                 <StudioUndoTurn run={run} />
               </>
@@ -536,14 +537,6 @@ function StudioMessageTimeline({
       {latestRun?.status === "interrupted" ? (
         <StudioInterruptedBanner run={latestRun} busy={busyAction} onRecover={onRecoverRun} />
       ) : null}
-
-      <StudioChatFilesBar
-        files={libraryFiles}
-        disabled={busyAction}
-        onStartNewChatWithFile={onStartNewChatWithFile}
-        onPreviewFile={onPreviewFile}
-        onExpand={onExpandFiles}
-      />
     </div>
   );
 }
@@ -567,6 +560,7 @@ function StudioChatViewportInner({
   onRecoverRun,
   onStartNewChatWithFile,
   onPreviewFile,
+  onOpenFilesPanel,
 }: {
   readonly selectedChatId: string | null;
   readonly page: StudioChatPage | undefined;
@@ -585,6 +579,7 @@ function StudioChatViewportInner({
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
+  readonly onOpenFilesPanel: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -662,12 +657,6 @@ function StudioChatViewportInner({
     };
   }, [hasMessages, updateFollowing]);
 
-  /** Reading a file list the person just opened: growing must not scroll them to its end. */
-  const stopFollowing = useCallback(() => {
-    pinnedRef.current = false;
-    setShowJumpToLatest(true);
-  }, []);
-
   const jumpToLatest = () => {
     const el = scrollRef.current;
     pinnedRef.current = true;
@@ -714,7 +703,7 @@ function StudioChatViewportInner({
               onRecoverRun={onRecoverRun}
               onStartNewChatWithFile={onStartNewChatWithFile}
               onPreviewFile={onPreviewFile}
-              onExpandFiles={stopFollowing}
+              onOpenFilesPanel={onOpenFilesPanel}
             />
           </div>
         )}
@@ -824,6 +813,12 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
     [actions],
   );
 
+  const handleOpenFilesPanel = useCallback(() => {
+    if (selectedChatId !== null) {
+      actions.openFilesDrawer(selectedChatId);
+    }
+  }, [actions, selectedChatId]);
+
   return (
     <StudioChatViewportInner
       key={selectedChatId ?? "__new__"}
@@ -840,6 +835,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
       onRecoverRun={actions.recoverRun}
       onStartNewChatWithFile={actions.startNewChatWithFile}
       onPreviewFile={handlePreviewFile}
+      onOpenFilesPanel={handleOpenFilesPanel}
     />
   );
 }
@@ -1007,7 +1003,12 @@ export function StudioPage({
         title={title}
         heading={<StudioPageHeading fallbackTitle={title} />}
         meta={meta}
-        action={<StudioThreadCheckoutActions />}
+        action={
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <StudioThreadFilesButton />
+            <StudioThreadCheckoutActions />
+          </div>
+        }
       />
       {notices}
 
@@ -1074,6 +1075,7 @@ export function StudioPage({
         <StudioPreviewPane focus={focus} />
         <StudioDiffPane focus={focus} />
         <StudioPrPanel />
+        <StudioThreadFilesPane />
       </div>
 
       <StudioHandoffDialog />

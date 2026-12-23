@@ -468,6 +468,7 @@ export interface RemovableChatSlice {
   >;
   readonly diffPane?: { readonly chatId: string; readonly filePath: string | null } | null;
   readonly prPanelChatId?: string | null;
+  readonly filesDrawerChatId?: string | null;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly loadingHandoffPreview: boolean;
 }
@@ -536,6 +537,7 @@ export const removeChatsFromState = (
     selectionCleared || (prev.pendingHandoff != null && idSet.has(prev.pendingHandoff.chatId));
   const diffPaneCleared = prev.diffPane != null && idSet.has(prev.diffPane.chatId);
   const prPanelCleared = prev.prPanelChatId != null && idSet.has(prev.prPanelChatId);
+  const filesDrawerCleared = prev.filesDrawerChatId != null && idSet.has(prev.filesDrawerChatId);
   return {
     selectionCleared,
     patch: {
@@ -557,6 +559,7 @@ export const removeChatsFromState = (
       ...(nextTurnSnapshots !== undefined ? { turnSnapshots: nextTurnSnapshots } : {}),
       ...(diffPaneCleared ? { diffPane: null } : {}),
       ...(prPanelCleared ? { prPanelChatId: null } : {}),
+      ...(filesDrawerCleared ? { filesDrawerChatId: null } : {}),
       selectedChatId: selectionCleared ? null : prev.selectedChatId,
       ...(selectionCleared ? { selectedPermissionMode: newChatMode } : {}),
       ...(handoffCleared ? { pendingHandoff: null, loadingHandoffPreview: false } : {}),

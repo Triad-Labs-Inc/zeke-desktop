@@ -307,7 +307,7 @@ export const createStudioCodebaseActions = (
         if (get().previewTarget !== null) {
           get().actions.closeFilePreview();
         }
-        set({ diffPane: { chatId, filePath }, prPanelChatId: null });
+        set({ diffPane: { chatId, filePath }, prPanelChatId: null, filesDrawerChatId: null });
       },
 
       selectDiffFile: (filePath) => {
@@ -325,7 +325,7 @@ export const createStudioCodebaseActions = (
         if (get().previewTarget !== null) {
           get().actions.closeFilePreview();
         }
-        set({ prPanelChatId: chatId, diffPane: null });
+        set({ prPanelChatId: chatId, diffPane: null, filesDrawerChatId: null });
       },
 
       closePrPanel: () => {
