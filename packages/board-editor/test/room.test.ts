@@ -1,6 +1,7 @@
 import {
   addWhiteboardItems,
   deleteWhiteboardItems,
+  moveWhiteboardItems,
   type NewWhiteboardItem,
 } from "@zeke/doc-format/whiteboardEditing";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
@@ -344,6 +345,62 @@ describe("undo and redo on a full board", () => {
     controller.undo();
     expect(noticeOf(board)).toBe(boardRefusals.tooLarge);
     expect(board.items()).toEqual(full);
+  });
+
+  it("ask only for the step that is run, not for a larger one before it", () => {
+    const board = openBoard(
+      filledBoard(boardCapacityBytes, [...longOnes("mine", 4), sticky("brief", 0, 0)]),
+    );
+    const { controller } = board;
+    controller.edits.delete(["mine0", "mine1", "mine2", "mine3"]);
+    controller.edits.delete(["brief"]);
+    theyAdd(board, longOnes("theirs", 4));
+    controller.undo();
+    expect(noticeOf(board)).toBeNull();
+    expect(board.item("brief")).toBeDefined();
+    controller.undo();
+    expect(noticeOf(board)).toBe(boardRefusals.tooLarge);
+    expect(board.item("mine0")).toBeUndefined();
+  });
+
+  it("never ask for much less than they take, whatever others did in between", () => {
+    let seed = 7;
+    const random = (below: number) => {
+      seed = (seed * 48_271) % 2_147_483_647;
+      return seed % below;
+    };
+    for (let round = 0; round < 150; round += 1) {
+      const names = ["a", "b", "c", "d"];
+      const ydoc = boardWith(
+        names.map((id, i) => sticky(id, i * 200, 0, { text: long.slice(0, 900) })),
+      );
+      const { edits, of } = noted(ydoc);
+      const { other, sync } = copyOf(ydoc);
+      const change = (id: string): ReadonlyArray<() => void> => [
+        () => edits.move([id], 1 + random(9), 3, []),
+        () => edits.delete([id]),
+        () => edits.style([id], { color: random(2) === 0 ? "blue" : "pink" }),
+        () => edits.type(id, (text) => text.insert(0, long.slice(0, random(3_000)))),
+        () => edits.type(id, (text) => text.delete(0, Math.min(text.length, random(900)))),
+        () => {
+          moveWhiteboardItems(other, [id], 5, 1 + random(9));
+          sync();
+        },
+        () => {
+          deleteWhiteboardItems(other, [id]);
+          sync();
+        },
+      ];
+      for (let step = 0; step < 14; step += 1) {
+        const choices = change(names[random(4)]!);
+        choices[random(choices.length)]!();
+        edits.endTyping();
+        if (random(3) > 0) continue;
+        const { asked, took } = of(random(3) === 0 ? () => edits.redo() : () => edits.undo());
+        // A few bytes of struct ids go uncounted; thousands are kept free for that.
+        expect(asked + 100).toBeGreaterThanOrEqual(took);
+      }
+    }
   });
 
   it("ask for what they bring back and not much more, after others of their kind too", () => {

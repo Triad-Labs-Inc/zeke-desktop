@@ -17,6 +17,26 @@ const isLive = (ydoc: Y.Doc, item: Y.Item): boolean => {
 };
 
 /**
+ * Whether Yjs is certain to bring `item`, which `step` deleted, back. It
+ * leaves one out whose parent stays deleted, or whose entry someone wrote
+ * since; where that takes more to tell, the answer is no.
+ */
+const isSurelyRestored = (item: Y.Item, step: Step): boolean => {
+  if (item.redone !== null) return true;
+  const { parent, parentSub } = item;
+  if (!(parent instanceof Y.AbstractType)) return false;
+  if (parentSub !== null && item.right !== null) return false;
+  // oxlint-disable-next-line no-underscore-dangle -- the name is Yjs's
+  const holder = parent._item;
+  if (holder === null || !holder.deleted || holder.redone !== null) return true;
+  return (
+    Y.isDeleted(step.deletions, holder.id) &&
+    !Y.isDeleted(step.insertions, holder.id) &&
+    isSurelyRestored(holder, step)
+  );
+};
+
+/**
  * The most the document grows when the last step of `stack` is run
  * backwards, in bytes; 0 or less when that takes away as much as it brings
  * back, or brings back nothing.
@@ -28,7 +48,8 @@ const isLive = (ydoc: Y.Doc, item: Y.Item): boolean => {
 export const bytesToRestore = (ydoc: Y.Doc, stack: ReadonlyArray<Step>): number => {
   let most = Number.NEGATIVE_INFINITY;
   ydoc.transact((transaction) => {
-    for (const { insertions, deletions } of stack.toReversed()) {
+    for (const step of stack.toReversed()) {
+      const { insertions, deletions } = step;
       const restored = new Y.UpdateEncoderV1();
       const removed = new Y.UpdateEncoderV1();
       let growth = 0;
@@ -43,8 +64,9 @@ export const bytesToRestore = (ydoc: Y.Doc, stack: ReadonlyArray<Step>): number 
       });
       Y.iterateDeletedStructs(transaction, deletions, (struct) => {
         // Yjs restores nothing twice, nor what the step itself had put in.
-        if (!(struct instanceof Y.Item) || struct.redone !== null) return;
-        if (Y.isDeleted(insertions, struct.id)) return;
+        if (!(struct instanceof Y.Item) || Y.isDeleted(insertions, struct.id)) return;
+        changesSomething ||= isSurelyRestored(struct, step);
+        if (struct.redone !== null) return;
         struct.write(restored, 0);
         growth += restoredStructBytes;
         restoresSomething = true;
@@ -52,6 +74,7 @@ export const bytesToRestore = (ydoc: Y.Doc, stack: ReadonlyArray<Step>): number 
       growth += restored.toUint8Array().byteLength - removed.toUint8Array().byteLength;
       most = Math.max(most, restoresSomething ? growth : 0);
       // Yjs passes over a step that changes nothing by now and goes on to the one before it.
+      // Where that is not certain here, the most any of them takes is what counts.
       if (changesSomething) break;
     }
   });
