@@ -1,10 +1,12 @@
 import type { Ref } from "react";
+import { askKey, type BoardAsk } from "./ask.ts";
 import type { BoardController, BoardSnapshot } from "./boardController.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
 import { CardChoice, OpenCardButton } from "./CardControls.tsx";
 import { ColorButton } from "./ColorButton.tsx";
 import type { BoardComments } from "./comments.ts";
 import {
+  AgentIcon,
   CommentIcon,
   DeleteIcon,
   LargerIcon,
@@ -21,6 +23,7 @@ export function SelectionBar({
   snapshot,
   theme,
   commentKeys,
+  ask,
   onUsed,
 }: {
   readonly ref: Ref<HTMLDivElement>;
@@ -28,6 +31,7 @@ export function SelectionBar({
   readonly snapshot: BoardSnapshot;
   readonly theme: BoardThemeName;
   readonly commentKeys: BoardComments["keys"];
+  readonly ask?: BoardAsk | undefined;
   readonly onUsed: () => void;
 }) {
   const { selection } = snapshot;
@@ -53,6 +57,23 @@ export function SelectionBar({
       onPointerDown={keepFocus}
       onMouseDown={keepFocus}
     >
+      {ask !== undefined && (
+        <>
+          <button
+            type="button"
+            className="zeke-board-labelled"
+            aria-label="Ask an agent about this"
+            aria-haspopup="dialog"
+            aria-expanded={ask.isOpen}
+            title={`Ask an agent (${askKey})`}
+            onClick={ask.onToggle}
+          >
+            <AgentIcon size={18} />
+            Ask
+          </button>
+          <span className="zeke-board-divider" />
+        </>
+      )}
       {snapshot.card?.status === "ready" && (
         <>
           <OpenCardButton controller={controller} card={snapshot.card.item} />

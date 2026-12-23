@@ -34,6 +34,7 @@ import type {
   StudioProjectCodebase,
   StudioProvider,
   StudioRun,
+  StudioRunStatus,
   StudioScope,
   StudioSettings,
   StudioSheetsWorkbook,
@@ -41,6 +42,8 @@ import type {
 } from "@zeke/shared";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
+import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
+import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
@@ -84,6 +87,9 @@ export const StudioIpcChannel = {
   createStudioDocument: "studio:create-document",
   readStudioDocument: "studio:read-document",
   patchStudioDocument: "studio:patch-document",
+  listStudioBoardRuns: "studio:list-board-runs",
+  settleStudioBoardRun: "studio:settle-board-run",
+  stopStudioBoardRuns: "studio:stop-board-runs",
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
@@ -158,6 +164,9 @@ export const studioChannels = [
   StudioIpcChannel.createStudioDocument,
   StudioIpcChannel.readStudioDocument,
   StudioIpcChannel.patchStudioDocument,
+  StudioIpcChannel.listStudioBoardRuns,
+  StudioIpcChannel.settleStudioBoardRun,
+  StudioIpcChannel.stopStudioBoardRuns,
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
@@ -634,6 +643,15 @@ export interface StudioStartRunRequest extends StudioExpectedScopeGuard {
   readonly prompt: string;
   readonly target: RunTarget;
   readonly attachments?: ReadonlyArray<StudioAttachmentRef>;
+  /** Asks about a private whiteboard; the chat's draft then stays as it is. */
+  readonly board?: StudioBoardAskRequest;
+}
+
+export interface StudioBoardAskRequest {
+  readonly fileId: string;
+  /** What is selected; none for the whole board. */
+  readonly itemIds: ReadonlyArray<string>;
+  readonly job: StudioBoardJobId | null;
 }
 
 export interface StudioCancelRunRequest extends StudioExpectedScopeGuard {
@@ -935,6 +953,47 @@ export interface StudioReadDocumentIpcRequest
 export interface StudioPatchDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentPatchRequest {}
 
+/** An agent run asked about a private whiteboard, or that changed it, until the person settles it. */
+export interface StudioBoardRun {
+  readonly runId: string;
+  readonly chatId: string;
+  readonly provider: StudioProvider;
+  readonly status: StudioRunStatus;
+  /** What was asked on the board itself; `null` for a run of an ordinary message. */
+  readonly asked: { readonly words: string; readonly job: StudioBoardJobId | null } | null;
+  /** Why it failed, in the words the chat shows. */
+  readonly problem: string | null;
+  /** Whether the person refused it something it asked permission for. */
+  readonly wasRefused: boolean;
+  /** The files it made beside the board. */
+  readonly made: ReadonlyArray<{ readonly fileId: string; readonly name: string }>;
+  /** Whether it still works; what it changed is kept or taken back only after it ends. */
+  readonly isActive: boolean;
+  readonly summary: StudioBoardRunSummary;
+  /** The items its latest edit was about. */
+  readonly shownIds: ReadonlyArray<string>;
+}
+
+export interface StudioListBoardRunsRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+}
+
+export interface StudioSettleBoardRunRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly runId: string;
+  readonly action: "keep" | "discard";
+}
+
+export interface StudioSettleBoardRunResult {
+  /** How many of its changes stayed because the item changed again since. */
+  readonly kept: number;
+}
+
+export interface StudioStopBoardRunsResult {
+  /** How many could not be stopped. */
+  readonly left: number;
+}
+
 export interface StudioExportDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
 
@@ -1060,6 +1119,17 @@ export interface StudioZekeApi {
   readonly patchStudioDocument: (
     request: StudioPatchDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  /** The runs whose changes on this whiteboard nobody kept or took back yet, newest first. */
+  readonly listStudioBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly settleStudioBoardRun: (
+    request: StudioSettleBoardRunRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
+  /** Stops every run at work on this whiteboard, or waiting to start there, and no other. */
+  readonly stopStudioBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Promise<StudioAnswer<StudioStopBoardRunsResult>>;
   readonly exportStudioDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;

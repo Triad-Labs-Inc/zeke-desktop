@@ -37,6 +37,7 @@ import {
   StudioProvider,
   type StudioRun,
   StudioRunId,
+  StudioNonEmptyId,
   type StudioSettings,
   StudioTitleModelSetting,
 } from "@zeke/shared";
@@ -48,9 +49,14 @@ import {
   studioPrMergeMethods,
   studioPrTitleMaxLength,
 } from "@zeke/shared/studioPrLoop";
+import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
+import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
+  type StudioBoardRun,
+  type StudioSettleBoardRunResult,
+  type StudioStopBoardRunsResult,
   type StudioChannel,
   type StudioChatPage,
   type StudioChatWorktreeInfo,
@@ -304,6 +310,13 @@ const decodeStartRun = Schema.decodeUnknownOption(
     attachments: Schema.optionalKey(
       Schema.Array(SafeStudioAttachmentRef).check(Schema.isMaxLength(32)),
     ),
+    board: Schema.optionalKey(
+      Schema.Struct({
+        fileId: SafeStudioFileId,
+        itemIds: Schema.Array(StudioNonEmptyId).check(Schema.isMaxLength(whiteboardMaxItems)),
+        job: Schema.NullOr(Schema.Literals(studioBoardJobIds)),
+      }),
+    ),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -465,6 +478,22 @@ const decodePatchDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentPatchRequestSchema.fields,
     fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeListBoardRuns = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeSettleBoardRun = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    runId: StudioNonEmptyId,
+    action: Schema.Literals(["keep", "discard"]),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -698,6 +727,15 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.patchStudioDocument]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly [StudioIpcChannel.listStudioBoardRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly [StudioIpcChannel.stopStudioBoardRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
+  readonly [StudioIpcChannel.settleStudioBoardRun]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
   readonly [StudioIpcChannel.exportStudioDocument]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
@@ -1019,6 +1057,26 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       return Option.isSome(parsed)
         ? studio.patchDocument(parsed.value)
         : invalidRequest("patch document request");
+    },
+
+    [StudioIpcChannel.listStudioBoardRuns]: (input) => {
+      const parsed = decodeListBoardRuns(input);
+      return Option.isSome(parsed)
+        ? studio.listBoardRuns(parsed.value)
+        : invalidRequest("whiteboard runs request");
+    },
+
+    [StudioIpcChannel.stopStudioBoardRuns]: onValid(
+      decodeListBoardRuns,
+      "whiteboard runs request",
+      (req) => studio.stopBoardRuns(req),
+    ),
+
+    [StudioIpcChannel.settleStudioBoardRun]: (input) => {
+      const parsed = decodeSettleBoardRun(input);
+      return Option.isSome(parsed)
+        ? studio.settleBoardRun(parsed.value)
+        : invalidRequest("whiteboard run request");
     },
 
     [StudioIpcChannel.exportStudioDocument]: (input) => {

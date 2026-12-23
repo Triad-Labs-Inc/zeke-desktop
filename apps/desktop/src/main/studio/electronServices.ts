@@ -17,6 +17,7 @@ import { RunnerSupervisor, type RunnerSupervisorService } from "./RunnerSupervis
 import { makeShutdownCoordinator } from "./ShutdownCoordinator.ts";
 import { studioFolderName, StudioStore, type StudioStoreService } from "./store/StudioStore.ts";
 import { isStudioEnabled, Studio, StudioConfig } from "./Studio.ts";
+import { createElectronBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import { makeFileStudioModelCache } from "./studioCapabilityCache.ts";
 import {
   StudioDirectories,
@@ -151,6 +152,8 @@ export const studioServiceLayer = (options: {
   readonly storageFolder: string;
   readonly storageRoot: string;
   readonly appPageUrl: string;
+  /** `board-preview.html` beside the app's page. */
+  readonly boardPreviewPageUrl: string;
   readonly bootstrap: Pick<StudioBootstrap, "store" | "supervisor" | "enabled">;
 }) => {
   const studioDirectories = StudioDirectories.layer.pipe(
@@ -183,6 +186,7 @@ export const studioServiceLayer = (options: {
           modelCache,
           indexWorkerFactory: makeElectronIndexWorkerFactory(indexWorkerPath),
           sheetsWorkerFactory: makeElectronSheetsWorkerFactory(sheetsWorkerPath),
+          boardPreviewRenderer: createElectronBoardPreviewRenderer(options.boardPreviewPageUrl),
         }),
       ),
       electronStudioListener(options.appPageUrl),

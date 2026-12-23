@@ -59,6 +59,19 @@ export const OpenIcon = () => <Icon size={17} path="M14 4h6v6M20 4l-9 9M18 14v6H
 export const ChevronIcon = () => <Icon size={14} path="M6 9l6 6 6-6" />;
 export const CheckIcon = () => <Icon size={15} path="M5 12.500l5 5L19 7.500" />;
 export const PlusIcon = () => <Icon path="M12 5v14M5 12h14" />;
+/** An agent's face. */
+export const AgentIcon = ({ size = 22 }: { readonly size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 22 22" aria-hidden="true">
+    <circle cx="11" cy="11" r="11" fill="#8a7a55" />
+    <g fill="none" stroke="#ffffff" strokeWidth="1.200">
+      <circle cx="7.700" cy="10.500" r="2.500" />
+      <circle cx="14.300" cy="10.500" r="2.500" />
+      <path d="M10.200 10.500h1.600" />
+    </g>
+    <circle cx="7.700" cy="10.500" r="0.800" fill="#ffffff" />
+    <circle cx="14.300" cy="10.500" r="0.800" fill="#ffffff" />
+  </svg>
+);
 export const PictureIcon = () => (
   <Icon size={18} path="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9h.01" />
 );

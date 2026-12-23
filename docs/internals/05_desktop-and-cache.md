@@ -81,6 +81,30 @@
   into the open board item by item, so a whiteboard never shows the conflict banner a doc does
   ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)). One in a
   newer app's format makes the open board read-only: this app never writes over it.
+- **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`
+  ([studioBoardOps.ts](../../packages/doc-format/src/studioBoardOps.ts)) applies to the board as it
+  is now, and is refused only when an item it changes, or the title it renames, is not as that chat
+  last saw it, so the person and several agents never turn each other's saves away. Agents never get or send the file itself,
+  so a card's target and `frozen` content stay out of their reach
+  ([studioBoardAgents.ts](../../apps/desktop/src/main/studio/studioBoardAgents.ts)). A Space's board
+  has no agent path.
+- **Keep or Discard goes by field, not by checkpoint:** `board_run_changes` holds what each run
+  did to each item as steps, before and after, and Discard walks them from last to first, field by
+  field, only while the board holds what the step left
+  ([studioBoardRunChanges.ts](../../packages/doc-format/src/studioBoardRunChanges.ts)). A value
+  cannot say who wrote it, so every save of the board also tells the other runs' rows what became
+  someone else's; the rows are written in the version's own transaction, never beside it. A row of
+  a run still at work is never dropped for room: Stop all goes by it. Bringing back a version or an
+  edit in another app only counts by the values it leaves. Asking for more in the same chat after a
+  run ended keeps what it changed; a message that was already queued says nothing about it, so both
+  stay to settle.
+- **A question from the whiteboard is an ordinary run:** its message keeps the person's words and,
+  apart from them, which board and items they asked about; main writes the rest of the prompt when
+  the run begins, from the board as it is then
+  ([studioBoardAsks.ts](../../apps/desktop/src/main/studio/studioBoardAsks.ts)). The run counts as at
+  work on that board from the moment it is asked, by a `board_run_changes` row of no changes, and
+  Stop all stops the runs with such a row and no others. A chat still has one run at a time, so a
+  second agent at once gets a chat of its own.
 - **Closing waits for the open editors:** a Studio editor's last edits are only in its window, so
   main has every window save before it closes, and before a quit checkpoints the store
   ([studioEditorSaves.ts](../../apps/desktop/src/main/studio/studioEditorSaves.ts)). An editor that

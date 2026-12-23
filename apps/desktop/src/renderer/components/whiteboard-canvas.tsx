@@ -1,10 +1,12 @@
 import "@zeke/board-editor/styles.css";
 import {
+  type BoardAsk,
   BoardEditor,
   type BoardCardHost,
   type BoardCardSource,
   type BoardComments,
   type BoardEditorHandle,
+  type BoardPerson,
   type BoardPictureHost,
   type BoardStatus,
 } from "@zeke/board-editor";
@@ -84,13 +86,15 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
 const nobody: ReadonlyArray<never> = [];
 const noCursor = () => undefined;
 
-/** A private whiteboard in Studio: no one else is ever on it, and its cards only show what was copied. */
+/** A private whiteboard in Studio: only the person's agents are ever on it too, and its cards only show what was copied. */
 export function PrivateWhiteboardCanvas({
   ydoc,
   fileId,
   canEdit,
   pictures,
   cards,
+  people,
+  ask,
   board,
   onStatus,
 }: {
@@ -99,6 +103,10 @@ export function PrivateWhiteboardCanvas({
   canEdit: boolean;
   pictures: BoardPictureHost;
   cards: BoardCardSource;
+  /** The agents at work on it. */
+  people: ReadonlyArray<BoardPerson>;
+  /** Asks one for work; absent where nothing can be asked. */
+  ask: BoardAsk | undefined;
   board: RefObject<BoardEditorHandle | null>;
   onStatus: (status: BoardStatus) => void;
 }) {
@@ -113,10 +121,11 @@ export function PrivateWhiteboardCanvas({
         boardId={fileId}
         canEdit={canEdit}
         theme={isDark ? "dark" : "light"}
-        people={nobody}
+        people={people}
         onCursor={noCursor}
         pictures={pictures}
         cards={cards}
+        {...(ask === undefined ? {} : { ask })}
         onStatus={onStatus}
       />
     </div>

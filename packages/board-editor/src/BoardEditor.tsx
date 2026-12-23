@@ -12,6 +12,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type * as Y from "yjs";
+import { askKey, type BoardAsk, selectedOf } from "./ask.ts";
 import { type BoardController, boardNotices, type BoardSnapshot } from "./boardController.ts";
 import { BoardStage } from "./boardStage.ts";
 import type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
@@ -20,6 +21,7 @@ import { type BoardCardHost, cardHostOf, type BoardCardSource } from "./cards.ts
 import { CommentPins, NewCommentPin, placeComments } from "./CommentPins.tsx";
 import { type BoardComments, commentLabel } from "./comments.ts";
 import type { BoardFullness } from "./fullness.ts";
+import type { Bounds } from "./geometry.ts";
 import { CloseIcon } from "./icons.tsx";
 import { ItemList } from "./ItemList.tsx";
 import { isOwnKey } from "./keyboard.ts";
@@ -62,6 +64,8 @@ export interface BoardEditorHandle {
   readonly showComment: (id: string) => boolean;
   /** What an export of the whole board or the selection would draw; `null` for nothing. */
   readonly partToExport: (which: "whole" | "selection") => BoardPart | null;
+  /** Where what is selected shows, from the board's top left corner; `null` for nothing selected. */
+  readonly selectedPlace: () => Bounds | null;
   /** Draws a part as a PNG, its cards as they are known now. */
   readonly drawPicture: (part: BoardPart, options: BoardPictureOptions) => Promise<Blob>;
 }
@@ -83,6 +87,8 @@ export interface BoardEditorProps {
   readonly cards?: BoardCardSource | BoardCardHost;
   /** Only for who may comment: without it nothing of the comments is read or shown. */
   readonly comments?: BoardComments;
+  /** Only where agents may work on the board: without it nothing here asks one. */
+  readonly ask?: BoardAsk;
   readonly onStatus?: (status: BoardStatus) => void;
   readonly ref?: Ref<BoardEditorHandle>;
 }
@@ -162,6 +168,7 @@ function Board({
   pictures,
   cards,
   comments,
+  ask,
   onStatus,
   ref,
 }: BoardEditorProps) {
@@ -251,6 +258,20 @@ function Board({
     onStatus(status);
   }, [snapshot, onStatus]);
 
+  const onSelect = ask?.onSelect;
+  const toldSelected = useRef<string | null>(null);
+  const selectedIds = snapshot?.selected;
+  const boardVersion = snapshot?.version;
+  useEffect(() => {
+    if (controller === null || onSelect === undefined || boardVersion === undefined) return;
+    const now = selectedOf(controller.model, selectedIds ?? new Set());
+    // The board changes far more often than what is selected.
+    const key = JSON.stringify(now);
+    if (toldSelected.current === key) return;
+    toldSelected.current = key;
+    onSelect(now);
+  }, [controller, onSelect, selectedIds, boardVersion]);
+
   const places = snapshot?.commentPlaces ?? null;
   const onPlaces = comments?.onPlaces;
   useEffect(() => {
@@ -290,6 +311,18 @@ function Board({
       focus: () => holder.get()?.focus(),
       startComment: () => board()?.startComment(),
       showComment: (id) => holder.get()?.showComment(id) ?? false,
+      selectedPlace: () => {
+        const held = board();
+        const bounds = held?.model.boundsOf(held.selected) ?? null;
+        if (held === undefined || bounds === null) return null;
+        const { x, y, zoom } = held.view;
+        return {
+          left: (bounds.left - x) * zoom,
+          top: (bounds.top - y) * zoom,
+          right: (bounds.right - x) * zoom,
+          bottom: (bounds.bottom - y) * zoom,
+        };
+      },
       partToExport: (which) => holder.get()?.partToExport(which) ?? null,
       drawPicture: (part, options) =>
         holder.get()?.drawPicture(part, options) ?? Promise.reject(new Error("The board closed.")),
@@ -308,13 +341,14 @@ function Board({
       className="zeke-board"
       data-theme={theme}
       onKeyDown={(event) => {
-        const isPictureKey =
-          event.key.toUpperCase() === toolKeys.picture &&
-          !event.metaKey &&
-          !event.ctrlKey &&
-          !event.altKey;
-        if (!isPictureKey || isOwnKey(event.target, event.key)) return;
-        if (takesPictures && snapshot?.canEdit === true) pickPicture();
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        const key = event.key.toUpperCase();
+        if (snapshot?.canEdit !== true || isOwnKey(event.target, event.key)) return;
+        if (key === toolKeys.picture && takesPictures) pickPicture();
+        if (key === askKey && ask !== undefined && !event.repeat) {
+          event.preventDefault();
+          ask.onToggle();
+        }
       }}
     >
       <div
@@ -355,18 +389,22 @@ function Board({
               onLeave={leavePins}
             />
           )}
-          {snapshot.canEdit && snapshot.selection !== null && !snapshot.isGesturing && (
-            <SelectionBar
-              ref={bar}
-              controller={controller}
-              snapshot={snapshot}
-              theme={theme}
-              commentKeys={comments?.keys}
-              onUsed={() => {
-                if (controller.editing === null) focusBoard();
-              }}
-            />
-          )}
+          {snapshot.canEdit &&
+            snapshot.selection !== null &&
+            !snapshot.isGesturing &&
+            ask?.isOpen !== true && (
+              <SelectionBar
+                ref={bar}
+                controller={controller}
+                snapshot={snapshot}
+                theme={theme}
+                commentKeys={comments?.keys}
+                ask={ask}
+                onUsed={() => {
+                  if (controller.editing === null) focusBoard();
+                }}
+              />
+            )}
           {!snapshot.canEdit && !snapshot.isGesturing && (
             <ReadOnlySelectionBar
               ref={bar}
@@ -383,6 +421,7 @@ function Board({
               onUsed={focusBoard}
               onAddPicture={takesPictures ? pickPicture : undefined}
               cards={cardHostOf(cards) ?? undefined}
+              ask={ask}
               isCommenting={isWriting && snapshot.tool === "select"}
             />
           )}

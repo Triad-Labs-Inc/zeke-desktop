@@ -339,6 +339,36 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         ON coding_turn_snapshots (chat_id, created_at DESC);
     `);
   },
+  // Migration 7 (user_version 6 -> 7): What each agent run changed on each
+  // whiteboard, until the person keeps it, takes it back or carries on in
+  // that chat (`studioBoardRunOps.ts`).
+  (database) => {
+    database.exec(`
+      CREATE TABLE board_run_changes (
+        run_id TEXT NOT NULL REFERENCES runs (run_id) ON DELETE CASCADE,
+        file_id TEXT NOT NULL REFERENCES library_files (file_id) ON DELETE CASCADE,
+        changes_json TEXT NOT NULL,
+        summary_json TEXT NOT NULL,
+        shown_ids_json TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, file_id)
+      ) STRICT;
+      CREATE INDEX board_run_changes_file_idx ON board_run_changes (file_id, updated_at DESC);
+    `);
+  },
+  // 8: The private whiteboard a message asked an agent about, and which of its items; and the
+  // run that made a file, which its first version names only until later ones replace it.
+  (database) => {
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN board_json TEXT;
+      ALTER TABLE library_files
+        ADD COLUMN created_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL;
+      CREATE INDEX library_files_created_run_idx
+        ON library_files (created_run_id)
+        WHERE created_run_id IS NOT NULL;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -372,6 +402,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "finalized",
     "created_at",
     "updated_at",
+    "board_json",
   ],
   message_chunks: ["message_id", "seq", "delta", "created_at"],
   provider_sessions: [
@@ -443,6 +474,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "updated_at",
     "deleted_at",
     "project_id",
+    "created_run_id",
   ],
   library_file_versions: [
     "version_id",
@@ -515,6 +547,15 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "restored_at",
     "created_at",
   ],
+  board_run_changes: [
+    "run_id",
+    "file_id",
+    "changes_json",
+    "summary_json",
+    "shown_ids_json",
+    "size_bytes",
+    "updated_at",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -529,6 +570,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   project_codebases: 4,
   library_file_checkpoints: 6,
   coding_turn_snapshots: 6,
+  board_run_changes: 7,
 };
 
 /**
@@ -545,7 +587,8 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
     worktree_path: 4,
     worktree_branch: 4,
   },
-  library_files: { project_id: 3 },
+  library_files: { project_id: 3, created_run_id: 8 },
+  messages: { board_json: 8 },
   provider_sessions: { work_dir: 5 },
 };
 

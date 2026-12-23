@@ -61,6 +61,7 @@ import type {
   StudioZekeApi,
 } from "../../studioIpc.ts";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
+import type { StudioBoardAskAnswer, StudioBoardAskInput } from "./studioBoardAskActions.ts";
 import { clampPermissionModeForProvider } from "./studioModels.ts";
 
 /**
@@ -301,6 +302,11 @@ export interface StudioStoreActions {
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
   readonly cancelHandoff: () => void;
+  /** Asks an agent about the open whiteboard, in the chat beside it or a new one, which then opens there. */
+  readonly askAboutBoard: (
+    input: StudioBoardAskInput,
+    boardScope: StudioScope,
+  ) => Promise<StudioBoardAskAnswer>;
   readonly cancelRun: (runId: string) => Promise<void>;
   readonly decideApproval: (
     runId: string,

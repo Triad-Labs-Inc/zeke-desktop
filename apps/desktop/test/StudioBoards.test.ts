@@ -5,7 +5,6 @@ import {
   studioBoardToYDoc,
 } from "@zeke/doc-format/whiteboardFile";
 import { addWhiteboardItems, moveWhiteboardItems } from "@zeke/doc-format/whiteboardEditing";
-import { studioDocumentToolSchemas } from "@zeke/shared";
 import {
   extractStudioBoardBodyFromEnvelope,
   type StudioBoardBody,
@@ -25,7 +24,8 @@ import { makeStudioHarness, scopeA, scopeB } from "./studioServiceTestHelpers.ts
 /**
  * Private whiteboards in Studio's library (`.board.json`): saved, reopened,
  * restored and found by their words, with their pictures from the private
- * library, never changed by an agent, and never outside their workspace.
+ * library, and never outside their workspace. `StudioBoardAgents.test.ts` has
+ * the agents.
  */
 
 const fetching = vi.spyOn(globalThis, "fetch");
@@ -373,48 +373,6 @@ describe("A private whiteboard in Studio", () => {
         );
         // Nor does the workspace that is open answer for the board's own.
         assert.isFalse((yield* studio.readDocument({ ...request, expectedScope: scopeA })).ok);
-      }),
-    ),
-  );
-});
-
-describe("Agents and private whiteboards", () => {
-  it("are never offered the kind", () => {
-    const serialized = JSON.stringify(studioDocumentToolSchemas);
-    assert.notInclude(serialized, "whiteboard");
-    assert.notInclude(serialized, ".board.json");
-  });
-
-  it.effect("read one, and are told plainly that they cannot make or change one yet", () =>
-    inStudio(() =>
-      Effect.gen(function* () {
-        const { file } = yield* createBoard("Plan", boardOf(sticky("a", "Mine alone")));
-        const docOps = makeTestDocumentOps(yield* StudioStore, yield* StudioDirectories);
-        const agent = { scope: scopeA, caller: "agent" } as const;
-        const { fileId } = file;
-        const read = yield* docOps.execute(agent, { operation: "read", fileId });
-        assert.include(JSON.stringify(read), "Mine alone");
-        for (const request of [
-          { operation: "create", kind: "whiteboard", title: "Agent board" },
-          {
-            operation: "patch",
-            fileId,
-            expectedBaseVersionNumber: 1,
-            ops: [{ op: "replace_body", body: emptyStudioBoardBody }],
-          },
-          {
-            operation: "patch",
-            fileId: "Plan.board.json",
-            expectedBaseVersionNumber: 1,
-            ops: [{ op: "set_title", title: "Taken over" }],
-          },
-        ]) {
-          const refused = yield* docOps.execute(agent, request);
-          assert.isTrue(!refused.ok && refused.error === "unsupported_format");
-          if (!refused.ok) assert.include(refused.message, "cannot create or edit whiteboards yet");
-        }
-        const preview = yield* docOps.execute(agent, { operation: "preview", fileId });
-        assert.isTrue(!preview.ok && preview.error === "unsupported_format");
       }),
     ),
   );

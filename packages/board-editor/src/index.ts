@@ -1,10 +1,11 @@
+export type { BoardAsk, BoardSelected } from "./ask.ts";
 export {
   BoardEditor,
   type BoardEditorHandle,
   type BoardEditorProps,
   type BoardStatus,
 } from "./BoardEditor.tsx";
-export type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
+export { type BoardPart, type BoardPictureOptions, drawClosedBoard } from "./boardPicture.ts";
 export type { BoardThemeName } from "./boardTheme.ts";
 export type {
   BoardCard,

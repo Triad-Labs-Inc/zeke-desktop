@@ -1,9 +1,14 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { NewWhiteboardItem } from "@zeke/doc-format/whiteboardEditing";
-import { readWhiteboardFromYDoc } from "@zeke/doc-format/whiteboardEditing";
+import {
+  deleteWhiteboardItems,
+  moveWhiteboardItems,
+  readWhiteboardFromYDoc,
+} from "@zeke/doc-format/whiteboardEditing";
 import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
+import type { BoardAsk } from "../src/ask.ts";
 import { BoardEditor, type BoardEditorHandle, type BoardStatus } from "../src/BoardEditor.tsx";
 import { boardClipboardType } from "../src/clipboard.ts";
 import type { BoardPictureHost } from "../src/pictures.ts";
@@ -264,5 +269,64 @@ describe("the clipboard", () => {
     await user.keyboard("s{Enter}");
     fireEvent.paste(field(), { clipboardData: clipboard({ "text/plain": "Hello" }) });
     expect(items()).toHaveLength(1);
+  });
+});
+
+const asking = (isOpen = false) => ({
+  isOpen,
+  onToggle: vi.fn<BoardAsk["onToggle"]>(),
+  onSelect: vi.fn<BoardAsk["onSelect"]>(),
+});
+
+describe("asking an agent", () => {
+  it("is on no board whose host does not offer it", async () => {
+    const { user, canvas } = open(three);
+    canvas.focus();
+    await user.keyboard("{Meta>}a{/Meta}q");
+    expect(screen.queryByRole("button", { name: /Ask an agent/ })).toBeNull();
+  });
+
+  it("opens from the tools, from the bar over the selection, and with its key", async () => {
+    const ask = asking();
+    const { user, canvas, rerender } = open(three, { ask });
+    await user.click(screen.getByRole("button", { name: "Ask an agent" }));
+    canvas.focus();
+    await user.keyboard("{Meta>}a{/Meta}");
+    await user.click(screen.getByRole("button", { name: "Ask an agent about this" }));
+    expect(ask.onToggle).toHaveBeenCalledTimes(2);
+    canvas.focus();
+    await user.keyboard("q");
+    expect(ask.onToggle).toHaveBeenCalledTimes(3);
+    // The host's box takes the place of the bar.
+    rerender({ ask: { ...ask, isOpen: true } });
+    expect(screen.queryByRole("toolbar", { name: "Selection" })).toBeNull();
+  });
+
+  it("leaves its key to the words being typed, and to those who may not edit", async () => {
+    const ask = asking();
+    const { user, canvas, rerender } = open(three, { ask });
+    canvas.focus();
+    await user.keyboard("s{Enter}");
+    await user.type(field(), "quick question");
+    expect(ask.onToggle).not.toHaveBeenCalled();
+    rerender({ ask, canEdit: false });
+    canvas.focus();
+    await user.keyboard("q");
+    expect(ask.onToggle).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Ask an agent/ })).toBeNull();
+  });
+
+  it("tells what is selected once each time that changes", async () => {
+    const ask = asking();
+    const { user, canvas, ydoc } = open(three, { ask });
+    canvas.focus();
+    await user.keyboard("{Meta>}a{/Meta}");
+    act(() => moveWhiteboardItems(ydoc, ["a"], 10, 10));
+    act(() => deleteWhiteboardItems(ydoc, ["b"]));
+    expect(ask.onSelect.mock.calls.map(([{ ids, counts }]) => [ids.length, counts])).toEqual([
+      [0, {}],
+      [3, { sticky: 3 }],
+      [2, { sticky: 2 }],
+    ]);
   });
 });

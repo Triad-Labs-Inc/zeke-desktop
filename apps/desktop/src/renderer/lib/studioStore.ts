@@ -15,6 +15,7 @@ import type { StudioAnswer, StudioDeleteChatOptions, StudioZekeApi } from "../..
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
+import { createStudioBoardAskActions } from "./studioBoardAskActions.ts";
 import {
   buildRunTarget,
   clampPermissionModeForProvider,
@@ -1074,6 +1075,7 @@ export const createStudioStore = (
       },
 
       ...fileActions,
+      ...createStudioBoardAskActions({ getApi, get }),
       ...previewAndSearch.actions,
       ...codebaseActions.actions,
       ...createStudioOrganizeActions({

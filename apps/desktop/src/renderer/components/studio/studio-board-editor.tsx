@@ -21,6 +21,8 @@ import { StudioBoardCards } from "../../lib/studioBoardCards.ts";
 import { StudioBoardSession } from "../../lib/studioBoardSession.ts";
 import { studioDocTitleOf } from "../../lib/studioDocEditing.ts";
 import type { StudioBoardFile, StudioStoreActions } from "../../lib/studioStoreTypes.ts";
+import { useStudioBoardRuns } from "../../lib/useStudioBoardRuns.ts";
+import { useStudioBoardAsking } from "../../lib/useStudioBoardAsking.ts";
 import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "../../lib/studioWorkspaceSwitch.ts";
 import { KindTile } from "../doc-kind-mark.tsx";
@@ -34,6 +36,8 @@ import {
 } from "../ui/dropdown-menu.tsx";
 import { WhiteboardExportDialog } from "../whiteboard-export-dialog.tsx";
 import { BoardLookSwitch } from "../whiteboard-page-actions.tsx";
+import { StudioBoardAskBox } from "./studio-board-ask.tsx";
+import { StudioBoardRunsBar } from "./studio-board-runs-bar.tsx";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioErrorBanner } from "./studio-document-banners.tsx";
 import {
@@ -47,7 +51,8 @@ import {
  * uses, over the file's own `Y.Doc` (`studioBoardSession.ts`). It is the
  * person's alone, and only a published copy ever leaves this computer, so
  * what a Space's board has for others is absent rather than off: no
- * comments, faces or cursors.
+ * comments, faces or cursors. Only their agents are on it too, shown by an
+ * outline around what they change.
  * Its pictures are library files and its cards show what the file keeps, so
  * nothing here asks a server.
  */
@@ -61,6 +66,10 @@ type StudioBoardActions = Pick<
   | "reportUnsaved"
   | "duplicateBoard"
   | "takeTitleFocus"
+  | "askAboutBoard"
+  | "openSourceChat"
+  | "openFilePreview"
+  | "openLibraryFile"
 >;
 
 export interface StudioBoardMenuItem {
@@ -225,6 +234,16 @@ export default function StudioBoardEditor({
     [pictures, cards],
   );
 
+  const runs = useStudioBoardRuns({
+    fileId,
+    versionId: payload.versionId,
+    scope: boardScope,
+    isOn: payload.isLatest,
+    save: session.save,
+  });
+
+  const asking = useStudioBoardAsking({ fileId, scope: boardScope, board, runs, session, actions });
+
   const publish = useStudioPublish({ fileId, documentKind: "whiteboard", scope });
   const isPublished = payload.isLatest && publish !== null && publish.latest !== undefined;
   const [toPublish, setToPublish] = useState<BoardToPublish | null>(null);
@@ -240,6 +259,7 @@ export default function StudioBoardEditor({
   const shownTitle = studioDocTitleOf(title) || "Untitled whiteboard";
   const isOpen = status !== null;
   const canEdit = canWrite && status?.canEdit !== false;
+  const canAsk = payload.isLatest && canEdit && boardScope !== undefined;
   const level = status?.fullness.level ?? "roomy";
 
   const duplicate = () => {
@@ -398,19 +418,44 @@ export default function StudioBoardEditor({
           {fullWords[level]}
         </p>
       )}
-      <Canvas title={shownTitle}>
-        {({ PrivateWhiteboardCanvas }) => (
-          <PrivateWhiteboardCanvas
-            ydoc={session.ydoc}
-            fileId={fileId}
-            canEdit={canWrite}
-            pictures={pictures}
-            cards={cards}
-            board={board}
-            onStatus={setStatus}
+      <div
+        ref={asking.area}
+        className="relative flex min-h-0 flex-1 flex-col"
+        onPointerDownCapture={asking.onUsed}
+        onKeyDownCapture={asking.onUsed}
+        onKeyDown={asking.onKeyDown}
+      >
+        <StudioBoardRunsBar
+          runs={runs}
+          chatBeside={asking.chatBeside}
+          onShowChat={(chatId) => void actions.openSourceChat(chatId)}
+          onOpenFile={asking.openMade}
+        />
+        <Canvas title={shownTitle}>
+          {({ PrivateWhiteboardCanvas }) => (
+            <PrivateWhiteboardCanvas
+              ydoc={session.ydoc}
+              fileId={fileId}
+              canEdit={canWrite}
+              pictures={pictures}
+              cards={cards}
+              people={runs.people}
+              ask={canAsk ? asking.ask : undefined}
+              board={board}
+              onStatus={setStatus}
+            />
+          )}
+        </Canvas>
+        {canAsk && asking.isOpen ? (
+          <StudioBoardAskBox
+            selected={asking.selected}
+            isEmpty={status?.itemCount === 0}
+            style={asking.place}
+            onAsk={asking.send}
+            onClose={asking.close}
           />
-        )}
-      </Canvas>
+        ) : null}
+      </div>
       <WhiteboardExportDialog
         isOpen={isExporting && isOpen}
         onClose={() => setIsExporting(false)}

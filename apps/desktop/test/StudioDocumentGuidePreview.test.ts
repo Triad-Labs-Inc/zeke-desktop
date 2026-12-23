@@ -353,7 +353,7 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
         assert.isTrue(responses.docGuideRefused?.ok === false);
         if (responses.docGuideRefused?.ok === false) {
           assert.include(responses.docGuideRefused.message, ".doc.json");
-          assert.include(responses.docGuideRefused.message, "whiteboards (.board.json)");
+          assert.include(responses.docGuideRefused.message, 'or "whiteboard"');
         }
 
         // Multi-issue validation response.

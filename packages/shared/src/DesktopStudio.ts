@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { studioBoardJobIds } from "./studioBoardJobs.ts";
 import { isUtcInstantText } from "./utcInstants.ts";
 import {
   studioActivityKinds,
@@ -304,6 +305,20 @@ export const StudioChat = Schema.Struct({
 });
 export type StudioChat = typeof StudioChat.Type;
 
+/** The private whiteboard a message asked about, and which of its items. */
+export const StudioBoardAsk = Schema.Struct({
+  fileId: StudioFileId,
+  /** The board's name when it was asked. */
+  title: Schema.String,
+  /** The items it is about; none for the whole board. */
+  itemIds: Schema.Array(StudioNonEmptyId),
+  /** Those items in words, such as "10 stickies"; empty for the whole board. */
+  about: Schema.String,
+  /** The job picked in place of words, or beside them. */
+  job: Schema.NullOr(Schema.Literals(studioBoardJobIds)),
+});
+export type StudioBoardAsk = typeof StudioBoardAsk.Type;
+
 export const StudioMessage = Schema.Struct({
   messageId: StudioMessageId,
   chatId: StudioChatId,
@@ -312,6 +327,7 @@ export const StudioMessage = Schema.Struct({
   content: Schema.String,
   attachments: Schema.Array(StudioAttachmentRef),
   finalized: Schema.Boolean,
+  board: Schema.optionalKey(StudioBoardAsk),
   createdAt: StudioIsoTimestamp,
   updatedAt: StudioIsoTimestamp,
 });

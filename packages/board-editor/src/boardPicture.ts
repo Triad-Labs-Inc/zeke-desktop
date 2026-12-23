@@ -1,13 +1,21 @@
 import type { WhiteboardCard, WhiteboardCardTarget } from "@zeke/shared/whiteboard";
 import type { ArrowCurve } from "./arrowCurve.ts";
-import type { BoardEntry, BoardModel } from "./boardModel.ts";
+import type * as Y from "yjs";
+import { type BoardEntry, BoardModel } from "./boardModel.ts";
 import { boardThemes } from "./boardTheme.ts";
-import type { BoardCard } from "./cards.ts";
+import type { BoardCard, BoardCardSource } from "./cards.ts";
 import { type Bounds, boundsAround, grown } from "./geometry.ts";
 import { ItemPainter, type Paint } from "./itemPainter.ts";
 import type { PictureState } from "./pictures.ts";
 import { withFrameContents } from "./placement.ts";
-import { frameTitleGap, frameTitleHeight, type MeasureText } from "./textLayout.ts";
+import {
+  boardFonts,
+  cssFont,
+  frameTitleGap,
+  frameTitleHeight,
+  makeTextMeasurer,
+  type MeasureText,
+} from "./textLayout.ts";
 
 /** The longest side of an exported picture, in pixels. */
 export const longestPictureSide = 8_000;
@@ -52,12 +60,12 @@ const drawnBounds = ({ item, bounds }: BoardEntry, scale: number): Bounds =>
 
 const sizeOf = ({ left, top, right, bottom }: Bounds) => [right - left, bottom - top] as const;
 
-/** How many pixels each unit of `bounds` gets within the largest picture. */
-const scaleFor = (bounds: Bounds): number => {
+/** How many pixels each unit of `bounds` gets within a picture `longest` on a side. */
+const scaleFor = (bounds: Bounds, longest: number): number => {
   const [across, down] = sizeOf(bounds);
   return Math.min(
     sharpness,
-    longestPictureSide / Math.max(across, down),
+    longest / Math.max(across, down),
     Math.sqrt(maxPicturePixels / (across * down)),
   );
 };
@@ -66,6 +74,7 @@ const scaleFor = (bounds: Bounds): number => {
 export const boardPartOf = (
   model: BoardModel,
   ids: ReadonlySet<string> | null,
+  longest = longestPictureSide,
 ): BoardPart | null => {
   const chosen = ids === null ? null : withFrameContents(model, ids);
   const entries = model.ordered
@@ -75,10 +84,10 @@ export const boardPartOf = (
   const plain = boundsAround(entries.map((entry) => drawnBounds(entry, 1)));
   if (plain === null) return null;
   // Drawn smaller, a frame's title keeps its size and so reaches further up.
-  const roughly = scaleFor(grown(plain, margin));
+  const roughly = scaleFor(grown(plain, margin), longest);
   const around = boundsAround(entries.map((entry) => drawnBounds(entry, roughly))) ?? plain;
   const bounds = grown(around, margin);
-  const scale = scaleFor(bounds);
+  const scale = scaleFor(bounds, longest);
   const [across, down] = sizeOf(bounds);
   return {
     entries,
@@ -216,4 +225,39 @@ const drawOn = async (
   if (blob === null) throw new Error("The picture could not be made.");
   signal.throwIfAborted();
   return blob;
+};
+
+/**
+ * A board nobody has open, or one frame of it with what lies in it, drawn
+ * as {@link drawBoardPicture} does; `null` when there is nothing to draw.
+ */
+export const drawClosedBoard = async (options: {
+  readonly ydoc: Y.Doc;
+  /** `null` for the whole board. */
+  readonly frameId: string | null;
+  readonly cards: Pick<BoardCardSource, "get">;
+  readonly readPicture: BoardPictureOptions["readPicture"];
+  readonly longestSide: number;
+  readonly signal: AbortSignal;
+}): Promise<{ readonly picture: Blob; readonly bounds: Bounds } | null> => {
+  const { ydoc, frameId, cards, readPicture, longestSide, signal } = options;
+  const context = document.createElement("canvas").getContext("2d");
+  if (context === null) throw new Error("This page cannot draw a picture.");
+  await Promise.all(
+    boardFonts.map((font) => document.fonts.load(cssFont(font, 16), "Aé").catch(() => [])),
+  );
+  const model = new BoardModel(ydoc);
+  try {
+    const part = boardPartOf(model, frameId === null ? null : new Set([frameId]), longestSide);
+    if (part === null) return null;
+    const picture = await drawBoardPicture(model, part, {
+      readPicture,
+      signal,
+      cardOf: (card) => cards.get(card.target, card.id),
+      measure: makeTextMeasurer(context).measure,
+    });
+    return { picture, bounds: part.bounds };
+  } finally {
+    model.destroy();
+  }
 };

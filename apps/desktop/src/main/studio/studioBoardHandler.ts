@@ -8,6 +8,7 @@ import {
   stringifyStudioBoardFile,
 } from "@zeke/doc-format/whiteboardFile";
 import { Effect } from "effect";
+import { makeBoardPreview, type StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import type { StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 
 /**
@@ -15,8 +16,7 @@ import type { StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
  * (`.board.json`, `studioBoards.ts`). A save keeps the board's items sorted
  * and declares only the pictures something on it shows: the window declares
  * one again when an undo brings it back.
- *
- * Agents never create or patch a whiteboard (`studioAgentDocumentKinds`).
+ * An agent's operations are applied before this sees the board (`studioBoardAgents.ts`).
  */
 
 // The registry (`studioDocumentValidation.ts`) builds this handler, so it
@@ -58,8 +58,12 @@ const normalizeBoardEnvelope = (document: StudioDocumentEnvelope): StudioDocumen
   };
 };
 
-export const makeStudioBoardHandler = (): StudioDocumentKindHandler => ({
+export const makeStudioBoardHandler = (
+  options: { readonly previewRenderer?: StudioBoardPreviewRenderer } = {},
+): StudioDocumentKindHandler => ({
   kind: "whiteboard",
+
+  preparePreview: makeBoardPreview(options.previewRenderer),
 
   prepareEnvelope: ({ document }) =>
     Effect.sync(() => ({ ok: true as const, document: normalizeBoardEnvelope(document) })),

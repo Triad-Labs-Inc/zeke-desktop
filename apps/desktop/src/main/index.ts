@@ -225,6 +225,7 @@ import {
   type StudioBootstrap,
   studioServiceLayer,
 } from "./studio/electronServices.ts";
+import { boardPreviewPageName } from "../studioBoardPreviewPage.ts";
 import { makeElectronSheetsWorkerFactory } from "./studio/electronRunner.ts";
 import { Studio } from "./studio/Studio.ts";
 import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
@@ -267,13 +268,16 @@ const appPageUrl = () => {
     : pathToFileURL(rendererFile).href;
 };
 
-/** Presenter view's page, beside the app's: see `slidesPresenter/electronServices.ts`. */
-const presentPageUrl = () => {
+/** A page of its own beside the app's. */
+const pageUrlBesideApp = (name: string) => {
   const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
   return !app.isPackaged && devServerUrl !== undefined
-    ? new URL("present.html", devServerUrl).href
-    : pathToFileURL(path.join(import.meta.dirname, "../renderer/present.html")).href;
+    ? new URL(name, devServerUrl).href
+    : pathToFileURL(path.join(import.meta.dirname, "../renderer", name)).href;
 };
+
+/** Presenter view's page: see `slidesPresenter/electronServices.ts`. */
+const presentPageUrl = () => pageUrlBesideApp("present.html");
 
 const onMac = process.platform === "darwin";
 
@@ -551,6 +555,7 @@ const servicesLayer = (
     storageFolder,
     storageRoot: storage,
     appPageUrl: appPageUrl(),
+    boardPreviewPageUrl: pageUrlBesideApp(boardPreviewPageName),
     bootstrap: studioBootstrap,
   });
   // Publishing a Studio document into a Space: Studio's file and store, the

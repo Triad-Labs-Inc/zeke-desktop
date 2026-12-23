@@ -119,7 +119,7 @@ function PrivateCopyDialog({
           </DialogTitle>
           <DialogDescription className="text-sm/5">
             {kind?.agentsCanEdit === true
-              ? `A copy of “${shown}” goes to your Studio. Only you can open it, and your agents can work on it there.`
+              ? `A copy of “${shown}” goes to your Studio. Only you can open it, and your agents can work on it there.${kind.agentsNote === undefined ? "" : ` ${kind.agentsNote}`}`
               : `A copy of “${shown}” goes to your Studio. Only you can open it there.`}
           </DialogDescription>
         </DialogHeader>
