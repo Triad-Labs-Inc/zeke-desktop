@@ -305,6 +305,7 @@ function StudioMessageTimeline({
   onRecoverRun,
   onStartNewChatWithFile,
   onPreviewFile,
+  onExpandFiles,
 }: {
   readonly messages: ReadonlyArray<StudioMessage>;
   readonly runs: ReadonlyArray<StudioRun>;
@@ -324,6 +325,7 @@ function StudioMessageTimeline({
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
+  readonly onExpandFiles: () => void;
 }) {
   const runsById = useMemo(() => new Map(runs.map((run) => [run.runId, run])), [runs]);
   const hasActiveRun = useMemo(() => runs.some((run) => !isTerminalRunStatus(run.status)), [runs]);
@@ -471,7 +473,11 @@ function StudioMessageTimeline({
                     onDecideApproval={onDecideApproval}
                     resolveLocalLink={resolveLocalLink}
                   />
-                  <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
+                  <StudioRunArtifacts
+                    files={filesByRun?.[run.runId]}
+                    onOpen={onPreviewFile}
+                    onExpand={onExpandFiles}
+                  />
                   <StudioUndoTurn run={run} />
                 </div>
               ) : null}
@@ -500,7 +506,11 @@ function StudioMessageTimeline({
             />
             {run !== undefined ? (
               <>
-                <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
+                <StudioRunArtifacts
+                  files={filesByRun?.[run.runId]}
+                  onOpen={onPreviewFile}
+                  onExpand={onExpandFiles}
+                />
                 <StudioUndoTurn run={run} />
               </>
             ) : null}
@@ -532,6 +542,7 @@ function StudioMessageTimeline({
         disabled={busyAction}
         onStartNewChatWithFile={onStartNewChatWithFile}
         onPreviewFile={onPreviewFile}
+        onExpand={onExpandFiles}
       />
     </div>
   );
@@ -608,6 +619,18 @@ function StudioChatViewportInner({
   const liveRunActivities =
     liveRun !== undefined ? (page?.activities[liveRun.runId] ?? emptyActivities) : emptyActivities;
 
+  const updateFollowing = useCallback(() => {
+    const el = scrollRef.current;
+    // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
+    if (el === null || el.clientHeight === 0) {
+      return;
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceFromBottom <= autoScrollThresholdPx;
+    pinnedRef.current = isNearBottom;
+    setShowJumpToLatest((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
+  }, []);
+
   const hasMessages = messageCount > 0;
   useEffect(() => {
     const content = contentRef.current;
@@ -627,6 +650,9 @@ function StudioChatViewportInner({
         pinnedRef.current
       ) {
         el.scrollTop = el.scrollHeight;
+      } else if (previousHeight !== null && !pinnedRef.current) {
+        // Closing a file list can bring the end back into view without a scroll event.
+        updateFollowing();
       }
     });
     observer.observe(content);
@@ -634,19 +660,13 @@ function StudioChatViewportInner({
       lastObservedHeightRef.current = null;
       observer.disconnect();
     };
-  }, [hasMessages]);
+  }, [hasMessages, updateFollowing]);
 
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
-    if (el === null || el.clientHeight === 0) {
-      return;
-    }
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNearBottom = distanceFromBottom <= autoScrollThresholdPx;
-    pinnedRef.current = isNearBottom;
-    setShowJumpToLatest((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
-  };
+  /** Reading a file list the person just opened: growing must not scroll them to its end. */
+  const stopFollowing = useCallback(() => {
+    pinnedRef.current = false;
+    setShowJumpToLatest(true);
+  }, []);
 
   const jumpToLatest = () => {
     const el = scrollRef.current;
@@ -662,7 +682,7 @@ function StudioChatViewportInner({
       <div
         ref={scrollRef}
         data-studio-scroll-viewport="true"
-        onScroll={handleScroll}
+        onScroll={updateFollowing}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6"
       >
         {loadingSnapshot && !snapshotLoaded ? (
@@ -694,6 +714,7 @@ function StudioChatViewportInner({
               onRecoverRun={onRecoverRun}
               onStartNewChatWithFile={onStartNewChatWithFile}
               onPreviewFile={onPreviewFile}
+              onExpandFiles={stopFollowing}
             />
           </div>
         )}

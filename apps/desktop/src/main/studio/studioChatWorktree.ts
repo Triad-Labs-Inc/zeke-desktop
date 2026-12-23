@@ -15,6 +15,7 @@ import {
   type StudioCheckoutLeases,
   verifyOwnedWorktree,
 } from "./studioWorktrees.ts";
+import { hasClonedRepositoryInWorkDir } from "./studioWorkScan.ts";
 
 /**
  * A thread's worktree as the delete dialog and the thread header see it:
@@ -32,6 +33,7 @@ const noWorktree: StudioChatWorktreeInfo = {
   worktreePath: null,
   modifiedCount: 0,
   unpushedCount: 0,
+  hasClonedRepository: false,
 };
 
 const notFound = {
@@ -214,9 +216,12 @@ export const makeStudioChatWorktree = (deps: {
       if (ctx === null) {
         return notFound;
       }
+      const hasClonedRepository = yield* Effect.tryPromise(() =>
+        hasClonedRepositoryInWorkDir(directories.chatPaths(ctx.scope, ctx.chat.chatId).workDir),
+      ).pipe(Effect.orElseSucceed(() => false));
       const foundList = yield* allOwnedWorktreesOfContext(ctx);
       if (foundList.length === 0) {
-        return { ok: true as const, data: noWorktree };
+        return { ok: true as const, data: { ...noWorktree, hasClonedRepository } };
       }
       // Inspect every worktree that `removeForDeleteWithContext` would delete so
       // switching codebases never hides uncommitted or unpushed work in an older repo.
@@ -259,6 +264,7 @@ export const makeStudioChatWorktree = (deps: {
           worktreePath: inspectPath,
           modifiedCount,
           unpushedCount,
+          hasClonedRepository,
         },
       };
     });

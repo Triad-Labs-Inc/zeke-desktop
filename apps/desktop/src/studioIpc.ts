@@ -504,6 +504,8 @@ export interface StudioChatWorktreeInfo {
   readonly worktreePath: string | null;
   readonly modifiedCount: number;
   readonly unpushedCount: number;
+  /** The thread's own working folder holds a cloned repository, which has no library copy. */
+  readonly hasClonedRepository: boolean;
 }
 
 export interface StudioChatFolderRequest extends StudioExpectedScopeGuard {

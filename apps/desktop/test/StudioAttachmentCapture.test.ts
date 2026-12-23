@@ -1,6 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Data, Effect, Exit, Fiber } from "effect";
-import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
@@ -344,6 +351,65 @@ describe("Studio M1 attachment import, file capture & restart recovery", () => {
           assert.strictEqual(redlineHits.data[0]?.displayName, "redlines.md");
           assert.isNull(redlineHits.data[0]?.sourceChatId);
           assert.strictEqual(redlineHits.data[0]?.sourceChatTitle, "Vendor Negotiation");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "leaves repositories cloned into the chat folder out of the library, and says so before deleting",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const dirs = yield* StudioDirectories;
+
+          const chatAns = yield* studio.createChat({ title: "Clone and run" });
+          assert.isTrue(chatAns.ok);
+          if (!chatAns.ok) return;
+          const chatId = chatAns.data.chatId;
+          const { workDir } = yield* dirs.ensureChatWorkDir(scopeA, chatId);
+          const write = (relativePath: string, content: string) => {
+            const target = path.join(workDir, relativePath);
+            mkdirSync(path.dirname(target), { recursive: true });
+            writeFileSync(target, content);
+          };
+          const inspectHasClone = studio
+            .inspectChatWorktree({ chatId, expectedScope: scopeA })
+            .pipe(Effect.map((answer) => answer.ok && answer.data.hasClonedRepository));
+
+          write("report.md", "How to run it");
+          write("notes/setup.md", "Setup notes");
+          // The chat folder's own `.git` does not hide what the agent made there.
+          write(".git/config", '[remote "origin"]\n\turl = https://example.com/a.git\n');
+          // A project the agent started itself is its own work.
+          write("my-app/.git/config", "[core]\n\tbare = false\n");
+          write("my-app/index.html", "<h1>Mine</h1>");
+          assert.isFalse(yield* inspectHasClone);
+
+          write("freefall/.git/config", '[remote "origin"]\n\turl = https://example.com/b.git\n');
+          write("freefall/README.md", "Cloned");
+          write("freefall/src/main.rs", "fn main() {}");
+          // A submodule or linked worktree holds `.git` as a file.
+          write("vendor/lib/.git", "gitdir: ../../elsewhere");
+          write("vendor/lib/index.ts", "export {};");
+          assert.isTrue(yield* inspectHasClone);
+
+          const summary = yield* captureChatWorkFiles(store, dirs, scopeA, chatId);
+          assert.deepStrictEqual(summary.scannedRelativePaths.toSorted(), [
+            "my-app/index.html",
+            "notes/setup.md",
+            "report.md",
+          ]);
+
+          // The strict check before a delete does not count the clone as unverified files.
+          const deleted = yield* studio.deleteChat(chatId, scopeA);
+          assert.isTrue(deleted.ok);
+          assert.deepStrictEqual(
+            (yield* store.listLibraryFiles(scopeA)).map((file) => file.relativePath).toSorted(),
+            ["my-app/index.html", "notes/setup.md", "report.md"],
+          );
         }).pipe(Effect.provide(harness.layer));
       }),
   );

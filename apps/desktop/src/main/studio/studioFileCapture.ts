@@ -46,7 +46,8 @@ export { selectPrunableVersionIds, studioMaxLibraryVersions, studioMaxScanFiles 
  *
  * Security & durability invariants:
  * - Only regular non-symlink files strictly contained inside `work/` are
- *   captured; symlinks and ignored temp/VCS files are skipped.
+ *   captured; symlinks, ignored temp/VCS files, and repositories cloned into
+ *   `work/` are skipped.
  * - Every promoted copy is serialized per `(scope, fileId)` with SHA-256
  *   read-back verification, exclusive version snapshots, and atomic SQLite
  *   file+version commit before publishing `current/`.
@@ -55,8 +56,8 @@ export { selectPrunableVersionIds, studioMaxLibraryVersions, studioMaxScanFiles 
  *   modified staged attachments create a new version on their stable `fileId`
  *   while keeping protected `imports/<fileId>/` originals completely untouched.
  * - `drainAndVerifyBeforeDelete` awaits any in-flight scan and drains ALL
- *   remaining regular files with strict verification before `deleteChat` removes
- *   `chats/<chatId>/`, failing closed if any regular file cannot be verified.
+ *   remaining capturable files with strict verification before `deleteChat` removes
+ *   `chats/<chatId>/`, failing closed if any of them cannot be verified.
  */
 
 export const studioMaxScanTotalBytes = 512 * 1024 * 1024;

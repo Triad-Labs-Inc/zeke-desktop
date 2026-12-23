@@ -132,6 +132,10 @@
   enters the library and detaching or removing an account never touches it. Paths are
   canonicalized and checked again right before each run, and a folder inside, or holding,
   Studio's own storage is refused ([studioCodebases.ts](../../apps/desktop/src/main/studio/studioCodebases.ts)).
+  A repository an agent clones into the chat folder is treated the same: capture skips any
+  repository below `work/` that has a remote (one the agent started with `git init` is its own work
+  and is captured), so deleting the thread leaves no library copy of it and the
+  delete dialog says so ([studioWorkScan.ts](../../apps/desktop/src/main/studio/studioWorkScan.ts)).
 - **A thread's worktree lives in Studio's storage, not beside the checkout:** it is made on the
   thread's first run at `<scopeDir>/worktrees/<chatId>/` on a new `feat/<slug>` branch, so it
   stays inside the scope's account and workspace
