@@ -186,6 +186,11 @@ describe("studioWorkScan: build dirs and .gitignore filtering", () => {
         "# Ignore logs and generated artifacts",
         "*.log",
         "!important.log",
+        "*.[oa]",
+        "file[0-9].tmpdata",
+        "[!a-z].bin",
+        "\\#escaped-hash.txt",
+        "literal\\*.txt",
         "generated/",
         "/root-only.txt",
         `${"**/".repeat(30)}never-matches.txt`,
@@ -196,6 +201,16 @@ describe("studioWorkScan: build dirs and .gitignore filtering", () => {
       out: "regular file named out must not be skipped",
       "debug.log": "ignored",
       "important.log": "kept by negation",
+      "module.o": "ignored by *.[oa]",
+      "lib.a": "ignored by *.[oa]",
+      "module.c": "kept",
+      "file3.tmpdata": "ignored by file[0-9].tmpdata",
+      "filex.tmpdata": "kept",
+      "9.bin": "ignored by [!a-z].bin",
+      "a.bin": "kept by [!a-z].bin",
+      "#escaped-hash.txt": "ignored by \\#escaped-hash.txt",
+      "literal*.txt": "ignored by literal\\*.txt",
+      "literalX.txt": "kept because * was escaped",
       "root-only.txt": "ignored at root",
       "sub/root-only.txt": "kept in subdir because pattern is anchored",
       "a/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac": "non-matching ReDoS probe",
@@ -214,9 +229,13 @@ describe("studioWorkScan: build dirs and .gitignore filtering", () => {
     assert.isBelow(Date.now() - startedAt, 1_000);
     assert.deepStrictEqual(result.files.map((file) => file.relativePath).toSorted(), [
       ".gitignore",
+      "a.bin",
       "a/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaac",
       "build",
+      "filex.tmpdata",
       "important.log",
+      "literalX.txt",
+      "module.c",
       "out",
       "report.md",
       "sub/root-only.txt",
@@ -682,5 +701,202 @@ describe("Studio auto-managed codebases end to end", () => {
       await handleAcpPermissionRequest(baseInput("antigravity"), signal, acpRead(secretLibrary)),
       { outcome: { outcome: "selected", optionId: "reject-once" } },
     );
+
+    // Follow-up shell commands inside `<scopeDir>/codebases/freefall` must NOT be hard-rejected
+    // on OpenCode or Pi (approval callback runs instead), while commands touching `library/` stay hard-rejected.
+    const approvedInput = (provider: StudioProvider): AdapterRunInput => ({
+      ...makeAntigravityRunInput({
+        workDir,
+        protectedRoots: [studioRoot, libraryDir, importsDir],
+        target: makeTarget(provider, "allow_edits"),
+        onApproval: async () => ({ decision: "approved", decisionNote: null }),
+      }),
+      extraWritableRoots: [managedRepo],
+    });
+    assert.strictEqual(
+      await evaluateOpenCodePermissionRequest({
+        input: approvedInput("opencode"),
+        signal,
+        studioDocumentMcpActive: false,
+        request: {
+          id: "3",
+          sessionID: "sess-1",
+          permission: "bash",
+          patterns: [`cd "${managedRepo}" && npm test`],
+          metadata: { command: `cd "${managedRepo}" && npm test` },
+        },
+      }),
+      "once",
+    );
+    assert.strictEqual(
+      await evaluateOpenCodePermissionRequest({
+        input: approvedInput("opencode"),
+        signal,
+        studioDocumentMcpActive: false,
+        request: {
+          id: "4",
+          sessionID: "sess-1",
+          permission: "bash",
+          patterns: [`cat "${secretLibrary}"`],
+          metadata: { command: `cat "${secretLibrary}"` },
+        },
+      }),
+      "reject",
+    );
+    assert.isTrue(
+      await evaluatePiToolGate({
+        input: approvedInput("pi"),
+        signal,
+        gate: {
+          toolName: "bash",
+          input: { command: `cd "${managedRepo}" && npm test` },
+          cwd: workDir,
+        },
+      }),
+    );
+    assert.isFalse(
+      await evaluatePiToolGate({
+        input: approvedInput("pi"),
+        signal,
+        gate: {
+          toolName: "bash",
+          input: { command: `cat "${secretLibrary}"` },
+          cwd: workDir,
+        },
+      }),
+    );
   });
+
+  it.effect(
+    "prevents overlapping full_access threads sharing a custom storage root from claiming each other's repositories",
+    () =>
+      Effect.gen(function* () {
+        if (gitBinary === null) return;
+        const customRoot = realpathSync.native(makeTempDir("zeke-concurrent-full-"));
+        let releaseChat1!: () => void;
+        const chat1Gate = new Promise<void>((resolve) => {
+          releaseChat1 = resolve;
+        });
+        const promptsByChat: Record<string, string> = {};
+        const base = makeFakeAdapter({ provider: "claude-code" });
+        const adapter: HarnessAdapter = {
+          ...base,
+          startRun: async (input) => {
+            promptsByChat[input.chatId] = input.prompt;
+            if (input.prompt.includes("CLONE_ALPHA")) {
+              // Chat 1 got direct placement in customRoot and stays open while Chat 2 starts and finishes!
+              const alphaRepo = path.join(customRoot, "alpha-repo");
+              mkdirSync(alphaRepo, { recursive: true });
+              git(alphaRepo, "init", "--quiet", "--initial-branch=main");
+              git(alphaRepo, "remote", "add", "origin", "https://example.com/alpha.git");
+              writeFileSync(path.join(alphaRepo, "README.md"), "# Alpha\n");
+              await chat1Gate;
+            } else if (input.prompt.includes("CLONE_BETA")) {
+              // Chat 2 was guided to ./<name>/ in work/ and finishes BEFORE Chat 1!
+              const betaRepo = path.join(input.workDir, "beta-repo");
+              mkdirSync(betaRepo, { recursive: true });
+              git(betaRepo, "init", "--quiet", "--initial-branch=main");
+              git(betaRepo, "remote", "add", "origin", "https://example.com/beta.git");
+              writeFileSync(path.join(betaRepo, "README.md"), "# Beta\n");
+            }
+            return base.startRun(input);
+          },
+        };
+
+        const harness = makeStudioHarness({
+          adapters: () => [adapter],
+          pickFolder: () => Effect.succeed(customRoot),
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          const picked = yield* studio.pickCodebaseStorageFolder({ expectedScope: scopeA });
+          assert.isTrue(picked.ok && picked.data !== null);
+          if (!picked.ok || picked.data === null) return;
+          const saved = yield* studio.updateSettings({
+            codebaseStorage: { kind: "custom", rootPath: picked.data.rootPath },
+            autoManageClonedRepos: true,
+            autoManageCreatedProjects: true,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(saved.ok);
+
+          const pAlpha = yield* studio.createProject({ name: "Alpha", expectedScope: scopeA });
+          const pBeta = yield* studio.createProject({ name: "Beta", expectedScope: scopeA });
+          assert.isTrue(pAlpha.ok && pBeta.ok);
+          if (!pAlpha.ok || !pBeta.ok) return;
+
+          const chatAlpha = yield* studio.createChat({
+            projectId: pAlpha.data.projectId,
+            title: "Alpha clone",
+            expectedScope: scopeA,
+          });
+          const chatBeta = yield* studio.createChat({
+            projectId: pBeta.data.projectId,
+            title: "Beta clone",
+            expectedScope: scopeA,
+          });
+          assert.isTrue(chatAlpha.ok && chatBeta.ok);
+          if (!chatAlpha.ok || !chatBeta.ok) return;
+
+          // Start Chat Alpha first -> claims direct placement on customRoot.
+          const runAlpha = yield* studio.startRun({
+            chatId: chatAlpha.data.chatId,
+            clientRequestId: "req-alpha-1",
+            prompt: "CLONE_ALPHA",
+            target: makeTarget("claude-code", "full_access"),
+            expectedScope: scopeA,
+          });
+          assert.isTrue(runAlpha.ok);
+          yield* waitForEffect(() =>
+            Effect.sync(() => promptsByChat[chatAlpha.data.chatId] !== undefined),
+          );
+          assert.include(promptsByChat[chatAlpha.data.chatId]!, `${customRoot}/<name>/`);
+
+          // Start Chat Beta while Chat Alpha is still active -> falls back to ./<name>/ and finishes FIRST.
+          const runBeta = yield* studio.startRun({
+            chatId: chatBeta.data.chatId,
+            clientRequestId: "req-beta-1",
+            prompt: "CLONE_BETA",
+            target: makeTarget("claude-code", "full_access"),
+            expectedScope: scopeA,
+          });
+          assert.isTrue(runBeta.ok);
+          yield* waitForEffect(() =>
+            store
+              .listCodebases(scopeA, { projectId: pBeta.data.projectId })
+              .pipe(Effect.map((list) => list.length === 1)),
+          );
+          assert.include(promptsByChat[chatBeta.data.chatId]!, "./<name>/");
+
+          // Chat Beta must ONLY own beta-repo, NEVER alpha-repo!
+          const betaCodebases = yield* store.listCodebases(scopeA, {
+            projectId: pBeta.data.projectId,
+          });
+          assert.deepStrictEqual(
+            betaCodebases.map((cb) => cb.name),
+            ["beta-repo"],
+          );
+          assert.strictEqual(betaCodebases[0]?.sourceChatId, chatBeta.data.chatId);
+
+          // Now finish Chat Alpha -> Chat Alpha registers alpha-repo in Project Alpha!
+          releaseChat1();
+          yield* waitForEffect(() =>
+            store
+              .listCodebases(scopeA, { projectId: pAlpha.data.projectId })
+              .pipe(Effect.map((list) => list.length === 1)),
+          );
+          const alphaCodebases = yield* store.listCodebases(scopeA, {
+            projectId: pAlpha.data.projectId,
+          });
+          assert.deepStrictEqual(
+            alphaCodebases.map((cb) => cb.name),
+            ["alpha-repo"],
+          );
+          assert.strictEqual(alphaCodebases[0]?.sourceChatId, chatAlpha.data.chatId);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });

@@ -169,7 +169,7 @@ const moveDirectorySafelyAsync = async (src: string, dest: string): Promise<void
 
 const buildStorageGuidanceNote = (
   managed: ResolvedManagedRoot,
-  permissionMode: StudioPermissionMode,
+  allowDirectPlacement: boolean,
 ): string => {
   const managedKinds =
     managed.settings.autoManageClonedRepos && managed.settings.autoManageCreatedProjects
@@ -178,9 +178,9 @@ const buildStorageGuidanceNote = (
         ? "repositories you clone"
         : "new multi-file code projects you scaffold";
   const safeRoot = sanitizeNoteText(managed.rootDir);
-  // Only invite direct writes when the agent can actually write outside `work/`
-  // into a custom storage folder (default storage lives inside `protectedRoots`).
-  if (permissionMode === "full_access" && managed.isCustom) {
+  // Only invite direct writes when the agent can write outside `work/` into a
+  // custom storage folder AND no other run currently owns direct placement there.
+  if (allowDirectPlacement) {
     return [
       "<studio_codebase_storage>",
       `Studio manages ${managedKinds} in: ${safeRoot}`,
@@ -225,9 +225,22 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
   const { store, directories, projection } = deps;
   const gitOptions = deps.gitBinary !== undefined ? { gitBinary: deps.gitBinary } : undefined;
   const pendingRuns = new Map<string, PendingRunSnapshot>();
+  /** At most one active `full_access` run may claim direct placement in a shared custom root at a time. */
+  const directOwnerByRoot = new Map<string, string>();
   const movedNotesByChat = new Map<string, Array<PromotedMoveNote>>();
   const pendingPromotionsByChat = new Map<string, Set<Promise<void>>>();
   const managedRootLock = makeKeyedEffectLock();
+
+  const releasePendingRun = (runId: string): PendingRunSnapshot | undefined => {
+    const snap = pendingRuns.get(runId);
+    if (snap !== undefined) {
+      pendingRuns.delete(runId);
+      if (directOwnerByRoot.get(snap.rootDir) === runId) {
+        directOwnerByRoot.delete(snap.rootDir);
+      }
+    }
+    return snap;
+  };
 
   const recordMovedNote = (scope: StudioScope, chatId: string, note: PromotedMoveNote): void => {
     const key = chatKey(scope, chatId);
@@ -330,13 +343,18 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
       const managed = yield* resolveManagedRoot(scope);
       const contextNotes: Array<string> = [];
       if (managed !== null) {
-        if (permissionMode === "full_access" && managed.isCustom) {
+        const allowDirectPlacement =
+          permissionMode === "full_access" &&
+          managed.isCustom &&
+          !directOwnerByRoot.has(managed.rootDir);
+        if (allowDirectPlacement) {
           if (pendingRuns.size >= maxPendingRunSnapshots) {
             const oldest = pendingRuns.keys().next().value;
             if (oldest !== undefined) {
-              pendingRuns.delete(oldest);
+              releasePendingRun(oldest);
             }
           }
+          directOwnerByRoot.set(managed.rootDir, runId);
           pendingRuns.set(runId, {
             scopeKey: scopeKeyOf(scope),
             chatId: chat.chatId,
@@ -344,7 +362,7 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
             beforeEntries: safeReaddirSet(managed.rootDir),
           });
         }
-        contextNotes.push(buildStorageGuidanceNote(managed, permissionMode));
+        contextNotes.push(buildStorageGuidanceNote(managed, allowDirectPlacement));
       }
       const threadCodebases = yield* listVerifiedThreadManagedCodebases(scope, chat);
       const threadNote = buildThreadManagedCodebasesNote(
@@ -358,15 +376,15 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
     });
 
   const discardRunSnapshot = (runId: string): void => {
-    pendingRuns.delete(runId);
+    releasePendingRun(runId);
   };
 
   const clearChatNotes = (scope: StudioScope, chatId: string): void => {
     const sKey = scopeKeyOf(scope);
     movedNotesByChat.delete(chatKey(scope, chatId));
-    for (const [runId, snap] of pendingRuns.entries()) {
+    for (const [runId, snap] of Array.from(pendingRuns.entries())) {
       if (snap.scopeKey === sKey && snap.chatId === chatId) {
-        pendingRuns.delete(runId);
+        releasePendingRun(runId);
       }
     }
   };
@@ -378,9 +396,9 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
         movedNotesByChat.delete(key);
       }
     }
-    for (const [runId, snap] of pendingRuns.entries()) {
+    for (const [runId, snap] of Array.from(pendingRuns.entries())) {
       if (snap.scopeKey === scopeKey) {
-        pendingRuns.delete(runId);
+        releasePendingRun(runId);
       }
     }
   };
@@ -400,10 +418,7 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
     runId: string | null,
   ): Effect.Effect<ReadonlyArray<StudioProjectCodebase>> =>
     Effect.gen(function* () {
-      const snapshot = runId !== null ? pendingRuns.get(runId) : undefined;
-      if (runId !== null) {
-        pendingRuns.delete(runId);
-      }
+      const snapshot = runId !== null ? releasePendingRun(runId) : undefined;
       const chat = yield* store.getChat(scope, chatId).pipe(Effect.orElseSucceed(() => undefined));
       if (chat === undefined || chat.deletedAt !== null || chat.codebaseId !== null) {
         return [];
@@ -603,7 +618,7 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
       (deps.isChatDeleting !== undefined && deps.isChatDeleting(sKey, chatId))
     ) {
       if (runId !== null) {
-        pendingRuns.delete(runId);
+        releasePendingRun(runId);
       }
       return null;
     }
@@ -625,7 +640,7 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
         (deps.isChatDeleting !== undefined && deps.isChatDeleting(sKey, chatId))
       ) {
         if (runId !== null) {
-          pendingRuns.delete(runId);
+          releasePendingRun(runId);
         }
         return;
       }

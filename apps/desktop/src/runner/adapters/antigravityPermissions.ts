@@ -765,7 +765,8 @@ const executeTexts = (
  */
 export const doesExecuteCommandTouchProtectedRoot = (
   toolCall: Record<string, unknown>,
-  input: Pick<AdapterRunInput, "workDir" | "protectedRoots">,
+  input: Pick<AdapterRunInput, "workDir" | "protectedRoots"> &
+    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots">>,
 ): boolean => {
   const nonEmptyRoots = input.protectedRoots
     .map((root) => root.trim())

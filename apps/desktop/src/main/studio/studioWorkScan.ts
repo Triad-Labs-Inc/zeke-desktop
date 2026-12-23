@@ -39,13 +39,111 @@ type GlobToken =
   | { readonly kind: "globstar" }
   | { readonly kind: "star" }
   | { readonly kind: "qmark" }
+  | {
+      readonly kind: "class";
+      readonly negated: boolean;
+      readonly chars: ReadonlySet<string>;
+      readonly ranges: ReadonlyArray<readonly [number, number]>;
+    }
   | { readonly kind: "char"; readonly ch: string };
+
+const parseBracketClass = (
+  pattern: string,
+  startIndex: number,
+): {
+  readonly token: Extract<GlobToken, { readonly kind: "class" }>;
+  readonly nextIndex: number;
+} | null => {
+  let i = startIndex + 1;
+  if (i >= pattern.length) {
+    return null;
+  }
+  let negated = false;
+  if (pattern[i] === "!" || pattern[i] === "^") {
+    negated = true;
+    i += 1;
+  }
+  const chars = new Set<string>();
+  const ranges: Array<readonly [number, number]> = [];
+  let first = true;
+  while (i < pattern.length) {
+    if (pattern[i] === "]" && !first) {
+      return { token: { kind: "class", negated, chars, ranges }, nextIndex: i + 1 };
+    }
+    first = false;
+    let ch = pattern[i]!;
+    if (ch === "\\" && i + 1 < pattern.length) {
+      i += 1;
+      ch = pattern[i]!;
+    }
+    // Check for `a-z` range (when `-` is not immediately followed by `]`).
+    if (pattern[i + 1] === "-" && i + 2 < pattern.length && pattern[i + 2] !== "]") {
+      i += 2;
+      let endCh = pattern[i]!;
+      if (endCh === "\\" && i + 1 < pattern.length) {
+        i += 1;
+        endCh = pattern[i]!;
+      }
+      const lo = ch.codePointAt(0);
+      const hi = endCh.codePointAt(0);
+      if (lo !== undefined && hi !== undefined && lo <= hi) {
+        ranges.push([lo, hi]);
+      } else {
+        chars.add(ch);
+        chars.add(endCh);
+      }
+      i += 1;
+      continue;
+    }
+    chars.add(ch);
+    i += 1;
+  }
+  return null;
+};
+
+const matchesCharClass = (
+  token: Extract<GlobToken, { readonly kind: "class" }>,
+  ch: string,
+): boolean => {
+  if (ch === "/") {
+    return false;
+  }
+  let inSet = token.chars.has(ch);
+  if (!inSet && token.ranges.length > 0) {
+    const code = ch.codePointAt(0);
+    if (code !== undefined) {
+      for (const [lo, hi] of token.ranges) {
+        if (code >= lo && code <= hi) {
+          inSet = true;
+          break;
+        }
+      }
+    }
+  }
+  return token.negated ? !inSet : inSet;
+};
 
 const tokenizeGitignoreGlob = (pattern: string): ReadonlyArray<GlobToken> => {
   const tokens: Array<GlobToken> = [];
   let i = 0;
   while (i < pattern.length) {
     const ch = pattern[i]!;
+    if (ch === "\\" && i + 1 < pattern.length) {
+      tokens.push({ kind: "char", ch: pattern[i + 1]! });
+      i += 2;
+      continue;
+    }
+    if (ch === "[") {
+      const parsed = parseBracketClass(pattern, i);
+      if (parsed !== null) {
+        tokens.push(parsed.token);
+        i = parsed.nextIndex;
+        continue;
+      }
+      tokens.push({ kind: "char", ch });
+      i += 1;
+      continue;
+    }
     if (ch === "*") {
       if (pattern[i + 1] === "*") {
         while (pattern[i + 1] === "*") {
@@ -136,6 +234,12 @@ const compileGitignoreGlob = (pattern: string): ((candidate: string) => boolean)
             curr[ci] = 1;
           }
         }
+      } else if (token.kind === "class") {
+        for (let ci = 1; ci <= n; ci += 1) {
+          if (prev[ci - 1] === 1 && matchesCharClass(token, candidate[ci - 1]!)) {
+            curr[ci] = 1;
+          }
+        }
       } else {
         for (let ci = 1; ci <= n; ci += 1) {
           if (prev[ci - 1] === 1 && candidate[ci - 1] === token.ch) {
@@ -174,12 +278,26 @@ const loadGitignoreRules = (dir: string, baseRel: string): ReadonlyArray<Gitigno
     if (rules.length >= maxGitignoreRulesPerFile) {
       break;
     }
-    const trimmed = rawLine.trim();
-    if (trimmed.length === 0 || trimmed.startsWith("#")) {
+    // Strip unescaped trailing spaces/tabs per gitignore(5), preserving `\ `.
+    let end = rawLine.length;
+    while (end > 0 && (rawLine[end - 1] === " " || rawLine[end - 1] === "\t")) {
+      let backslashes = 0;
+      let idx = end - 2;
+      while (idx >= 0 && rawLine[idx] === "\\") {
+        backslashes += 1;
+        idx -= 1;
+      }
+      if (backslashes % 2 === 1) {
+        break;
+      }
+      end -= 1;
+    }
+    const line = rawLine.slice(0, end);
+    if (line.length === 0 || line.startsWith("#")) {
       continue;
     }
-    const negated = trimmed.startsWith("!");
-    let pattern = negated ? trimmed.slice(1) : trimmed;
+    const negated = line.startsWith("!");
+    let pattern = negated ? line.slice(1) : line;
     if (pattern.length === 0 || pattern.length > 256) {
       continue;
     }

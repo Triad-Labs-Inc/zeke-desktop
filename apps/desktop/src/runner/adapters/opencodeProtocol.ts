@@ -993,6 +993,10 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       doesExecuteCommandTouchProtectedRoot(commandToolCall, {
         workDir: input.workDir,
         protectedRoots: combinedProtected,
+        ...(input.extraWritableRoots !== undefined
+          ? { extraWritableRoots: input.extraWritableRoots }
+          : {}),
+        ...(input.readOnlyRoots !== undefined ? { readOnlyRoots: input.readOnlyRoots } : {}),
       })
     ) {
       return "reject";
