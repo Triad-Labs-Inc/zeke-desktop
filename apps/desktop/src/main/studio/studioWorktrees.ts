@@ -7,7 +7,9 @@ import { buildSanitizedChildEnv, resolveFinderSafePathAsync } from "../../runner
 import { escalateKillProcessGroup, isSafeTargetPgid } from "../../runner/ProcessHost.ts";
 import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 import { isWithinDirectory } from "../../studio/pathContainment.ts";
-import { runFileDetailed } from "./studioCodebases.ts";
+import { type ListedWorktree, parseWorktreeList, runFileDetailed } from "./studioCodebases.ts";
+
+export { parseWorktreeList };
 
 /**
  * A thread's own Git worktree (`Effect 4`).
@@ -91,37 +93,6 @@ const lstatOrNull = (candidate: string) => {
 };
 
 const firstLine = (text: string): string => text.split("\n")[0]?.trim() ?? "";
-
-interface ListedWorktree {
-  readonly path: string;
-  readonly branch: string | null;
-  readonly isMain: boolean;
-}
-
-/** Parses `git worktree list --porcelain`; the first entry is the main checkout. */
-export const parseWorktreeList = (porcelain: string): ReadonlyArray<ListedWorktree> => {
-  const entries: Array<ListedWorktree> = [];
-  let current: { path: string; branch: string | null } | null = null;
-  const flush = () => {
-    if (current !== null) {
-      entries.push({ ...current, isMain: entries.length === 0 });
-      current = null;
-    }
-  };
-  for (const line of porcelain.split("\n")) {
-    if (line.startsWith("worktree ")) {
-      flush();
-      current = { path: line.slice("worktree ".length), branch: null };
-    } else if (line.startsWith("branch ") && current !== null) {
-      const ref = line.slice("branch ".length);
-      current.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
-    } else if (line.length === 0) {
-      flush();
-    }
-  }
-  flush();
-  return entries;
-};
 
 const listWorktrees = (
   git: string,

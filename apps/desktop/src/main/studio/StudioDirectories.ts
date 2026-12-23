@@ -1,6 +1,7 @@
 import { type StudioAttachmentRef, studioMimeTypeForPath, type StudioScope } from "@zeke/shared";
 import { Context, Data, Effect, Layer } from "effect";
 import { lstatSync, mkdirSync, readdirSync, realpathSync, type Stats } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import {
   assertSafeIdSegment,
@@ -130,6 +131,7 @@ export interface StudioDirectoriesService {
   readonly chatsRootDir: (scope: StudioScope) => string;
   readonly importsRootDir: (scope: StudioScope) => string;
   readonly libraryRootDir: (scope: StudioScope) => string;
+  readonly codebasesRootDir: (scope: StudioScope) => string;
   readonly previewsRootDir: (scope: StudioScope) => string;
   readonly chatPaths: (scope: StudioScope, chatId: string) => StudioChatPaths;
   readonly importPaths: (scope: StudioScope, importId: string) => StudioImportPaths;
@@ -139,11 +141,14 @@ export interface StudioDirectoriesService {
     extraProtectedRoots?: ReadonlyArray<string>,
   ) => ReadonlyArray<string>;
   readonly isInsideManagedOrDeniedRoot: (candidatePath: string) => boolean;
+  /** Whether `candidatePath` is strictly inside this scope's `codebases/` directory (and never a denied root). */
+  readonly isInsideScopeCodebasesDir: (scope: StudioScope, candidatePath: string) => boolean;
   /** Whether `candidatePath` holds Studio's own storage or another denied root inside it. */
   readonly enclosesManagedOrDeniedRoot: (candidatePath: string) => boolean;
   readonly ensureScopeRoots: (
     scope: StudioScope,
   ) => Effect.Effect<StudioScopeRoots, StudioDirectoryError>;
+  readonly ensureCodebasesDir: (scope: StudioScope) => Effect.Effect<string, StudioDirectoryError>;
   readonly ensurePreviewsDir: (scope: StudioScope) => Effect.Effect<string, StudioDirectoryError>;
   readonly ensureChatWorkDir: (
     scope: StudioScope,
@@ -178,6 +183,12 @@ export interface StudioDirectoriesService {
   readonly trashChatWorkDir: (
     scope: StudioScope,
     chatId: string,
+  ) => Effect.Effect<boolean, StudioDirectoryError>;
+  /** Moves one exact Studio-managed codebase folder to OS Trash after containment checks. */
+  readonly trashManagedCodebaseFolder: (
+    scope: StudioScope,
+    rootPath: string,
+    options?: { readonly customStorageRoot?: string | null },
   ) => Effect.Effect<boolean, StudioDirectoryError>;
   readonly hasAccountDirectories: (accountId: string) => Effect.Effect<boolean>;
   readonly listAccountScopeHashes: (accountId: string) => Effect.Effect<ReadonlyArray<string>>;
@@ -347,6 +358,15 @@ const makeStudioDirectories = Effect.gen(function* () {
     return { scopeDir };
   };
 
+  const isInsideDeniedSourceRoot = (canonical: string): boolean => {
+    for (const deniedRoot of deniedSourceRoots) {
+      if (isInsideManagedRoot(deniedRoot, canonical)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const isInsideManagedOrDeniedRoot = (candidatePath: string): boolean => {
     const canonical = canonicalizePathWithMissingTail(candidatePath);
     if (canonical === null) {
@@ -355,12 +375,34 @@ const makeStudioDirectories = Effect.gen(function* () {
     if (isInsideManagedRoot(config.studioRoot, canonical)) {
       return true;
     }
-    for (const deniedRoot of deniedSourceRoots) {
-      if (isInsideManagedRoot(deniedRoot, canonical)) {
-        return true;
+    return isInsideDeniedSourceRoot(canonical);
+  };
+
+  const isInsideScopeCodebasesDir = (scope: StudioScope, candidatePath: string): boolean => {
+    try {
+      const rootStat = lstatIfExists(config.studioRoot);
+      if (!isRealDirectory(rootStat)) {
+        return false;
       }
+      const canonical = realpathSync.native(candidatePath);
+      if (isInsideDeniedSourceRoot(canonical)) {
+        return false;
+      }
+      const { codebasesRootDir } = buildScopeRoots(buildRoot, scope);
+      const codebasesStat = lstatIfExists(codebasesRootDir);
+      if (!isRealDirectory(codebasesStat)) {
+        return false;
+      }
+      const canonicalCodebasesRoot = realpathSync.native(codebasesRootDir);
+      if (canonical === canonicalCodebasesRoot) {
+        return false;
+      }
+      assertContainedPath(config.studioRoot, canonical, { rejectSymlinks: true });
+      assertContainedPath(canonicalCodebasesRoot, canonical, { rejectSymlinks: true });
+      return true;
+    } catch {
+      return false;
     }
-    return false;
   };
 
   const enclosesManagedOrDeniedRoot = (candidatePath: string): boolean => {
@@ -389,6 +431,18 @@ const makeStudioDirectories = Effect.gen(function* () {
       catch: (error) => toDirectoryError(error, "Failed to prepare Studio preview cache folder."),
     });
 
+  const ensureCodebasesDir = (scope: StudioScope): Effect.Effect<string, StudioDirectoryError> =>
+    Effect.try({
+      try: () => {
+        const { scopeDir } = ensureScopeBaseChain(scope);
+        return assertContainedPath(
+          config.studioRoot,
+          ensurePrivateDir(path.join(scopeDir, "codebases")),
+        );
+      },
+      catch: (error) => toDirectoryError(error, "Failed to prepare Studio codebases folder."),
+    });
+
   const ensureScopeRoots = (
     scope: StudioScope,
   ): Effect.Effect<StudioScopeRoots, StudioDirectoryError> =>
@@ -407,6 +461,10 @@ const makeStudioDirectories = Effect.gen(function* () {
           config.studioRoot,
           ensurePrivateDir(path.join(scopeDir, "library")),
         );
+        const codebasesRootDir = assertContainedPath(
+          config.studioRoot,
+          ensurePrivateDir(path.join(scopeDir, "codebases")),
+        );
         const canonicalScopeDir = path.dirname(chatsRootDir);
         return {
           accountDir: path.dirname(canonicalScopeDir),
@@ -414,6 +472,7 @@ const makeStudioDirectories = Effect.gen(function* () {
           chatsRootDir,
           importsRootDir,
           libraryRootDir,
+          codebasesRootDir,
         };
       },
       catch: (error) => toDirectoryError(error, "Failed to prepare Studio scope directories."),
@@ -591,6 +650,115 @@ const makeStudioDirectories = Effect.gen(function* () {
       return { parentRoot: paths.chatsRootDir, targetDir: paths.chatDir };
     }, "chat");
 
+  const trashManagedCodebaseFolder = (
+    scope: StudioScope,
+    rootPath: string,
+    options?: { readonly customStorageRoot?: string | null },
+  ): Effect.Effect<boolean, StudioDirectoryError> =>
+    Effect.gen(function* () {
+      const target = yield* Effect.try({
+        try: () => {
+          if (rootPath.length === 0 || rootPath.includes("\0") || !path.isAbsolute(rootPath)) {
+            throw new StudioPathContainmentError({
+              reason: "invalid_path",
+              message: "Managed codebase path must be absolute.",
+            });
+          }
+          const stat = lstatIfExists(rootPath);
+          if (stat === undefined) {
+            return null;
+          }
+          if (!isRealDirectory(stat)) {
+            throw new StudioPathContainmentError({
+              reason: "symlink_rejected",
+              message: "Refusing to trash a symlink or non-directory codebase path.",
+            });
+          }
+          const canonical = realpathSync.native(rootPath);
+          // Defeat ancestor-symlink replacement: the stored path must still resolve to itself.
+          if (canonical !== rootPath) {
+            throw new StudioPathContainmentError({
+              reason: "symlink_rejected",
+              message: "Refusing to trash a codebase whose path changed or traverses a symlink.",
+            });
+          }
+          if (path.dirname(canonical) === canonical) {
+            throw new StudioPathContainmentError({
+              reason: "outside_root",
+              message: "Refusing to trash a disk root.",
+            });
+          }
+          const canonicalHome = canonicalizePathWithMissingTail(os.homedir());
+          if (canonicalHome !== null && canonical === canonicalHome) {
+            throw new StudioPathContainmentError({
+              reason: "outside_root",
+              message: "Refusing to trash the home directory.",
+            });
+          }
+          if (isInsideDeniedSourceRoot(canonical) || enclosesManagedOrDeniedRoot(canonical)) {
+            throw new StudioPathContainmentError({
+              reason: "outside_root",
+              message: "Refusing to trash a folder inside or holding Zeke's own storage.",
+            });
+          }
+          if (isInsideManagedRoot(config.studioRoot, canonical)) {
+            if (!isRealDirectory(lstatIfExists(config.studioRoot))) {
+              throw new StudioPathContainmentError({
+                reason: "symlink_rejected",
+                message: "Refusing to trash inside a symlinked Studio root.",
+              });
+            }
+            const { codebasesRootDir } = buildScopeRoots(buildRoot, scope);
+            if (!isRealDirectory(lstatIfExists(codebasesRootDir))) {
+              throw new StudioPathContainmentError({
+                reason: "outside_root",
+                message: "Refusing to trash a protected Studio folder.",
+              });
+            }
+            const canonicalCodebasesRoot = realpathSync.native(codebasesRootDir);
+            assertContainedPath(config.studioRoot, canonical, { rejectSymlinks: true });
+            assertContainedPath(canonicalCodebasesRoot, canonical, { rejectSymlinks: true });
+            if (path.dirname(canonical) !== canonicalCodebasesRoot) {
+              throw new StudioPathContainmentError({
+                reason: "outside_root",
+                message: "Refusing to trash a path that is not a direct managed codebase folder.",
+              });
+            }
+            return canonical;
+          }
+          if (
+            options?.customStorageRoot !== undefined &&
+            options.customStorageRoot !== null &&
+            options.customStorageRoot.length > 0
+          ) {
+            const canonicalCustom = canonicalizePathWithMissingTail(options.customStorageRoot);
+            if (canonicalCustom === null) {
+              throw new StudioPathContainmentError({
+                reason: "outside_root",
+                message: "Could not verify the configured custom codebases folder.",
+              });
+            }
+            if (
+              canonical === canonicalCustom ||
+              isWithinDirectoryCaseInsensitive(canonical, canonicalCustom)
+            ) {
+              throw new StudioPathContainmentError({
+                reason: "outside_root",
+                message: "Refusing to trash the configured custom codebases folder.",
+              });
+            }
+          }
+          return canonical;
+        },
+        catch: (error) => toDirectoryError(error, "Failed to validate managed codebase folder."),
+      });
+      if (target === null) {
+        return false;
+      }
+      yield* fileShell.trashItem(target);
+      return true;
+    });
+
   const hasAccountDirectories = (accountId: string): Effect.Effect<boolean> =>
     Effect.sync(() => {
       try {
@@ -740,14 +908,17 @@ const makeStudioDirectories = Effect.gen(function* () {
     chatsRootDir: (scope) => buildScopeRoots(buildRoot, scope).chatsRootDir,
     importsRootDir: (scope) => buildScopeRoots(buildRoot, scope).importsRootDir,
     libraryRootDir: (scope) => buildScopeRoots(buildRoot, scope).libraryRootDir,
+    codebasesRootDir: (scope) => buildScopeRoots(buildRoot, scope).codebasesRootDir,
     previewsRootDir: (scope) => path.join(buildScopeBase(buildRoot, scope).scopeDir, "previews"),
     chatPaths: (scope, chatId) => buildChatPaths(buildRoot, scope, chatId),
     importPaths: (scope, importId) => buildImportPaths(buildRoot, scope, importId),
     libraryFilePaths: (scope, fileId) => buildLibraryFilePaths(buildRoot, scope, fileId),
     protectedRootsForScope,
     isInsideManagedOrDeniedRoot,
+    isInsideScopeCodebasesDir,
     enclosesManagedOrDeniedRoot,
     ensureScopeRoots,
+    ensureCodebasesDir,
     ensurePreviewsDir,
     ensureChatWorkDir,
     ensureLibraryFileDirectories,
@@ -761,6 +932,7 @@ const makeStudioDirectories = Effect.gen(function* () {
     pickSavePath: fileShell.pickSavePath,
     downloadsFolder: fileShell.downloadsFolder,
     trashChatWorkDir,
+    trashManagedCodebaseFolder,
     hasAccountDirectories,
     listAccountScopeHashes,
     trashAccountDirectories,

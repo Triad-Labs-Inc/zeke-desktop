@@ -138,18 +138,23 @@ export const checkProtectedStudioFolder = (
   resolvedPath: string,
   canonicalWorkDir: string,
   canonicalProtectedRoots: ReadonlyArray<string>,
+  canonicalExtraRoots: ReadonlyArray<string> = [],
 ): ProtectedFolderReason | null => {
+  const insideExtraRoot = canonicalExtraRoots.some((extra) =>
+    isWithinDirectory(extra, resolvedPath),
+  );
   for (const root of canonicalProtectedRoots) {
     if (!isWithinDirectoryCaseInsensitive(root, resolvedPath)) {
       continue;
     }
     // When a protected root encloses `workDir` (e.g. `~/.zeke/studio`), allow
-    // writes strictly inside the active `workDir` while protecting every other
-    // account, workspace, chat, `imports/`, and `library/` under that root.
+    // writes strictly inside the active `workDir` (or a verified sibling extra
+    // writable root such as a managed repo's `.git` common dir) while protecting
+    // every other account, workspace, chat, `imports/`, and `library/` under that root.
     if (
       isWithinDirectory(root, canonicalWorkDir) &&
       root !== canonicalWorkDir &&
-      isWithinDirectory(canonicalWorkDir, resolvedPath)
+      (isWithinDirectory(canonicalWorkDir, resolvedPath) || insideExtraRoot)
     ) {
       continue;
     }
@@ -216,8 +221,9 @@ export const filterVerifiedExtraWritableRoots = (
       isWithinDirectory(canonical, canonicalWorkDir) ||
       canonicalProtected.some(
         (root) =>
-          isWithinDirectoryCaseInsensitive(root, canonical) ||
-          isWithinDirectoryCaseInsensitive(canonical, root),
+          isWithinDirectoryCaseInsensitive(canonical, root) ||
+          (isWithinDirectoryCaseInsensitive(root, canonical) &&
+            !(isWithinDirectory(root, canonicalWorkDir) && root !== canonicalWorkDir)),
       ) ||
       canonicalReadOnly.some((root) => isWithinDirectoryCaseInsensitive(canonical, root))
     ) {
@@ -257,6 +263,7 @@ const inspectWorkDirTarget = (
     walked.resolvedPath,
     canonicalWorkDir,
     canonicalProtectedRoots,
+    canonicalExtraRoots,
   );
   const insideExtraRoot = canonicalExtraRoots.some((root) =>
     isWithinDirectory(root, walked.resolvedPath),

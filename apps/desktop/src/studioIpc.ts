@@ -9,6 +9,8 @@ import type {
   StudioChartSpec,
   StudioChat,
   StudioCodebaseDefaultMode,
+  StudioCodebaseOrigin,
+  StudioCodebaseStorageSetting,
   StudioDocumentAssetRef,
   StudioDocumentCreateRequest,
   StudioDocumentCreateResult,
@@ -110,7 +112,13 @@ export const StudioIpcChannel = {
   pickStudioCodebaseFolder: "studio:pick-codebase-folder",
   attachStudioProjectCodebase: "studio:attach-project-codebase",
   updateStudioProjectCodebase: "studio:update-project-codebase",
+  moveStudioCodebaseToProject: "studio:move-codebase-to-project",
   detachStudioProjectCodebase: "studio:detach-project-codebase",
+  inspectStudioCodebaseRemoval: "studio:inspect-codebase-removal",
+  removeStudioManagedCodebase: "studio:remove-managed-codebase",
+  revealStudioCodebaseFolder: "studio:reveal-codebase-folder",
+  pickStudioCodebaseStorageFolder: "studio:pick-codebase-storage-folder",
+  getStudioCodebaseStorageUsage: "studio:get-codebase-storage-usage",
   setStudioChatExecutionTarget: "studio:set-chat-execution-target",
   inspectStudioChatWorktree: "studio:inspect-chat-worktree",
   openStudioChatInTerminal: "studio:open-chat-in-terminal",
@@ -187,7 +195,13 @@ export const studioChannels = [
   StudioIpcChannel.pickStudioCodebaseFolder,
   StudioIpcChannel.attachStudioProjectCodebase,
   StudioIpcChannel.updateStudioProjectCodebase,
+  StudioIpcChannel.moveStudioCodebaseToProject,
   StudioIpcChannel.detachStudioProjectCodebase,
+  StudioIpcChannel.inspectStudioCodebaseRemoval,
+  StudioIpcChannel.removeStudioManagedCodebase,
+  StudioIpcChannel.revealStudioCodebaseFolder,
+  StudioIpcChannel.pickStudioCodebaseStorageFolder,
+  StudioIpcChannel.getStudioCodebaseStorageUsage,
   StudioIpcChannel.setStudioChatExecutionTarget,
   StudioIpcChannel.inspectStudioChatWorktree,
   StudioIpcChannel.openStudioChatInTerminal,
@@ -384,10 +398,10 @@ export type StudioPatch =
       readonly codebase: StudioProjectCodebase;
     }
   | {
-      /** The codebase left its project; its threads now work in the project only. */
+      /** The codebase left its project (or Personal codebases); its threads now work in the project only. */
       readonly kind: "project_codebase_deleted";
       readonly codebaseId: string;
-      readonly projectId: string;
+      readonly projectId: string | null;
     }
   | {
       readonly kind: "archived_count_changed";
@@ -459,7 +473,8 @@ export interface StudioCreateChatRequest extends StudioExpectedScopeGuard {
 export type StudioPickCodebaseFolderRequest = StudioExpectedScopeGuard;
 
 export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeGuard {
-  readonly projectId: string;
+  /** `null` attaches as a Personal (unscoped) codebase outside any project. */
+  readonly projectId: string | null;
   /** The folder as the picker returned it; Main checks it again before saving. */
   readonly rootPath: string;
   readonly defaultMode: StudioCodebaseDefaultMode;
@@ -477,8 +492,39 @@ export interface StudioUpdateProjectCodebaseRequest extends StudioExpectedScopeG
   readonly setupApproved?: boolean;
 }
 
+export interface StudioMoveCodebaseToProjectRequest extends StudioExpectedScopeGuard {
+  readonly codebaseId: string;
+  /** `null` moves the codebase into Personal (No project). */
+  readonly projectId: string | null;
+}
+
 export interface StudioDetachProjectCodebaseRequest extends StudioExpectedScopeGuard {
   readonly codebaseId: string;
+}
+
+export interface StudioCodebaseRemovalInfo {
+  readonly codebaseId: string;
+  readonly name: string;
+  readonly rootPath: string;
+  readonly origin: StudioCodebaseOrigin;
+  readonly isGitRepo: boolean;
+  readonly folderExists: boolean;
+  readonly modifiedCount: number;
+  readonly unpushedCount: number;
+  readonly activeRunCount: number;
+  readonly linkedWorktreeCount: number;
+}
+
+export interface StudioRemoveManagedCodebaseResult {
+  readonly removed: boolean;
+  readonly trashedFolder: boolean;
+}
+
+export interface StudioCodebaseStorageUsage {
+  readonly defaultPath: string;
+  readonly managedCount: number;
+  readonly totalBytes: number;
+  readonly byCodebaseId: Readonly<Record<string, number>>;
 }
 
 export interface StudioDeleteChatOptions {
@@ -624,7 +670,10 @@ export interface StudioDeleteLibraryFileRequest extends StudioExpectedScopeGuard
 }
 
 export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
-  readonly titleModel?: StudioSettings["titleModel"];
+  readonly titleModel?: StudioSettings["titleModel"] | undefined;
+  readonly codebaseStorage?: StudioCodebaseStorageSetting | undefined;
+  readonly autoManageClonedRepos?: boolean | undefined;
+  readonly autoManageCreatedProjects?: boolean | undefined;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {
@@ -1186,9 +1235,27 @@ export interface StudioZekeApi {
   readonly updateStudioProjectCodebase: (
     request: StudioUpdateProjectCodebaseRequest,
   ) => Promise<StudioAnswer<StudioProjectCodebase>>;
+  readonly moveStudioCodebaseToProject: (
+    request: StudioMoveCodebaseToProjectRequest,
+  ) => Promise<StudioAnswer<StudioProjectCodebase>>;
   readonly detachStudioProjectCodebase: (
     request: StudioDetachProjectCodebaseRequest,
   ) => Promise<StudioAnswer<{ readonly detached: boolean }>>;
+  readonly inspectStudioCodebaseRemoval: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<StudioCodebaseRemovalInfo>>;
+  readonly removeStudioManagedCodebase: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<StudioRemoveManagedCodebaseResult>>;
+  readonly revealStudioCodebaseFolder: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly pickStudioCodebaseStorageFolder: (
+    request?: StudioPickCodebaseFolderRequest,
+  ) => Promise<StudioAnswer<{ readonly rootPath: string } | null>>;
+  readonly getStudioCodebaseStorageUsage: (
+    request?: StudioPickCodebaseFolderRequest,
+  ) => Promise<StudioAnswer<StudioCodebaseStorageUsage>>;
   readonly setStudioChatExecutionTarget: (
     request: StudioSetChatExecutionTargetRequest,
   ) => Promise<StudioAnswer<StudioChat>>;

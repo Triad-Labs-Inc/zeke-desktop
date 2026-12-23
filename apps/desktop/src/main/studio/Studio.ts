@@ -746,15 +746,6 @@ const makeStudio = Effect.gen(function* () {
     );
   };
 
-  const organize = makeStudioOrganizeOps({
-    store,
-    projection,
-    withActiveScope,
-    runStoreAnswer,
-    fileLock: fileCapture.fileLock,
-    hasActiveRunForChat,
-  });
-
   const codebaseService = makeStudioCodebaseService({
     enabled: config.enabled,
     store,
@@ -764,6 +755,16 @@ const makeStudio = Effect.gen(function* () {
     withActiveScope,
     runStoreAnswer,
     hasActiveRunForChat,
+  });
+
+  const organize = makeStudioOrganizeOps({
+    store,
+    projection,
+    withActiveScope,
+    runStoreAnswer,
+    fileLock: fileCapture.fileLock,
+    hasActiveRunForChat,
+    validatePickedStorageFolder: codebaseService.validatePickedStorageFolder,
   });
 
   const handleSupervisorEvent = makeStudioSupervisorEventHandler({

@@ -5,6 +5,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   FileIcon,
+  FolderGit2Icon,
   FolderIcon,
   HomeIcon,
   LayersIcon,
@@ -247,6 +248,9 @@ export function StudioSidebar({
   const codebasesByProject = useMemo(() => {
     const byProject = new Map<string, Array<StudioProjectCodebase>>();
     for (const codebase of codebases) {
+      if (codebase.projectId === null) {
+        continue;
+      }
       const list = byProject.get(codebase.projectId) ?? [];
       list.push(codebase);
       byProject.set(codebase.projectId, list);
@@ -488,6 +492,23 @@ export function StudioSidebar({
                     </Badge>
                   ) : null}
                 </button>
+                {codebases.length > 0 ? (
+                  <button
+                    type="button"
+                    aria-current={studioOnScreen && activeView === "codebases" ? "page" : undefined}
+                    onClick={() => {
+                      pages?.closeSearch();
+                      actions.setActiveView("codebases");
+                    }}
+                    className={pageButtonClass}
+                  >
+                    <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">Codebases</span>
+                    <Badge variant="muted" className="shrink-0 text-[10.5px]/4">
+                      {codebases.length}
+                    </Badge>
+                  </button>
+                ) : null}
               </nav>
             ) : null}
           </div>

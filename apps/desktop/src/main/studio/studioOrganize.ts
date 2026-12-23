@@ -94,6 +94,13 @@ export const makeStudioOrganizeOps = (deps: {
   ) => Effect.Effect<StudioAnswer<A>>;
   readonly fileLock?: StudioLibraryFileLock;
   readonly hasActiveRunForChat?: (scope: StudioScope, chatId: string) => boolean;
+  readonly validatePickedStorageFolder?: (
+    scope: StudioScope,
+    rawPath: string,
+    currentCustomRootPath?: string | null,
+  ) =>
+    | { readonly ok: true; readonly rootPath: string }
+    | { readonly ok: false; readonly message: string };
 }): StudioOrganizeService => {
   const { store, projection, withActiveScope, runStoreAnswer, fileLock, hasActiveRunForChat } =
     deps;
@@ -289,14 +296,53 @@ export const makeStudioOrganizeOps = (deps: {
       withActiveScope(expectedScope, (scope) => runStoreAnswer(scope, store.getSettings(scope))),
 
     updateSettings: (request) =>
-      changeAndEmit(
-        request.expectedScope,
-        (scope) =>
-          store.updateSettings(
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          let validatedStorage = request.codebaseStorage;
+          if (validatedStorage !== undefined && validatedStorage.kind === "custom") {
+            if (deps.validatePickedStorageFolder !== undefined) {
+              const current = yield* store
+                .getSettings(scope)
+                .pipe(Effect.orElseSucceed(() => undefined));
+              const currentCustom =
+                current?.codebaseStorage?.kind === "custom"
+                  ? current.codebaseStorage.rootPath
+                  : null;
+              const check = deps.validatePickedStorageFolder(
+                scope,
+                validatedStorage.rootPath,
+                currentCustom,
+              );
+              if (!check.ok) {
+                return {
+                  ok: false as const,
+                  error: "invalid_request" as const,
+                  message: check.message,
+                };
+              }
+              validatedStorage = { kind: "custom", rootPath: check.rootPath };
+            }
+          }
+          const updated = yield* runStoreAnswer(
             scope,
-            request.titleModel !== undefined ? { titleModel: request.titleModel } : {},
-          ),
-        (_scope, settings) => Effect.succeed([{ kind: "settings_changed", settings }]),
+            store.updateSettings(scope, {
+              ...(request.titleModel !== undefined ? { titleModel: request.titleModel } : {}),
+              ...(validatedStorage !== undefined ? { codebaseStorage: validatedStorage } : {}),
+              ...(request.autoManageClonedRepos !== undefined
+                ? { autoManageClonedRepos: request.autoManageClonedRepos }
+                : {}),
+              ...(request.autoManageCreatedProjects !== undefined
+                ? { autoManageCreatedProjects: request.autoManageCreatedProjects }
+                : {}),
+            }),
+          );
+          if (updated.ok) {
+            yield* projection.emitScopePatches(scope, [
+              { kind: "settings_changed", settings: updated.data },
+            ]);
+          }
+          return updated;
+        }),
       ),
   };
 };

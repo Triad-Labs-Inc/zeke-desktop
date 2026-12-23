@@ -6,6 +6,7 @@ import {
   studioCodebasesIn,
   studioExecutionModeLabel,
   studioModesFor,
+  studioPersonalCodebases,
 } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import type { StudioExecutionTarget } from "../../lib/studioStoreTypes.ts";
@@ -41,11 +42,17 @@ const useExecutionContext = () => {
 
   const rawProjectId =
     selectedChatId === null ? newChatProjectId : (selectedChat?.projectId ?? null);
+  const isPersonal = rawProjectId === null;
   const projectId = activeProjectIdOf(rawProjectId, projects);
   const project = projects.find((entry) => entry.projectId === projectId) ?? null;
   const codebases = useMemo(
-    () => studioCodebasesIn(allCodebases, projectId),
-    [allCodebases, projectId],
+    () =>
+      isPersonal
+        ? studioPersonalCodebases(allCodebases)
+        : projectId !== null
+          ? studioCodebasesIn(allCodebases, projectId)
+          : [],
+    [allCodebases, isPersonal, projectId],
   );
   const target: StudioExecutionTarget =
     selectedChatId === null
@@ -54,24 +61,25 @@ const useExecutionContext = () => {
           codebaseId: selectedChat?.codebaseId ?? null,
           executionMode: selectedChat?.executionMode ?? "project_only",
         };
-  return { project, codebases, target };
+  return { isPersonal, project, codebases, target };
 };
 
 /**
  * The composer's codebase pill and, for a Git codebase, its mode pill. Shown
- * only in a project with folders attached; anywhere else the composer has no
- * folder controls at all.
+ * when the open project (or Personal) has codebases attached; anywhere else the
+ * composer has no folder controls at all.
  */
 export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean }) {
   const actions = useStudioStore((s) => s.actions);
-  const { project, codebases, target } = useExecutionContext();
+  const { isPersonal, project, codebases, target } = useExecutionContext();
   const [codebaseOpen, setCodebaseOpen] = useState(false);
   const [modeOpen, setModeOpen] = useState(false);
 
-  if (project === null || codebases.length === 0) {
+  if ((!isPersonal && project === null) || codebases.length === 0) {
     return null;
   }
 
+  const noCodebaseLabel = isPersonal ? "Personal only" : "Project only";
   const selected =
     target.codebaseId === null
       ? undefined
@@ -95,12 +103,12 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
             <button
               type="button"
               disabled={disabled}
-              aria-label={`Thread codebase: ${selected?.name ?? "Project only"}`}
+              aria-label={`Thread codebase: ${selected?.name ?? noCodebaseLabel}`}
               className={pillClass}
             />
           }
         >
-          <span className="max-w-40 truncate">{selected?.name ?? "Project only"}</span>
+          <span className="max-w-40 truncate">{selected?.name ?? noCodebaseLabel}</span>
           <ChevronDownIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
         </PopoverTrigger>
         <PopoverContent
@@ -110,7 +118,7 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
           className="flex w-72 flex-col gap-0.5 p-1.5"
         >
           <p className="truncate px-2 pt-1 pb-1.5 font-mono text-[10px]/4 font-medium tracking-wide text-muted-foreground uppercase">
-            Thread codebase · {project.name}
+            Thread codebase · {project !== null ? project.name : "Personal"}
           </p>
           {codebases.map((codebase) => {
             const isSelected = codebase.codebaseId === selected?.codebaseId;
@@ -151,10 +159,12 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
           >
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-[13px]/5 text-foreground">
-                Project only (no codebase)
+                {isPersonal ? "Personal only (no codebase)" : "Project only (no codebase)"}
               </span>
               <span className="truncate text-[11px]/4 text-muted-foreground">
-                Docs, Slides & Sheets · reads project repos
+                {isPersonal
+                  ? "Docs, Slides & Sheets · general thread"
+                  : "Docs, Slides & Sheets · reads project repos"}
               </span>
             </span>
             {selected === undefined ? (

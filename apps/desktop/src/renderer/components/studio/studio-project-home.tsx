@@ -1,5 +1,5 @@
 import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
-import { FolderIcon, GitBranchIcon, MessageSquareIcon, PlusIcon } from "lucide-react";
+import { MessageSquareIcon, PlusIcon } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import {
   studioCodebasesIn,
@@ -16,10 +16,12 @@ import {
   StudioAttachCodebaseDrawer,
   type StudioCodebaseDrawerTarget,
 } from "./studio-attach-codebase-drawer.tsx";
+import { StudioCodebaseRow } from "./studio-codebase-row.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioFileCard } from "./studio-file-card.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
+import { StudioRemoveCodebaseDialog } from "./studio-remove-codebase-dialog.tsx";
 
 const recentThreadLimit = 8;
 
@@ -84,86 +86,21 @@ function StudioProjectInstructions({
   );
 }
 
-/** One attached folder: its name, Git branch, path, Configure, and New thread in it. */
-function StudioCodebaseRow({
-  codebase,
-  onConfigure,
-}: {
-  readonly codebase: StudioProjectCodebase;
-  readonly onConfigure: () => void;
-}) {
-  const actions = useStudioStore((s) => s.actions);
-  const Icon = codebase.isGitRepo ? GitBranchIcon : FolderIcon;
-  return (
-    <li className="flex items-center gap-3 rounded-md border border-border bg-card px-3 py-2.5">
-      <span
-        aria-hidden="true"
-        className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
-      >
-        <Icon className="size-4" />
-      </span>
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="truncate text-[14px]/5 font-semibold text-foreground">
-            {codebase.name}
-          </span>
-          {codebase.isGitRepo ? (
-            <span className="rounded-sm bg-pill-connected px-1.5 font-mono text-[11px]/4 text-pill-connected-foreground">
-              Git{codebase.defaultBranch !== null ? ` · ${codebase.defaultBranch}` : ""}
-            </span>
-          ) : null}
-          {codebase.setupCommand !== null && codebase.setupApprovedAt !== null ? (
-            <span className="rounded-sm border border-border px-1.5 font-mono text-[11px]/4 text-muted-foreground">
-              Setup approved
-            </span>
-          ) : null}
-        </div>
-        <span
-          title={codebase.rootPath}
-          className="truncate font-mono text-[11px]/4 text-muted-foreground"
-        >
-          {codebase.rootPath}
-        </span>
-      </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="md"
-        onClick={onConfigure}
-        className="shrink-0 text-[12px]/4"
-      >
-        Configure
-      </Button>
-      <Button
-        type="button"
-        size="md"
-        aria-label={`New thread in ${codebase.name}`}
-        onClick={() =>
-          actions.startNewChat(codebase.projectId, {
-            codebaseId: codebase.codebaseId,
-            executionMode: codebase.defaultMode,
-          })
-        }
-        className="shrink-0 text-[12px]/4"
-      >
-        New thread
-      </Button>
-    </li>
-  );
-}
-
 /**
  * The folders a project's threads may work in. With none, only a quiet Add
  * folder shows: a project of docs and decks sees no Git words at all.
  */
 function StudioProjectCodebases({ project }: { readonly project: StudioProject }) {
   const allCodebases = useStudioStore((s) => s.codebases);
+  const projects = useStudioStore((s) => s.projects);
   const actions = useStudioStore((s) => s.actions);
   const codebases = useMemo(
     () => studioCodebasesIn(allCodebases, project.projectId),
     [allCodebases, project.projectId],
   );
   const [drawer, setDrawer] = useState<StudioCodebaseDrawerTarget | null>(null);
+  const [removing, setRemoving] = useState<StudioProjectCodebase | null>(null);
+  const [removeOpen, setRemoveOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
 
@@ -245,11 +182,22 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
           <StudioCodebaseRow
             key={codebase.codebaseId}
             codebase={codebase}
+            projects={projects}
             onConfigure={() => setDrawer({ kind: "configure", codebase })}
+            onRemove={() => {
+              setRemoving(codebase);
+              setRemoveOpen(true);
+            }}
+            onMoveError={setError}
           />
         ))}
       </ul>
       {drawerView}
+      <StudioRemoveCodebaseDialog
+        open={removeOpen}
+        onOpenChange={setRemoveOpen}
+        codebase={removing}
+      />
     </section>
   );
 }

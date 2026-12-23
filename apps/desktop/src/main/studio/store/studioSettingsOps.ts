@@ -1,8 +1,18 @@
 import type { StudioSettings } from "@zeke/shared";
-import { defaultStudioSettings } from "@zeke/shared/studioTitles";
+import {
+  defaultStudioSettings,
+  type ResolvedStudioSettingsValue,
+  type StudioCodebaseStorageSetting,
+} from "@zeke/shared/studioTitles";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { inStudioTransaction, nowIso } from "./studioRows.ts";
-import { assertGuard, isStudioTitleModelSetting } from "./studioValidation.ts";
+import { StudioInvalidInputError } from "./studioStoreErrors.ts";
+import {
+  assertGuard,
+  isStudioCodebaseStorageSetting,
+  isStudioTitleModelSetting,
+} from "./studioValidation.ts";
 
 /**
  * This scope's Studio preferences, one JSON value per key in
@@ -11,6 +21,13 @@ import { assertGuard, isStudioTitleModelSetting } from "./studioValidation.ts";
  */
 
 const titleModelKey = "title_model";
+const codebaseStorageKey = "codebase_storage";
+const autoManageClonedReposKey = "auto_manage_cloned_repos";
+const autoManageCreatedProjectsKey = "auto_manage_created_projects";
+
+const isValidStorageSetting = (value: unknown): value is StudioCodebaseStorageSetting =>
+  isStudioCodebaseStorageSetting(value) &&
+  (value.kind === "studio" || (path.isAbsolute(value.rootPath) && !value.rootPath.includes("\0")));
 
 export const makeSettingsOps = (args: {
   readonly db: DatabaseSync;
@@ -27,7 +44,7 @@ export const makeSettingsOps = (args: {
      ON CONFLICT (setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
   );
 
-  const readTitleModel = (): StudioSettings["titleModel"] => {
+  const readTitleModel = (): ResolvedStudioSettingsValue["titleModel"] => {
     const raw = selectSettingStmt.get(titleModelKey)?.value_json;
     if (typeof raw !== "string") {
       return defaultStudioSettings.titleModel;
@@ -40,9 +57,47 @@ export const makeSettingsOps = (args: {
     }
   };
 
+  const readCodebaseStorage = (): ResolvedStudioSettingsValue["codebaseStorage"] => {
+    const raw = selectSettingStmt.get(codebaseStorageKey)?.value_json;
+    if (typeof raw !== "string") {
+      return defaultStudioSettings.codebaseStorage;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isValidStorageSetting(parsed) ? parsed : defaultStudioSettings.codebaseStorage;
+    } catch {
+      return defaultStudioSettings.codebaseStorage;
+    }
+  };
+
+  const readBooleanSetting = (key: string, fallback: boolean): boolean => {
+    const raw = selectSettingStmt.get(key)?.value_json;
+    if (typeof raw !== "string") {
+      return fallback;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "boolean" ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const readAll = (): ResolvedStudioSettingsValue => ({
+    titleModel: readTitleModel(),
+    codebaseStorage: readCodebaseStorage(),
+    autoManageClonedRepos: readBooleanSetting(
+      autoManageClonedReposKey,
+      defaultStudioSettings.autoManageClonedRepos,
+    ),
+    autoManageCreatedProjects: readBooleanSetting(
+      autoManageCreatedProjectsKey,
+      defaultStudioSettings.autoManageCreatedProjects,
+    ),
+  });
+
   return {
-    getSettings: (): StudioSettings =>
-      runOp("get_settings", () => ({ titleModel: readTitleModel() })),
+    getSettings: (): StudioSettings => runOp("get_settings", readAll),
 
     updateSettings: (patch: Partial<StudioSettings>): StudioSettings =>
       runOp("update_settings", () => {
@@ -55,11 +110,58 @@ export const makeSettingsOps = (args: {
             patch.titleModel,
           );
         }
+        if (patch.codebaseStorage !== undefined) {
+          assertGuard(
+            "settings",
+            "codebaseStorage",
+            "invalid_codebase_storage",
+            isValidStorageSetting,
+            patch.codebaseStorage,
+          );
+        }
+        if (
+          patch.autoManageClonedRepos !== undefined &&
+          typeof patch.autoManageClonedRepos !== "boolean"
+        ) {
+          throw new StudioInvalidInputError({
+            entity: "settings",
+            field: "autoManageClonedRepos",
+            reason: "expected_boolean",
+          });
+        }
+        if (
+          patch.autoManageCreatedProjects !== undefined &&
+          typeof patch.autoManageCreatedProjects !== "boolean"
+        ) {
+          throw new StudioInvalidInputError({
+            entity: "settings",
+            field: "autoManageCreatedProjects",
+            reason: "expected_boolean",
+          });
+        }
         return inStudioTransaction(db, () => {
+          const at = nowIso();
           if (patch.titleModel !== undefined) {
-            upsertSettingStmt.run(titleModelKey, JSON.stringify(patch.titleModel), nowIso());
+            upsertSettingStmt.run(titleModelKey, JSON.stringify(patch.titleModel), at);
           }
-          return { titleModel: readTitleModel() };
+          if (patch.codebaseStorage !== undefined) {
+            upsertSettingStmt.run(codebaseStorageKey, JSON.stringify(patch.codebaseStorage), at);
+          }
+          if (patch.autoManageClonedRepos !== undefined) {
+            upsertSettingStmt.run(
+              autoManageClonedReposKey,
+              JSON.stringify(patch.autoManageClonedRepos),
+              at,
+            );
+          }
+          if (patch.autoManageCreatedProjects !== undefined) {
+            upsertSettingStmt.run(
+              autoManageCreatedProjectsKey,
+              JSON.stringify(patch.autoManageCreatedProjects),
+              at,
+            );
+          }
+          return readAll();
         });
       }),
   };

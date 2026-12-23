@@ -369,6 +369,59 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         WHERE created_run_id IS NOT NULL;
     `);
   },
+  // 9: Personal (project-less) codebases and Studio-managed (cloned / created)
+  // codebases. Rebuilds `project_codebases` with nullable `project_id`, origin,
+  // remote presence, and source chat/run links while preserving every row and
+  // every `chats.codebase_id` reference.
+  (database) => {
+    database.exec(`
+      CREATE TABLE project_codebases_v9 (
+        codebase_id TEXT PRIMARY KEY,
+        project_id TEXT REFERENCES projects (project_id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'attached'
+          CHECK (origin IN ('attached', 'cloned', 'created')),
+        is_git_repo INTEGER NOT NULL DEFAULT 0 CHECK (is_git_repo IN (0, 1)),
+        has_remote INTEGER NOT NULL DEFAULT 0 CHECK (has_remote IN (0, 1)),
+        default_branch TEXT,
+        git_common_dir TEXT,
+        default_mode TEXT NOT NULL DEFAULT 'worktree'
+          CHECK (default_mode IN ('worktree', 'main', 'folder')),
+        setup_command TEXT,
+        setup_approved_at TEXT,
+        source_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL,
+        source_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL,
+        trusted_at TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, root_path)
+      ) STRICT;
+
+      INSERT INTO project_codebases_v9 (
+        codebase_id, project_id, name, root_path, origin, is_git_repo, has_remote,
+        default_branch, git_common_dir, default_mode, setup_command, setup_approved_at,
+        source_chat_id, source_run_id, trusted_at, created_at, updated_at
+      )
+      SELECT
+        codebase_id, project_id, name, root_path, 'attached', is_git_repo, 0,
+        default_branch, git_common_dir, default_mode, setup_command, setup_approved_at,
+        NULL, NULL, trusted_at, created_at, updated_at
+      FROM project_codebases;
+
+      DROP TABLE project_codebases;
+      ALTER TABLE project_codebases_v9 RENAME TO project_codebases;
+
+      CREATE INDEX idx_project_codebases_project_created
+        ON project_codebases (project_id, created_at ASC);
+      CREATE UNIQUE INDEX idx_project_codebases_personal_root
+        ON project_codebases (root_path)
+        WHERE project_id IS NULL;
+      CREATE INDEX idx_project_codebases_source_chat
+        ON project_codebases (source_chat_id)
+        WHERE source_chat_id IS NOT NULL;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -514,12 +567,16 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "project_id",
     "name",
     "root_path",
+    "origin",
     "is_git_repo",
+    "has_remote",
     "default_branch",
     "git_common_dir",
     "default_mode",
     "setup_command",
     "setup_approved_at",
+    "source_chat_id",
+    "source_run_id",
     "trusted_at",
     "created_at",
     "updated_at",
@@ -590,6 +647,7 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
   library_files: { project_id: 3, created_run_id: 8 },
   messages: { board_json: 8 },
   provider_sessions: { work_dir: 5 },
+  project_codebases: { origin: 9, has_remote: 9, source_chat_id: 9, source_run_id: 9 },
 };
 
 /**

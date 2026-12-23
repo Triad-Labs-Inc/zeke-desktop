@@ -39,6 +39,8 @@ import type {
   StudioChatPage,
   StudioChatSummary,
   StudioChatWorktreeInfo,
+  StudioCodebaseRemovalInfo,
+  StudioCodebaseStorageUsage,
   StudioCommitResult,
   StudioCreatePrResult,
   StudioTurnSnapshotSummary,
@@ -55,6 +57,7 @@ import type {
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
+  StudioRemoveManagedCodebaseResult,
   StudioRestoreLibraryFileVersionResult,
   StudioSavedExport,
   StudioSlidesImageImport,
@@ -114,7 +117,7 @@ export interface StudioDiffPaneTarget {
 }
 
 /** `project` is a project's home page (`studio-project-home.tsx`). */
-export type StudioActiveView = "chats" | "files" | "project";
+export type StudioActiveView = "chats" | "files" | "codebases" | "project";
 
 /** What a single project's sidebar lists: its threads, or its files. */
 export type StudioSidebarPane = "threads" | "files";
@@ -461,7 +464,7 @@ export interface StudioStoreActions {
     StudioCodebaseResult<StudioPickedCodebaseFolder | null>
   >;
   readonly attachProjectCodebase: (input: {
-    readonly projectId: string;
+    readonly projectId: string | null;
     readonly rootPath: string;
     readonly defaultMode: StudioCodebaseDefaultMode;
     readonly setupCommand: string | null;
@@ -475,8 +478,24 @@ export interface StudioStoreActions {
       readonly setupApproved?: boolean;
     },
   ) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
+  readonly moveCodebaseToProject: (
+    codebaseId: string,
+    projectId: string | null,
+  ) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
   /** Removes the folder from its project; the folder itself is never touched. */
   readonly detachProjectCodebase: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
+  readonly inspectCodebaseRemoval: (
+    codebaseId: string,
+  ) => Promise<StudioCodebaseResult<StudioCodebaseRemovalInfo>>;
+  /** Moves a Studio-managed (cloned or created) codebase folder to Trash and removes it. */
+  readonly removeManagedCodebase: (
+    codebaseId: string,
+  ) => Promise<StudioCodebaseResult<StudioRemoveManagedCodebaseResult>>;
+  readonly revealCodebaseFolder: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
+  readonly pickCodebaseStorageFolder: () => Promise<
+    StudioCodebaseResult<{ readonly rootPath: string } | null>
+  >;
+  readonly getCodebaseStorageUsage: () => Promise<StudioCodebaseResult<StudioCodebaseStorageUsage>>;
   /** Where the open thread works, or the new-thread draft when none is open. */
   readonly setExecutionTarget: (target: StudioExecutionTarget) => Promise<void>;
   /** What a thread's worktree holds, for the delete dialog; `null` when it can't be read. */

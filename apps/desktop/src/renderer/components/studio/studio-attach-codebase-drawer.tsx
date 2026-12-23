@@ -3,7 +3,10 @@ import type {
   StudioPickedCodebaseFolder,
   StudioProjectCodebase,
 } from "@zeke/shared";
-import { studioCodebaseSetupCommandMaxLength } from "@zeke/shared/studioState";
+import {
+  isManagedStudioCodebaseOrigin,
+  studioCodebaseSetupCommandMaxLength,
+} from "@zeke/shared/studioState";
 import { useId, useState } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
@@ -42,13 +45,14 @@ export function StudioAttachCodebaseDrawer({
   target,
   onClose,
 }: {
-  readonly projectId: string;
+  readonly projectId: string | null;
   readonly projectName: string;
   readonly target: StudioCodebaseDrawerTarget;
   readonly onClose: () => void;
 }) {
   const actions = useStudioStore((s) => s.actions);
   const editing = target.kind === "configure" ? target.codebase : null;
+  const editingManaged = editing !== null && isManagedStudioCodebaseOrigin(editing.origin);
   const [folder, setFolder] = useState<StudioPickedCodebaseFolder>(
     target.kind === "attach" ? target.folder : target.codebase,
   );
@@ -291,6 +295,10 @@ export function StudioAttachCodebaseDrawer({
           {editing === null ? (
             <span className="min-w-0 flex-1 truncate text-[12px]/4 text-muted-foreground">
               Can be detached anytime
+            </span>
+          ) : editingManaged ? (
+            <span className="min-w-0 flex-1 truncate text-[12px]/4 text-muted-foreground">
+              Managed by Studio
             </span>
           ) : (
             <div className="min-w-0 flex-1">

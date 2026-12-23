@@ -20,6 +20,7 @@ import {
   type AttachCodebaseInput,
   type DetachCodebaseResult,
   makeCodebaseOps,
+  type MoveCodebaseToProjectResult,
   type UpdateCodebaseInput,
 } from "./studioCodebaseOps.ts";
 import {
@@ -95,6 +96,7 @@ export type {
   RecordTurnSnapshotInput,
   AttachCodebaseInput,
   DetachCodebaseResult,
+  MoveCodebaseToProjectResult,
   UpdateCodebaseInput,
   AppendMessageChunkInput,
   AppendMessageChunkResult,
@@ -263,29 +265,40 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     opened.exec("PRAGMA journal_mode = WAL;");
     opened.exec("PRAGMA synchronous = FULL;");
     opened.exec("PRAGMA checkpoint_fullfsync = ON;");
-    opened.exec("PRAGMA foreign_keys = ON;");
 
-    for (let version = foundVersion; version < studioSchemaVersion; version += 1) {
-      const migrate = studioMigrations[version];
-      if (migrate === undefined) {
-        throw new StudioStoreCorruptError({ dbPath, reason: "missing_migration" });
-      }
-      const nextVersion = version + 1;
-      inStudioTransaction(opened, () => {
-        const currentVersion = readUserVersion(opened, dbPath);
-        if (currentVersion > studioSchemaVersion) {
-          throw new StudioStoreVersionError({
-            dbPath,
-            foundVersion: currentVersion,
-            supportedVersion: studioSchemaVersion,
+    if (foundVersion < studioSchemaVersion) {
+      // Disable foreign-key actions only across schema migrations (e.g. table rebuilds
+      // in v9) and verify every reference before turning `foreign_keys` back on.
+      opened.exec("PRAGMA foreign_keys = OFF;");
+      try {
+        for (let version = foundVersion; version < studioSchemaVersion; version += 1) {
+          const migrate = studioMigrations[version];
+          if (migrate === undefined) {
+            throw new StudioStoreCorruptError({ dbPath, reason: "missing_migration" });
+          }
+          const nextVersion = version + 1;
+          inStudioTransaction(opened, () => {
+            const currentVersion = readUserVersion(opened, dbPath);
+            if (currentVersion > studioSchemaVersion) {
+              throw new StudioStoreVersionError({
+                dbPath,
+                foundVersion: currentVersion,
+                supportedVersion: studioSchemaVersion,
+              });
+            }
+            if (currentVersion >= nextVersion) {
+              return;
+            }
+            migrate(opened, dbPath);
+            verifyForeignKeys(opened, dbPath);
+            opened.exec(`PRAGMA user_version = ${nextVersion};`);
           });
         }
-        if (currentVersion >= nextVersion) {
-          return;
-        }
-        migrate(opened, dbPath);
-        opened.exec(`PRAGMA user_version = ${nextVersion};`);
-      });
+      } finally {
+        opened.exec("PRAGMA foreign_keys = ON;");
+      }
+    } else {
+      opened.exec("PRAGMA foreign_keys = ON;");
     }
 
     verifySchema(opened, dbPath, studioExpectedSchema);
