@@ -673,6 +673,19 @@ describe("the agents on an open whiteboard", () => {
     ]);
   });
 
+  it("settles once, however fast the second click comes", async () => {
+    const { settled } = await openWith(agentRun());
+    const discard = await screen.findByRole("button", { name: "Discard" });
+    const keep = screen.getByRole("button", { name: "Keep" });
+    act(() => {
+      discard.click();
+      discard.click();
+      keep.click();
+    });
+    await screen.findByText(/changes stayed/);
+    expect(settled()).toMatchObject([{ action: "discard" }]);
+  });
+
   it("saves the person's last edits before it takes an agent's back, and says what stayed", async () => {
     const { library, user, settled } = await openWith(agentRun());
     const name = screen.getByRole("textbox", { name: "Name" });
@@ -925,15 +938,21 @@ describe("asking an agent from the open whiteboard", () => {
   });
 
   it("says how to set an agent up when none is", async () => {
-    const { user } = await readyToAsk(
+    const { user, canvas } = await readyToAsk(
       {},
       { capabilities: [agentCapability("claude-code", "signed_out")] },
     );
     await user.click(screen.getByRole("button", { name: "Ask an agent" }));
     const box = screen.getByRole("dialog", { name: "Ask an agent" });
-    expect(within(box).queryByRole("combobox")).toBeNull();
-    expect(within(box).getByText(/^Sign in to Claude/)).toBeTruthy();
-    await user.click(within(box).getByRole("button", { name: "Close" }));
+    expect(document.activeElement).toBe(box);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull();
+    expect(document.activeElement).toBe(canvas);
+    await user.click(screen.getByRole("button", { name: "Ask an agent" }));
+    const again = screen.getByRole("dialog", { name: "Ask an agent" });
+    expect(within(again).queryByRole("combobox")).toBeNull();
+    expect(within(again).getByText(/^Sign in to Claude/)).toBeTruthy();
+    await user.click(within(again).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull();
   });
 
@@ -947,6 +966,20 @@ describe("asking an agent from the open whiteboard", () => {
     expect(field).toHaveProperty("value", "Why?");
     expect(calls("deleteStudioChat")).toHaveLength(1);
     expect(studioStore.getState().selectedChatId).toBeNull();
+  });
+
+  it("asks once, however fast the second click or Enter comes", async () => {
+    const { box, calls, asked } = await readyToAsk();
+    const field = await box();
+    const option = screen.getByRole("option", { name: /Challenge it/ });
+    act(() => {
+      option.click();
+      option.click();
+      fireEvent.keyDown(field, { key: "Enter" });
+    });
+    await asked();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Ask an agent" })).toBeNull());
+    expect(calls("startStudioRun")).toHaveLength(1);
   });
 
   it("asks nothing once the app is in another workspace", async () => {
@@ -975,7 +1008,7 @@ describe("asking an agent from the open whiteboard", () => {
 });
 
 /** The board after a deck was asked for, and what shows once it is made. */
-const askForDeck = async (whileWaiting: string) => {
+const askForDeck = async (whileWaiting: string, isSavedLate = false) => {
   let runs: ReadonlyArray<StudioBoardRun> = [];
   const run = { ...workingRun("chat-1"), runId: "run-asked" };
   const { user, box, asked, canvas, library } = await readyToAsk(
@@ -993,16 +1026,21 @@ const askForDeck = async (whileWaiting: string) => {
   await asked();
   await waitFor(() => expect(document.activeElement).toBe(canvas));
   if (whileWaiting !== "") await user.keyboard(whileWaiting);
-  runs = [
-    agentRun({
-      runId: run.runId,
-      chatId: "chat-1",
-      asked: { words: "Turn it into slides", job: "slides" },
-      summary: { added: {}, moved: {}, changed: {}, deleted: {}, renamed: false },
-      made: [{ fileId: "deck-1", name: "Deck.slides.json" }],
-    }),
-  ];
+  const ended = agentRun({
+    runId: run.runId,
+    chatId: "chat-1",
+    asked: { words: "Turn it into slides", job: "slides" },
+    summary: { added: {}, moved: {}, changed: {}, deleted: {}, renamed: false },
+  });
+  const made = [{ fileId: "deck-1", name: "Deck.slides.json" }];
+  runs = [isSavedLate ? ended : { ...ended, made }];
   act(() => studioStore.setState({ activeRuns: [workingRun("elsewhere")] }));
+  if (isSavedLate) {
+    await screen.findByText(/finished and changed nothing on the board/);
+    runs = [{ ...ended, made }];
+    const { file } = library.stored("deck-1");
+    act(() => studioStore.setState({ libraryFiles: [{ ...file, sourceChatId: "chat-1" }] }));
+  }
   return user;
 };
 const shownFile = () => studioStore.getState().previewTarget?.fileId;
@@ -1071,6 +1109,18 @@ describe("several agents on the open whiteboard", () => {
   it("opens what it made when the person waited for it", async () => {
     await askForDeck("");
     await waitFor(() => expect(shownFile()).toBe("deck-1"));
+  });
+
+  it("offers and opens a file that is saved only after the run ended", async () => {
+    await askForDeck("", true);
+    await waitFor(() => expect(shownFile()).toBe("deck-1"));
+    cleanup();
+    studioStore.getState().actions.resetForTests();
+    await askForDeck("v", true);
+    const row = await screen.findByRole("group", { name: "Claude Code, Turn it into slides" });
+    await within(row).findByText("Claude Code made “Deck”.");
+    expect(within(row).getByRole("button", { name: "Open" })).toBeTruthy();
+    expect(shownFile()).toBe("board-1");
   });
 
   it("only offers what it made when the person went on with the board", async () => {

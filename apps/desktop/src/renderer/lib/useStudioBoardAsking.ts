@@ -117,11 +117,12 @@ export const useStudioBoardAsking = ({
   const { ended, working, settle } = runs;
   useEffect(() => {
     const run = ended.find(({ runId }) => runId === toOpen.current);
-    if (run === undefined) return;
+    const [file] = run?.made ?? [];
+    // A page the agent wrote is saved a moment after its run ended.
+    if (run === undefined || file === undefined) return;
     toOpen.current = null;
-    const [file] = run.made;
     const isAlone = working.length === 0 && ended.length === 1;
-    if (file === undefined || run.hasChanges || !isAlone || run.chatId !== chatBeside) return;
+    if (run.hasChanges || !isAlone || run.chatId !== chatBeside) return;
     settle(run.runId, "keep");
     openMade(file.fileId, file.name);
   }, [ended, working, chatBeside, settle, openMade]);

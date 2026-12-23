@@ -74,10 +74,14 @@ export function StudioBoardAskBox({
   const [active, setActive] = useState<number | null>(0);
   const [isAsking, setIsAsking] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const box = useRef<HTMLElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const isComposing = useRef(false);
+  /** Apart from `isAsking`, which a second click or Enter may come before. */
+  const isSending = useRef(false);
   const listId = useId();
-  useEffect(() => field.current?.focus(), []);
+  const canAsk = chosen !== null && target !== null;
+  useEffect(() => (canAsk ? field : box).current?.focus(), [canAsk]);
 
   const list: ReadonlyArray<Choice> = isEmpty
     ? []
@@ -86,9 +90,30 @@ export function StudioBoardAskBox({
       : [...studioBoardJobs, turnInto];
   const question = askingAbout(selected, isEmpty);
 
+  const goBack = () => {
+    setIsTurning(false);
+    setActive(studioBoardJobs.length);
+    field.current?.focus();
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || isComposing.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (isTurning) goBack();
+    else onClose();
+  };
+
   if (chosen === null || target === null) {
     return (
-      <section role="dialog" aria-label="Ask an agent" style={style} className={boxStyle}>
+      <section
+        ref={box}
+        role="dialog"
+        aria-label="Ask an agent"
+        tabIndex={-1}
+        style={style}
+        className={`${boxStyle} outline-none`}
+        onKeyDown={onKeyDown}
+      >
         <div className="flex flex-col gap-2 p-3">
           <p className="px-1 text-[13px]/5 text-muted-foreground">
             Set up an agent on this Mac to ask for work here.
@@ -109,13 +134,15 @@ export function StudioBoardAskBox({
 
   const ask = async (job: StudioBoardJobId | null) => {
     const typed = words.trim();
-    if (isAsking || (typed === "" && job === null)) return;
+    if (isSending.current || (typed === "" && job === null)) return;
+    isSending.current = true;
     setIsAsking(true);
     setProblem(null);
     const asked = typed === "" && job !== null ? studioBoardJobWords[job] : typed;
     const left = await onAsk({ words: asked, job, target, chatId });
     // Once it is on its way the box is gone.
     if (left === null) return;
+    isSending.current = false;
     setIsAsking(false);
     setProblem(left);
   };
@@ -127,19 +154,6 @@ export function StudioBoardAskBox({
     setIsTurning(true);
     setActive(0);
     field.current?.focus();
-  };
-  const goBack = () => {
-    setIsTurning(false);
-    setActive(studioBoardJobs.length);
-    field.current?.focus();
-  };
-
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented || isComposing.current) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (isTurning) goBack();
-    else onClose();
   };
   const onFieldKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposing.current || event.nativeEvent.isComposing) return;

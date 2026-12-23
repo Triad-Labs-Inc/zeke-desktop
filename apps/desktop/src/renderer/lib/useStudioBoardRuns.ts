@@ -4,7 +4,7 @@ import { docPresenceColors } from "@zeke/shared/docPresence";
 import { studioBoardJobWords } from "@zeke/shared/studioBoardJobs";
 import { studioBoardRunWords } from "@zeke/shared/studioBoardRuns";
 import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioBoardRun, StudioZekeApi } from "../../studioIpc.ts";
 import { studioProviderLabels } from "./studioModels.ts";
 import { useStudioStore } from "./studioStore.ts";
@@ -12,7 +12,8 @@ import { useStudioStore } from "./studioStore.ts";
 /**
  * The agent runs at work on the open whiteboard or asked about it, and what
  * each that ended did, until the person settles it. Asked again with each
- * version of the board and whenever a run begins or ends.
+ * version of the board, whenever a run begins or ends, and as a file comes
+ * from one of their chats: what a run wrote is saved only after it ended.
  */
 
 /** How an agent shows on the board, the same from its first moment there to Keep or Discard. */
@@ -169,7 +170,15 @@ export const useStudioBoardRuns = ({
   const activity = useStudioStore((s) =>
     s.activeRuns.map(({ runId, status }) => `${runId} ${status}`).join(),
   );
-  const trigger = `${versionId ?? ""} ${activity} ${asked}`;
+  const files = useStudioStore((s) => {
+    const chats = new Set<string | null>(runs.map(({ chatId }) => chatId));
+    return s.libraryFiles
+      .filter(({ sourceChatId }) => chats.has(sourceChatId))
+      .map((file) => file.fileId)
+      .toSorted()
+      .join();
+  });
+  const trigger = `${versionId ?? ""} ${activity} ${files} ${asked}`;
   useEffect(() => {
     if (!isOn || scope === undefined || trigger === "") return undefined;
     let isCurrent = true;
@@ -215,12 +224,17 @@ export const useStudioBoardRuns = ({
   );
 
   /** Does `work`, says what it has left to say, and asks how the runs are now. */
+  const isBusy = useRef(false);
   const during = useCallback((work: () => Promise<string | null>, failed: string) => {
+    // A second click comes before the buttons show that the first one counts.
+    if (isBusy.current) return;
+    isBusy.current = true;
     setIsSettling(true);
     setNotice(null);
     void work()
       .catch(() => failed)
       .then((left) => {
+        isBusy.current = false;
         setNotice(left);
         setIsSettling(false);
         setAsked((count) => count + 1);
