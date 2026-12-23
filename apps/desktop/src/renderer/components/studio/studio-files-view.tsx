@@ -1,12 +1,14 @@
 import type { StudioLibraryFile, StudioProject } from "@zeke/shared";
 import type { StudioDocumentKind } from "@zeke/shared/studioDocumentContracts";
 import {
+  CheckSquareIcon,
   ChevronDownIcon,
   FileIcon,
   FolderIcon,
   LoaderCircleIcon,
   PlusIcon,
   SearchIcon,
+  Trash2Icon,
   UploadIcon,
   XIcon,
 } from "lucide-react";
@@ -242,6 +244,12 @@ export function StudioFilesView({
     readonly title: string;
   } | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [confirmBulkDeleteIds, setConfirmBulkDeleteIds] = useState<ReadonlyArray<string> | null>(
+    null,
+  );
   const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
   const renameAmbiguitiesByFileId = useStudioStore((s) => s.renameAmbiguitiesByFileId);
   const previewFileId = useStudioStore((s) => s.previewTarget?.fileId ?? null);
@@ -344,6 +352,64 @@ export function StudioFilesView({
   const hasFiltersActive =
     trimmedQuery.length > 0 || fileSearchFilter !== "all" || projectFilter !== "all";
   const importInto = typeof projectFilter === "string" ? null : projectFilter.projectId;
+  const visibleSelectedIds = useMemo(() => {
+    if (!selectMode || selectedIds.size === 0) {
+      return [];
+    }
+    return rows.filter(({ file }) => selectedIds.has(file.fileId)).map(({ file }) => file.fileId);
+  }, [selectMode, selectedIds, rows]);
+  const allVisibleSelected = rows.length > 0 && visibleSelectedIds.length === rows.length;
+
+  const toggleSelectMode = () => {
+    setSelectMode((prev) => {
+      if (prev) {
+        setSelectedIds(new Set());
+      }
+      return !prev;
+    });
+  };
+
+  const toggleFileSelected = (fileId: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(fileId)) {
+        next.delete(fileId);
+      } else {
+        next.add(fileId);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    if (allVisibleSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(rows.map(({ file }) => file.fileId)));
+    }
+  };
+
+  const handleBulkMove = async (targetProjectId: string | null) => {
+    if (visibleSelectedIds.length === 0) {
+      return;
+    }
+    const movedIds = await actions.moveFilesToProject(visibleSelectedIds, targetProjectId);
+    if (movedIds.length > 0) {
+      const movedSet = new Set(movedIds);
+      setSelectedIds((prev) => new Set([...prev].filter((id) => !movedSet.has(id))));
+    }
+  };
+
+  const handleBulkDelete = async (targetIds: ReadonlyArray<string>) => {
+    if (targetIds.length === 0) {
+      return;
+    }
+    const deletedIds = await actions.deleteLibraryFiles(targetIds);
+    if (deletedIds.length > 0) {
+      const deletedSet = new Set(deletedIds);
+      setSelectedIds((prev) => new Set([...prev].filter((id) => !deletedSet.has(id))));
+    }
+  };
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
@@ -472,7 +538,99 @@ export function StudioFilesView({
             projects={projects}
             onChange={setProjectFilter}
           />
+          {rows.length > 0 || selectMode ? (
+            <Button
+              type="button"
+              variant={selectMode ? "secondary" : "outline"}
+              size="md"
+              disabled={busyAction}
+              onClick={toggleSelectMode}
+              className="h-7 shrink-0 gap-1.5 rounded-md px-2.5 text-[12px]/4 font-medium [&_svg]:size-3.5"
+            >
+              <CheckSquareIcon aria-hidden="true" />
+              {selectMode ? "Done" : "Select"}
+            </Button>
+          ) : null}
         </div>
+
+        {selectMode ? (
+          <div
+            role="toolbar"
+            aria-label="Bulk file actions"
+            className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-1.5"
+          >
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                disabled={busyAction || rows.length === 0}
+                onClick={toggleSelectAll}
+                className="h-7 px-2 text-[12px]/4"
+              >
+                {allVisibleSelected ? "Deselect all" : "Select all"}
+              </Button>
+              <span className="text-[12px]/4 text-muted-foreground">
+                {visibleSelectedIds.length} selected
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="md"
+                      disabled={busyAction || visibleSelectedIds.length === 0}
+                      className="h-7 gap-1.5 px-2.5 text-[12px]/4 [&_svg]:size-3.5"
+                    />
+                  }
+                >
+                  <span>Move to project</span>
+                  <ChevronDownIcon aria-hidden="true" className="text-muted-foreground" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-56">
+                  {projects.map((project) => (
+                    <DropdownMenuItem
+                      key={project.projectId}
+                      label={project.name}
+                      onSelect={() => {
+                        void handleBulkMove(project.projectId);
+                      }}
+                    >
+                      <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
+                      <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                    </DropdownMenuItem>
+                  ))}
+                  {projects.length > 0 ? <DropdownMenuSeparator /> : null}
+                  <DropdownMenuItem
+                    label="No project"
+                    onSelect={() => {
+                      void handleBulkMove(null);
+                    }}
+                  >
+                    No project
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
+                type="button"
+                variant="destructive"
+                size="md"
+                disabled={busyAction || visibleSelectedIds.length === 0}
+                onClick={() => {
+                  setConfirmBulkDeleteIds(visibleSelectedIds);
+                  setBulkDeleteOpen(true);
+                }}
+                className="h-7 gap-1.5 px-2.5 text-[12px]/4 [&_svg]:size-3.5"
+              >
+                <Trash2Icon aria-hidden="true" />
+                Delete selected
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {fileSearchError !== null ? (
@@ -528,6 +686,9 @@ export function StudioFilesView({
                   copiedFrom={copiedFromByFile.get(file.fileId)}
                   projects={projects}
                   selected={previewFileId === file.fileId}
+                  selectable={selectMode}
+                  checked={selectedIds.has(file.fileId)}
+                  onToggleSelect={toggleFileSelected}
                   busy={busyAction}
                   onPreview={(fileId, versionNumber) => {
                     void actions.openFilePreview(fileId, versionNumber ?? null);
@@ -579,6 +740,46 @@ export function StudioFilesView({
                 action={() => actions.deleteLibraryFile(confirmDelete.fileId)}
               >
                 Delete
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
+      <AlertDialog
+        open={bulkDeleteOpen && confirmBulkDeleteIds !== null}
+        onOpenChange={(open) => {
+          setBulkDeleteOpen(open);
+          if (!open) {
+            setConfirmBulkDeleteIds(null);
+          }
+        }}
+      >
+        {confirmBulkDeleteIds !== null ? (
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Delete{" "}
+                {confirmBulkDeleteIds.length === 1
+                  ? "1 file"
+                  : `${confirmBulkDeleteIds.length} files`}
+                ?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {confirmBulkDeleteIds.length === 1
+                  ? "It leaves your private files and search. Chats that used it keep their messages."
+                  : "They leave your private files and search. Chats that used them keep their messages."}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                action={() => handleBulkDelete(confirmBulkDeleteIds)}
+              >
+                Delete{" "}
+                {confirmBulkDeleteIds.length === 1
+                  ? "file"
+                  : `${confirmBulkDeleteIds.length} files`}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

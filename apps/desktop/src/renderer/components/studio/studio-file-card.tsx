@@ -17,6 +17,7 @@ import type { StudioRenameAmbiguityNotice } from "../../lib/studioStoreTypes.ts"
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
 import { Button } from "../ui/button.tsx";
+import { Checkbox } from "../ui/checkbox.tsx";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -113,6 +114,9 @@ export function StudioFileCard({
   copiedFrom,
   projects = [],
   selected = false,
+  selectable = false,
+  checked = false,
+  onToggleSelect,
   busy = false,
   onPreview,
   onOpenExternal,
@@ -134,6 +138,9 @@ export function StudioFileCard({
   /** The active projects, for the badge and Move to project. */
   readonly projects?: ReadonlyArray<StudioProject>;
   readonly selected?: boolean;
+  readonly selectable?: boolean;
+  readonly checked?: boolean;
+  readonly onToggleSelect?: ((fileId: string) => void) | undefined;
   readonly busy?: boolean;
   readonly onPreview: (fileId: string, versionNumber?: number | null) => void;
   readonly onOpenExternal: (fileId: string, versionNumber?: number) => Promise<unknown>;
@@ -175,10 +182,18 @@ export function StudioFileCard({
       data-studio-file-row=""
       className={cn(
         "group/file flex flex-col gap-2 rounded-lg border bg-card px-3 py-2 text-[13px]/5 transition-colors hover:bg-accent/30",
-        selected ? "border-ring ring-1 ring-ring" : "border-border",
+        selected || checked ? "border-ring ring-1 ring-ring" : "border-border",
       )}
     >
       <div className="flex min-w-0 items-center gap-3">
+        {selectable ? (
+          <Checkbox
+            aria-label={`Select ${title}`}
+            checked={checked}
+            disabled={busy}
+            onCheckedChange={() => onToggleSelect?.(file.fileId)}
+          />
+        ) : null}
         <StudioFileKindTile kind={kind} />
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-w-0 items-center gap-1.5">
