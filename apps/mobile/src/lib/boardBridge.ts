@@ -25,10 +25,14 @@ import {
 } from "@zeke/shared/docSyncProtocol";
 import {
   isWhiteboardCoordinate,
+  isWhiteboardItemId,
+  readWhiteboardCardTarget,
+  type WhiteboardCardTarget,
   type WhiteboardLook,
   whiteboardLooks,
 } from "@zeke/shared/whiteboard";
 import { isBase64 } from "./base64.ts";
+import { type PageCardChange, readCardTargets, readPageCards } from "./boardPageCards.ts";
 import type { EditorTheme } from "./docEditorBridge.ts";
 import { type Fields, fieldsOfValue, isUuid } from "./docMediaModel.ts";
 
@@ -45,6 +49,8 @@ export interface BoardPlace {
 export interface BoardPageConfig {
   /** Only for an editor while the board takes edits. */
   readonly canEdit: boolean;
+  /** Never for a viewer: their page gets nothing of the comments, and offers none. */
+  readonly canComment: boolean;
   readonly theme: EditorTheme;
   /** What the phone's corners and home bar cover of the page. */
   readonly insets: { readonly bottom: number; readonly left: number; readonly right: number };
@@ -58,12 +64,48 @@ export interface BoardPagePerson {
   readonly board: DocBoardCursor;
 }
 
+/** Where a comment stands: on an item, or at a spot of the board. */
+export type BoardCommentSpot =
+  { readonly itemId: string } | { readonly x: number; readonly y: number };
+
+/** The comments as the page draws them: pins, and never what anyone wrote. */
+export interface BoardPageComments {
+  readonly pins: ReadonlyArray<{
+    readonly id: string;
+    /** `null` for a resolved one, which has a pin while its thread is open. */
+    readonly number: number | null;
+    readonly replies: number;
+  }>;
+  readonly openId: string | null;
+  /** Where the comment being written stands. */
+  readonly draft: BoardCommentSpot | null;
+}
+
+/** Where a comment stands now, as the board says it for this person. */
+export interface BoardCommentPlaced {
+  readonly id: string;
+  readonly label: string;
+  /** Its place in reading order; `null` once its item was deleted. */
+  readonly order: number | null;
+}
+
 /** What the screen asks of the board. */
 export type BoardCommand =
   | { readonly kind: "look"; readonly look: WhiteboardLook }
   | { readonly kind: "showEverything" }
   /** Closes the text field: something of the screen's own comes over the board. */
   | { readonly kind: "finishTyping" }
+  /** Put in the middle of what shows, one step to undo. */
+  | {
+      readonly kind: "addPicture";
+      readonly picture: {
+        readonly assetId: string;
+        readonly width: number;
+        readonly height: number;
+      };
+    }
+  | { readonly kind: "addCard"; readonly target: WhiteboardCardTarget }
+  | { readonly kind: "showComment"; readonly commentId: string }
   /** The app goes away: a touch in progress ends here, and a stroke is kept. */
   | { readonly kind: "interrupt" };
 
@@ -83,6 +125,9 @@ export type NativeToBoardMessage =
   | { readonly type: "people"; readonly people: ReadonlyArray<BoardPagePerson> }
   /** The picture the page asked for as a `data:` address, or `null` when it cannot be read now. */
   | { readonly type: "picture"; readonly assetId: string; readonly dataUrl: string | null }
+  /** What changed of the cards the page said it shows, and nothing of any other. */
+  | { readonly type: "cards"; readonly cards: ReadonlyArray<PageCardChange> }
+  | { readonly type: "comments"; readonly comments: BoardPageComments }
   | { readonly type: "command"; readonly command: BoardCommand };
 
 /** What the screen shows around the board, as the board itself knows it. */
@@ -105,6 +150,21 @@ export type BoardToNativeMessage =
   /** Where the person left the view, for a page that has to load again. */
   | { readonly type: "place"; readonly place: BoardPlace }
   | { readonly type: "pictureRequest"; readonly assetId: string }
+  /** The cards on the screen or close to it now, nearest the middle first. */
+  | { readonly type: "cardsShown"; readonly targets: ReadonlyArray<WhiteboardCardTarget> }
+  | { readonly type: "openCard"; readonly target: WhiteboardCardTarget }
+  /** The person wants to add something the page cannot pick itself. */
+  | { readonly type: "addRequest"; readonly kind: "picture" | "card" }
+  /** Where every comment stands, told when any of it changed. */
+  | { readonly type: "commentPlaces"; readonly places: ReadonlyArray<BoardCommentPlaced> }
+  | { readonly type: "openComment"; readonly commentId: string }
+  | {
+      readonly type: "startComment";
+      readonly place: BoardCommentSpot;
+      /** The start of the item's own text; empty for a card, which not everyone may open. */
+      readonly quote: string;
+      readonly label: string;
+    }
   /** Something unexpected happened: never any of the board's content. */
   | { readonly type: "error"; readonly reason: "snapshot" | "update" | "render" };
 
@@ -124,6 +184,55 @@ const isCopy = (value: unknown): value is number =>
 
 const isLook = (value: unknown): value is WhiteboardLook =>
   typeof value === "string" && (whiteboardLooks as ReadonlyArray<string>).includes(value);
+
+/** More comments than any board has. */
+const maxComments = 5_000;
+const maxCommentWords = 400;
+
+const isShortText = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= maxCommentWords;
+
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+const readEachOf = <A>(
+  value: unknown,
+  most: number,
+  read: (field: Fields) => A | undefined,
+): ReadonlyArray<A> | undefined => {
+  if (!Array.isArray(value) || value.length > most) return undefined;
+  const items: Array<A> = [];
+  for (const each of value) {
+    const field = fieldsOfValue(each);
+    const item = field === undefined ? undefined : read(field);
+    if (item === undefined) return undefined;
+    items.push(item);
+  }
+  return items;
+};
+
+const readSpot = (value: unknown): BoardCommentSpot | undefined => {
+  const field = fieldsOfValue(value);
+  const [itemId, x, y] = [field?.("itemId"), field?.("x"), field?.("y")];
+  if (itemId !== undefined) return isWhiteboardItemId(itemId) ? { itemId } : undefined;
+  return isWhiteboardCoordinate(x) && isWhiteboardCoordinate(y) ? { x, y } : undefined;
+};
+
+const readComments = (value: unknown): BoardPageComments | undefined => {
+  const field = fieldsOfValue(value);
+  const openId = field?.("openId");
+  const draftValue = field?.("draft");
+  const draft = draftValue === null ? null : readSpot(draftValue);
+  const pins = readEachOf(field?.("pins"), maxComments, (pin) => {
+    const [id, number, replies] = [pin("id"), pin("number"), pin("replies")];
+    return isUuid(id) && (number === null || isCount(number)) && isCount(replies)
+      ? { id, number, replies }
+      : undefined;
+  });
+  return pins !== undefined && (openId === null || isUuid(openId)) && draft !== undefined
+    ? { pins, openId, draft }
+    : undefined;
+};
 
 /** More than any phone's edges take. */
 const maxInset = 200;
@@ -146,15 +255,17 @@ const readPlace = (value: unknown): BoardPlace | undefined => {
 const readConfig = (value: unknown): BoardPageConfig | undefined => {
   const field = fieldsOfValue(value);
   const canEdit = field?.("canEdit");
+  const canComment = field?.("canComment");
   const theme = field?.("theme");
   const inset = fieldsOfValue(field?.("insets"));
   const [bottom, left, right] = [inset?.("bottom"), inset?.("left"), inset?.("right")];
   return typeof canEdit === "boolean" &&
+    typeof canComment === "boolean" &&
     (theme === "light" || theme === "dark") &&
     isInset(bottom) &&
     isInset(left) &&
     isInset(right)
-    ? { canEdit, theme, insets: { bottom, left, right } }
+    ? { canEdit, canComment, theme, insets: { bottom, left, right } }
     : undefined;
 };
 
@@ -191,6 +302,25 @@ const readCommand = (value: unknown): BoardCommand | undefined => {
     case "look": {
       const look = field?.("look");
       return isLook(look) ? { kind, look } : undefined;
+    }
+    case "addPicture": {
+      const picture = fieldsOfValue(field?.("picture"));
+      const [assetId, width, height] = [
+        picture?.("assetId"),
+        picture?.("width"),
+        picture?.("height"),
+      ];
+      return isUuid(assetId) && isCount(width) && isCount(height)
+        ? { kind, picture: { assetId, width, height } }
+        : undefined;
+    }
+    case "addCard": {
+      const target = readWhiteboardCardTarget(field?.("target"));
+      return target === null ? undefined : { kind, target };
+    }
+    case "showComment": {
+      const commentId = field?.("commentId");
+      return isUuid(commentId) ? { kind, commentId } : undefined;
     }
     case "showEverything":
     case "finishTyping":
@@ -232,6 +362,14 @@ export const readNativeToBoard = (text: string): NativeToBoardMessage | undefine
       return isUuid(assetId) && (dataUrl === null || isAddress)
         ? { type: "picture", assetId, dataUrl }
         : undefined;
+    }
+    case "cards": {
+      const cards = readPageCards(field?.("cards"));
+      return cards === undefined ? undefined : { type: "cards", cards };
+    }
+    case "comments": {
+      const comments = readComments(field?.("comments"));
+      return comments === undefined ? undefined : { type: "comments", comments };
     }
     case "command": {
       const command = readCommand(field?.("command"));
@@ -278,6 +416,38 @@ export const readBoardToNative = (text: string): BoardToNativeMessage | undefine
       const assetId = field?.("assetId");
       return isUuid(assetId) ? { type: "pictureRequest", assetId } : undefined;
     }
+    case "cardsShown": {
+      const targets = readCardTargets(field?.("targets"));
+      return targets === undefined ? undefined : { type: "cardsShown", targets };
+    }
+    case "openCard": {
+      const target = readWhiteboardCardTarget(field?.("target"));
+      return target === null ? undefined : { type: "openCard", target };
+    }
+    case "addRequest": {
+      const kind = field?.("kind");
+      return kind === "picture" || kind === "card" ? { type: "addRequest", kind } : undefined;
+    }
+    case "commentPlaces": {
+      const places = readEachOf(field?.("places"), maxComments, (each) => {
+        const [id, label, order] = [each("id"), each("label"), each("order")];
+        return isUuid(id) && isShortText(label) && (order === null || isCount(order))
+          ? { id, label, order }
+          : undefined;
+      });
+      return places === undefined ? undefined : { type: "commentPlaces", places };
+    }
+    case "openComment": {
+      const commentId = field?.("commentId");
+      return isUuid(commentId) ? { type: "openComment", commentId } : undefined;
+    }
+    case "startComment": {
+      const place = readSpot(field?.("place"));
+      const [quote, label] = [field?.("quote"), field?.("label")];
+      return place !== undefined && isShortText(quote) && isShortText(label)
+        ? { type: "startComment", place, quote, label }
+        : undefined;
+    }
     case "error": {
       const reason = field?.("reason");
       return reason === "snapshot" || reason === "update" || reason === "render"
@@ -298,22 +468,24 @@ export const encodeBoardMessage = (message: NativeToBoardMessage | BoardToNative
  * Holds the screen's messages until the page has a copy of the board to
  * show, and then sends each at once. Before that only the latest of each
  * kind matters, but for the room's edits: each made since the copy waits in
- * its turn. Commands and pictures are for a board that shows, and never wait.
+ * its turn. Commands, pictures and cards are for a board that shows, and never wait.
  */
 export const createBoardOutbox = (post: (text: string) => void) => {
   let isReady = false;
   let snapshot: Extract<NativeToBoardMessage, { readonly type: "snapshot" }> | null = null;
   let updates: Array<NativeToBoardMessage> = [];
   let people: NativeToBoardMessage | null = null;
+  let comments: NativeToBoardMessage | null = null;
   /** The page shows a copy, or is being sent one. */
   let hasCopy = false;
 
   const flush = () => {
     if (!isReady || snapshot === null) return;
-    const waiting = [snapshot, ...updates, ...(people === null ? [] : [people])];
+    const waiting = [snapshot, ...updates, ...[people, comments].flatMap((each) => each ?? [])];
     snapshot = null;
     updates = [];
     people = null;
+    comments = null;
     hasCopy = true;
     for (const message of waiting) post(encodeBoardMessage(message));
   };
@@ -333,6 +505,7 @@ export const createBoardOutbox = (post: (text: string) => void) => {
       }
       if (message.type === "update") updates.push(message);
       else if (message.type === "people") people = message;
+      else if (message.type === "comments") comments = message;
       else if (message.type === "config" && snapshot !== null) {
         snapshot = { ...snapshot, config: message.config };
       }
@@ -349,6 +522,7 @@ export const createBoardOutbox = (post: (text: string) => void) => {
       snapshot = null;
       updates = [];
       people = null;
+      comments = null;
     },
   };
 };

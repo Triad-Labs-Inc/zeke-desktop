@@ -23,6 +23,7 @@ import {
   mentionedNamesOf,
   repliesLabel,
 } from "../lib/docCommentsModel.ts";
+import type { CommentPlaceLabel } from "../lib/boardCommentsModel.ts";
 import type { DocComment, DocCommentReply } from "../lib/wire.ts";
 import {
   commentsOfflineCopy,
@@ -62,14 +63,17 @@ export function DocCommentsSheet({
   comments,
   view,
   people,
+  places,
 }: {
   readonly comments: DocCommentsController;
   readonly view: DocCommentsView;
   readonly people: ReadonlyArray<CommentPerson>;
+  /** On a whiteboard, what each comment is on, in the board's own order; a doc's quote says it. */
+  readonly places?: ReadonlyMap<string, CommentPlaceLabel>;
 }) {
   const { colors, spacing } = useTheme();
   const now = useMinuteClock();
-  const shown = commentsShown(view.comments, view.filter);
+  const shown = commentsShown(view.comments, view.filter, places);
   const list = useRef<ScrollViewInstance>(null);
   // The request last scrolled for: each one (a comment tapped in the doc) scrolls once.
   const scrolledFor = useRef(0);
@@ -136,6 +140,7 @@ export function DocCommentsSheet({
                   comments={comments}
                   people={people}
                   now={now}
+                  place={places?.get(comment.id)}
                 />
               </View>
             ))
@@ -204,6 +209,7 @@ function CommentThread({
   comments,
   people,
   now,
+  place,
 }: {
   readonly comment: DocComment;
   readonly active: boolean;
@@ -211,10 +217,11 @@ function CommentThread({
   readonly comments: DocCommentsController;
   readonly people: ReadonlyArray<CommentPerson>;
   readonly now: number;
+  readonly place: CommentPlaceLabel | undefined;
 }) {
   const { colors, radii, spacing } = useTheme();
   const resolved = !isOpenComment(comment);
-  const [value, setValue] = useState<CommentText>(emptyCommentText);
+  const [value, setValue] = useState<CommentText>(() => comments.unsentReply(comment.id));
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   // Reply was tapped: the reply box takes the keyboard when it opens.
@@ -250,7 +257,11 @@ function CommentThread({
       // Text typed while the reply was out stays.
       .then((failure) =>
         finish(failure, () =>
-          setValue((current) => (current === sent ? emptyCommentText : current)),
+          setValue((current) => {
+            const left = current === sent ? emptyCommentText : current;
+            comments.keepReply(comment.id, left);
+            return left;
+          }),
         ),
       );
   };
@@ -316,7 +327,12 @@ function CommentThread({
         },
       ]}
     >
-      {comment.quote === "" && !onImage ? null : resolved ? (
+      {place !== undefined ? (
+        <PlaceLine
+          place={place}
+          onPress={resolved || !place.canShow ? null : () => comments.showInDoc(comment.id)}
+        />
+      ) : comment.quote === "" && !onImage ? null : resolved ? (
         // A resolved comment has no mark in the doc to show: its quote is only text.
         <View accessible accessibilityLabel={quoteLabel} style={quoteStyle}>
           {quoteText}
@@ -354,6 +370,7 @@ function CommentThread({
           value={value}
           onChange={(next) => {
             setValue(next);
+            comments.keepReply(comment.id, next);
             setProblem(null);
           }}
           people={people}
@@ -391,6 +408,43 @@ function CommentThread({
         </View>
       )}
     </View>
+  );
+}
+
+/** What a comment on a whiteboard is on, with its pin's number; a tap shows it on the board. */
+function PlaceLine({
+  place: { label, number },
+  onPress,
+}: {
+  readonly place: CommentPlaceLabel;
+  readonly onPress: (() => void) | null;
+}) {
+  const { colors } = useTheme();
+  return (
+    <Pressable
+      accessible
+      accessibilityLabel={number === null ? label : `Comment ${String(number)}, ${label}`}
+      {...(onPress === null
+        ? { disabled: true }
+        : {
+            accessibilityRole: "button" as const,
+            accessibilityHint: "Shows it on the whiteboard.",
+            onPress,
+          })}
+      hitSlop={8}
+      style={styles.place}
+    >
+      {number === null ? null : (
+        <View style={[styles.pin, { backgroundColor: colors.tertiary }]}>
+          <AppText variant="label" maxFontSizeMultiplier={1.2} style={styles.pinNumber}>
+            {String(number)}
+          </AppText>
+        </View>
+      )}
+      <AppText variant="footnote" color="secondary" numberOfLines={2} style={styles.shrink}>
+        {label}
+      </AppText>
+    </Pressable>
   );
 }
 
@@ -465,6 +519,18 @@ const styles = StyleSheet.create({
   thread: { borderBottomWidth: StyleSheet.hairlineWidth },
   // Paper M6: a 1pt box, 6 by 10 in, 13/18 text.
   quote: { borderWidth: 1, paddingVertical: 6, paddingHorizontal: 10, gap: 4 },
+  place: { flexDirection: "row", alignItems: "center", gap: 8 },
+  shrink: { flexShrink: 1 },
+  pin: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    borderBottomLeftRadius: 3,
+    paddingHorizontal: 4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pinNumber: { color: "#ffffff", fontWeight: "600" },
   message: { flexDirection: "row" },
   byline: { flexDirection: "row", alignItems: "baseline" },
   author: { flexShrink: 1, fontWeight: "600" },

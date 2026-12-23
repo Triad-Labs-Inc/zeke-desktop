@@ -32,6 +32,9 @@ export function NewCommentSheet({
   people,
   offline,
   onDone,
+  label,
+  unsent = emptyCommentText,
+  onKeep,
 }: {
   /** The text or image the comment is about, or `null` while none is being written. */
   readonly draft: CommentDraft | null;
@@ -39,17 +42,28 @@ export function NewCommentSheet({
   readonly people: ReadonlyArray<CommentPerson>;
   readonly offline: boolean;
   readonly onDone: () => void;
+  /** On a whiteboard, what the comment is on in words, in place of its quote. */
+  readonly label?: string | undefined;
+  /** What was written before and never sent, and hears what is written: closing the sheet keeps it, Cancel does not. */
+  readonly unsent?: CommentText;
+  readonly onKeep?: (value: CommentText) => void;
 }) {
   return (
     <Sheet
       visible={draft !== null}
       title="Comment"
       onClose={onDone}
-      leading={{ label: "Cancel", onPress: onDone }}
+      leading={{
+        label: "Cancel",
+        onPress: () => {
+          onKeep?.(emptyCommentText);
+          onDone();
+        },
+      }}
       trailing={null}
     >
       {draft === null ? null : (
-        // A new box for each draft: it starts empty.
+        // A new box for each draft.
         <NewCommentBody
           key={draft.key}
           draft={draft}
@@ -57,6 +71,9 @@ export function NewCommentSheet({
           people={people}
           offline={offline}
           onDone={onDone}
+          label={label}
+          unsent={unsent}
+          onKeep={onKeep}
         />
       )}
     </Sheet>
@@ -69,15 +86,21 @@ function NewCommentBody({
   people,
   offline,
   onDone,
+  label,
+  unsent,
+  onKeep,
 }: {
   readonly draft: CommentDraft;
   readonly comments: DocCommentsController;
   readonly people: ReadonlyArray<CommentPerson>;
   readonly offline: boolean;
   readonly onDone: () => void;
+  readonly label: string | undefined;
+  readonly unsent: CommentText;
+  readonly onKeep: ((value: CommentText) => void) | undefined;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
-  const [value, setValue] = useState<CommentText>(emptyCommentText);
+  const [value, setValue] = useState<CommentText>(unsent);
   const [problem, setProblem] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   // `sending` lands on the next render: two taps in one frame send once.
@@ -101,6 +124,7 @@ function NewCommentBody({
       })
       .then((failure) => {
         sendingNow.current = false;
+        if (failure === null) onKeep?.(emptyCommentText);
         // Cancelled while it was out: the answer belongs to no box any more.
         if (!mounted.current) return;
         setSending(false);
@@ -120,7 +144,11 @@ function NewCommentBody({
 
   return (
     <View style={{ gap: spacing.md }}>
-      {draft.quote.trim() === "" && draft.targetBlockId === null ? null : (
+      {label !== undefined ? (
+        <AppText variant="footnote" color="secondary" numberOfLines={2}>
+          {label}
+        </AppText>
+      ) : draft.quote.trim() === "" && draft.targetBlockId === null ? null : (
         <View
           accessible
           accessibilityLabel={
@@ -156,6 +184,7 @@ function NewCommentBody({
         value={value}
         onChange={(next) => {
           setValue(next);
+          onKeep?.(next);
           setProblem(null);
         }}
         people={people}

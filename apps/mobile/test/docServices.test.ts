@@ -129,6 +129,9 @@ const setup = async (options: { readonly slowDocList?: Promise<void> } = {}) => 
     docImageFiles: imageFiles.files,
     api: {
       ...media.api,
+      searchWorkspace: () => Promise.reject(new Error("Not asked for here.")),
+      whiteboardCards: () => Promise.reject(new Error("Not asked for here.")),
+      whiteboardCardState: () => Promise.reject(new Error("Not asked for here.")),
       checkDocLive: () =>
         Promise.resolve({
           ok: true,

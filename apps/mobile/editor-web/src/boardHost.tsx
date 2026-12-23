@@ -1,4 +1,6 @@
 import {
+  type BoardCommentPlaces,
+  type BoardComments,
   BoardEditor,
   type BoardEditorHandle,
   type BoardPerson,
@@ -16,6 +18,7 @@ import * as Y from "yjs";
 import { base64ToBytes, bytesToBase64 } from "../../src/lib/base64.ts";
 import {
   type BoardCommand,
+  type BoardPageComments,
   type BoardPageConfig,
   type BoardPagePerson,
   type BoardPageStatus,
@@ -23,14 +26,15 @@ import {
   encodeBoardMessage,
   readNativeToBoard,
 } from "../../src/lib/boardBridge.ts";
+import { createPageCards } from "./boardPageCards.ts";
 
 /**
  * The whiteboard inside the phone's WebView: `@zeke/board-editor` over a
  * `Y.Doc` the screen fills (`src/lib/boardBridge.ts`). Each edit made here
  * changes the board at once and goes to the screen in the same task, merged
  * with any others of it. The room's edits are applied with an origin of
- * their own and never sent back. Pictures come from the screen, as nothing
- * here can reach the network.
+ * their own and never sent back. Pictures, what cards show and comments come
+ * from the screen, as nothing here can reach the network.
  */
 
 /** The origin of every change the screen sends. */
@@ -42,6 +46,8 @@ const phonePerson = ({ connectionId, userId, name, board }: BoardPagePerson): Bo
   color: docPresenceColorOf(userId).strong,
   cursor: board,
 });
+
+const noComments: BoardPageComments = { pins: [], openId: null, draft: null };
 
 const samePageStatus = (a: BoardPageStatus | null, b: BoardPageStatus) =>
   a !== null &&
@@ -90,6 +96,10 @@ export const startBoardHost = ({
   let config: BoardPageConfig | null = null;
   let phone: BoardPhone = { insets: { bottom: 0, left: 0, right: 0 } };
   let people: ReadonlyArray<BoardPerson> = [];
+  let comments: BoardComments | undefined;
+  let sentComments: BoardPageComments = noComments;
+  let toldPlaces: BoardCommentPlaces | null = null;
+  const cards = createPageCards(send);
   let place: BoardView | undefined;
   let status: BoardPageStatus | null = null;
   let board: BoardEditorHandle | null = null;
@@ -141,6 +151,35 @@ export const startBoardHost = ({
     send({ type: "status", status: next });
   };
 
+  /** Only for who may comment: a viewer's board has nothing of them. */
+  const setComments = () => {
+    const { pins, openId, draft } = sentComments;
+    comments =
+      config?.canComment !== true
+        ? undefined
+        : {
+            pins,
+            openId,
+            draft: draft === null ? null : { place: draft },
+            onOpen: (commentId) => send({ type: "openComment", commentId }),
+            onPlaces: (places) => {
+              if (places === toldPlaces) return;
+              toldPlaces = places;
+              send({
+                type: "commentPlaces",
+                places: [...places].map(([id, { label, order }]) => ({ id, label, order })),
+              });
+            },
+            onStart: ({ place: at, quote }) =>
+              send({
+                type: "startComment",
+                place: at,
+                quote,
+                label: board?.commentLabel(at) ?? "",
+              }),
+          };
+  };
+
   const setBoard = (handle: BoardEditorHandle | null) => {
     board = handle;
   };
@@ -159,6 +198,8 @@ export const startBoardHost = ({
           people={people}
           onCursor={onCursor}
           pictures={pictureHost}
+          cards={cards.host}
+          {...(comments === undefined ? {} : { comments })}
           onStatus={onStatus}
           phone={phone}
           openAt={place}
@@ -170,7 +211,12 @@ export const startBoardHost = ({
 
   const setConfig = (next: BoardPageConfig) => {
     config = next;
-    phone = { insets: next.insets };
+    phone = {
+      insets: next.insets,
+      onAddPicture: () => send({ type: "addRequest", kind: "picture" }),
+      onAddCard: () => send({ type: "addRequest", kind: "card" }),
+    };
+    setComments();
     document.documentElement.style.colorScheme = next.theme;
   };
 
@@ -184,6 +230,15 @@ export const startBoardHost = ({
         return;
       case "finishTyping":
         board?.finishTyping();
+        return;
+      case "addPicture":
+        board?.addPicture(command.picture);
+        return;
+      case "addCard":
+        board?.addCard(command.target);
+        return;
+      case "showComment":
+        board?.showComment(command.commentId);
         return;
       case "interrupt":
         board?.interrupt();
@@ -217,6 +272,7 @@ export const startBoardHost = ({
           ydoc = next;
           copy = message.copy;
           status = null;
+          toldPlaces = null;
           // A copy given back while the board shows leaves it where the person has it.
           place ??= message.place ?? undefined;
           next.on("update", onUpdate);
@@ -243,6 +299,14 @@ export const startBoardHost = ({
           return;
         case "people":
           people = message.people.map(phonePerson);
+          render();
+          return;
+        case "cards":
+          cards.receive(message.cards);
+          return;
+        case "comments":
+          sentComments = message.comments;
+          setComments();
           render();
           return;
         case "picture": {

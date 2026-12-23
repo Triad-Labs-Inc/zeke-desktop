@@ -14,6 +14,7 @@ export { default as BellOff } from "lucide-react-native/icons/bell-off";
 export { default as Bold } from "lucide-react-native/icons/bold";
 export { default as Bookmark } from "lucide-react-native/icons/bookmark";
 export { default as BookmarkCheck } from "lucide-react-native/icons/bookmark-check";
+export { default as Camera } from "lucide-react-native/icons/camera";
 export { default as Check } from "lucide-react-native/icons/check";
 export { default as CheckCheck } from "lucide-react-native/icons/check-check";
 export { default as ChevronDown } from "lucide-react-native/icons/chevron-down";

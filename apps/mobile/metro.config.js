@@ -1,6 +1,6 @@
 // Metro in the pnpm workspace. pnpm links every package into the root
-// `node_modules/.pnpm`, and `@zeke/shared`, `@zeke/doc-sync` and `@zeke/doc-format`
-// are workspace packages served as TypeScript source, so Metro must watch them
+// `node_modules/.pnpm`, and `@zeke/shared`, `@zeke/doc-sync`, `@zeke/doc-format`
+// and what `@zeke/board-editor` has for a card's content are workspace packages served as TypeScript source, so Metro must watch them
 // too. Only those: watching the whole repository would crawl the desktop
 // app and the server too.
 const path = require("node:path");
@@ -27,6 +27,7 @@ config.watchFolders = [
   path.resolve(workspaceRoot, "packages/shared"),
   path.resolve(workspaceRoot, "packages/doc-sync"),
   path.resolve(workspaceRoot, "packages/doc-format"),
+  path.resolve(workspaceRoot, "packages/board-editor"),
 ];
 config.resolver.nodeModulesPaths = [
   path.resolve(projectRoot, "node_modules"),

@@ -36,3 +36,4 @@ export {
   justNowMs,
   spokenLine,
 } from "./boardCardWords.ts";
+export type { BoardCard, BoardCardBody, BoardCardContent } from "../cards.ts";

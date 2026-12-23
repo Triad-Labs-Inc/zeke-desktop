@@ -112,7 +112,7 @@ export default function DocScreen() {
     return <DocEditorView key={docId} docId={docId} commentFocus={commentFocus} />;
   }
   if (kind === "whiteboard") {
-    return <BoardEditorView key={docId} docId={docId} />;
+    return <BoardEditorView key={docId} docId={docId} commentFocus={commentFocus} />;
   }
   return (
     <KindUnknown

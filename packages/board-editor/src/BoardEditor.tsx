@@ -19,7 +19,7 @@ import type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
 import { type BoardCardHost, cardHostOf, type BoardCardSource } from "./cards.ts";
 import { CommentPins, NewCommentPin, placeComments } from "./CommentPins.tsx";
-import { type BoardComments, commentLabel } from "./comments.ts";
+import { type BoardComments, type BoardNewComment, commentLabel } from "./comments.ts";
 import type { BoardFullness } from "./fullness.ts";
 import type { Bounds } from "./geometry.ts";
 import { type BoardPhone, PhoneTools, phoneRoomOf } from "./PhoneTools.tsx";
@@ -68,6 +68,8 @@ export interface BoardEditorHandle {
   readonly startComment: () => void;
   /** Brings a comment's pin into view; `false` when it stands nowhere. */
   readonly showComment: (id: string) => boolean;
+  /** What a comment at `place` is on, in words for this person. */
+  readonly commentLabel: (place: BoardNewComment["place"]) => string;
   /** Puts a picture the host stored, or a card, in the middle of what shows: one step to undo. */
   readonly addPicture: (picture: BoardUploadedPicture) => void;
   readonly addCard: (target: WhiteboardCardTarget) => void;
@@ -354,6 +356,10 @@ function Board({
       finishTyping: () => holder.get()?.finishTyping(),
       interrupt: () => holder.get()?.interrupt(),
       startComment: () => board()?.startComment(),
+      commentLabel: (place) => {
+        const held = board();
+        return held === undefined ? "" : commentLabel(held.model, place, held.cardOf);
+      },
       addPicture: (picture) => {
         const held = board();
         held?.addPicture(picture, held.placeForNew());

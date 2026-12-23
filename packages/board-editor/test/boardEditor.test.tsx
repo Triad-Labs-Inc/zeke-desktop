@@ -333,6 +333,25 @@ describe("asking an agent", () => {
   });
 });
 
+const cardHost = (status: "ready" | "locked") => {
+  const content = {
+    title: "Salaries",
+    place: "Sheet",
+    body: { kind: "note", text: "" },
+    footer: null,
+    label: "Sheet, Salaries",
+  } as const;
+  return {
+    get: () => (status === "ready" ? { status, content } : { status }),
+    show: () => undefined,
+    subscribe: () => () => undefined,
+    open: vi.fn<(target: unknown) => void>(),
+    readLink: () => Promise.resolve(null),
+    search: () => () => undefined,
+    choices: () => null,
+  } satisfies BoardCardHost;
+};
+
 describe("on a phone", () => {
   const phone = { insets: { bottom: 34, left: 0, right: 0 } };
   const openPhone = (canEdit = true) => {
@@ -394,24 +413,6 @@ describe("on a phone", () => {
   });
 
   const docId = "10000000-0000-4000-8000-000000000001";
-  const cardHost = (status: "ready" | "locked") => {
-    const content = {
-      title: "Salaries",
-      place: "Sheet",
-      body: { kind: "note", text: "" },
-      footer: null,
-      label: "Sheet, Salaries",
-    } as const;
-    return {
-      get: () => (status === "ready" ? { status, content } : { status }),
-      show: () => undefined,
-      subscribe: () => () => undefined,
-      open: vi.fn<(target: unknown) => void>(),
-      readLink: () => Promise.resolve(null),
-      search: () => () => undefined,
-      choices: () => null,
-    } satisfies BoardCardHost;
-  };
   const openWithCard = (status: "ready" | "locked", canComment: boolean) => {
     const target = { kind: "sheets", docId } as const;
     const ydoc = boardWith([{ type: "card", box: [0, 0, 300, 200], target }]);
