@@ -109,7 +109,9 @@
   main has every window save before it closes, and before a quit checkpoints the store
   ([studioEditorSaves.ts](../../apps/desktop/src/main/studio/studioEditorSaves.ts)). An editor that
   goes away hands its last save to `waitForClosingSave`, or nothing waits for it
-  ([studioWorkspaceSwitch.ts](../../apps/desktop/src/renderer/lib/studioWorkspaceSwitch.ts)).
+  ([studioWorkspaceSwitch.ts](../../apps/desktop/src/renderer/lib/studioWorkspaceSwitch.ts)). A
+  Space sheet's cell still being typed in comes the same way, so a quit saves the open doc again
+  once the windows have answered.
 - **Undo turn never touches the person's repository:** a Git-backed turn's starting and closing
   trees go into a private bare store at `<scopeDir>/snapshots/<chatId>/`, with `GIT_DIR`,
   `GIT_WORK_TREE`, and `GIT_INDEX_FILE` all Studio's own and global and system Git config not read,

@@ -2,7 +2,7 @@
 import type { WorkbookCommentAnchorPlace } from "@zeke/doc-format/workbookEditing";
 import { type StudioSheetsWorkbook, studioSheetsSchemaVersion } from "@zeke/shared/studioSheets";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DocCommentEncoded } from "../src/docsIpc.ts";
 import type {
   SheetRevealTarget,
@@ -12,7 +12,7 @@ import { StudioSheetsViewer } from "../src/renderer/components/studio/studio-she
 import type { SheetsToolbarSlot } from "../src/renderer/components/studio/studio-sheets-toolbar.tsx";
 import { sheetCommentsView } from "../src/renderer/lib/sheetComments.ts";
 import type { SheetsSession } from "../src/renderer/lib/sheetsSession.ts";
-import { installDialogShims } from "./fakeZeke.tsx";
+import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
 /**
  * Comments in a Space workbook's grid (board D26): a clay corner on each
@@ -24,6 +24,8 @@ import { installDialogShims } from "./fakeZeke.tsx";
 
 installDialogShims();
 
+// The grid has main wait for its last edit.
+beforeEach(() => void stubZeke());
 afterEach(cleanup);
 
 const workbook: StudioSheetsWorkbook = {
