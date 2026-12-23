@@ -390,6 +390,10 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     keepComment: (written: CommentText) => {
       unsent = written;
     },
+    /** `sent` arrived, perhaps after its sheet closed: what was written since stays. */
+    commentSent: (sent: CommentText) => {
+      if (unsent === sent) unsent = emptyCommentText;
+    },
     /** The comment was sent, given up, or its sheet closed. */
     endComment: () => {
       if (draft === null) return;

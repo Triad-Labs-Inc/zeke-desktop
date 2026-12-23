@@ -35,6 +35,7 @@ export function NewCommentSheet({
   label,
   unsent = emptyCommentText,
   onKeep,
+  onSent,
 }: {
   /** The text or image the comment is about, or `null` while none is being written. */
   readonly draft: CommentDraft | null;
@@ -47,6 +48,8 @@ export function NewCommentSheet({
   /** What was written before and never sent, and hears what is written: closing the sheet keeps it, Cancel does not. */
   readonly unsent?: CommentText;
   readonly onKeep?: (value: CommentText) => void;
+  /** Hears what was sent, also once its sheet closed. */
+  readonly onSent?: (value: CommentText) => void;
 }) {
   return (
     <Sheet
@@ -74,6 +77,7 @@ export function NewCommentSheet({
           label={label}
           unsent={unsent}
           onKeep={onKeep}
+          onSent={onSent}
         />
       )}
     </Sheet>
@@ -89,6 +93,7 @@ function NewCommentBody({
   label,
   unsent,
   onKeep,
+  onSent,
 }: {
   readonly draft: CommentDraft;
   readonly comments: DocCommentsController;
@@ -98,6 +103,7 @@ function NewCommentBody({
   readonly label: string | undefined;
   readonly unsent: CommentText;
   readonly onKeep: ((value: CommentText) => void) | undefined;
+  readonly onSent: ((value: CommentText) => void) | undefined;
 }) {
   const { colors, radii, spacing, typography } = useTheme();
   const [value, setValue] = useState<CommentText>(unsent);
@@ -124,7 +130,7 @@ function NewCommentBody({
       })
       .then((failure) => {
         sendingNow.current = false;
-        if (failure === null) onKeep?.(emptyCommentText);
+        if (failure === null) onSent?.(value);
         // Cancelled while it was out: the answer belongs to no box any more.
         if (!mounted.current) return;
         setSending(false);

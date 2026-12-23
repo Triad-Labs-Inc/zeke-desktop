@@ -16,6 +16,7 @@ import {
 import type { WhiteboardCardTarget } from "@zeke/shared/whiteboard";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { createPageCards } from "../editor-web/src/boardPageCards.ts";
 import { bytesToBase64 } from "../src/lib/base64.ts";
 import {
   type BoardToNativeMessage,
@@ -370,6 +371,19 @@ describe("a whiteboard's cards on the phone", () => {
     expect(phone.posted.join()).not.toContain("Pay plan");
   });
 
+  it("has the page let go of what it drew of a card once it is far from the screen", () => {
+    const cards = createPageCards(() => undefined);
+    const target = { kind: "doc", docId: planId } as const;
+    const seen: Array<string> = [];
+    cards.host.subscribe(() => seen.push(cards.host.get(target, "a").status));
+    cards.host.show([target]);
+    vi.advanceTimersByTime(200);
+    cards.receive([{ target, card: { status: "locked" } }]);
+    cards.host.show([]);
+    vi.advanceTimersByTime(200);
+    expect(seen).toEqual(["locked", "loading"]);
+  });
+
   it("gives a page that loaded anew the cards again", async () => {
     const server = fakeBoardServer();
     server.set(plan, docCard("doc", planId, "Pay plan"));
@@ -632,6 +646,11 @@ describe("a whiteboard's comments on the phone", () => {
     phone.link.endComment();
     expect(phone.link.view().commentDraft).toBeNull();
     expect(phone.link.unsentComment().text).toBe("Who set th");
+    // One sent before arrives only now: it takes away its own words and no others.
+    phone.link.commentSent({ text: "Sent before", picks: [] });
+    expect(phone.link.unsentComment().text).toBe("Who set th");
+    phone.link.commentSent(phone.link.unsentComment());
+    expect(phone.link.unsentComment().text).toBe("");
     phone.link.comments.keepReply(commentIdOf(1), { text: "Me", picks: [] });
     phone.link.comments.closeSheet();
     expect(phone.link.comments.unsentReply(commentIdOf(1)).text).toBe("Me");

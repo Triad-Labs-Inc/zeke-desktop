@@ -62,7 +62,12 @@ export const createPageCards = (
     timer = undefined;
     if (near.size === told.size && [...near.keys()].every((key) => told.has(key))) return;
     told = new Set(near.keys());
-    for (const key of held.keys()) if (!told.has(key)) held.delete(key);
+    let isAnyGone = false;
+    for (const key of held.keys()) {
+      if (!told.has(key)) isAnyGone = held.delete(key) || isAnyGone;
+    }
+    // The board lets go of what it drew of them.
+    if (isAnyGone) changed();
     send({ type: "cardsShown", targets: [...near.values()] });
   };
 

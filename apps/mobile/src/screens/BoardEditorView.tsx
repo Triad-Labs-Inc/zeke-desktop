@@ -360,6 +360,7 @@ export function BoardEditorView({
         label={commentDraft?.label}
         unsent={link.unsentComment()}
         onKeep={link.keepComment}
+        onSent={link.commentSent}
       />
     </SafeAreaView>
   );
