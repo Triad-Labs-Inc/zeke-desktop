@@ -130,6 +130,21 @@ export {
   spacePublishPath,
 } from "./SpacePublishes.ts";
 export {
+  WhiteboardCard,
+  WhiteboardCardList,
+  WhiteboardCardLocked,
+  WhiteboardCardRequestTarget,
+  whiteboardCardsMaxTargets,
+  whiteboardCardsPath,
+  WhiteboardCardsRequest,
+  WhiteboardCardState,
+  type WhiteboardCardStateKind,
+  whiteboardCardStateKinds,
+  whiteboardCardStatePath,
+  WhiteboardDocCard,
+  WhiteboardMessageCard,
+} from "./WhiteboardCards.ts";
+export {
   CreateDocCommentReplyRequest,
   CreateDocCommentRequest,
   DocBlockId,

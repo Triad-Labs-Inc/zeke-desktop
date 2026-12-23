@@ -96,11 +96,12 @@ export const maxFramesPerWindow = 120;
 
 /**
  * The largest frame read as a cursor: two positions, a workbook's cells
- * with a typed value (`docMaxCursorEditingLength`, escaped), or a deck's
+ * with a typed value (`docMaxCursorEditingLength`, escaped), a deck's
  * slide with its selected objects (`docMaxCursorSlideObjects`) and caret,
- * and their JSON.
+ * or a whiteboard's selection (`docMaxCursorBoardItems`) and stroke
+ * (`docMaxCursorStrokePoints`), and their JSON.
  */
-const maxCursorFrameBytes = 8192;
+export const maxCursorFrameBytes = 8192;
 
 /** A connection whose heartbeat and frames stopped this long ago is closed. */
 export const silentAfterMs = docHeartbeatSeconds * 3 * 1000;
@@ -306,7 +307,7 @@ export const makeDocRoomCore = (input: {
     open.socket.setAttachment(next);
     if (role !== open.attachment.role) {
       send(open.socket, hello(next));
-      presence.roleChanged({ socket: open.socket, attachment: next });
+      presence.roleChanged({ socket: open.socket, attachment: next }, open.attachment.role);
     }
   };
 

@@ -7,6 +7,11 @@ import {
   deckToYjsUpdate,
 } from "@zeke/doc-format/deck";
 import {
+  addWhiteboardItems,
+  whiteboardFormatVersionKey,
+  whiteboardRootNames,
+} from "@zeke/doc-format/whiteboard";
+import {
   readWorkbookCommentAnchors,
   workbookFormatVersionKey,
   workbookFromYjsUpdate,
@@ -257,6 +262,53 @@ describe("a deck's format", () => {
   });
 });
 
+const boardDoc = () => {
+  const ydoc = new Y.Doc();
+  addWhiteboardItems(ydoc, [
+    { id: "note", type: "sticky", box: [0, 0, 10, 10], color: "yellow", text: "Ship it" },
+  ]);
+  return ydoc;
+};
+
+describe("a whiteboard's format", () => {
+  it("reads its items' text, and never an empty copy of a board it cannot read", () => {
+    const ydoc = boardDoc();
+    const read = () => docKindFormats.whiteboard.readBlocks(Y.encodeStateAsUpdate(ydoc));
+    expect(read()).toEqual([{ blockId: "note", kind: "paragraph", position: 0, text: "Ship it" }]);
+    const items = ydoc.getMap<Y.Map<unknown>>(whiteboardRootNames.items);
+    items.get("note")!.set("type", "hologram");
+    expect(read()).toBeNull();
+    items.delete("note");
+    expect(read()).toEqual([]);
+    expect(docKindFormats.whiteboard.readBlocks(Uint8Array.from([255, 1, 2, 3]))).toBeNull();
+  });
+
+  it("checks the stored format an update needs, and has no public page", () => {
+    const update = Y.encodeStateAsUpdate(boardDoc());
+    expect(docKindFormats.whiteboard.inspectUpdate(update)).toEqual({
+      empty: false,
+      requiredFormatVersion: 1,
+    });
+    const newer = new Y.Doc();
+    newer.getMap(whiteboardRootNames.meta).set(whiteboardFormatVersionKey(2), true);
+    expect(docKindFormats.whiteboard.inspectUpdate(Y.encodeStateAsUpdate(newer))).toBeNull();
+    expect(docKindFormats.whiteboard.hasPublicPage).toBe(false);
+  });
+
+  it("anchors only on an item it holds, or a spot, never another kind's anchor", () => {
+    const { apply } = docKindFormats.whiteboard.commentAnchors!;
+    const ydoc = boardDoc();
+    expect(apply(ydoc, { anchor: { kind: "board", place: { itemId: "gone" } } }, "c")).toBeNull();
+    expect(apply(ydoc, { anchor: { kind: "slide", slideId: "note" } }, "c")).toBeNull();
+    expect(
+      apply(ydoc, { anchorStart: new Uint8Array([1]), anchorEnd: new Uint8Array([2]) }, "c"),
+    ).toBeNull();
+    expect(
+      apply(ydoc, { anchor: { kind: "board", place: { itemId: "note" } } }, "c"),
+    ).toBeInstanceOf(Uint8Array);
+  });
+});
+
 const readerOf = (kind: DocKind) => (anchor: DocCommentRequestAnchor) =>
   readCommentAnchorFor(docKindFormats[kind].commentAnchors, anchor);
 
@@ -306,5 +358,6 @@ describe("a new comment's anchor, by kind", () => {
     expect(docKindFormats.doc.commentsOnBlocks).toBe(true);
     expect(docKindFormats.slides.commentsOnBlocks).toBe(false);
     expect(docKindFormats.sheets.commentsOnBlocks).toBe(false);
+    expect(docKindFormats.whiteboard.commentsOnBlocks).toBe(false);
   });
 });

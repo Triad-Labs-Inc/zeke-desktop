@@ -63,6 +63,25 @@ describe("a new comment's anchor", () => {
     expect(refuses({ body: "Hm", quote: "", anchor: { slideId: "slide-1" } })).toBe(true);
   });
 
+  it("reads an item or a spot on a whiteboard, exactly one", () => {
+    const onItem = { kind: "board", itemId: "a1" } as const;
+    const atPoint = { kind: "board", point: { x: 12.5, y: -4 } } as const;
+    for (const anchor of [onItem, atPoint]) {
+      expect(decodeRequest({ body: "Hm", quote: "", anchor }).anchor).toEqual(anchor);
+    }
+    for (const anchor of [
+      { kind: "board" },
+      { ...onItem, ...atPoint },
+      { kind: "board", itemId: "__proto__" },
+      { kind: "board", itemId: "a/b" },
+      { kind: "board", point: { x: Number.NaN, y: 0 } },
+      { kind: "board", point: { x: 1e9, y: 0 } },
+      { kind: "board", point: { x: 1 } },
+    ]) {
+      expect(refuses({ body: "Hm", quote: "", anchor })).toBe(true);
+    }
+  });
+
   it("reads a cell or a range of cells on a workbook", () => {
     const onCell = { kind: "cell", sheetId: "sheet-1", start: "B3" } as const;
     const onRange = { ...onCell, end: "D7" } as const;

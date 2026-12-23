@@ -7,6 +7,7 @@ import {
 } from "@zeke/doc-sync";
 import type { Doc } from "@zeke/shared";
 import { stripDeckCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/deckEditing";
+import { stripWhiteboardCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import { stripWorkbookCommentAnchorsFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import type { DocKind } from "@zeke/shared/docRules";
 import { desktopDocLiveSocketUrl } from "../serverApi/docKindsRoutes.ts";
@@ -28,18 +29,17 @@ import type { DocSocket } from "./DocSocket.ts";
  */
 
 /**
- * A deck's or a workbook's whole state without its comment anchors, or
- * `undefined` when it cannot be stripped. A prose doc's edits hold no
+ * A deck's, workbook's or whiteboard's whole state without its comment
+ * anchors, or `undefined` when it cannot be stripped. A prose doc's edits hold no
  * anchors of their own (its comment marks go with the text they mark).
  */
 const withoutCommentAnchors = (kind: DocKind, bytes: Uint8Array): Uint8Array | undefined => {
-  const strip =
-    kind === "slides"
-      ? stripDeckCommentAnchorsFromYjsUpdate
-      : kind === "sheets"
-        ? stripWorkbookCommentAnchorsFromYjsUpdate
-        : null;
-  if (strip === null) return bytes;
+  if (kind === "doc") return bytes;
+  const strip = {
+    slides: stripDeckCommentAnchorsFromYjsUpdate,
+    sheets: stripWorkbookCommentAnchorsFromYjsUpdate,
+    whiteboard: stripWhiteboardCommentAnchorsFromYjsUpdate,
+  }[kind];
   try {
     return strip(bytes);
   } catch {

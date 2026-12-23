@@ -13,12 +13,15 @@ const strokes: Record<DocKind, string> = {
   doc: "stroke-kind-doc",
   slides: "stroke-kind-slides",
   sheets: "stroke-kind-sheets",
+  // Never listed yet (`desktopDocKinds`): it borrows a doc's neutral colours.
+  whiteboard: "stroke-kind-doc",
 };
 
 const tiles: Record<DocKind, string> = {
   doc: "bg-kind-doc-tile",
   slides: "bg-kind-slides-tile",
   sheets: "bg-kind-sheets-tile",
+  whiteboard: "bg-kind-doc-tile",
 };
 
 /** The Space mark: two stacked layers. */

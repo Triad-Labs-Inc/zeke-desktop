@@ -37,6 +37,7 @@ describe("the doc kinds a client can open", () => {
     expect(parseDocKinds(["sheets,doc"])).toEqual(["doc", "sheets"]);
     expect(parseDocKinds(["slides,slides"])).toEqual(["slides"]);
     expect(parseDocKinds(["doc,slides,sheets"])).toEqual(["doc", "slides", "sheets"]);
+    expect(parseDocKinds(["whiteboard,doc"])).toEqual(["doc", "whiteboard"]);
   });
 
   it("refuse an empty list, an empty entry and a kind this code does not know", () => {
@@ -72,6 +73,7 @@ describe("who may share a doc", () => {
     expect(canHaveDocAccessList({ kind: "doc", spaceId: null })).toBe(true);
     expect(canHaveDocAccessList({ kind: "slides", spaceId: null })).toBe(false);
     expect(canHaveDocAccessList({ kind: "sheets", spaceId: null })).toBe(false);
+    expect(canHaveDocAccessList({ kind: "whiteboard", spaceId: null })).toBe(false);
     expect(canHaveDocAccessList({ kind: "doc", spaceId: "space" })).toBe(false);
     expect(canHaveDocAccessList({ kind: "slides", spaceId: "space" })).toBe(false);
     expect(canHaveDocAccessList({ kind: "sheets", spaceId: "space" })).toBe(false);

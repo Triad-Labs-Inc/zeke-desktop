@@ -44,7 +44,7 @@ export const bearerMemberWithSession = (rawWorkspaceId: string) =>
   }).pipe(withoutCookies);
 
 const invalidDocKinds = new InvalidWorkspaceRequest({
-  message: `Name the doc kinds you can open once, like ?${docKindsQueryName}=doc,slides,sheets.`,
+  message: `Name the doc kinds you can open once, like ?${docKindsQueryName}=doc,slides,sheets,whiteboard.`,
 });
 
 /**

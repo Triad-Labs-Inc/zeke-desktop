@@ -55,6 +55,8 @@ export function docEditorOf(kind: DocKind | undefined, list: DocListStanding): D
       return "sheets";
     case "slides":
       return "slides";
+    case "whiteboard":
+      return "none";
   }
   // A new kind fails to compile here until it has an editor, or says it has none.
   return kind satisfies never;

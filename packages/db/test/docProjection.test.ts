@@ -355,13 +355,38 @@ describe("projecting a doc's readable copy", () => {
 
 describe("the shrink guard", () => {
   it("refuses a drop of more than 80% of a doc with ten blocks or more", () => {
-    assert.isTrue(isDocShrinkBlocked(15, 0));
-    assert.isTrue(isDocShrinkBlocked(15, 2));
-    assert.isFalse(isDocShrinkBlocked(15, 3));
-    assert.isFalse(isDocShrinkBlocked(9, 0));
-    assert.isTrue(isDocShrinkBlocked(10, 1));
-    assert.isFalse(isDocShrinkBlocked(10, 2));
+    assert.isTrue(isDocShrinkBlocked("doc", 15, 0));
+    assert.isTrue(isDocShrinkBlocked("doc", 15, 2));
+    assert.isFalse(isDocShrinkBlocked("doc", 15, 3));
+    assert.isFalse(isDocShrinkBlocked("doc", 9, 0));
+    assert.isTrue(isDocShrinkBlocked("doc", 10, 1));
+    assert.isFalse(isDocShrinkBlocked("doc", 10, 2));
+    assert.isTrue(isDocShrinkBlocked("sheets", 15, 0));
+    assert.isFalse(isDocShrinkBlocked("whiteboard", 15, 0));
   });
+
+  it.live(
+    "lets a whiteboard be cleared at once",
+    () =>
+      atLocalDatabase(
+        Effect.gen(function* () {
+          const { member, workspaceId } = yield* makeDoc("Fernhill");
+          const board = yield* createDoc(member, { title: "Ideas", kind: "whiteboard" });
+          const project = (blocks: ReadonlyArray<DocBlockInput>) =>
+            projectDocBlocks({
+              kind: "whiteboard",
+              workspaceId,
+              docId: board.id,
+              formatVersion: 1,
+              blocks,
+              editedAt: new Date(),
+            });
+          yield* project(numbered(15));
+          assert.strictEqual((yield* project([])).kind, "updated");
+        }),
+      ),
+    timeout,
+  );
 
   it.live(
     "keeps a 15-block copy that would shrink to 1 or 0, and records it once",

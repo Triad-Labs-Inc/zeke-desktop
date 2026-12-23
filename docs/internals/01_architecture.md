@@ -57,7 +57,7 @@ only the comment's id as a Yjs mark over the commented text (never over code, wh
 That gives the commenter no edit rights over the WebSocket and never rewrites the doc: the room only
 formats existing text runs.
 
-A doc can be prose, a deck or a workbook (`docs.kind`), and every kind syncs as plain Yjs updates:
+A doc can be prose, a deck, a workbook or a whiteboard (`docs.kind`), and every kind syncs as plain Yjs updates:
 there is no command protocol. The room stores the kind the Worker read from Postgres at the first
 connect and refuses any connect of another kind, so a client can never open one kind's bytes as
 another's. What the server reads _in_ the Yjs state is per kind (`apps/server/src/docs/docKindFormats.ts`):
@@ -95,6 +95,15 @@ ever sent one, a deck's image does not raise its stored format (`docImageFormatV
 80-slide deck (`denseDeck` in `packages/doc-format/test/deckFixtures.ts`) encodes to 321,750 bytes,
 21.45% of `docMaxEncodedBytes`.
 
+A whiteboard's Yjs layout is `packages/doc-format/src/whiteboardYjsLayout.ts`. An item's place is one
+`box` value, and a drag or a pen stroke is written once, when it ends: until then it is presence, in
+the cursor frame. Yjs keeps a record of every overwritten entry, so writing a drag as it moves would
+fill the board. A card holds only the ids of what it points at, never its title or text: anyone who
+may edit the board chooses the target, so its content comes from the card routes, checked for the
+person looking (see [02_auth-and-isolation.md](02_auth-and-isolation.md)), and stays out of the
+board's search copy. A realistic board fits 5,757 items in `docMaxEncodedBytes`
+(`whiteboardReading.test.ts`).
+
 The one owner-approved local-only exception is **Agentic Studio** state in the desktop app.
 Private Studio chats, runs, approvals, provider session references, and the scoped private file
 library (`library_files`, `library_file_versions`, `library_file_search_fts`) live in an
@@ -117,7 +126,9 @@ delete that cannot reach the doc's room at once leaves an ids-only `delete` job 
 so the room's bytes are still wiped. A projection that would drop more than 80% of a doc
 with ten blocks or more is refused (`shrink_blocked`) and leaves the copy as it was: a broken or
 empty read must never wipe what search and agents see. Content the doc format cannot read is
-skipped, never repaired, so the room keeps it intact for a newer client.
+skipped, never repaired, so the room keeps it intact for a newer client. Whiteboards are exempt from
+that guard, because clearing a board is one ordinary press; their reader instead refuses a board that
+holds entries when none of them reads, or under a fifth of ten or more.
 
 A publish into a Space (`spacePublishes.ts`) is the one write whose room holds state before its
 `docs` row exists. Two traps follow. The room's own first projection job finds that doc `missing`

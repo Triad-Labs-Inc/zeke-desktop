@@ -66,10 +66,7 @@ export const commentableDocsOf = (
   member: WorkspaceMember | DocAccess,
   kinds: ReadonlyArray<DocKind>,
 ) => {
-  const ofKinds = (column: SQLWrapper) => {
-    const condition = docKindCondition(kinds, column);
-    return condition === undefined ? sql`` : sql`and ${condition}`;
-  };
+  const ofKinds = (column: SQLWrapper) => sql`and ${docKindCondition(kinds, column)}`;
   return sql`(
   select ${docs.id} as id, ${docs.ownerId} as owner_id, ${docs.title} as title from ${docs}
   where ${docs.workspaceId} = ${member.workspaceId}::uuid and ${docs.ownerId} = ${member.userId}

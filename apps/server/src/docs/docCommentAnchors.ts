@@ -3,6 +3,10 @@ import { docCommentAnchorMaxBytes } from "@zeke/shared/docRules";
 import { applyCommentMarkToYDoc } from "@zeke/doc-format";
 import { applyDeckCommentAnchorToYDoc, type DeckCommentAnchorBytes } from "@zeke/doc-format/deck";
 import {
+  applyWhiteboardCommentAnchorToYDoc,
+  type WhiteboardCommentPlace,
+} from "@zeke/doc-format/whiteboard";
+import {
   applyWorkbookCommentAnchorToYDoc,
   type WorkbookCommentAnchorCells,
 } from "@zeke/doc-format/workbook";
@@ -38,11 +42,12 @@ export interface DocTextCommentMark {
 
 /**
  * Another kind's anchor, tagged with its `kind`: a deck's slide, object or
- * text range, or a workbook's cell or range.
+ * text range, a workbook's cell or range, or a whiteboard's item or spot.
  */
 export type DocKindCommentAnchor =
   | ({ readonly kind: "slide" } & DeckCommentAnchorBytes)
-  | ({ readonly kind: "cell" } & WorkbookCommentAnchorCells);
+  | ({ readonly kind: "cell" } & WorkbookCommentAnchorCells)
+  | { readonly kind: "board"; readonly place: WhiteboardCommentPlace };
 
 export interface DocKindCommentMark {
   readonly anchor: DocKindCommentAnchor;
@@ -176,6 +181,29 @@ export const cellCommentAnchors: DocKindCommentAnchors = {
     const { kind: _kind, ...anchor } = mark.anchor;
     return applyWorkbookCommentAnchorToYDoc(ydoc, anchor, commentId);
   },
+};
+
+const readBoardCommentAnchor: ReadCommentAnchor = (anchor) => {
+  if (!("kind" in anchor) || anchor.kind !== "board") return "other-kind";
+  // The wire schema already took exactly one of the two.
+  if (anchor.itemId !== undefined) {
+    return { anchor: { kind: "board", place: { itemId: anchor.itemId } } };
+  }
+  return anchor.point === undefined
+    ? "invalid"
+    : { anchor: { kind: "board", place: anchor.point } };
+};
+
+/**
+ * A whiteboard: an item, or a spot on the board. The room checks the item
+ * against the board itself (`applyWhiteboardCommentAnchorToYDoc`).
+ */
+export const boardCommentAnchors: DocKindCommentAnchors = {
+  read: readBoardCommentAnchor,
+  apply: (ydoc, mark, commentId) =>
+    isTextMark(mark) || mark.anchor.kind !== "board"
+      ? null
+      : applyWhiteboardCommentAnchorToYDoc(ydoc, mark.anchor.place, commentId),
 };
 
 /**

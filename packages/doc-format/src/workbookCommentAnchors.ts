@@ -7,6 +7,7 @@ import {
   workbookRootNames,
 } from "./workbookYjsLayout.ts";
 import { readLiveSheetIds } from "./workbookYjsRead.ts";
+import { stripRootFromYjsUpdate, type YjsRootKind } from "./yjsRootStrip.ts";
 
 /**
  * Where a Space workbook's comments stand. A comment's text, author,
@@ -196,10 +197,6 @@ export const workbookCommentAnchorsChangedBy = (transaction: Y.Transaction): boo
   return false;
 };
 
-/** A copy of `value` to put in another document: a Yjs type cloned, any other value as it is. */
-const copyOf = (value: unknown): unknown =>
-  value instanceof Y.AbstractType ? value.clone() : value;
-
 type WorkbookRootName = (typeof workbookRootNames)[keyof typeof workbookRootNames];
 
 /**
@@ -207,7 +204,7 @@ type WorkbookRootName = (typeof workbookRootNames)[keyof typeof workbookRootName
  * left out. Exhaustive, so a new root in `workbookRootNames` fails to compile
  * until it says which.
  */
-const workbookRootKinds: Readonly<Record<WorkbookRootName, "map" | "array" | "strip">> = {
+const workbookRootKinds: Readonly<Record<WorkbookRootName, YjsRootKind>> = {
   [workbookRootNames.meta]: "map",
   [workbookRootNames.sheetOrder]: "array",
   [workbookRootNames.charts]: "map",
@@ -220,7 +217,7 @@ const isWorkbookRootName = (name: string): name is WorkbookRootName =>
   Object.hasOwn(workbookRootKinds, name);
 
 /** How the stripper handles the root `name`: sheet roots are maps; `undefined` for a root the layout does not write. */
-const workbookRootKindOf = (name: string): "map" | "array" | "strip" | undefined =>
+const workbookRootKindOf = (name: string): YjsRootKind | undefined =>
   isWorkbookRootName(name)
     ? workbookRootKinds[name]
     : isWorkbookSheetRootName(name)
@@ -234,51 +231,7 @@ const workbookRootKindOf = (name: string): "map" | "array" | "strip" | undefined
  * sheet (a deleted one's marker too), cell entry (one of a property this
  * code does not know too), chart, named range and format marker is kept.
  *
- * Deleting a Y.Map entry still leaves its key (the comment's id) in the
- * encoded state, so a state that holds the `commentAnchors` map at all is
- * rebuilt in a fresh `Y.Doc` from the workbook's own roots; one that never
- * held it is answered as it is. Answers the whole state
- * (`Y.encodeStateAsUpdate`); throws on bytes a `Y.Doc` cannot apply, that
- * are not a whole state, or that hold a root the workbook layout does not
- * write.
+ * Answers the whole state; throws as {@link stripRootFromYjsUpdate} does.
  */
-export const stripWorkbookCommentAnchorsFromYjsUpdate = (update: Uint8Array): Uint8Array => {
-  const source = new Y.Doc();
-  try {
-    Y.applyUpdate(source, update);
-    // An anchor waiting on what it builds on is not in `share` yet, so an
-    // incomplete update is refused before the check for anchors.
-    if (source.store.pendingStructs !== null || source.store.pendingDs !== null) {
-      throw new Error("Not a whole workbook state.");
-    }
-    if (!source.share.has(workbookCommentAnchorsRootName)) return update;
-    const names = [...source.share.keys()];
-    const kinds = names.map((name) => {
-      const kind = workbookRootKindOf(name);
-      if (kind === undefined) throw new Error("Not a workbook state.");
-      return { name, kind };
-    });
-    const target = new Y.Doc();
-    try {
-      target.transact(() => {
-        for (const { name, kind } of kinds) {
-          if (kind === "strip") continue;
-          if (kind === "array") {
-            const items = source.getArray<unknown>(name).toArray();
-            target.getArray<unknown>(name).insert(0, items.map(copyOf));
-            continue;
-          }
-          const to = target.getMap<unknown>(name);
-          for (const [key, value] of source.getMap<unknown>(name).entries()) {
-            to.set(key, copyOf(value));
-          }
-        }
-      });
-      return Y.encodeStateAsUpdate(target);
-    } finally {
-      target.destroy();
-    }
-  } finally {
-    source.destroy();
-  }
-};
+export const stripWorkbookCommentAnchorsFromYjsUpdate = (update: Uint8Array): Uint8Array =>
+  stripRootFromYjsUpdate(update, workbookCommentAnchorsRootName, workbookRootKindOf, "workbook");

@@ -20,6 +20,14 @@ import {
   stripDeckCommentAnchorsFromYjsUpdate,
 } from "@zeke/doc-format/deck";
 import {
+  collectWhiteboardImageIdsFromYjsUpdate,
+  extractWhiteboardBlocks,
+  inspectWhiteboardUpdateFormat,
+  readWhiteboardFromYDoc,
+  rewriteWhiteboardImageIdsInYjsUpdate,
+  stripWhiteboardCommentAnchorsFromYjsUpdate,
+} from "@zeke/doc-format/whiteboard";
+import {
   extractWorkbookBlocks,
   inspectWorkbookUpdateFormat,
   readWorkbookFromYDoc,
@@ -29,6 +37,7 @@ import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import type * as Y from "yjs";
 import {
+  boardCommentAnchors,
   cellCommentAnchors,
   type DocKindCommentAnchors,
   slideCommentAnchors,
@@ -85,10 +94,10 @@ export const inspectPlainYjsUpdate = (update: Uint8Array): YjsUpdateFormat | nul
 
 /**
  * The blocks `read` finds in a whole state, or `null` when the state does
- * not apply or `read` throws.
+ * not apply, `read` throws, or `read` says it does not read.
  */
 const readBlocksWith =
-  (read: (ydoc: Y.Doc) => ReadonlyArray<DocBlockInput>) =>
+  (read: (ydoc: Y.Doc) => ReadonlyArray<DocBlockInput> | null) =>
   (update: Uint8Array): ReadonlyArray<DocBlockInput> | null => {
     let ydoc: Y.Doc | undefined;
     try {
@@ -161,10 +170,27 @@ const deckFormat: DocKindFormat = {
   rewriteImageIds: rewriteDeckImageIdsInYjsUpdate,
 };
 
+/**
+ * A whiteboard: plain Yjs in the whiteboard layout, its items' text read
+ * for search, with its pictures' doc images, and comments anchored on an
+ * item or a spot (`whiteboardCommentAnchors.ts` in `@zeke/doc-format`),
+ * which a copy leaves out.
+ */
+const whiteboardFormat: DocKindFormat = {
+  ...formatlessKind,
+  inspectUpdate: inspectWhiteboardUpdateFormat,
+  readBlocks: readBlocksWith((ydoc) => extractWhiteboardBlocks(readWhiteboardFromYDoc(ydoc))),
+  commentAnchors: boardCommentAnchors,
+  stripCommentAnchors: stripWhiteboardCommentAnchorsFromYjsUpdate,
+  collectImageIds: collectWhiteboardImageIdsFromYjsUpdate,
+  rewriteImageIds: rewriteWhiteboardImageIdsInYjsUpdate,
+};
+
 export const docKindFormats: Readonly<Record<DocKind, DocKindFormat>> = {
   doc: proseFormat,
   slides: deckFormat,
   sheets: workbookFormat,
+  whiteboard: whiteboardFormat,
 };
 
 /** The steps for `kind` ({@link docKindFormats}). */
