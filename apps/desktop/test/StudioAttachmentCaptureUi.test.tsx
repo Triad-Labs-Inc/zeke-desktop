@@ -127,6 +127,9 @@ const makeAttachmentBatch = (offset: number, count: number): ReadonlyArray<Studi
     };
   });
 
+/** Stands in for layout: the conversation is as tall as its file chips. */
+const contentHeight = () => screen.queryAllByRole("button", { name: /^Preview / }).length * 100;
+
 describe("Studio attachment picker, captured files bar, and Start new chat with file UI", () => {
   it("attaches files from composer, allows removing chips, and submits attachments with startStudioRun", async () => {
     const user = userEvent.setup();
@@ -855,6 +858,33 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
 
   it("shows the first few of a long file list until asked for the rest", async () => {
     const user = userEvent.setup();
+    const resizeCallbacks = new Set<() => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly #callback: ResizeObserverCallback;
+        #notify: (() => void) | undefined;
+        constructor(callback: ResizeObserverCallback) {
+          this.#callback = callback;
+        }
+        observe(target: Element) {
+          // Only the conversation's own content, which grows and shrinks with its lists.
+          if (target.parentElement?.dataset["studioScrollViewport"] === undefined) {
+            return;
+          }
+          target.getBoundingClientRect = () => new DOMRect(0, 0, 0, contentHeight());
+          this.#notify = () => this.#callback([], this);
+          resizeCallbacks.add(this.#notify);
+        }
+        unobserve() {}
+        disconnect() {
+          if (this.#notify !== undefined) {
+            resizeCallbacks.delete(this.#notify);
+          }
+        }
+      },
+    );
+    const resize = () => act(() => resizeCallbacks.forEach((notify) => notify()));
     const chat = makeChat("chat-1", "Clone and run");
     const files = Array.from({ length: 40 }, (_, index) =>
       makeLibraryFile({
@@ -915,7 +945,7 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
     studioStore.getState().actions.setScope(scopeA);
     studioStore.getState().actions.setVisible(true);
     await studioStore.getState().actions.selectChat(chat.chatId);
-    render(<StudioPage />);
+    const { container } = render(<StudioPage />);
 
     const cards = await screen.findByRole("list", { name: "Files from this turn" });
     const bar = screen.getByRole("region", { name: "Conversation files" });
@@ -923,12 +953,28 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
     expect(within(cards).getAllByRole("listitem")).toHaveLength(6);
     expect(chips()).toHaveLength(6);
 
+    // At the end of a conversation taller than the viewport.
+    const viewport = container.querySelector<HTMLDivElement>("[data-studio-scroll-viewport]")!;
+    Object.defineProperty(viewport, "clientHeight", { value: 400 });
+    Object.defineProperty(viewport, "scrollHeight", { get: contentHeight });
+    expect(resizeCallbacks.size).toBe(1);
+    resize();
+    viewport.scrollTop = 200;
+    fireEvent.scroll(viewport);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+
+    // Opening the list leaves the person at its start.
     await user.click(within(bar).getByRole("button", { name: "Show 34 more files" }));
     expect(chips()).toHaveLength(40);
-    // Following the conversation would have scrolled past the list just opened.
+    resize();
+    expect(viewport.scrollTop).toBe(200);
     expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+
+    // Closing it brings the end back into view, so the conversation is followed again.
     await user.click(within(bar).getByRole("button", { name: "Show fewer files" }));
     expect(chips()).toHaveLength(6);
+    resize();
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
 
     await user.click(screen.getAllByRole("button", { name: "Show 34 more files" })[0]!);
     expect(within(cards).getAllByRole("listitem")).toHaveLength(40);
