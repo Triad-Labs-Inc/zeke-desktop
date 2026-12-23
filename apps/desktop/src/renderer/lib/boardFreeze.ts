@@ -16,6 +16,9 @@ import type {
 } from "../../studioPrivateCopyIpc.ts";
 import type { BoardCardAnswer, BoardCardPart, WhiteboardZekeApi } from "../../whiteboardIpc.ts";
 import {
+  boardCardKinds,
+  boardCardMaxParts,
+  type BoardCardNames,
   cardsPerRequest,
   type DrawSlide,
   hasParts,
@@ -23,11 +26,10 @@ import {
   type Part,
   partKeyOf,
   partOf,
-  partsPerRequest,
   plainBodyOf,
   sourceOf,
-} from "./boardCards.ts";
-import { type BoardCardNames, boardCardKinds, boardCardOf } from "./boardCardWords.ts";
+} from "@zeke/board-editor/cardContents";
+import { boardCardOf } from "./boardCardWords.ts";
 
 /**
  * What a whiteboard's cards show this person at this moment, for a private
@@ -159,7 +161,7 @@ export const freezeBoardCards = async (
     const source = sources.get(key);
     if (source === undefined || source.kind === "message" || source.kind === "doc") return bodies;
     const { kind, docId } = source;
-    for (const batch of batchesOf([...parts], partsPerRequest)) {
+    for (const batch of batchesOf([...parts], boardCardMaxParts)) {
       signal.throwIfAborted();
       const of = { ...place, viewId, docId, parts: batch.map(([, part]) => part) };
       const answer = await zeke

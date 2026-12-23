@@ -41,6 +41,9 @@ export interface ColorTokens {
   /** A sheets file's mark and its soft tile. */
   readonly sheets: string;
   readonly sheetsSurface: string;
+  /** A whiteboard's mark and its soft tile. */
+  readonly whiteboard: string;
+  readonly whiteboardSurface: string;
   /** The slate `EXT` pill on a row shared with another company. */
   readonly externalInk: string;
   readonly externalSurface: string;
@@ -79,6 +82,8 @@ export const lightColors: ColorTokens = {
   slidesSurface: "rgba(194, 96, 63, 0.14)",
   sheets: "#6E8B6A",
   sheetsSurface: "rgba(110, 139, 106, 0.14)",
+  whiteboard: "#8A6A1F",
+  whiteboardSurface: "#FBEDC8",
   externalInk: "#4B5E82",
   externalSurface: "#E5ECF7",
   dockSurface: "rgba(255, 255, 255, 0.94)",
@@ -121,6 +126,8 @@ export const darkColors: ColorTokens = {
   slidesSurface: "rgba(217, 121, 90, 0.16)",
   sheets: "#8FAE8A",
   sheetsSurface: "rgba(143, 174, 138, 0.16)",
+  whiteboard: "#D9B45A",
+  whiteboardSurface: "rgba(217, 180, 90, 0.18)",
   externalInk: "#9CB0D4",
   externalSurface: "#252C3A",
   dockSurface: "rgba(34, 33, 31, 0.94)",

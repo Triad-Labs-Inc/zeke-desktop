@@ -118,6 +118,11 @@ trusted.
   asked again. A doc that was never on the list (shared a moment ago) is asked for instead. A
   notice that channels changed names none, and the channel list lacks public channels someone reads
   without joining, so main then forgets every message card, and the window those off the screen.
+  On the phone the native side does what main and the window do, for one open board, and its page
+  holds only what is drawn of the cards near the screen: it can ask for none, and a card that must go
+  is taken out of it by the next message
+  ([boardCardsLink.ts](../../apps/mobile/src/state/boardCardsLink.ts)). A deck's pictures for a card
+  bypass the phone's memory of doc images, which would keep them after the person lost the deck.
 - A private copy of a whiteboard in Studio freezes what its cards show, so it outlives the original
   and the person's access to it; the confirmation says so. Only that person's own answers at that
   moment are kept: the window asks the server for every card again, the cards last, so access lost
@@ -132,10 +137,10 @@ trusted.
   that does not read is refused (`onlyKnown` in
   [docKindFormats.ts](../../apps/server/src/docs/docKindFormats.ts)). A new field on a board's items
   must be known to that reader, or publishing drops it.
-- A client names the kinds it can open (`?kinds=`, `parseDocKinds`): desktop every kind
-  (`apps/desktop/src/desktopDocKinds.ts`), mobile all but whiteboards
-  (`apps/mobile/src/lib/docKindsRoutes.ts`). A server that does not know a kind refuses the whole
-  request, so the server must be live before a desktop build that asks for a new one. Without it —
+- A client names the kinds it can open (`?kinds=`, `parseDocKinds`): desktop
+  (`apps/desktop/src/desktopDocKinds.ts`) and mobile (`apps/mobile/src/lib/docKindsRoutes.ts`) both
+  every kind. A server that does not know a kind refuses the whole request, so the server must be
+  live before a desktop or mobile build that asks for a new one. Without it —
   older desktop and mobile builds — lists, search, open-by-id (every doc route), and the doc room's
   connect answer prose docs only, and any other kind is the same not-found as a doc they cannot see.
   A prose doc in a Space lists as shared there, and its "Make private" works as before. The Inbox's

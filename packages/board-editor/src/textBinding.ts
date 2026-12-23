@@ -38,6 +38,11 @@ export interface TextBindingOptions {
   readonly allows: (next: string, current: string) => boolean;
   /** The text field shows something else now. */
   readonly onChange: () => void;
+  /**
+   * Writes what is composed as it is composed. A phone's keyboard composes
+   * every word, and the phone may take the page away in the middle of one.
+   */
+  readonly writesComposing?: boolean;
 }
 
 /**
@@ -47,7 +52,7 @@ export interface TextBindingOptions {
  *
  * While an input method composes (Japanese, an accent, dictation) the
  * field is the input method's: changing it would end the composition. So
- * nothing is written and others' edits wait. When it ends, what was
+ * nothing is written (but see `writesComposing`) and others' edits wait. When it ends, what was
  * composed goes in where its place is by then.
  */
 export class TextBinding {
@@ -85,8 +90,9 @@ export class TextBinding {
   }
 
   readonly #onInput = () => {
-    const { onChange } = this.#options;
-    if (!this.#composing) this.#write();
+    const { onChange, writesComposing } = this.#options;
+    // Once others changed the text meanwhile, what is composed waits for its place.
+    if (!this.#composing || (writesComposing === true && this.#places === null)) this.#write();
     onChange();
   };
 

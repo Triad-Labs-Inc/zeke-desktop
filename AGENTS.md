@@ -90,13 +90,13 @@ Most code changes do not need a documentation change. Agents can read the code.
 ## Where code lives
 
 - `apps/desktop`: Electron app (`src/main` Effect services + disposable `node:sqlite` cache + authoritative Studio SQLite store + IronCalc WASM worker, `src/preload` IPC bridge, `src/renderer` plain React + Tailwind + UI SDK including Docs/Slides/Sheets/Studio, `src/runner` multi-harness agent utility process, `src/studio` shared plain-Node helpers).
-- `apps/mobile`: Expo iOS & Android app (`app/` Expo Router screens, `src/lib` plain-TypeScript client + `expo-sqlite` cache + mobile formula engine, `src/state` session controllers, `editor-web/` offline-bundled prose doc WebView). It imports only Effect-free `@zeke/shared/<module>` subpaths (`.oxlintrc.json` enforces it) and keeps session tokens in OS secure storage (`expo-secure-store`) only.
+- `apps/mobile`: Expo iOS & Android app (`app/` Expo Router screens, `src/lib` plain-TypeScript client + `expo-sqlite` cache + mobile formula engine, `src/state` session controllers, `editor-web/` offline-bundled WebView pages for prose docs and whiteboards). It imports only Effect-free `@zeke/shared/<module>` subpaths (`.oxlintrc.json` enforces it) and keeps session tokens in OS secure storage (`expo-secure-store`) only.
 - `apps/server`: Cloudflare Worker (`Server.ts`), Better Auth, Durable Object workspace `Room`s and per-document `DocRoom`s, R2 message files/doc images/custom emoji & releases, Cloudflare Queues (Slack live/history, mobile pushes, doc projections), PostHog email invites, APNs/FCM pushes, Universal Links & Android App Links, and the Zeke Sync Slack bridge.
 - `packages/db`: Drizzle schema, migrations, and all Postgres operations (tables stay private; subpath `@zeke/db/testing` is test-only).
 - `packages/shared`: Effect `Schema` wire contracts and pure Effect-free helpers (`lowercase` filenames) safe for the renderer and mobile bundles.
 - `packages/doc-format`: Effect-free, ES2022 shared Yjs + Tiptap document format for prose docs, decks (Slides), and workbooks (Sheets).
 - `packages/doc-editor`: Effect-free shared Tiptap prose editor UI (plain React, zero third-party UI libraries) mounted in both desktop and the mobile WebView.
-- `packages/board-editor`: Effect-free whiteboard canvas and tools (plain React and a 2D canvas, zero third-party UI libraries); its host brings syncing, presence, the header, and uploads.
+- `packages/board-editor`: Effect-free whiteboard canvas and tools (plain React and a 2D canvas, zero third-party UI libraries); mounted in both desktop and a mobile WebView; its host brings syncing, presence, the header, and uploads. Its `cardContents` decides what a board's cards ask for, show and let go of on desktop and phone, and runs on Hermes too (ES2022, no DOM).
 - `packages/doc-sync`: Effect-free, ES2022 Yjs binary sync state machine shared by desktop main and mobile.
 - `alchemy.run.ts`: The Alchemy Stack declaring every Cloudflare and PlanetScale resource.
 

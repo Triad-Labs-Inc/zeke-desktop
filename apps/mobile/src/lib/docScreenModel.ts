@@ -113,6 +113,16 @@ export const docPlaceOf = (doc: Doc | DocDetails): string =>
         ? "Shared"
         : `Shared by ${doc.ownerName}`;
 
+/** Where a whiteboard lives, for the line under its title: its Space's name, else nothing. */
+export const boardPlaceLabel = (
+  doc: Pick<Doc, "spaceId"> | undefined,
+  spaces: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+): string => spaces.find((space) => space.id === doc?.spaceId)?.name ?? "";
+
+/** "2 here": everyone on a whiteboard, the person among them; `null` while they are alone. */
+export const boardHereLabel = (others: ReadonlyArray<unknown>): string | null =>
+  others.length === 0 ? null : `${others.length + 1} here`;
+
 /**
  * A title as the server stores it (`normalizeDocTitle`): trimmed, and
  * empty allowed (shown as "Untitled"); `undefined` when it is the same,
@@ -174,6 +184,10 @@ export const docTooLargeNotice = "This doc is too large to edit";
 export const docUnsupportedNotice =
   "This doc uses a newer format than this version of Zeke knows. You can read it; update Zeke to edit it.";
 
+/** The same for a document of `kind`. */
+export const docUnsupportedNoticeOf = (kind: DocKind): string =>
+  kind === "doc" ? docUnsupportedNotice : docUnsupportedNotice.replace("doc", docKindNounOf(kind));
+
 /**
  * What the top of the doc says now, if anything: edits the room refuses
  * first, with "Save as a copy" (as the desktop's `rescueWhyOf`), then the
@@ -212,7 +226,7 @@ export const docNoticeOf = (
   return state?.unsupportedFormat === true
     ? {
         tone: "quiet",
-        text: kind === "doc" ? docUnsupportedNotice : docUnsupportedNotice.replace("doc", noun),
+        text: docUnsupportedNoticeOf(kind),
         rescue: false,
       }
     : null;

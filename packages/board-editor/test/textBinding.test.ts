@@ -11,7 +11,7 @@ import { boardWith, copyOf, filledBoard, measure, openBoard, sticky } from "./he
 /** A sticky being typed in, on this copy, with someone else's copy of the board beside it. */
 const typingIn = (
   text: string,
-  options: { readonly isFull?: boolean; readonly ydoc?: Y.Doc } = {},
+  options: { readonly isFull?: boolean; readonly ydoc?: Y.Doc; readonly isPhone?: boolean } = {},
 ) => {
   const ydoc = options.ydoc ?? boardWith([sticky("a", 0, 0, { text })]);
   const { other, sync } = copyOf(ydoc);
@@ -35,6 +35,7 @@ const typingIn = (
     edit: (write) => edits.type("a", write),
     allows: (next, current) => edits.allowsText(next, current),
     onChange: () => undefined,
+    writesComposing: options.isPhone === true,
   });
   return {
     board,
@@ -129,6 +130,32 @@ describe("typing in an item", () => {
     they((text) => text.insert(3, "__"));
     compose("end");
     expect(mine.toJSON()).toBe("aX__f");
+  });
+
+  it("writes each word of a phone's keyboard as it is composed, and none twice", () => {
+    const { field, mine, type, compose } = typingIn("I am ", { isPhone: true });
+    compose("start");
+    type("he", 5);
+    expect(mine.toJSON()).toBe("I am he");
+    type("here", 5, 7);
+    expect(mine.toJSON()).toBe("I am here");
+    compose("end");
+    field.dispatchEvent(new Event("input"));
+    expect(mine.toJSON()).toBe("I am here");
+    expect(field.value).toBe("I am here");
+  });
+
+  it("holds a phone's composition back once someone else types, and then puts it in its place", () => {
+    const { field, mine, type, compose, they } = typingIn("one two", { isPhone: true });
+    compose("start");
+    type("!", 7);
+    they((text) => text.insert(0, "Say: "));
+    expect(field.value).toBe("one two!");
+    type("!?", 7, 8);
+    expect(mine.toJSON()).toBe("Say: one two!");
+    compose("end");
+    expect(mine.toJSON()).toBe("Say: one two!?");
+    expect(field.value).toBe("Say: one two!?");
   });
 
   it("writes nothing of a composition whose item was deleted", () => {

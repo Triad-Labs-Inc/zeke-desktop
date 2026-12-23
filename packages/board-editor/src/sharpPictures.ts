@@ -23,6 +23,12 @@ export const drawnWidth = (pixels: number): number => {
 };
 
 /**
+ * Whether the page runs on Android, whose emulator loses what was painted around a picture that
+ * comes from another canvas on the GPU: there these are kept in memory.
+ */
+const isAndroid = () => /Android/.test(navigator.userAgent);
+
+/**
  * Pictures made of lines (a deck's slide), drawn once at the size they show
  * and then only copied: drawing fifty slides anew for each frame of a pan
  * would be slow. One is drawn per frame; until its turn a picture shows as
@@ -102,7 +108,7 @@ export class SharpPictures {
     const canvas = document.createElement("canvas");
     canvas.width = width;
     canvas.height = Math.max(1, Math.round((width * picture.height) / picture.width));
-    const context = canvas.getContext("2d");
+    const context = canvas.getContext("2d", { willReadFrequently: isAndroid() });
     if (context === null) return undefined;
     context.drawImage(picture.image, 0, 0, canvas.width, canvas.height);
     const drawn = { canvas, drawing: this.#drawing, widest, widestBefore };

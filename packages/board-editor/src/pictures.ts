@@ -18,9 +18,9 @@ export interface BoardPictureHost {
   readonly resolve: (assetId: string) => Promise<string>;
   /**
    * Stores a picture someone picked, dropped or pasted. `null` when it was
-   * refused, once the host has said why.
+   * refused, once the host has said why. Without it none can be added.
    */
-  readonly upload: (file: File) => Promise<BoardUploadedPicture | null>;
+  readonly upload?: (file: File) => Promise<BoardUploadedPicture | null>;
 }
 
 export type PictureState =

@@ -11,7 +11,7 @@ import {
 } from "@zeke/shared/whiteboard";
 import type { WhiteboardCommentPlace } from "@zeke/doc-format/whiteboardEditing";
 import type * as Y from "yjs";
-import { type BoardChange, BoardModel } from "./boardModel.ts";
+import { type BoardChange, type BoardEntry, BoardModel } from "./boardModel.ts";
 import { BoardEdits, boardRefusals } from "./boardEdits.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
 import {
@@ -55,7 +55,7 @@ import {
   type PointerInput,
   ResizeGesture,
 } from "./gestures.ts";
-import { itemAt } from "./hitTesting.ts";
+import { fingerReach, itemAt } from "./hitTesting.ts";
 import { LocalCursor, type LocalPlace } from "./localCursor.ts";
 import { type BoardUploadedPicture, newPictureBox } from "./pictures.ts";
 import { type Placement, placementOf, type Shift } from "./placement.ts";
@@ -66,14 +66,17 @@ import { headingSize, type MeasureText } from "./textLayout.ts";
 import { type BoardTool, fontSizes, newItemSizes } from "./tools.ts";
 import {
   type BoardView,
+  type FitMargin,
   pannedBy,
   type ScreenSize,
   toBoard,
+  thrownView,
   toScreen,
   viewCentredOn,
   type ViewAnimation,
   viewDuring,
   viewRevealing,
+  viewForWriting,
   viewShowing,
   visibleBounds,
   zoomedTo,
@@ -124,6 +127,13 @@ export interface BoardControllerOptions {
   readonly now?: () => number;
 }
 
+/** What a phone's controls leave of the board, in screen pixels. */
+export interface PhoneRoom {
+  readonly around: FitMargin;
+  /** The height of the bar over the keyboard while text is typed. */
+  readonly writingBar: number;
+}
+
 export const boardNotices = {
   pictureElsewhere: "Pictures stay with their board. Add the picture here to use it.",
   readOnlyFormat: "This board was made with a newer version of Zeke. Update Zeke to edit it.",
@@ -132,6 +142,7 @@ export const boardNotices = {
 const noticeMs = 6_000;
 /** How near a corner or an arrow's end the pointer takes hold of it, in screen pixels. */
 const handleReach = 10;
+const fingerHandleReach = 22;
 /** An item smaller than this on the screen has no handles: they would leave no place to drag it by. */
 const smallestHandled = 28;
 const nudgeStep = 4;
@@ -181,6 +192,10 @@ export class BoardController {
   /** Whether the person moved the view; until then the board opens showing everything. */
   #hasMovedView = false;
   #hasShownItems = false;
+  /** What the phone's controls cover; `null` in a window. */
+  #phone: PhoneRoom | null = null;
+  /** On a phone, the view before the text field opened, which returns when it closes; `null` once the person moved it. */
+  #writing: { readonly before: BoardView } | null = null;
   #allowed: boolean;
   #theme: BoardThemeName = "light";
   #reducedMotion = false;
@@ -322,6 +337,14 @@ export class BoardController {
     return this.#theme;
   }
 
+  get isPhone(): boolean {
+    return this.#phone !== null;
+  }
+
+  get tool(): BoardTool {
+    return this.#tool;
+  }
+
   get selected(): ReadonlySet<string> {
     return this.#selected;
   }
@@ -450,6 +473,13 @@ export class BoardController {
     this.#onRedraw(carried || this.people.shifts().length > 0);
   }
 
+  /** Lays the board out for a phone. What is typed in comes into view, above the keyboard. */
+  setPhone(room: PhoneRoom | null): void {
+    this.#phone = room;
+    if (!this.#hasMovedView) this.#hasShownItems = false;
+    this.#openView();
+  }
+
   setLook(look: WhiteboardLook): void {
     this.edits.setLook(look);
   }
@@ -458,11 +488,46 @@ export class BoardController {
 
   setSize(size: ScreenSize): void {
     if (size.width === this.#size.width && size.height === this.#size.height) return;
+    const before = this.#size;
     this.#size = size;
     // The list of comments may open beside the board a moment after it did.
     if (!this.#hasMovedView) this.#hasShownItems = false;
     this.#openView();
+    if (this.#writing !== null) this.#showWriting();
+    else if (this.#phone !== null && this.#hasMovedView && size.width !== before.width) {
+      // Turned: what was in the middle stays there. A keyboard changes the height alone.
+      const { x, y, zoom } = this.#view;
+      const [dx, dy] = [before.width - size.width, before.height - size.height];
+      this.#animation = null;
+      this.#applyView({ x: x + dx / 2 / zoom, y: y + dy / 2 / zoom, zoom });
+    }
     this.#onRedraw(true);
+  }
+
+  #showing(): BoardView {
+    return viewShowing(this.model.boundsOf(), this.#size, this.#phone?.around);
+  }
+
+  /** Where the person left the view: not where it is while they type, or on its way. */
+  get restingView(): BoardView {
+    return this.#writing?.before ?? this.#animation?.to ?? this.#view;
+  }
+
+  #showWriting() {
+    const id = this.#editing?.id;
+    const entry = id === undefined ? undefined : this.model.get(id);
+    if (entry === undefined || this.#phone === null || this.#size.width === 0) return;
+    const { writingBar } = this.#phone;
+    const area = { width: this.#size.width, height: this.#size.height - writingBar };
+    // A frame's text is its name, over its top left corner.
+    const { left, top, right } = entry.bounds;
+    const bounds =
+      entry.item.type === "frame"
+        ? { left, top: top - 40, right: Math.min(right, left + 200), bottom: top }
+        : entry.bounds;
+    const next = viewForWriting(bounds, area);
+    const shown = this.#animation?.to ?? this.#view;
+    if (next.x !== shown.x || next.y !== shown.y || next.zoom !== shown.zoom) this.#glideTo(next);
   }
 
   /** Shows everything once the board has a size and items, and again in a new size until the person moves the view. */
@@ -470,7 +535,7 @@ export class BoardController {
     if (this.#hasMovedView || this.#hasShownItems) return;
     if (this.#size.width === 0 || this.#size.height === 0) return;
     this.#hasShownItems = this.model.size > 0;
-    this.#applyView(viewShowing(this.model.boundsOf(), this.#size));
+    this.#applyView(this.#showing());
   }
 
   #applyView(view: BoardView) {
@@ -483,11 +548,25 @@ export class BoardController {
   setView(view: BoardView): void {
     this.#hasMovedView = true;
     this.#animation = null;
+    this.#writing = null;
     this.#applyView(view);
   }
 
   panBy(dx: number, dy: number): void {
     this.setView(pannedBy(this.#view, dx, dy));
+  }
+
+  /** A finger let go while it moved the view, which goes on a little: `vx` and `vy` in screen pixels a millisecond. */
+  throwView(vx: number, vy: number): void {
+    const thrown = this.#reducedMotion ? null : thrownView(this.#view, vx, vy);
+    if (thrown === null) return;
+    this.#animation = { ...thrown, from: this.#view, startedAt: this.#now() };
+    this.#onRedraw(true);
+  }
+
+  /** A finger landed: the view stands still under it, unless it makes room for what is typed. */
+  holdView(): void {
+    if (this.#writing === null) this.#animation = null;
   }
 
   /** Zooms by `factor`, the board under the screen point `at` staying; the middle by default. */
@@ -500,7 +579,8 @@ export class BoardController {
   }
 
   showEverything(): void {
-    this.#glideTo(viewShowing(this.model.boundsOf(), this.#size));
+    this.#writing = null;
+    this.#glideTo(this.#showing());
   }
 
   /** Brings someone else's place to the middle; `false` when they are nowhere on the board. */
@@ -549,7 +629,8 @@ export class BoardController {
   #glideTo(view: BoardView) {
     this.#hasMovedView = true;
     if (this.#reducedMotion) {
-      this.setView(view);
+      this.#animation = null;
+      this.#applyView(view);
       return;
     }
     this.#animation = { from: this.#view, to: view, startedAt: this.#now() };
@@ -671,12 +752,30 @@ export class BoardController {
     ];
   }
 
-  #handleAt({ x, y }: PointerInput): Handle | null {
+  /** How near a handle takes hold: a finger's reach leaves a small item a middle to drag it by. */
+  #handleReach({ isFinger }: PointerInput): number {
+    if (isFinger !== true) return handleReach;
+    const bounds = this.model.boundsOf(this.#selected);
+    if (bounds === null) return handleReach;
+    const [width, height] = [bounds.right - bounds.left, bounds.bottom - bounds.top];
+    const side = Math.max(width, height) * this.#view.zoom;
+    return Math.max(handleReach, Math.min(fingerHandleReach, side / 4));
+  }
+
+  #itemUnder({ x, y, isFinger }: PointerInput): BoardEntry | null {
+    const at = toBoard(this.#view, [x, y]);
+    const lineReach = isFinger === true ? fingerReach : undefined;
+    return itemAt(this.model, at, this.#view.zoom, undefined, lineReach);
+  }
+
+  #handleAt(input: PointerInput): Handle | null {
+    const { x, y } = input;
+    const reach = this.#handleReach(input);
     let nearest: { readonly handle: Handle; readonly away: number } | null = null;
     for (const handle of this.handles()) {
       const [hx, hy] = toScreen(this.#view, handle.at);
       const away = Math.hypot(hx - x, hy - y);
-      if (away <= handleReach && (nearest === null || away < nearest.away)) {
+      if (away <= reach && (nearest === null || away < nearest.away)) {
         nearest = { handle, away };
       }
     }
@@ -691,6 +790,8 @@ export class BoardController {
     this.#hasMovedView = true;
     this.settleNudge();
     if (this.#gesture !== null) this.cancelGesture();
+    // The view must stay under the pointer.
+    this.#writing = null;
     this.stopEditing();
     this.#trackPointer(input);
     this.#gesture = pans ? new PanGesture(this.#gestureBoard, input) : this.#gestureFor(input);
@@ -721,11 +822,11 @@ export class BoardController {
         this.#commentAt(at);
         return null;
       default:
-        return this.#selectGesture(input, at);
+        return this.#selectGesture(input);
     }
   }
 
-  #selectGesture(input: PointerInput, at: WhiteboardPoint): Gesture | null {
+  #selectGesture(input: PointerInput): Gesture | null {
     const board = this.#gestureBoard;
     const handle = this.#handleAt(input);
     const [only] = this.#selected;
@@ -738,7 +839,7 @@ export class BoardController {
         return new ResizeGesture(board, input, held, handle.corner);
       }
     }
-    const hit = itemAt(this.model, at, this.#view.zoom);
+    const hit = this.#itemUnder(input);
     if (hit === null) return new MarqueeGesture(board, input);
     if (input.shift) {
       const next = new Set(this.#selected);
@@ -781,6 +882,50 @@ export class BoardController {
     if (gesture.isLive) this.#cursor.end(this.#place());
     this.#changed();
     this.#onRedraw(true);
+  }
+
+  // Fingers (`touch.ts`), which have no buttons and no Shift.
+
+  /** Whether a finger that moves off `input` takes something along, and not the view. */
+  canDragAt(input: PointerInput, isHeld = false): boolean {
+    if (!this.canEdit) return false;
+    const hit = this.#itemUnder(input);
+    // Held, it may have been taken out of the selection: then nothing is picked up.
+    if (isHeld) return hit !== null && this.#selected.has(hit.id);
+    return hit !== null || this.#handleAt(input) !== null;
+  }
+
+  /**
+   * A tap with the select tool: picks what is there, and goes into what was
+   * picked already. One that closes the text field does no more on the
+   * bare board.
+   */
+  tap(input: PointerInput): "item" | "board" | "field" {
+    const hit = this.#itemUnder(input);
+    this.settleNudge();
+    const wasEditing = this.#editing !== null;
+    this.stopEditing();
+    this.#trackPointer(input);
+    if (hit === null) {
+      this.select([]);
+      this.#placeCursor();
+      return wasEditing ? "field" : "board";
+    }
+    const isOnlyOne = this.#selected.size === 1 && this.#selected.has(hit.id);
+    if (isOnlyOne && !wasEditing) this.activate(hit.id);
+    else this.select([hit.id]);
+    this.#placeCursor();
+    return "item";
+  }
+
+  /** Takes the item at `input` into the selection, or out of it; `false` over the bare board. */
+  toggleAt(input: PointerInput): boolean {
+    const hit = this.#itemUnder(input);
+    if (hit === null) return false;
+    const next = new Set(this.#selected);
+    if (!next.delete(hit.id)) next.add(hit.id);
+    this.select(next);
+    return true;
   }
 
   pointerLeave(): void {
@@ -939,10 +1084,10 @@ export class BoardController {
     if (added === undefined) return;
     this.select([added]);
     this.editText(added, { isNew: true });
-    this.reveal(added);
+    if (this.#writing === null) this.reveal(added);
   }
 
-  addPicture(picture: BoardUploadedPicture, middle: WhiteboardPoint): void {
+  addPicture(picture: BoardUploadedPicture, middle = this.#middleOfBoard()): void {
     const ids = this.edits.add([
       { type: "picture", box: newPictureBox(picture, middle), assetId: picture.assetId },
     ]);
@@ -989,6 +1134,10 @@ export class BoardController {
     this.stopEditing();
     this.select([id]);
     this.#editing = { id, isNew: options.isNew === true };
+    if (this.#phone !== null) {
+      this.#writing = { before: this.restingView };
+      this.#showWriting();
+    }
     this.#onEditText(id);
     this.#changed();
     this.#onRedraw(true);
@@ -999,6 +1148,9 @@ export class BoardController {
     const editing = this.#editing;
     if (editing === null) return;
     this.#editing = null;
+    const writing = this.#writing;
+    this.#writing = null;
+    if (writing !== null) this.#glideTo(writing.before);
     this.#onEditText(null);
     const item = this.model.item(editing.id);
     if (item?.type === "text" && item.text.trim() === "") {
@@ -1149,6 +1301,9 @@ export class BoardController {
       }
     }
     this.#openView();
+    if (this.#writing !== null && change.items.some(({ id }) => id === this.#editing?.id)) {
+      this.#showWriting();
+    }
     this.#changed();
     this.#onRedraw(true);
   };

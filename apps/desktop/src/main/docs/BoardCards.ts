@@ -32,7 +32,7 @@ import {
   slidePartOf,
   workbookContents,
   workbookOfState,
-} from "./boardCardParts.ts";
+} from "@zeke/doc-format/whiteboardCardParts";
 import { Docs } from "./Docs.ts";
 import { validateWorkbookCalcInput, WorkbookCalc } from "./WorkbookCalc.ts";
 

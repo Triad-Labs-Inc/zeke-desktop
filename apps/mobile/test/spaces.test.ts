@@ -153,7 +153,7 @@ describe("Space wire contracts", () => {
 describe("doc kinds on the phone's doc routes", () => {
   const workspace = "/api/workspaces/w1";
 
-  it("asks every route that lists, searches or opens docs for decks and workbooks too", () => {
+  it("asks every route that lists, searches or opens docs for every kind it opens, and registers pushes for them", () => {
     for (const path of [
       `${workspace}/docs`,
       `${workspace}/docs/d1`,
@@ -163,9 +163,10 @@ describe("doc kinds on the phone's doc routes", () => {
       `${workspace}/search?q=plan&tab=docs`,
       `${workspace}/inbox?filter=mentions`,
       `${workspace}/inbox/mark-all-read`,
+      "/api/push/devices",
     ]) {
       expect(withDocKindsOnDocRoutes(path)).toBe(
-        `${path}${path.includes("?") ? "&" : "?"}kinds=doc,slides,sheets`,
+        `${path}${path.includes("?") ? "&" : "?"}kinds=doc,slides,sheets,whiteboard`,
       );
     }
   });
@@ -186,7 +187,7 @@ describe("doc kinds on the phone's doc routes", () => {
 
   it("asks a doc's live socket for the kinds too", () => {
     expect(mobileDocLiveSocketUrl("https://work.zeke.so", "w1", "d1")).toBe(
-      "wss://work.zeke.so/api/workspaces/w1/docs/d1/live?kinds=doc,slides,sheets",
+      "wss://work.zeke.so/api/workspaces/w1/docs/d1/live?kinds=doc,slides,sheets,whiteboard",
     );
   });
 });
@@ -209,6 +210,7 @@ describe("the Spaces hub's lists", () => {
     expect(spaceSummaryLine([deck, sheet, prose, docOf(9, { kind: "sheets" })], 4)).toBe(
       "1 doc · 1 deck · 2 sheets · 4 members",
     );
+    expect(spaceSummaryLine([docOf(9, { kind: "whiteboard" })], 1)).toBe("1 whiteboard · 1 member");
     expect(spaceSummaryLine([], 1)).toBe("Empty · 1 member");
   });
 

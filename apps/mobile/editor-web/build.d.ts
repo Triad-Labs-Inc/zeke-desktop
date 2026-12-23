@@ -1,4 +1,5 @@
-/** Builds the page and writes it as `out/doc-editor/editorHtml.js`; answers the file's path. */
-export declare const buildEditorHtml: () => string;
-/** Where `buildEditorHtml` writes the page's module. */
-export declare const editorHtmlPath: string;
+/** The names the app imports its WebView pages by. */
+export type EditorPageName = "virtual:doc-editor-html" | "virtual:board-editor-html";
+export declare const editorPageNames: ReadonlyArray<EditorPageName>;
+/** Builds the page of that name and writes its module; answers the file's path. */
+export declare const buildEditorHtml: (name: EditorPageName) => string;

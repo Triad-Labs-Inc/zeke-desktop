@@ -416,7 +416,7 @@ export const createSessionController = (services: SessionServices) => {
   workspaceController.attach({
     bind: () => undefined,
     heard: docs.heard,
-    liveStatus: () => undefined,
+    liveStatus: docs.liveStatus,
   });
 
   /** The workspace's docs and folders, for the Docs tab and a conversation's Docs tab. */

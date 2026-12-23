@@ -5,6 +5,7 @@ import type {
   BoardCardPicture,
   BoardCardSource,
 } from "@zeke/board-editor";
+import { spokenLine } from "@zeke/board-editor/cardContents";
 import { whiteboardRootNames } from "@zeke/doc-format/whiteboardEditing";
 import {
   readStudioFrozenCard,
@@ -13,7 +14,6 @@ import {
 } from "@zeke/shared/studioBoards";
 import type { WhiteboardCardTarget } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
-import { spokenLine } from "./boardCardWords.ts";
 
 /**
  * What the cards of a private whiteboard show: what the board's file keeps

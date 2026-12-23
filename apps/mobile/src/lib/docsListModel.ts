@@ -509,6 +509,7 @@ export const docKindFilters: ReadonlyArray<{
   { filter: "doc", label: "Docs" },
   { filter: "slides", label: "Slides" },
   { filter: "sheets", label: "Sheets" },
+  { filter: "whiteboard", label: "Whiteboards" },
 ];
 
 const kindOrder: ReadonlyArray<DocKind> = ["doc", "slides", "sheets", "whiteboard"];
@@ -577,7 +578,7 @@ const byChanged = (docs: ReadonlyArray<Doc>) =>
     .sort((a, b) => changedAtOf(b.doc) - changedAtOf(a.doc) || a.index - b.index)
     .map(({ doc }) => doc);
 
-/** The docs, decks and sheets the hub's Recent lists: of `filter`'s kind, newest change first. */
+/** The documents the hub's Recent lists: of `filter`'s kind, newest change first. */
 export function recentDocsOf(
   docs: ReadonlyArray<Doc>,
   filter: DocKindFilter,

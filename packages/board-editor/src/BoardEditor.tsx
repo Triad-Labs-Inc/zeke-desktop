@@ -1,5 +1,5 @@
 import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
-import type { WhiteboardLook } from "@zeke/shared/whiteboard";
+import type { WhiteboardCardTarget, WhiteboardLook } from "@zeke/shared/whiteboard";
 import {
   type Ref,
   useCallback,
@@ -19,13 +19,15 @@ import type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
 import { type BoardCardHost, cardHostOf, type BoardCardSource } from "./cards.ts";
 import { CommentPins, NewCommentPin, placeComments } from "./CommentPins.tsx";
-import { type BoardComments, commentLabel } from "./comments.ts";
+import { type BoardComments, type BoardNewComment, commentLabel } from "./comments.ts";
 import type { BoardFullness } from "./fullness.ts";
 import type { Bounds } from "./geometry.ts";
+import { type BoardPhone, PhoneTools, phoneRoomOf } from "./PhoneTools.tsx";
+import type { BoardView } from "./view.ts";
 import { CloseIcon } from "./icons.tsx";
 import { ItemList } from "./ItemList.tsx";
 import { isOwnKey } from "./keyboard.ts";
-import type { BoardPictureHost } from "./pictures.ts";
+import type { BoardPictureHost, BoardUploadedPicture } from "./pictures.ts";
 import type { BoardPerson } from "./remotePeople.ts";
 import { placeSelectionBar, ReadOnlySelectionBar, SelectionBar } from "./SelectionBar.tsx";
 import { Toolbar } from "./Toolbar.tsx";
@@ -58,10 +60,19 @@ export interface BoardEditorHandle {
   readonly selectAll: () => void;
   readonly deleteSelected: () => void;
   readonly focus: () => void;
+  /** Closes the text field, keeping what is typed. */
+  readonly finishTyping: () => void;
+  /** Ends a press or a touch whose release will not be heard: a stroke is kept, a drag given up. */
+  readonly interrupt: () => void;
   /** Starts a comment on what is selected, or in the middle of what shows. */
   readonly startComment: () => void;
   /** Brings a comment's pin into view; `false` when it stands nowhere. */
   readonly showComment: (id: string) => boolean;
+  /** What a comment at `place` is on, in words for this person. */
+  readonly commentLabel: (place: BoardNewComment["place"]) => string;
+  /** Puts a picture the host stored, or a card, in the middle of what shows: one step to undo. */
+  readonly addPicture: (picture: BoardUploadedPicture) => void;
+  readonly addCard: (target: WhiteboardCardTarget) => void;
   /** What an export of the whole board or the selection would draw; `null` for nothing. */
   readonly partToExport: (which: "whole" | "selection") => BoardPart | null;
   /** Where what is selected shows, from the board's top left corner; `null` for nothing selected. */
@@ -81,7 +92,7 @@ export interface BoardEditorProps {
   readonly people: ReadonlyArray<BoardPerson>;
   /** This window's place, at most about twelve times a second; `null` once it is gone. */
   readonly onCursor: (cursor: DocBoardCursor | null) => void;
-  /** Without it no picture can be added, and those there show as placeholders. */
+  /** Without it those there show as placeholders, and none can be added. */
   readonly pictures?: BoardPictureHost;
   /** What cards show this person: only a host's can be added and opened. Without it those there wait. */
   readonly cards?: BoardCardSource | BoardCardHost;
@@ -90,6 +101,12 @@ export interface BoardEditorProps {
   /** Only where agents may work on the board: without it nothing here asks one. */
   readonly ask?: BoardAsk;
   readonly onStatus?: (status: BoardStatus) => void;
+  /** On a phone: its tools lie at the bottom, sized for fingers, and typing brings the item into view. */
+  readonly phone?: BoardPhone;
+  /** Where the board opens, read once; it shows everything otherwise. */
+  readonly openAt?: BoardView | undefined;
+  /** Where the person left the view, a moment after it came to rest. */
+  readonly onView?: (view: BoardView) => void;
   readonly ref?: Ref<BoardEditorHandle>;
 }
 
@@ -114,6 +131,9 @@ export function BoardEditor(props: BoardEditorProps) {
   // Another document is another board: its undo, view and selection start anew.
   return <Board key={keyOf(props.ydoc)} {...props} />;
 }
+
+/** How long the view stands still before the host hears of it. */
+const viewRestMs = 250;
 
 const noSubscription = () => () => undefined;
 
@@ -170,6 +190,9 @@ function Board({
   comments,
   ask,
   onStatus,
+  phone,
+  openAt,
+  onView,
   ref,
 }: BoardEditorProps) {
   const root = useRef<HTMLDivElement>(null);
@@ -191,7 +214,10 @@ function Board({
   const heldComments = useRef(comments);
   /** What had the focus when the person started a comment. */
   const focusBefore = useRef<HTMLElement | null>(null);
+  const firstView = useRef(openAt);
+  const tellView = useRef(onView);
   useLayoutEffect(() => {
+    tellView.current = onView;
     heldComments.current = comments;
     sendCursor.current = onCursor;
     allowed.current = canEdit;
@@ -204,6 +230,16 @@ function Board({
       scene: scene.current!,
       over: over.current!,
       field: field.current!,
+    };
+    let told: BoardView | undefined = firstView.current;
+    let resting: ReturnType<typeof setTimeout> | undefined;
+    const tellRest = () => {
+      if (tellView.current === undefined) return;
+      const { x, y, zoom } = made.controller.restingView;
+      if (told?.x === x && told.y === y && told.zoom === zoom) return;
+      told = { x, y, zoom };
+      clearTimeout(resting);
+      resting = setTimeout(() => tellView.current?.({ x, y, zoom }), viewRestMs);
     };
     const made = new BoardStage({
       elements,
@@ -223,6 +259,7 @@ function Board({
         // The first drawing is made while the stage is, before anything lies over the board.
         const drawn = holder.get()?.controller;
         if (drawn === undefined) return;
+        tellRest();
         if (bar.current !== null) placeSelectionBar(bar.current, drawn);
         const held = heldComments.current;
         if (held === undefined) return;
@@ -230,8 +267,10 @@ function Board({
         placeComments(drawn, lying, held.draft?.place ?? null);
       },
     });
+    if (firstView.current !== undefined) made.controller.setView(firstView.current);
     holder.set(made);
     return () => {
+      clearTimeout(resting);
       holder.set(null);
       made.destroy();
     };
@@ -240,6 +279,11 @@ function Board({
   useLayoutEffect(() => stage?.controller.setCanEdit(canEdit), [stage, canEdit]);
   useLayoutEffect(() => stage?.controller.setTheme(theme), [stage, theme]);
   useLayoutEffect(() => stage?.controller.setPeople(people), [stage, people]);
+  const isPhone = phone !== undefined;
+  const bottomInset = phone?.insets.bottom ?? 0;
+  useLayoutEffect(() => {
+    stage?.controller.setPhone(isPhone ? phoneRoomOf(bottomInset) : null);
+  }, [stage, isPhone, bottomInset]);
   const canComment = comments !== undefined;
   useLayoutEffect(() => stage?.controller.setCanComment(canComment), [stage, canComment]);
   useLayoutEffect(() => stage?.setPictures(pictures ?? null), [stage, pictures]);
@@ -309,7 +353,15 @@ function Board({
       selectAll: () => board()?.selectAll(),
       deleteSelected: () => board()?.deleteSelected(),
       focus: () => holder.get()?.focus(),
+      finishTyping: () => holder.get()?.finishTyping(),
+      interrupt: () => holder.get()?.interrupt(),
       startComment: () => board()?.startComment(),
+      commentLabel: (place) => {
+        const held = board();
+        return held === undefined ? "" : commentLabel(held.model, place, held.cardOf);
+      },
+      addPicture: (picture) => board()?.addPicture(picture),
+      addCard: (target) => board()?.addCard(target),
       showComment: (id) => holder.get()?.showComment(id) ?? false,
       selectedPlace: () => {
         const held = board();
@@ -332,7 +384,7 @@ function Board({
   const focusBoard = () => stage?.focus();
   const leavePins = useCallback(() => holder.get()?.focus(), [holder]);
   const pickPicture = () => picker.current?.click();
-  const takesPictures = pictures !== undefined;
+  const takesPictures = pictures?.upload !== undefined;
   const cardHelp = cardHostOf(cards) === null ? "" : " Enter opens a card.";
 
   return (
@@ -340,6 +392,7 @@ function Board({
       ref={root}
       className="zeke-board"
       data-theme={theme}
+      data-phone={isPhone ? "" : undefined}
       onKeyDown={(event) => {
         if (event.metaKey || event.ctrlKey || event.altKey) return;
         const key = event.key.toUpperCase();
@@ -365,19 +418,22 @@ function Board({
           ref={field}
           className="zeke-board-field"
           aria-label="Text"
-          spellCheck={false}
+          // A phone's keyboard corrects what is typed only where the page checks its spelling.
+          spellCheck={isPhone}
           autoComplete="off"
           hidden
         />
       </div>
       <p id={helpId} className="zeke-board-hidden">
-        {snapshot?.canEdit === true
-          ? `Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected.${cardHelp}`
-          : `Press Tab for the list of items. Arrow keys move around the board.${cardHelp}`}
+        {isPhone
+          ? "Go to the list of items to hear what is on the board."
+          : snapshot?.canEdit === true
+            ? `Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected.${cardHelp}`
+            : `Press Tab for the list of items. Arrow keys move around the board.${cardHelp}`}
       </p>
       {controller !== null && snapshot !== null && (
         <>
-          <ItemList controller={controller} snapshot={snapshot} />
+          <ItemList controller={controller} snapshot={snapshot} takesTaps={isPhone} />
           {comments !== undefined && places !== null && (
             <CommentPins
               ref={pinLayer}
@@ -389,7 +445,18 @@ function Board({
               onLeave={leavePins}
             />
           )}
-          {snapshot.canEdit &&
+          {phone !== undefined && (
+            <PhoneTools
+              controller={controller}
+              snapshot={snapshot}
+              theme={theme}
+              phone={phone}
+              onDone={() => stage?.finishTyping()}
+              takesPicture={() => stage?.takesPicture() === true}
+            />
+          )}
+          {!isPhone &&
+            snapshot.canEdit &&
             snapshot.selection !== null &&
             !snapshot.isGesturing &&
             ask?.isOpen !== true && (
@@ -405,7 +472,7 @@ function Board({
                 }}
               />
             )}
-          {!snapshot.canEdit && !snapshot.isGesturing && (
+          {!isPhone && !snapshot.canEdit && !snapshot.isGesturing && (
             <ReadOnlySelectionBar
               ref={bar}
               controller={controller}
@@ -413,7 +480,7 @@ function Board({
               commentKeys={comments?.keys}
             />
           )}
-          {(snapshot.canEdit || snapshot.canComment) && (
+          {!isPhone && (snapshot.canEdit || snapshot.canComment) && (
             <Toolbar
               controller={controller}
               snapshot={snapshot}
@@ -425,9 +492,12 @@ function Board({
               isCommenting={isWriting && snapshot.tool === "select"}
             />
           )}
-          <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />
+          {!isPhone && (
+            <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />
+          )}
           <Notice controller={controller} snapshot={snapshot} />
-          {draft !== null && snapshot.canComment && (
+          {draft !== null && snapshot.canComment && isPhone && <NewCommentPin ref={newPin} />}
+          {draft !== null && snapshot.canComment && !isPhone && (
             <>
               <NewCommentPin ref={newPin} />
               <div
@@ -436,7 +506,7 @@ function Board({
                 data-board-keys="all"
                 data-board-popup=""
               >
-                {draft.box(commentLabel(controller.model, draft.place, controller.cardOf))}
+                {draft.box?.(commentLabel(controller.model, draft.place, controller.cardOf))}
               </div>
             </>
           )}

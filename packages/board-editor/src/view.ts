@@ -19,8 +19,15 @@ export interface ScreenSize {
 export const minZoom = 0.03;
 export const maxZoom = 6;
 
-/** The room "show everything" leaves around the items, for the tool bar and the selection bar. */
-const fitMargin = { across: 100, down: 190, lift: 12 } as const;
+/** The room "show everything" leaves around the items, both sides together, and how far up it moves them. */
+export interface FitMargin {
+  readonly across: number;
+  readonly down: number;
+  readonly lift: number;
+}
+
+/** For the tool bar and the selection bar. */
+const windowFitMargin: FitMargin = { across: 100, down: 190, lift: 12 };
 const maxFitZoom = 1.1;
 
 const animationMs = 320;
@@ -73,7 +80,11 @@ export const viewCentredOn = ([x, y]: WhiteboardPoint, size: ScreenSize, zoom: n
   held({ x: x - size.width / 2 / zoom, y: y - size.height / 2 / zoom, zoom });
 
 /** The view that shows all of `bounds`; the middle of an empty board for `null`. */
-export const viewShowing = (bounds: Bounds | null, size: ScreenSize): BoardView => {
+export const viewShowing = (
+  bounds: Bounds | null,
+  size: ScreenSize,
+  fitMargin: FitMargin = windowFitMargin,
+): BoardView => {
   if (bounds === null) return viewCentredOn([0, 0], size, 1);
   const width = Math.max(1, bounds.right - bounds.left);
   const height = Math.max(1, bounds.bottom - bounds.top);
@@ -90,6 +101,27 @@ export const viewShowing = (bounds: Bounds | null, size: ScreenSize): BoardView 
     (bounds.top + bounds.bottom) / 2 + fitMargin.lift / zoom,
   ];
   return viewCentredOn(middle, size, zoom);
+};
+
+/** How large what is typed in is shown on a phone: a new sticky takes over half its width. */
+const writingZoom = 1.45;
+const smallestWritingZoom = 0.5;
+const writingMargin = 24;
+
+/** The view a phone shows while the text of the item at `bounds` is typed: all of it, large enough to read. */
+export const viewForWriting = (bounds: Bounds, size: ScreenSize): BoardView => {
+  const width = Math.max(1, bounds.right - bounds.left);
+  const height = Math.max(1, bounds.bottom - bounds.top);
+  const zoom = clamp(
+    Math.min((size.width - 2 * writingMargin) / width, (size.height - 2 * writingMargin) / height),
+    smallestWritingZoom,
+    writingZoom,
+  );
+  return viewCentredOn(
+    [(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2],
+    size,
+    zoom,
+  );
 };
 
 /** `view` moved just enough that `bounds` shows, with `margin` screen pixels around it. */
@@ -113,17 +145,37 @@ export interface ViewAnimation {
   readonly from: BoardView;
   readonly to: BoardView;
   readonly startedAt: number;
+  /** Left out, that of a view the board moves by itself. */
+  readonly lasts?: number;
 }
+
+const coastMs = 1_000;
+/** Slower than this, in screen pixels a millisecond, a finger did not mean to throw the view. */
+const slowestThrow = 0.15;
+const fastestThrow = 6;
+
+/** Where a view thrown at `vx` and `vy` screen pixels a millisecond comes to rest; `null` when it stays. */
+export const thrownView = (
+  view: BoardView,
+  vx: number,
+  vy: number,
+): Pick<ViewAnimation, "to" | "lasts"> | null => {
+  const speed = Math.hypot(vx, vy);
+  if (speed < slowestThrow) return null;
+  // The eased way starts at three times its middle speed: at the finger's own.
+  const reach = (Math.min(1, fastestThrow / speed) * coastMs) / 3;
+  return { to: pannedBy(view, -vx * reach, -vy * reach), lasts: coastMs };
+};
 
 /**
  * The view of `animation` at `now`, and whether it is over. The zoom moves
  * by equal ratios and the place follows it, so both seem to arrive together.
  */
 export const viewDuring = (
-  { from, to, startedAt }: ViewAnimation,
+  { from, to, startedAt, lasts = animationMs }: ViewAnimation,
   now: number,
 ): { readonly view: BoardView; readonly done: boolean } => {
-  const share = clamp((now - startedAt) / animationMs, 0, 1);
+  const share = clamp((now - startedAt) / lasts, 0, 1);
   if (share === 1) return { view: to, done: true };
   const eased = 1 - (1 - share) ** 3;
   const zoom = from.zoom * (to.zoom / from.zoom) ** eased;

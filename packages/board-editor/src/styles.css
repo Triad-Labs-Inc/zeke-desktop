@@ -603,6 +603,199 @@
   color: var(--board-muted-text);
 }
 
+/* On a phone: everything to press is 44 points or more, the least a finger hits well. */
+
+.zeke-board-phone {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.zeke-board-dock,
+.zeke-board-tray,
+.zeke-board-history {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  border: 1px solid var(--board-border);
+  background: var(--board-surface);
+  pointer-events: auto;
+}
+
+.zeke-board-dock {
+  justify-content: space-between;
+  width: 100%;
+  max-width: 420px;
+  height: 60px;
+  padding: 6px;
+  border-radius: 20px;
+  box-shadow: 0px 12px 28px -8px #37352f40;
+}
+
+.zeke-board[data-theme="dark"] .zeke-board-dock {
+  box-shadow: 0px 12px 28px -8px #00000066;
+}
+
+.zeke-board-dock[data-few] {
+  justify-content: space-around;
+  width: 180px;
+}
+
+.zeke-board-tray {
+  justify-content: space-between;
+  width: 100%;
+  max-width: 420px;
+  height: 52px;
+  padding: 3px 6px;
+  border-radius: 18px;
+}
+
+.zeke-board-history {
+  align-self: flex-end;
+  border-radius: 18px;
+}
+
+.zeke-board-gap {
+  flex: 1;
+}
+
+.zeke-board .zeke-board-touch,
+.zeke-board :is(.zeke-board-tray, .zeke-board-writing) .zeke-board-color {
+  display: grid;
+  flex: 0 1 44px;
+  min-width: 0;
+  height: 44px;
+  place-items: center;
+  border-radius: 12px;
+  touch-action: manipulation;
+}
+
+.zeke-board .zeke-board-history .zeke-board-touch {
+  flex: none;
+  width: 44px;
+}
+
+.zeke-board .zeke-board-named {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-size: 15px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.zeke-board .zeke-board-named:active {
+  background: var(--board-chosen);
+}
+
+.zeke-board-tray svg {
+  width: 20px;
+  height: 20px;
+}
+
+.zeke-board .zeke-board-dock .zeke-board-touch {
+  flex-basis: 52px;
+  height: 46px;
+  border-radius: 14px;
+}
+
+.zeke-board .zeke-board-touch:active:enabled,
+.zeke-board .zeke-board-touch[aria-pressed="true"] {
+  background: var(--board-chosen);
+}
+
+/* A finger leaves the look of a pointer behind on what it pressed. */
+.zeke-board :is(.zeke-board-tray, .zeke-board-writing) .zeke-board-color:hover:enabled {
+  background: none;
+}
+
+.zeke-board :is(.zeke-board-tray, .zeke-board-writing) .zeke-board-color > span {
+  width: 26px;
+  height: 26px;
+}
+
+.zeke-board
+  :is(.zeke-board-tray, .zeke-board-writing)
+  .zeke-board-color[aria-pressed="true"]
+  > span {
+  box-shadow: 0 0 0 2px var(--board-text);
+}
+
+.zeke-board-dot {
+  border-radius: 50%;
+  background: var(--board-muted-text);
+}
+
+[aria-pressed="true"] > .zeke-board-dot {
+  background: var(--board-text);
+}
+
+.zeke-board-writing {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  box-sizing: content-box;
+  align-items: center;
+  height: 55px;
+  border-top: 1px solid var(--board-border);
+  background: var(--board-surface);
+}
+
+.zeke-board .zeke-board-done {
+  position: relative;
+  flex: none;
+  height: 36px;
+  margin-left: auto;
+  padding: 0 16px;
+  border-radius: 18px;
+  background: var(--board-text);
+  color: var(--board-canvas);
+  font-weight: 600;
+  touch-action: manipulation;
+}
+
+/* Reaches the height of a finger without looking it. */
+.zeke-board-done::after {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+
+/* Android's emulator loses some of the pins' own layers once the board was covered by another screen. */
+.zeke-board[data-phone] .zeke-board-pin {
+  will-change: auto;
+}
+
+/* A finger needs more room than a pin takes. */
+.zeke-board[data-phone] .zeke-board-pin::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
+.zeke-board[data-phone] .zeke-board-notice button {
+  position: relative;
+}
+
+.zeke-board[data-phone] .zeke-board-notice button::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
 @media (max-width: 700px) {
   .zeke-board-toolbar {
     gap: 0;

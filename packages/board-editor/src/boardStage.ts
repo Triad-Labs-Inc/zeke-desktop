@@ -25,6 +25,7 @@ import { isOwnKey, keyCommand } from "./keyboard.ts";
 import { type BoardPictureHost, PictureStore } from "./pictures.ts";
 import { ScenePainter } from "./scenePainter.ts";
 import { TextBinding } from "./textBinding.ts";
+import { TouchGestures } from "./touch.ts";
 import {
   boardFonts,
   boxTextPadding,
@@ -67,6 +68,8 @@ const maxPixelRatio = 3;
 const lineScroll = 16;
 /** The zoom rests when it did not move for this long. */
 const zoomRestMs = 120;
+/** A hand rests on the screen a moment before and after its stylus does: such touches are not meant. */
+const stylusRestMs = 500;
 
 /** Stands in where the page cannot draw, and so not measure. */
 const estimate: MeasureText = (text, font) => text.length * (0.55 + font.spacing);
@@ -129,6 +132,9 @@ export class BoardStage {
   #lastPointer: PointerInput | null = null;
   /** The pointer whose press began the gesture in progress, and its button. */
   #press: { readonly pointerId: number; readonly button: number } | null = null;
+  readonly #touch: TouchGestures;
+  /** When a stylus was last heard of. */
+  #stylusAt = Number.NEGATIVE_INFINITY;
   #binding: TextBinding | null = null;
   #returnFocusTo: HTMLElement | null = null;
 
@@ -166,6 +172,7 @@ export class BoardStage {
       onRedraw: (sceneToo) => this.#redraw(sceneToo),
       onEditText: (id) => this.#editText(id),
     });
+    this.#touch = new TouchGestures(this.controller);
     this.controller.model.subscribe(({ items }) => {
       for (const { id, after } of items) if (after === null) this.#items?.forgetItem(id);
     });
@@ -259,7 +266,7 @@ export class BoardStage {
   async addPictures(files: ReadonlyArray<File>, at?: WhiteboardPoint): Promise<void> {
     const host = this.#pictureHost;
     const { controller } = this;
-    if (host === null || !controller.canEdit) return;
+    if (host?.upload === undefined || !controller.canEdit) return;
     const [x, y] = at ?? controller.placeForNew();
     let placed = 0;
     for (const file of files) {
@@ -284,6 +291,11 @@ export class BoardStage {
       controller.addPicture(picture, [x + placed * 32, y + placed * 32]);
       placed += 1;
     }
+  }
+
+  /** Whether the board takes one more picture: asked before one is picked, and said when it does not. */
+  takesPicture(): boolean {
+    return this.controller.edits.allowsAdding([unplacedPicture]);
   }
 
   showComment(id: string): boolean {
@@ -379,6 +391,7 @@ export class BoardStage {
       edit: (write) => edits.type(id, write),
       allows: (next, current) => edits.allowsText(next, current),
       onChange: () => this.#placeField(),
+      writesComposing: this.controller.isPhone,
     });
     this.#placeField();
     field.focus({ preventScroll: true });
@@ -479,6 +492,7 @@ export class BoardStage {
     surface.addEventListener(
       "pointercancel",
       (event) => {
+        this.#touch.cancel(event.pointerId);
         if (event.pointerId !== this.#press?.pointerId) return;
         this.#press = null;
         controller.cancelGesture();
@@ -489,13 +503,24 @@ export class BoardStage {
       "lostpointercapture",
       (event) => {
         // Follows every release too, which has let go of the press by then.
+        this.#touch.cancel(event.pointerId);
         if (event.pointerId === this.#press?.pointerId) this.#interruptPress();
       },
       { signal },
     );
     surface.addEventListener(
+      "touchstart",
+      (event) => {
+        // Keeps the browser's own answers to a finger away: selecting, its menus, the mouse events
+        // it makes up after a tap, and moving the focus. In the text field they are wanted.
+        if (event.target !== field) event.preventDefault();
+      },
+      { signal, passive: false },
+    );
+    surface.addEventListener(
       "pointerleave",
-      () => {
+      (event) => {
+        if (event.pointerType === "touch") return;
         if (controller.gestureKind === null || controller.gestureKind === "move") {
           this.#lastPointer = null;
         }
@@ -525,7 +550,7 @@ export class BoardStage {
       () => {
         this.#releaseKeys();
         // The window also hears a blur when a frame within it takes the focus.
-        if (!document.hasFocus()) this.#interruptPress();
+        if (!document.hasFocus()) this.interrupt();
       },
       { signal },
     );
@@ -534,7 +559,7 @@ export class BoardStage {
       "pagehide",
       () => {
         this.#releaseKeys();
-        this.#interruptPress();
+        this.interrupt();
       },
       { signal },
     );
@@ -550,7 +575,7 @@ export class BoardStage {
         const hasLink = data?.types.includes("text/uri-list") === true && controller.cards !== null;
         if (data === null || !(hasFiles || hasLink)) return;
         event.preventDefault();
-        const takes = controller.canEdit && (hasLink || this.#pictureHost !== null);
+        const takes = controller.canEdit && (hasLink || this.#pictureHost?.upload !== undefined);
         // A link may be offered as a link alone.
         data.dropEffect = !takes
           ? "none"
@@ -583,6 +608,17 @@ export class BoardStage {
       },
       { signal },
     );
+    field.addEventListener(
+      "compositionend",
+      () => {
+        // A phone's keyboard may close before what it composed is settled: the field closes after.
+        setTimeout(() => {
+          const isLeft = document.hasFocus() && document.activeElement !== field;
+          if (isLeft && !this.#stop.signal.aborted) controller.stopEditing();
+        });
+      },
+      { signal },
+    );
   }
 
   #inputOf(event: MouseEvent): PointerInput {
@@ -596,6 +632,7 @@ export class BoardStage {
       y: event.clientY - top,
       shift: event.shiftKey,
       alt: event.altKey,
+      ...(isPointer && event.pointerType === "touch" ? { isFinger: true } : {}),
       pressure: isPointer ? pressureOf(event) : null,
       ...(coalesced.length === 0
         ? {}
@@ -611,7 +648,16 @@ export class BoardStage {
 
   readonly #onPointerDown = (event: PointerEvent) => {
     const { surface, field } = this.#elements;
-    if (event.target === field) return;
+    if (event.pointerType === "touch") {
+      this.#onFingerDown(event);
+      return;
+    }
+    if (event.pointerType === "pen") {
+      this.#stylusAt = performance.now();
+      // The hand that holds it may have touched the screen first.
+      this.#touch.interrupt(false);
+    }
+    if (this.#touch.isActive || event.target === field) return;
     if (this.#isOtherPointer(event) && this.controller.gestureKind !== null) return;
     const pans = event.button === 1 || (event.button === 0 && this.#spaceHeld);
     if (event.button !== 0 && !pans) return;
@@ -629,11 +675,29 @@ export class BoardStage {
     this.#showPointer();
   };
 
+  #onFingerDown(event: PointerEvent) {
+    if (this.#press !== null || performance.now() - this.#stylusAt < stylusRestMs) return;
+    const { surface, field } = this.#elements;
+    const inField = event.target === field;
+    // The focus stays in the text field until a tap elsewhere closes it: the view can move meanwhile.
+    if (this.controller.editing === null) this.focus();
+    surface.removeAttribute("data-by-tab");
+    if (event.isTrusted && !inField) surface.setPointerCapture(event.pointerId);
+    this.#touch.down(event.pointerId, this.#inputOf(event), inField);
+  }
+
   #isOtherPointer(event: PointerEvent): boolean {
     return this.#press !== null && event.pointerId !== this.#press.pointerId;
   }
 
   readonly #onPointerMove = (event: PointerEvent) => {
+    if (event.pointerType === "touch") {
+      this.#touch.move(event.pointerId, this.#inputOf(event));
+      return;
+    }
+    // One that only hovers has no hand resting beside it.
+    if (event.pointerType === "pen" && event.buttons !== 0) this.#stylusAt = performance.now();
+    if (this.#touch.isActive) return;
     if (this.#isOtherPointer(event)) return;
     // While another button is down too, letting go of the first one comes as a move.
     if (this.#press !== null && !isButtonHeld(event, this.#press.button)) {
@@ -651,6 +715,10 @@ export class BoardStage {
   };
 
   readonly #onPointerUp = (event: PointerEvent) => {
+    if (event.pointerType === "touch") {
+      this.#touch.up(event.pointerId, this.#inputOf(event));
+      return;
+    }
     if (event.pointerId !== this.#press?.pointerId) return;
     if (!isButtonHeld(event, this.#press.button)) this.#release(event);
   };
@@ -661,6 +729,18 @@ export class BoardStage {
     this.#lastPointer = input;
     this.controller.pointerUp(input);
     this.#showPointer();
+  }
+
+  /** Closes the text field, once its keyboard has put in what it still held. */
+  finishTyping(): void {
+    this.#elements.field.blur();
+    if (this.#binding?.isComposing !== true) this.controller.stopEditing();
+  }
+
+  /** Ends what the pointer or the fingers are doing: their release will not be heard. */
+  interrupt(): void {
+    this.#touch.interrupt(true);
+    this.#interruptPress();
   }
 
   /** Ends the gesture of a press whose release will not be heard. */
@@ -783,7 +863,7 @@ export class BoardStage {
       return;
     }
     const files = [...data.files].filter((file) => file.type.startsWith("image/"));
-    if (files.length > 0 && this.#pictureHost !== null) void this.addPictures(files);
+    if (files.length > 0 && this.#pictureHost?.upload !== undefined) void this.addPictures(files);
     else void this.#pasteText(data.getData("text/plain"));
   };
 

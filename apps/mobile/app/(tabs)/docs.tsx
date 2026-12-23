@@ -75,9 +75,9 @@ import { YouAvatarButton } from "../../src/ui/YouAvatarButton.tsx";
  * Spaces: the calm shell's hub for every document the person has. Its
  * pills keep one kind (All · Docs · Slides · Sheets); under them, the
  * Spaces they are in (each opening onto its home), the most recently
- * changed docs, decks and sheets, then Private (with the person's
+ * changed documents, then Private (with the person's
  * folders) and Shared, each folding away, and Not synced while a doc the
- * list lost still has unsent edits. + makes a doc, deck, sheet, Space or
+ * list lost still has unsent edits. + makes a doc, deck, sheet, whiteboard, Space or
  * folder; pressing and holding a doc or a folder offers its actions.
  */
 export default function Spaces() {
@@ -159,7 +159,7 @@ export default function Spaces() {
   const newSpace = () =>
     askForText({
       title: "New space",
-      message: "A space shares its docs, decks and sheets with everyone you add.",
+      message: "A space shares its docs, decks, sheets and whiteboards with everyone you add.",
       submitLabel: "Create",
       onSubmit: (name) => {
         void spaceActions.createSpace(name).then((made) => {
@@ -187,7 +187,7 @@ export default function Spaces() {
           accessibilityHint={
             docActions.creating
               ? "A new doc is on its way"
-              : "Makes a doc, slides, a sheet, a space or a folder"
+              : "Makes a doc, slides, a sheet, a whiteboard, a space or a folder"
           }
           onPress={() => setNewOpen(true)}
         >
@@ -243,7 +243,9 @@ export default function Spaces() {
               ? { dotColor: colors.slides }
               : pill.filter === "sheets"
                 ? { dotColor: colors.sheets }
-                : {}),
+                : pill.filter === "whiteboard"
+                  ? { dotColor: colors.whiteboard }
+                  : {}),
           }))}
         />
         {failedEmpty ? (
@@ -278,7 +280,7 @@ export default function Spaces() {
                     <View style={styles.fill}>
                       <AppText style={styles.strong}>No spaces yet</AppText>
                       <AppText variant="footnote" color="secondary">
-                        Share docs, decks and sheets with a team in one place.
+                        Share docs, decks, sheets and whiteboards with a team in one place.
                       </AppText>
                     </View>
                     <SmallButton label="New space" onPress={newSpace} />
@@ -305,7 +307,7 @@ export default function Spaces() {
             {recent.length === 0 ? (
               <DocsQuietLine>
                 {filter === "all"
-                  ? "Docs, decks and sheets you open show here."
+                  ? "Docs, decks, sheets and whiteboards you open show here."
                   : "Nothing of this kind yet."}
               </DocsQuietLine>
             ) : (
@@ -403,6 +405,12 @@ export default function Spaces() {
               label: "New sheet",
               leading: <KindTile kind="sheets" size={28} />,
               onPress: newKind("sheets"),
+            },
+            {
+              key: "whiteboard",
+              label: "New whiteboard",
+              leading: <KindTile kind="whiteboard" size={28} />,
+              onPress: newKind("whiteboard"),
             },
           ]}
         />

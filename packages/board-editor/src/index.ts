@@ -28,5 +28,7 @@ export {
   type BoardPlacedComment,
 } from "./comments.ts";
 export type { BoardFullness } from "./fullness.ts";
+export type { BoardPhone } from "./PhoneTools.tsx";
+export type { BoardView } from "./view.ts";
 export type { BoardPictureHost, BoardUploadedPicture } from "./pictures.ts";
 export type { BoardPerson } from "./remotePeople.ts";

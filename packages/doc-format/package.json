@@ -11,6 +11,7 @@
     "./deckEditing": "./src/deckEditing.ts",
     "./studioBoardAgents": "./src/studioBoardAgents.ts",
     "./whiteboard": "./src/whiteboard.ts",
+    "./whiteboardCardParts": "./src/whiteboardCardParts.ts",
     "./whiteboardEditing": "./src/whiteboardEditing.ts",
     "./whiteboardFile": "./src/whiteboardFile.ts",
     "./workbook": "./src/workbook.ts",

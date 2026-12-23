@@ -4000,6 +4000,11 @@ export interface DocCommentAnchor {
   readonly end: string;
 }
 
+/** Where a comment on a whiteboard stands: an item, which it follows, or a spot. */
+export type BoardCommentAnchor =
+  | { readonly kind: "board"; readonly itemId: string }
+  | { readonly kind: "board"; readonly point: { readonly x: number; readonly y: number } };
+
 export interface DocVersionSummary {
   readonly _tag: "DocVersionSummary";
   readonly id: string;

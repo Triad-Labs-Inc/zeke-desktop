@@ -6,6 +6,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./cardAnswers": "./src/cardContents/answers.ts",
+    "./cardContents": "./src/cardContents/index.ts",
+    "./slidePicture": "./src/cardContents/slidePicture.ts",
     "./styles.css": "./src/styles.css"
   },
   "scripts": {

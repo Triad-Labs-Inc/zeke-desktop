@@ -10,7 +10,9 @@ import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { BoardAsk } from "../src/ask.ts";
 import { BoardEditor, type BoardEditorHandle, type BoardStatus } from "../src/BoardEditor.tsx";
+import type { BoardCardHost } from "../src/cards.ts";
 import { boardClipboardType } from "../src/clipboard.ts";
+import type { BoardComments } from "../src/comments.ts";
 import type { BoardPictureHost } from "../src/pictures.ts";
 import { boardTools, toolNames } from "../src/tools.ts";
 import { boardWith, sticky } from "./helpers.ts";
@@ -96,7 +98,7 @@ describe("the tools", () => {
     const plain = open([]);
     expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
     plain.unmount();
-    const upload = vi.fn<BoardPictureHost["upload"]>(() =>
+    const upload = vi.fn<NonNullable<BoardPictureHost["upload"]>>(() =>
       Promise.resolve({ assetId: "asset-1", width: 800, height: 400 }),
     );
     const pictures = { resolve: () => Promise.reject(new Error("gone")), upload };
@@ -328,5 +330,204 @@ describe("asking an agent", () => {
       [3, { sticky: 3 }],
       [2, { sticky: 2 }],
     ]);
+  });
+});
+
+const cardHost = (status: "ready" | "locked") => {
+  const content = {
+    title: "Salaries",
+    place: "Sheet",
+    body: { kind: "note", text: "" },
+    footer: null,
+    label: "Sheet, Salaries",
+  } as const;
+  return {
+    get: () => (status === "ready" ? { status, content } : { status }),
+    show: () => undefined,
+    subscribe: () => () => undefined,
+    open: vi.fn<(target: unknown) => void>(),
+    readLink: () => Promise.resolve(null),
+    search: () => () => undefined,
+    choices: () => null,
+  } satisfies BoardCardHost;
+};
+
+describe("on a phone", () => {
+  const phone = { insets: { bottom: 34, left: 0, right: 0 } };
+  const openPhone = (canEdit = true) => {
+    const ydoc = boardWith([sticky("a", 0, 0, { text: "One" })]);
+    render(
+      <BoardEditor
+        ydoc={ydoc}
+        canEdit={canEdit}
+        theme="light"
+        people={[]}
+        onCursor={() => undefined}
+        phone={phone}
+      />,
+    );
+    return ydoc;
+  };
+
+  it("has its tools at the bottom, with what goes with the one in use over them", async () => {
+    const user = userEvent.setup();
+    openPhone();
+    const tools = within(screen.getByRole("toolbar", { name: "Tools" }));
+    expect(tools.getAllByRole("button").map((each) => each.getAttribute("aria-label"))).toEqual([
+      "Select",
+      "Sticky",
+      "Pen",
+      "Text",
+      "Add",
+    ]);
+    await user.click(tools.getByRole("button", { name: "Pen" }));
+    expect(screen.getByRole("group", { name: "Pen" })).toBeDefined();
+    await user.click(tools.getByRole("button", { name: "Add" }));
+    await user.click(screen.getByRole("button", { name: "Diamond" }));
+    expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
+    expect(tools.getByRole("button", { name: "Add" }).getAttribute("aria-pressed")).toBe("true");
+    await user.click(tools.getByRole("button", { name: "Add" }));
+    fireEvent.pointerDown(screen.getByRole("application"), { pointerType: "touch", pointerId: 1 });
+    expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
+  });
+
+  it("duplicates, colours and deletes what is picked from the list, and undoes it", async () => {
+    const user = userEvent.setup();
+    const ydoc = openPhone();
+    const colors = () =>
+      readWhiteboardFromYDoc(ydoc).items.map((item) => ("color" in item ? item.color : null));
+    await user.click(screen.getByRole("listbox"));
+    await user.click(screen.getByRole("button", { name: "Color, Yellow" }));
+    await user.click(screen.getByRole("button", { name: "Pink" }));
+    await user.click(screen.getByRole("button", { name: "Duplicate" }));
+    expect(colors()).toEqual(["pink", "pink"]);
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(colors()).toEqual(["pink"]);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(colors()).toEqual(["pink", "pink"]);
+  });
+
+  it("shows no tools to someone who may only look", () => {
+    openPhone(false);
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+
+  const docId = "10000000-0000-4000-8000-000000000001";
+  const openWithCard = (status: "ready" | "locked", canComment: boolean) => {
+    const target = { kind: "sheets", docId } as const;
+    const ydoc = boardWith([{ type: "card", box: [0, 0, 300, 200], target }]);
+    const cards = cardHost(status);
+    const onStart = vi.fn<BoardComments["onStart"]>();
+    const comments: BoardComments = {
+      pins: [],
+      openId: null,
+      onOpen: () => undefined,
+      onPlaces: () => undefined,
+      onStart,
+      draft: null,
+    };
+    render(
+      <BoardEditor
+        ydoc={ydoc}
+        canEdit={false}
+        theme="light"
+        people={[]}
+        onCursor={() => undefined}
+        phone={phone}
+        cards={cards}
+        {...(canComment ? { comments } : {})}
+      />,
+    );
+    return { cards, onStart, target };
+  };
+
+  it("opens the card that is picked, also for someone who may only look", async () => {
+    const user = userEvent.setup();
+    const { cards, target } = openWithCard("ready", false);
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    await user.click(screen.getByRole("listbox"));
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    expect(cards.open).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it("offers nothing on a card that cannot be opened", async () => {
+    const user = userEvent.setup();
+    const { cards } = openWithCard("locked", false);
+    await user.click(screen.getByRole("listbox"));
+    await user.click(screen.getByRole("option"));
+    expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+    expect(cards.open).not.toHaveBeenCalled();
+  });
+
+  it("gives someone who may comment the pointer and the comment tool, and nothing else", async () => {
+    const user = userEvent.setup();
+    const { onStart } = openWithCard("locked", true);
+    const tools = within(screen.getByRole("toolbar", { name: "Tools" }));
+    expect(tools.getAllByRole("button").map((each) => each.getAttribute("aria-label"))).toEqual([
+      "Select",
+      "Comment",
+    ]);
+    await user.click(tools.getByRole("button", { name: "Comment" }));
+    const board = screen.getByRole("application");
+    fireEvent.pointerDown(board, { pointerType: "touch", pointerId: 1, clientX: 5, clientY: 5 });
+    fireEvent.pointerUp(board, { pointerType: "touch", pointerId: 1, clientX: 5, clientY: 5 });
+    expect(onStart).toHaveBeenCalledOnce();
+    expect(JSON.stringify(onStart.mock.calls)).not.toContain("Salaries");
+  });
+
+  it("asks the host for a picture or something in Zeke from the plus", async () => {
+    const user = userEvent.setup();
+    const [onAddPicture, onAddCard] = [vi.fn<() => void>(), vi.fn<() => void>()];
+    render(
+      <BoardEditor
+        ydoc={boardWith([])}
+        canEdit
+        theme="light"
+        people={[]}
+        onCursor={() => undefined}
+        phone={{ ...phone, onAddPicture, onAddCard }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await user.click(screen.getByRole("button", { name: "Picture" }));
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await user.click(screen.getByRole("button", { name: /^From Zeke/ }));
+    expect([onAddPicture, onAddCard].map((each) => each.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("closes what the plus opened when the person may only comment from now on", async () => {
+    const user = userEvent.setup();
+    const ydoc = boardWith([]);
+    const comments: BoardComments = {
+      pins: [],
+      openId: null,
+      onOpen: () => undefined,
+      onPlaces: () => undefined,
+      onStart: () => undefined,
+      draft: null,
+    };
+    const board = (canEdit: boolean) => (
+      <BoardEditor
+        ydoc={ydoc}
+        canEdit={canEdit}
+        theme="light"
+        people={[]}
+        onCursor={() => undefined}
+        phone={{ ...phone, onAddPicture: () => undefined }}
+        comments={comments}
+      />
+    );
+    const { rerender } = render(board(true));
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByRole("button", { name: "Diamond" })).toBeDefined();
+    rerender(board(false));
+    expect(screen.getByRole("button", { name: "Comment" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Picture" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Select" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    rerender(board(true));
+    expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
   });
 });
