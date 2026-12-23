@@ -492,6 +492,7 @@ export interface StudioStoreActions {
     codebaseId: string,
   ) => Promise<StudioCodebaseResult<StudioRemoveManagedCodebaseResult>>;
   readonly revealCodebaseFolder: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
+  readonly openCodebaseInTerminal: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
   readonly pickCodebaseStorageFolder: () => Promise<
     StudioCodebaseResult<{ readonly rootPath: string } | null>
   >;

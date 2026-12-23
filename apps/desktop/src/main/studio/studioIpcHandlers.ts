@@ -817,6 +817,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.revealStudioCodebaseFolder]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly [StudioIpcChannel.openStudioCodebaseInTerminal]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
   readonly [StudioIpcChannel.pickStudioCodebaseStorageFolder]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly rootPath: string } | null>>;
@@ -1254,6 +1257,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeDetachProjectCodebase,
       "reveal codebase folder request",
       (req) => studio.revealCodebaseFolder(req),
+    ),
+
+    [StudioIpcChannel.openStudioCodebaseInTerminal]: onValid(
+      decodeDetachProjectCodebase,
+      "open codebase in terminal request",
+      (req) => studio.openCodebaseInTerminal(req),
     ),
 
     [StudioIpcChannel.pickStudioCodebaseStorageFolder]: onValid(

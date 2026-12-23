@@ -216,6 +216,14 @@ export const readCurrentBranch = (git: string, folder: string): Effect.Effect<st
     }),
   );
 
+/** Whether this Git checkout currently has at least one configured remote (`git remote`). */
+const readHasRemote = (git: string, folder: string): Effect.Effect<boolean | undefined> =>
+  runStudioGitCommand(git, ["remote"], {
+    cwd: folder,
+    timeoutMillis: gitReadTimeoutMillis,
+    readOnly: true,
+  }).pipe(Effect.map((result) => (result.ok ? result.stdout.trim().length > 0 : undefined)));
+
 const readNumstat = (
   git: string,
   folder: string,
@@ -418,6 +426,7 @@ export const inspectStudioDiffSummary = (
     const status = yield* readStatus(args.git, args.folder);
     const { entries, skippedUnsafe } = changedEntries(status.entries);
     const branch = yield* readCurrentBranch(args.git, args.folder);
+    const hasRemote = yield* readHasRemote(args.git, args.folder);
     const hasTracked = entries.some((entry) => entry.x !== "?");
     const base = hasTracked ? yield* diffBase(args.git, args.folder) : "HEAD";
     const numstat = hasTracked ? yield* readNumstat(args.git, args.folder, base) : [];
@@ -493,6 +502,7 @@ export const inspectStudioDiffSummary = (
 
     return {
       hasGitRepo: true,
+      ...(hasRemote !== undefined ? { hasRemote } : {}),
       workingFolder: args.folder,
       branch,
       baseBranch: args.baseBranch,

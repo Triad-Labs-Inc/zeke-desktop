@@ -724,6 +724,9 @@ export interface StudioCodebaseService {
   readonly revealCodebaseFolder: (
     request: StudioDetachProjectCodebaseRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly openCodebaseInTerminal: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly opened: boolean }>>;
   readonly pickCodebaseStorageFolder: (
     request?: StudioPickCodebaseFolderRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly rootPath: string } | null>>;
@@ -1485,6 +1488,87 @@ export const makeStudioCodebaseService = (deps: {
           return { ok: true as const, data: { revealed: true } };
         }),
       ),
+
+    openCodebaseInTerminal: (request) =>
+      Effect.gen(function* () {
+        // Resolve the codebase row inside `scopeSyncMutex`, then run filesystem
+        // canonicalization and spawn Terminal outside the lock so a slow
+        // external launch never blocks Stop, approvals, or workspace switches.
+        const lookedUp = yield* withActiveScope(request.expectedScope, (scope) =>
+          Effect.gen(function* () {
+            const codebaseAnswer = yield* answerOf<StudioProjectCodebase | undefined>(scope)(
+              store.getCodebase(scope, request.codebaseId),
+            );
+            if (!codebaseAnswer.ok) {
+              return codebaseAnswer;
+            }
+            const codebase = codebaseAnswer.data;
+            if (codebase === undefined) {
+              return {
+                ok: false as const,
+                error: "not_found" as const,
+                message: "Codebase not found.",
+              };
+            }
+            return { ok: true as const, data: { scope, codebase } };
+          }),
+        );
+        if (!lookedUp.ok) {
+          return lookedUp;
+        }
+        const { scope, codebase } = lookedUp.data;
+        const stat = lstatOrNull(codebase.rootPath);
+        if (stat === null) {
+          return {
+            ok: false as const,
+            error: "not_found" as const,
+            message: "That folder is no longer on this computer.",
+          };
+        }
+        if (stat.isSymbolicLink() || !stat.isDirectory()) {
+          return {
+            ok: false as const,
+            error: "invalid_state" as const,
+            message: "That path is not a folder.",
+          };
+        }
+        let canonical: string;
+        try {
+          canonical = canonicalizeCodebaseFolder(
+            codebase.rootPath,
+            directories,
+            isManagedStudioCodebaseOrigin(codebase.origin)
+              ? { allowManagedScope: scope }
+              : undefined,
+          );
+        } catch (error) {
+          return {
+            ok: false as const,
+            error: "invalid_state" as const,
+            message:
+              error instanceof StudioCodebaseError
+                ? error.message
+                : "That folder can no longer be opened.",
+          };
+        }
+        if (canonical !== codebase.rootPath) {
+          return {
+            ok: false as const,
+            error: "invalid_state" as const,
+            message: "That folder path changed on disk and can no longer be opened.",
+          };
+        }
+        return yield* directories.openFolderInTerminal(canonical).pipe(
+          Effect.as({ ok: true as const, data: { opened: true } }),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ok: false as const,
+              error: "internal_error" as const,
+              message: error.message,
+            }),
+          ),
+        );
+      }),
 
     pickCodebaseStorageFolder: (request) =>
       Effect.gen(function* () {

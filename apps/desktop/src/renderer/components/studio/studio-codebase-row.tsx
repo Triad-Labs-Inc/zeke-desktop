@@ -36,7 +36,7 @@ export function StudioCodebaseRow({
   readonly sizeBytes?: number | undefined;
   readonly onConfigure: () => void;
   readonly onRemove: () => void;
-  readonly onMoveError?: ((message: string) => void) | undefined;
+  readonly onMoveError?: ((message: string | null) => void) | undefined;
 }) {
   const actions = useStudioStore((s) => s.actions);
   const Icon = codebase.isGitRepo ? GitBranchIcon : FolderIcon;
@@ -44,6 +44,7 @@ export function StudioCodebaseRow({
   const managed = isManagedStudioCodebaseOrigin(codebase.origin);
 
   const moveTo = async (projectId: string | null) => {
+    onMoveError?.(null);
     const result = await actions.moveCodebaseToProject(codebase.codebaseId, projectId);
     if (!result.ok) {
       onMoveError?.(result.message);
@@ -128,10 +129,27 @@ export function StudioCodebaseRow({
             <DropdownMenuItem onSelect={() => then(onConfigure)}>Configure</DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => {
-                void actions.revealCodebaseFolder(codebase.codebaseId);
+                onMoveError?.(null);
+                void actions.revealCodebaseFolder(codebase.codebaseId).then((result) => {
+                  if (!result.ok) {
+                    onMoveError?.(result.message);
+                  }
+                });
               }}
             >
               Show in Finder
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => {
+                onMoveError?.(null);
+                void actions.openCodebaseInTerminal(codebase.codebaseId).then((result) => {
+                  if (!result.ok) {
+                    onMoveError?.(result.message);
+                  }
+                });
+              }}
+            >
+              Open in Terminal
             </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>

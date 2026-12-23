@@ -1036,4 +1036,88 @@ describe("Studio service: codebases end to end", () => {
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it.effect(
+    "openCodebaseInTerminal opens valid codebase folders and refuses missing or symlinked folders",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        const folder = makeFolder("terminal-target");
+        const movedAside = `${folder}-gone`;
+        const symlinkTarget = makeFolder("real-target");
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          const attached = yield* store.attachCodebase(scopeA, {
+            projectId: null,
+            name: "terminal-target",
+            rootPath: folder,
+            origin: "attached",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+
+          const opened = yield* studio.openCodebaseInTerminal({
+            codebaseId: attached.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(opened.ok);
+          assert.isTrue(harness.openedPaths.includes(`terminal:${folder}`));
+
+          // Missing folder -> not_found.
+          renameSync(folder, movedAside);
+          const missing = yield* studio.openCodebaseInTerminal({
+            codebaseId: attached.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(missing.ok);
+          if (!missing.ok) {
+            assert.strictEqual(missing.error, "not_found");
+          }
+
+          // Symlinked folder in place of codebase -> invalid_state (refused).
+          symlinkSync(symlinkTarget, folder);
+          const symlinked = yield* studio.openCodebaseInTerminal({
+            codebaseId: attached.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(symlinked.ok);
+          if (!symlinked.ok) {
+            assert.strictEqual(symlinked.error, "invalid_state");
+          }
+
+          // Ancestor directory replaced by a symlink redirecting to another tree -> invalid_state.
+          const nestedParent = makeFolder("ancestor-parent");
+          const nestedChild = path.join(nestedParent, "sub");
+          mkdirSync(nestedChild);
+          const canonicalChild = realpathSync.native(nestedChild);
+          const attachedNested = yield* store.attachCodebase(scopeA, {
+            projectId: null,
+            name: "sub",
+            rootPath: canonicalChild,
+            origin: "attached",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+          const altParent = makeFolder("alt-parent");
+          mkdirSync(path.join(altParent, "sub"));
+          renameSync(nestedParent, `${nestedParent}-moved`);
+          symlinkSync(altParent, nestedParent);
+          const ancestorSymlinked = yield* studio.openCodebaseInTerminal({
+            codebaseId: attachedNested.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(ancestorSymlinked.ok);
+          if (!ancestorSymlinked.ok) {
+            assert.strictEqual(ancestorSymlinked.error, "invalid_state");
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });

@@ -1,5 +1,5 @@
 import type { StudioRun } from "@zeke/shared";
-import { isTerminalRunStatus } from "@zeke/shared/studioState";
+import { isManagedStudioCodebaseOrigin, isTerminalRunStatus } from "@zeke/shared/studioState";
 import { CheckIcon, GitPullRequestIcon, RotateCcwIcon } from "lucide-react";
 import { useState } from "react";
 import {
@@ -23,16 +23,43 @@ import { StudioDiffCounts } from "./studio-diff-pane.tsx";
 export function StudioChangesHeaderPills() {
   const chatId = useStudioStore(selectGitBackedChatId);
   const summary = useStudioStore((s) => changedSummaryOf(s, chatId));
+  const hasRemote = useStudioStore((s) => {
+    if (chatId === null) {
+      return false;
+    }
+    const liveHasRemote = s.diffSummaries[chatId]?.hasRemote;
+    if (liveHasRemote !== undefined) {
+      return liveHasRemote;
+    }
+    const chat =
+      s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat;
+    if (chat === undefined || chat.codebaseId === null) {
+      return false;
+    }
+    const codebase = s.codebases.find((entry) => entry.codebaseId === chat.codebaseId);
+    if (codebase === undefined) {
+      return false;
+    }
+    // Migration 9 backfilled `has_remote = 0` on pre-existing attached rows;
+    // keep Commit & PR visible on attached repos until the live `diffSummaries`
+    // probe confirms there is no remote, while managed repos created without a
+    // remote stay quiet immediately until a live probe sees a remote added.
+    return isManagedStudioCodebaseOrigin(codebase.origin) ? codebase.hasRemote !== false : true;
+  });
   const prLabel = useStudioStore((s) => {
     const pr = chatId !== null ? s.prStatuses[chatId]?.pr : undefined;
     if (pr === undefined || pr === null) {
-      return "Commit & PR";
+      return null;
     }
     const state = pr.state === "merged" ? "Merged" : pr.state === "closed" ? "Closed" : "Open";
     return `PR #${pr.number} · ${state}`;
   });
   const actions = useStudioStore((s) => s.actions);
   if (chatId === null) {
+    return null;
+  }
+  const showPrButton = hasRemote || prLabel !== null;
+  if (summary === null && !showPrButton) {
     return null;
   }
   return (
@@ -54,16 +81,18 @@ export function StudioChangesHeaderPills() {
           />
         </Button>
       ) : null}
-      <Button
-        type="button"
-        variant="ghost"
-        size="md"
-        onClick={() => actions.openPrPanel(chatId)}
-        className="h-7 gap-1.5 rounded-full border border-border px-2.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
-      >
-        <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
-        {prLabel}
-      </Button>
+      {showPrButton ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          onClick={() => actions.openPrPanel(chatId)}
+          className="h-7 gap-1.5 rounded-full border border-border px-2.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+        >
+          <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
+          {prLabel ?? "Commit & PR"}
+        </Button>
+      ) : null}
     </>
   );
 }

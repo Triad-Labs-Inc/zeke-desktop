@@ -117,6 +117,7 @@ export const StudioIpcChannel = {
   inspectStudioCodebaseRemoval: "studio:inspect-codebase-removal",
   removeStudioManagedCodebase: "studio:remove-managed-codebase",
   revealStudioCodebaseFolder: "studio:reveal-codebase-folder",
+  openStudioCodebaseInTerminal: "studio:open-codebase-in-terminal",
   pickStudioCodebaseStorageFolder: "studio:pick-codebase-storage-folder",
   getStudioCodebaseStorageUsage: "studio:get-codebase-storage-usage",
   setStudioChatExecutionTarget: "studio:set-chat-execution-target",
@@ -200,6 +201,7 @@ export const studioChannels = [
   StudioIpcChannel.inspectStudioCodebaseRemoval,
   StudioIpcChannel.removeStudioManagedCodebase,
   StudioIpcChannel.revealStudioCodebaseFolder,
+  StudioIpcChannel.openStudioCodebaseInTerminal,
   StudioIpcChannel.pickStudioCodebaseStorageFolder,
   StudioIpcChannel.getStudioCodebaseStorageUsage,
   StudioIpcChannel.setStudioChatExecutionTarget,
@@ -1250,6 +1252,9 @@ export interface StudioZekeApi {
   readonly revealStudioCodebaseFolder: (
     request: StudioDetachProjectCodebaseRequest,
   ) => Promise<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly openStudioCodebaseInTerminal: (
+    request: StudioDetachProjectCodebaseRequest,
+  ) => Promise<StudioAnswer<{ readonly opened: boolean }>>;
   readonly pickStudioCodebaseStorageFolder: (
     request?: StudioPickCodebaseFolderRequest,
   ) => Promise<StudioAnswer<{ readonly rootPath: string } | null>>;
