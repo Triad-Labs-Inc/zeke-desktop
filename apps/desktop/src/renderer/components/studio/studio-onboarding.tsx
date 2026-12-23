@@ -14,7 +14,7 @@ import {
   LockIcon,
 } from "lucide-react";
 import { useId, useState } from "react";
-import { hasGuidedSetup } from "../../../studio/providerSetup.ts";
+import { hasGuidedInstall, hasGuidedSignIn } from "../../../studio/providerSetup.ts";
 import { readyStudioProviders, useStudioFocusRecheck } from "../../lib/studioOnboarding.ts";
 import {
   joinStudioConsumerLabels,
@@ -43,13 +43,19 @@ const needsText = (
     case "signed_out":
       return byok ? "Add an API key or a local model" : "Sign in, in your browser";
     case "not_installed":
+      if (hasGuidedSignIn(provider)) {
+        return "Studio installs its command-line tool, then you sign in with Google";
+      }
+      if (hasGuidedInstall(provider)) {
+        return byok
+          ? "Studio installs its command-line tool, then you add an API key or a local model"
+          : "Studio installs its command-line tool, then you sign in";
+      }
       return byok
         ? "Install its app, then add an API key or a local model"
-        : hasGuidedSetup(provider)
-          ? "Studio installs its command-line tool, then you sign in with Google"
-          : "Install its app, then sign in";
+        : "Install its app, then sign in";
     case "unsupported_version":
-      return hasGuidedSetup(provider)
+      return hasGuidedInstall(provider)
         ? "Studio updates its command-line tool for you"
         : "Update its app";
     case "disconnected":

@@ -49,7 +49,7 @@ describe("Codex Adapter Contract, Discovery & Effort Mapping", () => {
     });
     assert.strictEqual(notInstalled.status, "not_installed");
     assert.strictEqual(notInstalled.authCommand, "codex login");
-    assert.include(notInstalled.installCommand ?? "", "@openai/codex");
+    assert.include(notInstalled.installCommand ?? "", "chatgpt.com/codex/install.sh");
 
     const oldVersion = await probeProviderCapability(spec, {
       deps: {

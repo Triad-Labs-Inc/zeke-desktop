@@ -14,7 +14,7 @@ import type {
   StudioProviderActionRequest,
   StudioProviderActionResult,
 } from "../../studioIpc.ts";
-import { antigravityInstallCommand, hasGuidedSetup } from "../../studio/providerSetup.ts";
+import { hasGuidedSetupStep, vendorInstallCommands } from "../../studio/providerSetup.ts";
 import type { SystemBrowser } from "../accounts/Accounts.ts";
 import type { Clipboard } from "../members/Members.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
@@ -30,8 +30,8 @@ import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
  *
  * Security & privacy invariants:
  * - Nothing installs or signs in without a click. `install` and `sign_in` run
- *   only for `hasGuidedSetup` providers, through the vendor's own installer and
- *   sign-in; everyone else copies trusted vendor text or opens a static
+ *   only for `hasGuidedSetupStep` providers, through the vendor's own installer
+ *   and sign-in; everyone else copies trusted vendor text or opens a static
  *   allowlisted vendor page.
  * - `disconnect` disables a provider inside Zeke Studio and retires active
  *   Studio sessions without ever signing out the user's local CLI.
@@ -48,10 +48,10 @@ export const allowedProviderInstallUrls: Readonly<Record<StudioProvider, string>
 };
 
 export const fallbackInstallCommands: Readonly<Record<StudioProvider, string>> = {
-  "claude-code": "curl -fsSL https://claude.ai/install.sh | bash",
-  codex: "npm install -g @openai/codex",
-  antigravity: antigravityInstallCommand,
-  opencode: "curl -fsSL https://opencode.ai/install | bash",
+  "claude-code": vendorInstallCommands["claude-code"],
+  codex: vendorInstallCommands.codex,
+  antigravity: vendorInstallCommands.antigravity,
+  opencode: vendorInstallCommands.opencode,
   pi: "npm install -g @mariozechner/pi-coding-agent",
 };
 
@@ -410,7 +410,7 @@ export const runScopedStudioProviderAction = (deps: {
           return { kind: "probe" as const, activeScope };
         }
         if (request.action === "install" || request.action === "sign_in") {
-          if (!hasGuidedSetup(request.provider)) {
+          if (!hasGuidedSetupStep(request.provider, request.action)) {
             return {
               kind: "answer" as const,
               answer: {

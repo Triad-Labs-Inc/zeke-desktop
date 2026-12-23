@@ -11,6 +11,7 @@ import type {
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
 import {
@@ -71,6 +72,7 @@ import {
   startStudioDocumentMcpHttpServer,
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
+import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
 
 /**
  * OpenCode harness adapter supporting both OpenCode 1.x (REST/SSE) and
@@ -99,7 +101,7 @@ export const opencodeDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "curl -fsSL https://opencode.ai/install | bash",
+  installHint: vendorInstallCommands.opencode,
   authHint: "opencode auth login",
   supportedPermissionModes: studioProviderPermissionModes.opencode,
 };
@@ -117,12 +119,14 @@ export interface OpenCodeAdapterOptions {
     readonly env: NodeJS.ProcessEnv;
     readonly timeoutMillis: number;
     readonly tracker: ProbeTracker;
+    readonly signal?: AbortSignal;
   }) => Promise<OpenCodeDiscoveredInventory | null>;
   readonly probeV2Inventory?: (options: {
     readonly binaryPath: string;
     readonly env: NodeJS.ProcessEnv;
     readonly timeoutMillis: number;
     readonly tracker: ProbeTracker;
+    readonly signal?: AbortSignal;
   }) => Promise<OpenCodeDiscoveredInventory | null>;
   readonly spawnServer?: (options: {
     readonly runId: string;
@@ -196,7 +200,7 @@ const buildOpenCodeCapability = (overrides: {
     models: discovered !== undefined ? discovered.map((m) => m.id) : opencodeFallbackModels,
     ...(discovered !== undefined ? { modelInfos: discovered } : {}),
     authCommand: "opencode auth login",
-    installCommand: "curl -fsSL https://opencode.ai/install | bash",
+    installCommand: vendorInstallCommands.opencode,
     detail: overrides.detail,
   };
 };
@@ -270,7 +274,11 @@ const defaultProbeV1Inventory = async (options: {
   readonly env: NodeJS.ProcessEnv;
   readonly timeoutMillis: number;
   readonly tracker: ProbeTracker;
+  readonly signal?: AbortSignal;
 }): Promise<OpenCodeDiscoveredInventory | null> => {
+  if (options.signal?.aborted) {
+    return null;
+  }
   const password = randomBytes(32).toString("hex");
   const handle = options.tracker.spawnTrackedProbeChild(
     options.binaryPath,
@@ -287,6 +295,10 @@ const defaultProbeV1Inventory = async (options: {
 
   const deadline = Date.now() + options.timeoutMillis;
   const remaining = () => Math.max(250, deadline - Date.now());
+  const onAbort = () => {
+    options.tracker.terminateProbeHandle(handle);
+  };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
     const baseUrl = await new Promise<string | null>((resolve) => {
@@ -296,10 +308,12 @@ const defaultProbeV1Inventory = async (options: {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onStartupAbort);
         handle.child.stdout.off("data", onChunk);
         handle.child.stderr.off("data", onChunk);
         resolve(url);
       };
+      const onStartupAbort = () => finish(null);
       const onChunk = (chunk: Buffer) => {
         if (output.length < maxStartupOutputChars) {
           output += chunk.toString("utf8");
@@ -309,15 +323,20 @@ const defaultProbeV1Inventory = async (options: {
           finish(found);
         }
       };
+      if (options.signal?.aborted) {
+        finish(null);
+        return;
+      }
       const timer = setTimeout(() => finish(null), remaining());
       timer.unref();
+      options.signal?.addEventListener("abort", onStartupAbort, { once: true });
       handle.child.stdout.on("data", onChunk);
       handle.child.stderr.on("data", onChunk);
       handle.child.once("exit", () => finish(null));
       handle.child.once("error", () => finish(null));
     });
 
-    if (baseUrl === null) {
+    if (baseUrl === null || options.signal?.aborted) {
       return null;
     }
 
@@ -325,6 +344,7 @@ const defaultProbeV1Inventory = async (options: {
       baseUrl,
       pathname: "/global/health",
       password,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
       timeoutMillis: remaining(),
     });
     if (!health.ok || !isRecord(health.data) || health.data.healthy !== true) {
@@ -335,6 +355,7 @@ const defaultProbeV1Inventory = async (options: {
       baseUrl,
       pathname: "/provider",
       password,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
       timeoutMillis: remaining(),
     });
     if (!providers.ok) {
@@ -344,6 +365,7 @@ const defaultProbeV1Inventory = async (options: {
   } catch {
     return null;
   } finally {
+    options.signal?.removeEventListener("abort", onAbort);
     options.tracker.terminateProbeHandle(handle);
   }
 };
@@ -503,6 +525,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
   const probeOpenCodeCapability = async (probeOptions?: {
     readonly useCache?: boolean;
+    readonly signal?: AbortSignal;
   }): Promise<{
     readonly capability: RunnerProviderCapability;
     readonly generation: "v1" | "v2" | null;
@@ -542,7 +565,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             provider: "opencode",
             binaryName: "opencode",
             minimumVersion: opencodeMinimumVersion,
-            installCommand: "curl -fsSL https://opencode.ai/install | bash",
+            installCommand: vendorInstallCommands.opencode,
             authCommand: "opencode auth login",
             configDirEnvKey: opencodeConfigDirEnvKey,
             fallbackModels: opencodeFallbackModels,
@@ -582,6 +605,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
     const versionResult = await execProbe(binaryPath, ["--version"], {
       env: probeEnv,
       timeoutMillis: deps.probeTimeoutMillis ?? 5_000,
+      ...(probeOptions?.signal !== undefined ? { signal: probeOptions.signal } : {}),
       tracker: probeTracker,
     });
     const classified =
@@ -608,6 +632,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       baseEnv[opencodeConfigDirEnvKey],
     );
     const probeTimeoutMillis = deps.modelProbeTimeoutMillis ?? opencodeDiscoveryTimeoutMillis;
+    const signalOption = probeOptions?.signal !== undefined ? { signal: probeOptions.signal } : {};
     let inventory: OpenCodeDiscoveredInventory | null = null;
     if (classified.generation === "v2") {
       if (options.probeV2Inventory !== undefined) {
@@ -616,6 +641,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           env: probeEnv,
           timeoutMillis: probeTimeoutMillis,
           tracker: probeTracker,
+          ...signalOption,
         });
       } else {
         const currentGen = credentialLock.generationOf({
@@ -630,14 +656,16 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         if (warmClient !== null) {
           inventory = await loadOpenCode2Inventory(warmClient, {
             timeoutMillis: probeTimeoutMillis,
+            ...signalOption,
           });
         }
-        if (inventory === null) {
+        if (inventory === null && !probeOptions?.signal?.aborted) {
           inventory = await probeOpenCode2Inventory({
             binaryPath,
             env: probeEnv,
             timeoutMillis: probeTimeoutMillis,
             tracker: probeTracker,
+            ...signalOption,
           });
         }
       }
@@ -648,6 +676,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         env: probeEnv,
         timeoutMillis: probeTimeoutMillis,
         tracker: probeTracker,
+        ...signalOption,
       });
     }
 
@@ -697,6 +726,28 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
     probeCapability: async (): Promise<RunnerProviderCapability> =>
       (await probeOpenCodeCapability({ useCache: false })).capability,
+
+    runSetupStep: (step, abortSignal) =>
+      step === "install"
+        ? installVendorCli(
+            {
+              provider: "opencode",
+              cliLabel: "OpenCode CLI",
+              installerLabel: "OpenCode's installer",
+              configDirEnvKey: opencodeConfigDirEnvKey,
+              configDir: options.configDir ?? null,
+              probe: async (signal) => {
+                invalidateCache();
+                return (await probeOpenCodeCapability({ useCache: false, signal })).capability;
+              },
+              tracker: probeTracker,
+              ...(options.discoveryDeps !== undefined
+                ? { discoveryDeps: options.discoveryDeps }
+                : {}),
+            },
+            abortSignal,
+          )
+        : Promise.resolve(unsupportedSignInResult("opencode auth login")),
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(

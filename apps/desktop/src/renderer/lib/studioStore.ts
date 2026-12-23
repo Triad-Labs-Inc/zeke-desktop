@@ -11,6 +11,7 @@ import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
+import { hasGuidedInstall, hasGuidedSignIn } from "../../studio/providerSetup.ts";
 import type { StudioAnswer, StudioDeleteChatOptions, StudioZekeApi } from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
@@ -708,11 +709,12 @@ export const createStudioStore = (
         const before = statusNow();
         if (
           (before === "not_installed" || before === "unsupported_version") &&
+          hasGuidedInstall(provider) &&
           !(await runStep("install"))
         ) {
           return;
         }
-        if (statusNow() !== "ready" && !(await runStep("sign_in"))) {
+        if (statusNow() !== "ready" && hasGuidedSignIn(provider) && !(await runStep("sign_in"))) {
           return;
         }
         update({ phase: null, error: null });

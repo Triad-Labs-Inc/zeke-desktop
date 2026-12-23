@@ -180,9 +180,30 @@ function StudioAiAccountRow({
         ) : null}
 
         {guided !== null && guided.phase === null ? (
-          <Button type="button" size="md" onClick={guided.start} className={rowActionClass}>
-            {guided.startLabel}
-          </Button>
+          <>
+            <Button type="button" size="md" onClick={guided.start} className={rowActionClass}>
+              {guided.startLabel}
+            </Button>
+            {needsInstall && !(provider === "antigravity" && status === "unsupported_version") ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                aria-label={`Copy install command for ${name}`}
+                onClick={() => {
+                  void run("copy_install");
+                }}
+                className={rowActionClass}
+              >
+                {copiedAction === "copy_install" ? (
+                  <CheckIcon aria-hidden="true" className="size-3" />
+                ) : (
+                  <CopyIcon aria-hidden="true" className="size-3" />
+                )}
+                {copiedAction === "copy_install" ? "Copied" : "Copy install"}
+              </Button>
+            ) : null}
+          </>
         ) : null}
         {guided !== null && guided.phase !== null ? (
           <Button
@@ -254,7 +275,10 @@ function StudioAiAccountRow({
           </>
         ) : null}
 
-        {status !== undefined && status !== "ready" && status !== "disconnected" ? (
+        {status !== undefined &&
+        status !== "ready" &&
+        status !== "disconnected" &&
+        (guided === null || guided.phase === null) ? (
           <Button
             type="button"
             variant="ghost"

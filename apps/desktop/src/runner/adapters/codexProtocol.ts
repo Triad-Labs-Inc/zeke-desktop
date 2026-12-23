@@ -24,6 +24,7 @@ import {
   canonicalizePathWithMissingTail,
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
+import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import type { AdapterRunInput, HarnessAdapterDescriptor } from "../HarnessAdapter.ts";
 import {
   appendActivityDetailSuffix,
@@ -808,7 +809,7 @@ export const codexDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "npm install -g @openai/codex",
+  installHint: vendorInstallCommands.codex,
   authHint: "codex login",
   supportedPermissionModes: studioProviderPermissionModes.codex,
 };

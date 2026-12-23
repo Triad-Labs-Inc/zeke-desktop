@@ -5,7 +5,7 @@ import path from "node:path";
 import semver from "semver";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { nonEmptyEnvValue, resolveConfigDir } from "../providerEnv.ts";
-import { antigravityInstallCommand } from "../../studio/providerSetup.ts";
+import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { buildProviderChildEnv, hashAccountFingerprint, isRecord } from "./adapterUtils.ts";
 import {
   antigravityModelProbeTimeoutMillis,
@@ -61,6 +61,11 @@ type ExecProbe = (
     readonly signal?: AbortSignal;
     /** Owns the child, so an adapter's `dispose()` reaps it. */
     readonly tracker?: ProbeTracker;
+    /**
+     * When true, keeps a bounded tail of stdout/stderr instead of killing the
+     * child at `maxExecProbeOutputBytes` (for verbose vendor installers).
+     */
+    readonly allowLargeOutput?: boolean;
   },
 ) => Promise<CliExecResult>;
 
@@ -433,7 +438,7 @@ export const makeClaudeCliSpec = (probeTracker?: ProbeTracker): ProviderCliSpec 
   provider: "claude-code",
   binaryName: "claude",
   minimumVersion: "2.0.0",
-  installCommand: "curl -fsSL https://claude.ai/install.sh | bash",
+  installCommand: vendorInstallCommands["claude-code"],
   authCommand: "claude auth login",
   // Keep `configDir: null` for default profile: setting `CLAUDE_CONFIG_DIR`
   // to `~/.claude` changes Claude Code's macOS Keychain service-name hash.
@@ -461,11 +466,15 @@ export const makeCodexCliSpec = (
   provider: "codex",
   binaryName: "codex",
   minimumVersion: "0.100.0",
-  installCommand: "npm install -g @openai/codex",
+  installCommand: vendorInstallCommands.codex,
   authCommand: "codex login",
   configDirEnvKey: "CODEX_HOME",
   fallbackModels: ["gpt-5.4", "gpt-5.3-codex"],
-  extraCandidates: () => ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"],
+  extraCandidates: (home) => [
+    path.join(home, ".local", "bin", "codex"),
+    "/opt/homebrew/bin/codex",
+    "/usr/local/bin/codex",
+  ],
   probeAuth: async (input) => {
     const wantsModels = input.modelTimeoutMillis !== undefined;
     const onCatalog = wantsModels ? beginCatalogRead?.() : undefined;
@@ -487,7 +496,7 @@ export const makeAntigravityCliSpec = (
   provider: "antigravity",
   binaryName: "agy",
   minimumVersion: "1.5.1",
-  installCommand: antigravityInstallCommand,
+  installCommand: vendorInstallCommands.antigravity,
   authCommand: "agy login",
   configDirEnvKey: "ANTIGRAVITY_HOME",
   fallbackModels: ["gemini-3.1-pro", "gemini-3-flash"],
@@ -600,6 +609,26 @@ export const defaultExecProbe: ExecProbe = (binary, args, options) => {
 
     const collect = (chunks: Array<Buffer>) => (chunk: Buffer) => {
       if (settled) {
+        return;
+      }
+      if (options.allowLargeOutput === true) {
+        chunks.push(chunk);
+        outputBytes += chunk.byteLength;
+        while (outputBytes > maxExecProbeOutputBytes && chunks.length > 1) {
+          const dropped = chunks.shift();
+          if (dropped !== undefined) {
+            outputBytes -= dropped.byteLength;
+          }
+        }
+        if (
+          chunks.length === 1 &&
+          chunks[0] !== undefined &&
+          chunks[0].byteLength > maxExecProbeOutputBytes
+        ) {
+          const kept = chunks[0].subarray(chunks[0].byteLength - maxExecProbeOutputBytes);
+          chunks[0] = kept;
+          outputBytes = kept.byteLength;
+        }
         return;
       }
       const room = maxExecProbeOutputBytes - outputBytes;
