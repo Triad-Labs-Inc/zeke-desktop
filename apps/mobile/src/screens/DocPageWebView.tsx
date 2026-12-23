@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo } from "react";
+import { type ComponentProps, memo, useCallback, useMemo } from "react";
 import { PostHogMaskView } from "posthog-react-native";
 import { StyleSheet } from "react-native";
 import { WebView, type WebViewMessageEvent, type WebViewNavigation } from "react-native-webview";
@@ -66,14 +66,16 @@ const pageSettings = {
   setSupportMultipleWindows: false,
   allowsLinkPreview: false,
   allowsBackForwardNavigationGestures: false,
-  dataDetectorTypes: "none",
+  // A list: Android's debug build ends the app over a lone name.
+  dataDetectorTypes: ["none"],
   keyboardDisplayRequiresUserAction: false,
   hideKeyboardAccessoryView: true,
   automaticallyAdjustContentInsets: false,
   contentInsetAdjustmentBehavior: "never",
-  decelerationRate: "normal",
+  // iOS's "normal" as a number: Android takes no name.
+  decelerationRate: 0.998,
   webviewDebuggingEnabled: __DEV__,
-} as const;
+} satisfies ComponentProps<typeof PageWebView>;
 
 /** What both pages do alike with their WebView. */
 const usePageProps = ({ viewRef, onMessage, onEnded, backgroundColor }: PageProps) => {
