@@ -1,5 +1,5 @@
 import type { StudioChat, StudioProjectCodebase, StudioScope } from "@zeke/shared";
-import { isManagedStudioCodebaseOrigin, type StudioPermissionMode } from "@zeke/shared/studioState";
+import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
 import { resolveStudioSettings, type ResolvedStudioSettingsValue } from "@zeke/shared/studioTitles";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
@@ -18,7 +18,6 @@ import { makeKeyedEffectLock } from "./studioLibraryPromotion.ts";
 import {
   type DetectedProjectKind,
   hasActiveGitLock,
-  scanDirectChildProjects,
   scanWorkDirProjects,
 } from "./studioProjectDetect.ts";
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
@@ -28,16 +27,17 @@ import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
  * scaffolded inside general Studio threads (Paper boards 01, 02, R2, R3):
  *
  * - Before a general thread starts a run, resolves the configured managed
- *   Codebases root (`<scopeDir>/codebases` or custom folder), snapshots its
- *   existing child names when direct writes are permitted (`full_access` + custom
- *   folder), and builds upfront guidance + Turn-2 continuity notes for any
- *   managed codebases this thread already created in the same project.
+ *   Codebases root (`<scopeDir>/codebases` or custom folder) and builds upfront
+ *   guidance + Turn-2 continuity notes for any managed codebases this thread
+ *   already created in the same active project.
  * - When a run finishes, registers a synchronous per-chat promotion barrier
  *   BEFORE the scheduler slot frees so queued or rapid follow-up turns, post-run
  *   Library capture, and chat deletion all await promotion cleanly.
+ * - Only promotes projects from the thread's own isolated `chats/<chatId>/work/`
+ *   folder (never diffing a shared parent directory), guaranteeing deterministic
+ *   per-thread and per-project ownership even across concurrent `full_access` runs.
  */
 
-const maxPendingRunSnapshots = 256;
 const maxMovedNotesPerChat = 16;
 const maxUniqueFolderAttempts = 100;
 
@@ -45,13 +45,6 @@ interface ResolvedManagedRoot {
   readonly rootDir: string;
   readonly isCustom: boolean;
   readonly settings: ResolvedStudioSettingsValue;
-}
-
-interface PendingRunSnapshot {
-  readonly scopeKey: string;
-  readonly chatId: string;
-  readonly rootDir: string;
-  readonly beforeEntries: ReadonlySet<string>;
 }
 
 interface PromotedMoveNote {
@@ -96,14 +89,6 @@ const sanitizeFolderBaseName = (raw: string): string => {
     .replace(/\s+/gu, "-")
     .slice(0, 80);
   return cleaned.length === 0 || cleaned === "." || cleaned === ".." ? "project" : cleaned;
-};
-
-const safeReaddirSet = (dir: string): ReadonlySet<string> => {
-  try {
-    return new Set(readdirSync(dir));
-  } catch {
-    return new Set();
-  }
 };
 
 const pathsOverlap = (a: string, b: string): boolean =>
@@ -167,10 +152,7 @@ const moveDirectorySafelyAsync = async (src: string, dest: string): Promise<void
   await rm(src, { recursive: true, force: true }).catch(() => undefined);
 };
 
-const buildStorageGuidanceNote = (
-  managed: ResolvedManagedRoot,
-  allowDirectPlacement: boolean,
-): string => {
+const buildStorageGuidanceNote = (managed: ResolvedManagedRoot): string => {
   const managedKinds =
     managed.settings.autoManageClonedRepos && managed.settings.autoManageCreatedProjects
       ? "repositories you clone and new multi-file code projects you scaffold"
@@ -178,17 +160,6 @@ const buildStorageGuidanceNote = (
         ? "repositories you clone"
         : "new multi-file code projects you scaffold";
   const safeRoot = sanitizeNoteText(managed.rootDir);
-  // Only invite direct writes when the agent can write outside `work/` into a
-  // custom storage folder AND no other run currently owns direct placement there.
-  if (allowDirectPlacement) {
-    return [
-      "<studio_codebase_storage>",
-      `Studio manages ${managedKinds} in: ${safeRoot}`,
-      `Place ${managedKinds} in their own subfolder directly inside ${safeRoot}/<name>/ so they register in Studio Codebases instead of the file Library.`,
-      "Keep documents, reports, and single throwaway helper scripts in your current working folder.",
-      "</studio_codebase_storage>",
-    ].join("\n");
-  }
   return [
     "<studio_codebase_storage>",
     `Place ${managedKinds} in their own dedicated subfolder in your working folder (for example ./<name>/).`,
@@ -224,23 +195,9 @@ const chatKey = (scope: StudioScope, chatId: string): string => `${scopeKeyOf(sc
 export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
   const { store, directories, projection } = deps;
   const gitOptions = deps.gitBinary !== undefined ? { gitBinary: deps.gitBinary } : undefined;
-  const pendingRuns = new Map<string, PendingRunSnapshot>();
-  /** At most one active `full_access` run may claim direct placement in a shared custom root at a time. */
-  const directOwnerByRoot = new Map<string, string>();
   const movedNotesByChat = new Map<string, Array<PromotedMoveNote>>();
   const pendingPromotionsByChat = new Map<string, Set<Promise<void>>>();
   const managedRootLock = makeKeyedEffectLock();
-
-  const releasePendingRun = (runId: string): PendingRunSnapshot | undefined => {
-    const snap = pendingRuns.get(runId);
-    if (snap !== undefined) {
-      pendingRuns.delete(runId);
-      if (directOwnerByRoot.get(snap.rootDir) === runId) {
-        directOwnerByRoot.delete(snap.rootDir);
-      }
-    }
-    return snap;
-  };
 
   const recordMovedNote = (scope: StudioScope, chatId: string, note: PromotedMoveNote): void => {
     const key = chatKey(scope, chatId);
@@ -324,17 +281,10 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
       return verified;
     });
 
-  /**
-   * Prepares upfront guidance and Turn-2 continuity for a general thread
-   * (`chat.codebaseId === null`). Snapshots `managed.rootDir` ONLY when direct
-   * writes there are permitted (`full_access` + custom folder) so sandboxed
-   * concurrent threads can never hijack another run's direct clone.
-   */
+  /** Prepares upfront storage guidance and Turn-2 continuity for a general thread (`chat.codebaseId === null`). */
   const prepareBeforeRun = (
     scope: StudioScope,
     chat: StudioChat,
-    runId: string,
-    permissionMode: StudioPermissionMode,
   ): Effect.Effect<AutoCodebasesRunPrep> =>
     Effect.gen(function* () {
       if (chat.codebaseId !== null) {
@@ -343,26 +293,7 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
       const managed = yield* resolveManagedRoot(scope);
       const contextNotes: Array<string> = [];
       if (managed !== null) {
-        const allowDirectPlacement =
-          permissionMode === "full_access" &&
-          managed.isCustom &&
-          !directOwnerByRoot.has(managed.rootDir);
-        if (allowDirectPlacement) {
-          if (pendingRuns.size >= maxPendingRunSnapshots) {
-            const oldest = pendingRuns.keys().next().value;
-            if (oldest !== undefined) {
-              releasePendingRun(oldest);
-            }
-          }
-          directOwnerByRoot.set(managed.rootDir, runId);
-          pendingRuns.set(runId, {
-            scopeKey: scopeKeyOf(scope),
-            chatId: chat.chatId,
-            rootDir: managed.rootDir,
-            beforeEntries: safeReaddirSet(managed.rootDir),
-          });
-        }
-        contextNotes.push(buildStorageGuidanceNote(managed, allowDirectPlacement));
+        contextNotes.push(buildStorageGuidanceNote(managed));
       }
       const threadCodebases = yield* listVerifiedThreadManagedCodebases(scope, chat);
       const threadNote = buildThreadManagedCodebasesNote(
@@ -375,18 +306,8 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
       return { threadCodebases, contextNotes };
     });
 
-  const discardRunSnapshot = (runId: string): void => {
-    releasePendingRun(runId);
-  };
-
   const clearChatNotes = (scope: StudioScope, chatId: string): void => {
-    const sKey = scopeKeyOf(scope);
     movedNotesByChat.delete(chatKey(scope, chatId));
-    for (const [runId, snap] of Array.from(pendingRuns.entries())) {
-      if (snap.scopeKey === sKey && snap.chatId === chatId) {
-        releasePendingRun(runId);
-      }
-    }
   };
 
   const clearScopeNotes = (scopeKey: string): void => {
@@ -396,17 +317,12 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
         movedNotesByChat.delete(key);
       }
     }
-    for (const [runId, snap] of Array.from(pendingRuns.entries())) {
-      if (snap.scopeKey === scopeKey) {
-        releasePendingRun(runId);
-      }
-    }
   };
 
   /**
-   * Registers newly cloned/scaffolded folders created in the configured managed
-   * storage root and safely promotes any cloned/scaffolded folders left in
-   * `chats/<chatId>/work/` into the configured managed storage root.
+   * Safely promotes any cloned repositories or scaffolded multi-file projects
+   * from this thread's own `chats/<chatId>/work/` folder into the configured
+   * managed Codebases root and registers them in SQLite.
    *
    * Serialized per `(scope, chatId)` (via `withChatFileLock`) AND per
    * `managed.rootDir` (via `managedRootLock`) so concurrent chats never race on
@@ -418,7 +334,6 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
     runId: string | null,
   ): Effect.Effect<ReadonlyArray<StudioProjectCodebase>> =>
     Effect.gen(function* () {
-      const snapshot = runId !== null ? releasePendingRun(runId) : undefined;
       const chat = yield* store.getChat(scope, chatId).pipe(Effect.orElseSucceed(() => undefined));
       if (chat === undefined || chat.deletedAt !== null || chat.codebaseId !== null) {
         return [];
@@ -435,6 +350,27 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
         if (project !== undefined && project.archivedAt === null) {
           targetProjectId = project.projectId;
         }
+      }
+
+      const chatPaths = directories.chatPaths(scope, chatId);
+      const workStat = lstatIfExists(chatPaths.workDir);
+      if (workStat === undefined || workStat.isSymbolicLink() || !workStat.isDirectory()) {
+        return [];
+      }
+      const workReal = yield* Effect.try(() => {
+        assertContainedPath(directories.studioRoot, chatPaths.workDir, { rejectSymlinks: true });
+        return realpathSync.native(chatPaths.workDir);
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (workReal === null) {
+        return [];
+      }
+
+      const workProjects = scanWorkDirProjects(workReal, {
+        includeCloned: managed.settings.autoManageClonedRepos,
+        includeCreated: managed.settings.autoManageCreatedProjects,
+      });
+      if (workProjects.length === 0) {
+        return [];
       }
 
       return yield* managedRootLock(
@@ -507,92 +443,56 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
               return created;
             });
 
-          const scanOpts = {
-            includeCloned: managed.settings.autoManageClonedRepos,
-            includeCreated: managed.settings.autoManageCreatedProjects,
-          };
-
-          // Pass A: Direct-to-Codebases detection for `full_access` custom-folder runs.
-          if (snapshot !== undefined && snapshot.rootDir === managed.rootDir) {
-            const directProjects = scanDirectChildProjects(managed.rootDir, {
-              ...scanOpts,
-              ignoreNames: snapshot.beforeEntries,
-            });
-            for (const folder of directProjects) {
-              if (folder.hasGitFile || hasActiveGitLock(folder.absolutePath)) {
-                continue;
-              }
-              yield* registerAtPath(folder.absolutePath, folder.kind);
+          for (const folder of workProjects) {
+            if (folder.hasGitFile || hasActiveGitLock(folder.absolutePath)) {
+              continue;
             }
-          }
-
-          // Pass B: Safe fallback promotion for cloned repos / scaffolded projects left in `work/`.
-          const chatPaths = directories.chatPaths(scope, chatId);
-          const workStat = lstatIfExists(chatPaths.workDir);
-          if (workStat !== undefined && !workStat.isSymbolicLink() && workStat.isDirectory()) {
-            const workReal = yield* Effect.try(() => {
-              assertContainedPath(directories.studioRoot, chatPaths.workDir, {
+            const verifiedSrc = yield* Effect.try(() => {
+              const insideWork = assertContainedPath(workReal, folder.absolutePath, {
                 rejectSymlinks: true,
               });
-              return realpathSync.native(chatPaths.workDir);
+              assertContainedPath(directories.studioRoot, insideWork, { rejectSymlinks: true });
+              return insideWork;
             }).pipe(Effect.orElseSucceed(() => null));
-            if (workReal !== null) {
-              const workProjects = scanWorkDirProjects(workReal, scanOpts);
-              for (const folder of workProjects) {
-                if (folder.hasGitFile || hasActiveGitLock(folder.absolutePath)) {
-                  continue;
+            if (verifiedSrc === null || verifiedSrc === workReal) {
+              continue;
+            }
+            const relFromWork = path.relative(workReal, verifiedSrc).split(path.sep).join("/");
+            const destPath = pickUniqueDestinationPath(managed.rootDir, folder.name, existing);
+            if (destPath === null) {
+              continue;
+            }
+            const moved = yield* Effect.tryPromise(() =>
+              moveDirectorySafelyAsync(verifiedSrc, destPath),
+            ).pipe(
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
+            if (!moved) {
+              continue;
+            }
+            const created = yield* registerAtPath(destPath, folder.kind);
+            if (created === null) {
+              // Roll back the move if registration failed so work is never orphaned.
+              yield* Effect.tryPromise(() => moveDirectorySafelyAsync(destPath, verifiedSrc)).pipe(
+                Effect.orElseSucceed(() => undefined),
+              );
+              continue;
+            }
+            recordMovedNote(scope, chatId, {
+              codebaseId: created.codebaseId,
+              name: created.name,
+              fromRel: relFromWork,
+              toPath: created.rootPath,
+            });
+            const parentDir = path.dirname(verifiedSrc);
+            if (parentDir !== workReal && isWithinDirectoryCaseInsensitive(workReal, parentDir)) {
+              try {
+                if (readdirSync(parentDir).length === 0) {
+                  rmdirSync(parentDir);
                 }
-                const verifiedSrc = yield* Effect.try(() => {
-                  const insideWork = assertContainedPath(workReal, folder.absolutePath, {
-                    rejectSymlinks: true,
-                  });
-                  assertContainedPath(directories.studioRoot, insideWork, { rejectSymlinks: true });
-                  return insideWork;
-                }).pipe(Effect.orElseSucceed(() => null));
-                if (verifiedSrc === null || verifiedSrc === workReal) {
-                  continue;
-                }
-                const relFromWork = path.relative(workReal, verifiedSrc).split(path.sep).join("/");
-                const destPath = pickUniqueDestinationPath(managed.rootDir, folder.name, existing);
-                if (destPath === null) {
-                  continue;
-                }
-                const moved = yield* Effect.tryPromise(() =>
-                  moveDirectorySafelyAsync(verifiedSrc, destPath),
-                ).pipe(
-                  Effect.as(true),
-                  Effect.orElseSucceed(() => false),
-                );
-                if (!moved) {
-                  continue;
-                }
-                const created = yield* registerAtPath(destPath, folder.kind);
-                if (created === null) {
-                  // Roll back the move if registration failed so work is never orphaned.
-                  yield* Effect.tryPromise(() =>
-                    moveDirectorySafelyAsync(destPath, verifiedSrc),
-                  ).pipe(Effect.orElseSucceed(() => undefined));
-                  continue;
-                }
-                recordMovedNote(scope, chatId, {
-                  codebaseId: created.codebaseId,
-                  name: created.name,
-                  fromRel: relFromWork,
-                  toPath: created.rootPath,
-                });
-                const parentDir = path.dirname(verifiedSrc);
-                if (
-                  parentDir !== workReal &&
-                  isWithinDirectoryCaseInsensitive(workReal, parentDir)
-                ) {
-                  try {
-                    if (readdirSync(parentDir).length === 0) {
-                      rmdirSync(parentDir);
-                    }
-                  } catch {
-                    // Best-effort cleanup of empty intermediate directory.
-                  }
-                }
+              } catch {
+                // Best-effort cleanup of empty intermediate directory.
               }
             }
           }
@@ -617,9 +517,6 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
       (deps.isScopeOpen !== undefined && !deps.isScopeOpen(sKey)) ||
       (deps.isChatDeleting !== undefined && deps.isChatDeleting(sKey, chatId))
     ) {
-      if (runId !== null) {
-        releasePendingRun(runId);
-      }
       return null;
     }
     const key = chatKey(scope, chatId);
@@ -639,9 +536,6 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
         (deps.isScopeOpen !== undefined && !deps.isScopeOpen(sKey)) ||
         (deps.isChatDeleting !== undefined && deps.isChatDeleting(sKey, chatId))
       ) {
-        if (runId !== null) {
-          releasePendingRun(runId);
-        }
         return;
       }
       const exec = processFinishedRun(scope, chatId, runId).pipe(Effect.asVoid);
@@ -685,7 +579,6 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
     processFinishedRun,
     beginRunEnd,
     awaitPendingPromotion,
-    discardRunSnapshot,
     clearChatNotes,
     clearScopeNotes,
   };

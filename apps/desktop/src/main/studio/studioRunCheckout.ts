@@ -403,14 +403,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
 
       if (entry.worktreeCodebaseId === undefined) {
         if (!worksInCodebase && deps.autoCodebases !== undefined) {
-          const permissionMode =
-            entry.requestedPermissionMode ?? entry.target.options.permissionMode ?? "supervised";
-          const autoPrep = yield* deps.autoCodebases.prepareBeforeRun(
-            entry.scope,
-            chat,
-            entry.runId,
-            permissionMode,
-          );
+          const autoPrep = yield* deps.autoCodebases.prepareBeforeRun(entry.scope, chat);
           const threadOwnedIds = new Set(autoPrep.threadCodebases.map((cb) => cb.codebaseId));
           const remainingReadable = readable.filter((cb) => !threadOwnedIds.has(cb.codebaseId));
           const readOnlyRoots = remainingReadable.map((codebase) => codebase.rootPath);

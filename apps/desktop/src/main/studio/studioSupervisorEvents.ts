@@ -32,7 +32,7 @@ export interface StudioSupervisorEventDeps {
   /** Takes a finished coding turn's closing snapshot, so it can be undone. */
   readonly turnSnapshots?: StudioTurnSnapshots;
   /** Promotes/registers newly cloned or scaffolded codebases when a run finishes. */
-  readonly autoCodebases?: Pick<StudioAutoCodebases, "beginRunEnd" | "discardRunSnapshot">;
+  readonly autoCodebases?: Pick<StudioAutoCodebases, "beginRunEnd">;
   /** Runs slow follow-up work in the background, in the service's scope. */
   readonly forkInBackground?: (effect: Effect.Effect<void>) => Effect.Effect<void>;
 }
@@ -118,7 +118,6 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
         }
         case "run_dropped": {
           deps.turnSnapshots?.discardOpenTurn(event.runId);
-          deps.autoCodebases?.discardRunSnapshot(event.runId);
           dispatcher.clearPendingFallbackReceipt(event.runId);
           scheduler.releaseActive(event.runId);
           yield* dispatcher.pumpScheduler;
@@ -144,7 +143,6 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
         }
         case "runner_crashed": {
           for (const runId of event.interruptedRunIds) {
-            deps.autoCodebases?.discardRunSnapshot(runId);
             dispatcher.clearPendingFallbackReceipt(runId);
             const closingSnapshot =
               deps.turnSnapshots === undefined
@@ -181,7 +179,6 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
             const { released, queued } = drainedShutdown;
             const affectedScopes = new Map<string, StudioScope>();
             for (const entry of released) {
-              deps.autoCodebases?.discardRunSnapshot(entry.runId);
               dispatcher.clearPendingFallbackReceipt(entry.runId);
               if (knownOpenScopes.has(entry.scopeKey)) {
                 affectedScopes.set(entry.scopeKey, entry.scope);
@@ -189,7 +186,6 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
             }
             const openQueued = queued.filter((entry) => knownOpenScopes.has(entry.scopeKey));
             for (const entry of queued) {
-              deps.autoCodebases?.discardRunSnapshot(entry.runId);
               dispatcher.clearPendingFallbackReceipt(entry.runId);
             }
             for (const entry of openQueued) {

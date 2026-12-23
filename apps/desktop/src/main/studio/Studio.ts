@@ -381,7 +381,6 @@ const makeStudio = Effect.gen(function* () {
       turnSnapshots.captureTurnStart(entry.scope, entry.chatId, entry.runId, workDir, isCancelled),
     onStartupAborted: (runId) => {
       turnSnapshots.discardOpenTurn(runId);
-      autoCodebases.discardRunSnapshot(runId);
     },
     store,
     directories,

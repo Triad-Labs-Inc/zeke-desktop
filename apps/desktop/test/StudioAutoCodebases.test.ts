@@ -394,7 +394,7 @@ describe("Studio auto-managed codebases end to end", () => {
   );
 
   it.effect(
-    "registers direct-to-Codebases folders created in a custom storage folder without moving them, deduplicates collisions, and respects auto-manage toggles",
+    "promotes repos into a custom storage folder without touching pre-existing folders, deduplicates collisions, and respects auto-manage toggles",
     () =>
       Effect.gen(function* () {
         if (gitBinary === null) return;
@@ -414,14 +414,14 @@ describe("Studio auto-managed codebases end to end", () => {
           startRun: async (input) => {
             turn += 1;
             if (turn === 1) {
-              // Direct clone straight into customRoot/direct-repo (e.g. full_access)!
-              const directRepo = path.join(customRoot, "direct-repo");
+              // Clone 1: unique name -> promoted cleanly into customRoot/direct-repo.
+              const directRepo = path.join(input.workDir, "direct-repo");
               mkdirSync(directRepo, { recursive: true });
               git(directRepo, "init", "--quiet", "--initial-branch=main");
               git(directRepo, "remote", "add", "origin", "https://example.com/direct.git");
               writeFileSync(path.join(directRepo, "README.md"), "# Direct\n");
 
-              // Fallback clone inside work/freefall collides with preexisting customRoot/freefall -> promoted as freefall-2!
+              // Clone 2: collides with pre-existing customRoot/freefall -> promoted as customRoot/freefall-2!
               writeFiles(input.workDir, {
                 "freefall/.git/config":
                   '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://example.com/new.git\n',
@@ -768,7 +768,7 @@ describe("Studio auto-managed codebases end to end", () => {
   });
 
   it.effect(
-    "prevents overlapping full_access threads sharing a custom storage root from claiming each other's repositories",
+    "keeps ownership strictly per thread and deduplicates colliding folder names across overlapping full_access runs sharing a custom storage root",
     () =>
       Effect.gen(function* () {
         if (gitBinary === null) return;
@@ -784,16 +784,22 @@ describe("Studio auto-managed codebases end to end", () => {
           startRun: async (input) => {
             promptsByChat[input.chatId] = input.prompt;
             if (input.prompt.includes("CLONE_ALPHA")) {
-              // Chat 1 got direct placement in customRoot and stays open while Chat 2 starts and finishes!
-              const alphaRepo = path.join(customRoot, "alpha-repo");
+              // Chat 1 clones `demo` in its own workDir and waits while Chat 2 finishes first!
+              const alphaRepo = path.join(input.workDir, "demo");
               mkdirSync(alphaRepo, { recursive: true });
               git(alphaRepo, "init", "--quiet", "--initial-branch=main");
               git(alphaRepo, "remote", "add", "origin", "https://example.com/alpha.git");
               writeFileSync(path.join(alphaRepo, "README.md"), "# Alpha\n");
+              // Unrelated manual folder placed directly in customRoot must NEVER be claimed by either chat!
+              const manualFolder = path.join(customRoot, "manual-terminal-repo");
+              mkdirSync(manualFolder, { recursive: true });
+              git(manualFolder, "init", "--quiet", "--initial-branch=main");
+              git(manualFolder, "remote", "add", "origin", "https://example.com/manual.git");
+              writeFileSync(path.join(manualFolder, "README.md"), "# Manual\n");
               await chat1Gate;
             } else if (input.prompt.includes("CLONE_BETA")) {
-              // Chat 2 was guided to ./<name>/ in work/ and finishes BEFORE Chat 1!
-              const betaRepo = path.join(input.workDir, "beta-repo");
+              // Chat 2 ALSO clones a folder named `demo` and finishes FIRST!
+              const betaRepo = path.join(input.workDir, "demo");
               mkdirSync(betaRepo, { recursive: true });
               git(betaRepo, "init", "--quiet", "--initial-branch=main");
               git(betaRepo, "remote", "add", "origin", "https://example.com/beta.git");
@@ -841,7 +847,6 @@ describe("Studio auto-managed codebases end to end", () => {
           assert.isTrue(chatAlpha.ok && chatBeta.ok);
           if (!chatAlpha.ok || !chatBeta.ok) return;
 
-          // Start Chat Alpha first -> claims direct placement on customRoot.
           const runAlpha = yield* studio.startRun({
             chatId: chatAlpha.data.chatId,
             clientRequestId: "req-alpha-1",
@@ -853,9 +858,8 @@ describe("Studio auto-managed codebases end to end", () => {
           yield* waitForEffect(() =>
             Effect.sync(() => promptsByChat[chatAlpha.data.chatId] !== undefined),
           );
-          assert.include(promptsByChat[chatAlpha.data.chatId]!, `${customRoot}/<name>/`);
+          assert.include(promptsByChat[chatAlpha.data.chatId]!, "./<name>/");
 
-          // Start Chat Beta while Chat Alpha is still active -> falls back to ./<name>/ and finishes FIRST.
           const runBeta = yield* studio.startRun({
             chatId: chatBeta.data.chatId,
             clientRequestId: "req-beta-1",
@@ -869,19 +873,18 @@ describe("Studio auto-managed codebases end to end", () => {
               .listCodebases(scopeA, { projectId: pBeta.data.projectId })
               .pipe(Effect.map((list) => list.length === 1)),
           );
-          assert.include(promptsByChat[chatBeta.data.chatId]!, "./<name>/");
 
-          // Chat Beta must ONLY own beta-repo, NEVER alpha-repo!
+          // Chat Beta owns ONLY its promoted repo (`demo`) — never manual-terminal-repo or Alpha's repo!
           const betaCodebases = yield* store.listCodebases(scopeA, {
             projectId: pBeta.data.projectId,
           });
           assert.deepStrictEqual(
             betaCodebases.map((cb) => cb.name),
-            ["beta-repo"],
+            ["demo"],
           );
           assert.strictEqual(betaCodebases[0]?.sourceChatId, chatBeta.data.chatId);
 
-          // Now finish Chat Alpha -> Chat Alpha registers alpha-repo in Project Alpha!
+          // Now finish Chat Alpha -> promoted cleanly as `demo-2` in Project Alpha, manual-terminal-repo untouched!
           releaseChat1();
           yield* waitForEffect(() =>
             store
@@ -893,9 +896,10 @@ describe("Studio auto-managed codebases end to end", () => {
           });
           assert.deepStrictEqual(
             alphaCodebases.map((cb) => cb.name),
-            ["alpha-repo"],
+            ["demo-2"],
           );
           assert.strictEqual(alphaCodebases[0]?.sourceChatId, chatAlpha.data.chatId);
+          assert.strictEqual((yield* store.listCodebases(scopeA)).length, 2);
         }).pipe(Effect.provide(harness.layer));
       }),
   );
