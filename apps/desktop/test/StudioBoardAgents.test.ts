@@ -962,17 +962,26 @@ describe("seeing it", () => {
       "https://example.com/a.png",
       "file:///etc/passwd",
       "file:///Applications/Zeke.app/out/renderer/../../x",
+      "file://server/Applications/Zeke.app/out/renderer/assets/a.js",
+      "data:text/html,<script></script>",
+      "data:image/svg+xml;base64,AA==",
+      "data:image/png,x",
+      "blob:null/1",
       "http://127.0.0.1/",
       "nonsense",
     ]) {
       assert.isFalse(isBoardPreviewUrl(url, page), url);
     }
-    assert.isTrue(
-      isBoardPreviewUrl("ws://localhost:5173/", "http://localhost:5173/board-preview.html"),
-    );
-    assert.isFalse(
-      isBoardPreviewUrl("http://localhost:1337/", "http://localhost:5173/board-preview.html"),
-    );
+    const inDevelopment = "http://localhost:5173/board-preview.html";
+    assert.isTrue(isBoardPreviewUrl("http://localhost:5173/@vite/client", inDevelopment));
+    for (const url of [
+      "http://localhost:1337/",
+      "ws://localhost:5173/",
+      "https://localhost:5173/",
+      "file:///etc/passwd",
+    ]) {
+      assert.isFalse(isBoardPreviewUrl(url, inDevelopment), url);
+    }
   });
 });
 

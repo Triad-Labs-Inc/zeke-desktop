@@ -1,7 +1,11 @@
 import { readBoardItems } from "@zeke/doc-format/studioBoardAgents";
 import type { StudioDocumentOpResult, StudioDocumentPreviewResult } from "@zeke/shared";
 import { extractStudioBoardBodyFromEnvelope, studioBoardAssetIds } from "@zeke/shared/studioBoards";
-import { docImageContentTypeOf, docImageKindOf } from "@zeke/shared/docImageRules";
+import {
+  docImageContentTypeOf,
+  docImageContentTypes,
+  docImageKindOf,
+} from "@zeke/shared/docImageRules";
 import {
   studioBoardPreviewLongestSide,
   studioMaxPreviewTotalPngBytes,
@@ -126,9 +130,11 @@ const isDrawing = (value: unknown): value is BoardPreviewDrawing => {
   );
 };
 
-/** Whether the hidden page may load `url`: its own files, and what it was given. */
+const pictureStarts = docImageContentTypes.map((type) => `data:${type};base64,`);
+
+/** Whether the hidden page may load `url`: its own files, and pictures as it was given them. */
 export const isBoardPreviewUrl = (url: string, pageUrl: string): boolean => {
-  if (url.startsWith("data:") || url.startsWith("blob:")) return true;
+  if (pictureStarts.some((start) => url.startsWith(start))) return true;
   const page = new URL(pageUrl);
   let asked: URL;
   try {
@@ -136,9 +142,11 @@ export const isBoardPreviewUrl = (url: string, pageUrl: string): boolean => {
   } catch {
     return false;
   }
-  if (page.protocol !== "file:") return asked.host === page.host;
+  // A file's host is another computer on the network.
+  if (asked.protocol !== page.protocol || asked.host !== page.host) return false;
+  if (page.protocol !== "file:") return true;
   const folder = page.pathname.slice(0, page.pathname.lastIndexOf("/") + 1);
-  return asked.protocol === "file:" && asked.pathname.startsWith(folder);
+  return asked.pathname.startsWith(folder);
 };
 
 export const createElectronBoardPreviewRenderer =
