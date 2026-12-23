@@ -23,7 +23,9 @@ import {
 } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
 import {
+  type BoardItems,
   boxAround,
+  framesAround,
   inRows,
   liesIn,
   placeOf,
@@ -275,6 +277,34 @@ const heightHolding = (
 const overlaps = (a: WhiteboardBox, b: WhiteboardBox) =>
   a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
 
+const sameBox = (a: WhiteboardBox, b: WhiteboardBox | null) =>
+  b !== null && a.every((side, at) => side === b[at]);
+
+/** Whether `inner` lies in `outer` whole. */
+const holds = (outer: WhiteboardBox, inner: WhiteboardBox) =>
+  inner[0] >= outer[0] &&
+  inner[1] >= outer[1] &&
+  inner[0] + inner[2] <= outer[0] + outer[2] &&
+  inner[1] + inner[3] <= outer[1] + outer[3];
+
+/** Where `box` overlaps none of `others`: to the right of or below them, whichever is less far. */
+const besideAll = (
+  [left, top, width, height]: WhiteboardBox,
+  others: ReadonlyArray<WhiteboardBox>,
+  gap: number,
+): WhiteboardPoint => {
+  let [x, y] = [left, top];
+  for (;;) {
+    const at: WhiteboardBox = [x, y, width, height];
+    const other = others.find((each) => overlaps(at, each));
+    if (other === undefined) return [x, y];
+    const right = other[0] + other[2] + gap;
+    const down = other[1] + other[3] + gap;
+    if (right - x < down - y) x = right;
+    else y = down;
+  }
+};
+
 class BoardPatch {
   readonly #draft: StudioBoardDraft;
   /** How each item was when the agent saw it. */
@@ -286,7 +316,9 @@ class BoardPatch {
   /** Items already found to be as the agent saw them; what the patch itself changes stays so. */
   readonly #fresh = new Set<string>();
   /** Where the next item without a place goes. */
-  #free: { readonly left: number; x: number; y: number; rowBottom: number } | null = null;
+  #free: { readonly left: number; x: number; y: number } | null = null;
+  /** Frames this patch made larger or moved aside, as they were: a later operation may still reckon with that. */
+  readonly #spread = new Map<string, WhiteboardBox>();
 
   constructor(body: StudioBoardBody, seen: ReadonlyMap<string, string>) {
     this.#draft = new StudioBoardDraft(body);
@@ -423,6 +455,7 @@ class BoardPatch {
         const text = readText(op, "title") ?? "";
         const color = this.#color(op, "white");
         const id = this.#add(op, { type: "frame", text, color }, readSize(op) ?? frameSize);
+        this.#clearOfSpread(id);
         if (op["items"] !== undefined) this.#putInFrame(id, op);
         return;
       }
@@ -569,21 +602,31 @@ class BoardPatch {
 
   /** Below everything, one new item beside the other. */
   #freePlace([width, height]: readonly [number, number]): WhiteboardPoint {
-    if (this.#free === null) {
-      const { items } = this.#draft;
+    const { items } = this.#draft;
+    const bottom = () => {
       const around = boxAround([...items.values()].map((item) => placeOf(items, item)));
-      const left = around?.[0] ?? 0;
-      const y = around === null ? 0 : around[1] + around[3] + newRowGap;
-      this.#free = { left, x: left, y, rowBottom: y };
+      return around === null ? null : { left: around[0], y: around[1] + around[3] };
+    };
+    if (this.#free === null) {
+      const { left, y } = bottom() ?? { left: 0, y: -newRowGap };
+      this.#free = { left, x: left, y: y + newRowGap };
     }
     const free = this.#free;
-    if (free.x > free.left && free.x + width > free.left + newRowWidth) {
-      free.x = free.left;
-      free.y = free.rowBottom + defaultGap;
+    for (;;) {
+      if (free.x > free.left && free.x + width > free.left + newRowWidth) {
+        free.x = free.left;
+        free.y = Math.max(free.y, bottom()?.y ?? free.y) + defaultGap;
+      }
+      // A frame put there may have grown since.
+      const box: WhiteboardBox = [free.x, free.y, width + defaultGap, height];
+      const other = [...items.values()].find(
+        (item) => item.type !== "arrow" && overlaps(item.box, box),
+      );
+      if (other === undefined || other.type === "arrow") break;
+      free.x = other.box[0] + other.box[2] + defaultGap;
     }
     const at: WhiteboardPoint = [free.x, free.y];
     free.x += width + defaultGap;
-    free.rowBottom = Math.max(free.rowBottom, free.y + height);
     return at;
   }
 
@@ -737,12 +780,118 @@ class BoardPatch {
     return [left, top, width, bottom - top];
   }
 
+  /** Puts a frame just added where no frame that grew in this patch is, unless one lies in the other. */
+  #clearOfSpread(id: string): void {
+    const frame = this.#draft.items.get(id);
+    if (frame?.type !== "frame") return;
+    const others = [...this.#spread].flatMap(([each, was]) => {
+      const item = this.#draft.items.get(each);
+      return item?.type === "frame" && !holds(was, frame.box) && !holds(frame.box, was)
+        ? [item.box]
+        : [];
+    });
+    const [x, y] = besideAll(frame.box, others, besideGap);
+    if (x === frame.box[0] && y === frame.box[1]) return;
+    this.#shift([id], x - frame.box[0], y - frame.box[1]);
+    this.#noteSpread(id, frame.box);
+  }
+
+  #noteSpread(id: string, was: WhiteboardBox): void {
+    if (!this.#spread.has(id)) this.#spread.set(id, was);
+  }
+
+  /**
+   * Moves the frames that `laid` now covers aside, each with what lies in
+   * it, so no group ends up over another; what overlapped before was meant
+   * to. `before` is how the items were, and `own` what goes with `laid`.
+   */
+  #makeRoom(
+    laid: ReadonlyArray<string>,
+    before: BoardItems,
+    own: ReadonlySet<string>,
+    { gap = besideGap, nextTo }: { readonly gap?: number; readonly nextTo?: string } = {},
+  ): void {
+    const { items } = this.#draft;
+    const boxOf = (id: string, from: BoardItems = items): WhiteboardBox | null => {
+      const item = from.get(id);
+      return item?.type === "frame" ? item.box : null;
+    };
+    const moved = laid.filter((id) => boxOf(id) !== null);
+    if (moved.length === 0) return;
+    const parents = new Map(framesAround(before));
+    // Next to something in a frame is in that frame.
+    const into = nextTo === undefined ? undefined : parents.get(nextTo);
+    if (into !== undefined) for (const id of moved) parents.set(id, into);
+    const isAround = (outer: string, id: string) => {
+      let parent = parents.get(id);
+      for (let depth = 0; parent !== undefined && depth < 100; depth += 1) {
+        if (parent === outer) return true;
+        parent = parents.get(parent);
+      }
+      return false;
+    };
+    const settled = new Set([...own, ...moved]);
+    const covers = (id: string, other: string) => {
+      const [box, otherBox, was] = [boxOf(id)!, boxOf(other)!, boxOf(id, before)];
+      const isPutInto = holds(otherBox, box) && laid.includes(id);
+      const isInPlace = was !== null && was[0] === box[0] && was[1] === box[1];
+      const wasOver = isInPlace && overlaps(was, boxOf(other, before) ?? otherBox);
+      return overlaps(box, otherBox) && !isPutInto && !wasOver && !isAround(other, id);
+    };
+    for (;;) {
+      const next = [...items.values()].find(
+        ({ id, type }) =>
+          type === "frame" && !settled.has(id) && moved.some((each) => covers(each, id)),
+      );
+      if (next?.type !== "frame") break;
+      const { id, box } = next;
+      this.requireUnchanged([id]);
+      const others = moved.filter((each) => !isAround(id, each)).map((each) => boxOf(each)!);
+      const [x, y] = besideAll(box, others, gap);
+      const load = [...withContents(before, [id])].filter((each) => !settled.has(each));
+      this.#shift(load, x - box[0], y - box[1]);
+      this.#noteSpread(id, box);
+      for (const each of load) settled.add(each);
+      moved.push(id);
+    }
+    for (const id of moved) {
+      const parent = parents.get(id);
+      const box = boxOf(id)!;
+      const around = parent === undefined ? null : boxOf(parent);
+      if (parent === undefined || around === null || !overlaps(box, around)) continue;
+      if (sameBox(box, boxOf(id, before))) continue;
+      this.#growAround(parent, box, new Set([...withContents(before, [parent]), ...own, ...moved]));
+    }
+  }
+
+  /** Makes a frame large enough for `content`, and room for it; it never shrinks. */
+  #growAround(frameId: string, content: WhiteboardBox, own: ReadonlySet<string>): void {
+    const frame = this.#draft.items.get(frameId);
+    if (frame?.type !== "frame") return;
+    const [x, y, width, height] = frame.box;
+    const [right, bottom] = [content[0] + content[2], content[1] + content[3]];
+    const box: WhiteboardBox = [
+      x,
+      y,
+      Math.max(width, right + framePadding - x),
+      Math.max(height, bottom + framePadding - y),
+    ];
+    if (sameBox(box, frame.box)) return;
+    const before = new Map(this.#draft.items);
+    this.#setBox(frameId, box);
+    this.#noteSpread(frameId, frame.box);
+    this.#makeRoom([frameId], before, own);
+  }
+
   #arrange(op: Json): void {
     const items = this.#placed(op);
     const around = boxAround(items.map(({ box }) => box))!;
     const at = readPoint(op, "at") ?? ([around[0], around[1]] as const);
     const columns = this.#columns(op, items.length, Math.ceil(Math.sqrt(items.length)));
+    const ids = items.map(({ id }) => id);
+    const before = new Map(this.#draft.items);
     this.#inGrid(items, at, columns, this.#gap(op));
+    this.#makeRoom(ids, before, withContents(before, ids));
   }
 
   #place(op: Json): void {
@@ -765,7 +914,9 @@ class BoardPatch {
     const around = boxAround(items.map(({ box }) => box))!;
     const gap = this.#gap(op, besideGap);
     const to: WhiteboardPoint = beside === undefined ? [x, y + height + gap] : [x + width + gap, y];
+    const before = new Map(this.#draft.items);
     this.#shift(ids, to[0] - around[0], to[1] - around[1]);
+    this.#makeRoom(ids, before, new Set([...ids, target.id]), { gap, nextTo: target.id });
   }
 
   /** Puts items below what already lies in the frame, which grows to hold them and never shrinks. */
@@ -785,18 +936,13 @@ class BoardPatch {
     // What the listed frames bring along is theirs, not in the way.
     const brought = withContents(this.#draft.items, added);
     const others = boxAround(inside.flatMap(({ id, box }) => (brought.has(id) ? [] : [box])));
-    const [x, y, width, height] = frame.box;
+    const [x, y, width] = frame.box;
     const widest = items.reduce((most, { box }) => Math.max(most, box[2]), 1);
     const fitting = Math.max(1, Math.floor((width - 2 * framePadding + gap) / (widest + gap)));
     const columns = this.#columns(op, items.length, fitting);
     const top = others === null ? y + framePadding : others[1] + others[3] + gap;
     const grid = this.#inGrid(items, [x + framePadding, top], columns, gap);
-    this.#setBox(frameId, [
-      x,
-      y,
-      Math.max(width, grid[0] + grid[2] + framePadding - x),
-      Math.max(height, grid[1] + grid[3] + framePadding - y),
-    ]);
+    this.#growAround(frameId, grid, new Set([frameId, ...inside.map(({ id }) => id), ...brought]));
   }
 
   /** Pushes what overlaps apart, right or down, whichever is less; what overlaps nothing stays. */
@@ -840,19 +986,15 @@ class BoardPatch {
     }
     const placed: Array<WhiteboardBox> = [];
     const pushed: Array<{ readonly id: string; readonly dx: number; readonly dy: number }> = [];
+    /** What the frame may have to grow for. */
+    const spilled: Array<WhiteboardBox> = [];
     for (const { id, box } of inRows(blocks)) {
-      let [x, y] = box;
-      const [, , width, height] = box;
-      for (;;) {
-        const other = placed.find((each) => overlaps([x, y, width, height], each));
-        if (other === undefined) break;
-        const right = other[0] + other[2] + gap;
-        const down = other[1] + other[3] + gap;
-        if (right - x < down - y) x = right;
-        else y = down;
-      }
-      placed.push([x, y, width, height]);
-      if (x !== box[0] || y !== box[1]) pushed.push({ id, dx: x - box[0], dy: y - box[1] });
+      const [x, y] = besideAll(box, placed, gap);
+      const place: WhiteboardBox = [x, y, box[2], box[3]];
+      placed.push(place);
+      const isPushed = !sameBox(place, box);
+      if (isPushed) pushed.push({ id, dx: x - box[0], dy: y - box[1] });
+      if (isPushed || (frame !== null && !holds(frame.box, place))) spilled.push(place);
     }
     this.requireUnchanged(pushed.map(({ id }) => id));
     const taken = new Set(blocks.map(({ id }) => id));
@@ -864,19 +1006,14 @@ class BoardPatch {
       return [id, own] as const;
     });
     const loadOf = new Map(loads);
+    const before = new Map(items);
     for (const { id, dx, dy } of pushed) this.#shift(loadOf.get(id)!, dx, dy);
-    if (frame !== null) {
-      const [x, y, width, height] = frame.box;
-      const around = boxAround(placed);
-      if (around === null) return;
-      const [right, bottom] = [around[0] + around[2], around[1] + around[3]];
-      const grown: WhiteboardBox = [
-        x,
-        y,
-        right > x + width ? right + framePadding - x : width,
-        bottom > y + height ? bottom + framePadding - y : height,
-      ];
-      if (grown[2] !== width || grown[3] !== height) this.#setBox(frame.id, grown);
+    if (frame === null) {
+      const ids = pushed.map(({ id }) => id);
+      this.#makeRoom(ids, before, taken, { gap });
+    } else {
+      const around = boxAround(spilled);
+      if (around !== null) this.#growAround(frame.id, around, new Set([frame.id, ...taken]));
     }
   }
 }
@@ -924,7 +1061,8 @@ const bytesOf = (body: StudioBoardBody): number => {
  * told what it is now; everything else on the board may have changed.
  *
  * What a moved frame carries along keeps its place in the frame, and a
- * frame that grows only grows, so neither asks for a fresh look.
+ * frame that grows only grows, so neither asks for a fresh look. A frame
+ * that has to move aside for another does.
  */
 export const applyStudioBoardOps = (
   body: StudioBoardBody,

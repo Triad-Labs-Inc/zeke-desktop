@@ -565,3 +565,146 @@ describe("reading", () => {
     expect(some.text).toContain(JSON.stringify(long));
   });
 });
+
+const boxIn = (value: unknown): readonly [number, number, number, number] => {
+  const [x = 0, y = 0, width = 0, height = 0] = numbersOf(value);
+  return [x, y, width, height];
+};
+/** The names of the groups that overlap, but for those meant to. */
+const overlapping = (body: StudioBoardBody, isNested = (_a: string, _b: string) => false) => {
+  const frames = body.items.filter(({ type }) => type === "frame");
+  return frames.flatMap((a, index) =>
+    frames.slice(index + 1).flatMap((b) => {
+      const [ax, ay, aw, ah] = boxIn(a["box"]);
+      const [bx, by, bw, bh] = boxIn(b["box"]);
+      const isOver = ax < bx + bw && bx < ax + aw && ay < by + bh && by < ay + ah;
+      const names = [String(a["text"]), String(b["text"])] as const;
+      return isOver && !isNested(...names) && !isNested(names[1], names[0]) ? [names] : [];
+    }),
+  );
+};
+const loose = Array.from({ length: 24 }, (_, index) => sticky(`s${index}`, index * 160, 3000));
+const some = (from: number, count: number) =>
+  Array.from({ length: count }, (_, index) => `s${from + index}`);
+
+describe("groups beside each other", () => {
+  it("keeps groups apart that grow to hold what is put in them", () => {
+    for (const places of [
+      [{}, {}, {}],
+      [{ at: [0, 0] }, { at: [520, 0] }, { at: [1040, 0] }],
+      [{ at: [0, 0] }, { at: [0, 360] }, { at: [520, 0] }],
+    ]) {
+      const inOne = places.map((at, index) => ({
+        op: "add_frame",
+        id: `g${index}`,
+        title: `g${index}`,
+        ...at,
+        items: some(index * 8, 8),
+        columns: 4 + index,
+      }));
+      expect(overlapping(apply(boardOf(...loose), inOne).body)).toEqual([]);
+      const apart = [
+        ...inOne.map(({ items: _items, columns: _columns, ...op }) => op),
+        ...inOne.map(({ id, items, columns }) => ({
+          op: "put_in_frame",
+          frame: id,
+          items,
+          columns,
+        })),
+      ];
+      const { body, at, box, ids } = apply(boardOf(...loose), apart);
+      expect(overlapping(body)).toEqual([]);
+      // Each still has its own in it, wherever it went.
+      for (const [index] of places.entries()) {
+        const [x, y, width, height] = boxIn(box(`g${index}`));
+        for (const id of some(index * 8, 8)) {
+          const [left, top] = boxIn(box(id));
+          expect(left >= x && top >= y && left + 148 <= x + width && top + 148 <= y + height).toBe(
+            true,
+          );
+        }
+      }
+      expect(Object.keys(ids)).toHaveLength(3);
+      expect(at("g0")).toMatchObject({ type: "frame" });
+    }
+  });
+
+  it("moves a group aside with what lies in it, and only when the agent knows it", () => {
+    const board = boardOf(
+      frame("f", [0, 0, 400, 400]),
+      frame("next", [420, 0, 300, 300]),
+      sticky("in", 440, 20),
+      frame("far", [2000, 0, 300, 300]),
+      ...loose,
+    );
+    const ops = [{ op: "put_in_frame", frame: "f", items: some(0, 4), columns: 4 }];
+    const { box, body } = apply(board, ops);
+    expect(overlapping(body)).toEqual([]);
+    expect(box("f").slice(0, 2)).toEqual([0, 0]);
+    const [x, y] = boxIn(box("next"));
+    expect(box("in").slice(0, 2)).toEqual([x + 20, y + 20]);
+    expect(box("far")).toEqual([2000, 0, 300, 300]);
+    const seen = seenIn(board);
+    seen.delete("next");
+    expect(refusal(board, ops, seen).problems[0]!.message).toContain("you have not read next yet");
+  });
+
+  it("grows the group around one that grew", () => {
+    const board = boardOf(
+      frame("outer", [0, 0, 900, 500]),
+      frame("one", [20, 20, 400, 400]),
+      frame("two", [440, 20, 400, 400]),
+      frame("beside", [920, 0, 200, 200]),
+      ...loose,
+    );
+    const { body, box } = apply(board, [
+      { op: "put_in_frame", frame: "one", items: some(0, 4), columns: 4 },
+    ]);
+    expect(overlapping(body, (outer, inner) => outer === "outer" && inner !== "beside")).toEqual(
+      [],
+    );
+    const [x, , width] = boxIn(box("two"));
+    expect(box("outer")[2]).toBe(x + width + 24);
+  });
+
+  it("leaves no group over another when it arranges, places or tidies some of them", () => {
+    const board = boardOf(
+      frame("a", [0, 0, 700, 300]),
+      frame("b", [100, 1000, 700, 300]),
+      frame("c", [100, 1400, 300, 300]),
+      frame("d", [720, 0, 300, 300]),
+      sticky("in", 740, 20),
+      frame("e", [820, 1000, 300, 300]),
+      ...loose,
+    );
+    for (const op of [
+      { op: "arrange", items: ["a", "b", "c"], columns: 2 },
+      { op: "arrange", items: ["b", "c"], at: [10, 10] },
+      { op: "place", items: ["b"], beside: "a" },
+      { op: "place", items: ["c", "d"], below: "b" },
+      { op: "tidy" },
+    ]) {
+      const { body, box } = apply(board, [op]);
+      expect(overlapping(body)).toEqual([]);
+      const [x, y] = boxIn(box("d"));
+      expect(box("in").slice(0, 2)).toEqual([x + 20, y + 20]);
+    }
+    const crossed = boardOf(
+      frame("a", [0, 0, 700, 300]),
+      frame("b", [300, 0, 700, 300]),
+      frame("c", [1010, 0, 700, 300]),
+    );
+    expect(overlapping(apply(crossed, [{ op: "tidy", items: ["a", "b"] }]).body)).toEqual([]);
+  });
+
+  it("leaves groups over each other that were put so", () => {
+    const { box } = apply(boardOf(frame("a", [0, 0, 400, 400]), ...loose), [
+      { op: "add_frame", id: "around", at: [-50, -50], size: [600, 600] },
+      { op: "add_frame", id: "within", at: [20, 20], size: [100, 100] },
+      { op: "put_in_frame", frame: "a", items: ["s0"] },
+    ]);
+    expect(box("a")).toEqual([0, 0, 400, 400]);
+    expect(box("around").slice(0, 2)).toEqual([-50, -50]);
+    expect(box("within").slice(0, 2)).toEqual([20, 20]);
+  });
+});

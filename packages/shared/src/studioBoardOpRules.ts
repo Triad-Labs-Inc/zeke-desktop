@@ -74,7 +74,8 @@ export const studioBoardOpFields = {
     gap: "optional (24)",
   },
   put_in_frame: {
-    frame: "id; it grows to hold them, below what it holds already",
+    frame:
+      "id; it grows to hold them, below what it holds already, and frames in its way move aside",
     items,
     columns: "optional; as many as fit when left out",
     gap,
