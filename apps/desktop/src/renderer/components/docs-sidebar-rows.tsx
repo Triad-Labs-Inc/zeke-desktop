@@ -374,14 +374,18 @@ export function MoreRow({ count, onShow }: { count: number; onShow: () => void }
   );
 }
 
-/** A folder's menu: New doc in it, Rename, Delete (its docs stay). */
+/** A folder's menu: New doc, New from template, Import file, Rename, Delete (its docs stay). */
 export function FolderMenu({
   folder,
   onCreateDoc,
+  onCreateFromTemplate,
+  onImportFiles,
   ask,
 }: {
   folder: DocFolderEncoded;
   onCreateDoc: (folderId: string) => void;
+  onCreateFromTemplate: (folderId: string) => void;
+  onImportFiles: (folderId: string) => void;
   ask: (request: DocDialogRequest) => void;
 }) {
   return (
@@ -389,6 +393,13 @@ export function FolderMenu({
       {(then) => (
         <>
           <DropdownMenuItem onSelect={() => onCreateDoc(folder.id)}>New doc</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => then(() => onCreateFromTemplate(folder.id))}>
+            New from template…
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => then(() => onImportFiles(folder.id))}>
+            Import file…
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
           <DropdownMenuItem
             onSelect={() =>
               then(() => ask({ kind: "rename-folder", folderId: folder.id, name: folder.name }))

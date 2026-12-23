@@ -172,6 +172,10 @@ export type DocEditorProps = {
   readonly draftCommentBlockId?: string | null;
   /** Called when someone who may comment asks to comment on a whole block (an image). */
   readonly onRequestBlockComment?: (target: DocBlockCommentTarget) => void;
+  /** Offers `/template` in the slash menu to insert a starter template. */
+  readonly onPickTemplate?: () => void;
+  /** Offers `/import` in the slash menu to import `.md`, `.html`, or `.txt` files. */
+  readonly onImportFiles?: () => void;
 };
 
 export const defaultDocPlaceholder = "Start writing, or type / for blocks…";
@@ -288,6 +292,8 @@ export function DocEditor({
   openBlockComments = noOpenBlockComments,
   draftCommentBlockId = null,
   onRequestBlockComment,
+  onPickTemplate,
+  onImportFiles,
 }: DocEditorProps) {
   const container = useRef<HTMLDivElement>(null);
   // The editor reads the placeholder when it draws an empty line, so a new
@@ -585,6 +591,8 @@ export function DocEditor({
           container={container}
           keyRouter={keyRouter}
           {...(onPickImages === undefined ? {} : { onPickImages })}
+          {...(onPickTemplate === undefined ? {} : { onPickTemplate })}
+          {...(onImportFiles === undefined ? {} : { onImportFiles })}
         />
       ) : null}
       {mode !== "edit" && showComments && onRequestComment !== undefined ? (

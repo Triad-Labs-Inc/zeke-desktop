@@ -9,6 +9,7 @@ import {
   DocDetails,
   DocFolder,
   DocRole,
+  DocSeed,
   DocShareTarget,
   DocsView,
   type DocsViewEncoded,
@@ -83,6 +84,8 @@ const decodeCreateSpaceDoc = Schema.decodeUnknownOption(
     ...Workspace,
     spaceId: Uuid,
     kind: Schema.optionalKey(Schema.Literals(creatableDocKinds)),
+    title: Schema.optionalKey(Schema.String),
+    seed: Schema.optionalKey(DocSeed),
   }),
 );
 const decodeMoveToSpace = Schema.decodeUnknownOption(
@@ -97,6 +100,7 @@ const decodeCreate = Schema.decodeUnknownOption(
     request: Schema.Struct({
       title: Schema.optionalKey(Schema.String),
       folderId: Schema.optionalKey(Schema.NullOr(Uuid)),
+      seed: Schema.optionalKey(DocSeed),
     }),
   }),
 );
@@ -293,9 +297,20 @@ export const makeDocsIpcHandlers = Effect.gen(function* () {
       onValid(
         decodeCreateSpaceDoc(input),
         "a doc to create",
-        ({ accountId, workspaceId, spaceId, kind }) =>
+        ({ accountId, workspaceId, spaceId, kind, title, seed }) =>
           docs
-            .createSpaceDoc(accountId, workspaceId, spaceId, kind ?? "doc")
+            .createSpaceDoc(
+              accountId,
+              workspaceId,
+              spaceId,
+              kind ?? "doc",
+              title === undefined && seed === undefined
+                ? undefined
+                : {
+                    ...(title === undefined ? {} : { title }),
+                    ...(seed === undefined ? {} : { seed }),
+                  },
+            )
             .pipe(Effect.map(encoded(encodeDoc))),
       ),
     [IpcChannel.renameDoc]: (input) =>

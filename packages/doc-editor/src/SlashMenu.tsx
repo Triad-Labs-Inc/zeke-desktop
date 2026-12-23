@@ -27,10 +27,21 @@ export type SlashMenuProps = {
   readonly keyRouter: KeyRouter;
   /** Offers `/image`, which calls this to pick images to upload. */
   readonly onPickImages?: () => void;
+  /** Offers `/template`, which calls this to open the starter template picker. */
+  readonly onPickTemplate?: () => void;
+  /** Offers `/import`, which calls this to import local `.md`, `.html`, or `.txt` files. */
+  readonly onImportFiles?: () => void;
 };
 
 /** The block menu that a `/` opens, in edit mode. */
-export function SlashMenu({ editor, container, keyRouter, onPickImages }: SlashMenuProps) {
+export function SlashMenu({
+  editor,
+  container,
+  keyRouter,
+  onPickImages,
+  onPickTemplate,
+  onImportFiles,
+}: SlashMenuProps) {
   // The `/` that Escape closed the menu for; it stays closed until that `/` goes.
   const dismissedAt = useRef<number | null>(null);
   const [highlight, setHighlight] = useState({ query: "", index: 0 });
@@ -47,7 +58,12 @@ export function SlashMenu({ editor, container, keyRouter, onPickImages }: SlashM
 
   const query = snapshot.open ? snapshot.query : "";
   const withImage = onPickImages !== undefined;
-  const commands = useMemo(() => filterSlashCommands(query, withImage), [query, withImage]);
+  const withTemplate = onPickTemplate !== undefined;
+  const withImport = onImportFiles !== undefined;
+  const commands = useMemo(
+    () => filterSlashCommands(query, { withImage, withTemplate, withImport }),
+    [query, withImage, withTemplate, withImport],
+  );
   const index =
     highlight.query === query ? Math.min(highlight.index, Math.max(0, commands.length - 1)) : 0;
 
@@ -77,14 +93,33 @@ export function SlashMenu({ editor, container, keyRouter, onPickImages }: SlashM
         case "Tab": {
           const command = commands[index];
           if (command === undefined) return false;
-          runSlashCommand(editor, command, { from, to }, onPickImages);
+          runSlashCommand(
+            editor,
+            command,
+            { from, to },
+            {
+              ...(onPickImages === undefined ? {} : { onPickImages }),
+              ...(onPickTemplate === undefined ? {} : { onPickTemplate }),
+              ...(onImportFiles === undefined ? {} : { onImportFiles }),
+            },
+          );
           return true;
         }
         default:
           return false;
       }
     });
-  }, [commands, editor, index, keyRouter, onPickImages, refresh, snapshot]);
+  }, [
+    commands,
+    editor,
+    index,
+    keyRouter,
+    onImportFiles,
+    onPickImages,
+    onPickTemplate,
+    refresh,
+    snapshot,
+  ]);
 
   const root = usePlacement<HTMLDivElement>(
     container,
@@ -114,7 +149,11 @@ export function SlashMenu({ editor, container, keyRouter, onPickImages }: SlashM
                 editor,
                 command,
                 { from: snapshot.from, to: snapshot.to },
-                onPickImages,
+                {
+                  ...(onPickImages === undefined ? {} : { onPickImages }),
+                  ...(onPickTemplate === undefined ? {} : { onPickTemplate }),
+                  ...(onImportFiles === undefined ? {} : { onImportFiles }),
+                },
               )
             }
           >

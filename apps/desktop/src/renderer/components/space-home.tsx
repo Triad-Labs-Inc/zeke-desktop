@@ -4,6 +4,8 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   EyeIcon,
+  FileUpIcon,
+  LayoutTemplateIcon,
   MessageSquareIcon,
   PencilIcon,
   SearchIcon,
@@ -49,6 +51,7 @@ import {
 } from "./ui/dropdown-menu.tsx";
 import { MoveHereDialog } from "./move-here-dialog.tsx";
 import { SpaceMenu } from "./space-dialogs.tsx";
+import { TemplatePickerDialog } from "./doc-template-picker.tsx";
 import { SearchInput } from "./ui/search-input.tsx";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
 
@@ -130,13 +133,26 @@ export function SpaceHome({
   }, [unopened, spaceId, openHome]);
 
   const [movingHere, setMovingHere] = useState(false);
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
   const create = async (kind: CreatableDocKind) => {
     setNotice(null);
     setNotice(await docs.createSpaceDoc(spaceId, kind));
   };
+  const createFromTemplate = async (
+    templateId: Parameters<DocsController["createDocFromTemplate"]>[0],
+  ) => {
+    setNotice(null);
+    setNotice(await docs.createDocFromTemplate(templateId, { spaceId }, { showsOwnError: true }));
+  };
+  const importToSpace = async () => {
+    setNotice(null);
+    setNotice(await docs.importFiles({ spaceId }, { showsOwnError: true }));
+  };
   const creation = {
     creating: docs.creating,
     onNewDoc: () => void create("doc"),
+    onNewFromTemplate: () => setTemplatePickerOpen(true),
+    onImportFile: () => void importToSpace(),
     onNewSheet: () => void create("sheets"),
     onNewSlides: () => void create("slides"),
     onNewWhiteboard: () => void create("whiteboard"),
@@ -309,6 +325,13 @@ export function SpaceHome({
         open={movingHere}
         onClose={() => setMovingHere(false)}
       />
+      <TemplatePickerDialog
+        open={templatePickerOpen}
+        title={`New doc from template in ${name || "Space"}`}
+        disabled={docs.creating}
+        onSelect={(template) => void createFromTemplate(template.id)}
+        onClose={() => setTemplatePickerOpen(false)}
+      />
     </HomeFrame>
   );
 }
@@ -317,6 +340,8 @@ export function SpaceHome({
 interface Creation {
   creating: boolean;
   onNewDoc: () => void;
+  onNewFromTemplate: () => void;
+  onImportFile: () => void;
   onNewSheet: () => void;
   onNewSlides: () => void;
   onNewWhiteboard: () => void;
@@ -459,6 +484,8 @@ function SortMenu({ sort, onSort }: { sort: SpaceSort; onSort: (sort: SpaceSort)
 function NewMenu({
   creating,
   onNewDoc,
+  onNewFromTemplate,
+  onImportFile,
   onNewSheet,
   onNewSlides,
   onNewWhiteboard,
@@ -508,6 +535,30 @@ function NewMenu({
         </DropdownMenuItem>
         <DropdownMenuSeparator className="my-1" />
         <DropdownMenuItem
+          label="New from template…"
+          onSelect={onNewFromTemplate}
+          className="gap-2.5 p-2"
+        >
+          <span className="flex w-6 shrink-0 justify-center">
+            <LayoutTemplateIcon
+              aria-hidden="true"
+              strokeWidth={2}
+              className="size-3.5 text-muted-foreground"
+            />
+          </span>
+          <span className="text-sm/5 font-medium text-foreground">New from template…</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem label="Import file…" onSelect={onImportFile} className="gap-2.5 p-2">
+          <span className="flex w-6 shrink-0 justify-center">
+            <FileUpIcon
+              aria-hidden="true"
+              strokeWidth={2}
+              className="size-3.5 text-muted-foreground"
+            />
+          </span>
+          <span className="text-sm/5 font-medium text-foreground">Import file…</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
           label="Move a document here…"
           onSelect={onMoveHere}
           className="gap-2.5 p-2"
@@ -534,6 +585,8 @@ function EmptySpace({
   canCreate,
   creating,
   onNewDoc,
+  onNewFromTemplate,
+  onImportFile,
   onNewSheet,
   onNewSlides,
   onNewWhiteboard,
@@ -597,14 +650,34 @@ function EmptySpace({
         </div>
       ) : null}
       {canCreate ? (
-        <button
-          type="button"
-          onClick={onMoveHere}
-          className="flex items-center gap-1.5 self-start rounded-sm text-sm/5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          <ArrowRightIcon aria-hidden="true" strokeWidth={2.2} className="size-3.5" />
-          Or move a document you already have into this Space
-        </button>
+        <div className="flex flex-wrap items-center gap-4">
+          <button
+            type="button"
+            disabled={creating}
+            onClick={onNewFromTemplate}
+            className="flex items-center gap-1.5 rounded-sm text-sm/5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+          >
+            <LayoutTemplateIcon aria-hidden="true" strokeWidth={2} className="size-3.5" />
+            New from template…
+          </button>
+          <button
+            type="button"
+            disabled={creating}
+            onClick={onImportFile}
+            className="flex items-center gap-1.5 rounded-sm text-sm/5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+          >
+            <FileUpIcon aria-hidden="true" strokeWidth={2} className="size-3.5" />
+            Import file…
+          </button>
+          <button
+            type="button"
+            onClick={onMoveHere}
+            className="flex items-center gap-1.5 rounded-sm text-sm/5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <ArrowRightIcon aria-hidden="true" strokeWidth={2.2} className="size-3.5" />
+            Or move a document you already have into this Space
+          </button>
+        </div>
       ) : null}
     </div>
   );

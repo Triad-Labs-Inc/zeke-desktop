@@ -1,7 +1,21 @@
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { prosemirrorToYDoc } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { decodeYDocFromUpdate, readProseMirrorDocFromYDoc } from "./docReading.ts";
 import { docYjsFragmentName } from "./docSchema.ts";
+
+/**
+ * Encodes a ProseMirror document node into a fresh Yjs update on
+ * {@link docYjsFragmentName}, destroying the temporary `Y.Doc` immediately.
+ */
+export const prosemirrorDocToYjsUpdate = (doc: ProseMirrorNode): Uint8Array => {
+  const fresh = prosemirrorToYDoc(doc, docYjsFragmentName);
+  try {
+    return Y.encodeStateAsUpdate(fresh);
+  } finally {
+    fresh.destroy();
+  }
+};
 
 /**
  * A doc's whole state written afresh from what it reads as: the same
@@ -19,10 +33,5 @@ export const rebuildDocYjsUpdate = (update: Uint8Array): Uint8Array => {
   } finally {
     source.destroy();
   }
-  const fresh = prosemirrorToYDoc(doc, docYjsFragmentName);
-  try {
-    return Y.encodeStateAsUpdate(fresh);
-  } finally {
-    fresh.destroy();
-  }
+  return prosemirrorDocToYjsUpdate(doc);
 };

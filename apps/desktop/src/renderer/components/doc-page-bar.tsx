@@ -55,6 +55,7 @@ export function DocPageBar({
   comments,
   readOnly,
   onPrivateCopy,
+  onImportFiles = null,
 }: {
   entry: AccountWorkspace;
   /** The doc as the list has it; `undefined` until the list does. */
@@ -77,6 +78,8 @@ export function DocPageBar({
   readOnly: boolean;
   /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
   onPrivateCopy: (() => void) | null;
+  /** Imports `.md`, `.html`, or `.txt` files into this doc's location; `null` hides the action. */
+  onImportFiles?: (() => void) | null;
 }) {
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const spaceId = doc === undefined ? null : spaceIdOf(doc);
@@ -178,6 +181,7 @@ export function DocPageBar({
         {doc !== undefined &&
         (hasDocActions(doc, role, docs, titleEditable) ||
           onHistory !== null ||
+          (onImportFiles !== null && titleEditable) ||
           spaceId !== null) ? (
           <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
             {(then) => (
@@ -191,6 +195,18 @@ export function DocPageBar({
                       }}
                     >
                       Take a private copy to Studio
+                    </DropdownMenuItem>
+                    {hasDocActions(doc, role, docs, titleEditable) ||
+                    onHistory !== null ||
+                    (onImportFiles !== null && titleEditable) ? (
+                      <DropdownMenuSeparator />
+                    ) : null}
+                  </>
+                )}
+                {onImportFiles === null || !titleEditable ? null : (
+                  <>
+                    <DropdownMenuItem onSelect={() => then(onImportFiles)}>
+                      Import file…
                     </DropdownMenuItem>
                     {hasDocActions(doc, role, docs, titleEditable) || onHistory !== null ? (
                       <DropdownMenuSeparator />

@@ -288,6 +288,8 @@ describe("A Space's home (A2)", () => {
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
       "WhiteboardLoose ideas, sketches",
+      "New from template…",
+      "Import file…",
       "Move a document here…",
     ]);
     const doc = items[0];

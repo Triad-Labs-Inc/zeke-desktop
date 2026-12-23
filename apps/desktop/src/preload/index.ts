@@ -665,12 +665,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.moveDoc, { accountId, workspaceId, docId, folderId }),
   deleteDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.deleteDoc, { accountId, workspaceId, docId }),
-  createSpaceDoc: (accountId, workspaceId, spaceId, kind) =>
+  createSpaceDoc: (accountId, workspaceId, spaceId, kind, options) =>
     ipcRenderer.invoke(IpcChannel.createSpaceDoc, {
       accountId,
       workspaceId,
       spaceId,
       ...(kind === undefined ? {} : { kind }),
+      ...(options?.title === undefined ? {} : { title: options.title }),
+      ...(options?.seed === undefined ? {} : { seed: options.seed }),
     }),
   createDocFolder: (accountId, workspaceId, name) =>
     ipcRenderer.invoke(IpcChannel.createDocFolder, { accountId, workspaceId, name }),
@@ -756,6 +758,7 @@ const api: ZekeApi = {
   // An image's bytes cross as a `Uint8Array` (structured clone), never as text.
   uploadDocImage: (request) => ipcRenderer.invoke(IpcChannel.uploadDocImage, request),
   pickDocImages: (request) => ipcRenderer.invoke(IpcChannel.pickDocImages, request),
+  pickImportFiles: (request) => ipcRenderer.invoke(IpcChannel.pickImportFiles, request),
   saveDocImage: (request) => ipcRenderer.invoke(IpcChannel.saveDocImage, request),
   listDocLinkPreviews: (request) => ipcRenderer.invoke(IpcChannel.listDocLinkPreviews, request),
   resolveDocLinkPreview: (request) => ipcRenderer.invoke(IpcChannel.resolveDocLinkPreview, request),

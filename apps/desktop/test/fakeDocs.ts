@@ -16,6 +16,7 @@ import type {
   DocsZekeApi,
   DocVersionDetailEncoded,
   PickedDocImage,
+  PickedImportFiles,
   WorkspacePublicDocLinksEncoded,
 } from "../src/docsIpc.ts";
 import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
@@ -121,6 +122,8 @@ export interface FakeDocsOptions {
   readonly publicLinks?: WorkspacePublicDocLinksEncoded;
   /** The images the system's picker hands back. */
   readonly pickedImages?: ReadonlyArray<PickedDocImage>;
+  /** The import files (and any per-file errors) the system's picker hands back. */
+  readonly pickedImportFiles?: PickedImportFiles;
   /** Every doc's listed link previews, by doc id. */
   readonly linkPreviews?: Readonly<Record<string, ReadonlyArray<DocLinkPreviewEncoded>>>;
   /** The page resolving each link answers; a link not here answers `null`. */
@@ -281,6 +284,13 @@ export const docsView = (
   },
 });
 
+const decodeBase64 = (value: string): Uint8Array => {
+  const raw = atob(value);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+};
+
 export function fakeDocsApi(options: FakeDocsOptions = {}) {
   let view = options.docs ?? emptyDocs;
   const listeners = new Set<(view: DocsViewEncoded) => void>();
@@ -307,6 +317,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
   let uploads = 0;
   let created = 0;
   let sessions = 0;
+  const seededSnapshots = new Map<string, Uint8Array>();
   const refused = { status: "error", message: "Not in this test." } as const;
 
   const pushDocs = (next: DocsViewEncoded) => {
@@ -405,6 +416,9 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       const doc = fakeDoc(`d-new-${created}`, args[2].title ?? "", {
         folderId: args[2].folderId ?? null,
       });
+      if (args[2].seed !== undefined) {
+        seededSnapshots.set(doc.id, decodeBase64(args[2].seed.snapshot));
+      }
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
     },
@@ -415,17 +429,21 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       }
       created += 1;
       const kind = args[3] ?? "doc";
+      const extra = args[4];
       const titles = {
         doc: "Untitled doc",
         sheets: "Untitled sheet",
         slides: "Untitled deck",
         whiteboard: "Untitled whiteboard",
       };
-      const doc = fakeDoc(`d-new-${created}`, titles[kind], {
+      const doc = fakeDoc(`d-new-${created}`, extra?.title ?? titles[kind], {
         spaceId: args[2],
         isShared: true,
         ...(kind === "doc" ? {} : { kind }),
       });
+      if (extra?.seed !== undefined) {
+        seededSnapshots.set(doc.id, decodeBase64(extra.seed.snapshot));
+      }
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
     },
@@ -555,7 +573,10 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       return Promise.resolve({
         status: "opened",
         sessionId: state.sessionId,
-        snapshot: options.openDocSnapshot?.(docId) ?? Y.encodeStateAsUpdate(new Y.Doc()),
+        snapshot:
+          options.openDocSnapshot?.(docId) ??
+          seededSnapshots.get(docId) ??
+          Y.encodeStateAsUpdate(new Y.Doc()),
         state,
       });
     },
@@ -797,6 +818,13 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       return Promise.resolve({
         status: "done",
         value: { images: options.pickedImages ?? [], notice: null },
+      });
+    },
+    pickImportFiles: (request) => {
+      record("pickImportFiles", [request]);
+      return Promise.resolve({
+        status: "done",
+        value: options.pickedImportFiles ?? { files: [], errors: [] },
       });
     },
     saveDocImage: (request) => {

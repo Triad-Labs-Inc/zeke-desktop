@@ -1,8 +1,10 @@
 import {
   CloudOffIcon,
   FileTextIcon,
+  FileUpIcon,
   FolderIcon,
   HashIcon,
+  LayoutTemplateIcon,
   LockIcon,
   PlusIcon,
   UsersIcon,
@@ -28,6 +30,7 @@ import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
+import { TemplatePickerDialog } from "./doc-template-picker.tsx";
 import {
   DocMenuItems,
   DocRow,
@@ -90,6 +93,9 @@ export function DocsSidebar({
   const openState = useDocsSidebarOpenState(entry.accountId, entry.workspace.id);
   const [expanded, setExpanded] = useState<ReadonlyArray<string>>([]);
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
+  const [templateTarget, setTemplateTarget] = useState<{ readonly folderId: string | null } | null>(
+    null,
+  );
   const privateHeading = useId();
   const sharedHeading = useId();
   const spacesHeading = useId();
@@ -263,6 +269,21 @@ export function DocsSidebar({
                   <>
                     <DropdownMenuItem onSelect={() => createDoc(null)}>New doc</DropdownMenuItem>
                     <DropdownMenuItem
+                      onSelect={() => then(() => setTemplateTarget({ folderId: null }))}
+                    >
+                      New from template…
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        then(() => {
+                          leaveSearch();
+                          void docs.importFiles({ folderId: null });
+                        })
+                      }
+                    >
+                      Import file…
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
                       onSelect={() => then(() => setDialog({ kind: "new-folder" }))}
                     >
                       New folder
@@ -281,7 +302,18 @@ export function DocsSidebar({
                 name={folder.name}
                 open={openState.isFolderOpen(folder.id)}
                 onOpenChange={(open) => openState.setFolderOpen(folder.id, open)}
-                menu={<FolderMenu folder={folder} onCreateDoc={createDoc} ask={setDialog} />}
+                menu={
+                  <FolderMenu
+                    folder={folder}
+                    onCreateDoc={createDoc}
+                    onCreateFromTemplate={(folderId) => setTemplateTarget({ folderId })}
+                    onImportFiles={(folderId) => {
+                      leaveSearch();
+                      void docs.importFiles({ folderId });
+                    }}
+                    ask={setDialog}
+                  />
+                }
               >
                 <ul aria-label={folder.name} className="flex flex-col gap-px pt-px">
                   {rows(`folder ${folder.id}`, inFolder)}
@@ -393,8 +425,27 @@ export function DocsSidebar({
           </section>
         )}
       </nav>
-      <NewDocButton pending={docs.creating} onCreate={() => createDoc(null)} />
+      <NewDocButton
+        pending={docs.creating}
+        onCreate={() => createDoc(null)}
+        onNewFromTemplate={() => setTemplateTarget({ folderId: null })}
+        onImportFile={() => {
+          leaveSearch();
+          void docs.importFiles({ folderId: null });
+        }}
+      />
       <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
+      <TemplatePickerDialog
+        open={templateTarget !== null}
+        disabled={docs.creating}
+        onSelect={(template) => {
+          leaveSearch();
+          void docs.createDocFromTemplate(template.id, {
+            folderId: templateTarget?.folderId ?? null,
+          });
+        }}
+        onClose={() => setTemplateTarget(null)}
+      />
     </>
   );
 }
@@ -476,28 +527,66 @@ function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }
 }
 
 /**
- * New, pinned under the lists (A1): a Private doc, opened with its title
- * focused. Its name says what it makes until it offers other kinds.
+ * Footer creation bar pinned under the lists: New (a blank Private doc,
+ * opened with its title focused), New from template, and Import file.
  */
-function NewDocButton({ pending, onCreate }: { pending: boolean; onCreate: () => void }) {
+function NewDocButton({
+  pending,
+  onCreate,
+  onNewFromTemplate,
+  onImportFile,
+}: {
+  pending: boolean;
+  onCreate: () => void;
+  onNewFromTemplate: () => void;
+  onImportFile: () => void;
+}) {
   return (
-    <button
-      type="button"
-      aria-label="New doc"
-      disabled={pending}
-      onClick={onCreate}
-      className={cn(
-        "flex h-8 w-full shrink-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm/5 font-medium text-sidebar-foreground",
-        "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
-      )}
-    >
-      <PlusIcon
-        aria-hidden="true"
-        strokeWidth={2.2}
-        className="size-[15px] text-muted-foreground"
-      />
-      New
-    </button>
+    <div className="flex shrink-0 items-center gap-1 pt-1">
+      <button
+        type="button"
+        aria-label="New doc"
+        disabled={pending}
+        onClick={onCreate}
+        className={cn(
+          "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-sm px-2.5 text-left text-sm/5 font-medium text-sidebar-foreground",
+          "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
+        )}
+      >
+        <PlusIcon
+          aria-hidden="true"
+          strokeWidth={2.2}
+          className="size-[15px] text-muted-foreground"
+        />
+        New
+      </button>
+      <button
+        type="button"
+        aria-label="New from template"
+        title="New from template"
+        disabled={pending}
+        onClick={onNewFromTemplate}
+        className={cn(
+          "flex size-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground",
+          "hover:bg-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
+        )}
+      >
+        <LayoutTemplateIcon aria-hidden="true" strokeWidth={2} className="size-4" />
+      </button>
+      <button
+        type="button"
+        aria-label="Import file"
+        title="Import file (.md, .html, .txt)"
+        disabled={pending}
+        onClick={onImportFile}
+        className={cn(
+          "flex size-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground",
+          "hover:bg-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
+        )}
+      >
+        <FileUpIcon aria-hidden="true" strokeWidth={2} className="size-4" />
+      </button>
+    </div>
   );
 }
 

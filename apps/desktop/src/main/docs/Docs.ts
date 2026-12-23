@@ -7,6 +7,7 @@ import type {
   DocDetails,
   DocFolder,
   DocRole,
+  DocSeed,
   DocShareTarget,
   DocsView,
   DocVersionDetail,
@@ -425,17 +426,35 @@ const makeDocs = Effect.gen(function* () {
             server.createDoc(token, workspaceId, {
               title,
               ...(request.folderId === undefined ? {} : { folderId: request.folderId }),
+              ...(request.seed === undefined ? {} : { seed: request.seed }),
             }),
           withDoc,
         ),
       ),
-    createSpaceDoc: (accountId, workspaceId, spaceId, kind = "doc") =>
-      act(
-        accountId,
-        workspaceId,
-        "Creating a doc in a Space",
-        (token) => server.createSpaceDoc(token, workspaceId, spaceId, newSpaceDocRequest(kind)),
-        withDoc,
+    createSpaceDoc: (accountId, workspaceId, spaceId, kind = "doc", options) =>
+      withTitle(options?.title ?? "", (normalizedTitle) =>
+        act(
+          accountId,
+          workspaceId,
+          "Creating a doc in a Space",
+          (token) =>
+            server.createSpaceDoc(
+              token,
+              workspaceId,
+              spaceId,
+              newSpaceDocRequest(
+                kind,
+                undefined,
+                options === undefined
+                  ? undefined
+                  : {
+                      ...(normalizedTitle === "" ? {} : { title: normalizedTitle }),
+                      ...(options.seed === undefined ? {} : { seed: options.seed }),
+                    },
+              ),
+            ),
+          withDoc,
+        ),
       ),
     renameDoc: (accountId, workspaceId, docId, title) =>
       withTitle(title, (normalized) =>
@@ -700,19 +719,24 @@ export class Docs extends Context.Service<
       request: {
         readonly title?: string | undefined;
         readonly folderId?: string | null | undefined;
+        readonly seed?: DocSeed | undefined;
       },
     ): Effect.Effect<DocsAnswer<Doc>>;
     /**
      * A new document of `kind` in a Space (its editors only): "Untitled
-     * doc", or "Untitled sheet" with one empty sheet
-     * (`newSpaceDocs.ts`). It joins this list at once, which a Space's
-     * home, the sidebar and ⌘T all read.
+     * doc" (or a custom title and Yjs seed for prose docs), or "Untitled
+     * sheet" with one empty sheet (`newSpaceDocs.ts`). It joins this list
+     * at once, which a Space's home, the sidebar and ⌘T all read.
      */
     createSpaceDoc(
       accountId: string,
       workspaceId: string,
       spaceId: string,
       kind?: CreatableDocKind,
+      options?: {
+        readonly title?: string | undefined;
+        readonly seed?: DocSeed | undefined;
+      },
     ): Effect.Effect<DocsAnswer<Doc>>;
     renameDoc(
       accountId: string,

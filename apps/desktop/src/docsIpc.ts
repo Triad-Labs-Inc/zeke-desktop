@@ -10,6 +10,7 @@ import type {
   DocDetails,
   DocFolder,
   DocRole,
+  DocSeed,
   DocShareTarget,
   DocsViewEncoded,
   DocVersionDetail,
@@ -81,6 +82,7 @@ export const DocsIpcChannel = {
   revokeWorkspacePublicDocLink: "docs:revoke-workspace-public-link",
   uploadDocImage: "docs:upload-image",
   pickDocImages: "docs:pick-images",
+  pickImportFiles: "docs:pick-import-files",
   saveDocImage: "docs:save-image",
   listDocLinkPreviews: "docs:link-previews",
   resolveDocLinkPreview: "docs:resolve-link-preview",
@@ -137,6 +139,7 @@ export type DocsChannel = (typeof docsChannels)[number];
 export const docMediaChannels = [
   DocsIpcChannel.uploadDocImage,
   DocsIpcChannel.pickDocImages,
+  DocsIpcChannel.pickImportFiles,
   DocsIpcChannel.saveDocImage,
   DocsIpcChannel.listDocLinkPreviews,
   DocsIpcChannel.resolveDocLinkPreview,
@@ -156,6 +159,7 @@ export type WorkspacePublicDocLinksEncoded = typeof WorkspacePublicDocLinks.Enco
 export type DocImageUploadedEncoded = typeof DocImageUploaded.Encoded;
 export type DocLinkPreviewEncoded = typeof DocLinkPreview.Encoded;
 export type DocLinkPreviewResolvedEncoded = typeof DocLinkPreviewResolved.Encoded;
+export type DocSeedEncoded = typeof DocSeed.Encoded;
 
 /**
  * A new comment, as the window sends it: the room marks `anchor`'s text
@@ -187,6 +191,28 @@ export interface PickedDocImage {
 export interface PickedDocImages {
   readonly images: ReadonlyArray<PickedDocImage>;
   readonly notice: string | null;
+}
+
+/** Supported extensions for local document import. */
+export type ImportDocExtension = ".md" | ".markdown" | ".html" | ".htm" | ".txt";
+
+/** A single Markdown, HTML, or plain text file read from disk as UTF-8. */
+export interface PickedImportFile {
+  readonly name: string;
+  readonly extension: ImportDocExtension;
+  readonly content: string;
+}
+
+/** A picked file that failed size, type, or read validation. */
+export interface FailedImportFile {
+  readonly name: string;
+  readonly reason: string;
+}
+
+/** The result of picking local document files to import. */
+export interface PickedImportFiles {
+  readonly files: ReadonlyArray<PickedImportFile>;
+  readonly errors: ReadonlyArray<FailedImportFile>;
 }
 
 /** A reply, as the window sends it. */
@@ -283,21 +309,27 @@ export interface DocsZekeApi {
   docs(): Promise<DocsViewEncoded>;
   /** Reads the workspace's docs again (Try again). */
   refreshDocs(accountId: string, workspaceId: string): Promise<DocsViewEncoded>;
-  /** A new Private doc, optionally titled and in a folder. */
+  /** A new Private doc, optionally titled, in a folder, and started from a Yjs seed. */
   createDoc(
     accountId: string,
     workspaceId: string,
-    request: { readonly title?: string; readonly folderId?: string | null },
+    request: {
+      readonly title?: string;
+      readonly folderId?: string | null;
+      readonly seed?: DocSeedEncoded;
+    },
   ): Promise<DocsAnswer<DocEncoded>>;
   /**
-   * A new document in a Space (its editors only): "Untitled doc", or with
-   * `kind: "sheets"` "Untitled sheet" with one empty sheet.
+   * A new document in a Space (its editors only): "Untitled doc" (or a
+   * custom title and Yjs seed for prose docs), or with `kind: "sheets"`
+   * "Untitled sheet" with one empty sheet.
    */
   createSpaceDoc(
     accountId: string,
     workspaceId: string,
     spaceId: string,
     kind?: CreatableDocKind,
+    options?: { readonly title?: string; readonly seed?: DocSeedEncoded },
   ): Promise<DocsAnswer<DocEncoded>>;
   renameDoc(
     accountId: string,
@@ -512,6 +544,12 @@ export interface DocsZekeApi {
    * fits a doc; nothing when the picker is cancelled.
    */
   pickDocImages(request: { readonly multiple?: boolean }): Promise<DocsAnswer<PickedDocImages>>;
+  /**
+   * Opens the system's picker for `.md`, `.markdown`, `.html`, `.htm`, and `.txt`
+   * files (several unless `multiple` is `false`), returning their UTF-8 contents
+   * and per-file errors for any rejected files.
+   */
+  pickImportFiles(request: { readonly multiple?: boolean }): Promise<DocsAnswer<PickedImportFiles>>;
   /**
    * Saves one image of the doc where the person chooses in the system's
    * Save dialog, marked as downloaded from the Internet.

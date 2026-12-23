@@ -11,7 +11,7 @@ export {
   type ExtractedDocBlock,
 } from "./docReading.ts";
 export { inspectYjsUpdate, type YjsUpdateFormat } from "./yjsUpdateFormat.ts";
-export { rebuildDocYjsUpdate } from "./docRebuild.ts";
+export { prosemirrorDocToYjsUpdate, rebuildDocYjsUpdate } from "./docRebuild.ts";
 export {
   buildDocSchema,
   createCollaborativeDocExtensions,

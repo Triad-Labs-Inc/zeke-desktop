@@ -1,7 +1,7 @@
 import { deckToYjsUpdate, newSpaceSlideId } from "@zeke/doc-format/deckEditing";
 import { whiteboardToYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import { workbookToYjsUpdate } from "@zeke/doc-format/workbookEditing";
-import type { CreateSpaceDocRequest } from "@zeke/shared";
+import type { CreateSpaceDocRequest, DocSeed } from "@zeke/shared";
 import {
   defaultStudioSlideTheme,
   studioSlideHeight,
@@ -41,9 +41,15 @@ const seedOf = (update: Uint8Array) => ({ snapshot: Buffer.from(update).toString
 export const newSpaceDocRequest = (
   kind: CreatableDocKind,
   firstId?: string,
+  options?: { readonly title?: string; readonly seed?: DocSeed },
 ): typeof CreateSpaceDocRequest.Type => {
   if (kind === "doc") {
-    return { title: newDocTitle, kind: "doc" };
+    const title = options?.title?.trim() ? options.title.trim() : newDocTitle;
+    return {
+      title,
+      kind: "doc",
+      ...(options?.seed === undefined ? {} : { seed: options.seed }),
+    };
   }
   if (kind === "slides") {
     return {

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { docImageMaxBytes } from "@zeke/shared/docImageRules";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { Effect, Layer } from "effect";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,6 +62,10 @@ interface FakeShell {
   picked: ReadonlyArray<string>;
   /** Whether each open asked for several. */
   readonly opens: Array<boolean>;
+  /** The paths the import dialog hands back next. */
+  pickedImports: ReadonlyArray<string>;
+  /** Whether each import open asked for several. */
+  readonly importOpens: Array<boolean>;
   /** The path the save dialog hands back next; `undefined` cancels. */
   savePath: string | undefined;
   readonly saves: Array<{ readonly name: string; readonly kind: string }>;
@@ -72,6 +77,8 @@ interface FakeShell {
 const makeShell = (): FakeShell => ({
   picked: [],
   opens: [],
+  pickedImports: [],
+  importOpens: [],
   savePath: undefined,
   saves: [],
   marked: [],
@@ -86,6 +93,11 @@ const shellLayer = (shell: FakeShell) =>
         Effect.sync(() => {
           shell.opens.push(multiple);
           return shell.picked;
+        }),
+      chooseImportFiles: (multiple) =>
+        Effect.sync(() => {
+          shell.importOpens.push(multiple);
+          return shell.pickedImports;
         }),
       chooseSavePath: (name, kind) =>
         Effect.sync(() => {
@@ -269,6 +281,7 @@ describe("Uploading a doc image", () => {
             yield* answer[IpcChannel.saveDocImage]({ ...call(setup), imageId: "../etc" }),
             yield* answer[IpcChannel.resolveDocLinkPreview]({ ...call(setup), url: "" }),
             yield* answer[IpcChannel.pickDocImages]({ multiple: "yes" }),
+            yield* answer[IpcChannel.pickImportFiles]({ multiple: "yes" }),
           ];
         }),
       );
@@ -356,6 +369,67 @@ describe("Picking doc images", () => {
         assert.strictEqual(capped.value.notice, docMediaNotices.tooManyPicked);
       }
     }),
+  );
+});
+
+describe("Picking import files", () => {
+  it.effect(
+    "reads supported .md/.html/.txt files and reports unsupported or oversized files without failing the batch",
+    () =>
+      Effect.gen(function* () {
+        const setup = adaWorld();
+        const folder = makeFolder();
+        const mdPath = path.join(folder, "Spec.md");
+        const htmlPath = path.join(folder, "Notes.HTML");
+        const txtPath = path.join(folder, "README.txt");
+        const pdfPath = path.join(folder, "deck.pdf");
+        const hugePath = path.join(folder, "huge.md");
+        writeFileSync(mdPath, "# Product Spec\n\nHello world.");
+        writeFileSync(htmlPath, "<h1>HTML Notes</h1><p>Body</p>");
+        writeFileSync(txtPath, "Plain text line");
+        writeFileSync(pdfPath, "%PDF-1.7");
+        writeFileSync(hugePath, "a".repeat(docMaxEncodedBytes + 10));
+
+        setup.shell.pickedImports = [mdPath, htmlPath, txtPath, pdfPath, hugePath];
+        const answers = yield* run(
+          setup,
+          Effect.gen(function* () {
+            const answer = yield* handlers;
+            const batch = yield* answer[IpcChannel.pickImportFiles]({ multiple: true });
+            setup.shell.pickedImports = [];
+            const cancelled = yield* answer[IpcChannel.pickImportFiles]({});
+            return { batch, cancelled };
+          }),
+        );
+
+        assert.deepStrictEqual(setup.shell.importOpens, [true, true]);
+        assert.strictEqual(answers.batch.status, "done");
+        if (answers.batch.status === "done") {
+          assert.deepStrictEqual(
+            answers.batch.value.files.map((file) => ({
+              name: file.name,
+              extension: file.extension,
+            })),
+            [
+              { name: "Spec.md", extension: ".md" },
+              { name: "Notes.HTML", extension: ".html" },
+              { name: "README.txt", extension: ".txt" },
+            ],
+          );
+          assert.strictEqual(
+            answers.batch.value.files[0]?.content,
+            "# Product Spec\n\nHello world.",
+          );
+          assert.deepStrictEqual(
+            answers.batch.value.errors.map((err) => err.name),
+            ["deck.pdf", "huge.md"],
+          );
+        }
+        assert.deepStrictEqual(answers.cancelled, {
+          status: "done",
+          value: { files: [], errors: [] },
+        });
+      }),
   );
 });
 

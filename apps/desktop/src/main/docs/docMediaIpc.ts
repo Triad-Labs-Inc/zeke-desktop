@@ -14,6 +14,7 @@ import type {
   DocLinkPreviewResolvedEncoded,
   DocsAnswer,
   PickedDocImages,
+  PickedImportFiles,
 } from "../../docsIpc.ts";
 import { IpcChannel } from "../../ipc.ts";
 import { DocMedia } from "./DocMedia.ts";
@@ -66,6 +67,7 @@ const decodeResolve = Schema.decodeUnknownOption(
 interface DocMediaIpcAnswers {
   readonly [IpcChannel.uploadDocImage]: DocsAnswer<DocImageUploadedEncoded>;
   readonly [IpcChannel.pickDocImages]: DocsAnswer<PickedDocImages>;
+  readonly [IpcChannel.pickImportFiles]: DocsAnswer<PickedImportFiles>;
   readonly [IpcChannel.saveDocImage]: DocsAnswer<"saved" | "canceled">;
   readonly [IpcChannel.listDocLinkPreviews]: DocsAnswer<ReadonlyArray<DocLinkPreviewEncoded>>;
   readonly [IpcChannel.resolveDocLinkPreview]: DocsAnswer<DocLinkPreviewResolvedEncoded | null>;
@@ -111,6 +113,10 @@ export const makeDocMediaIpcHandlers = Effect.gen(function* () {
     [IpcChannel.pickDocImages]: (input) =>
       onValid(decodePick(input), "a doc image pick", ({ multiple }) =>
         media.pickImages(multiple !== false),
+      ),
+    [IpcChannel.pickImportFiles]: (input) =>
+      onValid(decodePick(input), "a document import pick", ({ multiple }) =>
+        media.pickImportFiles(multiple !== false),
       ),
     [IpcChannel.saveDocImage]: (input) =>
       onValid(

@@ -378,6 +378,31 @@ describe("slash menu", () => {
     await user.keyboard("/");
     expect(screen.getByRole("listbox")).toBeTruthy();
   });
+
+  it("offers /template and /import when handlers are provided and invokes them without leaving /query", async () => {
+    const onPickTemplate = vi.fn<() => void>();
+    const onImportFiles = vi.fn<() => void>();
+    const ydoc = new Y.Doc();
+    const view = renderDocEditor(ydoc, {
+      mode: "edit",
+      onPickTemplate,
+      onImportFiles,
+    });
+    const user = userEvent.setup();
+    await user.click(view.body());
+
+    await user.keyboard("/temp");
+    expect(optionLabels()).toEqual(["Template"]);
+    await user.keyboard("{Enter}");
+    expect(onPickTemplate).toHaveBeenCalledTimes(1);
+    expect(docOf(ydoc).content).toEqual([{ type: "paragraph" }]);
+
+    await user.keyboard("/imp");
+    expect(optionLabels()).toEqual(["Import file"]);
+    await user.keyboard("{Enter}");
+    expect(onImportFiles).toHaveBeenCalledTimes(1);
+    expect(docOf(ydoc).content).toEqual([{ type: "paragraph" }]);
+  });
 });
 
 describe("links", () => {

@@ -80,6 +80,19 @@ export const electronDocMediaShell = Layer.succeed(
             : await dialog.showOpenDialog(window, options);
         return chosen.canceled ? [] : chosen.filePaths;
       }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => [])),
+    chooseImportFiles: (multiple) =>
+      Effect.tryPromise(async () => {
+        const options: OpenDialogOptions = {
+          properties: multiple ? ["openFile", "multiSelections"] : ["openFile"],
+          filters: [{ name: "Documents", extensions: ["md", "markdown", "html", "htm", "txt"] }],
+        };
+        const window = BrowserWindow.getFocusedWindow();
+        const chosen =
+          window === null
+            ? await dialog.showOpenDialog(options)
+            : await dialog.showOpenDialog(window, options);
+        return chosen.canceled ? [] : chosen.filePaths;
+      }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => [])),
     chooseSavePath: (name, kind) =>
       Effect.tryPromise(async () => {
         const options: SaveDialogOptions = {

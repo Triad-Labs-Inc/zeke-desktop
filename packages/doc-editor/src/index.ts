@@ -28,6 +28,7 @@ export {
 } from "./commentSelection.ts";
 export { docImageAccept, docImageUploadFileOf, docImageUploadProblem } from "./imageUploads.ts";
 export { parseLinkInput } from "./linkInput.ts";
+export { maxMarkdownPasteChars, parseMarkdownToSlice } from "./markdownParse.ts";
 export { pastedPreviewUrlOf } from "./linkPreviewPaste.ts";
 export type {
   DocBlockCommentTarget,

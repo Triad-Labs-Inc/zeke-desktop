@@ -1,7 +1,14 @@
 import type { DocKind, DocsViewEncoded } from "@zeke/shared";
 import { useState } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
-import type { DocEncoded, DocsAnswer } from "../../docsIpc.ts";
+import type { DocEncoded, DocsAnswer, DocSeedEncoded } from "../../docsIpc.ts";
+import {
+  convertImportFile,
+  convertTemplateToSeed,
+  docTitleFromFilename,
+  formatImportErrors,
+} from "./docImport.ts";
+import { type DocTemplateId, findDocTemplate } from "./docTemplates.ts";
 import { savedCopyNotices } from "./savedCopyNotices.ts";
 import { useMainProcessView } from "./useMainProcessView.ts";
 import { type SpacesController, type SpacesPage, useSpaces } from "./useSpaces.ts";
@@ -20,6 +27,12 @@ const noAnswer = "Zeke could not do that. Try again.";
  */
 export interface DocsActionOptions {
   readonly showsOwnError?: boolean;
+}
+
+/** Where a newly created or imported doc should live. */
+export interface DocCreateTarget {
+  readonly folderId?: string | null;
+  readonly spaceId?: string | null;
 }
 
 /** A failed action's sentence, or `null` once it is done. */
@@ -83,14 +96,40 @@ export interface DocsController {
   /** A new Private doc, optionally in a folder, opened with its title focused. */
   readonly createDoc: (
     folderId?: string | null,
-    options?: DocsActionOptions,
+    options?: DocsActionOptions & {
+      readonly title?: string;
+      readonly seed?: DocSeedEncoded;
+    },
   ) => Promise<ActionError>;
   /**
    * A new document in a Space, opened at once: "Untitled doc" with its
    * title selected, or with `kind: "sheets"` "Untitled sheet". Its sentence
    * when it fails is the caller's to show.
    */
-  readonly createSpaceDoc: (spaceId: string, kind?: CreatableDocKind) => Promise<ActionError>;
+  readonly createSpaceDoc: (
+    spaceId: string,
+    kind?: CreatableDocKind,
+    options?: { readonly title?: string; readonly seed?: DocSeedEncoded },
+  ) => Promise<ActionError>;
+  /** Creates a Private or Space doc seeded with one of the built-in starter templates. */
+  readonly createDocFromTemplate: (
+    templateId: DocTemplateId,
+    target?: DocCreateTarget,
+    options?: DocsActionOptions,
+  ) => Promise<ActionError>;
+  /**
+   * Opens the native file picker for `.md`, `.html`, and `.txt` files, converts
+   * each selected file into a Yjs seed, creates the new docs, and opens the first.
+   */
+  readonly importFiles: (
+    target?: DocCreateTarget,
+    options?: DocsActionOptions,
+  ) => Promise<ActionError>;
+  /**
+   * The id of a blank prose doc created during this session (without a seed),
+   * so its page can show the dismissible inline starter strip.
+   */
+  readonly freshBlankDocId: string | null;
   /**
    * The kind of a doc: as the list says, or as its create answered while
    * the list does not hold it yet; `undefined` when neither knows it.
@@ -203,6 +242,8 @@ interface DocsState {
   readonly spaceMembersOf: string | null;
   /** The doc last opened from a whiteboard's card, and that board. */
   readonly fromBoard: { readonly docId: string; readonly boardId: string } | null;
+  /** The most recently created unseeded blank prose doc id for this workspace. */
+  readonly freshBlankDocId: string | null;
 }
 
 /**
@@ -229,6 +270,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     createSpaceOpen: false,
     spaceMembersOf: null,
     fromBoard: null,
+    freshBlankDocId: null,
   });
   // Another workspace: its own notice, React's way to follow a value without an effect.
   if (state.key !== key) {
@@ -241,6 +283,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       createSpaceOpen: false,
       spaceMembersOf: null,
       fromBoard: null,
+      freshBlankDocId: null,
     }));
   }
   /** The notice of workspace `about`: dropped once another workspace is on screen. */
@@ -293,7 +336,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
   /** `run` for a call that makes a doc, which then opens with its title focused. */
   const createAndOpen = async (
     call: (accountId: string, workspaceId: string) => Promise<DocsAnswer<DocEncoded>>,
-    options?: DocsActionOptions,
+    options?: DocsActionOptions & { readonly isBlankProse?: boolean },
   ): Promise<ActionError> => {
     setState((previous) => ({ ...previous, creating: previous.creating + 1 }));
     const created = await run(call, options);
@@ -309,6 +352,7 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
         createdKinds: { ...previous.createdKinds, [docId]: created.value.kind ?? "doc" },
         open: withOpen(previous.open, created.key, docId),
         titleFocus: { docId, request: (previous.titleFocus?.request ?? 0) + 1 },
+        freshBlankDocId: options?.isBlankProse ? docId : null,
       };
     });
     return created.ok ? null : created.error;
@@ -388,15 +432,168 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
     createDoc: (folderId = null, options) =>
       createAndOpen(
         (accountId, workspaceId) =>
-          window.zeke.createDoc(accountId, workspaceId, folderId === null ? {} : { folderId }),
-        options,
+          window.zeke.createDoc(accountId, workspaceId, {
+            ...(folderId === null ? {} : { folderId }),
+            ...(options?.title === undefined ? {} : { title: options.title }),
+            ...(options?.seed === undefined ? {} : { seed: options.seed }),
+          }),
+        { ...options, isBlankProse: options?.seed === undefined },
       ),
-    createSpaceDoc: (spaceId, kind) =>
+    createSpaceDoc: (spaceId, kind, options) =>
       createAndOpen(
         (accountId, workspaceId) =>
-          window.zeke.createSpaceDoc(accountId, workspaceId, spaceId, kind),
-        { showsOwnError: true },
+          options === undefined
+            ? window.zeke.createSpaceDoc(accountId, workspaceId, spaceId, kind)
+            : window.zeke.createSpaceDoc(accountId, workspaceId, spaceId, kind, options),
+        {
+          showsOwnError: true,
+          isBlankProse: (kind ?? "doc") === "doc" && options?.seed === undefined,
+        },
       ),
+    createDocFromTemplate: async (templateId, target, options) => {
+      const template = findDocTemplate(templateId);
+      if (template === undefined) {
+        return "Template not found.";
+      }
+      const converted = convertTemplateToSeed(template);
+      if (!converted.ok) {
+        if (!options?.showsOwnError && key !== null) {
+          setNotice(key, converted.error);
+        }
+        return converted.error;
+      }
+      const spaceId = target?.spaceId ?? null;
+      if (spaceId !== null) {
+        return createAndOpen(
+          (accountId, workspaceId) =>
+            window.zeke.createSpaceDoc(accountId, workspaceId, spaceId, "doc", {
+              title: template.title,
+              seed: converted.seed,
+            }),
+          { ...options, isBlankProse: false },
+        );
+      }
+      const folderId = target?.folderId ?? null;
+      return createAndOpen(
+        (accountId, workspaceId) =>
+          window.zeke.createDoc(accountId, workspaceId, {
+            title: template.title,
+            ...(folderId === null ? {} : { folderId }),
+            seed: converted.seed,
+          }),
+        { ...options, isBlankProse: false },
+      );
+    },
+    importFiles: async (target, options) => {
+      if (entry === undefined || key === null) {
+        return noAnswer;
+      }
+      setNotice(key, null);
+      let picked;
+      try {
+        picked = await window.zeke.pickImportFiles({ multiple: true });
+      } catch (cause) {
+        console.error("Picking import files failed", cause);
+        if (!options?.showsOwnError) {
+          setNotice(key, noAnswer);
+        }
+        return noAnswer;
+      }
+      if (picked.status === "error") {
+        if (!options?.showsOwnError) {
+          setNotice(key, picked.message);
+        }
+        return picked.message;
+      }
+      const { files, errors: pickErrors } = picked.value;
+      if (files.length === 0 && pickErrors.length === 0) {
+        return null;
+      }
+      const failures: Array<{ readonly name: string; readonly reason: string }> = [...pickErrors];
+      const prepared: Array<{
+        readonly title: string;
+        readonly seed: DocSeedEncoded;
+        readonly name: string;
+      }> = [];
+      for (const file of files) {
+        const result = convertImportFile(file);
+        if (!result.ok) {
+          failures.push({
+            name: file.name,
+            reason: result.error.replace(/^Could not import "[^"]+":\s*/, ""),
+          });
+        } else {
+          prepared.push({
+            title: docTitleFromFilename(file.name),
+            seed: result.seed,
+            name: file.name,
+          });
+        }
+      }
+      if (prepared.length === 0) {
+        const message = formatImportErrors(failures) ?? noAnswer;
+        if (!options?.showsOwnError) {
+          setNotice(key, message);
+        }
+        return message;
+      }
+      const spaceId = target?.spaceId ?? null;
+      const folderId = target?.folderId ?? null;
+      setState((previous) => ({ ...previous, creating: previous.creating + 1 }));
+      let firstCreated: DocEncoded | null = null;
+      try {
+        for (const item of prepared) {
+          const answer =
+            spaceId !== null
+              ? await window.zeke.createSpaceDoc(
+                  entry.accountId,
+                  entry.workspace.id,
+                  spaceId,
+                  "doc",
+                  {
+                    title: item.title,
+                    seed: item.seed,
+                  },
+                )
+              : await window.zeke.createDoc(entry.accountId, entry.workspace.id, {
+                  title: item.title,
+                  ...(folderId === null ? {} : { folderId }),
+                  seed: item.seed,
+                });
+          if (answer.status === "done") {
+            if (firstCreated === null) {
+              firstCreated = answer.value;
+            }
+          } else {
+            failures.push({ name: item.name, reason: answer.message });
+          }
+        }
+      } catch (cause) {
+        console.error("Creating imported docs failed", cause);
+        failures.push({ name: "import", reason: noAnswer });
+      }
+      const noticeMessage = formatImportErrors(failures);
+      setState((previous) => {
+        const creating = previous.creating - 1;
+        const nextNotice =
+          !options?.showsOwnError && previous.key === key ? noticeMessage : previous.notice;
+        if (firstCreated === null) {
+          return { ...previous, creating, notice: nextNotice };
+        }
+        const docId = firstCreated.id;
+        return {
+          ...previous,
+          creating,
+          notice: nextNotice,
+          createdKinds: { ...previous.createdKinds, [docId]: firstCreated.kind ?? "doc" },
+          open: withOpen(previous.open, key, docId),
+          titleFocus: { docId, request: (previous.titleFocus?.request ?? 0) + 1 },
+          freshBlankDocId: null,
+        };
+      });
+      return noticeMessage;
+    },
+    freshBlankDocId: state.key === key ? state.freshBlankDocId : null,
     kindOf: (docId) =>
       docsOf(view, entry)?.docs.find((doc) => doc.id === docId)?.kind ?? state.createdKinds[docId],
     creating: state.creating > 0,

@@ -134,7 +134,7 @@ export const setBlockKind = (editor: Editor, kind: BlockKind): void => {
 };
 
 export type SlashCommand = {
-  readonly id: BlockKind | "divider" | "table" | "image";
+  readonly id: BlockKind | "divider" | "table" | "image" | "template" | "import";
   readonly label: string;
   readonly hint: string;
   readonly keywords: readonly string[];
@@ -167,12 +167,42 @@ export const imageSlashCommand: SlashCommand = {
   keywords: ["image", "picture", "photo", "upload", "img"],
 };
 
+/** `/template`, offered when the host provides starter templates. */
+export const templateSlashCommand: SlashCommand = {
+  id: "template",
+  label: "Template",
+  hint: "Insert a starter template",
+  keywords: ["template", "starter", "meeting", "brief", "spec", "runbook"],
+};
+
+/** `/import`, offered when the host can import local documents. */
+export const importSlashCommand: SlashCommand = {
+  id: "import",
+  label: "Import file",
+  hint: "Import .md, .html, or .txt",
+  keywords: ["import", "file", "markdown", "html", "text", "upload", "md"],
+};
+
+export type SlashCommandOptions = {
+  readonly withImage?: boolean;
+  readonly withTemplate?: boolean;
+  readonly withImport?: boolean;
+};
+
 /**
  * The slash commands whose label or keywords have a word starting with
- * `query`; `/image` among them only `withImage`.
+ * `query`; `/image`, `/template`, and `/import` are included when enabled.
  */
-export const filterSlashCommands = (query: string, withImage = false): readonly SlashCommand[] => {
-  const commands = withImage ? [...slashCommands, imageSlashCommand] : slashCommands;
+export const filterSlashCommands = (
+  query: string,
+  options: boolean | SlashCommandOptions = false,
+): readonly SlashCommand[] => {
+  const opts: SlashCommandOptions = typeof options === "boolean" ? { withImage: options } : options;
+  const extra: SlashCommand[] = [];
+  if (opts.withImage) extra.push(imageSlashCommand);
+  if (opts.withTemplate) extra.push(templateSlashCommand);
+  if (opts.withImport) extra.push(importSlashCommand);
+  const commands = extra.length === 0 ? slashCommands : [...slashCommands, ...extra];
   const needle = query.trim().toLowerCase();
   if (needle === "") return commands;
   return commands.filter((command) =>
@@ -184,21 +214,39 @@ export const filterSlashCommands = (query: string, withImage = false): readonly 
   );
 };
 
+export type SlashCommandHandlers = {
+  readonly onPickImages?: () => void;
+  readonly onPickTemplate?: () => void;
+  readonly onImportFiles?: () => void;
+};
+
 /**
  * Removes the typed `/query` and applies `command`, in one transaction.
- * `/image` removes the query and calls `onPickImages`, which adds the
- * images once picked and uploaded.
+ * Host-backed commands (`/image`, `/template`, `/import`) remove the query
+ * and invoke their callback.
  */
 export const runSlashCommand = (
   editor: Editor,
   command: SlashCommand,
   range: { readonly from: number; readonly to: number },
-  onPickImages?: () => void,
+  handlers?: (() => void) | SlashCommandHandlers,
 ): void => {
+  const resolved: SlashCommandHandlers =
+    typeof handlers === "function" ? { onPickImages: handlers } : (handlers ?? {});
   const chain = editor.chain().focus().deleteRange(range);
   if (command.id === "image") {
     chain.run();
-    onPickImages?.();
+    resolved.onPickImages?.();
+    return;
+  }
+  if (command.id === "template") {
+    chain.run();
+    resolved.onPickTemplate?.();
+    return;
+  }
+  if (command.id === "import") {
+    chain.run();
+    resolved.onImportFiles?.();
     return;
   }
   if (command.id === "table") {

@@ -14,13 +14,22 @@ import {
   type DocImageProblem,
   docImageProblem,
 } from "@zeke/shared/docImageRules";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { type FileKind, maxFilesPerMessage } from "@zeke/shared/messageFileRules";
 import { storagePoolFullSentence } from "@zeke/shared/storagePool";
 import { randomUUID } from "node:crypto";
 import { open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { Context, Effect, Layer, Result } from "effect";
-import type { DocsAnswer, PickedDocImage, PickedDocImages } from "../../docsIpc.ts";
+import type {
+  DocsAnswer,
+  FailedImportFile,
+  ImportDocExtension,
+  PickedDocImage,
+  PickedDocImages,
+  PickedImportFile,
+  PickedImportFiles,
+} from "../../docsIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
@@ -64,6 +73,8 @@ export class DocMediaShell extends Context.Service<
   {
     /** The paths of images the person picked (several only with `multiple`); none when cancelled. */
     readonly chooseImages: (multiple: boolean) => Effect.Effect<ReadonlyArray<string>>;
+    /** The paths of `.md`, `.html`, or `.txt` files the person picked; none when cancelled. */
+    readonly chooseImportFiles: (multiple: boolean) => Effect.Effect<ReadonlyArray<string>>;
     /** Where the person chose to save an image named `name`, or `undefined` when cancelled. */
     readonly chooseSavePath: (name: string, kind: FileKind) => Effect.Effect<string | undefined>;
     /** Marks a file as downloaded from the Internet; whether that worked. */
@@ -134,6 +145,65 @@ export const docImagePickMaxBytes = 100 * 1024 * 1024;
 const refused = (message: string) => ({ status: "error", message }) as const;
 
 const done = <A>(value: A) => ({ status: "done", value }) as const;
+
+const importExtensions: ReadonlySet<string> = new Set([
+  ".md",
+  ".markdown",
+  ".html",
+  ".htm",
+  ".txt",
+]);
+
+const isImportDocExtension = (ext: string): ext is ImportDocExtension => importExtensions.has(ext);
+
+/** Maximum number of local documents read in a single import pick. */
+export const docImportsPerPick = 20;
+
+/** Matches `maxMarkdownPasteChars` in `@zeke/doc-editor` without importing React into main. */
+export const docImportMaxChars = 500_000;
+
+const readPickedImportFile = async (
+  filePath: string,
+): Promise<PickedImportFile | FailedImportFile> => {
+  const name = path.basename(filePath);
+  const ext = path.extname(name).toLowerCase();
+  if (!isImportDocExtension(ext)) {
+    return {
+      name,
+      reason: "Unsupported file type. Choose a .md, .markdown, .html, .htm, or .txt file.",
+    };
+  }
+  let file;
+  try {
+    file = await open(filePath, "r");
+  } catch {
+    return { name, reason: "Could not open file." };
+  }
+  try {
+    const found = await file.stat();
+    if (!found.isFile()) {
+      return { name, reason: "Selected path is not a readable file." };
+    }
+    if (found.size > docMaxEncodedBytes) {
+      return {
+        name,
+        reason: `File exceeds the ${docMaxEncodedBytes / 1_000_000} MB document size limit.`,
+      };
+    }
+    const content = await file.readFile("utf8");
+    if (content.length > docImportMaxChars) {
+      return {
+        name,
+        reason: `File exceeds the ${docImportMaxChars.toLocaleString("en-US")}-character import limit.`,
+      };
+    }
+    return { name, extension: ext, content };
+  } catch {
+    return { name, reason: "Could not read file as UTF-8 text." };
+  } finally {
+    await file.close().catch(() => {});
+  }
+};
 
 /**
  * Reads the image file at `filePath` when it fits a doc and the
@@ -329,6 +399,33 @@ const makeDocMedia = Effect.gen(function* () {
         return done({ images, notice });
       }),
 
+    pickImportFiles: (multiple) =>
+      Effect.gen(function* () {
+        const paths = yield* shell.chooseImportFiles(multiple);
+        const limit = multiple ? docImportsPerPick : 1;
+        const chosen = paths.slice(0, limit);
+        const read = yield* Effect.promise(async () => {
+          const files: PickedImportFile[] = [];
+          const errors: FailedImportFile[] = [];
+          for (const filePath of chosen) {
+            const result = await readPickedImportFile(filePath);
+            if ("content" in result) {
+              files.push(result);
+            } else {
+              errors.push(result);
+            }
+          }
+          if (multiple && paths.length > limit) {
+            errors.push({
+              name: `${paths.length - limit} additional file(s)`,
+              reason: `Only the first ${limit} files can be imported at once.`,
+            });
+          }
+          return { files, errors };
+        });
+        return done(read);
+      }),
+
     saveImage: (accountId, workspaceId, docId, imageId, suggestedName) =>
       Effect.gen(function* () {
         // Signed out says so; `serveImage` would only say unavailable.
@@ -399,6 +496,8 @@ export class DocMedia extends Context.Service<
     ): Effect.Effect<DocsAnswer<DocImageUploaded>>;
     /** Images the person picks from disk (one unless `multiple`), each checked to fit a doc. */
     pickImages(multiple: boolean): Effect.Effect<DocsAnswer<PickedDocImages>>;
+    /** Local `.md`, `.html`, and `.txt` files the person picks from disk for import. */
+    pickImportFiles(multiple: boolean): Effect.Effect<DocsAnswer<PickedImportFiles>>;
     /** Saves one image of the doc where the person chooses, marked as downloaded. */
     saveImage(
       accountId: string,

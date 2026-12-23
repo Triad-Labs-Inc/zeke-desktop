@@ -6,9 +6,10 @@ import {
   type DocImageAdapter,
   type DocLinkPreviewAdapter,
 } from "@zeke/doc-editor";
+import { docYjsFragmentName } from "@zeke/doc-format";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
-import { PlusIcon } from "lucide-react";
+import { FileUpIcon, PlusIcon, XIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   memo,
@@ -24,7 +25,14 @@ import * as Y from "yjs";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
 import { type CommentFilter, openBlockCommentsOf, openCommentIdsOf } from "../lib/docComments.ts";
-import { docTitleOf } from "../lib/docsSidebar.ts";
+import {
+  convertImportFile,
+  docTitleFromFilename,
+  formatImportErrors,
+  parseMarkdownToDoc,
+} from "../lib/docImport.ts";
+import { type DocTemplate, docTemplates } from "../lib/docTemplates.ts";
+import { docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { canTakePrivateCopyOf, usePrivateCopy } from "../lib/studioPrivateCopy.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
@@ -42,6 +50,7 @@ import { DocPageBar } from "./doc-page-bar.tsx";
 import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
 import { DocImageViewer } from "./doc-image-viewer.tsx";
+import { TemplateIcon, TemplatePickerDialog } from "./doc-template-picker.tsx";
 import { acceptOutsideFileDragOver, FileDropFrame, takeOutsideDroppedFiles } from "./file-drop.tsx";
 import { Notice } from "./notice.tsx";
 import { PrivateCopyNotice } from "./private-copy-notice.tsx";
@@ -228,7 +237,47 @@ function OpenDocPage({
   };
 
   const privateCopy = useDocPrivateCopy(entry, store, docId, doc, title, space?.name ?? null);
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
 
+  const docSpaceId = doc === undefined ? null : spaceIdOf(doc);
+  const docFolderId = doc?.folderId ?? null;
+  const importTarget = useMemo(
+    () =>
+      docSpaceId !== null
+        ? { spaceId: docSpaceId }
+        : docFolderId !== null
+          ? { folderId: docFolderId }
+          : { folderId: null },
+    [docSpaceId, docFolderId],
+  );
+  const handleImportFiles = useCallback(() => {
+    void docs.importFiles(importTarget);
+  }, [docs, importTarget]);
+  const handleOpenTemplatePicker = useCallback(() => {
+    setTemplatePickerOpen(true);
+  }, []);
+  const applyTemplateToEditor = useCallback(
+    (template: DocTemplate, replaceAll: boolean) => {
+      const editor = editorRef.current?.getEditor();
+      if (editor === undefined) return;
+      const pmDoc = parseMarkdownToDoc(template.markdown, editor.schema);
+      if (replaceAll) {
+        editor.commands.setContent(pmDoc);
+      } else {
+        editor.chain().focus().insertContent(pmDoc.content).run();
+      }
+      const trimmedTitle = title.trim();
+      if (
+        replaceAll &&
+        (trimmedTitle === "" || trimmedTitle === "Untitled" || trimmedTitle === "Untitled doc")
+      ) {
+        void docs.renameDoc(docId, template.title);
+      }
+    },
+    [docId, docs, title],
+  );
+
+  const isFreshBlank = docs.freshBlankDocId === docId;
   const canDropImages = canEditBody && preview === null;
   return (
     <main
@@ -259,6 +308,7 @@ function OpenDocPage({
           }
           readOnly={readOnly}
           onPrivateCopy={privateCopy.ask}
+          onImportFiles={handleImportFiles}
         />
         {preview === null ? null : (
           <DocVersionPreviewView
@@ -329,7 +379,19 @@ function OpenDocPage({
                     openBlockComments={side.openBlockComments}
                     draftCommentBlockId={side.draftBlockId}
                     onRequestBlockComment={canComment ? side.requestBlockComment : undefined}
+                    onPickTemplate={canEditBody ? handleOpenTemplatePicker : undefined}
+                    onImportFiles={canEditBody ? handleImportFiles : undefined}
                   />
+                  {canEditBody && isFreshBlank ? (
+                    <BlankDocStarterStrip
+                      store={store}
+                      editorRef={editorRef}
+                      docId={docId}
+                      title={title}
+                      docs={docs}
+                      onApplyTemplate={(template) => applyTemplateToEditor(template, true)}
+                    />
+                  ) : null}
                 </article>
               </div>
             )}
@@ -377,6 +439,13 @@ function OpenDocPage({
           onClose={media.closeLightbox}
         />
       )}
+      <TemplatePickerDialog
+        open={templatePickerOpen}
+        title="Insert a starter template"
+        description="Choose a template to insert at your cursor."
+        onSelect={(template) => applyTemplateToEditor(template, false)}
+        onClose={() => setTemplatePickerOpen(false)}
+      />
     </main>
   );
 }
@@ -750,6 +819,8 @@ const DocBody = memo(function DocBody({
   openBlockComments,
   draftCommentBlockId,
   onRequestBlockComment,
+  onPickTemplate,
+  onImportFiles,
 }: {
   store: DocSessionStore;
   editorRef: RefObject<DocEditorHandle | null>;
@@ -768,6 +839,8 @@ const DocBody = memo(function DocBody({
   draftCommentBlockId: string | null;
   /** Only for someone who may comment. */
   onRequestBlockComment: ((target: DocBlockCommentTarget) => void) | undefined;
+  onPickTemplate: (() => void) | undefined;
+  onImportFiles: (() => void) | undefined;
 }) {
   const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
   const mode = useDocSessionValue(
@@ -798,33 +871,260 @@ const DocBody = memo(function DocBody({
       draftCommentBlockId={draftCommentBlockId}
       {...(onRequestComment === undefined ? {} : { onRequestComment })}
       {...(onRequestBlockComment === undefined ? {} : { onRequestBlockComment })}
+      {...(onPickTemplate === undefined ? {} : { onPickTemplate })}
+      {...(onImportFiles === undefined ? {} : { onImportFiles })}
     />
   );
 });
 
+/** Whether a prose `Y.Doc` has no written content yet (empty fragment or single empty paragraph). */
+function isYDocEmpty(ydoc: Y.Doc): boolean {
+  const fragment = ydoc.getXmlFragment(docYjsFragmentName);
+  if (fragment.length === 0) return true;
+  if (fragment.length > 1) return false;
+  const first = fragment.get(0);
+  if (!(first instanceof Y.XmlElement) || first.nodeName !== "paragraph") {
+    return false;
+  }
+  if (first.length === 0) return true;
+  for (let i = 0; i < first.length; i += 1) {
+    const child = first.get(i);
+    if (!(child instanceof Y.XmlText) || child.length > 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Docs with no doc open: a calm line, and New doc. With no docs at all,
- * the line says so.
+ * Dismissible inline starter strip shown on newly created empty prose docs.
+ * Subscribes directly to `ydoc` so typing hides the strip immediately without
+ * re-rendering `OpenDocPage` or altering Yjs/ProseMirror undo history.
+ */
+const BlankDocStarterStrip = memo(function BlankDocStarterStrip({
+  store,
+  editorRef,
+  docId,
+  title,
+  docs,
+  onApplyTemplate,
+}: {
+  store: DocSessionStore;
+  editorRef: RefObject<DocEditorHandle | null>;
+  docId: string;
+  title: string;
+  docs: DocsController;
+  onApplyTemplate: (template: DocTemplate) => void;
+}) {
+  const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
+  const [dismissed, setDismissed] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [, bump] = useState(0);
+
+  useEffect(() => {
+    if (ydoc === null || dismissed) return undefined;
+    const onUpdate = () => {
+      if (!isYDocEmpty(ydoc)) {
+        bump((value) => value + 1);
+      }
+    };
+    ydoc.on("update", onUpdate);
+    return () => {
+      ydoc.off("update", onUpdate);
+    };
+  }, [ydoc, dismissed]);
+
+  if (ydoc === null || dismissed || !isYDocEmpty(ydoc)) {
+    return null;
+  }
+
+  const handleImportIntoDoc = async () => {
+    setImportError(null);
+    setImporting(true);
+    try {
+      const picked = await window.zeke.pickImportFiles({ multiple: false });
+      if (picked.status === "error") {
+        setImportError(picked.message);
+        return;
+      }
+      const { files, errors } = picked.value;
+      if (files.length === 0 && errors.length === 0) {
+        return;
+      }
+      if (files.length === 0) {
+        setImportError(formatImportErrors(errors));
+        return;
+      }
+      const first = files[0]!;
+      const editor = editorRef.current?.getEditor();
+      const converted = convertImportFile(first, editor?.schema);
+      if (!converted.ok) {
+        setImportError(converted.error);
+        return;
+      }
+      if (editor !== undefined) {
+        editor.commands.setContent(converted.doc);
+        const trimmedTitle = title.trim();
+        if (trimmedTitle === "" || trimmedTitle === "Untitled" || trimmedTitle === "Untitled doc") {
+          void docs.renameDoc(docId, docTitleFromFilename(first.name));
+        }
+        setDismissed(true);
+      }
+    } catch {
+      setImportError("Could not import file. Try again.");
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  return (
+    <section
+      aria-label="Starter options"
+      className="mt-6 rounded-xl border border-border bg-muted/30 p-4"
+    >
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <p className="text-xs/4 font-medium text-muted-foreground">
+          Get started with a template or import a file
+        </p>
+        <button
+          type="button"
+          aria-label="Dismiss starter options"
+          onClick={() => setDismissed(true)}
+          className="rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <XIcon aria-hidden="true" className="size-3.5" />
+        </button>
+      </div>
+      {importError === null ? null : (
+        <div className="mb-2.5 text-[13px]/5">
+          <Notice text={importError} />
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {docTemplates.map((template) => (
+          <button
+            key={template.id}
+            type="button"
+            disabled={importing}
+            onClick={() => {
+              onApplyTemplate(template);
+              setDismissed(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs/4 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+          >
+            <TemplateIcon id={template.id} className="size-3.5 text-muted-foreground" />
+            <span>{template.title}</span>
+          </button>
+        ))}
+        <button
+          type="button"
+          disabled={importing}
+          onClick={() => void handleImportIntoDoc()}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 text-xs/4 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+        >
+          <FileUpIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          <span>Import file…</span>
+        </button>
+      </div>
+    </section>
+  );
+});
+
+/**
+ * Docs with no doc open: New doc, Import file (.md, .html, .txt), and a
+ * six-card starter template grid matching the approved DocsHome onboarding view.
  */
 export function DocsHome({ docs, notices }: { docs: DocsController; notices: ReactNode }) {
   const empty = docs.workspace !== undefined && docs.workspace.docs.length === 0;
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+
+  const handleImport = async () => {
+    setImportNotice(null);
+    const error = await docs.importFiles({ folderId: null }, { showsOwnError: true });
+    if (error !== null) {
+      setImportNotice(error);
+    }
+  };
+
+  const handleTemplate = async (template: DocTemplate) => {
+    setImportNotice(null);
+    const error = await docs.createDocFromTemplate(
+      template.id,
+      { folderId: null },
+      { showsOwnError: true },
+    );
+    if (error !== null) {
+      setImportNotice(error);
+    }
+  };
+
   return (
     <main aria-label="Docs" className="flex min-w-0 flex-1 flex-col bg-background">
       <DocsSidebarToggleBar />
-      <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6 text-center">
-        {notices}
-        <h1 className="font-display text-lg/6 font-bold text-foreground">
-          {empty ? "No docs yet" : "Docs"}
-        </h1>
-        <p className="max-w-sm text-sm/5 text-muted-foreground">
-          {empty
-            ? "Write something down. A new doc is private until you share it."
-            : "Pick a doc in the sidebar, or start a new one."}
-        </p>
-        <Button disabled={docs.creating} onClick={() => void docs.createDoc(null)}>
-          <PlusIcon aria-hidden="true" />
-          New doc
-        </Button>
+      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-8 py-8">
+        <div className="mx-auto flex w-full max-w-[760px] flex-col">
+          {notices}
+          {importNotice === null ? null : (
+            <div className="mb-4 flex items-center gap-3 text-[13px]/5">
+              <Notice text={importNotice} />
+              <Button variant="ghost" size="md" onClick={() => setImportNotice(null)}>
+                Dismiss
+              </Button>
+            </div>
+          )}
+          <div className="flex flex-col gap-2">
+            <h1 className="font-display text-[36px]/[44px] font-bold tracking-[-0.025em] text-foreground">
+              {empty ? "No docs yet" : "Docs"}
+            </h1>
+            <p className="text-[15px]/[24px] text-muted-foreground">
+              Start from a blank page, pick a template, or import your notes.
+            </p>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center gap-4">
+            <Button disabled={docs.creating} onClick={() => void docs.createDoc(null)}>
+              <PlusIcon aria-hidden="true" />
+              New doc
+            </Button>
+            <div className="flex items-center gap-2.5">
+              <Button
+                variant="outline"
+                disabled={docs.creating}
+                onClick={() => void handleImport()}
+              >
+                <FileUpIcon aria-hidden="true" className="text-muted-foreground" />
+                Import file…
+              </Button>
+              <span className="text-[13px]/5 text-muted-foreground">.md, .html, .txt</span>
+            </div>
+          </div>
+          <hr className="my-8 border-t border-border" />
+          <section aria-label="Start from a template" className="flex flex-col gap-4">
+            <h2 className="text-sm/5 font-medium text-muted-foreground">Start from a template</h2>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {docTemplates.map((template) => (
+                <button
+                  key={template.id}
+                  type="button"
+                  disabled={docs.creating}
+                  onClick={() => void handleTemplate(template)}
+                  className="group flex flex-col items-start gap-1 rounded-xl border border-border bg-background p-4 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+                >
+                  <TemplateIcon
+                    id={template.id}
+                    className="mb-1.5 text-muted-foreground transition-colors group-hover:text-foreground"
+                  />
+                  <span className="text-[15px]/6 font-semibold text-foreground">
+                    {template.title}
+                  </span>
+                  <span className="w-full truncate text-[13px]/5 text-muted-foreground">
+                    {template.description}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        </div>
       </div>
     </main>
   );
