@@ -2,6 +2,7 @@ import {
   defaultRunnerLimits,
   type MainToRunnerEnvelope,
   type MainToRunnerMessage,
+  type ProviderSetupResult,
   type RunnerProviderCapability,
   RunnerToMainEnvelope,
   type RunnerToMainMessage,
@@ -70,6 +71,14 @@ export {
 } from "./runnerSupervisorTypes.ts";
 
 const decodeRunnerEnvelope = Schema.decodeUnknownSync(RunnerToMainEnvelope);
+
+/** Past the runner's own limits, so its plainer timeout message arrives first. */
+const providerSetupTimeoutMillis = 12 * 60 * 1_000;
+
+const setupInterrupted: ProviderSetupResult = {
+  outcome: "failed",
+  message: "Studio's helper stopped before setup finished. Try again.",
+};
 
 const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
   Effect.gen(function* () {
@@ -209,6 +218,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const capabilityProbes =
       makeProbeChannel<ReadonlyArray<RunnerProviderCapability>>(postToRunner);
     const titleProbes = makeProbeChannel<string | null>(postToRunner);
+    // A cancel can arrive while a setup step still waits for the runner to start.
+    const setupCancels = new Map<StudioProvider, number>();
+    const setupProbes = makeProbeChannel<ProviderSetupResult>(postToRunner);
 
     let sessionPolicyProvider:
       ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined;
@@ -369,6 +381,13 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           return;
         case "TitleGenerated":
           titleProbes.resolve(payload.probeId, payload.title);
+          ackControl();
+          return;
+        case "ProviderSetupFinished":
+          setupProbes.resolve(payload.probeId, {
+            outcome: payload.outcome,
+            message: payload.message,
+          });
           ackControl();
           return;
         case "ShutdownComplete":
@@ -643,6 +662,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         });
         capabilityProbes.drain([]);
         titleProbes.drain(null);
+        setupProbes.drain(setupInterrupted);
         resolveAllForgetStopWaiters();
         shutdownResolver?.();
         shutdownResolver = undefined;
@@ -740,6 +760,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
         livenessProbes.drain({ aliveRunIds: [], deadRunIds: [] });
         capabilityProbes.drain([]);
         titleProbes.drain(null);
+        setupProbes.drain(setupInterrupted);
         resolveAllForgetStopWaiters();
         proc?.kill();
 
@@ -959,6 +980,28 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             model: input.model,
             prompt: input.prompt,
           }));
+        }),
+
+      runProviderSetup: (provider, step) =>
+        Effect.gen(function* () {
+          const cancels = setupCancels.get(provider);
+          if (isShuttingDownOrStopped() || !(yield* waitUntilReadyEffect(5_000))) {
+            return setupInterrupted;
+          }
+          if (setupCancels.get(provider) !== cancels) {
+            return { outcome: "cancelled" as const, message: null };
+          }
+          return yield* setupProbes.sendEffect(
+            providerSetupTimeoutMillis,
+            setupInterrupted,
+            (probeId) => ({ _tag: "RunProviderSetup", probeId, provider, step }),
+          );
+        }),
+
+      cancelProviderSetup: (provider) =>
+        Effect.sync(() => {
+          setupCancels.set(provider, (setupCancels.get(provider) ?? 0) + 1);
+          postToRunner({ _tag: "CancelProviderSetup", provider });
         }),
 
       retireSessions: (input) =>

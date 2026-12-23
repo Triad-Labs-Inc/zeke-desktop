@@ -19,6 +19,11 @@
   after the doc leaves the list. A docs route asked without the desktop's kinds answers as for an
   older build, which never sees a workbook
   ([docKindsRoutes.ts](../../apps/desktop/src/main/serverApi/docKindsRoutes.ts)).
+- **Edit menu:** macOS sends Undo, Redo, Delete and Select All to the page natively, and Chromium
+  acts on them only in a text field and tells the page nothing. A canvas therefore says which it
+  answers while it has the focus ([editMenuIpc.ts](../../apps/desktop/src/editMenuIpc.ts)), and the
+  menu is built again with only those sent to the window. Never replace the native items for good:
+  text fields and the system's own panels would lose them.
 - **Preload (`apps/desktop/src/preload`):** Thin typed bridge exposing `window.zeke` (`src/ipc.ts`).
   Every IPC handler checks `appPage.ts` so only the app's own page and frame can call main.
 - **Renderer (`apps/desktop/src/renderer`):** Plain React with zero credentials, zero Node APIs,
@@ -32,7 +37,9 @@
 
 - Uses Electron's built-in `node:sqlite`. A lint rule restricts `node:sqlite` imports strictly to
   `src/main/cache/` (disposable server cache) and `src/main/studio/store/` (authoritative local
-  Studio store), and neither imports from the other.
+  Studio store), and neither imports from the other. One exception reads a file that is not ours:
+  `antigravityTurnOutcome.ts` opens `agy`'s own session record, read-only, because `agy` reports a
+  turn that Google's servers failed as finished.
 - **Per-account file:** Unencrypted owner-only file (`privateFile.ts`), deleted on sign-out,
   workspace leave, or removal. Only image/PDF previews (not full files) are cached beside it.
 - **Message runs (`messageRuns.ts`):** Tracks contiguous cached spans per channel and thread so
@@ -64,6 +71,45 @@
   but the window never shows them; agents bring earlier states back with `document_history_*`,
   through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
   first. Reading or exporting an older revision number answers not found once a newer save exists.
+- **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
+  it and a small edit is a small difference
+  ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
+  entries by the same names, and what a newer app wrote stays as it is. A card's `frozen` field is
+  the only place for content copied from a Space; publishing goes through `withoutFrozenCards`
+  ([studioBoards.ts](../../packages/shared/src/studioBoards.ts); see
+  [02_auth-and-isolation.md](02_auth-and-isolation.md)). A version saved elsewhere is merged
+  into the open board item by item, so a whiteboard never shows the conflict banner a doc does
+  ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)). One in a
+  newer app's format makes the open board read-only: this app never writes over it.
+- **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`
+  ([studioBoardOps.ts](../../packages/doc-format/src/studioBoardOps.ts)) applies to the board as it
+  is now, and is refused only when an item it changes, or the title it renames, is not as that chat
+  last saw it, so the person and several agents never turn each other's saves away. Agents never get or send the file itself,
+  so a card's target and `frozen` content stay out of their reach
+  ([studioBoardAgents.ts](../../apps/desktop/src/main/studio/studioBoardAgents.ts)). A Space's board
+  has no agent path.
+- **Keep or Discard goes by field, not by checkpoint:** `board_run_changes` holds what each run
+  did to each item as steps, before and after, and Discard walks them from last to first, field by
+  field, only while the board holds what the step left
+  ([studioBoardRunChanges.ts](../../packages/doc-format/src/studioBoardRunChanges.ts)). A value
+  cannot say who wrote it, so every save of the board also tells the other runs' rows what became
+  someone else's; the rows are written in the version's own transaction, never beside it. A row of
+  a run still at work is never dropped for room: Stop all goes by it. Bringing back a version or an
+  edit in another app only counts by the values it leaves. Asking for more in the same chat after a
+  run ended keeps what it changed; a message that was already queued says nothing about it, so both
+  stay to settle.
+- **A question from the whiteboard is an ordinary run:** its message keeps the person's words and,
+  apart from them, which board and items they asked about; main writes the rest of the prompt when
+  the run begins, from the board as it is then
+  ([studioBoardAsks.ts](../../apps/desktop/src/main/studio/studioBoardAsks.ts)). The run counts as at
+  work on that board from the moment it is asked, by a `board_run_changes` row of no changes, and
+  Stop all stops the runs with such a row and no others. A chat still has one run at a time, so a
+  second agent at once gets a chat of its own.
+- **Closing waits for the open editors:** a Studio editor's last edits are only in its window, so
+  main has every window save before it closes, and before a quit checkpoints the store
+  ([studioEditorSaves.ts](../../apps/desktop/src/main/studio/studioEditorSaves.ts)). An editor that
+  goes away hands its last save to `waitForClosingSave`, or nothing waits for it
+  ([studioWorkspaceSwitch.ts](../../apps/desktop/src/renderer/lib/studioWorkspaceSwitch.ts)).
 - **Undo turn never touches the person's repository:** a Git-backed turn's starting and closing
   trees go into a private bare store at `<scopeDir>/snapshots/<chatId>/`, with `GIT_DIR`,
   `GIT_WORK_TREE`, and `GIT_INDEX_FILE` all Studio's own and global and system Git config not read,
@@ -99,7 +145,8 @@
   storage, which leaves Git a stale worktree entry that `git worktree prune` clears.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
-  a worktree thread's main checkout, in any permission mode
+  a worktree thread's main checkout, in any permission mode. Antigravity has no sandbox to
+  enforce this, so there only file edits and commands that name such a folder are caught
   ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). A native session is
   resumed only in the folder it was bound in (`provider_sessions.work_dir`).
 
@@ -123,6 +170,15 @@
   (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
   enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
   handoffs or resume fallbacks (`capPermissionMode`).
+- **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
+  itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
+  login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through
+  interfaces such as ACP, and forbid using its tokens elsewhere, so never read them, and do not add
+  unattended or scheduled runs on a personal Google login. `agy` has no filesystem sandbox: Full
+  access runs its commands without asking, refuses ones that name a protected folder, and still
+  asks when one names a read-only codebase or could reach either through a wildcard. It cannot
+  see what a script does. The matching in `shellCommandText.ts` is best effort, and a needless
+  prompt or refusal there stalls a run, so check ordinary commands as well as evasions.
 - **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that read/write Studio
   documents over MCP connect to a per-run Streamable HTTP server bound strictly to `127.0.0.1:0`
   with a fresh 256-bit Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin`

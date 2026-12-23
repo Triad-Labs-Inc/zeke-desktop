@@ -45,10 +45,17 @@ const compactLiveDetail = (detail: string | null | undefined): string | null => 
 
 const stepCountWords = (count: number) => `${count} ${count === 1 ? "step" : "steps"}`;
 
-/** What a running turn is doing now, in a few words. */
+/** The tools an agent works on a whiteboard with, by whatever name its harness gives them. */
+const isDocumentTool = (title: string) => /studio_document_/.test(title);
+
+/**
+ * What a running turn is doing now, in a few words. `boardPlan` is given
+ * for one that changed a whiteboard: the plan its harness reported, if any.
+ */
 export const studioLiveHeadline = (
   status: StudioRunStatus,
   items: ReadonlyArray<StudioActivityItem>,
+  boardPlan?: StudioPlan | null,
 ): string => {
   switch (status) {
     case "waiting_approval":
@@ -59,6 +66,13 @@ export const studioLiveHeadline = (
       return "Stopping…";
     default: {
       const running = items.findLast((item) => item.status === "running");
+      if (boardPlan !== undefined && (running === undefined || isDocumentTool(running.title))) {
+        const steps = boardPlan?.steps ?? [];
+        const done = steps.filter((step) => step.status === "completed").length;
+        return steps.length === 0
+          ? "Editing the board"
+          : `Editing the board · ${done} of ${steps.length} done`;
+      }
       return running === undefined ? "Thinking…" : studioHumanizeActivityTitle(running.title);
     }
   }
@@ -193,14 +207,17 @@ export function StudioActiveBurstCard({
   run,
   items,
   sinceMs,
+  isOnBoard = false,
 }: {
   readonly run: StudioRun;
   readonly items: ReadonlyArray<StudioActivityItem>;
   readonly sinceMs: number;
+  /** Whether the turn has changed a whiteboard. */
+  readonly isOnBoard?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const listId = useId();
-  const headline = studioLiveHeadline(run.status, items);
+  const headline = studioLiveHeadline(run.status, items, isOnBoard ? run.plan : undefined);
   const running = items.findLast((item) => item.status === "running");
   const liveDetail =
     run.status === "waiting_approval" || run.status === "queued"

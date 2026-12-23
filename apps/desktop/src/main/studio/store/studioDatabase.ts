@@ -54,6 +54,12 @@ import {
   type RecordLibraryCheckpointResult,
   type RecordTurnSnapshotInput,
 } from "./studioCheckpointOps.ts";
+import {
+  type BoardRunRecord,
+  type BoardRunRows,
+  type BoardRunWrite,
+  makeBoardRunOps,
+} from "./studioBoardRunOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
@@ -94,6 +100,9 @@ export type {
   AppendMessageChunkResult,
   AppendRunEventInput,
   AppendUserMessageInput,
+  BoardRunRecord,
+  BoardRunRows,
+  BoardRunWrite,
   CommitLibraryFileWithVersionInput,
   CommitLibraryFileWithVersionResult,
   CreateApprovalInput,
@@ -306,6 +315,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runOp,
       readChunksText: chat.helpers.readChunksText,
     });
+    const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
     const run = makeRunOps({
       db: database,
       dbPath,
@@ -313,6 +323,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       getChat: chat.helpers.getChat,
       getMessage: chat.helpers.getMessage,
       nextMessageSeq: chat.helpers.nextMessageSeq,
+      joinBoardInTx: boardRuns.helpers.joinBoardInTx,
       finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
     });
     const runStream = makeRunStreamOps({
@@ -338,6 +349,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       dbPath,
       runOp,
       runSummaryOf: run.helpers.runSummaryOf,
+      writeBoardRunsInTx: boardRuns.helpers.writeBoardRunsInTx,
+      putBoardRunsBackInTx: boardRuns.helpers.putBoardRunsBackInTx,
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
@@ -368,6 +381,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...approval,
       ...library,
       ...publish,
+      ...boardRuns.ops,
       ...copiedFrom,
       ...checkpoints,
       ...project,

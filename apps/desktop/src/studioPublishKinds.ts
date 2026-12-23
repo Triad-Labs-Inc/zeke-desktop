@@ -21,6 +21,8 @@ export interface StudioPublishKind {
   readonly included: ReadonlyArray<string>;
   /** What never leaves this computer, as a list. */
   readonly neverIncluded: ReadonlyArray<string>;
+  /** What else to know before publishing this one, a sentence each. */
+  readonly notes?: ReadonlyArray<string>;
 }
 
 /** What never leaves this computer, in the publish dialog's words (board E29). */
@@ -52,6 +54,12 @@ export const studioPublishKinds: Partial<Record<StudioDocumentKind, StudioPublis
     noun: "doc",
     included: ["Document text and formatting", "Images"],
     neverIncluded: neverIncludedFor("doc"),
+  },
+  whiteboard: {
+    docKind: "whiteboard",
+    noun: "whiteboard",
+    included: ["Everything on the board", "The pictures it shows"],
+    neverIncluded: neverIncludedFor("whiteboard"),
   },
 };
 

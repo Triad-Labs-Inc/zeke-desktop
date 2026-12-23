@@ -6,7 +6,14 @@ import {
 } from "@zeke/doc-format";
 import { deckFromYjsUpdate } from "@zeke/doc-format/deckEditing";
 import { workbookFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
+import { studioBoardFromWhiteboard } from "@zeke/doc-format/whiteboardFile";
+import { type Whiteboard, whiteboardFromYjsUpdate } from "@zeke/doc-format/whiteboardEditing";
 import { validateStudioSheetsWorkbook } from "@zeke/shared/studioSheets";
+import {
+  readStudioFrozenCard,
+  studioBoardFrozenKey,
+  type StudioFrozenCard,
+} from "@zeke/shared/studioBoards";
 import {
   collectReferencedSlideAssetIds,
   mapSlidePictureIds,
@@ -41,6 +48,11 @@ import { hasDocBlocks, normalizePrivateDocUpdate } from "./studioDocYjs.ts";
  * adds them to Studio's library, and the converter then names each by the
  * library file holding it (`importedImages`), declared as the new
  * document's `assets`.
+ *
+ * A whiteboard keeps its look and items, never its comments' places. The
+ * document holds only where a card points, so what each showed the person
+ * copying it comes beside the state (`FrozenCards`), and only that is kept:
+ * a card without any is as locked in the copy as it was to them.
  */
 
 /** A Space image added to Studio's library for a private copy, by its Space image id. */
@@ -52,6 +64,22 @@ export interface ImportedPrivateCopyImage {
   readonly width: number;
   readonly height: number;
 }
+
+/** What the cards of a whiteboard show, as the window sent it. */
+export interface FrozenCards {
+  readonly copiedAt: Date;
+  readonly cards: StudioPrivateCopyCardsInput;
+}
+
+export type StudioPrivateCopyCardsInput = ReadonlyArray<{
+  readonly itemId: string;
+  readonly title: string;
+  readonly place: string;
+  readonly body: unknown;
+}>;
+
+/** The id `importedImages` has a card's picture by, which no Space image has. */
+export const cardPictureKey = (pictureId: string) => `card ${pictureId}`;
 
 export type StudioPrivateCopyBody =
   | {
@@ -69,6 +97,7 @@ export interface StudioPrivateCopyConverter {
   readonly convert: (
     state: Uint8Array,
     importedImages: ReadonlyMap<string, ImportedPrivateCopyImage>,
+    frozen: FrozenCards | null,
   ) => {
     readonly initialBody: Readonly<Record<string, unknown>>;
     readonly assets?: ReadonlyArray<StudioDocumentAssetRef>;
@@ -207,6 +236,76 @@ const deckBody = (
   return validated.ok ? { initialBody: { deck: validated.value }, assets } : null;
 };
 
+const readSpaceBoard = (state: Uint8Array): Whiteboard | null => {
+  try {
+    const board = whiteboardFromYjsUpdate(state);
+    return board.items.length === 0 ? null : board;
+  } catch {
+    return null;
+  }
+};
+
+/** `frozen` by card, each picture named by the asset declared for it; `null` when any does not read. */
+const readFrozenCards = (
+  { copiedAt, cards }: FrozenCards,
+  assetIdOf: (key: string) => string | null,
+): ReadonlyMap<string, StudioFrozenCard> | null => {
+  const read = new Map<string, StudioFrozenCard>();
+  for (const { itemId, title, place, body } of cards) {
+    const card = readStudioFrozenCard({ copiedAt: copiedAt.toISOString(), title, place, body });
+    if (card === null) return null;
+    if (card.body.kind !== "picture") {
+      read.set(itemId, card);
+      continue;
+    }
+    const assetId = assetIdOf(cardPictureKey(card.body.assetId));
+    if (assetId === null) return null;
+    read.set(itemId, { ...card, body: { ...card.body, assetId } });
+  }
+  return read;
+};
+
+const boardBody = (
+  state: Uint8Array,
+  importedImages: ReadonlyMap<string, ImportedPrivateCopyImage>,
+  frozen: FrozenCards | null,
+) => {
+  const board = readSpaceBoard(state);
+  if (board === null) return null;
+  const assets = new Map<string, StudioDocumentAssetRef>();
+  const assetIdOf = (key: string): string | null => {
+    const image = importedImages.get(key);
+    if (image === undefined) return null;
+    const { assetId, libraryFileId, mimeType } = image;
+    assets.set(assetId, { assetId, libraryFileId, mimeType });
+    return assetId;
+  };
+  const items: Array<Whiteboard["items"][number]> = [];
+  for (const item of board.items) {
+    if (item.type !== "picture") {
+      items.push(item);
+      continue;
+    }
+    const assetId = assetIdOf(item.assetId.toLowerCase());
+    if (assetId === null) return null;
+    items.push({ ...item, assetId });
+  }
+  const cards: ReadonlyMap<string, StudioFrozenCard> | null =
+    frozen === null ? new Map() : readFrozenCards(frozen, assetIdOf);
+  if (cards === null) return null;
+  const body = studioBoardFromWhiteboard({ look: board.look, items });
+  return {
+    initialBody: {
+      ...body,
+      items: body.items.map((item) => {
+        const card = item["type"] === "card" ? cards.get(item.id) : undefined;
+        return card === undefined ? item : { ...item, [studioBoardFrozenKey]: card };
+      }),
+    },
+    assets: [...assets.values()],
+  };
+};
+
 const converters: StudioPrivateCopyConverters = {
   sheets: {
     convert: (state) => {
@@ -221,6 +320,13 @@ const converters: StudioPrivateCopyConverters = {
   slides: {
     collectImageIds: deckImageIds,
     convert: deckBody,
+  },
+  whiteboard: {
+    collectImageIds: (state) =>
+      (readSpaceBoard(state)?.items ?? []).flatMap((item) =>
+        item.type === "picture" ? [item.assetId] : [],
+      ),
+    convert: boardBody,
   },
 };
 
@@ -259,6 +365,7 @@ export const convertForPrivateCopy = (
   state: Uint8Array,
   importedImages: ReadonlyMap<string, ImportedPrivateCopyImage> = new Map(),
   kinds: StudioPrivateCopyConverters = converters,
+  frozen: FrozenCards | null = null,
 ): StudioPrivateCopyBody => {
   if (!isDocKind(docKind)) {
     return { ok: false };
@@ -270,7 +377,7 @@ export const convertForPrivateCopy = (
   }
   let converted;
   try {
-    converted = converter.convert(state, importedImages);
+    converted = converter.convert(state, importedImages, frozen);
   } catch {
     return { ok: false };
   }

@@ -28,6 +28,8 @@ export interface ShutdownCoordinatorOptions {
   readonly confirmActiveRuns: (count: number, intent: ShutdownIntent) => Promise<boolean>;
   /** Flushes `DocSync` edits. */
   readonly saveDocSync: () => Promise<void>;
+  /** Has the windows save their open Studio editors, within its own short bound. */
+  readonly saveStudioEditors?: () => Promise<void>;
   /** Gracefully stops `RunnerSupervisor` and kills tracked child PGIDs. */
   readonly shutdownRunner: () => Promise<void>;
   /** Sends the diagnostics still in flight, within their own short bound (`Telemetry.flush`). */
@@ -77,6 +79,14 @@ export const makeShutdownCoordinator = (
         steps.push(
           Promise.resolve()
             .then(flushTelemetry)
+            .catch(() => undefined),
+        );
+      }
+      const { saveStudioEditors } = options;
+      if (saveStudioEditors !== undefined) {
+        steps.push(
+          Promise.resolve()
+            .then(saveStudioEditors)
             .catch(() => undefined),
         );
       }

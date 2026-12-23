@@ -11,7 +11,7 @@ import {
 } from "@zeke/shared/studioSlides";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { commentKeys, isCommentKey } from "../../lib/commentKeys.ts";
-import { mentionedIdsIn } from "../../lib/docComments.ts";
+import type { CommentDraft } from "../../lib/commentDrafts.ts";
 import type { SharePerson } from "../../lib/docShare.ts";
 import {
   type SlideCommentSelection,
@@ -19,11 +19,7 @@ import {
   slideCommentUnderlineOf,
   turnedAbout,
 } from "../../lib/deckComments.ts";
-import { type CommentAuthor, useCommentSend } from "../comment-thread.tsx";
-import { CommentField } from "../doc-comment-field.tsx";
-import { Notice } from "../notice.tsx";
-import { InitialAvatar } from "../person-avatar.tsx";
-import { Button } from "../ui/button.tsx";
+import { type CommentAuthor, NewCommentBox } from "../comment-thread.tsx";
 import { CommentUnderline } from "./studio-slides-comment-pins.tsx";
 
 /**
@@ -214,6 +210,7 @@ export function SlideCommentDraftBox({
   slideNumber,
   you,
   people,
+  kept,
   onSend,
   onCancel,
 }: {
@@ -223,13 +220,11 @@ export function SlideCommentDraftBox({
   slideNumber: number;
   you: CommentAuthor;
   people: ReadonlyArray<SharePerson>;
+  /** Where the text is written, which outlives the box. */
+  kept: CommentDraft;
   onSend: (body: string, mentionedUserIds: ReadonlyArray<string>) => Promise<string | null>;
   onCancel: () => void;
 }) {
-  // Once made, the host closes the box: there is nothing to do here after a send.
-  const { value, setValue, empty, sending, error, send } = useCommentSend((text) =>
-    onSend(text.text, mentionedIdsIn(text.text, text.picks)),
-  );
   const { target, quote } = draft;
   const label = slideCommentAnchorLabel({
     place: { slideId: target.slideId, elementId: target.elementId, range: target.text },
@@ -238,48 +233,15 @@ export function SlideCommentDraftBox({
     slideNumber,
   });
 
+  // Once made, the host closes the box: there is nothing to do here after a send.
   return (
-    <section
-      aria-label="New comment"
-      className="flex flex-col gap-2 rounded-[10px] border border-border bg-popover p-[10px] text-popover-foreground shadow-md"
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        <InitialAvatar userId={you.userId} name={you.name} size="directory-stack" />
-        <p className="min-w-0 truncate text-[12px]/4 text-muted-foreground">{label}</p>
-      </div>
-      <div className="rounded-lg border-[1.5px] border-foreground bg-background px-[10px] py-[7px]">
-        <CommentField
-          value={value}
-          onChange={setValue}
-          people={people}
-          label="Comment"
-          placeholder="Add a comment"
-          submitOn="mod-enter"
-          onSubmit={send}
-          onEscape={onCancel}
-          autoFocus
-          className="text-[13px]/[19px]"
-        />
-      </div>
-      <Notice text={error} />
-      <div className="flex justify-end gap-[6px]">
-        <Button
-          type="button"
-          variant="outline"
-          className="h-auto rounded-lg px-[10px] py-1 text-[12px] font-medium"
-          onClick={onCancel}
-        >
-          Cancel
-        </Button>
-        <Button
-          type="button"
-          className="h-auto rounded-lg px-[10px] py-1 text-[12px] font-semibold"
-          disabled={empty || sending}
-          onClick={send}
-        >
-          Comment
-        </Button>
-      </div>
-    </section>
+    <NewCommentBox
+      label={label}
+      you={you}
+      people={people}
+      kept={kept}
+      onSend={onSend}
+      onCancel={onCancel}
+    />
   );
 }

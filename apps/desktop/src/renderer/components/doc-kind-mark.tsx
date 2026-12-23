@@ -4,7 +4,7 @@ import { cn } from "../lib/utils.ts";
 
 /**
  * A document's kind, as the Spaces boards draw it (A1 to A3, F32a): a Doc
- * grey, Slides clay, a Sheet green, the same colours as Studio's file
+ * grey, Slides clay, a Sheet green, a Whiteboard yellow, the same colours as Studio's file
  * tiles. `KindIcon` is the bare icon (a sidebar row, the ⌘T list);
  * `KindTile` puts it on its tint (a Space's home, the New menu).
  */
@@ -13,12 +13,14 @@ const strokes: Record<DocKind, string> = {
   doc: "stroke-kind-doc",
   slides: "stroke-kind-slides",
   sheets: "stroke-kind-sheets",
+  whiteboard: "stroke-kind-whiteboard",
 };
 
 const tiles: Record<DocKind, string> = {
   doc: "bg-kind-doc-tile",
   slides: "bg-kind-slides-tile",
   sheets: "bg-kind-sheets-tile",
+  whiteboard: "bg-kind-whiteboard-tile",
 };
 
 /** The Space mark: two stacked layers. */
@@ -76,6 +78,8 @@ export function KindIcon({
           <rect x="4" y="4" width="16" height="16" rx="2" />
           <path d="M4 10h16M4 15h16M10 4v16" />
         </>
+      ) : kind === "whiteboard" ? (
+        <path d="M3.5 16.5c1.6-5 3.6-9.3 5.3-8.7 2.1.7-1.9 9.4.3 9.6 1.8.2 2.9-6.6 4.7-6.2 1.4.3-.4 4.2 1 4.6 1.2.3 2.2-2.4 3.4-2.3.8.1 1 1 2.3 1" />
       ) : (
         <>
           <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />

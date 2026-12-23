@@ -509,8 +509,7 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
         status: "signed_out",
         models: [],
         clearModelInfos: true,
-        detail:
-          "Sign in with `agy login` (https://accounts.google.com/o/oauth2/v2/auth?client_id=agy).",
+        detail: "Sign in with `agy login`.",
       },
     });
 
@@ -530,8 +529,8 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
           ) {
             return { ok: true, data: { copiedText: `${request.provider}:${request.action}` } };
           }
-          if (request.action === "open_install_url" || request.action === "open_auth_url") {
-            return { ok: true, data: { openedUrl: request.authUrl ?? "https://example.invalid" } };
+          if (request.action === "open_install_url") {
+            return { ok: true, data: { openedUrl: "https://example.invalid" } };
           }
           if (request.action === "disconnect") {
             currentCaps = currentCaps.map((c) =>
@@ -582,37 +581,14 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
     expect(codexSetup.textContent).toContain("Update ChatGPT to 0.100.0 or newer");
     expect(codexSetup.textContent).toContain("Found version 0.50.0");
 
-    // 3. Switch to Antigravity: signed_out card surfaces the verified Google OAuth link.
+    // 3. Switch to Antigravity: the signed_out card signs in from Studio, no Terminal needed.
     act(() => {
       studioStore.getState().actions.setModelSelection("antigravity", "gemini-3.1-pro");
     });
     const agySetup = await screen.findByRole("region", { name: "Antigravity setup" });
     expect(agySetup.textContent).toContain("Sign in to Antigravity");
-    await user.click(within(agySetup).getByRole("button", { name: "Open Google sign-in" }));
-    expect(actionsLog.at(-1)).toMatchObject({
-      provider: "antigravity",
-      action: "open_auth_url",
-      authUrl: "https://accounts.google.com/o/oauth2/v2/auth?client_id=agy",
-    });
-
-    // Spoofed phishing URL in Antigravity detail MUST NOT surface an Open Google sign-in button.
-    act(() => {
-      studioStore.setState({
-        capabilities: currentCaps.map((c) =>
-          c.provider === "antigravity"
-            ? {
-                ...c,
-                detail: "Sign in at https://accounts.google.com.evil.example/o/oauth2/v2/auth",
-              }
-            : c,
-        ),
-      });
-    });
-    expect(
-      within(screen.getByRole("region", { name: "Antigravity setup" })).queryByRole("button", {
-        name: "Open Google sign-in",
-      }),
-    ).toBeNull();
+    await user.click(within(agySetup).getByRole("button", { name: "Sign in with Google" }));
+    expect(actionsLog.at(-1)).toMatchObject({ provider: "antigravity", action: "sign_in" });
 
     // 4. The picker no longer carries account actions: they live in Settings › Studio › AI Accounts.
     currentCaps = makeFullCapabilities();

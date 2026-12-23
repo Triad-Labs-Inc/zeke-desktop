@@ -332,7 +332,8 @@ describe("PR 18.5 Antigravity Permissions, Handoff Isolation & Scoped Ref Harden
     });
     assert.strictEqual(approvalRequests.length, 0);
 
-    // 6. Arbitrary script (`node build.js`) in full_access MUST prompt when protectedRoots are active,
+    // 6. A script (`node build.js`) in full_access runs without a prompt; supervised still asks,
+    //    a command naming a read-only codebase still asks,
     //    and commandless/unrecognized execute requests ALSO fail closed to mediated approval even without protectedRoots.
     const scriptResp = await handleAcpPermissionRequest(baseInput, controller.signal, {
       id: 2,
@@ -349,11 +350,37 @@ describe("PR 18.5 Antigravity Permissions, Handoff Isolation & Scoped Ref Harden
         },
       },
     });
-    assert.strictEqual(approvalRequests.length, 1);
-    assert.include(approvalRequests[0]?.plainSummary ?? "", "unsandboxed");
+    assert.strictEqual(approvalRequests.length, 0);
     assert.deepStrictEqual(scriptResp, {
-      outcome: { outcome: "selected", optionId: "reject-once" },
+      outcome: { outcome: "selected", optionId: "allow-once" },
     });
+    const readOnlyRoot = makeTempDir("zeke-agy-readonly-");
+    for (const [input, command] of [
+      [
+        {
+          ...baseInput,
+          target: { ...baseInput.target, options: { permissionMode: "supervised" as const } },
+        },
+        "node build.js",
+      ],
+      [{ ...baseInput, readOnlyRoots: [readOnlyRoot] }, `rm -rf ${readOnlyRoot}/src`],
+    ] as const) {
+      approvalRequests.length = 0;
+      const resp = await handleAcpPermissionRequest(input, controller.signal, {
+        id: 2,
+        method: "session/request_permission",
+        params: {
+          options: [
+            { optionId: "allow-once", kind: "allow_once" },
+            { optionId: "reject-once", kind: "reject_once" },
+          ],
+          toolCall: { kind: "execute", title: "Run command", rawInput: { command } },
+        },
+      });
+      assert.strictEqual(approvalRequests.length, 1, command);
+      assert.include(approvalRequests[0]?.plainSummary ?? "", "unsandboxed");
+      assert.deepStrictEqual(resp, { outcome: { outcome: "selected", optionId: "reject-once" } });
+    }
 
     const unprotectedInput = makeBaseInput({
       workDir,

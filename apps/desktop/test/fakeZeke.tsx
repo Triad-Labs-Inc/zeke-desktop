@@ -40,9 +40,11 @@ import type {
 import { screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { vi } from "vitest";
+import type { EditCommand } from "../src/editMenuIpc.ts";
 import type { SlackInviteInput, ZekeApi } from "../src/ipc.ts";
 import type { TitleBar } from "../src/titleBar.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import { type FakeBoardCardsOptions, fakeBoardCardsApi } from "./fakeBoardCards.ts";
 import { type FakeDocsOptions, fakeDocsApi } from "./fakeDocs.ts";
 import { type FakeSpacesOptions, fakeSpacesApi } from "./fakeSpaces.ts";
 import { type FakeInboxOptions, fakeInboxApi } from "./fakeInbox.ts";
@@ -545,6 +547,7 @@ export function stubZeke(
     FakeSearchOptions &
     FakePinsAndSavedOptions &
     FakeDocsOptions &
+    FakeBoardCardsOptions &
     FakeSpacesOptions &
     FakeStudioOptions & {
       /** Whether a second display is there for presenter view; none by default. */
@@ -796,6 +799,7 @@ export function stubZeke(
   const search = fakeSearchApi(options);
   const pinsAndSaved = fakePinsAndSavedApi(options);
   const docs = fakeDocsApi(options);
+  const boardCards = fakeBoardCardsApi(options);
   const spaces = fakeSpacesApi(options);
   const studio = fakeStudioApi(options);
   const presenter = fakePresenterApi({ offered: options.presenterViewOffered ?? false });
@@ -903,6 +907,9 @@ export function stubZeke(
 
   const fullScreenListeners = new Set<(fullScreen: boolean) => void>();
   const openSettingsListeners = new Set<(section: unknown) => void>();
+  let saveStudioEdits: (() => Promise<unknown>) | null = null;
+  const editCommandListeners = new Set<(command: EditCommand) => void>();
+  const takenEditCommands: Array<ReadonlyArray<EditCommand>> = [];
 
   const respond = (name: AccountsCall, argument?: string) => {
     calls.push(argument === undefined ? { name } : { name, argument });
@@ -916,6 +923,7 @@ export function stubZeke(
     ...search.api,
     ...pinsAndSaved.api,
     ...docs.api,
+    ...boardCards.api,
     ...spaces.api,
     ...studio.api,
     ...presenter.api,
@@ -1630,6 +1638,19 @@ export function stubZeke(
       openSettingsListeners.add(listener);
       return () => openSettingsListeners.delete(listener);
     },
+    takeEditCommands: (commands) => {
+      takenEditCommands.push(commands);
+    },
+    onSaveStudioEdits: (save) => {
+      saveStudioEdits = save;
+      return () => {
+        saveStudioEdits = null;
+      };
+    },
+    onEditCommand: (listener) => {
+      editCommandListeners.add(listener);
+      return () => editCommandListeners.delete(listener);
+    },
   };
   vi.stubGlobal("zeke", zeke);
 
@@ -1695,6 +1716,8 @@ export function stubZeke(
     inboxCalls: inbox.inboxCalls,
     pushInbox: inbox.pushInbox,
     docCalls: docs.docCalls,
+    boardCardCalls: boardCards.calls,
+    pushBoardCardsChanged: boardCards.pushChanged,
     docUpdates: docs.docUpdates,
     docCursors: docs.docCursors,
     closedDocSessions: docs.closedSessions,
@@ -1780,6 +1803,14 @@ export function stubZeke(
     pushOpenSettings(section: unknown) {
       for (const listener of openSettingsListeners) listener(section);
     },
+    /** The Edit menu's commands the window answers itself, each time it said so. */
+    takenEditCommands,
+    /** As the main process does when a taken command is chosen in the Edit menu. */
+    pushEditCommand(command: EditCommand) {
+      for (const listener of editCommandListeners) listener(command);
+    },
+    /** As the main process does before the window closes; `null` while no Studio editor is open. */
+    askToSaveStudioEdits: () => saveStudioEdits?.() ?? null,
     studioCalls: studio.studioCalls,
     presenter,
     setStudioSnapshot: studio.setStudioSnapshot,

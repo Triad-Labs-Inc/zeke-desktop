@@ -2,6 +2,7 @@ import {
   isTerminalRunStatus,
   type RunTarget,
   type StudioAttachmentRef,
+  type StudioBoardAsk,
   type StudioChat,
   type StudioChatStatus,
   type StudioMessage,
@@ -58,6 +59,8 @@ export interface StartRunInput {
   readonly clientRequestId: string;
   readonly prompt: string;
   readonly attachments?: ReadonlyArray<StudioAttachmentRef>;
+  /** The private whiteboard it asks about: the run counts as at work there from now on. */
+  readonly board?: StudioBoardAsk;
   readonly target: RunTarget;
   /**
    * Original caller-requested target used solely for `clientRequestId` idempotency
@@ -112,13 +115,22 @@ export const makeRunOps = (args: {
   readonly getChat: (chatId: string) => StudioChat | undefined;
   readonly getMessage: (messageId: string) => StudioMessage | undefined;
   readonly nextMessageSeq: (chatId: string) => number;
+  readonly joinBoardInTx: (runId: string, fileId: string) => void;
   readonly finalizeAssistantMessageInTx: (
     existing: StudioMessage,
     options: { readonly content?: string | undefined; readonly at: string },
   ) => FinalizeAssistantMessageResult;
 }) => {
-  const { db, dbPath, runOp, getChat, getMessage, nextMessageSeq, finalizeAssistantMessageInTx } =
-    args;
+  const {
+    db,
+    dbPath,
+    runOp,
+    getChat,
+    getMessage,
+    nextMessageSeq,
+    joinBoardInTx,
+    finalizeAssistantMessageInTx,
+  } = args;
 
   const selectRunStmt = db.prepare("SELECT * FROM runs WHERE run_id = ?");
   const selectRunSummaryStmt = db.prepare("SELECT chat_id, status FROM runs WHERE run_id = ?");
@@ -152,8 +164,8 @@ export const makeRunOps = (args: {
       WHERE rn = 1`,
   );
   const insertUserMessageStmt = db.prepare(
-    `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at)
-     VALUES (?, ?, ?, ?, 'user', ?, ?, 1, ?, ?)
+    `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at, board_json)
+     VALUES (?, ?, ?, ?, 'user', ?, ?, 1, ?, ?, ?)
      RETURNING *`,
   );
   const insertRunStmt = db.prepare(
@@ -324,6 +336,7 @@ export const makeRunOps = (args: {
               origin,
               parentRunId,
               recoveryOfRunId,
+              ...(input.board === undefined ? {} : { board: input.board }),
             });
 
             const existingRunRow = selectRunByClientReqStmt.get(input.clientRequestId);
@@ -369,6 +382,7 @@ export const makeRunOps = (args: {
               JSON.stringify(attachments),
               createdAt,
               createdAt,
+              input.board === undefined ? null : JSON.stringify(input.board),
             );
             const runRow = insertRunStmt.get(
               runId,
@@ -382,6 +396,7 @@ export const makeRunOps = (args: {
               recoveryOfRunId,
               createdAt,
             );
+            if (input.board !== undefined) joinBoardInTx(runId, input.board.fileId);
             updateChatOnStartStmt.run(
               targetJson,
               input.clearDraft ? "" : chat.draftText,

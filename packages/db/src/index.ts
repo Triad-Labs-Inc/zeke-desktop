@@ -174,6 +174,7 @@ export {
   DocTitleNotValid,
   deleteDoc,
   findDocAccess,
+  findDocAccesses,
   findDocAccessForUser,
   getDoc,
   moveDocToFolder,
@@ -370,6 +371,7 @@ export {
   type ChannelOfMember,
   createChannel,
   findChannelAccess,
+  findChannelAccesses,
   findChannelAccessForUser,
   joinChannel,
   leaveChannel,
@@ -1172,3 +1174,10 @@ export {
   type SlackTokenToRevokeRow,
   type SlackWorkspaceBotTokenRow,
 } from "./slack/slackTokenReencryption.ts";
+export {
+  readWhiteboardCards,
+  type WhiteboardCardDetails,
+  type WhiteboardCardQuery,
+  type WhiteboardDocCardDetails,
+  type WhiteboardMessageCardDetails,
+} from "./whiteboardCards.ts";

@@ -1,5 +1,6 @@
 import type { ThemeChoice } from "@zeke/shared";
 import type { MenuItemConstructorOptions } from "electron";
+import type { EditCommand } from "../editMenuIpc.ts";
 import { installedAppName } from "./appIdentity.ts";
 
 /** The theme items' part of the menu: which is chosen, and what a click does. */
@@ -7,6 +8,47 @@ export interface ThemeMenu {
   readonly chosen: ThemeChoice;
   choose(theme: ThemeChoice): void;
 }
+
+/** The Edit menu's part: the commands the window answers itself, and how it is told. */
+export interface EditMenu {
+  readonly taken: ReadonlyArray<EditCommand>;
+  send(command: EditCommand): void;
+}
+
+/**
+ * Electron's own Edit menu while the window takes no command, so text
+ * fields, and the system's panels, keep the system's behaviour whole. Else
+ * the same items written out, with the taken ones sent to the window.
+ */
+const editMenuOf = (edit: EditMenu): MenuItemConstructorOptions => {
+  if (edit.taken.length === 0) return { role: "editMenu" };
+  const item = (
+    role: EditCommand,
+    label: string,
+    accelerator?: string,
+  ): MenuItemConstructorOptions =>
+    edit.taken.includes(role)
+      ? {
+          label,
+          click: () => edit.send(role),
+          ...(accelerator === undefined ? {} : { accelerator }),
+        }
+      : { role };
+  return {
+    label: "Edit",
+    submenu: [
+      item("undo", "Undo", "CommandOrControl+Z"),
+      item("redo", "Redo", "Shift+CommandOrControl+Z"),
+      { type: "separator" },
+      { role: "cut" },
+      { role: "copy" },
+      { role: "paste" },
+      { role: "pasteAndMatchStyle" },
+      item("delete", "Delete"),
+      item("selectAll", "Select All", "CommandOrControl+A"),
+    ],
+  };
+};
 
 /**
  * The id of each theme item, so the appearance can check the one chosen
@@ -30,7 +72,7 @@ const themeChoices: ReadonlyArray<{ readonly choice: ThemeChoice; readonly label
  * keeps Electron's default menu, with Reload and the developer tools.
  *
  * Electron's own role menus, which fill themselves with the system's items,
- * labels and shortcuts: File (Close Window), Edit and Window. The app menu
+ * labels and shortcuts: File (Close Window), Edit (see `editMenuOf`) and Window. The app menu
  * is written out instead of taking the `appMenu` role, which cannot take
  * an item of ours: About (with the app's name and version), Check for
  * Updates…, Settings… (⌘,), Services, Hide, Hide Others, Show All and
@@ -53,6 +95,7 @@ export const installedAppMenu = (
   checkForUpdates: (() => void) | undefined,
   theme: ThemeMenu,
   openSettings: () => void,
+  edit: EditMenu,
 ): Array<MenuItemConstructorOptions> => [
   {
     label: installedAppName,
@@ -74,7 +117,7 @@ export const installedAppMenu = (
     ],
   },
   { role: "fileMenu" },
-  { role: "editMenu" },
+  editMenuOf(edit),
   {
     label: "View",
     submenu: [

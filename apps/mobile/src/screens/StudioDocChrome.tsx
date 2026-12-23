@@ -10,6 +10,7 @@ import {
   useDocsListActions,
   useWorkspaceMembers,
 } from "../state/AppSessionProvider.tsx";
+import type { DocScreenLink } from "../state/docScreenLink.ts";
 import { createStudioDocLink, type StudioDocLink } from "../state/docStudioLink.ts";
 import { useTheme } from "../theme/ThemeProvider.tsx";
 import { iconStroke } from "../theme/tokens.ts";
@@ -30,8 +31,6 @@ import { DocPresenceFaces } from "./DocPresenceFaces.tsx";
  */
 export const useStudioDocLink = (docId: string, kind: DocKind) => {
   const docs = useDocServices();
-  const router = useRouter();
-  const docsList = useDocsListActions();
   const members = useWorkspaceMembers();
   const now = useMinuteClock();
   const [link] = useState<StudioDocLink>(() => createStudioDocLink({ docId, kind, docs }));
@@ -39,6 +38,14 @@ export const useStudioDocLink = (docId: string, kind: DocKind) => {
   const commentsView = useSyncExternalStore(link.comments.subscribe, link.comments.view);
   const viewerId = docs.viewerId();
   const people = useMemo(() => sharePeopleOf(members, viewerId, now), [members, viewerId, now]);
+  useOpenDocLink(link);
+  return { link, view, commentsView, people, docs };
+};
+
+/** Opens a document's link while its screen shows, and goes where the link sends the person. */
+export const useOpenDocLink = (link: Pick<DocScreenLink, "start" | "subscribe" | "takeLeave">) => {
+  const router = useRouter();
+  const docsList = useDocsListActions();
 
   useEffect(() => link.start(), [link]);
 
@@ -59,34 +66,47 @@ export const useStudioDocLink = (docId: string, kind: DocKind) => {
       }),
     [link, router, docsList],
   );
-
-  return { link, view, commentsView, people, docs };
 };
 
-/** Asks for a new title for the deck or workbook and sends it. */
-export const askToRename = (link: StudioDocLink, current: string, noun: "deck" | "sheet") =>
+const renameTitles = {
+  deck: "Rename deck",
+  sheet: "Rename workbook",
+  whiteboard: "Rename whiteboard",
+} as const;
+
+/** Asks for a new title for the document and sends it. */
+export const askToRename = (
+  link: Pick<DocScreenLink, "rename">,
+  current: string,
+  noun: keyof typeof renameTitles,
+) =>
   askForText({
-    title: noun === "deck" ? "Rename deck" : "Rename workbook",
+    title: renameTitles[noun],
     value: current,
     submitLabel: "Rename",
     onSubmit: (title) => link.rename(title),
   });
 
 /**
- * The header of a deck or a workbook: Back, the title centered with a
- * quiet line under it (the slide counter, the sheet's name, or what the
- * person may do), the others' faces, and the screen's own actions.
+ * The header of a deck, a workbook or a whiteboard: Back, the title
+ * centered with a quiet line under it (the slide counter, the sheet's name,
+ * or what the person may do), the others' faces, and the screen's own
+ * actions. A whiteboard counts who is `here` in that line instead: their
+ * pointers are on the board.
  */
 export function StudioDocHeader({
   title,
   subtitle,
+  here,
   link,
   onTitlePress,
   children,
 }: {
   readonly title: string;
   readonly subtitle: string;
-  readonly link: StudioDocLink;
+  /** How many are here in words, in place of their faces. */
+  readonly here?: string | null;
+  readonly link: Pick<DocScreenLink, "subscribe" | "view" | "saveCopy">;
   readonly onTitlePress?: () => void;
   /** The actions at the right end. */
   readonly children: ReactNode;
@@ -99,6 +119,7 @@ export function StudioDocHeader({
     else router.replace("/docs");
   };
   const pill = view.pill;
+  const words = [here, subtitle, pill === null ? null : docStatusLabels[pill]];
   return (
     <View>
       <View style={[styles.header, { paddingHorizontal: spacing.lg, gap: spacing.sm }]}>
@@ -127,12 +148,16 @@ export function StudioDocHeader({
             ) : (
               <MessageSquare size={12} color={colors.secondary} strokeWidth={iconStroke.strong} />
             )}
-            <AppText variant="footnote" color="secondary" numberOfLines={1}>
-              {pill === null ? subtitle : `${subtitle} · ${docStatusLabels[pill]}`}
+            <AppText
+              variant="footnote"
+              color={here == null ? "secondary" : "online"}
+              numberOfLines={1}
+            >
+              {words.filter(Boolean).join(" · ")}
             </AppText>
           </View>
         </Pressable>
-        <DocPresenceFaces others={view.others} />
+        {here === undefined ? <DocPresenceFaces others={view.others} /> : null}
         {children}
       </View>
       {view.notice === null ? null : (

@@ -206,7 +206,9 @@ function WorkspaceTitleBar({
   // The Docs sidebar's Search docs.
   useQuickSwitcherRequests(openSearch);
   useShortcut(searchOtherKeys, openSearch, { when: searchByOtherKeys });
-  useShortcut(backKeys, pages.goBack, { when: noModalDialog });
+  // A doc opened from a whiteboard's card is no stop of the history: Back is the board.
+  const backToBoard = pages.page === "docs" ? docs.backToBoard : null;
+  useShortcut(backKeys, backToBoard ?? pages.goBack, { when: noModalDialog });
   useShortcut(forwardKeys, pages.goForward, { when: noModalDialog });
 
   const recents = pages.recents.flatMap((location) => {
@@ -217,7 +219,7 @@ function WorkspaceTitleBar({
   return (
     <>
       <div className="flex items-center gap-1">
-        <HistoryButtons pages={pages} />
+        <HistoryButtons pages={pages} backToBoard={backToBoard} />
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
@@ -323,7 +325,14 @@ function WorkspaceTitleBar({
 }
 
 /** Back and Forward, with their keys in their tooltips; off at either end. */
-function HistoryButtons({ pages }: { pages: WorkspacePageController }) {
+function HistoryButtons({
+  pages,
+  backToBoard = null,
+}: {
+  pages: WorkspacePageController;
+  /** Goes back to the whiteboard the open doc was opened from, before the history's own stops. */
+  backToBoard?: (() => void) | null;
+}) {
   const backHint = useShortcutHint(backKeys);
   const forwardHint = useShortcutHint(forwardKeys);
   return (
@@ -332,8 +341,8 @@ function HistoryButtons({ pages }: { pages: WorkspacePageController }) {
         label="Go back"
         hint={`Back ${backHint.text}`}
         keys={backHint.ariaKeyshortcuts}
-        disabled={!pages.canGoBack}
-        onClick={pages.goBack}
+        disabled={backToBoard === null && !pages.canGoBack}
+        onClick={backToBoard ?? pages.goBack}
       >
         <ChevronLeftIcon aria-hidden="true" />
       </HistoryButton>

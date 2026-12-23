@@ -15,6 +15,7 @@ import {
   requiredArchiveFiles,
 } from "../scripts/packaged-app-rules.ts";
 import { installedAppName } from "../src/main/appIdentity.ts";
+import type { EditCommand } from "../src/editMenuIpc.ts";
 import { installedAppMenu } from "../src/main/appMenu.ts";
 
 describe("The repository's package.json", () => {
@@ -246,9 +247,17 @@ const themeMenu = (chosen: ThemeChoice) => {
   return { chosen, choose: (theme: ThemeChoice) => void chosenThemes.push(theme), chosenThemes };
 };
 
+/** The Edit menu's part while the window answers `taken` itself; `sent` keeps what it was sent. */
+const editMenu = (...taken: ReadonlyArray<EditCommand>) => {
+  const sent: Array<EditCommand> = [];
+  return { taken, send: (command: EditCommand) => void sent.push(command), sent };
+};
+
 /** The items of the View menu of `menu`. */
-const viewMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
-  const submenu = menu.find((item) => item.label === "View")?.submenu;
+const viewMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => menuNamed(menu, "View");
+
+const menuNamed = (menu: ReadonlyArray<MenuItemConstructorOptions>, label: string) => {
+  const submenu = menu.find((item) => item.label === label)?.submenu;
   return Array.isArray(submenu) ? submenu : [];
 };
 
@@ -259,7 +268,7 @@ const appMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
 };
 
 describe("The installed app's menu", () => {
-  const menu = installedAppMenu(checkForUpdates, themeMenu("system"), openSettings);
+  const menu = installedAppMenu(checkForUpdates, themeMenu("system"), openSettings, editMenu());
   const roles = rolesIn(menu);
 
   it("has no reload or developer tools", () => {
@@ -302,7 +311,7 @@ describe("The installed app's menu", () => {
 
   it("starts View with the three themes, the chosen one checked", () => {
     const theme = themeMenu("dark");
-    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme, openSettings));
+    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme, openSettings, editMenu()));
     expect(
       items.slice(0, 4).map(({ id, label, type, checked }) => ({ id, label, type, checked })),
     ).toEqual([
@@ -322,7 +331,7 @@ describe("The installed app's menu", () => {
 
   it("chooses the theme of the item clicked", () => {
     const theme = themeMenu("system");
-    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme, openSettings));
+    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme, openSettings, editMenu()));
     const click = items[1]?.click;
     expect(click).toBeTypeOf("function");
     // Electron passes the item, the window and the event; the click needs none of them.
@@ -330,9 +339,40 @@ describe("The installed app's menu", () => {
     expect(theme.chosenThemes).toEqual(["light"]);
   });
 
+  it("leaves Edit to the system while the window takes none of its commands", () => {
+    expect(menu.some((item) => item.role === "editMenu")).toBe(true);
+  });
+
+  it("sends the window only the Edit commands it takes, under their usual keys", () => {
+    const edit = editMenu("undo", "redo");
+    const items = menuNamed(
+      installedAppMenu(checkForUpdates, themeMenu("system"), openSettings, edit),
+      "Edit",
+    );
+    expect(
+      items.map((item) => item.role ?? `${item.label ?? item.type} ${item.accelerator ?? ""}`),
+    ).toEqual([
+      "Undo CommandOrControl+Z",
+      "Redo Shift+CommandOrControl+Z",
+      "separator ",
+      "cut",
+      "copy",
+      "paste",
+      "pasteAndMatchStyle",
+      "delete",
+      "selectAll",
+    ]);
+    for (const { click } of items) {
+      if (click !== undefined) Reflect.apply(click, undefined, []);
+    }
+    expect(edit.sent).toEqual(["undo", "redo"]);
+  });
+
   // A build signed ad hoc never updates itself: the item would do nothing.
   it("has no Check for Updates… in a build that does not update itself", () => {
-    const items = appMenuItems(installedAppMenu(undefined, themeMenu("system"), openSettings));
+    const items = appMenuItems(
+      installedAppMenu(undefined, themeMenu("system"), openSettings, editMenu()),
+    );
     expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
       "about",
       "separator",

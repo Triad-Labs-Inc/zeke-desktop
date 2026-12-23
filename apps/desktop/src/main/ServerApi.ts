@@ -13,6 +13,7 @@ import { makeSpacesApi, type SpacesApi } from "./serverApi/spacesApi.ts";
 import { makeThreadsApi, type ThreadsApi } from "./serverApi/threadsApi.ts";
 import { makeServerApiTransport } from "./serverApi/transport.ts";
 import type { ServerApiOptions } from "./serverApi/types.ts";
+import { makeWhiteboardCardsApi, type WhiteboardCardsApi } from "./serverApi/whiteboardCardsApi.ts";
 import { makeWorkspacesApi, type WorkspacesApi } from "./serverApi/workspacesApi.ts";
 
 export * from "./serverApi/types.ts";
@@ -50,6 +51,7 @@ export class ServerApi extends Context.Service<
     SearchApi &
     DocsApi &
     DocMediaApi &
+    WhiteboardCardsApi &
     SpacesApi
 >()("@zeke/desktop/ServerApi") {
   /**
@@ -76,6 +78,7 @@ const makeServerApi = (options: ServerApiOptions): ServerApi["Service"] => {
     ...makeSearchApi(transport),
     ...makeDocsApi(transport),
     ...makeDocMediaApi(transport),
+    ...makeWhiteboardCardsApi(transport),
     ...makeSpacesApi(transport),
   });
 };

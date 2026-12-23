@@ -1,16 +1,17 @@
 import { type DocKind, withDocKinds } from "@zeke/shared/docRules";
 
 /**
- * The document kinds this build opens and makes: prose docs, decks and
- * workbooks. Main asks every route that lists, searches or opens docs with
- * them (`main/serverApi/docKindsRoutes.ts`), so the server shows this build
- * decks and workbooks while older builds and the phone, which name no
- * kinds, never see one.
+ * The document kinds this build opens and makes. Main asks every route
+ * that lists, searches or opens docs with them
+ * (`main/serverApi/docKindsRoutes.ts`), so the server shows a kind only to
+ * builds that name it: an older one, or the phone, never sees a kind it
+ * cannot open.
  */
 export const creatableDocKinds = [
   "doc",
   "slides",
   "sheets",
+  "whiteboard",
 ] as const satisfies ReadonlyArray<DocKind>;
 
 /** A kind of document this build makes (a Space's New menu). */

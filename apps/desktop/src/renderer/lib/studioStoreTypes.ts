@@ -6,6 +6,7 @@ import type {
   StudioAttachmentRef,
   StudioChat,
   StudioCodebaseDefaultMode,
+  StudioDocumentAssetRef,
   StudioDocumentExportFormat,
   StudioExecutionMode,
   StudioHandoffPreview,
@@ -26,6 +27,7 @@ import type {
   StudioDocumentKind,
   StudioDocumentPatchRequest,
 } from "@zeke/shared/studioDocumentContracts";
+import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
 import { sameStudioScope } from "@zeke/shared/studioState";
@@ -59,6 +61,7 @@ import type {
   StudioZekeApi,
 } from "../../studioIpc.ts";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
+import type { StudioBoardAskAnswer, StudioBoardAskInput } from "./studioBoardAskActions.ts";
 import { clampPermissionModeForProvider } from "./studioModels.ts";
 
 /**
@@ -119,8 +122,16 @@ export type StudioSidebarPane = "threads" | "files";
 /** The sidebar's active list, or the Settled drawer of archived threads. */
 export type StudioSidebarMode = "active" | "settled";
 
+/** A saved version of a private whiteboard. */
+export interface StudioBoardFile {
+  readonly versionNumber: number | null;
+  readonly title: string;
+  readonly body: StudioBoardBody;
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+}
+
 export type StudioFilesUiFilter =
-  "all" | "docs" | "slides" | "sheets" | "images" | "code" | "pdf" | "recent";
+  "all" | "docs" | "slides" | "sheets" | "whiteboards" | "images" | "code" | "pdf" | "recent";
 
 export interface StudioPreviewDisclosure {
   readonly fileId: string;
@@ -153,6 +164,11 @@ export type StudioPreviewLoadState =
       readonly code: StudioErrorCode;
       readonly message: string;
     };
+
+export interface StudioProviderSetupState {
+  readonly phase: "installing" | "signing_in" | null;
+  readonly error: string | null;
+}
 
 export interface StudioStoreState {
   readonly scope: StudioScope | null;
@@ -242,6 +258,8 @@ export interface StudioStoreState {
   readonly loadingHandoffPreview: boolean;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly actionError: string | null;
+  /** One-click setup in progress, or why it last failed. Shared by every card for the provider. */
+  readonly providerSetup: Readonly<Partial<Record<StudioProvider, StudioProviderSetupState>>>;
 }
 
 export type StudioDownloadsExportAnswer =
@@ -276,12 +294,19 @@ export interface StudioStoreActions {
   readonly triggerProviderAction: (
     provider: StudioProvider,
     action: StudioProviderActionKind,
-    authUrl?: string | null,
   ) => Promise<StudioProviderActionResult | null>;
+  /** Installs what is missing, then signs in. Safe to call again after a failure. */
+  readonly setUpProvider: (provider: StudioProvider) => Promise<void>;
+  readonly cancelProviderSetup: (provider: StudioProvider) => void;
   readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
   readonly cancelHandoff: () => void;
+  /** Asks an agent about the open whiteboard, in the chat beside it or a new one, which then opens there. */
+  readonly askAboutBoard: (
+    input: StudioBoardAskInput,
+    boardScope: StudioScope,
+  ) => Promise<StudioBoardAskAnswer>;
   readonly cancelRun: (runId: string) => Promise<void>;
   readonly decideApproval: (
     runId: string,
@@ -317,13 +342,32 @@ export interface StudioStoreActions {
     versionNumber?: number,
   ) => Promise<StudioLibraryFile | null>;
   readonly dismissPreviewDisclosure: () => void;
-  /** Copies a picture for a slide into the library; the deck declares it when it next saves. */
+  /** Copies a picture for a slide into `docScope`'s library, or refuses; the deck declares it when it next saves. */
   readonly importSlidesImage: (
     request: Pick<StudioImportSlidesImageRequest, "name" | "bytes">,
+    docScope: StudioScope | undefined,
   ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
-  /** Copies an image for a private doc into the library; the doc declares it when it next saves. */
+  /** One of a private whiteboard's pictures as a `data:` address; rejects when it is gone. */
+  readonly readBoardPicture: (libraryFileId: string, docScope: StudioScope) => Promise<string>;
+  /** The newest saved version of a private whiteboard; `null` when it cannot be read. */
+  readonly readLatestBoard: (
+    fileId: string,
+    docScope: StudioScope,
+  ) => Promise<StudioBoardFile | null>;
+  /** Adds a new private whiteboard holding `contents` and opens it; answers why not, or `null`. */
+  readonly duplicateBoard: (
+    title: string,
+    contents: Pick<StudioBoardFile, "body" | "assets">,
+  ) => Promise<string | null>;
+  /** Says that the last changes to the closed whiteboard `title` were not written over a newer app's file. */
+  readonly reportUnsaved: (title: string, docScope: StudioScope) => void;
+  /**
+   * Copies an image for a private doc or whiteboard into `docScope`'s library,
+   * or refuses; the document declares it when it next saves.
+   */
   readonly importDocImage: (
     request: Pick<StudioImportDocImageRequest, "name" | "bytes">,
+    docScope: StudioScope | undefined,
   ) => Promise<StudioAnswer<StudioDocImageImport>>;
   /**
    * Starts a new private doc (or, with `kind`, a deck or a sheet) in the
@@ -554,6 +598,7 @@ export const initialScopedFields = (): Omit<
   loadingHandoffPreview: false,
   pendingHandoff: null,
   actionError: null,
+  providerSetup: {},
 });
 
 /**

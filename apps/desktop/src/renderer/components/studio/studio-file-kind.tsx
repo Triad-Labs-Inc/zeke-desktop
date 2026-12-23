@@ -9,9 +9,11 @@ import {
   PresentationIcon,
 } from "lucide-react";
 import { cn } from "../../lib/utils.ts";
+import { KindIcon as DocKindIcon } from "../doc-kind-mark.tsx";
 
 /** What a library file is, in the words and icons the file lists use. */
-export type StudioFileDisplayKind = "slides" | "sheets" | "doc" | "pdf" | "image" | "code" | "file";
+export type StudioFileDisplayKind =
+  "slides" | "sheets" | "doc" | "whiteboard" | "pdf" | "image" | "code" | "file";
 
 const wordDocExtensions = [".docx", ".doc", ".rtf", ".odt"];
 
@@ -22,6 +24,8 @@ export const studioFileDisplayKind = (
   switch (studioFileKindForPath(pathLike)) {
     case "presentation":
       return "slides";
+    case "whiteboard":
+      return "whiteboard";
     case "spreadsheet":
     case "csv":
       return "sheets";
@@ -45,6 +49,7 @@ export const studioFileKindLabel: Readonly<Record<StudioFileDisplayKind, string>
   slides: "Slides",
   sheets: "Sheets",
   doc: "Doc",
+  whiteboard: "Whiteboard",
   pdf: "PDF",
   image: "Image",
   code: "Code",
@@ -55,6 +60,7 @@ const tileTint: Readonly<Record<StudioFileDisplayKind, string>> = {
   slides: "bg-clay/15 text-clay",
   sheets: "bg-muted text-foreground/80",
   doc: "bg-muted text-foreground/80",
+  whiteboard: "bg-kind-whiteboard-tile",
   pdf: "bg-muted text-foreground/80",
   image: "bg-muted text-foreground/80",
   code: "bg-muted text-foreground/80",
@@ -65,6 +71,8 @@ const KindIcon = ({ kind, className }: { kind: StudioFileDisplayKind; className:
   switch (kind) {
     case "slides":
       return <PresentationIcon aria-hidden="true" className={className} />;
+    case "whiteboard":
+      return <DocKindIcon kind="whiteboard" strokeWidth={2} className={className} />;
     case "sheets":
       return <FileSpreadsheetIcon aria-hidden="true" className={className} />;
     case "doc":

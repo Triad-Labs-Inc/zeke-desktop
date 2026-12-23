@@ -27,6 +27,7 @@ import {
   isTransientPendingDocSaveError,
   saveBeforeWorkspaceSwitch,
   stashPendingDocSave,
+  waitForClosingSave,
 } from "../../lib/studioWorkspaceSwitch.ts";
 import { cn } from "../../lib/utils.ts";
 import {
@@ -274,7 +275,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("blur", onBlur);
-      void save();
+      waitForClosingSave(save());
     };
   }, [save]);
 
@@ -357,10 +358,10 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     return {
       ...shown,
       uploadImage: async (file, { signal }) => {
-        const answer = await latest.current.onImportImage({
-          name: file.name ?? "image",
-          bytes: file.bytes,
-        });
+        const answer = await latest.current.onImportImage(
+          { name: file.name ?? "image", bytes: file.bytes },
+          docScope,
+        );
         if (!answer.ok) {
           throw new Error(answer.message);
         }
@@ -374,7 +375,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
         return { id: assetId, width, height };
       },
     };
-  }, [images, readOnly]);
+  }, [docScope, images, readOnly]);
 
   const onTitleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) {

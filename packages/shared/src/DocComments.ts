@@ -7,6 +7,7 @@ import {
 } from "./docRules.ts";
 import { isSafeDocumentId } from "./studioDocumentContracts.ts";
 import { isSafeSheetId, parseA1Ref } from "./studioSheetsTypes.ts";
+import { isWhiteboardCoordinate, isWhiteboardItemId } from "./whiteboard.ts";
 
 /**
  * The wire contracts of a doc's comments. A comment's text, author,
@@ -109,17 +110,50 @@ export const DocCommentCellAnchor = Schema.Struct({
 
 export type DocCommentCellAnchor = typeof DocCommentCellAnchor.Type;
 
+/** An item's id, as the board's readers take it. */
+const BoardCommentItemId = Schema.String.check(
+  Schema.makeFilter((id) => isWhiteboardItemId(id), { title: "BoardCommentItemId" }),
+);
+
+const BoardCommentCoordinate = Schema.Number.check(
+  Schema.makeFilter((value) => isWhiteboardCoordinate(value), { title: "BoardCommentCoordinate" }),
+);
+
+/**
+ * Where a comment on a whiteboard stands: an item, which it follows, or a
+ * spot on the board; exactly one. The board's room keeps only this, under
+ * the comment's id, never its text (`whiteboardCommentAnchors.ts` in
+ * `@zeke/doc-format`).
+ */
+export const DocCommentBoardAnchor = Schema.Struct({
+  kind: Schema.Literal("board"),
+  itemId: Schema.optionalKey(BoardCommentItemId),
+  point: Schema.optionalKey(
+    Schema.Struct({ x: BoardCommentCoordinate, y: BoardCommentCoordinate }),
+  ),
+}).check(
+  Schema.makeFilter((anchor) =>
+    (anchor.itemId === undefined) === (anchor.point === undefined)
+      ? "A comment on a whiteboard names an item or a point, exactly one."
+      : undefined,
+  ),
+);
+
+export type DocCommentBoardAnchor = typeof DocCommentBoardAnchor.Type;
+
 /**
  * The anchor a new comment may name, by the kind of document: a range of
  * a prose doc's text ({@link DocCommentAnchor}, which names no `kind`), a
- * place on a deck ({@link DocCommentSlideAnchor}), or a cell or range of a
- * workbook ({@link DocCommentCellAnchor}). Another kind's anchor is one
+ * place on a deck ({@link DocCommentSlideAnchor}), a cell or range of a
+ * workbook ({@link DocCommentCellAnchor}), or a place on a whiteboard
+ * ({@link DocCommentBoardAnchor}). Another kind's anchor is one
  * more case with its own `kind`, listed before the prose one. The server
  * refuses an anchor of another kind than the document's.
  */
 export const DocCommentRequestAnchor = Schema.Union([
   DocCommentSlideAnchor,
   DocCommentCellAnchor,
+  DocCommentBoardAnchor,
   DocCommentAnchor,
 ]);
 

@@ -125,6 +125,12 @@
       }
     },
     {
+      // Reads one row of Antigravity's own session record, read-only: the only
+      // place that says a turn failed. It never opens a Studio database.
+      "files": ["apps/desktop/src/runner/adapters/antigravityTurnOutcome.ts"],
+      "rules": { "no-restricted-imports": "off" }
+    },
+    {
       // Shared Studio security & filesystem helpers run in both Electron main
       // and the Studio runner, staying plain Node + Effect-free @zeke/shared.
       "files": ["apps/desktop/src/studio/**"],
@@ -358,6 +364,55 @@
                   "react-aria-components"
                 ],
                 "message": "@zeke/doc-editor draws its own menus with plain React. Add no component library."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // The whiteboard's canvas mounts in the desktop window and, later, on
+      // the phone: no Effect, no component library, and nothing of Electron
+      // or the server, which its host brings (`BoardEditorProps`).
+      "files": ["packages/board-editor/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "effect",
+                "message": "@zeke/board-editor stays free of Effect so every app can bundle it."
+              },
+              {
+                "name": "@zeke/shared",
+                "message": "@zeke/shared's entry brings Effect. Import the Effect-free module, such as @zeke/shared/whiteboard."
+              },
+              {
+                "name": "electron",
+                "message": "@zeke/board-editor knows nothing of Electron. Its host passes what it needs."
+              }
+            ],
+            "patterns": [
+              {
+                "group": ["effect/*", "@effect/*"],
+                "message": "@zeke/board-editor stays free of Effect so every app can bundle it."
+              },
+              {
+                "regex": "^@zeke/shared/[A-Z]",
+                "message": "PascalCase @zeke/shared modules pull in Effect. Import only Effect-free lowercase modules."
+              },
+              {
+                "group": [
+                  "@ui-sdk/**",
+                  "@radix-ui/**",
+                  "@base-ui/**",
+                  "@base-ui-components/**",
+                  "react-aria",
+                  "react-aria/**",
+                  "react-aria-components"
+                ],
+                "message": "@zeke/board-editor draws its own tools with plain React. Add no component library."
               }
             ]
           }

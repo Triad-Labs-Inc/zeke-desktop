@@ -21,6 +21,7 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocEncoded } from "../src/docsIpc.ts";
+import { keepCommentDraftsOf } from "../src/renderer/lib/commentDrafts.ts";
 import { App } from "../src/renderer/App.tsx";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
 import { createStudioSlidesSession } from "../src/renderer/lib/studioSlidesSession.ts";
@@ -63,6 +64,7 @@ Object.defineProperty(document, "fonts", {
 
 afterEach(() => {
   cleanup();
+  keepCommentDraftsOf([]);
   window.localStorage.clear();
   vi.restoreAllMocks();
 });

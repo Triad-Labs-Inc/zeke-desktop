@@ -23,7 +23,7 @@ import { StudioProviderIcon } from "./studio-provider-icons.tsx";
 import {
   type StudioProviderActionHandler,
   useStudioProviderActionRunner,
-  verifiedGoogleSignInUrl,
+  useStudioGuidedSetup,
 } from "./studio-provider-setup.tsx";
 
 const rowActionClass = "h-7 gap-1.5 px-2.5 text-[12px]/4";
@@ -52,7 +52,7 @@ function StudioAiAccountRow({
   const byok = isStudioByokProvider(provider);
   const status = capability?.status;
   const needsInstall = status === "not_installed" || status === "unsupported_version";
-  const googleUrl = verifiedGoogleSignInUrl(capability);
+  const guided = useStudioGuidedSetup(provider, status);
   const titleId = useId();
   const detailParts = [
     harness,
@@ -179,7 +179,25 @@ function StudioAiAccountRow({
           </Button>
         ) : null}
 
-        {needsInstall ? (
+        {guided !== null && guided.phase === null ? (
+          <Button type="button" size="md" onClick={guided.start} className={rowActionClass}>
+            {guided.startLabel}
+          </Button>
+        ) : null}
+        {guided !== null && guided.phase !== null ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="md"
+            aria-label={`Cancel ${name} setup`}
+            onClick={guided.cancel}
+            className={rowActionClass}
+          >
+            Cancel
+          </Button>
+        ) : null}
+
+        {needsInstall && guided === null ? (
           <>
             <Button
               type="button"
@@ -214,23 +232,8 @@ function StudioAiAccountRow({
           </>
         ) : null}
 
-        {status === "signed_out" ? (
+        {status === "signed_out" && guided === null ? (
           <>
-            {googleUrl !== null ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="md"
-                aria-label={`Open Google sign-in for ${name}`}
-                onClick={() => {
-                  void run("open_auth_url", googleUrl);
-                }}
-                className={rowActionClass}
-              >
-                <ExternalLinkIcon aria-hidden="true" className="size-3" />
-                Open Google sign-in
-              </Button>
-            ) : null}
             <Button
               type="button"
               variant="ghost"
@@ -268,6 +271,16 @@ function StudioAiAccountRow({
           </Button>
         ) : null}
       </div>
+      {guided?.progressLabel != null ? (
+        <p role="status" className="basis-full text-[12px]/4 text-muted-foreground">
+          {guided.progressLabel}
+        </p>
+      ) : null}
+      {guided?.error != null ? (
+        <p role="alert" className="basis-full text-[12px]/4 text-destructive">
+          {guided.error}
+        </p>
+      ) : null}
     </li>
   );
 }

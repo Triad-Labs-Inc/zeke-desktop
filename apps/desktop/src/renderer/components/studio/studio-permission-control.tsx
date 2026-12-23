@@ -33,6 +33,9 @@ const permissionIcons: Readonly<Record<StudioPermissionMode, LucideIcon>> = {
   full_access: ShieldOffIcon,
 };
 
+const antigravityUnsandboxedNote =
+  "Antigravity has no sandbox, so its commands can change any file you can";
+
 /**
  * The composer's four-tier permission pill (Supervised, Allow edits, Auto,
  * Full access). The choice sticks as the default for new chats. Tiers the
@@ -91,7 +94,7 @@ export function StudioPermissionControl({
           const active = choice.value === mode;
           const supported = supportedModes.includes(choice.value);
           const tooltip = supported
-            ? `${choice.label}: ${choice.summary}`
+            ? `${choice.label}: ${choice.summary}${choice.value === "full_access" && provider === "antigravity" ? `. ${antigravityUnsandboxedNote}` : ""}`
             : `${studioProviderLabels[provider]} does not support ${choice.label} mode`;
           return (
             <Tooltip key={choice.value}>
@@ -145,6 +148,7 @@ export function StudioPermissionControl({
             <AlertDialogDescription>
               In Full access, Studio agents can edit files and run commands without asking for
               confirmation first.
+              {provider === "antigravity" ? ` ${antigravityUnsandboxedNote}.` : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-[13px]/5 text-muted-foreground">

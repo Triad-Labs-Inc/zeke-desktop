@@ -67,6 +67,11 @@ export interface StudioSlidesPdfPrintRequest {
 
 export type StudioSlidesPdfPrinter = (request: StudioSlidesPdfPrintRequest) => Promise<Uint8Array>;
 
+/** Prints one page of HTML whose pictures are `assetsByUrl`'s; the page's own CSS sizes it. */
+export type HtmlPdfPrinter = (
+  request: Pick<StudioSlidesPdfPrintRequest, "html" | "renderToken" | "assetsByUrl">,
+) => Promise<Uint8Array>;
+
 export interface StudioSlidesPdfExportOutput {
   readonly bytes: Uint8Array;
   readonly pdfSha256: string;
@@ -183,10 +188,9 @@ const withHardTimeout = async <T>(
  */
 export const createElectronSlidesPdfPrinter = (options?: {
   readonly timeoutMs?: number;
-}): StudioSlidesPdfPrinter => {
+}): HtmlPdfPrinter => {
   const timeoutMs = options?.timeoutMs ?? studioSlidesPdfPrintTimeoutMs;
-
-  return async (request: StudioSlidesPdfPrintRequest): Promise<Uint8Array> => {
+  return async (request) => {
     const htmlBytes = Buffer.byteLength(request.html, "utf8");
     if (htmlBytes > studioMaxSlidesPrintHtmlBytes) {
       throw new StudioSlidesPdfExportError({

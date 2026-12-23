@@ -168,6 +168,8 @@ export interface WorkspacePageController {
    * place. A pick like the Inbox's: any move meanwhile wins.
    */
   readonly openSearchResult: (opening: SearchOpening) => void;
+  /** Shows a message where it was written, as a search hit does, from any page. */
+  readonly openMessage: (opening: SearchOpening) => void;
   /** Marks a search/pin jump started from a channel drawer so navigation cancels it. */
   readonly markSearchJump: () => void;
   /** Cancels any pending search/pin jump in the main process. */
@@ -632,8 +634,8 @@ export function useWorkspacePage(
     leavePicks(null);
     setState((previous) => (previous.search === null ? previous : { ...previous, search: null }));
   }
-  const openSearchResult = ({ target, isConversation: inConversation }: SearchOpening) => {
-    if (!searching || accountId === undefined || workspaceId === undefined) {
+  const openMessage = ({ target, isConversation: inConversation }: SearchOpening) => {
+    if (accountId === undefined || workspaceId === undefined) {
       return;
     }
     const nextPlace: Place = inConversation && place === "dms" ? "dms" : "home";
@@ -646,6 +648,11 @@ export function useWorkspacePage(
       window.zeke.openSearchResult(accountId, workspaceId, target),
     );
     searchJumpOut.current = true;
+  };
+  const openSearchResult = (opening: SearchOpening) => {
+    if (searching) {
+      openMessage(opening);
+    }
   };
   // Read when a conversation started: the moves of the render it answers in.
   const latestShow = useRef(show);
@@ -714,6 +721,7 @@ export function useWorkspacePage(
     openSearch,
     closeSearch,
     openSearchResult,
+    openMessage,
     markSearchJump,
     stopSearchJump,
     startSearchConversation,

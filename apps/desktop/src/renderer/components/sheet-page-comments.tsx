@@ -5,7 +5,6 @@ import {
 import type { StudioSheetsWorkbook } from "@zeke/shared/studioSheets";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type * as Y from "yjs";
-import type { DocSessionState } from "../../docsIpc.ts";
 import type { AnchoredCommentsMode } from "../lib/anchoredComments.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
 import { isOpenComment } from "../lib/docComments.ts";
@@ -18,6 +17,7 @@ import {
 } from "../lib/sheetComments.ts";
 import {
   type AnchoredCommentsSide,
+  commentPlacesSettledOf,
   useAnchoredCommentsSide,
 } from "../lib/useAnchoredCommentsSide.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
@@ -56,14 +56,6 @@ export interface SheetComments {
 }
 
 /**
- * Whether a comment the window's copy does not place stands nowhere: the
- * room's copy has arrived, or none will for now (offline, ended), so an
- * offline workbook never leaves an Inbox comment waiting.
- */
-const placesSettledOf = (state: DocSessionState | null): boolean =>
-  state !== null && (state.synced || (state.status !== "connecting" && state.status !== "live"));
-
-/**
  * The workbook's comments. The room's role only, never the list's: a list
  * that still says edit for someone the room now has as a viewer must not
  * ask for comments. A workbook the list does not yet have in a Space (a
@@ -99,7 +91,7 @@ export function useSheetComments({
   });
   const anchors = useSheetCommentAnchors(ydoc, enabled);
   const placesSettled = useDocSessionValue(frame.store, (snapshot) =>
-    placesSettledOf(snapshot.state),
+    commentPlacesSettledOf(snapshot.state),
   );
   const focus = docs.commentFocus?.docId === docId ? docs.commentFocus : null;
   // This computer's copy may not have an Inbox comment's place yet: it waits for the room's.

@@ -1,3 +1,4 @@
+import type { StudioScope } from "@zeke/shared";
 import type {
   StudioDocumentPatchRequest,
   StudioDocumentVersionMeta,
@@ -134,10 +135,13 @@ export interface SheetsSession {
 
 /** How Studio keeps a workbook: versions it saves and reloads. */
 export interface StudioSheetsSaving {
+  /** The Studio scope the workbook is opened in: its saves go there or nowhere. */
+  readonly scope?: StudioScope | null | undefined;
   readonly versionId: string | null;
   readonly versionNumber: number | null;
   readonly onPatchDocument: (
     request: StudioDocumentPatchRequest,
+    docScope?: StudioScope,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
   readonly onReloadLatest: () => Promise<void>;
 }
@@ -146,6 +150,7 @@ export interface StudioSheetsSaving {
 export interface SheetsSessionOptions extends SheetsGridOptions {
   readonly fileId: string;
   readonly workbook: StudioSheetsWorkbook;
+  readonly scope?: StudioSheetsSaving["scope"];
   readonly versionId?: StudioSheetsSaving["versionId"] | undefined;
   readonly versionNumber?: StudioSheetsSaving["versionNumber"] | undefined;
   readonly onPatchDocument?: StudioSheetsSaving["onPatchDocument"] | undefined;
@@ -164,6 +169,7 @@ export type SheetsSessionSource =
   | (StudioSheetsSaving & { readonly useSheetsSession?: undefined })
   | {
       readonly useSheetsSession: UseSheetsSession;
+      readonly scope?: undefined;
       readonly versionId?: undefined;
       readonly versionNumber?: undefined;
       readonly onPatchDocument?: undefined;

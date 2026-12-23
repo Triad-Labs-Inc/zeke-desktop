@@ -7,6 +7,7 @@ import type {
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { antigravityInstallCommand } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
 import {
   isRecord,
@@ -31,6 +32,8 @@ import {
   type TrackedAcpToolCall,
   validateGoogleAuthUrl,
 } from "./antigravityProtocol.ts";
+import { installAntigravityCli, signInToAntigravity } from "./antigravitySetup.ts";
+import { findAntigravityTurnFailure, readLastAntigravityStep } from "./antigravityTurnOutcome.ts";
 import {
   type CliDiscoveryDeps,
   createCapabilityProber,
@@ -87,7 +90,7 @@ export const antigravityDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
+  installHint: antigravityInstallCommand,
   authHint: "agy login",
   supportedPermissionModes: studioProviderPermissionModes.antigravity,
 };
@@ -99,6 +102,8 @@ export interface AntigravityAdapterOptions {
   readonly initTimeoutMillis?: number;
   readonly rpcTimeoutMillis?: number;
   readonly promptTimeoutMillis?: number;
+  /** Where `agy` keeps its session records. */
+  readonly sessionRecordsDir?: string;
   readonly spawnAcp?: (options: {
     readonly runId: string;
     readonly binaryPath: string;
@@ -336,6 +341,18 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
     descriptor: antigravityDescriptor,
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
+
+    runSetupStep: (step, abortSignal) => {
+      const deps = {
+        probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
+        tracker: probeTracker,
+        configDir: options.configDir ?? null,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      return step === "install"
+        ? installAntigravityCli(deps, abortSignal)
+        : signInToAntigravity(deps, abortSignal);
+    },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
@@ -615,6 +632,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           }
 
           const trackedTools = new Map<string, TrackedAcpToolCall>();
+          let unansweredRequests = 0;
           const proseInput = { emitter: withParagraphBreaks(input.emitter) };
           const isTurnActiveForParams = (params: unknown): boolean =>
             acceptingTurnUpdates &&
@@ -638,10 +656,13 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 if (!isTurnActiveForParams(request.params)) {
                   return { outcome: { outcome: "cancelled" } };
                 }
+                unansweredRequests += 1;
                 return handleAcpPermissionRequest(input, cancelController.signal, request, {
                   studioDocumentMcpActive:
                     docMcpServer !== undefined && input.documentOps !== undefined,
                   registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
+                }).finally(() => {
+                  unansweredRequests -= 1;
                 });
               }
               if (isTurnActiveForParams(request.params)) {
@@ -783,6 +804,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
           // ACP replays prior conversation chunks/tools during `session/load`; only forward
           // `session/update` notifications while `session/prompt` is active for this turn.
+          const lastStepBefore = readLastAntigravityStep(boundSessionId, options.sessionRecordsDir);
           acceptingTurnUpdates = true;
           let racedPrompt:
             { readonly aborted: true } | { readonly aborted: false; readonly value: unknown };
@@ -815,7 +837,18 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           if (stopReason === "cancelled" || isUserCancelled()) {
             emitTerminalOnce({ status: "cancelled" });
           } else {
-            emitTerminalOnce({ status: "completed" });
+            const failure = findAntigravityTurnFailure({
+              stopReason,
+              hasUnansweredRequest: unansweredRequests > 0,
+              sessionId: boundSessionId,
+              lastStepBefore,
+              ...(options.sessionRecordsDir !== undefined
+                ? { recordsDir: options.sessionRecordsDir }
+                : {}),
+            });
+            emitTerminalOnce(
+              failure === null ? { status: "completed" } : { status: "failed", ...failure },
+            );
           }
         } catch (error) {
           if (isUserCancelled()) {

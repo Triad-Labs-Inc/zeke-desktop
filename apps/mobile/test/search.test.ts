@@ -810,7 +810,7 @@ const setup = (
   const params = (index: number) => {
     const asked = server.searches()[index];
     const { kinds, ...rest } = Object.fromEntries(asked?.url.searchParams.entries() ?? []);
-    if (asked !== undefined) expect(kinds).toBe("doc,slides,sheets");
+    if (asked !== undefined) expect(kinds).toBe("doc,slides,sheets,whiteboard");
     return rest;
   };
   return { server, hub, clock, ended, search, params };

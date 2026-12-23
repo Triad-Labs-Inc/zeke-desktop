@@ -87,6 +87,7 @@ export interface StartRunHashPayload {
   readonly origin: string;
   readonly parentRunId: string | null;
   readonly recoveryOfRunId: string | null;
+  readonly board?: unknown;
 }
 
 /**
@@ -106,6 +107,7 @@ export const computeStartRunRequestHash = (payload: StartRunHashPayload): string
         origin: payload.origin,
         parentRunId: payload.parentRunId,
         recoveryOfRunId: payload.recoveryOfRunId,
+        ...(payload.board === undefined ? {} : { board: payload.board }),
       }),
     )
     .digest("hex");
@@ -225,6 +227,7 @@ export const decodeMessageRow = (dbPath: string, row: SqlRow): StudioMessage =>
     content: row.content,
     attachments: parseJsonColumn(dbPath, row.attachments_json),
     finalized: readBoolColumn(dbPath, row.finalized, "corrupt_message_finalized"),
+    ...(row.board_json == null ? {} : { board: parseJsonColumn(dbPath, row.board_json) }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   });

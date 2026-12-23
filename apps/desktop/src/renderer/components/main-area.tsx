@@ -13,6 +13,8 @@ import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { useNotificationTarget } from "../lib/useNotificationTarget.ts";
+import type { BoardCardSources } from "../lib/useBoardCards.ts";
+import { useBoardCardSources } from "../lib/useBoardCardSources.ts";
 import { useReportShownPage } from "../lib/useUnread.ts";
 import { useConversationDocsTab } from "../lib/useConversationDocsTab.ts";
 import type { DocShareSources } from "../lib/docShare.ts";
@@ -25,6 +27,7 @@ import { DocPage, DocsHome } from "./doc-page.tsx";
 import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
 import { DeckPage } from "./deck-page.tsx";
+import { WhiteboardPage } from "./whiteboard-page.tsx";
 import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
 import { useDocOpenedReport } from "../lib/useAnalyticsReports.ts";
 import { SpaceHome } from "./space-home.tsx";
@@ -175,6 +178,13 @@ export function MainArea({
     void actions.openFilePreview(fileId);
     openDocActionsRef.current.go("studio");
   }, []);
+  const cardSources = useBoardCardSources(
+    showsWorkspace ? selected : undefined,
+    channels,
+    members,
+    messages,
+    pages,
+  );
   if (signedIn && selected !== undefined) {
     const accountId = selected.accountId;
     const workspaceId = selected.workspace.id;
@@ -301,7 +311,7 @@ export function MainArea({
         });
       }
       case "docs": {
-        const people = membersOf(members, selected)?.members ?? [];
+        const people = membersOf(members, selected)?.members ?? noMembers;
         const page =
           docs.openDocId !== null ? (
             <OpenStudioFileContext value={studioEnabled ? openStudioFile : null}>
@@ -317,6 +327,7 @@ export function MainArea({
                   people,
                   channels: channelsOf(channels, selected)?.channels ?? [],
                 }}
+                cardSources={cardSources}
               />
             </OpenStudioFileContext>
           ) : docs.spacesPage?.kind === "space" ? (
@@ -443,6 +454,8 @@ function QuietPage({ title, line, notices }: { title: string; line: string; noti
   );
 }
 
+const noMembers: ReadonlyArray<never> = [];
+
 /** The open doc, in the editor of its kind (`docEditors.ts`). */
 function DocEditorFor({
   editor,
@@ -451,6 +464,7 @@ function DocEditorFor({
   docId,
   notices,
   shareSources,
+  cardSources,
 }: {
   editor: DocEditor;
   entry: AccountWorkspace;
@@ -458,6 +472,7 @@ function DocEditorFor({
   docId: string;
   notices: ReactNode;
   shareSources: DocShareSources;
+  cardSources: BoardCardSources;
 }) {
   switch (editor) {
     case "doc":
@@ -490,21 +505,21 @@ function DocEditorFor({
           shareSources={shareSources}
         />
       );
+    case "whiteboard":
+      return (
+        <WhiteboardPage
+          entry={entry}
+          docs={docs}
+          docId={docId}
+          notices={notices}
+          cardSources={cardSources}
+          shareSources={shareSources}
+        />
+      );
     case "waiting":
       return (
         <main aria-label="Opening" className="flex min-w-0 flex-1 flex-col bg-background">
           <DocsSidebarToggleBar />
-        </main>
-      );
-    case "none":
-      return (
-        <main
-          aria-label="Can't open this document"
-          className="flex min-w-0 flex-1 items-center justify-center bg-background px-6"
-        >
-          <p className="text-sm/5 text-muted-foreground">
-            This version of Zeke can't open this document.
-          </p>
         </main>
       );
   }

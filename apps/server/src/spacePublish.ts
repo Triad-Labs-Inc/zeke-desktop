@@ -31,6 +31,7 @@ import {
 import { liveUnavailable } from "./Rooms.ts";
 import {
   invalidTitle,
+  publishDropped,
   publishImageMissing,
   publishRequestReused,
   spaceActionNotAllowed,
@@ -169,14 +170,15 @@ export const publishToSpace = (
     if (normalizeDocTitle(body.title ?? "") === null) {
       return yield* invalidTitle;
     }
-    const read = yield* readSeed(body.kind, body.seed, { allowImages: true });
+    const read = yield* readSeed(body.kind, body.seed, { isPublish: true });
     const spaces = yield* Spaces;
     const docRooms = yield* DocRooms;
     yield* dropAbandoned(access);
-    const started = yield* spaces.startPublish(access, {
+    const startOrFind = spaces.startPublish(access, {
       requestId: body.requestId,
       kind: body.kind,
     });
+    const started = yield* startOrFind;
     if (started.kind === "finished") {
       return started.doc ?? (yield* docNotFound);
     }
@@ -186,7 +188,14 @@ export const publishToSpace = (
       // of this publish's own never reaches a room.
       const staged = new Set(yield* (yield* DocMedia).stagedPublishImageIds(access, docId));
       if (read.imageIds.some((imageId) => !staged.has(imageId.toLowerCase()))) {
-        return yield* publishImageMissing;
+        // A simultaneous request with this id may have finished the publish,
+        // which moves its images to the doc, or dropped it, which lets them
+        // go: only a publish still pending under this doc id truly lacks one.
+        const current = yield* startOrFind;
+        if (current.kind === "finished") {
+          return current.doc ?? (yield* docNotFound);
+        }
+        return yield* current.docId === docId ? publishImageMissing : publishDropped;
       }
     }
 

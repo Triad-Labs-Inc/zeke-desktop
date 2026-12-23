@@ -14,6 +14,10 @@ import {
   type StudioSlidesSave,
   type StudioSlidesSession,
 } from "../src/renderer/lib/studioSlidesSession.ts";
+import {
+  pendingDocSaveCountForTests,
+  resetPendingDocSavesForTests,
+} from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import type {
   StudioLibraryFileSlidesPreviewPayload,
   StudioResolvedPreviewAsset,
@@ -34,6 +38,7 @@ installDialogShims();
 afterEach(() => {
   cleanup();
   studioStore.getState().actions.resetForTests();
+  resetPendingDocSavesForTests();
 });
 
 const scopeA: StudioScope = { accountId: "acct-a", workspaceId: "ws-a" };
@@ -715,6 +720,74 @@ describe("the Slides editor in the Studio preview pane", () => {
         expectedScope: scopeA,
       });
     });
+  });
+
+  it("is waited for before the app quits, while it is open and once it has closed", async () => {
+    const zeke = stubZeke({});
+    const file = deckFile("file-deck-quit", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(<StudioPreviewPane />);
+    expect(zeke.askToSaveStudioEdits()).not.toBeNull();
+    const patch = window.zeke.patchStudioDocument.bind(window.zeke);
+    const arrive = Promise.withResolvers<void>();
+    vi.spyOn(window.zeke, "patchStudioDocument").mockImplementation(async (request) => {
+      await arrive.promise;
+      return patch(request);
+    });
+    const patches = () => zeke.studioCalls.filter((call) => call.name === "patchStudioDocument");
+    fireEvent.click(screen.getByRole("button", { name: "New slide" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Blank" }));
+    act(() => studioStore.getState().actions.closeFilePreview());
+    expect(screen.queryByTestId("slides-stage")).toBeNull();
+    const asked = zeke.askToSaveStudioEdits();
+    expect(asked).not.toBeNull();
+    arrive.resolve();
+    await asked;
+    expect(patches()).toHaveLength(1);
+    await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
+  });
+
+  it("saves in its own workspace only, once it is back when the app moved on first", async () => {
+    const zeke = stubZeke({});
+    const file = deckFile("file-deck-moved", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(<StudioPreviewPane />);
+    fireEvent.click(screen.getByRole("button", { name: "New slide" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Blank" }));
+    act(() => studioStore.getState().actions.setScope({ ...scopeA, workspaceId: "ws-b" }));
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+    const patches = () => zeke.studioCalls.filter((call) => call.name === "patchStudioDocument");
+    expect(patches()).toHaveLength(0);
+    act(() => studioStore.getState().actions.setScope(scopeA));
+    await waitFor(() => expect(patches()).toHaveLength(1));
+    expect(patches()[0]!.args[0]).toMatchObject({
+      fileId: file.fileId,
+      expectedBaseVersionNumber: 1,
+      expectedScope: scopeA,
+    });
+  });
+
+  it("adds a picture to the deck's own workspace, even when the app has moved on", async () => {
+    const zeke = stubZeke({});
+    const file = deckFile("file-deck-picture", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    render(<StudioPreviewPane />);
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const picture = Object.assign(new File(["x"], "photo.png", { type: "image/png" }), {
+      arrayBuffer: () => read.promise,
+    });
+    fireEvent.drop(screen.getByTestId("slides-stage").parentElement!, {
+      dataTransfer: { files: [picture], types: ["Files"] },
+    });
+    act(() => studioStore.getState().actions.setScope({ ...scopeA, workspaceId: "ws-b" }));
+    read.resolve(new ArrayBuffer(1));
+    const imports = () =>
+      zeke.studioCalls.filter((call) => call.name === "importStudioSlidesImage");
+    await waitFor(() => expect(imports()).toHaveLength(1));
+    expect(imports()[0]!.args[0]).toMatchObject({ expectedScope: scopeA });
   });
 
   it("shows a stale deck read-only with no version chrome and exports what it shows", async () => {

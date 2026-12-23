@@ -132,11 +132,12 @@ const sameCursor = (a: DocRemoteCursor, b: DocRemoteCursor) =>
   a.anchor === b.anchor &&
   a.head === b.head &&
   samePlace(a.cells, b.cells) &&
-  samePlace(a.slides, b.slides);
+  samePlace(a.slides, b.slides) &&
+  samePlace(a.board, b.board);
 
 /**
  * `cursors` with `cursor` kept, or its connection's forgotten when it has
- * no place (it left the doc): no prose positions, and no cells or slide
+ * no place (it left the doc): no prose positions, cells, slide or board
  * (`docCursorHasPlace`), as the desktop's cursor store does. Answers
  * `cursors` itself when nothing changed.
  */

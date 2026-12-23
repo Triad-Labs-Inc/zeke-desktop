@@ -4,6 +4,7 @@ import {
   studioMimeTypeForPath,
   type StudioScope,
 } from "@zeke/shared";
+import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isStudioDocPath } from "@zeke/shared/studioDocs";
 import { Data, Effect, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
@@ -282,10 +283,13 @@ export const captureChatWorkFiles = (
       );
     }
 
-    // A prose doc is never an agent's to write (`studioAgentDocumentKinds`):
-    // one in `work/`, made there or a staged copy edited, is never captured,
-    // so it can neither add a Studio doc nor a version of one.
-    const discovered = walkResult.files.filter((file) => !isStudioDocPath(file.relativePath));
+    // A prose doc is never an agent's to write, and a whiteboard only with
+    // the document tools (`studioBoardAgents.ts`): one in `work/`, made there or a staged
+    // copy edited, is never captured, so it can neither add one nor a
+    // version of one.
+    const discovered = walkResult.files.filter(
+      ({ relativePath }) => !isStudioDocPath(relativePath) && !isStudioBoardPath(relativePath),
+    );
     if (discovered.length === 0) {
       return {
         ...emptyCaptureSummary,

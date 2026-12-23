@@ -7,6 +7,7 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   Menu,
+  nativeTheme,
 } from "electron";
 import { Cause, Effect, Layer } from "effect";
 import path from "node:path";
@@ -43,6 +44,7 @@ import {
   spacesChannels,
   workbookChannels,
   deckChannels,
+  whiteboardChannels,
   workspaceStorageChannels,
   messageRetentionChannels,
   unreadChannels,
@@ -74,6 +76,8 @@ import {
 } from "./attachments/electronServices.ts";
 import { type AppLinks, claimAppLinks } from "./appLinks.ts";
 import { installedAppMenu } from "./appMenu.ts";
+import type { EditCommand } from "../editMenuIpc.ts";
+import { followTakenEditCommands } from "./editMenu.ts";
 import { Cache } from "./cache/Cache.ts";
 import { cacheFolderName } from "./cache/cacheFiles.ts";
 import { nodeChannelSelectionFile } from "./channels/ChannelSelectionFile.ts";
@@ -82,7 +86,7 @@ import { type ChannelsIpcHandlers, makeChannelsIpcHandlers } from "./channels/ch
 import { electronChannelsListener } from "./channels/electronServices.ts";
 import { ComposerChoices } from "./composer/ComposerChoices.ts";
 import { startComposerChoices } from "./composer/electronServices.ts";
-import { isAppSender } from "./appPage.ts";
+import { isAppPage, isAppSender } from "./appPage.ts";
 import {
   followAppWindowFocus,
   hideAfterLeavingFullScreen,
@@ -103,6 +107,7 @@ import {
   startTelemetry,
 } from "./telemetry/electronServices.ts";
 import { followAnalyticsConsent } from "./telemetry/consentSync.ts";
+import { makeCloseAfterSaving, makeStudioEditorSaves } from "./studio/studioEditorSaves.ts";
 import { makeStudioRunAnalytics } from "./telemetry/studioRunEvents.ts";
 import { quitFlushTimeout, Telemetry } from "./telemetry/Telemetry.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
@@ -126,12 +131,19 @@ import { WorkbookCalc } from "./docs/WorkbookCalc.ts";
 import { DeckExport } from "./docs/DeckExport.ts";
 import { electronDeckExportShell } from "./docs/deckExportShell.ts";
 import { type DeckIpcHandlers, makeDeckIpcHandlers } from "./docs/deckIpcHandlers.ts";
+import { BoardCards } from "./docs/BoardCards.ts";
+import { BoardExport } from "./docs/BoardExport.ts";
+import {
+  makeWhiteboardIpcHandlers,
+  type WhiteboardIpcHandlers,
+} from "./docs/whiteboardIpcHandlers.ts";
 import { WorkbookExport } from "./docs/WorkbookExport.ts";
 import { makeWorkbookIpcHandlers, type WorkbookIpcHandlers } from "./docs/workbookIpcHandlers.ts";
 import { electronWorkbookSaveCopy } from "./docs/workbookSaveDialog.ts";
 import { DocMedia } from "./docs/DocMedia.ts";
 import { type DocMediaIpcHandlers, makeDocMediaIpcHandlers } from "./docs/docMediaIpc.ts";
 import {
+  electronBoardCardsListener,
   electronDocMediaShell,
   electronDocsListener,
   electronSpacesListener,
@@ -213,6 +225,7 @@ import {
   type StudioBootstrap,
   studioServiceLayer,
 } from "./studio/electronServices.ts";
+import { boardPreviewPageName } from "../studioBoardPreviewPage.ts";
 import { makeElectronSheetsWorkerFactory } from "./studio/electronRunner.ts";
 import { Studio } from "./studio/Studio.ts";
 import { makeStudioIpcHandlers, type StudioIpcHandlers } from "./studio/studioIpcHandlers.ts";
@@ -255,13 +268,16 @@ const appPageUrl = () => {
     : pathToFileURL(rendererFile).href;
 };
 
-/** Presenter view's page, beside the app's: see `slidesPresenter/electronServices.ts`. */
-const presentPageUrl = () => {
+/** A page of its own beside the app's. */
+const pageUrlBesideApp = (name: string) => {
   const devServerUrl = process.env["ELECTRON_RENDERER_URL"];
   return !app.isPackaged && devServerUrl !== undefined
-    ? new URL("present.html", devServerUrl).href
-    : pathToFileURL(path.join(import.meta.dirname, "../renderer/present.html")).href;
+    ? new URL(name, devServerUrl).href
+    : pathToFileURL(path.join(import.meta.dirname, "../renderer", name)).href;
 };
+
+/** Presenter view's page: see `slidesPresenter/electronServices.ts`. */
+const presentPageUrl = () => pageUrlBesideApp("present.html");
 
 const onMac = process.platform === "darwin";
 
@@ -284,6 +300,9 @@ let quitting = false;
  * an install that failed once the windows had closed.
  */
 let installingUpdate = false;
+
+/** A window that closes saves its Studio editors first; a quit or an install did before it closes them. */
+const saveStudioEditorsIn = makeStudioEditorSaves(ipcMain, (url) => isAppPage(url, appPageUrl()));
 
 /**
  * Builds the app's window. `isKeepRunningOn` is "Keep Zeke running when the
@@ -344,6 +363,12 @@ const createWindow = (
     // same page, with its live view and whatever the person typed, shows
     // again from the Dock. A quit or an update's install always closes it
     // (see `windowClosing.ts`); the page keeps running while hidden.
+    const mayCloseNow = makeCloseAfterSaving(
+      () => saveStudioEditorsIn([mainWindow.webContents]),
+      () => {
+        if (!mainWindow.isDestroyed()) mainWindow.close();
+      },
+    );
     mainWindow.on("close", (event) => {
       const action = closeActionFor({
         onMac,
@@ -355,6 +380,8 @@ const createWindow = (
       if (action === "hide") {
         event.preventDefault();
         hideWindow(mainWindow);
+      } else if (!quitting && !installingUpdate && !mayCloseNow()) {
+        event.preventDefault();
       }
     });
 
@@ -494,7 +521,7 @@ const servicesLayer = (
   const docSync = DocSync.layer({ serverAddress }).pipe(
     Layer.provide([
       server,
-      // A rescue copy keeps the deck pictures held here (`deckRescuePictures.ts`).
+      // A rescue copy keeps the pictures held here (`rescuePictures.ts`).
       docMediaPictures,
       DocSocket.layerWith(openNetWebSocket),
       electronDocSyncListener(appPageUrl()),
@@ -515,6 +542,12 @@ const servicesLayer = (
       ),
     ),
   );
+  // On top of `Live`, whose notices say when a card's message changed.
+  const boardCards = BoardCards.layer({ serverAddress }).pipe(
+    Layer.provide([server, electronBoardCardsListener(appPageUrl()), docs]),
+    Layer.provideMerge(workbookLayers),
+  );
+  const boardExport = BoardExport.layer(electronWorkbookSaveCopy);
   // A Space deck's export and its pictures for presenter view, read with the account's token.
   const deckExport = DeckExport.layer(electronDeckExportShell);
   const studio = studioServiceLayer({
@@ -522,6 +555,7 @@ const servicesLayer = (
     storageFolder,
     storageRoot: storage,
     appPageUrl: appPageUrl(),
+    boardPreviewPageUrl: pageUrlBesideApp(boardPreviewPageName),
     bootstrap: studioBootstrap,
   });
   // Publishing a Studio document into a Space: Studio's file and store, the
@@ -544,7 +578,8 @@ const servicesLayer = (
     docs,
     spaces,
     docMedia,
-    workbookLayers,
+    boardCards,
+    boardExport,
     deckExport,
     studio,
     studioPublish,
@@ -669,6 +704,7 @@ const runApp = (
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
     const workbookHandlers = Promise.withResolvers<WorkbookIpcHandlers>();
     const deckHandlers = Promise.withResolvers<DeckIpcHandlers>();
+    const whiteboardHandlers = Promise.withResolvers<WhiteboardIpcHandlers>();
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     const studioPublishHandlers = Promise.withResolvers<StudioPublishIpcHandlers>();
     const studioPrivateCopyHandlers = Promise.withResolvers<StudioPrivateCopyIpcHandlers>();
@@ -726,6 +762,7 @@ const runApp = (
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
     answerWindowCalls(workbookChannels, workbookHandlers.promise);
     answerWindowCalls(deckChannels, deckHandlers.promise);
+    answerWindowCalls(whiteboardChannels, whiteboardHandlers.promise);
     answerWindowCalls(studioChannels, studioHandlers.promise);
     answerWindowCalls(studioPublishChannels, studioPublishHandlers.promise);
     answerWindowCalls(studioPrivateCopyChannels, studioPrivateCopyHandlers.promise);
@@ -747,6 +784,8 @@ const runApp = (
         installingUpdate = false;
       },
       flushTelemetry: () => Effect.runPromise(telemetry.flush(quitFlushTimeout)),
+      saveStudioEditors: () =>
+        saveStudioEditorsIn(BrowserWindow.getAllWindows().map((window) => window.webContents)),
     });
     const hasActiveStudioRuns = studioBootstrap.hasActiveRuns;
     // Which harness ran Studio's runs, for how long and how they ended:
@@ -834,14 +873,29 @@ const runApp = (
     });
 
     if (build === "installed" && process.platform === "darwin") {
-      Menu.setApplicationMenu(
-        Menu.buildFromTemplate(
-          installedAppMenu(
-            updates.checkNow === undefined ? undefined : checkForUpdatesFromMenu(updates.checkNow),
-            appearance.menu,
-            openSettingsFromMenu,
+      const setMenu = (taken: ReadonlyArray<EditCommand>) =>
+        Menu.setApplicationMenu(
+          Menu.buildFromTemplate(
+            installedAppMenu(
+              updates.checkNow === undefined
+                ? undefined
+                : checkForUpdatesFromMenu(updates.checkNow),
+              // As chosen by now, for a menu set again later.
+              { ...appearance.menu, chosen: nativeTheme.themeSource },
+              openSettingsFromMenu,
+              {
+                taken,
+                send: (command) =>
+                  Effect.runSync(sendToAppWindows(appPageUrl(), IpcChannel.editCommand, command)),
+              },
+            ),
           ),
-        ),
+        );
+      setMenu([]);
+      followTakenEditCommands(
+        ipcMain,
+        (event) => isAppSender(ipcSenderOf(event), appPageUrl()),
+        setMenu,
       );
     }
 
@@ -909,6 +963,7 @@ const runApp = (
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
       workbookHandlers.resolve(yield* makeWorkbookIpcHandlers);
       deckHandlers.resolve(yield* makeDeckIpcHandlers);
+      whiteboardHandlers.resolve(yield* makeWhiteboardIpcHandlers);
       const studioService = yield* Studio;
       studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
       studioHandlers.resolve(yield* makeStudioIpcHandlers);

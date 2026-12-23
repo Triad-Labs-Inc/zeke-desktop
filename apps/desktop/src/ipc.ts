@@ -43,6 +43,8 @@ import type {
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { DeckIpcChannel, type DeckZekeApi } from "./deckIpc.ts";
+import type { StudioSavesZekeApi } from "./studioSavesIpc.ts";
+import { EditMenuIpcChannel, type EditMenuZekeApi } from "./editMenuIpc.ts";
 import { DocsIpcChannel, type DocsZekeApi } from "./docsIpc.ts";
 import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
@@ -57,9 +59,11 @@ import {
 } from "./studioPrivateCopyIpc.ts";
 import type { SlidesPresenterZekeApi } from "./slidesPresenterIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
+import { WhiteboardIpcChannel, type WhiteboardZekeApi } from "./whiteboardIpc.ts";
 import { WorkbookIpcChannel, type WorkbookZekeApi } from "./workbookIpc.ts";
 
 export { deckChannels, type DeckChannel } from "./deckIpc.ts";
+export { whiteboardChannels, type WhiteboardChannel } from "./whiteboardIpc.ts";
 export {
   docMediaChannels,
   type DocMediaChannel,
@@ -328,6 +332,8 @@ export const IpcChannel = {
   ...StudioPrivateCopyIpcChannel,
   ...WorkbookIpcChannel,
   ...DeckIpcChannel,
+  ...WhiteboardIpcChannel,
+  ...EditMenuIpcChannel,
 } as const;
 
 /**
@@ -733,7 +739,10 @@ export interface ZekeApi
     StudioPrivateCopyZekeApi,
     SlidesPresenterZekeApi,
     WorkbookZekeApi,
-    DeckZekeApi {
+    EditMenuZekeApi,
+    StudioSavesZekeApi,
+    DeckZekeApi,
+    WhiteboardZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */
   startSignIn(): Promise<AccountsViewEncoded>;

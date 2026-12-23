@@ -1,4 +1,5 @@
 import type {
+  ProviderSetupResult,
   RunnerProviderCapability,
   RunTarget,
   StudioActivityItem,
@@ -33,6 +34,7 @@ import type {
   StudioProjectCodebase,
   StudioProvider,
   StudioRun,
+  StudioRunStatus,
   StudioScope,
   StudioSettings,
   StudioSheetsWorkbook,
@@ -40,6 +42,9 @@ import type {
 } from "@zeke/shared";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
+import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
+import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
+import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
@@ -82,11 +87,15 @@ export const StudioIpcChannel = {
   createStudioDocument: "studio:create-document",
   readStudioDocument: "studio:read-document",
   patchStudioDocument: "studio:patch-document",
+  listStudioBoardRuns: "studio:list-board-runs",
+  settleStudioBoardRun: "studio:settle-board-run",
+  stopStudioBoardRuns: "studio:stop-board-runs",
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
   importStudioSlidesImage: "studio:import-slides-image",
   importStudioDocImage: "studio:import-doc-image",
+  readStudioDocImage: "studio:read-doc-image",
   saveStudioDocumentExportToDownloads: "studio:save-document-export-to-downloads",
   showStudioDocumentExport: "studio:show-document-export",
   createStudioProject: "studio:create-project",
@@ -155,11 +164,15 @@ export const studioChannels = [
   StudioIpcChannel.createStudioDocument,
   StudioIpcChannel.readStudioDocument,
   StudioIpcChannel.patchStudioDocument,
+  StudioIpcChannel.listStudioBoardRuns,
+  StudioIpcChannel.settleStudioBoardRun,
+  StudioIpcChannel.stopStudioBoardRuns,
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
   StudioIpcChannel.importStudioSlidesImage,
   StudioIpcChannel.importStudioDocImage,
+  StudioIpcChannel.readStudioDocImage,
   StudioIpcChannel.saveStudioDocumentExportToDownloads,
   StudioIpcChannel.showStudioDocumentExport,
   StudioIpcChannel.createStudioProject,
@@ -211,13 +224,15 @@ export type StudioRecoverMode = "retry" | "continue";
 
 export const studioProviderActionKinds = [
   "open_install_url",
-  "open_auth_url",
   "copy_install",
   "copy_login",
   "copy_logout",
   "connect",
   "disconnect",
   "recheck",
+  "install",
+  "sign_in",
+  "cancel_setup",
 ] as const;
 
 export type StudioProviderActionKind = (typeof studioProviderActionKinds)[number];
@@ -628,6 +643,15 @@ export interface StudioStartRunRequest extends StudioExpectedScopeGuard {
   readonly prompt: string;
   readonly target: RunTarget;
   readonly attachments?: ReadonlyArray<StudioAttachmentRef>;
+  /** Asks about a private whiteboard; the chat's draft then stays as it is. */
+  readonly board?: StudioBoardAskRequest;
+}
+
+export interface StudioBoardAskRequest {
+  readonly fileId: string;
+  /** What is selected; none for the whole board. */
+  readonly itemIds: ReadonlyArray<string>;
+  readonly job: StudioBoardJobId | null;
 }
 
 export interface StudioCancelRunRequest extends StudioExpectedScopeGuard {
@@ -651,13 +675,14 @@ export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
 export interface StudioProviderActionRequest extends StudioExpectedScopeGuard {
   readonly provider: StudioProvider;
   readonly action: StudioProviderActionKind;
-  readonly authUrl?: string | null;
 }
 
 export interface StudioProviderActionResult {
   readonly copiedText?: string;
   readonly openedUrl?: string;
   readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
+  /** How an `install` or `sign_in` step ended. */
+  readonly setup?: ProviderSetupResult;
 }
 
 export interface StudioPickAttachmentsRequest extends StudioExpectedScopeGuard {
@@ -682,6 +707,12 @@ export interface StudioDocImageImport {
   readonly mimeType: string;
   readonly width: number;
   readonly height: number;
+}
+
+/** One of a private whiteboard's pictures, read when it shows. */
+export interface StudioReadDocImageRequest {
+  readonly expectedScope: StudioScope;
+  readonly libraryFileId: string;
 }
 
 /** A picture copied into the library, with its pixel size when its bytes tell it. */
@@ -853,11 +884,34 @@ export interface StudioLibraryFileDocPreviewPayload {
   readonly notice?: string;
 }
 
+/** A private whiteboard (`.board.json`), its pictures read as they show (`readStudioDocImage`). */
+export interface StudioLibraryFileBoardPreviewPayload {
+  readonly kind: "whiteboard";
+  readonly fileId: string;
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly isLatest: boolean;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly title: string;
+  readonly body: StudioBoardBody;
+  /** Every picture the board declares; a picture item's `assetId` is one's. */
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+  readonly companionPdfBytes?: Uint8Array;
+  readonly notice?: string;
+}
+
 export type StudioLibraryFilePreviewPayload =
   | StudioLibraryFileBinaryPreviewPayload
   | StudioLibraryFileSlidesPreviewPayload
   | StudioLibraryFileSheetsPreviewPayload
-  | StudioLibraryFileDocPreviewPayload;
+  | StudioLibraryFileDocPreviewPayload
+  | StudioLibraryFileBoardPreviewPayload;
 
 export interface StudioRevealLibraryFileRequest extends StudioExpectedScopeGuard {
   readonly fileId: string;
@@ -898,6 +952,47 @@ export interface StudioReadDocumentIpcRequest
 
 export interface StudioPatchDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentPatchRequest {}
+
+/** An agent run asked about a private whiteboard, or that changed it, until the person settles it. */
+export interface StudioBoardRun {
+  readonly runId: string;
+  readonly chatId: string;
+  readonly provider: StudioProvider;
+  readonly status: StudioRunStatus;
+  /** What was asked on the board itself; `null` for a run of an ordinary message. */
+  readonly asked: { readonly words: string; readonly job: StudioBoardJobId | null } | null;
+  /** Why it failed, in the words the chat shows. */
+  readonly problem: string | null;
+  /** Whether the person refused it something it asked permission for. */
+  readonly wasRefused: boolean;
+  /** The files it made beside the board. */
+  readonly made: ReadonlyArray<{ readonly fileId: string; readonly name: string }>;
+  /** Whether it still works; what it changed is kept or taken back only after it ends. */
+  readonly isActive: boolean;
+  readonly summary: StudioBoardRunSummary;
+  /** The items its latest edit was about. */
+  readonly shownIds: ReadonlyArray<string>;
+}
+
+export interface StudioListBoardRunsRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+}
+
+export interface StudioSettleBoardRunRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly runId: string;
+  readonly action: "keep" | "discard";
+}
+
+export interface StudioSettleBoardRunResult {
+  /** How many of its changes stayed because the item changed again since. */
+  readonly kept: number;
+}
+
+export interface StudioStopBoardRunsResult {
+  /** How many could not be stopped. */
+  readonly left: number;
+}
 
 export interface StudioExportDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentExportRequest {}
@@ -984,6 +1079,10 @@ export interface StudioZekeApi {
   readonly importStudioDocImage: (
     request: StudioImportDocImageRequest,
   ) => Promise<StudioAnswer<StudioDocImageImport>>;
+  /** `null` for a file that is gone or not an image a doc takes. */
+  readonly readStudioDocImage: (
+    request: StudioReadDocImageRequest,
+  ) => Promise<StudioAnswer<Uint8Array | null>>;
   readonly listStudioLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Promise<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -1020,6 +1119,17 @@ export interface StudioZekeApi {
   readonly patchStudioDocument: (
     request: StudioPatchDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  /** The runs whose changes on this whiteboard nobody kept or took back yet, newest first. */
+  readonly listStudioBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly settleStudioBoardRun: (
+    request: StudioSettleBoardRunRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
+  /** Stops every run at work on this whiteboard, or waiting to start there, and no other. */
+  readonly stopStudioBoardRuns: (
+    request: StudioListBoardRunsRequest,
+  ) => Promise<StudioAnswer<StudioStopBoardRunsResult>>;
   readonly exportStudioDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;

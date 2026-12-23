@@ -130,6 +130,21 @@ export {
   spacePublishPath,
 } from "./SpacePublishes.ts";
 export {
+  WhiteboardCard,
+  WhiteboardCardList,
+  WhiteboardCardLocked,
+  WhiteboardCardRequestTarget,
+  whiteboardCardsMaxTargets,
+  whiteboardCardsPath,
+  WhiteboardCardsRequest,
+  WhiteboardCardState,
+  type WhiteboardCardStateKind,
+  whiteboardCardStateKinds,
+  whiteboardCardStatePath,
+  WhiteboardDocCard,
+  WhiteboardMessageCard,
+} from "./WhiteboardCards.ts";
+export {
   CreateDocCommentReplyRequest,
   CreateDocCommentRequest,
   DocBlockId,
@@ -1368,6 +1383,7 @@ export {
   StudioLibraryFileOrigin,
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
+  StudioBoardAsk,
   StudioMessage,
   StudioMessageChunk,
   StudioMessageId,
@@ -1408,6 +1424,7 @@ export {
   ActivityEvent,
   ApprovalRequestedEvent,
   ApprovalSettledEvent,
+  CancelProviderSetupCommand,
   CancelRunCommand,
   CapabilitiesReportEvent,
   ChildExitedEvent,
@@ -1427,6 +1444,9 @@ export {
   ProbeCapabilitiesCommand,
   ProbeLivenessCommand,
   ProviderSessionBoundEvent,
+  ProviderSetupFinishedEvent,
+  type ProviderSetupResult,
+  ProviderSetupStep,
   ReadyEvent,
   RetireSessionsCommand,
   RunnerEnvelope,
@@ -1438,6 +1458,7 @@ export {
   RunnerProviderCapability,
   RunnerToMainEnvelope,
   RunnerToMainMessage,
+  RunProviderSetupCommand,
   RunStartedEvent,
   RunTerminalEvent,
   ShutdownCommand,
@@ -1564,6 +1585,12 @@ export {
   studioSlidesPreviewWidth,
 } from "./studioDocumentContracts.ts";
 export { getStudioDocumentGuide, type StudioDocumentGuideResult } from "./studioDocumentGuide.ts";
+export {
+  extractStudioBoardBodyFromEnvelope,
+  isStudioBoardPath,
+  type StudioBoardBody,
+  studioBoardExtension,
+} from "./studioBoards.ts";
 export {
   extractStudioDocBodyFromEnvelope,
   isStudioDocFormatVersion,

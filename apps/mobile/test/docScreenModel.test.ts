@@ -1,6 +1,8 @@
 import type { DocSessionState } from "@zeke/doc-sync";
 import { describe, expect, it } from "vitest";
 import {
+  boardHereLabel,
+  boardPlaceLabel,
   docEditorConfig,
   docGoneOf,
   docHistoryAllowed,
@@ -160,6 +162,25 @@ describe("the doc route", () => {
     expect(docRouteOf(undefined, { status: "failed", problem: "Offline" })).toEqual({
       editor: undefined,
       opened: undefined,
+    });
+  });
+});
+
+describe("a whiteboard's header", () => {
+  it("counts the person among those here, and names its Space", () => {
+    expect(boardHereLabel([])).toBeNull();
+    expect(boardHereLabel([{}])).toBe("2 here");
+    const spaces = [{ id: "s1", name: "Q1 planning" }];
+    expect(boardPlaceLabel({ spaceId: "s1" }, spaces)).toBe("Q1 planning");
+    expect(boardPlaceLabel({ spaceId: null }, spaces)).toBe("");
+    expect(boardPlaceLabel(undefined, spaces)).toBe("");
+  });
+
+  it("opens in its own editor, from the list or a link", () => {
+    expect(docRouteOf("whiteboard", { status: "asking" }).editor).toBe("whiteboard");
+    expect(docRouteOf(undefined, { status: "known", kind: "whiteboard" })).toEqual({
+      editor: "whiteboard",
+      opened: "whiteboard",
     });
   });
 });

@@ -98,20 +98,27 @@ export interface McpToolCallResult {
   readonly isError: boolean;
 }
 
-const extractSlidesPreviewImages = (
+const extractPreviewImages = (
   response: StudioDocumentOpResponse,
 ): {
   readonly summaryPayload: unknown;
-  readonly images: ReadonlyArray<{ readonly slideNumber: number; readonly pngBase64: string }>;
+  readonly images: ReadonlyArray<{ readonly pngBase64: string }>;
 } | null => {
+  if (response.ok && response.operation === "preview" && response.data.kind === "whiteboard") {
+    const { pngBase64, ...rest } = response.data;
+    return {
+      summaryPayload: { ...response, data: { ...rest, imageAttached: pngBase64 !== undefined } },
+      images: pngBase64 === undefined ? [] : [{ pngBase64 }],
+    };
+  }
   if (!response.ok || response.operation !== "preview" || response.data.kind !== "slides") {
     return null;
   }
-  const images: Array<{ readonly slideNumber: number; readonly pngBase64: string }> = [];
+  const images: Array<{ readonly pngBase64: string }> = [];
   const compactSlides = response.data.slides.map((slide) => {
     const { pngBase64, ...rest } = slide;
     if (pngBase64 !== undefined && pngBase64.length > 0) {
-      images.push({ slideNumber: slide.slideNumber, pngBase64 });
+      images.push({ pngBase64 });
       return { ...rest, imageAttached: true };
     }
     return { ...rest, imageAttached: false };
@@ -130,14 +137,14 @@ const extractSlidesPreviewImages = (
 
 /**
  * Formats a `StudioDocumentOpResponse` as an MCP `tools/call` result.
- * For Slides previews, moves PNG payloads out of the JSON text summary and
- * emits standard MCP `image` content blocks so multimodal agents see the
- * rendered slides without blowing up text token budgets.
+ * For Slides and whiteboard previews, moves PNG payloads out of the JSON text summary and
+ * emits standard MCP `image` content blocks so multimodal agents see what was
+ * rendered without blowing up text token budgets.
  */
 export const formatMcpDocumentToolCallResult = (
   response: StudioDocumentOpResponse,
 ): McpToolCallResult => {
-  const extracted = extractSlidesPreviewImages(response);
+  const extracted = extractPreviewImages(response);
   if (extracted === null) {
     return {
       content: [{ type: "text", text: JSON.stringify(response) }],
@@ -224,7 +231,7 @@ export const buildCodexDynamicDocumentTools = (
 export const formatCodexDynamicToolCallResponse = (
   response: StudioDocumentOpResponse,
 ): CodexDynamicToolCallResponse => {
-  const extracted = extractSlidesPreviewImages(response);
+  const extracted = extractPreviewImages(response);
   if (extracted === null) {
     return {
       contentItems: [{ type: "inputText", text: JSON.stringify(response) }],

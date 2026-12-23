@@ -104,11 +104,43 @@ trusted.
   can extend them.
 - Only a document's owner moves it into a Space, or between Spaces, and only into one where they
   edit. "Make private" takes it out of its Space.
-- Decks and workbooks (`kind` `slides`, `sheets`) outside a Space are Private to their owner: a Space
-  is the only way to share them (`canHaveDocAccessList`).
-- A client names the kinds it can open (`?kinds=`, `parseDocKinds`; both desktop's
-  `apps/desktop/src/main/serverApi/docKindsRoutes.ts` and mobile's
-  `apps/mobile/src/lib/docKindsRoutes.ts` now request `doc`, `slides`, and `sheets`). Without it —
+- Decks, workbooks and whiteboards outside a Space are Private to their owner: a Space is the only
+  way to share them (`canHaveDocAccessList`).
+- A whiteboard's card may point at anything, whatever the board's other readers may open. Its content
+  is read for the person looking (`readWhiteboardCards`), through the same checks as the doc or
+  channel itself, and every reason to show nothing is one identical locked answer: a reason would
+  tell a board's reader that a private doc or message exists. A deck's card is its title only: the
+  deck's searchable text includes its speaker notes, which a card must never show. A comment on a card
+  quotes nothing, even for someone who may open it: everyone who may comment on the board reads the
+  quote. What it is on is worded in each window: the card's kind only once that person's own card
+  shows, else "On a card". The docs list and the cards follow one rule (`roleFor`), so a doc that
+  leaves the list takes its card's content with it in the window and in main, before the server is
+  asked again. A doc that was never on the list (shared a moment ago) is asked for instead. A
+  notice that channels changed names none, and the channel list lacks public channels someone reads
+  without joining, so main then forgets every message card, and the window those off the screen.
+  On the phone the native side does what main and the window do, for one open board, and its page
+  holds only what is drawn of the cards near the screen: it can ask for none, and a card that must go
+  is taken out of it by the next message
+  ([boardCardsLink.ts](../../apps/mobile/src/state/boardCardsLink.ts)). A deck's pictures for a card
+  bypass the phone's memory of doc images, which would keep them after the person lost the deck.
+- A private copy of a whiteboard in Studio freezes what its cards show, so it outlives the original
+  and the person's access to it; the confirmation says so. Only that person's own answers at that
+  moment are kept: the window asks the server for every card again, the cards last, so access lost
+  while a deck was being read leaves nothing of it. A card they may not open freezes nothing and
+  stays the one locked card. One that could not be asked about is counted for them and says so on
+  the copy, never locked ([boardFreeze.ts](../../apps/desktop/src/renderer/lib/boardFreeze.ts)).
+- Nothing frozen may reach a Space, whose readers may not open what the copier could. Main takes it
+  out where a whiteboard's seed is built (`boardSourceOf` in
+  [studioPublishSeeds.ts](../../apps/desktop/src/main/studio/studioPublishSeeds.ts)), which every try
+  goes through, and leaves out what it cannot read. The server does not rely on that: a whiteboard
+  published into a Space is written afresh with only the fields a board has, and one with anything
+  that does not read is refused (`onlyKnown` in
+  [docKindFormats.ts](../../apps/server/src/docs/docKindFormats.ts)). A new field on a board's items
+  must be known to that reader, or publishing drops it.
+- A client names the kinds it can open (`?kinds=`, `parseDocKinds`): desktop
+  (`apps/desktop/src/desktopDocKinds.ts`) and mobile (`apps/mobile/src/lib/docKindsRoutes.ts`) both
+  every kind. A server that does not know a kind refuses the whole request, so the server must be
+  live before a desktop or mobile build that asks for a new one. Without it —
   older desktop and mobile builds — lists, search, open-by-id (every doc route), and the doc room's
   connect answer prose docs only, and any other kind is the same not-found as a doc they cannot see.
   A prose doc in a Space lists as shared there, and its "Make private" works as before. The Inbox's

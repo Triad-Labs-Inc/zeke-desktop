@@ -35,6 +35,7 @@ import type {
   DocShareSlackPerson,
   SavedDocCopy,
 } from "../../docsIpc.ts";
+import { boardNotDuplicated } from "../../whiteboardIpc.ts";
 import { Accounts, type SignedInSession } from "../accounts/Accounts.ts";
 import { describeFailure, findSession } from "../accounts/accountSessions.ts";
 import { Cache } from "../cache/Cache.ts";
@@ -123,6 +124,13 @@ export class DocsListener extends Context.Service<
   }
 >()("@zeke/desktop/DocsListener") {}
 
+/** The docs of one workspace as the server listed them, for the services that follow them. */
+export interface ListedDocs {
+  readonly accountId: string;
+  readonly workspaceId: string;
+  readonly docIds: ReadonlySet<string>;
+}
+
 /** A new comment as the window sends it. */
 export type NewDocComment = typeof CreateDocCommentRequest.Type;
 
@@ -181,12 +189,22 @@ const makeDocs = Effect.gen(function* () {
   const workspaces = yield* Workspaces;
   const scope = yield* Effect.scope;
   let lastLoad = 0;
+  const followers: Array<(listed: ListedDocs) => Effect.Effect<void>> = [];
+
+  /** The followers hear a list before the window does. */
+  const tellFollowers = (latest: DocsState | undefined) => {
+    if (latest === undefined || latest.status !== "loaded" || latest.fromCache) return Effect.void;
+    const { accountId, workspaceId } = latest;
+    const listed = { accountId, workspaceId, docIds: new Set(latest.docs.map(({ id }) => id)) };
+    return Effect.forEach(followers, (follower) => follower(listed), { discard: true });
+  };
 
   const list = yield* makeSelectedWorkspaceCore<DocsState>({
     name: "the docs",
     listFor: docsFor,
     reloadDelay: docsReloadDelay,
-    publish: (latest) => listener.changed(docsViewOf(latest)),
+    publish: (latest) =>
+      tellFollowers(latest).pipe(Effect.andThen(listener.changed(docsViewOf(latest)))),
     load: (held, session) => load(held, session),
     prepare: (accountId, workspaceId) =>
       Effect.gen(function* () {
@@ -333,6 +351,18 @@ const makeDocs = Effect.gen(function* () {
       return answer;
     });
 
+  /** A copy just saved joins the list. */
+  const listCopy = (
+    accountId: string,
+    workspaceId: string,
+    answer: DocsAnswer<SavedDocCopy<Doc>>,
+  ) =>
+    answer.status === "error"
+      ? Effect.void
+      : updateFor(accountId, workspaceId, (latest) =>
+          withActionApplied(withDoc(latest, answer.value.doc)),
+        ).pipe(Effect.andThen(list.reloadSoon(accountId, workspaceId)));
+
   /**
    * {@link ask} for a change of the workspace's public links; on success
    * the docs are read again, since their public-link marks may have
@@ -379,6 +409,11 @@ const makeDocs = Effect.gen(function* () {
 
   return Docs.of({
     view: Effect.map(current, docsViewOf),
+    follow: (follower) =>
+      Effect.suspend(() => {
+        followers.push(follower);
+        return Effect.flatMap(current, tellFollowers);
+      }),
     refresh: list.refresh,
     createDoc: (accountId, workspaceId, request) =>
       withTitle(request.title ?? "", (title) =>
@@ -539,16 +574,18 @@ const makeDocs = Effect.gen(function* () {
         );
       }),
     saveUnsentDocCopy: (accountId, workspaceId, docId, title) =>
-      Effect.gen(function* () {
-        const answer = yield* docSync.saveUnsentDocCopy(accountId, workspaceId, docId, title);
-        if (answer.status === "done") {
-          yield* updateFor(accountId, workspaceId, (latest) =>
-            withActionApplied(withDoc(latest, answer.value.doc)),
-          );
-          yield* list.reloadSoon(accountId, workspaceId);
-        }
-        return answer;
-      }),
+      docSync
+        .saveUnsentDocCopy(accountId, workspaceId, docId, title)
+        .pipe(Effect.tap((answer) => listCopy(accountId, workspaceId, answer))),
+    duplicateWhiteboard: ({ accountId, workspaceId, docId, title, update }) =>
+      docSync.duplicateWhiteboard(accountId, workspaceId, docId, title, update).pipe(
+        Effect.tap((answer) => listCopy(accountId, workspaceId, answer)),
+        Effect.map((answer) =>
+          answer.status === "error" && answer.message === docNotices.copyFailed
+            ? refused(boardNotDuplicated)
+            : answer,
+        ),
+      ),
     discardUnsentDocUpdates: (accountId, workspaceId, docId) =>
       docSync
         .discardUnsentDocUpdates(accountId, workspaceId, docId)
@@ -649,6 +686,12 @@ export class Docs extends Context.Service<
   {
     /** The selected workspace's docs, as the window gets them. */
     readonly view: Effect.Effect<DocsView>;
+    /**
+     * Runs `follower` with the docs of the workspace on screen, now and after
+     * every change, once the server has listed them: never with a cached
+     * list. It runs inside the change, so it must not wait for the server.
+     */
+    follow(follower: (listed: ListedDocs) => Effect.Effect<void>): Effect.Effect<void>;
     /** Reads the docs of the workspace on screen again, now (Try again). */
     refresh(accountId: string, workspaceId: string): Effect.Effect<void>;
     createDoc(
@@ -760,6 +803,14 @@ export class Docs extends Context.Service<
       docId: string,
       title: string,
     ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
+    /** See `DocSync.duplicateWhiteboard`; the new board joins the list. */
+    duplicateWhiteboard(board: {
+      readonly accountId: string;
+      readonly workspaceId: string;
+      readonly docId: string;
+      readonly title: string;
+      readonly update: Uint8Array;
+    }): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
     discardUnsentDocUpdates(
       accountId: string,
       workspaceId: string,

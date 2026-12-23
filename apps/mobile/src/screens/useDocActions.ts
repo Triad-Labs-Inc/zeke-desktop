@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import type { DocKind } from "@zeke/shared/docRules";
+import { type DocKind, docKindNounOf } from "@zeke/shared/docRules";
 import { useState } from "react";
 import {
   deleteDocWords,
@@ -37,7 +37,7 @@ export const useDocActions = () => {
 
   const openDoc = (docId: string) => router.push(docPath(docId));
 
-  /** A new Private doc, deck or workbook, in `folderId` when given; it opens at once. */
+  /** A new Private document of any kind, in `folderId` when given; it opens at once. */
   const newDoc = async (folderId: string | null = null, kind: DocKind = "doc") => {
     const doc = await report(actions.createDoc({ folderId, kind }));
     if (doc !== null) {
@@ -45,7 +45,7 @@ export const useDocActions = () => {
     }
   };
 
-  /** A new doc, deck or workbook in a Space (editors); it opens at once. */
+  /** A new document of any kind in a Space (editors); it opens at once. */
   const newSpaceDoc = async (spaceId: string, kind: DocKind) => {
     const doc = await report(spaceActions.createSpaceDoc(spaceId, kind));
     if (doc !== null) {
@@ -91,12 +91,7 @@ export const useDocActions = () => {
 
   const renameDoc = (doc: Doc) => {
     askForText({
-      title:
-        doc.kind === "slides"
-          ? "Rename deck"
-          : doc.kind === "sheets"
-            ? "Rename sheet"
-            : "Rename doc",
+      title: `Rename ${docKindNounOf(doc.kind)}`,
       value: doc.title,
       submitLabel: "Rename",
       onSubmit: (title) => {
@@ -109,12 +104,7 @@ export const useDocActions = () => {
     const words = deleteDocWords(doc);
     confirmDestructive({
       ...words,
-      confirmLabel:
-        doc.kind === "slides"
-          ? "Delete deck"
-          : doc.kind === "sheets"
-            ? "Delete sheet"
-            : "Delete doc",
+      confirmLabel: `Delete ${docKindNounOf(doc.kind)}`,
       onConfirm: () => {
         void report(actions.deleteDoc(doc.id));
       },
