@@ -453,12 +453,9 @@ class BoardPatch {
       }
       case "reorder": {
         const to = needed(readChoice(op, "to", ["front", "back"] as const), "to");
-        reorderWhiteboardItems(
-          this.#draft.ydoc,
-          this.#items(op).map(({ id }) => id),
-          to,
-        );
-        this.#draft.reread([...this.#draft.items.keys()]);
+        const ids = this.#items(op).map(({ id }) => id);
+        reorderWhiteboardItems(this.#draft.ydoc, ids, to);
+        this.#draft.reread(ids);
         return;
       }
       case "delete": {
