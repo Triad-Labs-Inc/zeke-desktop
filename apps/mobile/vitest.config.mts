@@ -6,7 +6,8 @@ import { defineConfig } from "vitest/config";
 // React Native, so they run on Node. The test files of a worker share one
 // module graph (`isolate: false`): no test here mocks a module, and only
 // the doc editor page's test, in its own jsdom environment, sets globals
-// (the WebView's bridge).
+// (the WebView's bridge). The board page's tests stub what jsdom lacks, so
+// they stay isolated (`isolatedTests`).
 //
 // `virtual:doc-editor-html` and `virtual:board-editor-html` are the pages Metro
 // serves (`metro.config.js`). Each is built lazily on first import, so other
@@ -26,6 +27,8 @@ const loadEditorHtml = (name: string): string => {
   }
   return readFileSync(editorHtmlPath, "utf8");
 };
+
+const isolatedTests = ["test/boardCardsPhone.test.ts", "test/boardPhone.test.ts"];
 
 const editorHtmls = new Map<string, string>();
 
@@ -48,7 +51,17 @@ export default defineConfig({
   // One React and one Yjs, as `editor-web/build.js` bundles its pages.
   resolve: { dedupe: ["react", "react-dom", "yjs"] },
   test: {
-    isolate: false,
-    include: ["test/**/*.test.ts"],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "shared",
+          include: ["test/**/*.test.ts"],
+          exclude: isolatedTests,
+          isolate: false,
+        },
+      },
+      { extends: true, test: { name: "isolated", include: isolatedTests, isolate: true } },
+    ],
   },
 });
