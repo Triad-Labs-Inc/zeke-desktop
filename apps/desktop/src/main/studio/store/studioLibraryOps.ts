@@ -10,7 +10,7 @@ import {
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import type { BoardRunWrite } from "./studioBoardRunOps.ts";
+import type { BoardRunRows, BoardRunWrite } from "./studioBoardRunOps.ts";
 import {
   clampSqlLimit,
   decodeLibraryFileRow,
@@ -120,9 +120,13 @@ export interface CommitLibraryFileWithVersionInput {
   readonly preserveExistingLatest?: boolean;
   /** Of a whiteboard: what the agent runs' rows say once this version is there. */
   readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
+  /** Of a version that takes the place of one just committed: the rows that one changed. */
+  readonly boardRunsBack?: BoardRunRows;
 }
 
 export interface CommitLibraryFileWithVersionResult {
+  /** The rows `boardRuns` changed, as they were. */
+  readonly boardRunsBefore?: BoardRunRows;
   readonly file: StudioLibraryFile;
   readonly version: StudioLibraryFileVersion;
 }
@@ -281,9 +285,13 @@ export const makeLibraryOps = (args: {
   readonly runSummaryOf: (
     runId: string,
   ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
-  readonly writeBoardRunsInTx: (fileId: string, writes: ReadonlyArray<BoardRunWrite>) => void;
+  readonly writeBoardRunsInTx: (
+    fileId: string,
+    writes: ReadonlyArray<BoardRunWrite>,
+  ) => BoardRunRows;
+  readonly putBoardRunsBackInTx: (rows: BoardRunRows) => void;
 }) => {
-  const { db, dbPath, runOp, runSummaryOf, writeBoardRunsInTx } = args;
+  const { db, dbPath, runOp, runSummaryOf, writeBoardRunsInTx, putBoardRunsBackInTx } = args;
 
   const selectChatTitleStmt = db.prepare("SELECT title, project_id FROM chats WHERE chat_id = ?");
   const selectActiveProjectStmt = db.prepare(
@@ -662,10 +670,14 @@ export const makeLibraryOps = (args: {
               : {}),
             ...(keepExistingHead ? { preserveExistingLatest: true } : {}),
           });
-          if (input.boardRuns !== undefined) writeBoardRunsInTx(upserted.fileId, input.boardRuns);
+          if (input.boardRunsBack !== undefined) putBoardRunsBackInTx(input.boardRunsBack);
+          const boardRunsBefore =
+            input.boardRuns === undefined
+              ? undefined
+              : writeBoardRunsInTx(upserted.fileId, input.boardRuns);
           const latestRow = selectFileByIdStmt.get(upserted.fileId);
           const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
-          return { file, version };
+          return { file, version, ...(boardRunsBefore === undefined ? {} : { boardRunsBefore }) };
         });
       }),
 

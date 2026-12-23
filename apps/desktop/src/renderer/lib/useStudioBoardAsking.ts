@@ -117,6 +117,10 @@ export const useStudioBoardAsking = ({
   const { ended, working, settle } = runs;
   useEffect(() => {
     const run = ended.find(({ runId }) => runId === toOpen.current);
+    if (run?.isCompleted === false) {
+      toOpen.current = null;
+      return;
+    }
     const [file] = run?.made ?? [];
     // A page the agent wrote is saved a moment after its run ended.
     if (run === undefined || file === undefined) return;

@@ -38,6 +38,8 @@ export interface StudioEndedBoardRun extends StudioBoardAgent {
   readonly sentence: string;
   /** Whether anything it changed on the board is left to keep or take back. */
   readonly hasChanges: boolean;
+  /** Not failed, stopped or interrupted: then what it made may be only a part. */
+  readonly isCompleted: boolean;
   readonly made: StudioBoardRun["made"];
 }
 
@@ -125,15 +127,16 @@ const endingOf = (run: StudioBoardRun, name: string): string | null => {
   const words = studioBoardRunWords(summary);
   if (asked === null && words === "") return null;
   const refused = run.wasRefused ? " You did not allow something it asked for." : "";
+  const files = made.map(({ name: fileName }) => `“${studioDisplayTitle(fileName)}”`).join(", ");
   if (status === "completed") {
-    const files = made.map(({ name: fileName }) => `“${studioDisplayTitle(fileName)}”`).join(", ");
     if (words !== "") {
       return `${name} ${words}${files === "" ? "" : `, and made ${files}`}.${refused}`;
     }
     if (files !== "") return `${name} made ${files}.${refused}`;
     return `${name} finished and changed nothing on the board. Its answer is in the chat.${refused}`;
   }
-  const before = words === "" ? " Nothing on the board changed." : ` Before that it ${words}.`;
+  const partly = files === "" ? "" : ` What it made is unfinished: ${files}.`;
+  const before = `${words === "" ? " Nothing on the board changed." : ` Before that it ${words}.`}${partly}`;
   if (status === "cancelled") return `${name} was stopped.${before}${refused}`;
   if (status === "interrupted") return `${name} was interrupted.${before}${refused}`;
   const why = problem?.trim() ?? "";
@@ -218,7 +221,10 @@ export const useStudioBoardRuns = ({
         const agent = agentOf(run, marks.get(run.runId));
         const sentence = endingOf(run, agent.name);
         const hasChanges = studioBoardRunWords(run.summary) !== "";
-        return sentence === null ? [] : [{ ...agent, sentence, hasChanges, made: run.made }];
+        const isCompleted = run.status === "completed";
+        return sentence === null
+          ? []
+          : [{ ...agent, sentence, hasChanges, isCompleted, made: run.made }];
       }),
     [runs, marks],
   );

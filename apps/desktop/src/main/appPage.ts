@@ -24,10 +24,20 @@ export interface IpcSender {
 const otherPagePaths: ReadonlySet<string> = new Set(["/present.html", `/${boardPreviewPageName}`]);
 
 /**
+ * The file a `file:` address is of, to compare with another's: Chromium and
+ * Node write file URLs differently (a Windows drive letter's case,
+ * escaping). Throws for one that hides a separator, or names no file here.
+ */
+export const filePathOf = (url: URL, platform: NodeJS.Platform = process.platform): string => {
+  const windows = platform === "win32";
+  const file = (windows ? path.win32 : path.posix).resolve(fileURLToPath(url, { windows }));
+  return windows ? file.toLowerCase() : file;
+};
+
+/**
  * Whether a frame at `frameUrl` shows the app's own page, `appPageUrl`: the
  * dev server's address in development, the packaged `file:` page otherwise.
- * A `file:` page is compared as a file path, because Chromium and Node
- * write file URLs differently (a Windows drive letter's case, escaping).
+ * A `file:` page is compared as a file path ({@link filePathOf}).
  */
 export const isAppPage = (
   frameUrl: string,
@@ -43,12 +53,7 @@ export const isAppPage = (
     if (frame.protocol !== "file:") {
       return false;
     }
-    const windows = platform === "win32";
-    const paths = windows ? path.win32 : path.posix;
-    const filePath = (url: URL) => paths.resolve(fileURLToPath(url, { windows }));
-    return windows
-      ? filePath(frame).toLowerCase() === filePath(app).toLowerCase()
-      : filePath(frame) === filePath(app);
+    return filePathOf(frame, platform) === filePathOf(app, platform);
   } catch {
     return false;
   }

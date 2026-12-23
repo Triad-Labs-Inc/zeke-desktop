@@ -31,12 +31,17 @@ import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, vi } from "vitest";
 import {
   studioMaxBoardRunRecordBytes,
   studioMaxBoardRunRecords,
 } from "../src/main/studio/store/studioBoardRunOps.ts";
-import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
+import {
+  type BoardRunWrite,
+  StudioStore,
+  type StudioStoreService,
+} from "../src/main/studio/store/StudioStore.ts";
 import { StudioStoreIOError } from "../src/main/studio/store/studioStoreErrors.ts";
 import type { StudioDocumentOpsService } from "../src/main/studio/studioDocumentOps.ts";
 import {
@@ -735,18 +740,29 @@ describe("keeping or taking back what a run changed", () => {
         yield* agent.patch([{ op: "set_text", item: "a", text: "First" }]);
         yield* other.patch([{ op: "set_text", item: "b", text: "Other" }]);
         const noted = yield* desk.store.listBoardRunRecords(scopeA, desk.fileId);
-        const shown = yield* desk.store.listBoardRuns(scopeA, desk.fileId);
         const directories = yield* StudioDirectories;
-        const patchWith = (commit: StudioStoreService["commitLibraryFileWithVersion"]) =>
+        /** Each row as it lies in the database. */
+        const rows = () => {
+          const db = new DatabaseSync(desk.store.scopeDbPath(scopeA), { readOnly: true });
+          const all = db.prepare("SELECT * FROM board_run_changes ORDER BY run_id").all();
+          db.close();
+          return all;
+        };
+        const stored = rows();
+        const patchWith = (
+          expectedBaseVersionNumber: number,
+          commit: StudioStoreService["commitLibraryFileWithVersion"],
+          ensurePreviewsDir = directories.ensurePreviewsDir,
+        ) =>
           makeTestDocumentOps(
             { ...desk.store, commitLibraryFileWithVersion: commit },
-            directories,
+            { ...directories, ensurePreviewsDir },
           ).execute(
             { scope: scopeA, chatId: agent.chatId, runId: agent.runId, caller: "agent" },
             {
               operation: "patch",
               fileId: desk.fileId,
-              expectedBaseVersionNumber: 3,
+              expectedBaseVersionNumber,
               ops: [
                 {
                   op: "replace_body",
@@ -755,7 +771,7 @@ describe("keeping or taking back what a run changed", () => {
               ],
             },
           );
-        const unsaved = yield* patchWith(() =>
+        const unsaved = yield* patchWith(3, () =>
           Effect.fail(new StudioStoreIOError({ dbPath: "studio.sqlite", operation: "commit" })),
         );
         assert.strictEqual(refusalOf(unsaved).error, "storage_error");
@@ -763,16 +779,24 @@ describe("keeping or taking back what a run changed", () => {
           [...(yield* desk.store.listBoardRunRecords(scopeA, desk.fileId))],
           [...noted],
         );
+        // Another app saves the file before the version is noted.
+        const [file] = yield* desk.store.listLibraryFiles(scopeA);
+        const live = path.join(directories.scopeDir(scopeA), file!.storagePath);
+        const early = yield* patchWith(3, desk.store.commitLibraryFileWithVersion, (scope) => {
+          writeFileSync(live, readFileSync(live, "utf8").replace("Price?", "Fee?"));
+          return directories.ensurePreviewsDir(scope);
+        });
+        assert.strictEqual(refusalOf(early).error, "version_conflict");
+        assert.deepStrictEqual(rows(), stored);
         // Another app saves the file right after the version is noted, and before it is there.
         let hasSaved = false;
-        const overtaken = yield* patchWith((scope, input) =>
+        const overtaken = yield* patchWith(yield* desk.version(), (scope, input) =>
           desk.store.commitLibraryFileWithVersion(scope, input).pipe(
-            Effect.tap(({ file }) =>
+            Effect.tap(() =>
               Effect.sync(() => {
                 if (hasSaved) return;
                 hasSaved = true;
-                const live = path.join(directories.scopeDir(scope), file.storagePath);
-                writeFileSync(live, readFileSync(live, "utf8").replace("Price?", "Cost?"));
+                writeFileSync(live, readFileSync(live, "utf8").replace("Fee?", "Cost?"));
               }),
             ),
           ),
@@ -782,10 +806,7 @@ describe("keeping or taking back what a run changed", () => {
           [...(yield* desk.store.listBoardRunRecords(scopeA, desk.fileId))],
           [...noted],
         );
-        assert.deepStrictEqual(
-          (yield* desk.store.listBoardRuns(scopeA, desk.fileId)).map(({ shownIds }) => shownIds),
-          shown.map(({ shownIds }) => shownIds),
-        );
+        assert.deepStrictEqual(rows(), stored);
         yield* agent.finish();
         assert.deepStrictEqual(yield* settle(desk, agent.runId, "discard"), {
           ok: true,
@@ -795,6 +816,34 @@ describe("keeping or taking back what a run changed", () => {
         assert.strictEqual(byId.get("a")!["text"], "Slow setup");
         assert.strictEqual(byId.get("b")!["text"], "Other");
         assert.strictEqual(byId.get("c")!["text"], "Cost?");
+      }),
+    ),
+  );
+
+  it.effect("takes nothing back when it cannot read what the other runs did", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.patch([{ op: "set_text", item: "a", text: "Agent" }]);
+        yield* agent.finish();
+        let reads = 0;
+        const docOps = makeTestDocumentOps(
+          {
+            ...desk.store,
+            // The first tells what to take back; the second, whom to tell of it.
+            listBoardRunRecords: (...args) =>
+              (reads += 1) === 1
+                ? desk.store.listBoardRunRecords(...args)
+                : Effect.fail(new StudioStoreIOError({ dbPath: "x", operation: "list" })),
+          },
+          yield* StudioDirectories,
+        );
+        const { fileId } = desk;
+        const request = { fileId, runId: agent.runId, action: "discard" } as const;
+        const settled = yield* docOps.settleBoardRun({ scope: scopeA }, request);
+        assert.isTrue(!settled.ok && settled.error === "storage_error");
+        assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Agent");
+        assert.isTrue((yield* settle(desk, agent.runId, "discard")).ok);
       }),
     ),
   );
@@ -879,8 +928,25 @@ describe("keeping or taking back what a run changed", () => {
         const listed = desk.store
           .listBoardRuns(scopeA, desk.fileId)
           .pipe(Effect.map((runs) => runs.map(({ runId }) => runId)));
+        const [file] = yield* desk.store.listLibraryFiles(scopeA);
+        const [latest] = yield* desk.store.listLibraryFileVersions(scopeA, desk.fileId);
+        let { versionNumber } = latest!;
+        const commitWith = (boardRuns: ReadonlyArray<BoardRunWrite>) => {
+          versionNumber += 1;
+          const { snapshotPath, sha256, sizeBytes } = latest!;
+          return desk.store.commitLibraryFileWithVersion(scopeA, {
+            file: file!,
+            version: {
+              versionNumber,
+              snapshotPath: `${snapshotPath}.${versionNumber}`,
+              sha256,
+              sizeBytes,
+            },
+            boardRuns,
+          });
+        };
         const note = ({ runId }: Agent, title = "a") =>
-          desk.store.writeBoardRuns(scopeA, desk.fileId, [
+          commitWith([
             {
               kind: "own",
               runId,
@@ -1068,6 +1134,8 @@ describe("seeing it", () => {
       "https://example.com/a.png",
       "file:///etc/passwd",
       "file:///Applications/Zeke.app/out/renderer/../../x",
+      "file:///Applications/Zeke.app/out/renderer/..%2f..%2fx",
+      "file:///Applications/Zeke.app/out/renderer/..%5c..%5cx",
       "file://server/Applications/Zeke.app/out/renderer/assets/a.js",
       "data:text/html,<script></script>",
       "data:image/svg+xml;base64,AA==",
@@ -1077,6 +1145,18 @@ describe("seeing it", () => {
       "nonsense",
     ]) {
       assert.isFalse(isBoardPreviewUrl(url, page), url);
+    }
+    // Node and Chromium write some addresses differently.
+    assert.isTrue(
+      isBoardPreviewUrl(
+        "file:///Apps/Zeke%20%5B1%5D/renderer/assets/a.js",
+        "file:///Apps/Zeke%20[1]/renderer/board-preview.html",
+      ),
+    );
+    const onWindows = "file:///C:/Zeke/renderer/board-preview.html";
+    assert.isTrue(isBoardPreviewUrl("file:///c:/Zeke/renderer/assets/a.js", onWindows, "win32"));
+    for (const url of ["file:///c:/Zeke/renderer/..%5cx", "file:///D:/Zeke/renderer/a.js"]) {
+      assert.isFalse(isBoardPreviewUrl(url, onWindows, "win32"), url);
     }
     const inDevelopment = "http://localhost:5173/board-preview.html";
     assert.isTrue(isBoardPreviewUrl("http://localhost:5173/@vite/client", inDevelopment));

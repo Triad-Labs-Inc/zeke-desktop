@@ -10,7 +10,7 @@ import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
 import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import type { StudioBoardRun } from "../../../studioIpc.ts";
-import { decodeRunRow, inStudioTransaction, nowIso, readTextColumn } from "./studioRows.ts";
+import { decodeRunRow, nowIso, readTextColumn } from "./studioRows.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
 /**
@@ -43,6 +43,14 @@ export type BoardRunWrite =
   /** Another run, whose changes someone made theirs. What it is said to have done stays. */
   | { readonly kind: "beside"; readonly runId: string; readonly changes: StudioBoardRunChanges }
   | { readonly kind: "settled"; readonly runId: string };
+
+/** A board's rows just before a version changed them, for when that version turns out not to be the board. */
+export interface BoardRunRows {
+  readonly fileId: string;
+  readonly rows: ReadonlyArray<Readonly<Record<string, SQLOutputValue>>>;
+  /** Runs the version wrote a row for that had none. */
+  readonly without: ReadonlyArray<string>;
+}
 
 export interface BoardRunRecord {
   readonly runId: string;
@@ -100,6 +108,8 @@ export const makeBoardRunOps = (deps: {
   const besideStmt = db.prepare(
     "UPDATE board_run_changes SET changes_json = ?, size_bytes = ? WHERE run_id = ? AND file_id = ?",
   );
+  const rowsStmt = db.prepare("SELECT * FROM board_run_changes WHERE file_id = ?");
+  const hasRunStmt = db.prepare("SELECT 1 FROM runs WHERE run_id = ?");
   const recordsStmt = db.prepare(
     "SELECT run_id, changes_json, shown_ids_json FROM board_run_changes WHERE file_id = ?",
   );
@@ -217,7 +227,10 @@ export const makeBoardRunOps = (deps: {
     prune();
   };
 
-  const writeInTx = (fileId: string, writes: ReadonlyArray<BoardRunWrite>): void => {
+  /** Answers the rows as they were. */
+  const writeInTx = (fileId: string, writes: ReadonlyArray<BoardRunWrite>): BoardRunRows => {
+    const rows = rowsStmt.all(fileId);
+    const had = new Set(rows.map((row) => row.run_id));
     for (const each of writes) {
       const { runId } = each;
       if (each.kind === "settled") {
@@ -233,22 +246,37 @@ export const makeBoardRunOps = (deps: {
         write(runId, fileId, emptyStudioBoardRunChanges, []);
       }
     }
+    const without = writes.flatMap(({ runId }) => (had.has(runId) ? [] : [runId]));
+    return { fileId, rows, without };
+  };
+
+  /** Puts the rows back to the letter; one of a run that went meanwhile is not wanted any more. */
+  const putBackInTx = ({ fileId, rows, without }: BoardRunRows): void => {
+    for (const runId of without) deleteStmt.run(runId, fileId);
+    for (const row of rows) {
+      const runId = readTextColumn(dbPath, row.run_id);
+      if (hasRunStmt.get(runId) === undefined) continue;
+      upsertStmt.run(
+        runId,
+        fileId,
+        readTextColumn(dbPath, row.changes_json),
+        readTextColumn(dbPath, row.summary_json),
+        readTextColumn(dbPath, row.shown_ids_json),
+        Number(row.size_bytes),
+        readTextColumn(dbPath, row.updated_at),
+      );
+    }
   };
 
   return {
     helpers: {
       writeBoardRunsInTx: writeInTx,
+      putBoardRunsBackInTx: putBackInTx,
       /** Counts a run just asked about a board as at work on it, before it changes anything. */
       joinBoardInTx: (runId: string, fileId: string): void =>
         write(runId, fileId, emptyStudioBoardRunChanges, []),
     },
     ops: {
-      writeBoardRuns: (fileId: string, writes: ReadonlyArray<BoardRunWrite>): void =>
-        runOp("write_board_runs", () => {
-          assertNonEmptyId("library_file", "fileId", fileId);
-          for (const { runId } of writes) assertNonEmptyId("run", "runId", runId);
-          inStudioTransaction(db, () => writeInTx(fileId, writes));
-        }),
       /** What each run changed on this board, the settled ones left out. */
       listBoardRunRecords: (fileId: string): ReadonlyArray<BoardRunRecord> =>
         runOp("list_board_run_records", () => {

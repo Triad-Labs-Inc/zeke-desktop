@@ -1008,7 +1008,11 @@ describe("asking an agent from the open whiteboard", () => {
 });
 
 /** The board after a deck was asked for, and what shows once it is made. */
-const askForDeck = async (whileWaiting: string, isSavedLate = false) => {
+const askForDeck = async (
+  whileWaiting: string,
+  isSavedLate = false,
+  status: StudioBoardRun["status"] = "completed",
+) => {
   let runs: ReadonlyArray<StudioBoardRun> = [];
   const run = { ...workingRun("chat-1"), runId: "run-asked" };
   const { user, box, asked, canvas, library } = await readyToAsk(
@@ -1029,6 +1033,7 @@ const askForDeck = async (whileWaiting: string, isSavedLate = false) => {
   const ended = agentRun({
     runId: run.runId,
     chatId: "chat-1",
+    status,
     asked: { words: "Turn it into slides", job: "slides" },
     summary: { added: {}, moved: {}, changed: {}, deleted: {}, renamed: false },
   });
@@ -1121,6 +1126,23 @@ describe("several agents on the open whiteboard", () => {
     await within(row).findByText("Claude Code made “Deck”.");
     expect(within(row).getByRole("button", { name: "Open" })).toBeTruthy();
     expect(shownFile()).toBe("board-1");
+  });
+
+  it("never opens by itself what an agent left unfinished, and says that it did not finish", async () => {
+    for (const [status, said] of [
+      ["failed", "Claude Code could not finish."],
+      ["cancelled", "Claude Code was stopped."],
+    ] as const) {
+      await askForDeck("", false, status);
+      const row = await screen.findByRole("group", { name: "Claude Code, Turn it into slides" });
+      expect(within(row).getByRole("status").textContent).toBe(
+        `${said} Nothing on the board changed. What it made is unfinished: “Deck”.`,
+      );
+      expect(within(row).getByRole("button", { name: "Open" })).toBeTruthy();
+      expect(shownFile()).toBe("board-1");
+      cleanup();
+      studioStore.getState().actions.resetForTests();
+    }
   });
 
   it("only offers what it made when the person went on with the board", async () => {

@@ -743,7 +743,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       const ownId = typeof by === "string" ? by : null;
       const takenBackId = typeof by === "object" ? (by?.takenBack ?? null) : null;
       const records = yield* boardRunRecords(scope, fileId);
-      if (records === null && ownId !== null) {
+      if (records === null && by !== null) {
         return failDocOp(
           "storage_error",
           "Could not note what changes on the whiteboard, so nothing was changed. Try again.",
@@ -773,24 +773,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         const shownIds = outlinedBoardItems(document, changes);
         boardRuns.push({ kind: "own", runId: ownId, changes: all, shownIds });
       }
-      const committed = yield* commitDocumentUnlocked({ ...args, boardRuns });
-      if (!committed.ok && committed.error === "version_conflict") {
-        // Another app's save came in just after this version, and is the board now.
-        const before = boardRuns.map(({ kind, runId }): BoardRunWrite => {
-          const record = known.get(runId);
-          if (record === undefined || record.changes === null) return { kind: "settled", runId };
-          return kind === "beside"
-            ? { kind, runId, changes: record.changes }
-            : { kind: "own", runId, changes: record.changes, shownIds: record.shownIds };
-        });
-        yield* store.writeBoardRuns(scope, fileId, before).pipe(
-          Effect.catch((error) => {
-            onStoreError?.(scope, error);
-            return Effect.void;
-          }),
-        );
-      }
-      return committed;
+      return yield* commitDocumentUnlocked({ ...args, boardRuns });
     });
 
   const createDocument: StudioDocumentOpsService["createDocument"] = (ctx, rawRequest) =>

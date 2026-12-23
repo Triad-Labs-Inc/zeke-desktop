@@ -12,10 +12,12 @@ import {
 } from "@zeke/shared/studioDocumentContracts";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import {
   type BoardPreviewDrawing,
   type BoardPreviewRequest,
 } from "../../studioBoardPreviewPage.ts";
+import { filePathOf } from "../appPage.ts";
 import type { StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 import { resolveDeclaredLibraryImages } from "./studioLibraryImages.ts";
 
@@ -133,20 +135,23 @@ const isDrawing = (value: unknown): value is BoardPreviewDrawing => {
 const pictureStarts = docImageContentTypes.map((type) => `data:${type};base64,`);
 
 /** Whether the hidden page may load `url`: its own files, and pictures as it was given them. */
-export const isBoardPreviewUrl = (url: string, pageUrl: string): boolean => {
+export const isBoardPreviewUrl = (
+  url: string,
+  pageUrl: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean => {
   if (pictureStarts.some((start) => url.startsWith(start))) return true;
-  const page = new URL(pageUrl);
-  let asked: URL;
   try {
-    asked = new URL(url);
+    const [asked, page] = [new URL(url), new URL(pageUrl)];
+    if (page.protocol !== "file:") return asked.origin === page.origin;
+    // On macOS Node reads an escaped backslash as part of a name; none of the app's has one.
+    if (asked.protocol !== "file:" || /%5c/i.test(asked.pathname)) return false;
+    const paths = platform === "win32" ? path.win32 : path.posix;
+    const folder = `${paths.dirname(filePathOf(page, platform))}${paths.sep}`;
+    return filePathOf(asked, platform).startsWith(folder);
   } catch {
     return false;
   }
-  // A file's host is another computer on the network.
-  if (asked.protocol !== page.protocol || asked.host !== page.host) return false;
-  if (page.protocol !== "file:") return true;
-  const folder = page.pathname.slice(0, page.pathname.lastIndexOf("/") + 1);
-  return asked.pathname.startsWith(folder);
 };
 
 export const createElectronBoardPreviewRenderer =

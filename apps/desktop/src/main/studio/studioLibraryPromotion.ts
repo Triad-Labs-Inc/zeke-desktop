@@ -17,7 +17,12 @@ import {
   studioMaxFileBytes,
 } from "../../studio/fsHelpers.ts";
 import { assertContainedPath, StudioPathContainmentError } from "../../studio/pathContainment.ts";
-import type { BoardRunWrite, StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type {
+  BoardRunRows,
+  BoardRunWrite,
+  StudioStoreError,
+  StudioStoreService,
+} from "./store/StudioStore.ts";
 import { StudioNotFoundError } from "./store/studioStoreErrors.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
@@ -344,6 +349,8 @@ export interface PromoteFileVersionArgs {
   readonly expectedLiveSha256?: string;
   /** Of a whiteboard: the agent runs' rows, saved in the version's own transaction. */
   readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
+  /** Of another app's save that takes the place of a version just committed: the rows that changed. */
+  readonly boardRunsBack?: BoardRunRows;
   /** When true, refuse saving into a soft-deleted file so concurrent deletes stay deleted. */
   readonly rejectDeleted?: boolean;
   readonly fileLock?: StudioLibraryFileLock;
@@ -536,6 +543,7 @@ export const promoteFileVersionToLibrary = (
         readonly sizeBytes: number;
       },
       archiveOnly: boolean,
+      boardRunsBack?: BoardRunRows,
     ) =>
       promoteFileVersionToLibrary({
         store,
@@ -556,6 +564,7 @@ export const promoteFileVersionToLibrary = (
         skipIfLatestMatches: false,
         publishCurrent: false,
         checkpointSummary: "Edited in another app",
+        ...(boardRunsBack !== undefined ? { boardRunsBack } : {}),
         ...(archiveOnly ? { preserveExistingLatest: true } : {}),
       });
 
@@ -568,10 +577,11 @@ export const promoteFileVersionToLibrary = (
         readonly sizeBytes: number;
       } | null,
       contextLabel: string,
+      boardRunsBack: BoardRunRows | undefined,
     ) =>
       liveHash === null
         ? Effect.logWarning(`Studio promotion could not hash diverged live file (${contextLabel}).`)
-        : archiveDivergedLiveFile(sourceAbs, liveHash, false).pipe(
+        : archiveDivergedLiveFile(sourceAbs, liveHash, false, boardRunsBack).pipe(
             Effect.asVoid,
             Effect.catch((err) =>
               Effect.logWarning(
@@ -807,6 +817,7 @@ export const promoteFileVersionToLibrary = (
         },
         ...(preserveExistingLatest ? { preserveExistingLatest: true } : {}),
         ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
+        ...(args.boardRunsBack !== undefined ? { boardRunsBack: args.boardRunsBack } : {}),
       });
       committed = true;
       args.onCommitted?.();
@@ -896,7 +907,12 @@ export const promoteFileVersionToLibrary = (
               guarded.outcome === "published" &&
               (backupHash === null || backupHash.sha256 !== args.expectedLiveSha256)
             ) {
-              yield* archiveDivergedLiveOrWarn(backupAbs, backupHash, "publish_conflict");
+              yield* archiveDivergedLiveOrWarn(
+                backupAbs,
+                backupHash,
+                "publish_conflict",
+                dbCommitted.boardRunsBefore,
+              );
               yield* Effect.promise(() => guarded.restoreBackupToCurrent(backupAbs));
               return yield* Effect.fail(
                 new StudioPromotionError({
@@ -948,6 +964,7 @@ export const promoteFileVersionToLibrary = (
                 currentAbs,
                 concurrentLiveHash,
                 "concurrent_create_conflict",
+                dbCommitted.boardRunsBefore,
               );
               return yield* Effect.fail(
                 new StudioPromotionError({
