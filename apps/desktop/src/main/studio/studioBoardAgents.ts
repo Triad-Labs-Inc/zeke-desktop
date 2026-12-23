@@ -284,14 +284,11 @@ export const makeStudioBoardAgents = () => {
       );
       const changed = studioBoardRunItemIds(changes);
       const itemIds = changed.slice(0, studioMaxBoardItemsRead);
-      const { text, shownIds } = studioBoardText(board, { title: document.title, itemIds });
-      const shown = new Set(shownIds);
+      const { text } = studioBoardText(board, { title: document.title, itemIds });
       const touched = new Set(changed);
       for (const item of board.items) {
-        if (shown.has(item.id)) {
-          view.items.set(item.id, studioBoardItemMark(item));
-        } else if (touched.has(item.id)) {
-          // Carried along by a frame, say: what someone did to it unseen stays unseen.
+        if (touched.has(item.id)) {
+          // Carried along by a frame, say, it is no more read than it was.
           const was = before.get(item.id);
           const isKnown = was === undefined || view.items.get(item.id) === studioBoardItemMark(was);
           if (isKnown) view.items.set(item.id, studioBoardItemMark(item));

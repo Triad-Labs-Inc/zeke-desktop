@@ -821,6 +821,48 @@ describe("keeping or taking back what a run changed", () => {
     ),
   );
 
+  it.effect("puts back a group it moved aside, and never counts what that carried as read", () =>
+    atDesk(
+      boardOf(
+        { id: "f", type: "frame", box: [0, 0, 400, 400], color: "white", text: "F" },
+        { id: "next", type: "frame", box: [420, 0, 300, 300], color: "white", text: "Next" },
+        sticky("in", "Unread", 440),
+        ...[0, 1, 2, 3].map((at) => ({
+          ...sticky(`s${at}`, "x"),
+          box: [at * 200, 900, 148, 148] as const,
+        })),
+      ),
+      (desk) =>
+        Effect.gen(function* () {
+          const before = yield* desk.board();
+          const agent = yield* desk.startRun();
+          yield* agent.read();
+          yield* desk.save((ydoc) => writeWhiteboardText(whiteboardItemText(ydoc, "in")!, "New"));
+          const put = {
+            op: "put_in_frame",
+            frame: "f",
+            items: ["s0", "s1", "s2", "s3"],
+            columns: 4,
+          };
+          assert.isTrue((yield* agent.patch([put], 1)).ok);
+          const moved = yield* desk.board();
+          assert.notDeepEqual(moved.byId.get("in")!["box"], before.byId.get("in")!["box"]);
+          const refused = refusalOf(
+            yield* agent.patch([{ op: "set_text", item: "in", text: "Mine" }]),
+          );
+          assert.strictEqual(refused.error, "version_conflict");
+          yield* agent.finish();
+          assert.deepStrictEqual(yield* settle(desk, agent.runId, "discard"), {
+            ok: true,
+            data: { kept: 0 },
+          });
+          const after = yield* desk.board();
+          assert.deepStrictEqual(after.byId.get("next"), before.byId.get("next"));
+          assert.deepStrictEqual(after.byId.get("in"), { ...before.byId.get("in")!, text: "New" });
+        }),
+    ),
+  );
+
   it.effect("notes nothing for a patch that was not saved", () =>
     atDesk(start, (desk) =>
       Effect.gen(function* () {

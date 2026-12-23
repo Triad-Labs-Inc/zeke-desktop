@@ -647,6 +647,47 @@ describe("groups beside each other", () => {
     const seen = seenIn(board);
     seen.delete("next");
     expect(refusal(board, ops, seen).problems[0]!.message).toContain("you have not read next yet");
+    // What lies in it stays as it is there, read or not.
+    const unread = seenIn(board);
+    unread.delete("in");
+    expect(apply(board, ops, unread).box("in").slice(0, 2)).toEqual([x + 20, y + 20]);
+  });
+
+  it("makes no group larger that the agent has not read, though it may have changed since", () => {
+    const board = boardOf(
+      frame("outer", [0, 0, 500, 500]),
+      frame("one", [20, 20, 400, 400]),
+      ...loose,
+    );
+    const ops = [{ op: "put_in_frame", frame: "one", items: some(0, 4), columns: 4 }];
+    for (const id of ["outer", "one"]) {
+      const seen = seenIn(board);
+      seen.set(id, "as it was");
+      expect(apply(board, ops, seen).box(id)[2]).toBeGreaterThan(500);
+      seen.delete(id);
+      const { problems, shownIds } = refusal(board, ops, seen);
+      expect(problems[0]!.message).toContain(`you have not read ${id} yet`);
+      expect(shownIds).toEqual([id]);
+    }
+  });
+
+  it("refuses what has no room left on the board, and moves nothing only part of the way", () => {
+    const edge = 1_000_000;
+    const board = boardOf(
+      frame("f", [0, 0, 400, 400]),
+      item("ar", {
+        type: "arrow",
+        color: "ink",
+        from: { at: [10, 10] },
+        to: { at: [390, 10] },
+      }),
+      sticky("low", 0, edge - 50),
+    );
+    const tooFar = /too far from the middle/;
+    const move = [{ op: "move", items: ["f"], by: [edge - 200, 0] }];
+    expect(refusal(board, move).problems[0]!.message).toMatch(tooFar);
+    const add = [{ op: "add_sticky", text: "x" }];
+    expect(refusal(board, add).problems[0]!.message).toMatch(/no room below/);
   });
 
   it("grows the group around one that grew", () => {

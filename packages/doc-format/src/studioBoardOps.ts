@@ -626,6 +626,9 @@ class BoardPatch {
       free.x = other.box[0] + other.box[2] + defaultGap;
     }
     const at: WhiteboardPoint = [free.x, free.y];
+    if (!at.every(isWhiteboardCoordinate)) {
+      throw over("There is no room below what is on the board: say where with at.");
+    }
     free.x += width + defaultGap;
     return at;
   }
@@ -668,10 +671,19 @@ class BoardPatch {
     if (dx === 0 && dy === 0) return;
     const { ydoc, items } = this.#draft;
     for (const id of moved) {
-      const [x, y] = placeOf(items, items.get(id)!);
-      if (!isWhiteboardCoordinate(x + dx) || !isWhiteboardCoordinate(y + dy)) {
+      const item = items.get(id)!;
+      // An arrow's ends at an item stay there; the others go along.
+      const places =
+        item.type === "arrow"
+          ? [item.from, item.to].flatMap(({ itemId, at }) => {
+              const target = itemId === null ? undefined : items.get(itemId);
+              return target === undefined || target.type === "arrow" ? [at] : [];
+            })
+          : [[item.box[0], item.box[1]] as const];
+      if (
+        !places.every(([x, y]) => isWhiteboardCoordinate(x + dx) && isWhiteboardCoordinate(y + dy))
+      )
         throw over(`This would put ${id} too far from the middle of the board.`);
-      }
     }
     moveWhiteboardItems(ydoc, moved, dx, dy);
     this.#draft.reread(moved);
@@ -877,6 +889,7 @@ class BoardPatch {
       Math.max(height, bottom + framePadding - y),
     ];
     if (sameBox(box, frame.box)) return;
+    if (!this.#seen.has(frameId)) this.requireUnchanged([frameId]);
     const before = new Map(this.#draft.items);
     this.#setBox(frameId, box);
     this.#noteSpread(frameId, frame.box);
@@ -1060,9 +1073,9 @@ const bytesOf = (body: StudioBoardBody): number => {
  * last saw it. An operation on an item that is no longer so is refused and
  * told what it is now; everything else on the board may have changed.
  *
- * What a moved frame carries along keeps its place in the frame, and a
- * frame that grows only grows, so neither asks for a fresh look. A frame
- * that has to move aside for another does.
+ * What a moved frame carries along keeps its place in the frame, so it need
+ * not have been read. A frame that grows must have been read, though it may
+ * have changed since; one that has to move aside must be as it was read.
  */
 export const applyStudioBoardOps = (
   body: StudioBoardBody,
