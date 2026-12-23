@@ -102,6 +102,12 @@ export function BoardEditorView({
   });
   const view = useSyncExternalStore(link.subscribe, link.view);
   const commentsView = useSyncExternalStore(link.comments.subscribe, link.comments.view);
+  // Closed for good, or it would open by itself once the person may edit again. iOS shows one
+  // sheet at a time, so it makes way for a comment's too.
+  const hasCommentSheet = view.commentDraft !== null || commentsView.sheetOpen;
+  if (hasCommentSheet || (!view.canEdit && sheet !== "options")) {
+    if (sheet !== null) setSheet(null);
+  }
   const { names, people } = useBoardNames(docs.viewerId());
   useOpenDocLink(link);
   useEffect(() => link.cards.setNames(names), [link, names]);
@@ -312,7 +318,7 @@ export function BoardEditorView({
         />
       </CompactSheet>
       <CompactSheet
-        visible={sheet === "picture" && view.canEdit}
+        visible={sheet === "picture"}
         title="Add a picture"
         onClose={() => setSheet(null)}
         onDismiss={runAfterSheet}
@@ -326,7 +332,7 @@ export function BoardEditorView({
         />
       </CompactSheet>
       <BoardAddSheet
-        visible={sheet === "card" && view.canEdit}
+        visible={sheet === "card"}
         services={docs.boardCards}
         docs={docsList.docs}
         names={names}

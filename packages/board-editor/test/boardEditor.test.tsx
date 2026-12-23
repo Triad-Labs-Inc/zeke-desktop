@@ -524,5 +524,10 @@ describe("on a phone", () => {
     expect(screen.getByRole("button", { name: "Comment" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Picture" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Select" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    rerender(board(true));
+    expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
   });
 });

@@ -84,7 +84,8 @@ export function PhoneTools({
     return () => document.removeEventListener("pointerdown", close);
   }, [isAdding]);
   const { tool, selection, isGesturing, canEdit, canComment } = snapshot;
-  const showsAdd = canEdit && isAdding;
+  // What the plus opened closes for good when the person may no longer edit.
+  if (!canEdit && isAdding) setIsAdding(false);
   if (!canEdit && !canComment && snapshot.card?.status !== "ready") return null;
   if (snapshot.editing !== null) {
     const colors = selection?.colors ?? null;
@@ -144,7 +145,7 @@ export function PhoneTools({
           </PhoneButton>
         </div>
       )}
-      {showsAdd && (onAddPicture !== undefined || onAddCard !== undefined) && (
+      {isAdding && (onAddPicture !== undefined || onAddCard !== undefined) && (
         <div className="zeke-board-tray" role="group" aria-label="Add from elsewhere">
           {onAddPicture !== undefined && (
             <button
@@ -175,7 +176,7 @@ export function PhoneTools({
           )}
         </div>
       )}
-      {showsAdd ? (
+      {isAdding ? (
         <div className="zeke-board-tray" role="group" aria-label="Shapes, arrow and frame">
           {whiteboardShapes.map((shape) => (
             <PhoneButton
