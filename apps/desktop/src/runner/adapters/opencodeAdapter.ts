@@ -829,6 +829,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       let disposeGraceMillis: number | undefined;
       let serverHandle: SpawnedOpenCodeServer | undefined;
       let borrowedV2Server: BorrowedOpenCode2Server | undefined;
+      let v2McpSetupPromise: Promise<void> | undefined;
       let detachV2DocumentMcp: (() => Promise<void>) | undefined;
       let v2ResourcesCleanupPromise: Promise<void> | undefined;
       let v2TurnReachedTerminalEvent = false;
@@ -905,19 +906,35 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       };
 
       /**
-       * Serialized, once-only teardown for OpenCode 2.x resources: strictly detaches
-       * Document MCP BEFORE releasing the shared server borrow so a subsequent run in
-       * the same directory cannot have its MCP deleted by a late `mcp.remove`.
+       * Serialized, once-only teardown for OpenCode 2.x resources: waits for any
+       * in-flight Document MCP setup to settle BEFORE snapshotting `detachV2DocumentMcp`,
+       * then strictly detaches Document MCP BEFORE releasing the shared server borrow so
+       * a subsequent run in the same directory can never inherit a stale registration or
+       * have its MCP deleted by a late `mcp.remove`.
        */
       const cleanupV2Resources = (): Promise<void> => {
         if (v2ResourcesCleanupPromise !== undefined) {
           return v2ResourcesCleanupPromise;
         }
-        const detach = detachV2DocumentMcp;
-        detachV2DocumentMcp = undefined;
-        const borrowed = borrowedV2Server;
-        borrowedV2Server = undefined;
+        // If neither a server borrow nor MCP setup has started yet, close the local
+        // Document MCP HTTP server if present without caching an empty cleanup promise
+        // so `done`'s `finally` still releases any borrow that resolves later.
+        if (
+          borrowedV2Server === undefined &&
+          v2McpSetupPromise === undefined &&
+          detachV2DocumentMcp === undefined
+        ) {
+          return docMcpServer?.close().catch(() => undefined) ?? Promise.resolve();
+        }
         v2ResourcesCleanupPromise = (async () => {
+          const setupInFlight = v2McpSetupPromise;
+          if (setupInFlight !== undefined) {
+            await setupInFlight.catch(() => undefined);
+          }
+          const detach = detachV2DocumentMcp;
+          detachV2DocumentMcp = undefined;
+          const borrowed = borrowedV2Server;
+          borrowedV2Server = undefined;
           await detach?.().catch(() => undefined);
           await docMcpServer?.close().catch(() => undefined);
           await borrowed?.release().catch(() => undefined);
@@ -1043,13 +1060,24 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             }
 
             if (studioDocumentMcpActive && docMcpServer !== undefined) {
-              detachV2DocumentMcp = await attachOpenCode2DocumentMcp({
+              const activeDocMcpServer = docMcpServer;
+              const setupPromise = attachOpenCode2DocumentMcp({
                 client: v2Server.client,
                 directory: path.resolve(input.workDir),
-                docMcpServer,
+                docMcpServer: activeDocMcpServer,
                 signal: cancelController.signal,
                 timeoutMillis: requestTimeoutMillis,
+              }).then((remove) => {
+                detachV2DocumentMcp = remove;
               });
+              v2McpSetupPromise = setupPromise;
+              try {
+                await setupPromise;
+              } finally {
+                if (v2McpSetupPromise === setupPromise) {
+                  v2McpSetupPromise = undefined;
+                }
+              }
             }
 
             const v2PermissionRules = buildOpenCode2PermissionRuleset({

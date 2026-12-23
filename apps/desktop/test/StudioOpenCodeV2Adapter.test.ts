@@ -1081,4 +1081,191 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("removes Document MCP registration and fails clearly when mcp.connect fails", async () => {
+    const workDir = makeTempDir("zeke-oc2-mcp-fail-");
+    let expectedAuth = "";
+    let connectCalls = 0;
+    let removeCalls = 0;
+    let sessionCreateCalls = 0;
+
+    const server = createServer((req, res) => {
+      void (async () => {
+        if (req.headers.authorization !== expectedAuth) {
+          res.writeHead(401).end();
+          return;
+        }
+        const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        if (pathname === "/api/info" && req.method === "GET") {
+          const addr = server.address();
+          const port = addr !== null && typeof addr !== "string" ? addr.port : 0;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(makeV2ServerInfo(`http://127.0.0.1:${port}`)));
+          return;
+        }
+        if (pathname === "/api/experimental/mcp/studio_documents" && req.method === "PUT") {
+          await readHttpBody(req);
+          res.writeHead(204).end();
+          return;
+        }
+        if (
+          pathname === "/api/experimental/mcp/studio_documents/connect" &&
+          req.method === "POST"
+        ) {
+          connectCalls += 1;
+          res.writeHead(500, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ message: "connection refused" }));
+          return;
+        }
+        if (pathname === "/api/experimental/mcp/studio_documents" && req.method === "DELETE") {
+          removeCalls += 1;
+          res.writeHead(204).end();
+          return;
+        }
+        if (pathname === "/api/session" && req.method === "POST") {
+          sessionCreateCalls += 1;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: makeV2SessionInfo("ses_unused", path.resolve(workDir)) }));
+          return;
+        }
+        res.writeHead(404).end();
+      })();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = addr !== null && typeof addr !== "string" ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const adapter = makeOpenCodeAdapter({
+      v2IdleCloseMillis: 60_000,
+      discoveryDeps: {
+        findBinary: () => "/usr/local/bin/opencode",
+        resolvedPath: () => "/usr/local/bin",
+        execProbe: async () => ({ exitCode: 0, stdout: "2.2.6\n", stderr: "", timedOut: false }),
+      },
+      probeV2Inventory: async () =>
+        parseOpenCode2Catalog({
+          data: [{ providerID: "anthropic", id: "claude-opus-4-6", name: "Opus", variants: [] }],
+        }),
+      spawnServer: async ({ password }) => {
+        expectedAuth = buildOpenCodeBasicAuth(password);
+        return { baseUrl, password, terminate: async () => undefined };
+      },
+    });
+
+    try {
+      const { input, stub } = makeRunInput({
+        runId: "run-mcp-fail",
+        workDir,
+        documentOps: makeStubDocumentOps(),
+      });
+      await (
+        await adapter.startRun(input)
+      ).done;
+
+      expect(connectCalls).toBe(2);
+      expect(removeCalls).toBe(1);
+      expect(sessionCreateCalls).toBe(0);
+      expect(stub.terminals).toHaveLength(1);
+      expect(stub.terminals[0]?.status).toBe("failed");
+      expect(stub.terminals[0]?.errorMessage).toContain("Studio Document MCP");
+    } finally {
+      adapter.dispose?.();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("removes Document MCP registration before releasing borrow when cancelled mid-mcp.connect", async () => {
+    const workDir = makeTempDir("zeke-oc2-mcp-cancel-");
+    let expectedAuth = "";
+    let removeCalls = 0;
+    let resolveConnectStarted!: () => void;
+    const connectStarted = new Promise<void>((resolve) => {
+      resolveConnectStarted = resolve;
+    });
+    const pendingConnectResponses: Array<ServerResponse> = [];
+
+    const server = createServer((req, res) => {
+      void (async () => {
+        if (req.headers.authorization !== expectedAuth) {
+          res.writeHead(401).end();
+          return;
+        }
+        const pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+        if (pathname === "/api/info" && req.method === "GET") {
+          const addr = server.address();
+          const port = addr !== null && typeof addr !== "string" ? addr.port : 0;
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(makeV2ServerInfo(`http://127.0.0.1:${port}`)));
+          return;
+        }
+        if (pathname === "/api/experimental/mcp/studio_documents" && req.method === "PUT") {
+          await readHttpBody(req);
+          res.writeHead(204).end();
+          return;
+        }
+        if (
+          pathname === "/api/experimental/mcp/studio_documents/connect" &&
+          req.method === "POST"
+        ) {
+          pendingConnectResponses.push(res);
+          resolveConnectStarted();
+          return;
+        }
+        if (pathname === "/api/experimental/mcp/studio_documents" && req.method === "DELETE") {
+          removeCalls += 1;
+          res.writeHead(204).end();
+          return;
+        }
+        res.writeHead(404).end();
+      })();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = addr !== null && typeof addr !== "string" ? addr.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const adapter = makeOpenCodeAdapter({
+      v2IdleCloseMillis: 60_000,
+      discoveryDeps: {
+        findBinary: () => "/usr/local/bin/opencode",
+        resolvedPath: () => "/usr/local/bin",
+        execProbe: async () => ({ exitCode: 0, stdout: "2.2.6\n", stderr: "", timedOut: false }),
+      },
+      probeV2Inventory: async () =>
+        parseOpenCode2Catalog({
+          data: [{ providerID: "anthropic", id: "claude-opus-4-6", name: "Opus", variants: [] }],
+        }),
+      spawnServer: async ({ password }) => {
+        expectedAuth = buildOpenCodeBasicAuth(password);
+        return { baseUrl, password, terminate: async () => undefined };
+      },
+    });
+
+    try {
+      const { input, stub } = makeRunInput({
+        runId: "run-mcp-cancel",
+        workDir,
+        documentOps: makeStubDocumentOps(),
+      });
+      const handle = await adapter.startRun(input);
+      await connectStarted;
+
+      await handle.cancel("user_cancelled");
+      await handle.done;
+
+      expect(removeCalls).toBe(1);
+      expect(stub.terminals).toEqual([{ status: "cancelled" }]);
+    } finally {
+      for (const res of pendingConnectResponses) {
+        res.end();
+      }
+      adapter.dispose?.();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

@@ -601,6 +601,7 @@ export const probeOpenCode2Inventory = async (options: {
 /**
  * Registers and connects Studio's ephemeral loopback Document MCP server for a
  * directory on an OpenCode 2.x server via `mcp.add` + `mcp.connect` (`oauth: false`).
+ * Cleans up the registration and throws a clear error if connecting fails or is aborted.
  * Returns a best-effort cleanup callback (`mcp.remove`).
  */
 export const attachOpenCode2DocumentMcp = async (options: {
@@ -626,10 +627,13 @@ export const attachOpenCode2DocumentMcp = async (options: {
     }).catch(() => undefined);
   };
 
+  const deadline = Date.now() + options.timeoutMillis;
+  const remaining = () => Math.max(250, deadline - Date.now());
+
   try {
     await runOpenCode2Effect(options.client.mcp.add({ server, location, config }), {
       signal: options.signal,
-      timeoutMillis: options.timeoutMillis,
+      timeoutMillis: remaining(),
     });
   } catch (error) {
     // If aborted while `mcp.add` was already accepted by the server, clean up best-effort.
@@ -639,13 +643,36 @@ export const attachOpenCode2DocumentMcp = async (options: {
     throw error;
   }
 
-  // Connect with a bounded timeout so a flaky MCP startup cannot wedge a turn.
-  await runOpenCode2Effect(options.client.mcp.connect({ server, location }), {
-    signal: options.signal,
-    timeoutMillis: Math.min(10_000, options.timeoutMillis),
-  }).catch(() => undefined);
+  let lastConnectError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (options.signal.aborted) {
+      await remove();
+      throw new Error("opencode_aborted");
+    }
+    try {
+      await runOpenCode2Effect(options.client.mcp.connect({ server, location }), {
+        signal: options.signal,
+        timeoutMillis: Math.min(10_000, remaining()),
+      });
+      return remove;
+    } catch (error) {
+      lastConnectError = error;
+      if (options.signal.aborted || attempt === 1 || Date.now() + 250 >= deadline) {
+        break;
+      }
+      await sleepWithAbort(200, options.signal).catch(() => undefined);
+    }
+  }
 
-  return remove;
+  // Never leave a disabled/stale `studio_documents` registration behind on connect failure.
+  await remove();
+  if (options.signal.aborted) {
+    throw new Error("opencode_aborted", { cause: lastConnectError });
+  }
+  throw new Error(
+    `OpenCode 2.x could not connect Studio Document MCP: ${formatOpenCode2Error(lastConnectError)}`,
+    { cause: lastConnectError },
+  );
 };
 
 export interface OpenCode2SseEvent {
