@@ -396,6 +396,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
             // v6: silent checkpoints and coding turn snapshots.
             assert.include(indexes, "idx_library_file_checkpoints_file_seq");
             assert.include(indexes, "idx_coding_turn_snapshots_chat_created");
+            // v8: a file remembers the run that made it.
+            assert.include(indexes, "library_files_created_run_idx");
             assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
           } finally {
             inspect.close();

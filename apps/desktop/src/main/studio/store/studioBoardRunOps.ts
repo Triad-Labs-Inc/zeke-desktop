@@ -126,11 +126,10 @@ export const makeBoardRunOps = (deps: {
      ORDER BY r.created_at DESC, r.rowid DESC
   `);
   const madeFilesStmt = db.prepare(`
-    SELECT f.file_id, f.display_name
-      FROM library_file_versions v
-      JOIN library_files f ON f.file_id = v.file_id
-     WHERE v.run_id = ? AND v.version_number = 1 AND v.file_id <> ? AND f.deleted_at IS NULL
-     ORDER BY v.created_at, f.rowid
+    SELECT file_id, display_name
+      FROM library_files
+     WHERE created_run_id = ? AND file_id <> ? AND deleted_at IS NULL
+     ORDER BY created_at, rowid
      LIMIT ${studioMaxBoardRunFiles}
   `);
   const wasAskedStmt = db.prepare(`

@@ -311,6 +311,17 @@ const inactiveCtxError = () =>
 const isAgentBoard = (ctx: StudioDocumentExecutionContext, kind: StudioDocumentKind) =>
   ctx.caller === "agent" && kind === "whiteboard";
 
+/** For `beforeCommit`: saves nothing once `isActive` says no. */
+const refuseUnless = (isActive: () => boolean) => () =>
+  isActive()
+    ? Effect.void
+    : Effect.fail(
+        new StudioPromotionError({
+          code: "io_error",
+          message: "Studio session or scope is no longer active.",
+        }),
+      );
+
 export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocumentOpsService => {
   const { store, directories, projection, isScopeActive, onStoreError, onVersionCommitted } = deps;
   const fileLock = deps.fileLock ?? makeLibraryFileLock();
@@ -599,6 +610,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     readonly expectedLiveSha256?: string;
     readonly checkpointSummary: string;
     readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
+    /** Of an agent's change: asked last, just before it is saved, as its run may have died since. */
+    readonly isStillWanted?: () => boolean;
   }
   type CommittedDocument = StudioDocumentOpResult<{
     readonly file: StudioLibraryFile;
@@ -652,6 +665,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         checkpointSummary: args.checkpointSummary,
         rejectDeleted: true,
         ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
+        ...(args.isStillWanted !== undefined
+          ? { beforeCommit: refuseUnless(args.isStillWanted) }
+          : {}),
         ...(args.expectedLiveSha256 !== undefined
           ? { expectedLiveSha256: args.expectedLiveSha256 }
           : {}),
@@ -1143,6 +1159,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               ctx.caller === "agent"
                 ? "Changed by the agent"
                 : `Edited in ${documentAppName[nextDocument.kind]}`,
+            ...(ctx.caller === "agent" ? { isStillWanted: () => isContextActive(ctx) } : {}),
           };
           const isAgents = isAgentBoard(ctx, document.kind);
           const committed = yield* document.kind === "whiteboard"
@@ -1709,6 +1726,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             chatId: ctx.chatId ?? null,
             expectedLiveSha256: latest.sha256,
             checkpointSummary: "Changed by the agent",
+            isStillWanted: () => isContextActive(ctx),
           },
           base,
           ctx.runId ?? null,
@@ -1882,15 +1900,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         fileId,
         checkpoint.checkpointId,
         {
-          beforeCommit: () =>
-            isContextActive(ctx)
-              ? Effect.void
-              : Effect.fail(
-                  new StudioPromotionError({
-                    code: "io_error",
-                    message: "Studio session or scope is no longer active.",
-                  }),
-                ),
+          beforeCommit: refuseUnless(() => isContextActive(ctx)),
           validate: (file, bytes) =>
             validateRestoredBytes(scope, file, bytes).pipe(
               Effect.tap((checked) =>

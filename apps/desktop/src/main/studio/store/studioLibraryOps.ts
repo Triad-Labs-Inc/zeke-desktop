@@ -407,6 +407,9 @@ export const makeLibraryOps = (args: {
         AND (? IS NULL OR latest_version_id = ?)`,
   );
   const deleteFtsStmt = db.prepare("DELETE FROM library_file_search_fts WHERE file_id = ?");
+  const setCreatedRunStmt = db.prepare(
+    "UPDATE library_files SET created_run_id = ? WHERE file_id = ?",
+  );
   const purgeVersionsStmt = db.prepare("DELETE FROM library_file_versions WHERE file_id = ?");
   const purgeFileStmt = db.prepare("DELETE FROM library_files WHERE file_id = ? RETURNING file_id");
   const insertFtsStmt = db.prepare(
@@ -597,6 +600,10 @@ export const makeLibraryOps = (args: {
       input.pinned ? 1 : 0,
       createdAt,
     );
+
+    if (input.versionNumber === 1 && input.runId != null) {
+      setCreatedRunStmt.run(input.runId, input.fileId);
+    }
 
     const existingLatestRow =
       input.preserveExistingLatest === true

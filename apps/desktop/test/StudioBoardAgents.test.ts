@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 import {
   studioMaxBoardRunRecordBytes,
   studioMaxBoardRunRecords,
@@ -66,10 +66,15 @@ import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
  * back what one run changed.
  */
 
-const fetching = vi.spyOn(globalThis, "fetch");
+const fetching = vi.fn<typeof fetch>();
+beforeEach(() => {
+  fetching.mockReset();
+  vi.spyOn(globalThis, "fetch").mockImplementation(fetching);
+});
 afterEach(() => {
-  assert.strictEqual(fetching.mock.calls.length, 0);
+  vi.restoreAllMocks();
   cleanupTempDirs();
+  assert.strictEqual(fetching.mock.calls.length, 0);
 });
 
 const spaceDocId = "0190a8f0-0000-7000-8000-000000000001";
@@ -1031,6 +1036,48 @@ describe("keeping or taking back what a run changed", () => {
         yield* agent.finish();
         assert.isTrue((yield* settle(desk, agent.runId, "discard")).ok);
         assert.deepStrictEqual(yield* desk.board(), later);
+      }),
+    ),
+  );
+
+  it.effect("saves nothing of a run that died just before its change was saved", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        yield* desk.save((ydoc) => moveWhiteboardItems(ydoc, ["a"], 5, 5));
+        const before = yield* desk.board();
+        const { runId, chatId, ask } = yield* desk.startRun();
+        const listed = yield* ask({ operation: "history_list" });
+        if (!listed.ok || listed.operation !== "history_list") throw new Error("not listed");
+        const { checkpointId } = listed.data.checkpoints.at(-1)!;
+        let hasDied = false;
+        const docOps = makeTestDocumentOps(
+          {
+            ...desk.store,
+            // The last thing read before a change is staged and saved.
+            listBoardRunRecords: (...given) => {
+              hasDied = true;
+              return desk.store.listBoardRunRecords(...given);
+            },
+          },
+          yield* StudioDirectories,
+        );
+        const isActive = () => !hasDied;
+        const ctx = { scope: scopeA, chatId, runId, caller: "agent", isActive } as const;
+        const { fileId } = desk;
+        for (const request of [
+          { operation: "history_restore", checkpointId },
+          {
+            operation: "patch",
+            expectedBaseVersionNumber: yield* desk.version(),
+            ops: [{ op: "replace_body", body: { boardOps: [{ op: "add_sticky", text: "x" }] } }],
+          },
+        ]) {
+          hasDied = false;
+          const answer = refusalOf(yield* docOps.execute(ctx, { fileId, ...request }));
+          assert.strictEqual(answer.error, "storage_error");
+          assert.isTrue(hasDied);
+          assert.deepStrictEqual(yield* desk.board(), before);
+        }
       }),
     ),
   );

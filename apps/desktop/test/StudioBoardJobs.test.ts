@@ -404,15 +404,27 @@ describe("how one ended, on the board", () => {
           about(fileId, { job: "slides" }),
         );
         const { documentOps, end } = yield* desk.begins(runId);
-        yield* Effect.promise(() =>
+        const created = yield* Effect.promise(() =>
           documentOps!.execute({ operation: "create", kind: "slides", title: "Plan deck" }),
         );
+        if (!created.ok || created.operation !== "create") throw new Error("not made");
+        // Only the newest version of a file is kept, so its first is gone after this.
+        const { file, version } = created.data;
+        const patched = yield* Effect.promise(() =>
+          documentOps!.execute({
+            operation: "patch",
+            fileId: file.fileId,
+            expectedBaseVersionNumber: version.versionNumber,
+            ops: [{ op: "set_title", title: "Our plan" }],
+          }),
+        );
+        assert.isTrue(patched.ok);
         end({ status: "completed" });
         yield* desk.ends(runId, "completed");
         const [run] = yield* desk.runsOn(fileId);
         assert.deepStrictEqual(
           run!.made.map(({ name }) => name),
-          ["Plan-deck.slides.json"],
+          ["Our plan.slides.json"],
         );
         assert.deepStrictEqual(run!.summary.added, {});
         yield* desk.studio.settleBoardRun({ fileId, runId, action: "keep" });

@@ -357,9 +357,17 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       CREATE INDEX board_run_changes_file_idx ON board_run_changes (file_id, updated_at DESC);
     `);
   },
-  // 8: The private whiteboard a message asked an agent about, and which of its items.
+  // 8: The private whiteboard a message asked an agent about, and which of its items; and the
+  // run that made a file, which its first version names only until later ones replace it.
   (database) => {
-    database.exec("ALTER TABLE messages ADD COLUMN board_json TEXT;");
+    database.exec(`
+      ALTER TABLE messages ADD COLUMN board_json TEXT;
+      ALTER TABLE library_files
+        ADD COLUMN created_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL;
+      CREATE INDEX library_files_created_run_idx
+        ON library_files (created_run_id)
+        WHERE created_run_id IS NOT NULL;
+    `);
   },
 ];
 
@@ -466,6 +474,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "updated_at",
     "deleted_at",
     "project_id",
+    "created_run_id",
   ],
   library_file_versions: [
     "version_id",
@@ -578,7 +587,7 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
     worktree_path: 4,
     worktree_branch: 4,
   },
-  library_files: { project_id: 3 },
+  library_files: { project_id: 3, created_run_id: 8 },
   messages: { board_json: 8 },
   provider_sessions: { work_dir: 5 },
 };
