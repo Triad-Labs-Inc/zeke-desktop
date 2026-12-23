@@ -27,7 +27,11 @@ export {
   simplifyWhiteboardStroke,
   unpackWhiteboardPoints,
 } from "./whiteboardPen.ts";
-export { whiteboardFormatVersionKey, whiteboardRootNames } from "./whiteboardYjsLayout.ts";
+export {
+  whiteboardFormatVersionKey,
+  whiteboardLookKey,
+  whiteboardRootNames,
+} from "./whiteboardYjsLayout.ts";
 export {
   readWhiteboardFromYDoc,
   readWhiteboardItem,

@@ -1,5 +1,5 @@
 import { DocRole } from "@zeke/shared";
-import { docImageFormatVersionOf } from "@zeke/shared/docRules";
+import { docImageFormatVersionOf, type DocKind, isDocKind } from "@zeke/shared/docRules";
 import {
   decodeDocSyncFrame,
   type DocSyncFrame,
@@ -51,7 +51,7 @@ export interface FakeDoc {
   /** The Space it was moved into (`spacesFakes.ts`); none by default. */
   spaceId?: string | null;
   /** Its kind; a prose doc when left out. */
-  kind?: "doc" | "slides" | "sheets";
+  kind?: DocKind;
 }
 
 export interface FakeFolder {
@@ -429,7 +429,7 @@ export const installDocRoutes = (server: FakeServer) => {
       if (method === "POST") {
         const doc = routes.addDoc(workspace.id, user, parsed.title ?? "");
         if (typeof parsed.folderId === "string") doc.folderId = parsed.folderId;
-        if (parsed.kind === "slides" || parsed.kind === "sheets") doc.kind = parsed.kind;
+        if (parsed.kind !== undefined && isDocKind(parsed.kind)) doc.kind = parsed.kind;
         return json(200, docOf(doc, user.id));
       }
       return new Response("Not found", { status: 404 });

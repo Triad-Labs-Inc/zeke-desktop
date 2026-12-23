@@ -1,0 +1,267 @@
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { NewWhiteboardItem } from "@zeke/doc-format/whiteboardEditing";
+import { readWhiteboardFromYDoc } from "@zeke/doc-format/whiteboardEditing";
+import { createRef } from "react";
+import { describe, expect, it, vi } from "vitest";
+import { BoardEditor, type BoardEditorHandle, type BoardStatus } from "../src/BoardEditor.tsx";
+import { boardClipboardType } from "../src/clipboard.ts";
+import type { BoardPictureHost } from "../src/pictures.ts";
+import { toolNames } from "../src/tools.ts";
+import { boardWith, sticky } from "./helpers.ts";
+
+const open = (
+  items: ReadonlyArray<NewWhiteboardItem>,
+  props: Partial<Parameters<typeof BoardEditor>[0]> = {},
+) => {
+  const ydoc = boardWith(items);
+  const ref = createRef<BoardEditorHandle>();
+  const statuses: Array<BoardStatus> = [];
+  const onStatus = (status: BoardStatus) => statuses.push(status);
+  const onCursor = vi.fn<Parameters<typeof BoardEditor>[0]["onCursor"]>();
+  const board = (more: Partial<Parameters<typeof BoardEditor>[0]> = {}) => (
+    <BoardEditor
+      ref={ref}
+      ydoc={ydoc}
+      boardId="board"
+      canEdit
+      theme="light"
+      people={nobody}
+      onCursor={onCursor}
+      onStatus={onStatus}
+      {...props}
+      {...more}
+    />
+  );
+  const view = render(board());
+  return {
+    ydoc,
+    ref,
+    statuses,
+    onCursor,
+    rerender: (more: Partial<Parameters<typeof BoardEditor>[0]>) => view.rerender(board(more)),
+    unmount: view.unmount,
+    items: () => readWhiteboardFromYDoc(ydoc).items,
+    canvas: screen.getByRole("application", { name: "Whiteboard" }),
+    user: userEvent.setup(),
+  };
+};
+const nobody: ReadonlyArray<never> = [];
+
+const three = [
+  sticky("a", 0, 0, { text: "First" }),
+  sticky("b", 200, 0, { text: "Second" }),
+  sticky("c", 0, 300, { text: "Third" }),
+];
+const field = () => screen.getByLabelText<HTMLTextAreaElement>("Text", { selector: "textarea" });
+const list = () => screen.getByRole("listbox", { name: /Items on this board/ });
+
+describe("the tools", () => {
+  it("each have a name and a key", async () => {
+    const { canvas, user } = open([]);
+    act(() => canvas.focus());
+    for (const name of Object.values(toolNames)) {
+      const button = screen.getByRole("button", { name });
+      const key = button.getAttribute("aria-keyshortcuts")!;
+      await user.keyboard(key.toLowerCase());
+      expect(button.getAttribute("aria-pressed")).toBe("true");
+    }
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Select" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+  });
+
+  it("make and fill a sticky from the keyboard alone, and take it back", async () => {
+    const { canvas, user, items } = open([]);
+    act(() => canvas.focus());
+    await user.keyboard("s{Enter}");
+    expect(document.activeElement).toBe(field());
+    await user.keyboard("Buy milk{Tab}and eggs{Escape}");
+    expect(items()).toMatchObject([{ text: "Buy milk" }, { text: "and eggs" }]);
+    expect(document.activeElement).toBe(canvas);
+    await user.keyboard("{Control>}z{/Control}");
+    expect(items()).toMatchObject([{ text: "Buy milk" }, { text: "" }]);
+    await user.keyboard("{Delete}");
+    expect(items()).toHaveLength(1);
+  });
+
+  it("offer a picture only where the host takes them, and place what it stores", async () => {
+    const plain = open([]);
+    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+    plain.unmount();
+    const upload = vi.fn<BoardPictureHost["upload"]>(() =>
+      Promise.resolve({ assetId: "asset-1", width: 800, height: 400 }),
+    );
+    const pictures = { resolve: () => Promise.reject(new Error("gone")), upload };
+    const { items, user } = open([], { pictures });
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: /Picture/ }));
+    const file = new File(["x"], "a.png", { type: "image/png" });
+    await user.upload(screen.getByLabelText("Picture", { selector: "input" }), file);
+    await waitFor(() => expect(items()).toHaveLength(1));
+    expect(items()[0]).toMatchObject({
+      type: "picture",
+      assetId: "asset-1",
+      box: [-240, -120, 480, 240],
+    });
+  });
+
+  it("show the selection's bar, and colour and delete from it", async () => {
+    const { canvas, user, items } = open(three);
+    act(() => canvas.focus());
+    await user.keyboard("{Control>}a{/Control}");
+    const bar = screen.getByRole("toolbar", { name: "Selection" });
+    await user.click(within(bar).getByRole("button", { name: "Pink" }));
+    expect(items().map((item) => "color" in item && item.color)).toEqual(["pink", "pink", "pink"]);
+    await user.click(within(bar).getByRole("button", { name: "Delete" }));
+    expect(items()).toEqual([]);
+    expect(screen.queryByRole("toolbar", { name: "Selection" })).toBeNull();
+  });
+});
+
+describe("the list of items", () => {
+  it("goes through the board in reading order, says each, and opens its text", async () => {
+    const { user, items } = open(three);
+    act(() => list().focus());
+    const current = () => document.getElementById(list().getAttribute("aria-activedescendant")!)!;
+    expect(current().textContent).toBe("Sticky, First");
+    expect(current().getAttribute("aria-setsize")).toBe("3");
+    await user.keyboard("{ArrowDown}");
+    expect(current().textContent).toBe("Sticky, Second");
+    expect(current().getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("Sticky, Second, selected")).toBeTruthy();
+    await user.keyboard("{End}");
+    expect(current().textContent).toBe("Sticky, Third");
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(field());
+    await user.keyboard("!{Escape}");
+    expect(items()[2]).toMatchObject({ text: "Third!" });
+    expect(document.activeElement).toBe(list());
+  });
+
+  it("starts from the first item when the one last visited is gone", async () => {
+    const { canvas, user, ydoc } = open(three);
+    act(() => list().focus());
+    await user.keyboard("{End}");
+    act(() => canvas.focus());
+    act(() => ydoc.getMap("items").delete("c"));
+    act(() => list().focus());
+    expect(screen.getByRole("option", { selected: true }).textContent).toBe("Sticky, First");
+  });
+
+  it("keeps few items in the page, however many there are", () => {
+    open(Array.from({ length: 2_000 }, (_, index) => sticky(`s${index}`, index * 200, 0)));
+    act(() => list().focus());
+    fireEvent.keyDown(list(), { key: "End" });
+    expect(screen.getAllByRole("option").length).toBeLessThan(15);
+    expect(screen.getAllByRole("option").at(-1)!.getAttribute("aria-posinset")).toBe("2000");
+  });
+});
+
+describe("the host's side", () => {
+  it("hears the look, the zoom and how full the board is, and sets the look", () => {
+    const { statuses, ref, unmount, onCursor } = open(three);
+    expect(statuses.at(-1)).toMatchObject({
+      look: "clean",
+      itemCount: 3,
+      canEdit: true,
+      fullness: { level: "roomy" },
+    });
+    act(() => ref.current!.setLook("sketchy"));
+    expect(statuses.at(-1)).toMatchObject({ look: "sketchy" });
+    expect(ref.current!.showPerson("nobody")).toBe(false);
+    act(() => {
+      fireEvent.pointerMove(screen.getByRole("application"), { clientX: 5, clientY: 5 });
+    });
+    unmount();
+    expect(onCursor).toHaveBeenLastCalledWith(null);
+  });
+
+  it("can select, delete, undo and redo as the app's menu does", () => {
+    const { ref, items } = open(three);
+    act(() => ref.current!.selectAll());
+    act(() => ref.current!.deleteSelected());
+    expect(items()).toEqual([]);
+    act(() => ref.current!.undo());
+    expect(items()).toHaveLength(3);
+    act(() => ref.current!.redo());
+    expect(items()).toEqual([]);
+  });
+
+  it("leaves the app's Back and Forward keys alone, and orders items with the bare ones", () => {
+    const { canvas, ref, items } = open(three);
+    act(() => canvas.focus());
+    act(() => ref.current!.selectAll());
+    for (const key of ["[", "]", "t", "k", ","]) {
+      expect(fireEvent.keyDown(canvas, { key, metaKey: true })).toBe(true);
+    }
+    act(() => list().focus());
+    fireEvent.keyDown(list(), { key: "Home" });
+    expect(fireEvent.keyDown(list(), { key: "]" })).toBe(false);
+    expect(items().map(({ id }) => id)).toEqual(["b", "c", "a"]);
+    expect(fireEvent.keyDown(list(), { key: "[" })).toBe(false);
+    expect(items().map(({ id }) => id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("writes a step of the arrow keys still waiting when the window closes", () => {
+    const { canvas, ref, items } = open([sticky("a", 0, 0)]);
+    act(() => canvas.focus());
+    act(() => ref.current!.selectAll());
+    fireEvent.keyDown(canvas, { key: "ArrowRight" });
+    expect(items()).toMatchObject([{ box: [0, 0, 100, 100] }]);
+    fireEvent(window, new Event("pagehide"));
+    expect(items()).toMatchObject([{ box: [4, 0, 100, 100] }]);
+  });
+
+  it("closes the text and hides the tools when the person may no longer edit", async () => {
+    const { canvas, user, rerender, items } = open(three);
+    act(() => canvas.focus());
+    await user.keyboard("{Control>}a{/Control}{Escape}s{Enter}Half");
+    rerender({ canEdit: false });
+    expect(field().hidden).toBe(true);
+    expect(screen.queryByRole("toolbar", { name: "Tools" })).toBeNull();
+    expect(items()).toHaveLength(4);
+    act(() => canvas.focus());
+    await user.keyboard("{Control>}a{/Control}{Delete}s{Enter}");
+    expect(items()).toHaveLength(4);
+  });
+});
+
+const clipboard = (data: Readonly<Record<string, string>>, files: ReadonlyArray<File> = []) => {
+  const kept = new Map(Object.entries(data));
+  return {
+    files,
+    getData: (type: string) => kept.get(type) ?? "",
+    setData: (type: string, value: string) => void kept.set(type, value),
+  };
+};
+
+describe("the clipboard", () => {
+  it("carries items between boards, and plain words from anywhere", () => {
+    const { canvas, items } = open(three);
+    act(() => canvas.focus());
+    fireEvent.keyDown(canvas, { key: "a", ctrlKey: true });
+    const data = clipboard({});
+    fireEvent.cut(canvas, { clipboardData: data });
+    expect(items()).toEqual([]);
+    expect(data.getData("text/plain")).toBe("First\n\nSecond\n\nThird");
+    expect(data.getData(boardClipboardType)).not.toBe("");
+    fireEvent.paste(canvas, { clipboardData: data });
+    expect(items().map((item) => "text" in item && item.text)).toEqual([
+      "First",
+      "Second",
+      "Third",
+    ]);
+    fireEvent.paste(canvas, { clipboardData: clipboard({ "text/plain": "Hello" }) });
+    expect(items().at(-1)).toMatchObject({ type: "sticky", text: "Hello" });
+  });
+
+  it("is the text field's own while someone types", async () => {
+    const { canvas, user, items } = open([]);
+    act(() => canvas.focus());
+    await user.keyboard("s{Enter}");
+    fireEvent.paste(field(), { clipboardData: clipboard({ "text/plain": "Hello" }) });
+    expect(items()).toHaveLength(1);
+  });
+});

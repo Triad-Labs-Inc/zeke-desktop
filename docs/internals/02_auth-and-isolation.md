@@ -111,9 +111,10 @@ trusted.
   channel itself, and every reason to show nothing is one identical locked answer: a reason would
   tell a board's reader that a private doc or message exists. A deck's card is its title only: the
   deck's searchable text includes its speaker notes, which a card must never show.
-- A client names the kinds it can open (`?kinds=`, `parseDocKinds`; both desktop's
-  `apps/desktop/src/main/serverApi/docKindsRoutes.ts` and mobile's
-  `apps/mobile/src/lib/docKindsRoutes.ts` now request `doc`, `slides`, and `sheets`). Without it —
+- A client names the kinds it can open (`?kinds=`, `parseDocKinds`): desktop every kind
+  (`apps/desktop/src/desktopDocKinds.ts`), mobile all but whiteboards
+  (`apps/mobile/src/lib/docKindsRoutes.ts`). A server that does not know a kind refuses the whole
+  request, so the server must be live before a desktop build that asks for a new one. Without it —
   older desktop and mobile builds — lists, search, open-by-id (every doc route), and the doc room's
   connect answer prose docs only, and any other kind is the same not-found as a doc they cannot see.
   A prose doc in a Space lists as shared there, and its "Make private" works as before. The Inbox's

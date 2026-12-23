@@ -25,6 +25,7 @@ import { DocPage, DocsHome } from "./doc-page.tsx";
 import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
 import { DeckPage } from "./deck-page.tsx";
+import { WhiteboardPage } from "./whiteboard-page.tsx";
 import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
 import { useDocOpenedReport } from "../lib/useAnalyticsReports.ts";
 import { SpaceHome } from "./space-home.tsx";
@@ -490,21 +491,12 @@ function DocEditorFor({
           shareSources={shareSources}
         />
       );
+    case "whiteboard":
+      return <WhiteboardPage entry={entry} docs={docs} docId={docId} notices={notices} />;
     case "waiting":
       return (
         <main aria-label="Opening" className="flex min-w-0 flex-1 flex-col bg-background">
           <DocsSidebarToggleBar />
-        </main>
-      );
-    case "none":
-      return (
-        <main
-          aria-label="Can't open this document"
-          className="flex min-w-0 flex-1 items-center justify-center bg-background px-6"
-        >
-          <p className="text-sm/5 text-muted-foreground">
-            This version of Zeke can't open this document.
-          </p>
         </main>
       );
   }

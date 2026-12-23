@@ -11,14 +11,12 @@ import type { DocsController } from "./useDocs.ts";
  * - `doc`: the prose editor (`doc-page.tsx`).
  * - `sheets`: the Sheets grid over the workbook (`sheet-page.tsx`).
  * - `slides`: the Slides editor over the deck (`deck-page.tsx`).
+ * - `whiteboard`: the canvas over the board (`whiteboard-page.tsx`).
  * - `waiting`: the kind is not known yet (the list has not come from the
  *   server and this window did not create the doc): nothing opens until
  *   it is, so a workbook is never opened by the prose editor.
- * - `none`: a kind this build has no editor for. The server lists only
- *   the kinds this build asks for (`desktopDocKinds.ts`), so only a copy
- *   kept from elsewhere could name one; it is never opened as prose.
  */
-export type DocEditor = "doc" | "sheets" | "slides" | "waiting" | "none";
+export type DocEditor = "doc" | "sheets" | "slides" | "whiteboard" | "waiting";
 
 /**
  * How far the docs list can be trusted to hold a doc:
@@ -56,9 +54,9 @@ export function docEditorOf(kind: DocKind | undefined, list: DocListStanding): D
     case "slides":
       return "slides";
     case "whiteboard":
-      return "none";
+      return "whiteboard";
   }
-  // A new kind fails to compile here until it has an editor, or says it has none.
+  // A new kind fails to compile here until it has an editor.
   return kind satisfies never;
 }
 

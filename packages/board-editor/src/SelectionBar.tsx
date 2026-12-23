@@ -1,0 +1,127 @@
+import type { Ref } from "react";
+import type { BoardController, BoardSnapshot } from "./boardController.ts";
+import type { BoardThemeName } from "./boardTheme.ts";
+import { ColorButton } from "./ColorButton.tsx";
+import { DeleteIcon, LargerIcon, SmallerIcon, ToBackIcon, ToFrontIcon } from "./icons.tsx";
+import { fillColors, fontSizes, lineColors } from "./tools.ts";
+
+/** The small bar over the selection. The board places it (`placeSelectionBar`). */
+export function SelectionBar({
+  ref,
+  controller,
+  snapshot,
+  theme,
+  onUsed,
+}: {
+  readonly ref: Ref<HTMLDivElement>;
+  readonly controller: BoardController;
+  readonly snapshot: BoardSnapshot;
+  readonly theme: BoardThemeName;
+  readonly onUsed: () => void;
+}) {
+  const { selection } = snapshot;
+  if (selection === null) return null;
+  const { colors, fontSize } = selection;
+  const actions = [
+    {
+      name: "Bring to front",
+      icon: <ToFrontIcon />,
+      run: () => controller.reorderSelected("front"),
+    },
+    { name: "Send to back", icon: <ToBackIcon />, run: () => controller.reorderSelected("back") },
+    { name: "Delete", icon: <DeleteIcon />, run: () => controller.deleteSelected() },
+  ];
+  return (
+    <div
+      ref={ref}
+      className="zeke-board-selection-bar"
+      role="toolbar"
+      aria-label="Selection"
+      data-board-popup=""
+      // The text field stays open while its item's colour changes.
+      onPointerDown={(event) => event.preventDefault()}
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      {colors !== null && (
+        <>
+          {(colors === "fills" ? fillColors : lineColors).map((color) => (
+            <ColorButton
+              key={color}
+              color={color}
+              kind={colors}
+              theme={theme}
+              isChosen={selection.color === color}
+              onChoose={() => controller.colorSelected(color)}
+              onUsed={onUsed}
+            />
+          ))}
+          <span className="zeke-board-divider" />
+        </>
+      )}
+      {selection.hasText && (
+        <>
+          <button
+            type="button"
+            className="zeke-board-action"
+            aria-label="Smaller text"
+            title="Smaller text"
+            disabled={fontSize === null || fontSize <= fontSizes[0]!}
+            onClick={() => controller.stepFontSize(-1)}
+          >
+            <SmallerIcon />
+          </button>
+          <span className="zeke-board-size">{fontSize ?? "–"}</span>
+          <button
+            type="button"
+            className="zeke-board-action"
+            aria-label="Larger text"
+            title="Larger text"
+            disabled={fontSize === null || fontSize >= fontSizes.at(-1)!}
+            onClick={() => controller.stepFontSize(1)}
+          >
+            <LargerIcon />
+          </button>
+          <span className="zeke-board-divider" />
+        </>
+      )}
+      {actions.map(({ name, icon, run }) => (
+        <button
+          key={name}
+          type="button"
+          className="zeke-board-action"
+          aria-label={name}
+          title={name}
+          onClick={(event) => {
+            run();
+            if (event.detail > 0) onUsed();
+          }}
+        >
+          {icon}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const edgeRoom = 10;
+const overSelection = 14;
+
+/**
+ * Puts the bar over the middle of the selection, or under it when there is
+ * no room above, always whole within the board.
+ */
+export const placeSelectionBar = (bar: HTMLElement, controller: BoardController): void => {
+  const { view, size } = controller;
+  const bounds = controller.model.boundsOf(controller.selected);
+  if (bounds === null) return;
+  const half = bar.offsetWidth / 2;
+  const { offsetHeight: height } = bar;
+  const middle = ((bounds.left + bounds.right) / 2 - view.x) * view.zoom;
+  const top = (bounds.top - view.y) * view.zoom;
+  const bottom = (bounds.bottom - view.y) * view.zoom;
+  const lowest = size.height - height - 84;
+  const above = top - overSelection - height;
+  const y = above >= edgeRoom ? above : bottom + overSelection;
+  const x = Math.max(half + edgeRoom, Math.min(size.width - half - edgeRoom, middle)) - half;
+  bar.style.transform = `translate(${Math.round(x)}px, ${Math.round(Math.max(edgeRoom, Math.min(lowest, y)))}px)`;
+};

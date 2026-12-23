@@ -245,7 +245,7 @@ function CommentsButton({
 }
 
 /** "You can view" or "You can comment", for who may not edit. */
-function RoleChip({ chip }: { chip: "view" | "comment" | null }) {
+export function RoleChip({ chip }: { chip: "view" | "comment" | null }) {
   if (chip === null) {
     return null;
   }

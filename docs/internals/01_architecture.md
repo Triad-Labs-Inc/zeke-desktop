@@ -104,6 +104,18 @@ person looking (see [02_auth-and-isolation.md](02_auth-and-isolation.md)), and s
 board's search copy. A realistic board fits 5,757 items in `docMaxEncodedBytes`
 (`whiteboardReading.test.ts`).
 
+`packages/board-editor` draws and edits a board and knows only its `Y.Doc` and what its host hands it
+(`BoardEditorProps`). Decisions that are easy to undo by accident:
+
+- The end of someone's drag and the edit it leads to travel apart and arrive in either order.
+  `remotePeople.ts` holds the item where it was let go until the edit is here, and shows no drag on top
+  of an edit that has landed. Dropping either half makes items move twice or jump back.
+- The board's look is written outside undo: it is everyone's, and has a visible switch.
+- Undoing a delete completes the restored item (`BoardEdits`): Yjs leaves out an entry someone else
+  changed at that moment, and an item without its box never shows.
+- Text is drawn on a canvas and typed in a `<textarea>` over it. `textWrap.ts` therefore follows
+  Chromium's line breaking, not a rule of our own.
+
 The one owner-approved local-only exception is **Agentic Studio** state in the desktop app.
 Private Studio chats, runs, approvals, provider session references, and the scoped private file
 library (`library_files`, `library_file_versions`, `library_file_search_fts`) live in an
@@ -168,6 +180,7 @@ Beta/RC packages and packages whose internals we couple to must stay pinned to e
 upgraded deliberately: `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`,
 `better-auth`, `@better-auth/*`, `pdfjs-dist` (whose text-layer CSS is copied into
 `apps/desktop/src/renderer/styles.css`), `yjs`, `y-protocols`, `lib0`, `@tiptap/*`,
-`@ironcalc/wasm-xlsx`, `pptxgenjs`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and
-`expo-share-intent`. Local pnpm patches (`patches/` via `pnpm-workspace.yaml`) currently apply to
+`@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand` and `@fontsource-variable/shantell-sans`
+(another version could redraw every saved stroke, or make text outgrow its stored box),
+`@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and `expo-share-intent`. Local pnpm patches (`patches/` via `pnpm-workspace.yaml`) currently apply to
 `pptxgenjs` and `react-native-webview`.

@@ -15,9 +15,9 @@ import { Effect, Exit, Queue, Result } from "effect";
 import type { DocsAnswer, SavedDocCopy } from "../../docsIpc.ts";
 import { describeFailure } from "../accounts/accountSessions.ts";
 import type { ServerApi } from "../ServerApi.ts";
-import { keepDeckRescuePictures, picturesNotKeptNotice } from "./deckRescuePictures.ts";
 import { docNotices } from "./docNotices.ts";
 import type { DocSocket } from "./DocSocket.ts";
+import { keepRescuePictures, picturesNotKeptNotice } from "./rescuePictures.ts";
 
 /**
  * "Save as a new private doc" (`DocSync.saveUnsentDocCopy`), over this
@@ -89,9 +89,9 @@ const uploadDocState = (
 
 /**
  * Creates a new private doc titled "`title` (copy)" in the workspace and
- * uploads `bytes` (one Yjs update) as its content. A deck's pictures held
- * on this computer go with it as the copy's own images
- * (`deckRescuePictures.ts`). Answers the new doc, with a sentence when
+ * uploads `bytes` (one Yjs update) as its content. A deck's or
+ * whiteboard's pictures held on this computer go with it as the copy's own
+ * images (`rescuePictures.ts`). Answers the new doc, with a sentence when
  * some pictures could not be kept, or a calm sentence; a doc that could
  * not be filled is deleted again, its images with it.
  */
@@ -141,23 +141,20 @@ export const saveRescueCopy = (options: {
     // An empty copy helps nobody; the edits stay here for another try.
     const deleteCopy = server.deleteDoc(token, workspaceId, copy.id).pipe(Effect.ignore);
     return yield* Effect.gen(function* () {
-      // Only a deck's pictures for now: a prose doc's copy names the old doc's images.
-      const pictures =
-        options.kind === "slides"
-          ? yield* keepDeckRescuePictures({
-              bytes,
-              keptImage: options.keptImage,
-              upload: (image) =>
-                server.uploadDocImage(token, workspaceId, copy.id, image).pipe(
-                  Effect.map((uploaded) => uploaded.image.id),
-                  Effect.catch((failure) =>
-                    Effect.logWarning(
-                      `Keeping a picture in a deck's copy failed: ${describeFailure(failure)}`,
-                    ).pipe(Effect.as(undefined)),
-                  ),
-                ),
-            })
-          : { bytes, notKept: 0 };
+      const pictures = yield* keepRescuePictures({
+        kind: options.kind,
+        bytes,
+        keptImage: options.keptImage,
+        upload: (image) =>
+          server.uploadDocImage(token, workspaceId, copy.id, image).pipe(
+            Effect.map((uploaded) => uploaded.image.id),
+            Effect.catch((failure) =>
+              Effect.logWarning(
+                `Keeping a picture in a doc's copy failed: ${describeFailure(failure)}`,
+              ).pipe(Effect.as(undefined)),
+            ),
+          ),
+      });
       if (isRescueCopyTooLarge(pictures.bytes)) {
         yield* deleteCopy;
         return { status: "error", message: docSyncNoticesOf(options.kind).copyTooLarge } as const;

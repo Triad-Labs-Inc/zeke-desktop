@@ -43,6 +43,7 @@ import type {
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { DeckIpcChannel, type DeckZekeApi } from "./deckIpc.ts";
+import { EditMenuIpcChannel, type EditMenuZekeApi } from "./editMenuIpc.ts";
 import { DocsIpcChannel, type DocsZekeApi } from "./docsIpc.ts";
 import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
 import { SearchIpcChannel, type SearchZekeApi } from "./searchIpc.ts";
@@ -328,6 +329,7 @@ export const IpcChannel = {
   ...StudioPrivateCopyIpcChannel,
   ...WorkbookIpcChannel,
   ...DeckIpcChannel,
+  ...EditMenuIpcChannel,
 } as const;
 
 /**
@@ -733,6 +735,7 @@ export interface ZekeApi
     StudioPrivateCopyZekeApi,
     SlidesPresenterZekeApi,
     WorkbookZekeApi,
+    EditMenuZekeApi,
     DeckZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */

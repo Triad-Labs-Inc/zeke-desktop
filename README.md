@@ -13,6 +13,7 @@ Read [AGENTS.md](AGENTS.md) and [docs/README.md](docs/README.md) before changing
 - `packages/shared` — Effect `Schema` wire contracts and pure Effect-free helpers (`lowercase` filenames) safe for the desktop renderer and mobile bundles.
 - `packages/doc-format` — Effect-free, ES2022 shared Yjs + Tiptap document format for prose docs, decks (Slides), and workbooks (Sheets).
 - `packages/doc-editor` — Effect-free shared Tiptap prose editor UI mounted in the desktop window and the mobile WebView.
+- `packages/board-editor` — Effect-free whiteboard canvas and tools, mounted by a host that syncs the document.
 - `packages/doc-sync` — Effect-free, ES2022 Yjs binary sync state machine shared by desktop and mobile.
 - `alchemy.run.ts` — Alchemy Stack declaring all cloud resources.
 
