@@ -81,8 +81,8 @@
   newer app's format makes the open board read-only: this app never writes over it.
 - **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`
   ([studioBoardOps.ts](../../packages/doc-format/src/studioBoardOps.ts)) applies to the board as it
-  is now, and is refused only when an item it changes is not as that chat last saw it, so the person
-  and several agents never turn each other's saves away. Agents never get or send the file itself,
+  is now, and is refused only when an item it changes, or the title it renames, is not as that chat
+  last saw it, so the person and several agents never turn each other's saves away. Agents never get or send the file itself,
   so a card's target and `frozen` content stay out of their reach
   ([studioBoardAgents.ts](../../apps/desktop/src/main/studio/studioBoardAgents.ts)). A Space's board
   has no agent path.
