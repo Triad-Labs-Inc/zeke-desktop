@@ -5,6 +5,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { isCommentId } from "../../src/lib/docEditorBridge.ts";
 import { type DocKindState, docRouteOf } from "../../src/lib/docScreenModel.ts";
 import { mobileAnalytics } from "../../src/platform/analytics.ts";
+import { BoardEditorView } from "../../src/screens/BoardEditorView.tsx";
 import { type DocCommentFocus, DocEditorView } from "../../src/screens/DocEditorView.tsx";
 import { SheetsEditorView } from "../../src/screens/SheetsEditorView.tsx";
 import { SlidesEditorView } from "../../src/screens/SlidesEditorView.tsx";
@@ -18,12 +19,13 @@ import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { SmallButton } from "../../src/ui/SmallButton.tsx";
 
 /**
- * A doc, deck or workbook of the workspace the person is in. The root
+ * A doc, deck, workbook or whiteboard of the workspace the person is in. The root
  * layout's guard keeps this route to a signed-in person inside a workspace
  * (`j1Router.ts`). Its kind comes from the docs list at once, else from
  * what the phone kept of it, else from the server (a link opened cold,
  * an Inbox item, a search hit); a prose doc opens in `DocEditorView`, a
- * deck in `SlidesEditorView`, a workbook in `SheetsEditorView`. One whose
+ * deck in `SlidesEditorView`, a workbook in `SheetsEditorView`, a whiteboard
+ * in `BoardEditorView`. One whose
  * kind cannot be read now is never opened as a prose doc on a guess: the
  * prose editor would write its own content into a deck's copy.
  *
@@ -109,15 +111,12 @@ export default function DocScreen() {
   if (kind === "doc") {
     return <DocEditorView key={docId} docId={docId} commentFocus={commentFocus} />;
   }
+  if (kind === "whiteboard") {
+    return <BoardEditorView key={docId} docId={docId} />;
+  }
   return (
     <KindUnknown
-      problem={
-        kind === "whiteboard"
-          ? "This version of Zeke can't open this document."
-          : asked.status === "failed"
-            ? asked.problem
-            : null
-      }
+      problem={asked.status === "failed" ? asked.problem : null}
       onRetry={() => setAttempt((count) => count + 1)}
     />
   );

@@ -238,7 +238,7 @@ describe("pins and saved items on the wire", () => {
     await api.searchWorkspace("t", workspaceId, { channelId, pinned: true });
     const asked = requests.map(({ method, url }) => `${method} ${url}`);
     expect(asked.pop()).toBe(
-      `GET ${served(workspaceSearchPath(workspaceId, { channelId, pinned: true }))}&kinds=doc,slides,sheets`,
+      `GET ${served(workspaceSearchPath(workspaceId, { channelId, pinned: true }))}&kinds=doc,slides,sheets,whiteboard`,
     );
     expect(asked).toEqual([
       `GET ${served(channelPinsPath(workspaceId, channelId, { limit: 100, cursor: "a~b" }))}`,

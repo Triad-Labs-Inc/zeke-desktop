@@ -66,6 +66,7 @@ export { default as Search } from "lucide-react-native/icons/search";
 export { default as Share } from "lucide-react-native/icons/share";
 export { default as SquarePen } from "lucide-react-native/icons/square-pen";
 export { default as Star } from "lucide-react-native/icons/star";
+export { default as StickyNote } from "lucide-react-native/icons/sticky-note";
 export { default as Strikethrough } from "lucide-react-native/icons/strikethrough";
 export { default as Table2 } from "lucide-react-native/icons/table-2";
 export { default as Trash2 } from "lucide-react-native/icons/trash-2";

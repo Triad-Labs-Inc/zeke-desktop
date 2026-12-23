@@ -109,3 +109,23 @@ describe("the others' cursors", () => {
     expect(cursors.size).toBe(docMaxCursorConnections);
   });
 });
+
+describe("someone else on a whiteboard", () => {
+  it("is followed as they move and drag, and is the same while they rest", () => {
+    const at = (x: number, dx: number | null = null) => ({
+      ...cursor("c1", null),
+      board: {
+        pointer: { x, y: 0 },
+        itemIds: ["a"],
+        drag: dx === null ? null : { dx, dy: 0 },
+        stroke: null,
+      },
+    });
+    const first = withCursor(noCursors, at(1));
+    expect(first.get("c1")?.board?.pointer).toEqual({ x: 1, y: 0 });
+    expect(withCursor(first, at(1))).toBe(first);
+    expect(withCursor(first, at(2)).get("c1")?.board?.pointer).toEqual({ x: 2, y: 0 });
+    expect(withCursor(first, at(1, 5)).get("c1")?.board?.drag).toEqual({ dx: 5, dy: 0 });
+    expect(withCursor(first, cursor("c1", null)).size).toBe(0);
+  });
+});

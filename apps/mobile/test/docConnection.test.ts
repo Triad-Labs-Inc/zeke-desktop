@@ -148,7 +148,7 @@ describe("doc WebSocket transport", () => {
     });
     expect(native.made).toEqual([
       {
-        url: `wss://work.zeke.so/api/workspaces/${acmeWorkspace.id}/docs/${docId}/live?kinds=doc,slides,sheets`,
+        url: `wss://work.zeke.so/api/workspaces/${acmeWorkspace.id}/docs/${docId}/live?kinds=doc,slides,sheets,whiteboard`,
         options: { headers: { Authorization: `Bearer ${token}`, "X-Zeke-Client": "mobile" } },
         socket: expect.objectContaining({ binaryType: "arraybuffer" }) as unknown,
       },

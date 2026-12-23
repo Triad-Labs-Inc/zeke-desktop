@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import type { DocKind } from "@zeke/shared/docRules";
+import { type DocKind, docKindNounOf } from "@zeke/shared/docRules";
 import { useState } from "react";
 import {
   deleteDocWords,
@@ -91,12 +91,7 @@ export const useDocActions = () => {
 
   const renameDoc = (doc: Doc) => {
     askForText({
-      title:
-        doc.kind === "slides"
-          ? "Rename deck"
-          : doc.kind === "sheets"
-            ? "Rename sheet"
-            : "Rename doc",
+      title: `Rename ${docKindNounOf(doc.kind)}`,
       value: doc.title,
       submitLabel: "Rename",
       onSubmit: (title) => {
@@ -109,12 +104,7 @@ export const useDocActions = () => {
     const words = deleteDocWords(doc);
     confirmDestructive({
       ...words,
-      confirmLabel:
-        doc.kind === "slides"
-          ? "Delete deck"
-          : doc.kind === "sheets"
-            ? "Delete sheet"
-            : "Delete doc",
+      confirmLabel: `Delete ${docKindNounOf(doc.kind)}`,
       onConfirm: () => {
         void report(actions.deleteDoc(doc.id));
       },
