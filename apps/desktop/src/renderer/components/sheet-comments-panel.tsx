@@ -206,6 +206,7 @@ function NewSheetComment({
       <CommentComposerCore
         you={you}
         people={people}
+        kept={comments.drafts.newComment}
         onSend={(value) =>
           comments.createComment(
             {

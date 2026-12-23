@@ -5,6 +5,7 @@ import path from "node:path";
 import semver from "semver";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { nonEmptyEnvValue, resolveConfigDir } from "../providerEnv.ts";
+import { antigravityInstallCommand } from "../../studio/providerSetup.ts";
 import { buildProviderChildEnv, hashAccountFingerprint, isRecord } from "./adapterUtils.ts";
 import {
   antigravityModelProbeTimeoutMillis,
@@ -486,7 +487,7 @@ export const makeAntigravityCliSpec = (
   provider: "antigravity",
   binaryName: "agy",
   minimumVersion: "1.5.1",
-  installCommand: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
+  installCommand: antigravityInstallCommand,
   authCommand: "agy login",
   configDirEnvKey: "ANTIGRAVITY_HOME",
   fallbackModels: ["gemini-3.1-pro", "gemini-3-flash"],

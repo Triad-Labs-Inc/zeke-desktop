@@ -1,11 +1,18 @@
 import type { StudioLibraryFile, StudioLibraryFileFilter, StudioScope } from "@zeke/shared";
-import type {
-  StudioDocumentKind,
-  StudioDocumentPatchRequest,
+import { docImageContentTypeOf, docImageKindOf } from "@zeke/shared/docImageRules";
+import {
+  extractStudioBoardBodyFromEnvelope,
+  studioBoardExtension,
+} from "@zeke/shared/studioBoards";
+import {
+  type StudioDocumentKind,
+  type StudioDocumentPatchRequest,
+  studioMaxDocumentTitleLength,
 } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
+import { dataUrlOf } from "./studioDocEditing.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
 import { upsertRunFile } from "./studioPatches.ts";
 import { pendingDocSaveInFlight } from "./studioWorkspaceSwitch.ts";
@@ -37,6 +44,8 @@ export const mapUiFilterToStoreFilter = (filter: StudioFilesUiFilter): StudioLib
       return "markdown";
     case "slides":
       return "presentation";
+    case "whiteboards":
+      return "whiteboard";
     case "sheets":
       return "spreadsheet";
     case "images":
@@ -73,6 +82,8 @@ export const matchesUiFileFilter = (
       return kind === "markdown" || kind === "text" || docExtensions.has(ext);
     case "slides":
       return kind === "presentation";
+    case "whiteboards":
+      return kind === "whiteboard";
     case "sheets":
       return kind === "spreadsheet" || kind === "csv";
     case "images":
@@ -110,6 +121,14 @@ const untitledTitleOf: Readonly<Record<StudioDocumentKind, string>> = {
   doc: "Untitled",
   slides: "Untitled deck",
   sheets: "Untitled sheet",
+  whiteboard: "Untitled whiteboard",
+};
+
+const nounOf: Readonly<Record<StudioDocumentKind, string>> = {
+  doc: "doc",
+  slides: "deck",
+  sheets: "sheet",
+  whiteboard: "whiteboard",
 };
 
 export const createStudioPreviewAndSearchActions = (
@@ -128,6 +147,10 @@ export const createStudioPreviewAndSearchActions = (
     | "dismissPreviewDisclosure"
     | "importSlidesImage"
     | "importDocImage"
+    | "reportUnsaved"
+    | "readBoardPicture"
+    | "readLatestBoard"
+    | "duplicateBoard"
     | "createPrivateDoc"
     | "importLibraryFiles"
     | "deleteLibraryFile"
@@ -939,30 +962,107 @@ export const createStudioPreviewAndSearchActions = (
         }
       },
 
-      importSlidesImage: async (request) => {
+      importSlidesImage: async (request, docScope) => {
         const api = getApi();
-        const state = get();
-        if (api === undefined || state.scope === null) {
+        if (api === undefined || docScope === undefined) {
           return {
             ok: false,
             error: "not_signed_in",
             message: "Studio is not ready to add pictures right now.",
           };
         }
-        return api.importStudioSlidesImage({ ...request, expectedScope: state.scope });
+        return api.importStudioSlidesImage({ ...request, expectedScope: docScope });
       },
 
-      importDocImage: async (request) => {
+      readBoardPicture: async (libraryFileId, docScope) => {
+        const answer = await getApi()?.readStudioDocImage({
+          libraryFileId,
+          expectedScope: docScope,
+        });
+        const bytes = answer?.ok === true ? answer.data : null;
+        const kind = bytes === null ? null : docImageKindOf(bytes);
+        if (bytes === null || kind === null) {
+          throw new Error("The picture could not be read.");
+        }
+        return dataUrlOf(docImageContentTypeOf(kind), bytes);
+      },
+
+      reportUnsaved: (title, docScope) => {
+        if (sameStudioScope(get().scope, docScope)) {
+          set({
+            actionError: `Your last changes to “${title}” were not saved, because a newer version of Zeke saved it. Update Zeke to edit it.`,
+          });
+        }
+      },
+
+      readLatestBoard: async (fileId, docScope) => {
+        const answer = await getApi()
+          ?.readStudioDocument({ fileId, expectedScope: docScope })
+          .catch(() => undefined);
+        if (answer?.ok !== true) {
+          return null;
+        }
+        const { document, version } = answer.data;
+        const body = extractStudioBoardBodyFromEnvelope(document);
+        return body === null
+          ? null
+          : {
+              versionNumber: version.versionNumber,
+              title: document.title,
+              body,
+              assets: document.assets,
+            };
+      },
+
+      duplicateBoard: async (title, { body, assets }) => {
+        const failed = "Could not duplicate this whiteboard. Try again in a moment.";
         const api = getApi();
-        const state = get();
-        if (api === undefined || state.scope === null) {
+        const { scope, scopeGeneration } = get();
+        if (api === undefined || scope === null) {
+          return failed;
+        }
+        const suffix = " (copy)";
+        const name = `${title.slice(0, studioMaxDocumentTitleLength - suffix.length)}${suffix}`;
+        const answer = await api
+          .createStudioDocument({
+            kind: "whiteboard",
+            title: name,
+            // The library shows the file's name: as it is written, where a file can have it.
+            ...(/^[\w ()'-]{1,80}$/.test(name)
+              ? { relativePath: `${name}${studioBoardExtension}` }
+              : {}),
+            initialBody: body,
+            initialAssets: assets,
+            expectedScope: scope,
+          })
+          .catch(() => undefined);
+        if (get().scopeGeneration !== scopeGeneration) {
+          return null;
+        }
+        if (answer?.ok !== true) {
+          return answer?.message ?? failed;
+        }
+        const { file, version } = answer.data;
+        set((prev) => ({
+          libraryFiles: prev.libraryFiles.some((entry) => entry.fileId === file.fileId)
+            ? prev.libraryFiles
+            : [file, ...prev.libraryFiles],
+          fileVersionsById: { ...prev.fileVersionsById, [file.fileId]: [version] },
+        }));
+        void openFilePreview(file.fileId, null);
+        return null;
+      },
+
+      importDocImage: async (request, docScope) => {
+        const api = getApi();
+        if (api === undefined || docScope === undefined) {
           return {
             ok: false,
             error: "not_signed_in",
             message: "Studio is not ready to add images right now.",
           };
         }
-        return api.importStudioDocImage({ ...request, expectedScope: state.scope });
+        return api.importStudioDocImage({ ...request, expectedScope: docScope });
       },
 
       createPrivateDoc: async (kind = "doc") => {
@@ -993,8 +1093,10 @@ export const createStudioPreviewAndSearchActions = (
               ? prev.libraryFiles
               : [file, ...prev.libraryFiles],
             fileVersionsById: { ...prev.fileVersionsById, [file.fileId]: [version] },
-            // Only a doc's editor has a title to type into first.
-            ...(kind === "doc" ? { pendingTitleFocusFileId: file.fileId } : {}),
+            // A new doc or whiteboard is named first; the others show no title to type into.
+            ...(kind === "doc" || kind === "whiteboard"
+              ? { pendingTitleFocusFileId: file.fileId }
+              : {}),
           }));
           void openFilePreview(file.fileId, null);
           return file.fileId;
@@ -1002,7 +1104,7 @@ export const createStudioPreviewAndSearchActions = (
           if (get().scopeGeneration === gen) {
             set({
               busyAction: false,
-              actionError: `Could not start a new private ${kind === "doc" ? "doc" : kind === "slides" ? "deck" : "sheet"}.`,
+              actionError: `Could not start a new private ${nounOf[kind]}.`,
             });
           }
           return null;

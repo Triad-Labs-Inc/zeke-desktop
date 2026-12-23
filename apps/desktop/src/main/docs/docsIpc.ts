@@ -19,6 +19,7 @@ import {
 } from "@zeke/shared";
 import { docCommentTargetProblem } from "@zeke/shared/docRules";
 import {
+  isDocBoardCursor,
   isDocCellsCursor,
   isDocCursorPosition,
   isDocSlidesCursor,
@@ -174,7 +175,7 @@ const decodeDocUpdate = Schema.decodeUnknownOption(
 const CursorPosition = Schema.String.check(
   Schema.makeFilter((value: string) => isDocCursorPosition(value)),
 );
-/** The window's place in the doc (`DocLocalPlace`): a caret or selection, its cells or slide, or none. */
+/** The window's place in the doc (`DocLocalPlace`): a caret or selection, its cells, slide or place on a board, or none. */
 const LocalPlace = Schema.NullOr(
   Schema.Union([
     Schema.Struct({ kind: Schema.Literal("text"), anchor: CursorPosition, head: CursorPosition }),
@@ -185,6 +186,10 @@ const LocalPlace = Schema.NullOr(
     Schema.Struct({
       kind: Schema.Literal("slides"),
       slides: Schema.Unknown.pipe(Schema.refine(isDocSlidesCursor)),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("board"),
+      board: Schema.Unknown.pipe(Schema.refine(isDocBoardCursor)),
     }),
   ]),
 );

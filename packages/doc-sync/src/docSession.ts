@@ -1,5 +1,6 @@
 import type { DocAccessRole, DocKind } from "@zeke/shared/docRules";
 import {
+  boardCursorWithoutEdits,
   decodeDocSyncFrame,
   type DocLocalPlace,
   type DocPresencePerson,
@@ -422,8 +423,8 @@ export const makeDocSession = (init: DocSessionInit) => {
   /**
    * The window's place as a frame (`null`s when it has none), when the room
    * should hear it now. What it types into a cell, or its caret in a deck's
-   * text box, goes only while it may edit: typing it cannot save never
-   * shows on the others' screens.
+   * text box, or drags or draws on a whiteboard, goes only while it may
+   * edit: a change it cannot save never shows on the others' screens.
    */
   const cursorFrames = (): ReadonlyArray<Uint8Array> => {
     if (!showsCursor()) {
@@ -449,6 +450,16 @@ export const makeDocSession = (init: DocSessionInit) => {
           anchor: null,
           head: null,
           slides: canEdit() || slides.text === null ? slides : { ...slides, text: null },
+        }),
+      ];
+    }
+    if (place?.kind === "board") {
+      return [
+        encodeDocSyncFrame({
+          kind: "Cursor",
+          anchor: null,
+          head: null,
+          board: canEdit() ? place.board : boardCursorWithoutEdits(place.board),
         }),
       ];
     }

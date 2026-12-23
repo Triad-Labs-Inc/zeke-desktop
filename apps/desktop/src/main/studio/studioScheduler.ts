@@ -1,6 +1,7 @@
 import type {
   RunTarget,
   StudioAttachmentRef,
+  StudioBoardAsk,
   StudioPermissionMode,
   StudioProvider,
   StudioScope,
@@ -26,6 +27,8 @@ export interface QueuedRunEntry {
   readonly chatId: string;
   readonly runId: string;
   readonly prompt: string;
+  /** The private whiteboard the message asks about: its text joins the prompt when the run begins. */
+  readonly board?: StudioBoardAsk;
   readonly target: RunTarget;
   readonly requestedPermissionMode?: StudioPermissionMode;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;

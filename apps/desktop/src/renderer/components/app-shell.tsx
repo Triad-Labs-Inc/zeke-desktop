@@ -19,6 +19,7 @@ import { useReleaseNotes } from "../lib/useReleaseNotes.ts";
 import { useSettings } from "../lib/useSettings.ts";
 import { screenPathFor, useAnalyticsReports } from "../lib/useAnalyticsReports.ts";
 import { OpenSettingsContext } from "../lib/openSettings.ts";
+import { useSignedOutCommentDrafts } from "../lib/useSignedOutCommentDrafts.ts";
 import { useSlack } from "../lib/useSlack.ts";
 import { useUnread } from "../lib/useUnread.ts";
 import { usePruneQuickSwitcherRecents } from "../lib/quickSwitcherRecents.ts";
@@ -77,6 +78,7 @@ export function AppShell() {
   const accounts = useAccounts();
   const workspaces = useWorkspaces();
   usePruneQuickSwitcherRecents(accounts.view, workspaces.view);
+  useSignedOutCommentDrafts(accounts.view);
   const members = useMembers();
   const channels = useChannels();
   const messages = useMessages();

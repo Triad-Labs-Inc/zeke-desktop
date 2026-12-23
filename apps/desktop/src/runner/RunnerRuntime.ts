@@ -2,6 +2,7 @@ import {
   ApprovalRequestedEvent,
   MainToRunnerEnvelope,
   type StudioDocumentOpResponse,
+  type StudioProvider,
   studioDocumentToolSchemas,
   studioMaxDocumentBytes,
 } from "@zeke/shared";
@@ -546,6 +547,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
   let closed = false;
 
   const activeRuns = new Map<string, ActiveRunEntry>();
+  const activeSetups = new Map<StudioProvider, AbortController>();
   const activeTitleGenerations = new Set<{
     readonly abort: AbortController;
     readonly timer: ReturnType<typeof setTimeout>;
@@ -726,6 +728,10 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
       }
     }
     abortAllActiveRuns(reason);
+    for (const setup of activeSetups.values()) {
+      setup.abort("runner_teardown");
+    }
+    activeSetups.clear();
     for (const title of activeTitleGenerations) {
       clearTimeout(title.timer);
       title.abort.abort(reason);
@@ -906,6 +912,43 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
           });
         return;
       }
+      case "RunProviderSetup": {
+        const { probeId, provider, step } = payload;
+        const run = registry.get(provider)?.runSetupStep;
+        if (shuttingDown || run === undefined) {
+          queue.emit({
+            _tag: "ProviderSetupFinished",
+            probeId,
+            outcome: "failed",
+            message: "Studio can't set this up for you. Use its own app or Terminal.",
+          });
+          return;
+        }
+        // The newest click wins, so a step whose window went away cannot block a retry.
+        activeSetups.get(provider)?.abort("superseded");
+        const abort = new AbortController();
+        activeSetups.set(provider, abort);
+        void run(step, abort.signal)
+          .catch(() => ({
+            outcome: "failed" as const,
+            message: "That setup step stopped unexpectedly. Try again.",
+          }))
+          .then((result) => {
+            if (activeSetups.get(provider) === abort) {
+              activeSetups.delete(provider);
+            }
+            queue.emit({
+              _tag: "ProviderSetupFinished",
+              probeId,
+              outcome: result.outcome,
+              message: result.message?.slice(0, 500) ?? null,
+            });
+          });
+        return;
+      }
+      case "CancelProviderSetup":
+        activeSetups.get(payload.provider)?.abort("cancelled");
+        return;
       case "RetireSessions": {
         sessions.retire({
           provider: payload.provider,

@@ -4,9 +4,9 @@ import {
   studioProviderPermissionModes,
 } from "@zeke/shared/studioState";
 import { lstatSync } from "node:fs";
-import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import {
   checkProtectedStudioFolder,
   doesDirectoryGrantEncloseProtectedRoot,
@@ -29,6 +29,13 @@ import { clampStudioTitle, isRecord, requestMediatedApproval } from "./adapterUt
 import { extractAcpTargetPaths, pickAcpOptionId } from "./antigravityProtocol.ts";
 import { isStudioDocumentToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
+import {
+  expandShellBraces,
+  expandShellPathVars,
+  shellPatternMatches,
+  splitShellCommand,
+  type ShellCommandPart,
+} from "./shellCommandText.ts";
 
 /**
  * Antigravity ACP `session/request_permission` mediation, Studio loopback MCP
@@ -43,13 +50,13 @@ import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
  *   `studio_document_*` tool names with zero filesystem/command targets.
  * - Rejects `execute` commands referencing or enclosing any protected root
  *   (`library/`, `imports/`, SQLite store dir, other account scopes) across ALL
- *   permission modes (including `full_access`). Because `agy acp` does not provide
- *   an OS-level filesystem sandbox, non-protected `execute` commands ALWAYS route
- *   through mediated one-shot user approval (with an explicit unsandboxed warning)
- *   whenever `protectedRoots` are active — even in `full_access` — so an agent-written
- *   script (e.g. `node build.js`) can never silently overwrite protected folders.
- *   One-shot `full_access` auto-approval of inspectable `execute` commands applies
- *   only when no `protectedRoots` are active.
+ *   permission modes (including `full_access`).
+ * - `full_access` approves every other readable `execute` command without asking.
+ *   `agy acp` has no OS-level sandbox, so a script (e.g. `node build.js`) could still
+ *   change a protected folder it never names. We accept that: Full access means no
+ *   prompts, and the permission control says Antigravity runs unsandboxed. Commands
+ *   that name a read-only codebase, could reach a protected folder through a
+ *   wildcard, or are really another MCP server's tool still ask.
  */
 
 export interface AcpPermissionContext {
@@ -85,11 +92,12 @@ const executeCwdKeys: ReadonlySet<string> = new Set([
   "directorypath",
 ]);
 
+const isMcpCallTitle = (raw: string): boolean =>
+  /^(?:mcp\(|mcp__|run\s+mcp_|mcp tool(?: |$))/i.test(raw.trim());
+
 const looksLikeMcpQualifiedTitle = (raw: string): boolean => {
   const trimmed = raw.trim();
-  return (
-    /^(?:mcp\(|mcp__)/i.test(trimmed) || /^[A-Za-z0-9_.-]+\s*[/:.]\s*[A-Za-z0-9_-]+$/.test(trimmed)
-  );
+  return isMcpCallTitle(trimmed) || /^[A-Za-z0-9_.-]+\s*[/:.]\s*[A-Za-z0-9_-]+$/.test(trimmed);
 };
 
 const normalizeKey = (key: string): string => key.toLowerCase().replace(/[_-]/g, "");
@@ -125,16 +133,25 @@ const hasExecuteCommandInput = (rawInput: unknown): boolean => {
  * (e.g., `mcp(studio_documents/studio_document_read)`,
  * `studio_documents/studio_document_read`,
  * `mcp__studio_documents__studio_document_read`,
- * `studio_documents:studio_document_read`, or
- * `studio_documents.studio_document_read`).
+ * `studio_documents:studio_document_read`,
+ * `studio_documents.studio_document_read`, or, from `agy` 1.5.8 on,
+ * `Run mcp_studio_documents_studio_document_read?`).
+ *
+ * That last, flat form cannot show where the server's name ends, so another
+ * server could spell the same name. `allowFlatName` says whether to take it.
  */
-const parseQualifiedStudioDocTool = (raw: string, expectedServer: string): string | null => {
+const parseQualifiedStudioDocTool = (
+  raw: string,
+  expectedServer: string,
+  allowFlatName: boolean,
+): string | null => {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return null;
   }
   const candidates = [
     trimmed.startsWith("mcp(") && trimmed.endsWith(")") ? trimmed.slice(4, -1).trim() : null,
+    /^Run (mcp_\S+?)\??$/.exec(trimmed)?.[1] ?? null,
     trimmed,
   ];
   for (const candidate of candidates) {
@@ -144,6 +161,7 @@ const parseQualifiedStudioDocTool = (raw: string, expectedServer: string): strin
     for (const prefix of [
       `${expectedServer}/`,
       `mcp__${expectedServer}__`,
+      ...(allowFlatName ? [`mcp_${expectedServer}_`] : []),
       `${expectedServer}:`,
       `${expectedServer}.`,
     ]) {
@@ -212,6 +230,24 @@ const extractStructuredMcpMetadata = (
   return { serverNames, explicitNames };
 };
 
+/** Whether a request sent as a shell command is really a call to an MCP server's tool. */
+const describesMcpCall = (
+  params: Record<string, unknown>,
+  toolCall: Record<string, unknown>,
+  commandText: string,
+): boolean => {
+  const title = readNonEmptyString(toolCall.title) ?? "";
+  const { serverNames, explicitNames } = extractStructuredMcpMetadata(params, toolCall);
+  return (
+    serverNames.length > 0 ||
+    isMcpCallTitle(title) ||
+    explicitNames.some((name) => /^(?:call_mcp_tool$|mcp_|mcp\()/i.test(name)) ||
+    (isRecord(toolCall.rawInput) && toolCall.rawInput.ServerName !== undefined) ||
+    // `server/tool`, unless that is simply the command, as in `bin/build`.
+    (/^[\w.-]+[/:.][\w-]+$/.test(title) && !commandText.includes(title))
+  );
+};
+
 const hasAllowedStudioDocRawInput = (toolName: string, rawInput: unknown): boolean => {
   if (rawInput === undefined) {
     return true;
@@ -226,6 +262,45 @@ const hasAllowedStudioDocRawInput = (toolName: string, rawInput: unknown): boole
   return Object.keys(rawInput).every((key) => allowedKeys.has(key));
 };
 
+const proxiedMcpInputKeys: ReadonlySet<string> = new Set(["ServerName", "ToolName", "Arguments"]);
+
+/**
+ * `agy` can reach an MCP tool through its own `call_mcp_tool`, titled
+ * `MCP Tool <tool>`, with the server, tool, and arguments inside `rawInput`
+ * (repeated in `args`). It reports `kind: "execute"`, as for a shell command.
+ * Rewrites that to the direct form so one set of checks covers both. Returns
+ * `null` unless every field describes the same MCP call and nothing else.
+ */
+const unwrapProxiedMcpCall = (params: Record<string, unknown>): Record<string, unknown> | null => {
+  const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
+  const titled = /^MCP Tool (\S+?)\??$/.exec(readNonEmptyString(toolCall.title) ?? "")?.[1];
+  if (titled === undefined) {
+    return params;
+  }
+  const { name, args, ...rest } = toolCall;
+  const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : {};
+  // Compared directly: a server or tool name is never trusted to survive re-parsing.
+  if (
+    rawInput.ServerName !== studioDocumentMcpServerName ||
+    rawInput.ToolName !== titled ||
+    !isStudioDocumentToolName(titled) ||
+    !Object.keys(rawInput).every((key) => proxiedMcpInputKeys.has(key)) ||
+    (name !== undefined && name !== "call_mcp_tool") ||
+    (args !== undefined && !isDeepStrictEqual(args, rawInput))
+  ) {
+    return null;
+  }
+  return {
+    ...params,
+    toolCall: {
+      ...rest,
+      kind: toolCall.kind === "execute" ? "tool" : toolCall.kind,
+      title: `${studioDocumentMcpServerName}/${titled}`,
+      rawInput: rawInput.Arguments ?? {},
+    },
+  };
+};
+
 /**
  * Verifies that an ACP `session/request_permission` request is affirmatively a
  * call to Studio's own registered loopback `studio_documents` MCP server and
@@ -234,9 +309,10 @@ const hasAllowedStudioDocRawInput = (toolName: string, rawInput: unknown): boole
  * `rawInput` keys, filesystem targets, shell commands, or bare unqualified titles.
  */
 export const isVerifiedStudioDocumentMcpCall = (
-  params: Record<string, unknown>,
+  rawParams: Record<string, unknown>,
   input: Pick<AdapterRunInput, "documentOps">,
   context: AcpPermissionContext,
+  options: { readonly allowFlatName?: boolean } = {},
 ): boolean => {
   if (
     !context.studioDocumentMcpActive ||
@@ -246,6 +322,10 @@ export const isVerifiedStudioDocumentMcpCall = (
     return false;
   }
 
+  const params = unwrapProxiedMcpCall(rawParams);
+  if (params === null) {
+    return false;
+  }
   const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
   const rawToolKind = typeof toolCall.kind === "string" ? toolCall.kind.trim().toLowerCase() : "";
   const toolKind = rawToolKind.length > 0 ? rawToolKind : "other";
@@ -261,6 +341,8 @@ export const isVerifiedStudioDocumentMcpCall = (
   const expectedServer = studioDocumentMcpServerName;
   const { serverNames, explicitNames } = extractStructuredMcpMetadata(params, toolCall);
   const title = readNonEmptyString(toolCall.title);
+  // Only Full access takes a flat name without the server being named elsewhere too.
+  const allowFlatName = options.allowFlatName === true || serverNames.length > 0;
 
   let resolvedToolName: string | null = null;
 
@@ -273,7 +355,7 @@ export const isVerifiedStudioDocumentMcpCall = (
     for (const rawName of explicitNames) {
       const matched = isStudioDocumentToolName(rawName)
         ? rawName
-        : parseQualifiedStudioDocTool(rawName, expectedServer);
+        : parseQualifiedStudioDocTool(rawName, expectedServer, allowFlatName);
       if (matched === null) {
         return false;
       }
@@ -281,7 +363,7 @@ export const isVerifiedStudioDocumentMcpCall = (
     }
     if (title !== null) {
       if (looksLikeMcpQualifiedTitle(title)) {
-        const titleQualified = parseQualifiedStudioDocTool(title, expectedServer);
+        const titleQualified = parseQualifiedStudioDocTool(title, expectedServer, allowFlatName);
         if (titleQualified === null) {
           return false;
         }
@@ -289,7 +371,7 @@ export const isVerifiedStudioDocumentMcpCall = (
       } else {
         const titleMatch = isStudioDocumentToolName(title)
           ? title
-          : parseQualifiedStudioDocTool(title, expectedServer);
+          : parseQualifiedStudioDocTool(title, expectedServer, allowFlatName);
         if (titleMatch !== null) {
           resolvedTools.add(titleMatch);
         } else if (resolvedTools.size === 0) {
@@ -307,7 +389,7 @@ export const isVerifiedStudioDocumentMcpCall = (
     const matchedTools = new Set<string>();
     let hasQualifiedMatch = false;
     for (const rawName of explicitNames) {
-      const qualified = parseQualifiedStudioDocTool(rawName, expectedServer);
+      const qualified = parseQualifiedStudioDocTool(rawName, expectedServer, allowFlatName);
       if (qualified !== null) {
         hasQualifiedMatch = true;
         matchedTools.add(qualified);
@@ -318,7 +400,7 @@ export const isVerifiedStudioDocumentMcpCall = (
       }
     }
     if (title !== null) {
-      const titleQualified = parseQualifiedStudioDocTool(title, expectedServer);
+      const titleQualified = parseQualifiedStudioDocTool(title, expectedServer, allowFlatName);
       if (titleQualified !== null) {
         hasQualifiedMatch = true;
         matchedTools.add(titleQualified);
@@ -468,9 +550,18 @@ const parseFileUriPath = (uri: string): string => {
   }
 };
 
-const extractCandidatePathTokens = (command: string): ReadonlyArray<string> => {
-  const tokens = new Set<string>();
-  const addCandidate = (raw: string) => {
+/** Longer runs of `=` are code, and checking each tail of one would take seconds. */
+const maxNestedValues = 8;
+
+/**
+ * Every piece of a command that might be a path, mapped to whether it is only a
+ * fragment of longer quoted text, such as a commit message or inline code.
+ */
+const extractCandidatePathTokens = (command: string): ReadonlyMap<string, boolean> => {
+  const tokens = new Map<string, boolean>();
+  const addToken = (token: string, isFragment: boolean) =>
+    tokens.set(token, isFragment && (tokens.get(token) ?? true));
+  const addCandidate = (raw: string, isFragment: boolean) => {
     const trimmed = raw.trim().replace(/^["'`]+|["'`,;]+$/g, "");
     if (trimmed.length === 0) {
       return;
@@ -479,27 +570,29 @@ const extractCandidatePathTokens = (command: string): ReadonlyArray<string> => {
       if (trimmed.toLowerCase().startsWith("file://")) {
         const filePath = parseFileUriPath(trimmed);
         if (filePath.length > 0) {
-          tokens.add(filePath);
+          addToken(filePath, isFragment);
         }
       }
       return;
     }
-    tokens.add(trimmed);
-    const eqIdx = trimmed.indexOf("=");
-    if (eqIdx > 0 && eqIdx < trimmed.length - 1) {
-      const rhs = trimmed.slice(eqIdx + 1).replace(/^["'`]+|["'`]+$/g, "");
-      if (rhs.length > 0) {
-        addCandidate(rhs);
+    // `--flag=NAME=path`: each value could be the path.
+    let value = trimmed;
+    for (let depth = 0; depth <= maxNestedValues && value.length > 0; depth += 1) {
+      addToken(value, isFragment);
+      const nameEnd = /^[^\s=]+=/.exec(value)?.[0].length;
+      if (nameEnd === undefined) {
+        break;
       }
+      value = value.slice(nameEnd).replace(/^["'`]+|["'`]+$/g, "");
     }
   };
 
-  const addQuotedPayload = (payload: string) => {
-    addCandidate(payload);
+  const addQuotedPayload = (payload: string, isFragment: boolean) => {
+    addCandidate(payload, isFragment);
     if (/[\s;|&<>()`]/.test(payload)) {
       for (const part of payload.split(/[\s;|&<>()`]+/)) {
         if (part.length > 0) {
-          addCandidate(part);
+          addCandidate(part, true);
         }
       }
     }
@@ -513,7 +606,7 @@ const extractCandidatePathTokens = (command: string): ReadonlyArray<string> => {
     const ch = command[i]!;
     if (quote !== null) {
       if (ch === quote) {
-        addQuotedPayload(current);
+        addQuotedPayload(current, false);
         current = "";
         quote = null;
       } else if (ch === "\\" && quote === '"' && i + 1 < command.length) {
@@ -530,7 +623,7 @@ const extractCandidatePathTokens = (command: string): ReadonlyArray<string> => {
         quote = ch;
       } else {
         if (current.length > 0) {
-          addCandidate(current);
+          addCandidate(current, false);
           current = "";
         }
         quote = ch;
@@ -544,7 +637,7 @@ const extractCandidatePathTokens = (command: string): ReadonlyArray<string> => {
     }
     if (/[\s;|&<>()`]/.test(ch)) {
       if (current.length > 0) {
-        addCandidate(current);
+        addCandidate(current, false);
         current = "";
       }
       continue;
@@ -552,7 +645,7 @@ const extractCandidatePathTokens = (command: string): ReadonlyArray<string> => {
     current += ch;
   }
   if (current.length > 0) {
-    addQuotedPayload(current);
+    addQuotedPayload(current, false);
   }
 
   // 2. Also scan for embedded quoted paths inside inline scripts (e.g. python3 -c "open('/path/to/library')").
@@ -560,12 +653,12 @@ const extractCandidatePathTokens = (command: string): ReadonlyArray<string> => {
     for (const match of command.matchAll(pattern)) {
       const inner = match[1];
       if (inner !== undefined) {
-        addQuotedPayload(inner);
+        addQuotedPayload(inner, true);
       }
     }
   }
 
-  return Array.from(tokens);
+  return tokens;
 };
 
 const isPathBoundaryChar = (ch: string | undefined): boolean =>
@@ -593,24 +686,6 @@ const containsProtectedRootReference = (text: string, rawRoot: string): boolean 
     fromIndex = idx + 1;
   }
   return false;
-};
-
-const expandShellPathVars = (candidate: string, pwdDir: string): string => {
-  const home = homedir();
-  let expanded = candidate;
-  if (expanded === "~") {
-    expanded = home;
-  } else if (expanded.startsWith("~/") || expanded.startsWith("~\\")) {
-    expanded = path.join(home, expanded.slice(2));
-  }
-  if (expanded.includes("$")) {
-    expanded = expanded
-      .replace(/\$\{HOME\}/g, () => home)
-      .replace(/\$HOME(?=$|[\\/])/g, () => home)
-      .replace(/\$\{PWD\}/g, () => pwdDir)
-      .replace(/\$PWD(?=$|[\\/])/g, () => pwdDir);
-  }
-  return expanded;
 };
 
 const isBareSymlinkInDir = (baseDir: string, token: string): boolean => {
@@ -653,6 +728,34 @@ const looksLikePathCandidate = (
   const folded = foldPathSegment(token);
   return protectedBasenames.has(folded);
 };
+
+/** Only slashes and stars: a separator or code comment as often as the whole disk. */
+const isSlashesOnly = (token: string): boolean => /^\/[/*]*$/.test(token);
+
+/**
+ * Whether a part removes, moves, or re-permissions files. For code and other
+ * quoted text this only looks for telling words, so a message can match too.
+ */
+const changesFiles = (part: ShellCommandPart): boolean =>
+  part.kind !== "file" &&
+  (part.words.some(
+    ({ value, quoted }) =>
+      !quoted && /^(?:\S*\/)?(?:rm|rmdir|unlink|mv|chmod|chown|-delete)$/.test(value),
+  ) ||
+    /\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\b|\brm\s+-/.test(part.text));
+
+/** The whole disk as an argument of its own. `//` counts only where a comment can't be meant. */
+const diskRootWords = (part: ShellCommandPart): ReadonlyArray<string> => {
+  const pattern = changesFiles(part) ? /^\/+\*?$/ : /^\/\*?$/;
+  return part.words.flatMap(({ value, quoted }) => (!quoted && pattern.test(value) ? [value] : []));
+};
+
+/** The request's texts, with a command and its separate arguments also read as one. */
+const executeTexts = (
+  toolCall: Record<string, unknown>,
+  strings: ReadonlyArray<string>,
+): ReadonlyArray<string> =>
+  Array.from(new Set([...strings, extractAcpExecuteCommandText(toolCall)]));
 
 /**
  * Inspects an ACP `execute` tool call's command string and arguments for any
@@ -698,12 +801,30 @@ export const doesExecuteCommandTouchProtectedRoot = (
   }
 
   const allowedAncestors = collectAllowedAncestorSymlinks(input.workDir, canonicalWorkDir);
-  const checkResolvedPathProtected = (walkBaseDir: string, targetCandidate: string): boolean => {
+  const checkResolvedPathProtected = (
+    walkBaseDir: string,
+    targetCandidate: string,
+    ignoreParents = false,
+    mayChangeFiles = true,
+  ): boolean => {
     const walked = walkPathResolvingSymlinks(walkBaseDir, targetCandidate, allowedAncestors);
     if (!walked.ok) {
       return (
         walked.reason === "symlink_loop_or_unreadable" || walked.reason === "work_dir_unavailable"
       );
+    }
+    // `"/users"` as an argument is a web address far more often than a misspelt `/Users`.
+    const isOtherCase =
+      walked.resolvedPath !== targetCandidate &&
+      walked.resolvedPath.toLowerCase() === targetCandidate;
+    if (
+      (ignoreParents || (isOtherCase && !mayChangeFiles)) &&
+      (isWithinDirectory(walked.resolvedPath, canonicalWorkDir) ||
+        canonicalProtectedRoots.some(
+          (root) => root !== walked.resolvedPath && isWithinDirectory(walked.resolvedPath, root),
+        ))
+    ) {
+      return false;
     }
     if (
       checkProtectedStudioFolder(walked.resolvedPath, canonicalWorkDir, canonicalProtectedRoots) !==
@@ -752,7 +873,7 @@ export const doesExecuteCommandTouchProtectedRoot = (
     return false;
   }
 
-  for (const cmdText of collected.strings) {
+  for (const cmdText of executeTexts(toolCall, collected.strings)) {
     if (cmdText.includes("\0")) {
       return true;
     }
@@ -763,26 +884,149 @@ export const doesExecuteCommandTouchProtectedRoot = (
       }
     }
     // 2. Token-level symlink/VFS path resolution against protected roots & directory enclosure.
-    const tokens = extractCandidatePathTokens(cmdText);
-    for (const rawToken of tokens) {
-      const expanded = expandShellPathVars(rawToken, logicalBaseDir);
-      if (
-        !looksLikePathCandidate(expanded, protectedBasenames) &&
-        !isBareSymlinkInDir(effectiveBaseDir, rawToken)
-      ) {
-        continue;
-      }
-      const candidateTarget =
-        logicalBaseDir !== effectiveBaseDir && !path.isAbsolute(expanded)
-          ? path.resolve(logicalBaseDir, expanded)
-          : expanded;
-      if (checkResolvedPathProtected(effectiveBaseDir, candidateTarget)) {
+    const parts = splitShellCommand(cmdText, logicalBaseDir) ?? [
+      { text: cmdText, words: [], baseDirs: [logicalBaseDir], kind: "command" as const },
+    ];
+    for (const part of parts) {
+      const removesFiles = changesFiles(part);
+      if (removesFiles && diskRootWords(part).some((word) => !word.endsWith("*"))) {
         return true;
+      }
+      const tokens = extractCandidatePathTokens(part.text);
+      for (const baseDir of part.baseDirs) {
+        const existingBase =
+          baseDir === logicalBaseDir ? effectiveBaseDir : resolveExistingDirectory(baseDir);
+        const partBase = existingBase ?? effectiveBaseDir;
+        const partLogicalBase =
+          existingBase !== null && baseDir !== logicalBaseDir ? existingBase : baseDir;
+        for (const [rawToken, isFragment] of tokens) {
+          const expanded = expandShellPathVars(rawToken, partLogicalBase);
+          const isRelative = !path.isAbsolute(expanded);
+          if (
+            isSlashesOnly(rawToken) ||
+            (part.kind === "file" && isRelative) ||
+            (!looksLikePathCandidate(expanded, protectedBasenames) &&
+              !isBareSymlinkInDir(partBase, rawToken))
+          ) {
+            continue;
+          }
+          const candidateTarget =
+            partLogicalBase !== partBase && isRelative
+              ? path.resolve(partLogicalBase, expanded)
+              : expanded;
+          // `../..`, `~`, or `/users` inside a message or code is not a request to use
+          // that folder. Only the exact folders inside it are refused there.
+          const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
+          if (checkResolvedPathProtected(partBase, candidateTarget, ignoreParents, removesFiles)) {
+            return true;
+          }
+        }
       }
     }
   }
 
   return false;
+};
+
+/**
+ * Whether a shell command could reach one of `roots` through text the exact
+ * checks above cannot resolve: a wildcard, a brace list, a path joined to a
+ * short flag (`-C/folder`), the whole disk, or a `cd` to a folder that holds a
+ * root. These only ask, because such text is often a harmless pattern.
+ */
+const couldExecuteCommandReachRoot = (
+  toolCall: Record<string, unknown>,
+  workDir: string,
+  roots: ReadonlyArray<string>,
+): boolean => {
+  const cwd = extractExecuteCwd(toolCall);
+  const canonicalWorkDir = resolveExistingDirectory(workDir) ?? workDir;
+  const guarded = roots
+    .filter((root) => root.trim().length > 0)
+    .flatMap((root) => {
+      const canonical = canonicalizePathWithMissingTail(root) ?? root;
+      const holdsWorkDir = isWithinDirectory(canonical, canonicalWorkDir);
+      return [root, canonical].map((dir) => ({ dir, holdsWorkDir }));
+    });
+  if (guarded.length === 0) {
+    return false;
+  }
+  const baseDir =
+    cwd === null
+      ? canonicalWorkDir
+      : path.resolve(canonicalWorkDir, expandShellPathVars(cwd, canonicalWorkDir));
+
+  const canMatchRoot = (pattern: string, patternDir: string, ignoreParents: boolean): boolean => {
+    const absolute = path.resolve(patternDir, expandShellPathVars(pattern, patternDir));
+    // Resolve links in the part before the first wildcard, as the shell would.
+    const wildcardAt = absolute.search(/[*?[]/);
+    const fixedEnd = wildcardAt === -1 ? absolute.length : absolute.lastIndexOf("/", wildcardAt);
+    const fixed = absolute.slice(0, fixedEnd);
+    const resolvedFixed = canonicalizePathWithMissingTail(fixed) ?? fixed;
+    const resolved = `${resolvedFixed}${absolute.slice(fixedEnd)}`;
+    const isInWorkDir = isWithinDirectory(canonicalWorkDir, resolvedFixed);
+    return [absolute, resolved].some((candidate) => {
+      const wanted = foldPathSegment(candidate).split("/").filter(Boolean);
+      return guarded.some(({ dir, holdsWorkDir }) => {
+        const actual = foldPathSegment(dir).split("/").filter(Boolean);
+        // The working folder is the run's own, even below a root that holds it.
+        if (
+          (isInWorkDir && holdsWorkDir) ||
+          (ignoreParents && wanted.length < actual.length && !wanted.includes("**"))
+        ) {
+          return false;
+        }
+        for (let index = 0; index < Math.min(wanted.length, actual.length); index += 1) {
+          if (wanted[index] === "**") {
+            return true;
+          }
+          if (!shellPatternMatches(wanted[index]!, actual[index]!)) {
+            return false;
+          }
+        }
+        return true;
+      });
+    });
+  };
+
+  const { strings } = collectInspectableExecuteStrings(toolCall);
+  return executeTexts(toolCall, strings).some((text) => {
+    const parts = splitShellCommand(text, baseDir);
+    if (parts === null) {
+      return true;
+    }
+    return parts.some((part) => {
+      const movedDirs = part.baseDirs.filter((dir) => dir !== baseDir);
+      if (
+        diskRootWords(part).length > 0 ||
+        movedDirs.some((moved) => guarded.some(({ dir }) => isWithinDirectory(moved, dir)))
+      ) {
+        return true;
+      }
+      const removesFiles = changesFiles(part);
+      return Array.from(extractCandidatePathTokens(part.text)).some(([token, isFragment]) => {
+        if (isSlashesOnly(token)) {
+          return removesFiles && /^\/\*?$/.test(token);
+        }
+        if (part.kind === "file" && !/^[/~$]/.test(token)) {
+          return false;
+        }
+        const flagPath = /^-[A-Za-z]+(?=[/~$.])(.+)$/.exec(token)?.[1];
+        // `-F/` and `-d/` pass a separator.
+        if (flagPath === "/" || (flagPath === undefined && !/[*?[{]/.test(token))) {
+          return false;
+        }
+        const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
+        const patterns = expandShellBraces(flagPath ?? token);
+        return (
+          patterns === null ||
+          patterns.some((pattern) =>
+            part.baseDirs.some((dir) => canMatchRoot(pattern, dir, ignoreParents)),
+          )
+        );
+      });
+    });
+  });
 };
 
 /** Whether a read target sits in `workDir`, the inputs folder, or a read-only root. */
@@ -865,19 +1109,24 @@ export const handleAcpPermissionRequest = async (
     return rejectResult();
   }
 
-  // Auto-approve Studio's own registered loopback `studio_documents` MCP tool calls
-  // via one-shot `allow_once` (all mutations are strictly scoped, validated, and
-  // versioned in Electron Main's `studioDocumentOps` service).
-  if (isVerifiedStudioDocumentMcpCall(params, input, context)) {
-    return allowResult();
-  }
-
   // ACP's own `auto` is unsandboxed YOLO, so Studio never offers it here: an
   // `auto` that slips through acts as `allow_edits`.
   const mode = clampPermissionModeToSupported(
     input.target.options.permissionMode,
     studioProviderPermissionModes.antigravity,
   );
+
+  // Auto-approve Studio's own registered loopback `studio_documents` MCP tool calls
+  // via one-shot `allow_once` (all mutations are strictly scoped, validated, and
+  // versioned in Electron Main's `studioDocumentOps` service).
+  if (
+    isVerifiedStudioDocumentMcpCall(params, input, context, {
+      allowFlatName: mode === "full_access",
+    })
+  ) {
+    return allowResult();
+  }
+
   const isReadOnlyOrNetwork =
     toolKind === "read" || toolKind === "search" || toolKind === "think" || toolKind === "fetch";
 
@@ -929,23 +1178,34 @@ export const handleAcpPermissionRequest = async (
     return rejectResult();
   }
 
-  const hasProtectedRoots =
-    input.protectedRoots.some((root) => root.trim().length > 0) ||
-    (input.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
+  const commandText = toolKind === "execute" ? extractAcpExecuteCommandText(toolCall) : "";
+  const namesMcpCall = describesMcpCall(params, toolCall, commandText);
+
   // In `full_access`:
   // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`).
-  // - Auto-approve inspectable `execute` commands ONLY when no protected roots are active:
-  //   unlike Claude Code and Codex, `agy acp` has no OS-level filesystem sandbox, so
-  //   arbitrary scripts (`node build.js`) could overwrite protected roots without naming
-  //   them in the command text. When protected roots are active, non-protected `execute`
-  //   commands fail closed to mediated one-shot user approval with an unsandboxed warning.
+  // - Auto-approve `execute` commands whose text we can read, unless they name a
+  //   read-only codebase, could reach a root indirectly, or are another server's
+  //   MCP tool. Commands naming a protected root were rejected above.
   // - Never auto-approve pathless writes or unclassified `"other"`/unknown tools.
   // Still cancels if only `allow_always` exists.
-  const hasInspectableCommand =
-    toolKind === "execute" && extractAcpExecuteCommandText(toolCall).length > 0;
+  const hasInspectableCommand = commandText.length > 0;
+  const mayReachGuardedRoot = (): boolean => {
+    const readOnlyRoots = (input.readOnlyRoots ?? []).filter((root) => root.trim().length > 0);
+    return (
+      (readOnlyRoots.length > 0 &&
+        doesExecuteCommandTouchProtectedRoot(toolCall, {
+          workDir: input.workDir,
+          protectedRoots: readOnlyRoots,
+        })) ||
+      couldExecuteCommandReachRoot(toolCall, input.workDir, [
+        ...input.protectedRoots,
+        ...readOnlyRoots,
+      ])
+    );
+  };
   if (
     mode === "full_access" &&
-    (isReadOnlyOrNetwork || (!hasProtectedRoots && hasInspectableCommand))
+    (isReadOnlyOrNetwork || (hasInspectableCommand && !namesMcpCall && !mayReachGuardedRoot()))
   ) {
     return allowResult();
   }
@@ -956,7 +1216,6 @@ export const handleAcpPermissionRequest = async (
     return { outcome: { outcome: "cancelled" } };
   }
 
-  const commandText = toolKind === "execute" ? extractAcpExecuteCommandText(toolCall) : "";
   const plainSummary =
     toolKind === "execute"
       ? commandText.length > 0

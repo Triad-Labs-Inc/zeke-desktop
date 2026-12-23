@@ -174,6 +174,7 @@ export {
   DocTitleNotValid,
   deleteDoc,
   findDocAccess,
+  findDocAccesses,
   findDocAccessForUser,
   getDoc,
   moveDocToFolder,
@@ -370,6 +371,7 @@ export {
   type ChannelOfMember,
   createChannel,
   findChannelAccess,
+  findChannelAccesses,
   findChannelAccessForUser,
   joinChannel,
   leaveChannel,
@@ -1156,6 +1158,13 @@ export {
   listChannelSlackPeople,
 } from "./slack/slackChannelPeople.ts";
 export type { SlackSharedInviteDetails } from "./slack/slackSharedInviteRows.ts";
+export {
+  readWhiteboardCards,
+  type WhiteboardCardDetails,
+  type WhiteboardCardQuery,
+  type WhiteboardDocCardDetails,
+  type WhiteboardMessageCardDetails,
+} from "./whiteboardCards.ts";
 export {
   type AuditContext,
   auditServiceName,

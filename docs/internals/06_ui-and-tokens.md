@@ -30,6 +30,10 @@ Zeke Desktop aims for a calm, plain-language interface:
 - **Mobile icons (`apps/mobile/src/ui/icons.ts`):** Never import from the `lucide-react-native`
   barrel in mobile app code (enforced by `.oxlintrc.json`) — Metro does not tree-shake it.
 
+- **Whiteboard colours (`packages/board-editor/src/boardTheme.ts`):** Items store a colour's name;
+  the canvas cannot read CSS tokens, so both themes' values live in that one file, and its test holds
+  text to 4.5:1. Only the tools around the canvas use the app's tokens.
+
 ## Layout and composer traps
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the

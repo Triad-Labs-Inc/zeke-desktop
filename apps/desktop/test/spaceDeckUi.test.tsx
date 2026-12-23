@@ -14,7 +14,7 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { App } from "../src/renderer/App.tsx";
-import { deckOfflineLineOf } from "../src/renderer/components/deck-page.tsx";
+import { offlineLineOf } from "../src/renderer/components/document-header.tsx";
 import { isSafeSlideImageUrl } from "../src/renderer/components/studio/studio-slide-canvas.tsx";
 import { slideOfSearchExcerpt } from "../src/renderer/lib/deckSearchHit.ts";
 import { docEditorOf } from "../src/renderer/lib/docEditors.ts";
@@ -378,6 +378,7 @@ describe("A Space's New and its empty state (A2, A3)", () => {
       "DocWriting, notes, plans",
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
+      "WhiteboardLoose ideas, sketches",
       "Move a document here…",
     ]);
     await user.click(screen.getByRole("menuitem", { name: /^Slides/ }));
@@ -481,8 +482,8 @@ describe("A Space deck's header", () => {
     expect(within(main).getByText("Saving…")).toBeTruthy();
 
     setState((state) => ({ ...state, status: "offline", unsentCount: 0 }));
-    expect(within(main).getByText(deckOfflineLineOf(0))).toBeTruthy();
-    expect(deckOfflineLineOf(0)).toBe("Offline");
+    expect(within(main).getByText(offlineLineOf(0))).toBeTruthy();
+    expect(offlineLineOf(0)).toBe("Offline");
     expect(within(main).queryByText(/Edited/)).toBeNull();
 
     setState((state) => ({ ...state, unsentCount: 1 }));

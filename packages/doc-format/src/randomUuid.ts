@@ -1,3 +1,27 @@
+// Read structurally: not every build's types name the Web Crypto API.
+const cryptoMethod = (name: string): ((...args: ReadonlyArray<unknown>) => unknown) | undefined => {
+  const webCrypto: unknown = Reflect.get(globalThis, "crypto");
+  if (typeof webCrypto !== "object" || webCrypto === null) return undefined;
+  const method: unknown = Reflect.get(webCrypto, name);
+  return typeof method === "function"
+    ? (...args): unknown => Reflect.apply(method, webCrypto, args)
+    : undefined;
+};
+
+/** `length` random bytes; from `Math.random` only where there is no `crypto.getRandomValues`. */
+export const randomBytes = (length: number): Uint8Array => {
+  const bytes = new Uint8Array(length);
+  const getRandomValues = cryptoMethod("getRandomValues");
+  if (getRandomValues !== undefined) {
+    getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+  return bytes;
+};
+
 /**
  * A random RFC 4122 version 4 id. Hermes on older iPhones has
  * `crypto.getRandomValues` (the app installs it from `expo-crypto`) but
@@ -5,23 +29,11 @@
  * there; `Math.random` stands in only where neither exists.
  */
 export const randomUuid = (): string => {
-  // Read structurally: not every build's types name the Web Crypto API.
-  const webCrypto: unknown = Reflect.get(globalThis, "crypto");
-  const methodOf = (name: string): unknown =>
-    typeof webCrypto === "object" && webCrypto !== null ? Reflect.get(webCrypto, name) : undefined;
-  const randomUUID = methodOf("randomUUID");
-  if (typeof randomUUID === "function") {
-    return String(Reflect.apply(randomUUID, webCrypto, []));
+  const randomUUID = cryptoMethod("randomUUID");
+  if (randomUUID !== undefined) {
+    return String(randomUUID());
   }
-  const bytes = new Uint8Array(16);
-  const getRandomValues = methodOf("getRandomValues");
-  if (typeof getRandomValues === "function") {
-    Reflect.apply(getRandomValues, webCrypto, [bytes]);
-  } else {
-    for (let index = 0; index < bytes.length; index += 1) {
-      bytes[index] = Math.floor(Math.random() * 256);
-    }
-  }
+  const bytes = randomBytes(16);
   // The version (4) and the RFC 4122 variant bits.
   bytes[6] = (bytes[6]! & 0x0f) | 0x40;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;

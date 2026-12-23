@@ -37,6 +37,7 @@ import {
   StudioProvider,
   type StudioRun,
   StudioRunId,
+  StudioNonEmptyId,
   type StudioSettings,
   StudioTitleModelSetting,
 } from "@zeke/shared";
@@ -48,9 +49,14 @@ import {
   studioPrMergeMethods,
   studioPrTitleMaxLength,
 } from "@zeke/shared/studioPrLoop";
+import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
+import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
+  type StudioBoardRun,
+  type StudioSettleBoardRunResult,
+  type StudioStopBoardRunsResult,
   type StudioChannel,
   type StudioChatPage,
   type StudioChatWorktreeInfo,
@@ -304,6 +310,13 @@ const decodeStartRun = Schema.decodeUnknownOption(
     attachments: Schema.optionalKey(
       Schema.Array(SafeStudioAttachmentRef).check(Schema.isMaxLength(32)),
     ),
+    board: Schema.optionalKey(
+      Schema.Struct({
+        fileId: SafeStudioFileId,
+        itemIds: Schema.Array(StudioNonEmptyId).check(Schema.isMaxLength(whiteboardMaxItems)),
+        job: Schema.NullOr(Schema.Literals(studioBoardJobIds)),
+      }),
+    ),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -343,7 +356,6 @@ const decodeProviderAction = Schema.decodeUnknownOption(
   Schema.Struct({
     provider: StudioProvider,
     action: Schema.Literals(studioProviderActionKinds),
-    authUrl: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(2048)))),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -377,6 +389,13 @@ const decodeImportSlidesImage = Schema.decodeUnknownOption(
     name: Schema.String.check(Schema.isMaxLength(255)),
     bytes: Schema.Uint8Array,
     expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeReadDocImage = Schema.decodeUnknownOption(
+  Schema.Struct({
+    libraryFileId: Schema.String.check(Schema.isMaxLength(128)),
+    expectedScope: ExpectedScope,
   }),
 );
 
@@ -459,6 +478,22 @@ const decodePatchDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentPatchRequestSchema.fields,
     fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeListBoardRuns = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeSettleBoardRun = Schema.decodeUnknownOption(
+  Schema.Struct({
+    fileId: SafeStudioFileId,
+    runId: StudioNonEmptyId,
+    action: Schema.Literals(["keep", "discard"]),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -653,6 +688,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.importStudioDocImage]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioDocImageImport>>;
+  readonly [StudioIpcChannel.readStudioDocImage]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<Uint8Array | null>>;
   readonly [StudioIpcChannel.listStudioLibraryFiles]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -689,6 +727,15 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.patchStudioDocument]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentPatchResult>>;
+  readonly [StudioIpcChannel.listStudioBoardRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioBoardRun>>>;
+  readonly [StudioIpcChannel.stopStudioBoardRuns]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
+  readonly [StudioIpcChannel.settleStudioBoardRun]: (
+    input: unknown,
+  ) => Effect.Effect<StudioDocumentIpcAnswer<StudioSettleBoardRunResult>>;
   readonly [StudioIpcChannel.exportStudioDocument]: (
     input: unknown,
   ) => Effect.Effect<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
@@ -931,6 +978,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       (req) => studio.importDocImage(req),
     ),
 
+    [StudioIpcChannel.readStudioDocImage]: onValid(
+      decodeReadDocImage,
+      "read doc image request",
+      (req) => studio.readLibraryDocImage(req),
+    ),
+
     [StudioIpcChannel.listStudioLibraryFiles]: onValid(
       decodeListLibraryFiles,
       "list library files request",
@@ -1004,6 +1057,26 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       return Option.isSome(parsed)
         ? studio.patchDocument(parsed.value)
         : invalidRequest("patch document request");
+    },
+
+    [StudioIpcChannel.listStudioBoardRuns]: (input) => {
+      const parsed = decodeListBoardRuns(input);
+      return Option.isSome(parsed)
+        ? studio.listBoardRuns(parsed.value)
+        : invalidRequest("whiteboard runs request");
+    },
+
+    [StudioIpcChannel.stopStudioBoardRuns]: onValid(
+      decodeListBoardRuns,
+      "whiteboard runs request",
+      (req) => studio.stopBoardRuns(req),
+    ),
+
+    [StudioIpcChannel.settleStudioBoardRun]: (input) => {
+      const parsed = decodeSettleBoardRun(input);
+      return Option.isSome(parsed)
+        ? studio.settleBoardRun(parsed.value)
+        : invalidRequest("whiteboard run request");
     },
 
     [StudioIpcChannel.exportStudioDocument]: (input) => {

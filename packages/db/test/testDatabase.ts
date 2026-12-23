@@ -161,6 +161,14 @@ export const planNodes = (node: PlanNode): ReadonlyArray<PlanNode> => [
   ...(node.Plans ?? []).flatMap(planNodes),
 ];
 
+/**
+ * The rows a scan read over all its loops, kept or filtered out: an index
+ * scan that walks every doc reads thousands, however it is named.
+ */
+export const rowsVisited = (scan: PlanNode) =>
+  ((scan["Actual Rows"] ?? 0) + (scan["Rows Removed by Filter"] ?? 0)) *
+  (scan["Actual Loops"] ?? 1);
+
 const planDatabasePrefix = "zeke_plan_";
 
 let staleDropped: Promise<void> | undefined;

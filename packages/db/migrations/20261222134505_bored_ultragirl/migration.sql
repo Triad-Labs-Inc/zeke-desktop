@@ -1,0 +1,3 @@
+ALTER TABLE "docs" DROP CONSTRAINT "docs_kind_check", ADD CONSTRAINT "docs_kind_check" CHECK ("kind" in ('doc', 'slides', 'sheets', 'whiteboard'));--> statement-breakpoint
+ALTER TABLE "push_devices" DROP CONSTRAINT "push_devices_doc_kinds_check", ADD CONSTRAINT "push_devices_doc_kinds_check" CHECK ("doc_kinds" <@ array['doc', 'slides', 'sheets', 'whiteboard']::text[]);--> statement-breakpoint
+ALTER TABLE "space_publishes" DROP CONSTRAINT "space_publishes_kind_check", ADD CONSTRAINT "space_publishes_kind_check" CHECK ("kind" in ('doc', 'slides', 'sheets', 'whiteboard'));

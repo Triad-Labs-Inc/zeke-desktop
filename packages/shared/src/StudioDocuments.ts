@@ -30,6 +30,7 @@ import {
   studioDocumentSchemaVersion,
   studioMaxDocumentDiagnosticItems,
   studioMaxDocumentTitleLength,
+  studioMaxBoardItemsRead,
   studioMaxDocumentValidationIssues,
   studioMaxPreviewSheetCols,
   studioMaxPreviewSheetRows,
@@ -238,9 +239,18 @@ export const StudioDocumentCreateRequestSchema = Schema.Struct({
   chatId: Schema.optionalKey(StudioNonEmptyId),
 });
 
+const StudioBoardItemRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64));
+
 export const StudioDocumentReadRequestSchema = Schema.Struct({
   fileId: StudioDocumentFileRef,
   versionNumber: Schema.optionalKey(PositiveInt),
+  page: Schema.optionalKey(PositiveInt),
+  itemIds: Schema.optionalKey(
+    Schema.Array(StudioBoardItemRef).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(studioMaxBoardItemsRead),
+    ),
+  ),
 });
 
 export const StudioDocumentPatchRequestSchema = Schema.Struct({
@@ -318,6 +328,7 @@ export const StudioDocumentPreviewRequestSchema = Schema.Struct({
       Schema.isLessThanOrEqualTo(studioMaxPreviewSheetCols),
     ),
   ),
+  frameId: Schema.optionalKey(StudioBoardItemRef),
 });
 
 export const StudioDocumentOpRequestSchema = Schema.Union([
@@ -498,9 +509,23 @@ export const StudioSheetsPreviewResultSchema = Schema.Struct({
   ),
 });
 
+export const StudioBoardPreviewResultSchema = Schema.Struct({
+  kind: Schema.Literal("whiteboard"),
+  fileId: StudioFileId,
+  versionId: StudioVersionId,
+  versionNumber: PositiveInt,
+  title: Schema.String,
+  itemCount: StudioNonNegativeInt,
+  area: Schema.NullOr(Schema.Array(Schema.Finite)),
+  visualAvailable: Schema.Boolean,
+  pngBase64: Schema.optionalKey(Schema.String),
+  renderError: Schema.optionalKey(Schema.String),
+});
+
 export const StudioDocumentPreviewResultSchema = Schema.Union([
   StudioSlidesPreviewResultSchema,
   StudioSheetsPreviewResultSchema,
+  StudioBoardPreviewResultSchema,
 ]);
 export type StudioDocumentPreviewResultWire = typeof StudioDocumentPreviewResultSchema.Type;
 

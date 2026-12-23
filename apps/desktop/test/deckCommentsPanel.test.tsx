@@ -16,6 +16,7 @@ import type { DocCommentEncoded } from "../src/docsIpc.ts";
 import type { AnchoredCommentsMode } from "../src/renderer/lib/anchoredComments.ts";
 import { DeckCommentsPanel } from "../src/renderer/components/deck-comments-panel.tsx";
 import { deckCommentsView } from "../src/renderer/lib/deckComments.ts";
+import { commentDraftsOf, keepCommentDraftsOf } from "../src/renderer/lib/commentDrafts.ts";
 import type { DocCommentsController } from "../src/renderer/lib/useDocComments.ts";
 
 /**
@@ -25,7 +26,10 @@ import type { DocCommentsController } from "../src/renderer/lib/useDocComments.t
  * with its own Resolve button.
  */
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  keepCommentDraftsOf([]);
+});
 
 const commentOf = (
   id: string,
@@ -101,6 +105,7 @@ const controllerOf = (): DocCommentsController => ({
   createComment: vi.fn<DocCommentsController["createComment"]>(async () => null),
   replyToComment: vi.fn<DocCommentsController["replyToComment"]>(async () => null),
   setResolved: vi.fn<DocCommentsController["setResolved"]>(async () => null),
+  drafts: commentDraftsOf({ accountId: "u-ada", workspaceId: "w", docId: "d" }),
 });
 
 function Harness({ controller }: { controller: DocCommentsController }) {

@@ -12,6 +12,7 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocEncoded } from "../src/docsIpc.ts";
+import { keepCommentDraftsOf } from "../src/renderer/lib/commentDrafts.ts";
 import { App } from "../src/renderer/App.tsx";
 import { makeSpaceWorkbook } from "../src/renderer/lib/spaceWorkbook.ts";
 import {
@@ -48,6 +49,7 @@ installEditorShims();
 
 afterEach(() => {
   cleanup();
+  keepCommentDraftsOf([]);
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -287,6 +289,12 @@ const fromRoom = (zeke: ReturnType<typeof stubZeke>, change: (room: Y.Doc) => vo
   act(() => zeke.pushDocSessionEvent({ kind: "update", sessionId: "s-1", update }));
 };
 
+/** Starts a comment on the selected cell. */
+const commentOnSelected = async () => {
+  commentKey(await screen.findByRole("grid", { name: "Spreadsheet Model" }));
+  return screen.findByRole<HTMLTextAreaElement>("combobox", { name: "Comment" });
+};
+
 describe("An editor's comments on a Space workbook (D26, B13, B14)", () => {
   it("counts the open threads on the header's button, between History and Share, and draws clay corners", async () => {
     const zeke = launch();
@@ -323,6 +331,25 @@ describe("An editor's comments on a Space workbook (D26, B13, B14)", () => {
     await user.click(within(shownPanel()).getByRole("button", { name: "Close comments" }));
     expect(panel()).toBeNull();
     expect(button.getAttribute("aria-pressed")).toBe("false");
+  }, 20_000);
+
+  it("keeps a reply and a new comment not sent yet while the workbook is closed", async () => {
+    launch();
+    const { user, main } = await openSheet();
+    await user.click(await waitForButton(main));
+    await user.click(cardOf(cellId));
+    await user.type(screen.getByRole("combobox", { name: "Reply" }), "Half a reply");
+    await user.type(await commentOnSelected(), "Half a comment");
+    const spaces = within(docsNav()).getByRole("list", { name: "Spaces" });
+    await user.click(within(spaces).getByRole("button", { name: /^Q1 planning/ }));
+    const home = await screen.findByRole("main", { name: "Q1 planning" });
+    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    const again = await screen.findByRole("main", { name: title });
+    await gridOf(again);
+    await user.click(await waitForButton(again));
+    await user.click(cardOf(cellId));
+    expect(screen.getByRole("combobox", { name: "Reply" })).toHaveProperty("value", "Half a reply");
+    expect((await commentOnSelected()).value).toBe("Half a comment");
   }, 20_000);
 
   it("never shows History and the comments at once, and History drops a comment being written", async () => {

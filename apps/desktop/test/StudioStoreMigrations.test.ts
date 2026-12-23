@@ -376,8 +376,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 6);
-            assert.strictEqual(studioSchemaVersion, 6);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 8);
+            assert.strictEqual(studioSchemaVersion, 8);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -396,6 +396,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
             // v6: silent checkpoints and coding turn snapshots.
             assert.include(indexes, "idx_library_file_checkpoints_file_seq");
             assert.include(indexes, "idx_coding_turn_snapshots_chat_created");
+            // v8: a file remembers the run that made it.
+            assert.include(indexes, "library_files_created_run_idx");
             assert.lengthOf(inspect.prepare("PRAGMA foreign_key_check").all(), 0);
           } finally {
             inspect.close();

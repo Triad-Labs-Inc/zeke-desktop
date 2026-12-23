@@ -7,7 +7,7 @@ import { AppText } from "./AppText.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { KindTile } from "./KindTile.tsx";
 import type { DocKind } from "@zeke/shared/docRules";
-import { ChevronDown, ChevronRight, FileText, Presentation, Table2 } from "./icons.ts";
+import { ChevronDown, ChevronRight, FileText, Presentation, StickyNote, Table2 } from "./icons.ts";
 
 /**
  * The rows of the Docs tab, from board M1: 44 high, a 16 chevron slot, a
@@ -111,6 +111,8 @@ export function DocListRow({
           <Presentation size={18} color={colors.slides} strokeWidth={iconStroke.regular} />
         ) : kind === "sheets" ? (
           <Table2 size={18} color={colors.sheets} strokeWidth={iconStroke.regular} />
+        ) : kind === "whiteboard" ? (
+          <StickyNote size={18} color={colors.whiteboard} strokeWidth={iconStroke.regular} />
         ) : (
           <FileText size={18} color={colors.secondary} strokeWidth={iconStroke.regular} />
         )}
@@ -214,7 +216,7 @@ const styles = StyleSheet.create({
 });
 
 /**
- * A doc, deck or sheet with its kind's tile (the Spaces hub's Recent and a
+ * A doc, deck, sheet or whiteboard with its kind's tile (the Spaces hub's Recent and a
  * Space's list): the title, a quiet line of where it is and when it
  * changed, and the unsent dot. Pressing and holding offers its actions.
  */
@@ -275,4 +277,5 @@ const kindSpoken: Readonly<Record<DocKind, string>> = {
   doc: "doc",
   slides: "slides",
   sheets: "sheet",
+  whiteboard: "whiteboard",
 };

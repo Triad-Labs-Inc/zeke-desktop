@@ -55,7 +55,7 @@ export function DocCommentsPanel({
   you: { readonly userId: string; readonly name: string };
   /** What a new comment is being written about, or `null`. */
   draft: CommentDraft | null;
-  /** New for each new draft, so its box starts empty and takes the focus. */
+  /** New for each new draft, so its box takes the focus. */
   draftKey: number;
   /** The draft with this key was sent (`true`) or dropped (`false`); a newer one stays. */
   onDraftDone: (draftKey: number, sent: boolean) => void;
@@ -282,6 +282,7 @@ function NewComment({
       <CommentComposerCore
         you={you}
         people={people}
+        kept={comments.drafts.newComment}
         onSend={(value) =>
           comments.createComment({
             body: value.text,

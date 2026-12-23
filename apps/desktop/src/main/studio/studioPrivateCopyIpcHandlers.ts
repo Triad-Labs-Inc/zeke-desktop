@@ -1,5 +1,7 @@
 import { DocId } from "@zeke/shared";
+import { docMaxImagesPerPublish } from "@zeke/shared/docImageRules";
 import { docKinds } from "@zeke/shared/docRules";
+import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioCopiedFrom,
@@ -31,6 +33,22 @@ const decodeTake = Schema.decodeUnknownOption(
     spaceId: Schema.NullOr(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))),
     spaceName: Schema.String.check(Schema.isMaxLength(studioPrivateCopyTextMaxLength)),
     state: Schema.Uint8Array,
+    cards: Schema.optionalKey(
+      Schema.Struct({
+        cards: Schema.Array(
+          Schema.Struct({
+            itemId: Schema.String,
+            title: Schema.String,
+            place: Schema.String,
+            // Read with the file's own rules when it is saved (`studioPrivateCopyConverters.ts`).
+            body: Schema.Unknown,
+          }),
+        ).check(Schema.isMaxLength(whiteboardMaxItems)),
+        pictures: Schema.Array(
+          Schema.Struct({ id: Schema.String, bytes: Schema.Uint8Array }),
+        ).check(Schema.isMaxLength(docMaxImagesPerPublish)),
+      }),
+    ),
   }),
 );
 

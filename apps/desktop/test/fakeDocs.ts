@@ -415,7 +415,12 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       }
       created += 1;
       const kind = args[3] ?? "doc";
-      const titles = { doc: "Untitled doc", sheets: "Untitled sheet", slides: "Untitled deck" };
+      const titles = {
+        doc: "Untitled doc",
+        sheets: "Untitled sheet",
+        slides: "Untitled deck",
+        whiteboard: "Untitled whiteboard",
+      };
       const doc = fakeDoc(`d-new-${created}`, titles[kind], {
         spaceId: args[2],
         isShared: true,

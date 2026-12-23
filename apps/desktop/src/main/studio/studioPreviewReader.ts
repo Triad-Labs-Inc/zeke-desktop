@@ -1,3 +1,4 @@
+import { checkStudioBoardBody } from "@zeke/doc-format/whiteboardFile";
 import {
   collectEnvelopeAndDeckCharts,
   resolveStudioSheetChartSpec,
@@ -15,6 +16,7 @@ import {
   validateStudioSheetsWorkbook,
   validateStudioSlidesDeck,
 } from "@zeke/shared";
+import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { studioDocBodyOf, isStudioDocPath } from "@zeke/shared/studioDocs";
 import { studioFileKindForPath, studioSafeServeMimeType } from "@zeke/shared/studioFileUrls";
 import { Effect, Option, Schema } from "effect";
@@ -93,12 +95,21 @@ const isSlidesLibraryFile = (
 const isDocLibraryFile = (file: Pick<StudioLibraryFile, "relativePath" | "displayName">) =>
   isStudioDocPath(file.relativePath) || isStudioDocPath(file.displayName);
 
+const isBoardLibraryFile = (file: Pick<StudioLibraryFile, "relativePath" | "displayName">) =>
+  isStudioBoardPath(file.relativePath) || isStudioBoardPath(file.displayName);
+
 const isSheetsDocumentPath = (filePath: string): boolean =>
   filePath.toLowerCase().endsWith(".sheets.json");
 
 const isSheetsLibraryFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
 ): boolean => isSheetsDocumentPath(file.relativePath) || isSheetsDocumentPath(file.displayName);
+
+const isNativeLibraryFile = (file: Pick<StudioLibraryFile, "relativePath" | "displayName">) =>
+  isSlidesLibraryFile(file) ||
+  isSheetsLibraryFile(file) ||
+  isDocLibraryFile(file) ||
+  isBoardLibraryFile(file);
 
 const pptxMimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
@@ -129,7 +140,7 @@ const isInlinePreviewableFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
   safeMimeType: string,
 ): boolean => {
-  if (isSlidesLibraryFile(file) || isSheetsLibraryFile(file) || isDocLibraryFile(file)) {
+  if (isNativeLibraryFile(file)) {
     return true;
   }
   const kind = studioFileKindForPath(file.relativePath);
@@ -153,7 +164,7 @@ const isInlinePreviewableFile = (
 const previewByteLimitForFile = (
   file: Pick<StudioLibraryFile, "relativePath" | "displayName">,
 ): number => {
-  if (isSlidesLibraryFile(file) || isSheetsLibraryFile(file) || isDocLibraryFile(file)) {
+  if (isNativeLibraryFile(file)) {
     return studioMaxDocumentBytes;
   }
   const kind = studioFileKindForPath(file.relativePath);
@@ -411,6 +422,16 @@ export const readStudioLibraryFilePreview = (args: {
         safeMimeType,
         bytes: read.bytes,
         ...(args.onStoreError !== undefined ? { onStoreError: args.onStoreError } : {}),
+      });
+    }
+
+    if (isBoardLibraryFile(file)) {
+      return buildBoardPreviewPayload({
+        file,
+        version,
+        isLatest,
+        safeMimeType,
+        bytes: read.bytes,
       });
     }
 
@@ -678,6 +699,54 @@ const buildDocPreviewPayload = (args: {
       },
     };
   });
+
+const buildBoardPreviewPayload = (args: {
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly isLatest: boolean;
+  readonly safeMimeType: string;
+  readonly bytes: Uint8Array;
+}): StudioAnswer<StudioLibraryFilePreviewPayload> => {
+  const { file, version, isLatest, safeMimeType, bytes } = args;
+  const shared = {
+    fileId: file.fileId,
+    versionId: version?.versionId ?? file.latestVersionId,
+    versionNumber: version?.versionNumber ?? null,
+    isLatest,
+    displayName: file.displayName,
+    relativePath: file.relativePath,
+    mimeType: safeMimeType,
+    sizeBytes: bytes.byteLength,
+    bytes,
+  };
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    parsedJson = null;
+  }
+  const envelope = Option.getOrNull(decodeStudioDocumentEnvelope(parsedJson));
+  const checked =
+    envelope?.kind === "whiteboard" && envelope.assets.length <= studioMaxDocumentAssets
+      ? checkStudioBoardBody(envelope.body, new Set(envelope.assets.map(({ assetId }) => assetId)))
+      : null;
+  if (envelope === null || checked === null || !checked.ok) {
+    const notice = "This whiteboard could not be read. Showing raw source text instead.";
+    return { ok: true, data: { kind: "text", ...shared, notice } };
+  }
+  return {
+    ok: true,
+    data: {
+      kind: "whiteboard",
+      ...shared,
+      file,
+      version,
+      title: envelope.title,
+      body: checked.body,
+      assets: envelope.assets,
+    },
+  };
+};
 
 const buildSheetsPreviewPayload = (args: {
   readonly file: StudioLibraryFile;

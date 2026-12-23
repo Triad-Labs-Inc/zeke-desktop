@@ -30,7 +30,7 @@ export type AnalyticsEnvironment = "development" | "production";
 
 export type AnalyticsWorkspaceRole = "owner" | "admin" | "member" | "guest";
 
-export type AnalyticsDocKind = "doc" | "slides" | "sheets";
+export type AnalyticsDocKind = "doc" | "slides" | "sheets" | "whiteboard";
 
 export type AnalyticsConversationKind = "channel" | "dm" | "group-dm";
 

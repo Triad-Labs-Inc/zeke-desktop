@@ -485,7 +485,7 @@ export const createSpacesController = (services: SpacesServices) => {
         keepDetails,
       ),
 
-    /** A new doc, deck or workbook in a Space (editors); the answer opens it. */
+    /** A new document of any kind in a Space (editors); the answer opens it. */
     createSpaceDoc: (spaceId: string, kind: DocKind): Promise<ActionResult<Doc>> =>
       write(
         (bound) =>

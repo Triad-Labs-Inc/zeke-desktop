@@ -161,6 +161,7 @@ describe.each([900, 740])("A Space's home in a %i px window (F31b)", (width) => 
       "DocWriting, notes, plans",
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
+      "WhiteboardLoose ideas, sketches",
       "Move a document here…",
     ]);
   }, 20_000);

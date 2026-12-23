@@ -1,5 +1,6 @@
 import {
   defaultProviderInstanceId,
+  type ProviderSetupStep,
   type RunnerModelInfo,
   type RunnerProviderCapability,
   sameStudioScope,
@@ -13,12 +14,10 @@ import type {
   StudioProviderActionRequest,
   StudioProviderActionResult,
 } from "../../studioIpc.ts";
-import {
-  extractValidatedGoogleAuthUrl,
-  validateGoogleAuthUrl,
-} from "../../studio/googleAuthUrl.ts";
+import { antigravityInstallCommand, hasGuidedSetup } from "../../studio/providerSetup.ts";
 import type { SystemBrowser } from "../accounts/Accounts.ts";
 import type { Clipboard } from "../members/Members.ts";
+import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher, PreparedRunCancellation } from "./studioDispatch.ts";
@@ -27,14 +26,13 @@ import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
 
 /**
  * Trusted static provider setup constants, capability merge/overlay rules, and
- * consent-guided provider setup actions (`copy_install`, `copy_login`,
- * `copy_logout`, `open_install_url`, `open_auth_url`, `connect`, `disconnect`,
- * `recheck`).
+ * provider setup actions, each started by a click.
  *
  * Security & privacy invariants:
- * - Never executes install, login, or logout commands silently; only copies
- *   trusted vendor text or opens static allowlisted vendor pages / strictly
- *   validated `https://accounts.google.com` Antigravity OAuth URLs.
+ * - Nothing installs or signs in without a click. `install` and `sign_in` run
+ *   only for `hasGuidedSetup` providers, through the vendor's own installer and
+ *   sign-in; everyone else copies trusted vendor text or opens a static
+ *   allowlisted vendor page.
  * - `disconnect` disables a provider inside Zeke Studio and retires active
  *   Studio sessions without ever signing out the user's local CLI.
  * - `mergeProviderCapabilities` never attaches cached models across a changed
@@ -52,7 +50,7 @@ export const allowedProviderInstallUrls: Readonly<Record<StudioProvider, string>
 export const fallbackInstallCommands: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "curl -fsSL https://claude.ai/install.sh | bash",
   codex: "npm install -g @openai/codex",
-  antigravity: "Download Antigravity (>= 1.5.1) from https://antigravity.google/download",
+  antigravity: antigravityInstallCommand,
   opencode: "curl -fsSL https://opencode.ai/install | bash",
   pi: "npm install -g @mariozechner/pi-coding-agent",
 };
@@ -216,7 +214,6 @@ export const applyDisconnectedOverlay = (
 
 export interface ExecuteStudioProviderActionDeps {
   readonly request: StudioProviderActionRequest;
-  readonly cachedCapabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly browser: SystemBrowser["Service"];
   readonly clipboard: Clipboard["Service"];
   readonly disconnectProvider: (
@@ -234,16 +231,8 @@ export const executeStudioProviderAction = (
   deps: ExecuteStudioProviderActionDeps,
 ): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
   Effect.gen(function* () {
-    const {
-      request,
-      cachedCapabilities,
-      browser,
-      clipboard,
-      disconnectProvider,
-      connectProvider,
-      recheckProvider,
-    } = deps;
-    const cap = cachedCapabilities.find((c) => c.provider === request.provider);
+    const { request, browser, clipboard, disconnectProvider, connectProvider, recheckProvider } =
+      deps;
 
     if (
       request.action === "copy_install" ||
@@ -283,43 +272,6 @@ export const executeStudioProviderAction = (
       );
     }
 
-    if (request.action === "open_auth_url") {
-      // Bind directly to Main's signed-out Antigravity capability detail so a
-      // compromised renderer cannot open arbitrary `accounts.google.com` URLs.
-      const expectedUrl =
-        request.provider === "antigravity" &&
-        cap?.status === "signed_out" &&
-        typeof cap.detail === "string"
-          ? extractValidatedGoogleAuthUrl(cap.detail)
-          : null;
-      const requestedValidated =
-        typeof request.authUrl === "string" && request.authUrl.length > 0
-          ? validateGoogleAuthUrl(request.authUrl)
-          : null;
-      const validated =
-        expectedUrl !== null &&
-        (request.authUrl === undefined || requestedValidated === expectedUrl)
-          ? expectedUrl
-          : null;
-      if (validated === null) {
-        return {
-          ok: false as const,
-          error: "invalid_request" as const,
-          message: "Only verified Google sign-in links can be opened directly.",
-        };
-      }
-      return yield* browser.open(validated).pipe(
-        Effect.as({ ok: true as const, data: { openedUrl: validated } }),
-        Effect.catch(() =>
-          Effect.succeed({
-            ok: false as const,
-            error: "internal_error" as const,
-            message: "Zeke could not open the sign-in link in your browser.",
-          }),
-        ),
-      );
-    }
-
     if (request.action === "disconnect") {
       const capabilities = yield* disconnectProvider(request.provider);
       return { ok: true as const, data: { capabilities } };
@@ -349,6 +301,10 @@ export const runScopedStudioProviderAction = (deps: {
   readonly store: StudioStoreService;
   readonly capabilities: ReturnType<typeof makeStudioCapabilities>;
   readonly dispatcher: ReturnType<typeof makeStudioDispatcher>;
+  readonly supervisor: Pick<
+    RunnerSupervisorService,
+    "start" | "runProviderSetup" | "cancelProviderSetup"
+  >;
   readonly browser: typeof SystemBrowser.Service;
   readonly clipboard: typeof Clipboard.Service;
 }): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
@@ -363,6 +319,7 @@ export const runScopedStudioProviderAction = (deps: {
       store,
       capabilities,
       dispatcher,
+      supervisor,
       browser,
       clipboard,
     } = deps;
@@ -379,12 +336,23 @@ export const runScopedStudioProviderAction = (deps: {
           readonly kind: "local";
           readonly cachedCapabilities: ReadonlyArray<RunnerProviderCapability>;
         }
-      | { readonly kind: "probe"; readonly activeScope: StudioScope };
+      | { readonly kind: "probe"; readonly activeScope: StudioScope }
+      | {
+          readonly kind: "setup";
+          readonly step: ProviderSetupStep;
+          readonly activeScope: StudioScope;
+        };
 
     const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
       Effect.gen(function* () {
         if (!enabled) {
           return { kind: "answer" as const, answer: studioDisabledAnswer() };
+        }
+        // Before the workspace check: leaving a workspace is itself a reason to cancel,
+        // and by then Main has usually moved to the next one.
+        if (request.action === "cancel_setup") {
+          yield* supervisor.cancelProviderSetup(request.provider);
+          return { kind: "answer" as const, answer: { ok: true as const, data: {} } };
         }
         const activeScope = yield* resolveActiveScope;
         if (activeScope === null) {
@@ -441,6 +409,19 @@ export const runScopedStudioProviderAction = (deps: {
           yield* capabilities.prepareRecheckProvider(request.provider);
           return { kind: "probe" as const, activeScope };
         }
+        if (request.action === "install" || request.action === "sign_in") {
+          if (!hasGuidedSetup(request.provider)) {
+            return {
+              kind: "answer" as const,
+              answer: {
+                ok: false as const,
+                error: "invalid_request" as const,
+                message: "Studio can't set this one up for you. Use its own app or Terminal.",
+              },
+            };
+          }
+          return { kind: "setup" as const, step: request.action, activeScope };
+        }
         return {
           kind: "local" as const,
           cachedCapabilities: capabilities.cached(activeScope),
@@ -472,13 +453,23 @@ export const runScopedStudioProviderAction = (deps: {
       }
       return { ok: true as const, data: { capabilities: phase.updated } };
     }
+    if (phase.kind === "setup") {
+      yield* supervisor.start;
+      const setup = yield* supervisor.runProviderSetup(request.provider, phase.step);
+      if (setup.outcome !== "done") {
+        return { ok: true as const, data: { setup } };
+      }
+      // A new install or sign-in may be another account, so earlier sessions must not resume.
+      yield* scopeSyncMutex.withPermits(1)(capabilities.prepareRecheckProvider(request.provider));
+      const fresh = yield* capabilities.getCapabilities(true, phase.activeScope);
+      return { ok: true as const, data: { setup, capabilities: fresh } };
+    }
     if (phase.kind === "probe") {
       const fresh = yield* capabilities.getCapabilities(true, phase.activeScope);
       return { ok: true as const, data: { capabilities: fresh } };
     }
     return yield* executeStudioProviderAction({
       request,
-      cachedCapabilities: phase.cachedCapabilities,
       browser,
       clipboard,
       disconnectProvider: () => Effect.succeed(phase.cachedCapabilities),

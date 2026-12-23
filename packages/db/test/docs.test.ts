@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { olderClientDocKinds } from "@zeke/shared/docRules";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
 import {
@@ -26,6 +26,7 @@ import {
   DocTitleNotValid,
   findChannelAccess,
   findDocAccess,
+  findDocAccesses,
   findDocAccessForUser,
   findWorkspaceMember,
   getDoc,
@@ -57,8 +58,8 @@ import {
   decodeExplained,
   insertUser,
   planNodes,
-  type PlanNode,
   planTestTimeout,
+  rowsVisited,
   timeout,
 } from "./testDatabase.ts";
 
@@ -1115,26 +1116,18 @@ const scansOf = (explained: ReturnType<typeof decodeExplained>) =>
   );
 
 /**
- * The rows a scan read over all its loops, kept or filtered out: an index
- * scan that walks every doc reads thousands, however it is named.
- */
-const rowsVisited = (scan: PlanNode) =>
-  ((scan["Actual Rows"] ?? 0) + (scan["Rows Removed by Filter"] ?? 0)) *
-  (scan["Actual Loops"] ?? 1);
-
-/**
  * Asserts the doc tables are read through indexes and no scan visits more
- * than a few dozen rows. `channel_members` holds a handful of rows here, so
+ * than `most` rows. `channel_members` holds a handful of rows here, so
  * the planner may scan it whole.
  */
-const assertSelectiveScans = (explained: ReturnType<typeof decodeExplained>) => {
+const assertSelectiveScans = (explained: ReturnType<typeof decodeExplained>, most = 50) => {
   const scans = scansOf(explained);
   assert.isNotEmpty(scans);
   for (const scan of scans) {
     if (scan["Relation Name"] !== "channel_members") {
       assert.notStrictEqual(scan["Node Type"], "Seq Scan", JSON.stringify(scan));
     }
-    assert.isAtMost(rowsVisited(scan), 50, JSON.stringify(scan));
+    assert.isAtMost(rowsVisited(scan), most, JSON.stringify(scan));
   }
 };
 
@@ -1177,6 +1170,12 @@ describe("the doc queries", () => {
           const bramDocs = yield* team.listedIds(bram);
           assert.strictEqual(bramDocs.length, 20);
           const bramDoc = bramDocs[0] ?? "";
+          const closedDocs = (yield* drizzle
+            .select({ id: docs.id })
+            .from(docs)
+            .where(and(eq(docs.workspaceId, team.workspaceId), notInArray(docs.id, bramDocs)))
+            .limit(20)).map((doc) => doc.id);
+          assert.strictEqual(closedDocs.length, 20);
           yield* analyzePlanDatabase;
 
           const explain = (query: { readonly getSQL: () => ReturnType<typeof sql> }) =>
@@ -1187,6 +1186,18 @@ describe("the doc queries", () => {
           const found = yield* explain(docAccessQuery(drizzle, team.workspaceId, bram, bramDoc));
           assertSelectiveScans(found);
           assert.include(JSON.stringify(found), `"Index Name":"doc_access_doc_id_idx"`);
+
+          // Many docs at once (a whiteboard's cards), some of which Bram may not open.
+          const many = yield* explain(
+            docAccessQuery(drizzle, team.workspaceId, bram, [...bramDocs, ...closedDocs]),
+          );
+          // Each doc has at most two entries.
+          assertSelectiveScans(many, 2 * (bramDocs.length + closedDocs.length));
+          const access = yield* findDocAccesses(yield* team.memberOf(bram), [
+            ...bramDocs,
+            ...closedDocs,
+          ]);
+          assert.deepStrictEqual([...access.keys()].toSorted(), bramDocs.toSorted());
 
           const listed = yield* explain(
             docRowsQuery(
@@ -1204,7 +1215,6 @@ describe("the doc queries", () => {
 
           // An older client's list (prose docs only) reads the same way.
           const proseOnly = docKindCondition(olderClientDocKinds);
-          assert.isDefined(proseOnly);
           const listedProse = yield* explain(
             docRowsQuery(
               drizzle,

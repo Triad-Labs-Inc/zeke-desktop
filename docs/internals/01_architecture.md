@@ -57,7 +57,7 @@ only the comment's id as a Yjs mark over the commented text (never over code, wh
 That gives the commenter no edit rights over the WebSocket and never rewrites the doc: the room only
 formats existing text runs.
 
-A doc can be prose, a deck or a workbook (`docs.kind`), and every kind syncs as plain Yjs updates:
+A doc can be prose, a deck, a workbook or a whiteboard (`docs.kind`), and every kind syncs as plain Yjs updates:
 there is no command protocol. The room stores the kind the Worker read from Postgres at the first
 connect and refuses any connect of another kind, so a client can never open one kind's bytes as
 another's. What the server reads _in_ the Yjs state is per kind (`apps/server/src/docs/docKindFormats.ts`):
@@ -95,6 +95,27 @@ ever sent one, a deck's image does not raise its stored format (`docImageFormatV
 80-slide deck (`denseDeck` in `packages/doc-format/test/deckFixtures.ts`) encodes to 321,750 bytes,
 21.45% of `docMaxEncodedBytes`.
 
+A whiteboard's Yjs layout is `packages/doc-format/src/whiteboardYjsLayout.ts`. An item's place is one
+`box` value, and a drag or a pen stroke is written once, when it ends: until then it is presence, in
+the cursor frame. Yjs keeps a record of every overwritten entry, so writing a drag as it moves would
+fill the board. A card holds only the ids of what it points at, never its title or text: anyone who
+may edit the board chooses the target, so its content comes from the card routes, checked for the
+person looking (see [02_auth-and-isolation.md](02_auth-and-isolation.md)), and stays out of the
+board's search copy. A realistic board fits 5,757 items in `docMaxEncodedBytes`
+(`whiteboardReading.test.ts`).
+
+`packages/board-editor` draws and edits a board and knows only its `Y.Doc` and what its host hands it
+(`BoardEditorProps`). Decisions that are easy to undo by accident:
+
+- The end of someone's drag and the edit it leads to travel apart and arrive in either order.
+  `remotePeople.ts` holds the item where it was let go until the edit is here, and shows no drag on top
+  of an edit that has landed. Dropping either half makes items move twice or jump back.
+- The board's look is written outside undo: it is everyone's, and has a visible switch.
+- Undoing a delete completes the restored item (`BoardEdits`): Yjs leaves out an entry someone else
+  changed at that moment, and an item without its box never shows.
+- Text is drawn on a canvas and typed in a `<textarea>` over it. `textWrap.ts` therefore follows
+  Chromium's line breaking, not a rule of our own.
+
 The one owner-approved local-only exception is **Agentic Studio** state in the desktop app.
 Private Studio chats, runs, approvals, provider session references, and the scoped private file
 library (`library_files`, `library_file_versions`, `library_file_search_fts`) live in an
@@ -117,7 +138,9 @@ delete that cannot reach the doc's room at once leaves an ids-only `delete` job 
 so the room's bytes are still wiped. A projection that would drop more than 80% of a doc
 with ten blocks or more is refused (`shrink_blocked`) and leaves the copy as it was: a broken or
 empty read must never wipe what search and agents see. Content the doc format cannot read is
-skipped, never repaired, so the room keeps it intact for a newer client.
+skipped, never repaired, so the room keeps it intact for a newer client. Whiteboards are exempt from
+that guard, because clearing a board is one ordinary press; their reader instead refuses a board that
+holds entries when none of them reads, or under a fifth of ten or more.
 
 A publish into a Space (`spacePublishes.ts`) is the one write whose room holds state before its
 `docs` row exists. Two traps follow. The room's own first projection job finds that doc `missing`
@@ -143,11 +166,15 @@ Durable Object room without changing message semantics.
 - **Workspace packages export TypeScript source.** Bundlers include them directly; desktop main and
   preload set `externalizeDeps: false` (`apps/desktop/electron.vite.config.ts`) so packaged builds
   ship `out/` with no `node_modules` (desktop dependencies live in `devDependencies`).
-- **The mobile doc editor is a generated page.** `apps/mobile/editor-web` (`@zeke/doc-editor` with
-  the app's own React and Yjs) is bundled by esbuild into one offline HTML string that nothing
-  commits: `metro.config.js` builds it synchronously before Metro starts, so a fresh checkout,
-  `expo export`, Xcode, Android builds, and EAS all get it, and Vitest builds the same file lazily
-  on first import of `virtual:doc-editor-html`. Its WebView loads it under a reserved
+- **The mobile doc editor and whiteboard are generated pages.** `apps/mobile/editor-web`
+  (`@zeke/doc-editor`, and `@zeke/board-editor` with its fonts, over the app's own React and Yjs) is
+  bundled by esbuild into two offline HTML strings that nothing commits: `metro.config.js` builds
+  them synchronously before Metro starts, so a fresh checkout, `expo export`, Xcode, Android builds,
+  and EAS all get them, and Vitest builds the same files lazily on first import of their
+  `virtual:` names. A page holds a copy of the document, and a whiteboard's what its cards near the
+  screen draw, and nothing else: syncing, access, comments' words, offline
+  edits and the token stay in native code, behind `docEditorBridge.ts` and `boardBridge.ts`, so a
+  WebView the OS ends loses nothing. Each WebView loads its page under a reserved
   `https://….invalid/` address because the editor needs a secure context (`crypto.randomUUID` names
   new blocks); an `about:blank` page breaks typing.
 
@@ -157,6 +184,7 @@ Beta/RC packages and packages whose internals we couple to must stay pinned to e
 upgraded deliberately: `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`,
 `better-auth`, `@better-auth/*`, `pdfjs-dist` (whose text-layer CSS is copied into
 `apps/desktop/src/renderer/styles.css`), `yjs`, `y-protocols`, `lib0`, `@tiptap/*`,
-`@ironcalc/wasm-xlsx`, `pptxgenjs`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and
-`expo-share-intent`. Local pnpm patches (`patches/` via `pnpm-workspace.yaml`) currently apply to
+`@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand` and `@fontsource-variable/shantell-sans`
+(another version could redraw every saved stroke, or make text outgrow its stored box),
+`@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and `expo-share-intent`. Local pnpm patches (`patches/` via `pnpm-workspace.yaml`) currently apply to
 `pptxgenjs` and `react-native-webview`.

@@ -21,6 +21,7 @@ import {
   readAudience,
   readDetails,
   readDocAccess,
+  readDocAccesses,
   readSummary,
 } from "./docReads.ts";
 import { docImages, docs } from "./schema.ts";
@@ -270,6 +271,34 @@ export const findDocAccess = (
     });
     return access;
   }).pipe(Effect.withSpan("findDocAccess"));
+
+/**
+ * {@link findDocAccess} for many docs in one query, by the same rules: the
+ * docs of `docIds` the person may open, by id in lower case. One that does
+ * not exist, that they may not see, of another workspace, or whose id is
+ * not a uuid is not in the answer, and nothing tells those apart.
+ */
+export const findDocAccesses = (
+  member: WorkspaceMember,
+  docIds: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyMap<string, DocAccess>, NotAWorkspaceMember | DatabaseError, Database> =>
+  Effect.gen(function* () {
+    const ids = [...new Set(docIds.filter((id) => uuidShape.test(id)))];
+    const accesses = new Map<string, DocAccess>();
+    if (ids.length === 0) {
+      return accesses;
+    }
+    const drizzle = drizzleOf(yield* Database);
+    for (const read of yield* readDocAccesses(drizzle, member.workspaceId, member.userId, ids)) {
+      if (read.kind === "not-member") {
+        return yield* new NotAWorkspaceMember();
+      }
+      if (read.kind === "access") {
+        accesses.set(read.doc.id, new DocAccess(read.access));
+      }
+    }
+    return accesses;
+  }).pipe(Effect.withSpan("findDocAccesses"));
 
 /** The doc a write locked, and what the actor may do with it under those locks. */
 type LockedDoc =

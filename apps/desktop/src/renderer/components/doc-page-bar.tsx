@@ -245,7 +245,13 @@ function CommentsButton({
 }
 
 /** "You can view" or "You can comment", for who may not edit. */
-function RoleChip({ chip }: { chip: "view" | "comment" | null }) {
+export function RoleChip({
+  chip,
+  commentWords = "You can comment",
+}: {
+  chip: "view" | "comment" | null;
+  commentWords?: string;
+}) {
   if (chip === null) {
     return null;
   }
@@ -253,7 +259,7 @@ function RoleChip({ chip }: { chip: "view" | "comment" | null }) {
   return (
     <p className="flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] bg-muted px-2.5 text-[13px]/5 font-medium whitespace-nowrap text-foreground">
       <Icon aria-hidden="true" className="size-[15px] shrink-0 text-muted-foreground" />
-      {chip === "view" ? "You can view" : "You can comment"}
+      {chip === "view" ? "You can view" : commentWords}
     </p>
   );
 }

@@ -1,6 +1,6 @@
 import { docCommentBodyMaxLength, normalizeDocCommentBody } from "@zeke/shared/docRules";
 import { relativeTimeLabel } from "./sidebarModel.ts";
-import type { DocComment, DocCommentAnchor } from "./wire.ts";
+import type { BoardCommentAnchor, DocComment, DocCommentAnchor } from "./wire.ts";
 
 /**
  * A doc's comments on the phone, as pure functions, following the
@@ -55,15 +55,22 @@ export const openBlockCommentsOf = (
 export interface CommentDraft {
   readonly key: string;
   readonly quote: string;
-  readonly anchor: DocCommentAnchor | null;
+  readonly anchor: DocCommentAnchor | BoardCommentAnchor | null;
   readonly targetBlockId: string | null;
 }
 
+/** Those `filter` keeps: oldest first, or in the order of `places`' keys. */
 export const commentsShown = (
   comments: ReadonlyArray<DocComment>,
   filter: CommentFilter,
-): ReadonlyArray<DocComment> =>
-  comments.filter((comment) => isOpenComment(comment) === (filter === "open"));
+  places?: ReadonlyMap<string, unknown>,
+): ReadonlyArray<DocComment> => {
+  const shown = comments.filter((comment) => isOpenComment(comment) === (filter === "open"));
+  if (places === undefined) return shown;
+  const order = new Map([...places.keys()].map((id, index) => [id, index]));
+  const last = order.size;
+  return shown.sort((a, b) => (order.get(a.id) ?? last) - (order.get(b.id) ?? last));
+};
 
 /** How many comments are open and resolved (Paper M6's "Open · 3", "Resolved · 4"). */
 export const commentCounts = (comments: ReadonlyArray<DocComment>) => {

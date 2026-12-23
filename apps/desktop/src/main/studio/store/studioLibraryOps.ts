@@ -10,6 +10,7 @@ import {
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { BoardRunRows, BoardRunWrite } from "./studioBoardRunOps.ts";
 import {
   clampSqlLimit,
   decodeLibraryFileRow,
@@ -117,9 +118,15 @@ export interface CommitLibraryFileWithVersionInput {
   };
   /** See `RecordLibraryFileVersionInput.preserveExistingLatest`. */
   readonly preserveExistingLatest?: boolean;
+  /** Of a whiteboard: what the agent runs' rows say once this version is there. */
+  readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
+  /** Of a version that takes the place of one just committed: the rows that one changed. */
+  readonly boardRunsBack?: BoardRunRows;
 }
 
 export interface CommitLibraryFileWithVersionResult {
+  /** The rows `boardRuns` changed, as they were. */
+  readonly boardRunsBefore?: BoardRunRows;
   readonly file: StudioLibraryFile;
   readonly version: StudioLibraryFileVersion;
 }
@@ -204,6 +211,7 @@ const filterExtensionsByCategory: Readonly<
   pdf: ["pdf"],
   spreadsheet: ["xlsx", "xls", "csv", "tsv", "sheets.json"],
   presentation: ["pptx", "ppt", "slides.json"],
+  whiteboard: ["board.json"],
   markdown: ["md", "markdown", "txt", "docx", "doc", "rtf", "doc.json"],
   image: ["png", "jpg", "jpeg", "gif", "webp", "svg"],
   code: [
@@ -242,8 +250,13 @@ const filterExtensionsByCategory: Readonly<
 
 const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
 
-/** Studio's own documents end in `.json` too, but are slides, sheets and docs, never code. */
-const nativeDocumentExts: ReadonlyArray<string> = ["slides.json", "sheets.json", "doc.json"];
+/** Studio's own documents end in `.json` too, but are never code. */
+const nativeDocumentExts: ReadonlyArray<string> = [
+  "slides.json",
+  "sheets.json",
+  "doc.json",
+  "board.json",
+];
 
 const sqlFilterClause = (filter: StudioLibraryFileFilter, alias = "f"): string => {
   assertGuard(
@@ -272,8 +285,13 @@ export const makeLibraryOps = (args: {
   readonly runSummaryOf: (
     runId: string,
   ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
+  readonly writeBoardRunsInTx: (
+    fileId: string,
+    writes: ReadonlyArray<BoardRunWrite>,
+  ) => BoardRunRows;
+  readonly putBoardRunsBackInTx: (rows: BoardRunRows) => void;
 }) => {
-  const { db, dbPath, runOp, runSummaryOf } = args;
+  const { db, dbPath, runOp, runSummaryOf, writeBoardRunsInTx, putBoardRunsBackInTx } = args;
 
   const selectChatTitleStmt = db.prepare("SELECT title, project_id FROM chats WHERE chat_id = ?");
   const selectActiveProjectStmt = db.prepare(
@@ -389,6 +407,9 @@ export const makeLibraryOps = (args: {
         AND (? IS NULL OR latest_version_id = ?)`,
   );
   const deleteFtsStmt = db.prepare("DELETE FROM library_file_search_fts WHERE file_id = ?");
+  const setCreatedRunStmt = db.prepare(
+    "UPDATE library_files SET created_run_id = ? WHERE file_id = ?",
+  );
   const purgeVersionsStmt = db.prepare("DELETE FROM library_file_versions WHERE file_id = ?");
   const purgeFileStmt = db.prepare("DELETE FROM library_files WHERE file_id = ? RETURNING file_id");
   const insertFtsStmt = db.prepare(
@@ -580,6 +601,10 @@ export const makeLibraryOps = (args: {
       createdAt,
     );
 
+    if (input.versionNumber === 1 && input.runId != null) {
+      setCreatedRunStmt.run(input.runId, input.fileId);
+    }
+
     const existingLatestRow =
       input.preserveExistingLatest === true
         ? selectFileLatestVersionStmt.get(input.fileId)
@@ -652,9 +677,14 @@ export const makeLibraryOps = (args: {
               : {}),
             ...(keepExistingHead ? { preserveExistingLatest: true } : {}),
           });
+          if (input.boardRunsBack !== undefined) putBoardRunsBackInTx(input.boardRunsBack);
+          const boardRunsBefore =
+            input.boardRuns === undefined
+              ? undefined
+              : writeBoardRunsInTx(upserted.fileId, input.boardRuns);
           const latestRow = selectFileByIdStmt.get(upserted.fileId);
           const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
-          return { file, version };
+          return { file, version, ...(boardRunsBefore === undefined ? {} : { boardRunsBefore }) };
         });
       }),
 

@@ -487,6 +487,27 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "Document read not mocked.",
       });
     },
+    listStudioBoardRuns: (request) => {
+      record("listStudioBoardRuns", request);
+      return (
+        options.studioHandlers?.listStudioBoardRuns?.(request) ??
+        Promise.resolve({ ok: true, data: [] })
+      );
+    },
+    settleStudioBoardRun: (request) => {
+      record("settleStudioBoardRun", request);
+      return (
+        options.studioHandlers?.settleStudioBoardRun?.(request) ??
+        Promise.resolve({ ok: true, data: { kept: 0 } })
+      );
+    },
+    stopStudioBoardRuns: (request) => {
+      record("stopStudioBoardRuns", request);
+      return (
+        options.studioHandlers?.stopStudioBoardRuns?.(request) ??
+        Promise.resolve({ ok: true, data: { left: 0 } })
+      );
+    },
     patchStudioDocument: (request) => {
       record("patchStudioDocument", request);
       if (options.studioHandlers?.patchStudioDocument !== undefined) {
@@ -560,6 +581,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         error: "not_found",
         message: "Slides image import not mocked.",
       });
+    },
+    readStudioDocImage: (request) => {
+      record("readStudioDocImage", request);
+      return (
+        options.studioHandlers?.readStudioDocImage?.(request) ??
+        Promise.resolve({ ok: true, data: null })
+      );
     },
     importStudioDocImage: (request) => {
       record("importStudioDocImage", request);

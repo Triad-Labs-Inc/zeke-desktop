@@ -1,6 +1,6 @@
 {
   "name": "@zeke/desktop",
-  "version": "0.1.44",
+  "version": "0.1.45",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -39,6 +39,7 @@
     "@ui-sdk/core": "0.1.0-beta.17",
     "@ui-sdk/react": "0.1.0-beta.17",
     "@vitejs/plugin-react": "^6.3.0",
+    "@zeke/board-editor": "workspace:*",
     "@zeke/doc-editor": "workspace:*",
     "@zeke/doc-format": "workspace:*",
     "@zeke/doc-sync": "workspace:*",

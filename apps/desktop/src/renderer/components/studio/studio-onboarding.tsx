@@ -14,6 +14,7 @@ import {
   LockIcon,
 } from "lucide-react";
 import { useId, useState } from "react";
+import { hasGuidedSetup } from "../../../studio/providerSetup.ts";
 import { readyStudioProviders, useStudioFocusRecheck } from "../../lib/studioOnboarding.ts";
 import {
   joinStudioConsumerLabels,
@@ -44,9 +45,13 @@ const needsText = (
     case "not_installed":
       return byok
         ? "Install its app, then add an API key or a local model"
-        : "Install its app, then sign in";
+        : hasGuidedSetup(provider)
+          ? "Studio installs its command-line tool, then you sign in with Google"
+          : "Install its app, then sign in";
     case "unsupported_version":
-      return "Update its app";
+      return hasGuidedSetup(provider)
+        ? "Studio updates its command-line tool for you"
+        : "Update its app";
     case "disconnected":
       return "Reconnect it in Studio";
     default:
@@ -432,8 +437,7 @@ export function StudioOnboarding({
             <li className="flex gap-2.5">
               <span className="font-medium text-muted-foreground">3</span>
               <span className="text-foreground">
-                Nothing installs or signs in by itself. You click each step, and you can stop at any
-                time.
+                Nothing installs or signs in until you click, and you can stop at any time.
               </span>
             </li>
           </ol>

@@ -17,12 +17,20 @@ import { type RefusalTag, refusalStatuses } from "@zeke/shared/refusalStatuses";
 import type { SavedItemStatus } from "@zeke/shared/savedItemRules";
 import type { SearchFileType, SearchSort, SearchTab } from "@zeke/shared/searchQuery";
 import { serverOriginProblem } from "@zeke/shared/serverOrigins";
+import type { AnsweredBoardCard, BoardCardSource } from "@zeke/board-editor/cardAnswers";
+import {
+  type BoardCardState,
+  type BoardCardStateKind,
+  readBoardCards,
+  readBoardCardState,
+} from "./boardCardWire.ts";
 import { readInviteCode } from "./deepLinks.ts";
 import { withDocKindsOnDocRoutes } from "./docKindsRoutes.ts";
 import type { SignInCodeContents } from "./signInCode.ts";
 import {
   type AcceptedInvite,
   type AppBadge,
+  type BoardCommentAnchor,
   type Channel,
   type ChannelFavoriteSaved,
   type ChannelList,
@@ -672,6 +680,11 @@ export const apiPaths = {
     `${workspacePath(workspaceId)}/spaces/${encodeURIComponent(spaceId)}/leave`,
   /** `docSpacePlacePath` in `Spaces.ts`: `PUT` moves a doc into a Space. */
   docSpacePlace: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/space`,
+  /** `whiteboardCardsPath` in `WhiteboardCards.ts`. */
+  whiteboardCards: (workspaceId: string) => `${workspacePath(workspaceId)}/whiteboard-cards`,
+  /** `whiteboardCardStatePath` in `WhiteboardCards.ts`. */
+  whiteboardCardState: (workspaceId: string, kind: BoardCardStateKind, docId: string) =>
+    `${workspacePath(workspaceId)}/whiteboard-cards/${kind}/${encodeURIComponent(docId)}`,
   /** `docCommentsPath` in `DocComments.ts`: `GET` lists, `POST` creates. */
   docComments: (workspaceId: string, docId: string) => `${docPath(workspaceId, docId)}/comments`,
   /** `docCommentRepliesPath` in `DocComments.ts`. */
@@ -1111,6 +1124,8 @@ const docImageUploadTimeoutMs = 3 * 60_000;
 
 /** How long reading an image's bytes may take. */
 const docImageReadTimeoutMs = 2 * 60_000;
+/** For a deck or workbook of a few megabytes. */
+const boardCardStateTimeoutMs = 60_000;
 
 /** A folder route: a workspace or a folder not the person's. */
 const docFolderRefusals: ReadonlyArray<RefusalTag> = [
@@ -3159,6 +3174,48 @@ export const createApiClient = (options: ApiClientOptions) => {
         readDocDetails,
       ),
 
+    /**
+     * What a whiteboard's cards show the token's person, one for each of
+     * `sources` in order; at most `boardCardsMaxTargets`.
+     */
+    whiteboardCards: (
+      token: string,
+      workspaceId: string,
+      sources: ReadonlyArray<BoardCardSource>,
+      signal?: AbortSignal,
+    ): Promise<ApiResult<ReadonlyArray<AnsweredBoardCard>>> =>
+      call(
+        {
+          method: "POST",
+          path: apiPaths.whiteboardCards(workspaceId),
+          token,
+          body: JSON.stringify({ targets: sources }),
+          ...(signal === undefined ? {} : { signal }),
+        },
+        docRefusals,
+        readBoardCards(sources),
+      ),
+
+    /** The deck, speaker notes included, or workbook a card is drawn from. */
+    whiteboardCardState: (
+      token: string,
+      workspaceId: string,
+      kind: BoardCardStateKind,
+      docId: string,
+      signal?: AbortSignal,
+    ): Promise<ApiResult<BoardCardState>> =>
+      call(
+        {
+          method: "GET",
+          path: apiPaths.whiteboardCardState(workspaceId, kind, docId),
+          token,
+          timeoutMs: boardCardStateTimeoutMs,
+          ...(signal === undefined ? {} : { signal }),
+        },
+        docRefusals,
+        readBoardCardState,
+      ),
+
     /** Adds an entry to the doc's access list, or changes its role; its owner only. */
     shareDoc: (
       token: string,
@@ -3289,7 +3346,7 @@ export const createApiClient = (options: ApiClientOptions) => {
       comment: {
         readonly body: string;
         readonly quote: string;
-        readonly anchor?: DocCommentAnchor | null;
+        readonly anchor?: DocCommentAnchor | BoardCommentAnchor | null;
         /** The block (an image) the comment stands on as a whole; never with an `anchor`. */
         readonly targetBlockId?: string | null;
         readonly mentionedUserIds?: ReadonlyArray<string>;

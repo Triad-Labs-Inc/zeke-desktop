@@ -3,6 +3,7 @@ import { Effect, Layer } from "effect";
 import { IpcChannel } from "../../ipc.ts";
 import { sendToAppWindows } from "../appWindows.ts";
 import { markQuarantined } from "../messageFiles/quarantine.ts";
+import { BoardCardsListener } from "./BoardCards.ts";
 import { DocMediaShell } from "./DocMedia.ts";
 import { DocsListener } from "./Docs.ts";
 import { encodeDocsView } from "./docsIpc.ts";
@@ -19,6 +20,15 @@ export const electronDocsListener = (appPageUrl: string) =>
       // Names the doc and nothing else: the window asks for the comments.
       commentsChanged: (change) =>
         sendToAppWindows(appPageUrl, IpcChannel.docCommentsChanged, change),
+    }),
+  );
+
+/** Tells the app's windows that a whiteboard's cards may show something else now: channel ids alone. */
+export const electronBoardCardsListener = (appPageUrl: string) =>
+  Layer.succeed(
+    BoardCardsListener,
+    BoardCardsListener.of({
+      changed: (event) => sendToAppWindows(appPageUrl, IpcChannel.boardCardsChanged, event),
     }),
   );
 

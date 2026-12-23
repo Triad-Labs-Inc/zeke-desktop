@@ -253,6 +253,8 @@
   --kind-slides-tile: #f6e6df;
   --kind-sheets: #2f7d4f;
   --kind-sheets-tile: #e9f4ec;
+  --kind-whiteboard: #8a6a1f;
+  --kind-whiteboard-tile: #fbedc8;
   /*
    * The Slides editor (board F32b): the desk round the slide, a step darker
    * than the page so the slide reads as paper on it; the slide's own
@@ -286,6 +288,8 @@
   --kind-slides-tile: #d9795a2e;
   --kind-sheets: #8fae8a;
   --kind-sheets-tile: #8fae8a2e;
+  --kind-whiteboard: #d9b45a;
+  --kind-whiteboard-tile: #d9b45a2e;
   --slide-stage: #121110;
   --slide-shadow: 0 2px 8px #00000073;
   --slide-selection-ring: #f2f1ef;
@@ -386,6 +390,8 @@
   --color-kind-slides-tile: var(--kind-slides-tile);
   --color-kind-sheets: var(--kind-sheets);
   --color-kind-sheets-tile: var(--kind-sheets-tile);
+  --color-kind-whiteboard: var(--kind-whiteboard);
+  --color-kind-whiteboard-tile: var(--kind-whiteboard-tile);
   --color-slide-stage: var(--slide-stage);
   --color-slide-selection: var(--slide-selection);
   --color-slide-handle: var(--slide-handle);

@@ -40,6 +40,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { CommentDraft } from "../../lib/commentDrafts.ts";
 import type { SlideCommentRequestAnchor, SlideCommentSelection } from "../../lib/deckComments.ts";
 import { type DeckCollaborator, deckPlaceOf, peopleBySlide } from "../../lib/deckPresence.ts";
 import type { SharePerson } from "../../lib/docShare.ts";
@@ -259,6 +260,8 @@ export interface StudioSlidesComments {
   /** Who writes a new comment, and the people `@` can name in it. */
   readonly you: CommentAuthor;
   readonly people: ReadonlyArray<SharePerson>;
+  /** Where a new comment is written: kept until it is sent or cancelled. */
+  readonly newCommentDraft: CommentDraft;
   /**
    * The anchor a new comment on `target` asks for, read as its box opens,
    * so what others edit while it is written never moves it; `null` when
@@ -507,8 +510,8 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
   // The text selected in the box being edited or read; read only while that box is open.
   const [textRange, setTextRange] = useState<SlideBoxTextRange | null>(null);
   // A new comment being written and its anchor as the box opened, and the
-  // last box's serial: never reset as a box closes, so each box starts
-  // empty and a send still waiting never closes a later one.
+  // last box's serial: never reset as a box closes, so a send still
+  // waiting never closes a later one.
   const [drafts, setDrafts] = useState<{
     readonly open: {
       readonly draft: SlideCommentDraft;
@@ -717,6 +720,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               slideNumber={safeIndex + 1}
               you={comments.you}
               people={comments.people}
+              kept={comments.newCommentDraft}
               onSend={async (body, mentionedUserIds) => {
                 const { anchor } = draft;
                 const serial = drafts.serial;

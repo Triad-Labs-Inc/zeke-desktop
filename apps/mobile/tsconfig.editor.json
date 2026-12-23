@@ -1,10 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    // The doc editor's page runs in the iPhone's WKWebView, not Hermes: it
-    // has the whole DOM. It is bundled by `editor-web/build.js` (esbuild).
+    // The pages run in the phone's WebView, not Hermes: they have the whole
+    // DOM. They are bundled by `editor-web/build.js` (esbuild).
     "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    // The whiteboard's package uses ES2023's array methods: WebKit has them
+    // since iOS 16, and Android's WebView since Chrome 110.
+    "lib": ["ES2022", "ES2023.Array", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx"
   },
   "include": ["editor-web/src"]

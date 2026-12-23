@@ -129,6 +129,8 @@ export default defineConfig({
           index: resolve(import.meta.dirname, "src/renderer/index.html"),
           // Presenter view's windows: a page apart from the app's (see `main/slidesPresenter`).
           present: resolve(import.meta.dirname, "src/renderer/present.html"),
+          // Draws a whiteboard for an agent, hidden (see `main/studio/studioBoardPreview.ts`).
+          boardPreview: resolve(import.meta.dirname, "src/renderer/board-preview.html"),
         },
       },
     },

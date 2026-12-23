@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import type {
+  ProviderSetupStep,
   RunnerModelInfo,
   RunnerModelOptionDescriptor,
   RunnerProviderCapability,
@@ -247,12 +248,24 @@ describe("Studio capability cache, provider states, and consent-guided actions",
           ["antigravity", "1.6.0"],
         ]);
         const retiredDirsByProvider = new Map<StudioProvider, Array<string | null>>();
+        const setupSteps: Array<ProviderSetupStep> = [];
         let holdNextCodexRun = false;
 
         const makeAdapterFor = (provider: StudioProvider): HarnessAdapter => {
           const base = makeFakeAdapter({ provider });
           return {
             ...base,
+            ...(provider === "antigravity"
+              ? {
+                  runSetupStep: async (step: ProviderSetupStep) => {
+                    setupSteps.push(step);
+                    if (step === "sign_in") {
+                      statuses.set("antigravity", "ready");
+                    }
+                    return { outcome: "done" as const, message: null };
+                  },
+                }
+              : {}),
             retireSessions: async (args) => {
               const list = retiredDirsByProvider.get(provider) ?? [];
               list.push(args.configDir);
@@ -299,10 +312,7 @@ describe("Studio capability cache, provider states, and consent-guided actions",
                 status,
                 version: versions.get(provider) ?? "1.6.0",
                 models: [],
-                detail:
-                  provider === "antigravity"
-                    ? "Sign in with `agy login` (https://accounts.google.com/o/oauth2/v2/auth?client_id=test)."
-                    : `Sign in with \`${fallbackAuthCommands[provider]}\`.`,
+                detail: `Sign in with \`${fallbackAuthCommands[provider]}\`.`,
               });
             },
           };
@@ -422,6 +432,13 @@ describe("Studio capability cache, provider states, and consent-guided actions",
           if (!mismatch.ok) {
             assert.strictEqual(mismatch.error, "scope_mismatch");
           }
+          // Except a setup cancel: the window sends it as it leaves scopeA, after Main has moved on.
+          const lateCancel = yield* studio.triggerProviderAction({
+            provider: "antigravity",
+            action: "cancel_setup",
+            expectedScope: scopeA,
+          });
+          assert.strictEqual(lateCancel.ok, true);
           yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
 
           // Starting a run on disconnected Codex MUST fail with invalid_state.
@@ -485,54 +502,29 @@ describe("Studio capability cache, provider states, and consent-guided actions",
             assert.strictEqual(openInstall.data.openedUrl, allowedProviderInstallUrls[provider]);
           }
 
-          // `open_auth_url`: strictly accepts ONLY the exact verified `https://accounts.google.com`
-          // URL surfaced in Main's signed-out Antigravity capability detail!
-          const validGoogleUrl = "https://accounts.google.com/o/oauth2/v2/auth?client_id=test";
-          const validOpen = yield* studio.triggerProviderAction({
-            provider: "antigravity",
-            action: "open_auth_url",
-            authUrl: validGoogleUrl,
-          });
-          assert.strictEqual(validOpen.ok, true);
-          assert.strictEqual(validOpen.data.openedUrl, validGoogleUrl);
-
-          for (const badReq of [
-            {
-              // Different accounts.google.com URL not present in Main's capability detail -> rejected!
-              provider: "antigravity" as const,
-              authUrl: "https://accounts.google.com/Logout",
-            },
-            {
-              provider: "antigravity" as const,
-              authUrl: "https://accounts.google.com.evil.example/oauth",
-            },
-            {
-              provider: "antigravity" as const,
-              authUrl: "http://accounts.google.com/o/oauth2/v2/auth",
-            },
-            {
-              provider: "antigravity" as const,
-              authUrl: "https://accounts.google.com:8443/o/oauth2/v2/auth",
-            },
-            {
-              provider: "claude-code" as const,
-              authUrl: validGoogleUrl,
-            },
-            {
-              provider: "codex" as const,
-              authUrl: validGoogleUrl,
-            },
-          ]) {
-            const rejected = yield* studio.triggerProviderAction({
-              provider: badReq.provider,
-              action: "open_auth_url",
-              authUrl: badReq.authUrl,
-            });
+          // Studio installs and signs in only for providers with guided setup.
+          for (const action of ["install", "sign_in"] as const) {
+            const rejected = yield* studio.triggerProviderAction({ provider: "codex", action });
             assert.strictEqual(rejected.ok, false);
             if (!rejected.ok) {
               assert.strictEqual(rejected.error, "invalid_request");
             }
           }
+
+          // Antigravity's sign-in reaches its adapter and comes back connected.
+          const signedIn = yield* studio.triggerProviderAction({
+            provider: "antigravity",
+            action: "sign_in",
+          });
+          assert.strictEqual(signedIn.ok, true);
+          if (signedIn.ok) {
+            assert.strictEqual(signedIn.data.setup?.outcome, "done");
+            assert.strictEqual(
+              signedIn.data.capabilities?.find((c) => c.provider === "antigravity")?.status,
+              "ready",
+            );
+          }
+          assert.deepStrictEqual(setupSteps, ["sign_in"]);
 
           // Recheck on Codex retires custom-configDir runner sessions too (not only `configDir: null`).
           const recheckCodex = yield* studio.triggerProviderAction({

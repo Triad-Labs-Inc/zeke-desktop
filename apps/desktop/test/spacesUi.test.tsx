@@ -220,7 +220,7 @@ describe("A Space's home (A2)", () => {
     const tabs = within(main)
       .getAllByRole("tab")
       .map((tab) => tab.textContent);
-    expect(tabs).toEqual(["All 3", "Docs 2", "Slides 1", "Sheets 0"]);
+    expect(tabs).toEqual(["All 3", "Docs 2", "Slides 1", "Sheets 0", "Whiteboards 0"]);
     expect(rowsOf(main)).toEqual(["Q4 business review", "Planning offsite notes", "Agenda"]);
     // A row's kind, who made its latest edit ("You" for Ada) and its kind tile.
     expect(within(main).getByText("Last edited by")).toBeTruthy();
@@ -287,6 +287,7 @@ describe("A Space's home (A2)", () => {
       "DocWriting, notes, plans",
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
+      "WhiteboardLoose ideas, sketches",
       "Move a document here…",
     ]);
     const doc = items[0];

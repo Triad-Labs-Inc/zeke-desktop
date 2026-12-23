@@ -1,8 +1,10 @@
 import type {
+  ProviderSetupStep,
   RunnerProviderCapability,
   RunTarget,
   StudioPermissionMode,
   StudioScope,
+  StudioProvider,
 } from "@zeke/shared";
 import { capPermissionMode } from "@zeke/shared/studioState";
 import { useEffect } from "react";
@@ -13,6 +15,7 @@ import type { StudioAnswer, StudioDeleteChatOptions, StudioZekeApi } from "../..
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
+import { createStudioBoardAskActions } from "./studioBoardAskActions.ts";
 import {
   buildRunTarget,
   clampPermissionModeForProvider,
@@ -47,6 +50,7 @@ import {
   type StudioStoreActions,
   type StudioStoreSlice,
   withSupportedPermissionMode,
+  type StudioProviderSetupState,
 } from "./studioStoreTypes.ts";
 
 export {
@@ -77,6 +81,7 @@ export const createStudioStore = (
   let sendInFlight = false;
   let lastReportedVisibleChat: string | null | undefined = undefined;
   let lastReportedScope: StudioScope | null = null;
+  const setupAttempts = new Map<StudioProvider, number>();
   let capabilitiesRequestSeq = 0;
   let capabilitiesVersion = 0;
   let handoffPreviewSeq = 0;
@@ -177,6 +182,16 @@ export const createStudioStore = (
     });
 
     const codebaseActions = createStudioCodebaseActions({ getApi, get, set });
+
+    /** A setup step belongs to the workspace it was clicked in: stop it before leaving. */
+    const cancelRunningSetups = () => {
+      const { providerSetup, actions } = get();
+      for (const provider of setupAttempts.keys()) {
+        if (providerSetup[provider]?.phase != null) {
+          actions.cancelProviderSetup(provider);
+        }
+      }
+    };
 
     const resetTransientTrackers = () => {
       sync.resetSyncTrackers();
@@ -292,6 +307,7 @@ export const createStudioStore = (
         if (sameStudioScope(prev.scope, nextScope)) {
           return;
         }
+        cancelRunningSetups();
         resetTransientTrackers();
         const favorites = nextScope !== null ? readStudioFavorites(nextScope) : [];
         const stickyEfforts = nextScope !== null ? readStickyEfforts(nextScope) : {};
@@ -318,7 +334,15 @@ export const createStudioStore = (
         });
         if (nextScope !== null) {
           void sync.fetchSnapshot(true);
-          void flushPendingDocSavesForScope(nextScope, actions.patchDocument);
+          void flushPendingDocSavesForScope(nextScope, actions.patchDocument, (fileId) => {
+            // An editor open on the file says itself what it could not save.
+            if (sameStudioScope(get().scope, nextScope) && get().previewTarget?.fileId !== fileId) {
+              set({
+                actionError:
+                  "The last edit you made here before leaving this workspace could not be saved, because the file changed since.",
+              });
+            }
+          });
         }
       },
 
@@ -599,7 +623,7 @@ export const createStudioStore = (
         set({ favorites: nextFavorites });
       },
 
-      triggerProviderAction: async (provider, action, authUrl) => {
+      triggerProviderAction: async (provider, action) => {
         const api = getApi();
         const state = get();
         if (api === undefined || state.scope === null) {
@@ -607,14 +631,17 @@ export const createStudioStore = (
         }
         const gen = state.scopeGeneration;
         const mutatesCapabilities =
-          action === "connect" || action === "disconnect" || action === "recheck";
+          action === "connect" ||
+          action === "disconnect" ||
+          action === "recheck" ||
+          action === "install" ||
+          action === "sign_in";
         const reqSeq = mutatesCapabilities ? ++capabilitiesRequestSeq : capabilitiesRequestSeq;
         const startCapVersion = capabilitiesVersion;
         try {
           const answer = await api.triggerStudioProviderAction({
             provider,
             action,
-            ...(authUrl !== undefined ? { authUrl } : {}),
             expectedScope: state.scope,
           });
           if (get().scopeGeneration !== gen) {
@@ -645,6 +672,58 @@ export const createStudioStore = (
           }
           return null;
         }
+      },
+
+      setUpProvider: async (provider) => {
+        if (get().providerSetup[provider]?.phase != null) {
+          return;
+        }
+        const attempt = (setupAttempts.get(provider) ?? 0) + 1;
+        setupAttempts.set(provider, attempt);
+        const update = (next: StudioProviderSetupState) => {
+          if (setupAttempts.get(provider) === attempt) {
+            set((prev) => ({ providerSetup: { ...prev.providerSetup, [provider]: next } }));
+          }
+        };
+        /** Runs one step; `true` means the next one may start. */
+        const runStep = async (step: ProviderSetupStep): Promise<boolean> => {
+          update({ phase: step === "install" ? "installing" : "signing_in", error: null });
+          const result = await get().actions.triggerProviderAction(provider, step);
+          if (setupAttempts.get(provider) !== attempt) {
+            return false;
+          }
+          if (result?.setup?.outcome === "done") {
+            return true;
+          }
+          update({
+            phase: null,
+            error:
+              result?.setup?.outcome === "cancelled"
+                ? null
+                : (result?.setup?.message ?? "Could not finish setup. Try again."),
+          });
+          return false;
+        };
+        const statusNow = () => get().capabilities.find((cap) => cap.provider === provider)?.status;
+        const before = statusNow();
+        if (
+          (before === "not_installed" || before === "unsupported_version") &&
+          !(await runStep("install"))
+        ) {
+          return;
+        }
+        if (statusNow() !== "ready" && !(await runStep("sign_in"))) {
+          return;
+        }
+        update({ phase: null, error: null });
+      },
+
+      cancelProviderSetup: (provider) => {
+        setupAttempts.set(provider, (setupAttempts.get(provider) ?? 0) + 1);
+        set((prev) => ({
+          providerSetup: { ...prev.providerSetup, [provider]: { phase: null, error: null } },
+        }));
+        void get().actions.triggerProviderAction(provider, "cancel_setup");
       },
 
       sendPrompt: async (rawPrompt, targetOverride) => {
@@ -996,6 +1075,7 @@ export const createStudioStore = (
       },
 
       ...fileActions,
+      ...createStudioBoardAskActions({ getApi, get }),
       ...previewAndSearch.actions,
       ...codebaseActions.actions,
       ...createStudioOrganizeActions({

@@ -30,7 +30,7 @@ import {
 } from "./fakes.ts";
 
 const serverOrigin = "https://work.zeke.so";
-const devicesPath = "/api/push/devices";
+const devicesPath = "/api/push/devices?kinds=doc,slides,sheets,whiteboard";
 const workspaceId = uuidOf(1, 1);
 const channelId = uuidOf(2, 2);
 const messageId = uuidOf(3, 3);

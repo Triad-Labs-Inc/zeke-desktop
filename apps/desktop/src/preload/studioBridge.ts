@@ -97,6 +97,7 @@ export const createStudioPreloadApi = (
   },
   importStudioSlidesImage: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.importStudioSlidesImage, request),
+  readStudioDocImage: (request) => ipcRenderer.invoke(StudioIpcChannel.readStudioDocImage, request),
   importStudioDocImage: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.importStudioDocImage, request),
   listStudioLibraryFiles: (request) =>
@@ -120,6 +121,12 @@ export const createStudioPreloadApi = (
   createStudioDocument: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.createStudioDocument, request),
   readStudioDocument: (request) => ipcRenderer.invoke(StudioIpcChannel.readStudioDocument, request),
+  listStudioBoardRuns: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.listStudioBoardRuns, request),
+  settleStudioBoardRun: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.settleStudioBoardRun, request),
+  stopStudioBoardRuns: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.stopStudioBoardRuns, request),
   patchStudioDocument: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.patchStudioDocument, request),
   exportStudioDocument: (request) =>

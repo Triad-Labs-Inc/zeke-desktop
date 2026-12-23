@@ -20,6 +20,15 @@ import {
   stripDeckCommentAnchorsFromYjsUpdate,
 } from "@zeke/doc-format/deck";
 import {
+  collectWhiteboardImageIdsFromYjsUpdate,
+  extractWhiteboardBlocks,
+  inspectWhiteboardUpdateFormat,
+  readWhiteboardFromYDoc,
+  rebuildWhiteboardYjsUpdate,
+  rewriteWhiteboardImageIdsInYjsUpdate,
+  stripWhiteboardCommentAnchorsFromYjsUpdate,
+} from "@zeke/doc-format/whiteboard";
+import {
   extractWorkbookBlocks,
   inspectWorkbookUpdateFormat,
   readWorkbookFromYDoc,
@@ -29,6 +38,7 @@ import { type DocKind, docStartFormatVersion } from "@zeke/shared/docRules";
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import type * as Y from "yjs";
 import {
+  boardCommentAnchors,
   cellCommentAnchors,
   type DocKindCommentAnchors,
   slideCommentAnchors,
@@ -77,6 +87,11 @@ export interface DocKindFormat {
   readonly rewriteImageIds: (update: Uint8Array, idMap: ReadonlyMap<string, string>) => Uint8Array;
   /** The link preview addresses a whole state names, each once. */
   readonly collectLinkPreviewUrls: (update: Uint8Array) => ReadonlyArray<string>;
+  /**
+   * A state published into a Space with only what the kind's format has;
+   * `null` when it does not read. Throws on bytes Yjs cannot apply.
+   */
+  readonly onlyKnown: (update: Uint8Array) => Uint8Array | null;
 }
 
 /** Reads `update` as any Yjs update, at the first stored format. */
@@ -85,10 +100,10 @@ export const inspectPlainYjsUpdate = (update: Uint8Array): YjsUpdateFormat | nul
 
 /**
  * The blocks `read` finds in a whole state, or `null` when the state does
- * not apply or `read` throws.
+ * not apply, `read` throws, or `read` says it does not read.
  */
 const readBlocksWith =
-  (read: (ydoc: Y.Doc) => ReadonlyArray<DocBlockInput>) =>
+  (read: (ydoc: Y.Doc) => ReadonlyArray<DocBlockInput> | null) =>
   (update: Uint8Array): ReadonlyArray<DocBlockInput> | null => {
     let ydoc: Y.Doc | undefined;
     try {
@@ -111,6 +126,7 @@ const proseFormat: DocKindFormat = {
   collectImageIds: collectDocImageIdsFromYjsUpdate,
   rewriteImageIds: rewriteDocImageIdsInYjsUpdate,
   collectLinkPreviewUrls: collectDocLinkPreviewUrlsFromYjsUpdate,
+  onlyKnown: (update) => update,
 };
 
 const plainUpdateOf = (update: Uint8Array): Uint8Array => {
@@ -131,6 +147,7 @@ const formatlessKind: DocKindFormat = {
   collectImageIds: () => [],
   rewriteImageIds: (update) => update,
   collectLinkPreviewUrls: () => [],
+  onlyKnown: (update) => update,
 };
 
 /**
@@ -161,10 +178,30 @@ const deckFormat: DocKindFormat = {
   rewriteImageIds: rewriteDeckImageIdsInYjsUpdate,
 };
 
+/**
+ * A whiteboard: plain Yjs in the whiteboard layout, its items' text read
+ * for search, with its pictures' doc images, and comments anchored on an
+ * item or a spot (`whiteboardCommentAnchors.ts` in `@zeke/doc-format`),
+ * which a copy leaves out. A published one is written afresh: a private
+ * copy's cards hold what one person could open, which no Space may get,
+ * whatever app sent it.
+ */
+const whiteboardFormat: DocKindFormat = {
+  ...formatlessKind,
+  inspectUpdate: inspectWhiteboardUpdateFormat,
+  readBlocks: readBlocksWith((ydoc) => extractWhiteboardBlocks(readWhiteboardFromYDoc(ydoc))),
+  commentAnchors: boardCommentAnchors,
+  stripCommentAnchors: stripWhiteboardCommentAnchorsFromYjsUpdate,
+  collectImageIds: collectWhiteboardImageIdsFromYjsUpdate,
+  rewriteImageIds: rewriteWhiteboardImageIdsInYjsUpdate,
+  onlyKnown: rebuildWhiteboardYjsUpdate,
+};
+
 export const docKindFormats: Readonly<Record<DocKind, DocKindFormat>> = {
   doc: proseFormat,
   slides: deckFormat,
   sheets: workbookFormat,
+  whiteboard: whiteboardFormat,
 };
 
 /** The steps for `kind` ({@link docKindFormats}). */

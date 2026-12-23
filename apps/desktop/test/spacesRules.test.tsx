@@ -179,7 +179,7 @@ describe("a Space's home list", () => {
   ];
 
   it("counts each tab's kind", () => {
-    expect(tabCounts(docs)).toEqual({ all: 4, doc: 2, slides: 1, sheets: 1 });
+    expect(tabCounts(docs)).toEqual({ all: 4, doc: 2, slides: 1, sheets: 1, whiteboard: 0 });
   });
 
   it("filters by tab, sorts by last edit or name, and searches titles within the Space", () => {
