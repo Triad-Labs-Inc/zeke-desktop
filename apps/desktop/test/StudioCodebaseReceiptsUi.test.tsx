@@ -496,6 +496,7 @@ describe("Progressive Git disclosure", () => {
 
     let currentDiff: StudioChatDiffSummary = {
       hasGitRepo: true,
+      hasRemote: false,
       workingFolder: "/studio/worktrees/c-local-git/cb-local-git",
       branch: "feat/add-button",
       baseBranch: "main",
@@ -572,6 +573,98 @@ describe("Progressive Git disclosure", () => {
       await screen.findByRole("button", { name: /Review 1 changed file, 12 added and 3 removed/ }),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Commit & PR" })).toBeNull();
+
+    // Once the user adds a remote in Terminal and diff summary refreshes, Commit & PR appears!
+    currentDiff = { ...currentDiff, hasRemote: true };
+    await act(async () => {
+      await studioStore.getState().actions.refreshDiffSummary(chat.chatId);
+    });
+    expect(await screen.findByRole("button", { name: "Commit & PR" })).toBeTruthy();
+  });
+
+  it("keeps Commit & PR accessible for migrated attached repos whose saved hasRemote defaulted to false", async () => {
+    const migratedRepo: StudioProjectCodebase = {
+      codebaseId: "cb-migrated",
+      projectId: openDive.projectId,
+      name: "legacy-repo",
+      rootPath: "/Users/ada/workspace/legacy-repo",
+      origin: "attached",
+      isGitRepo: true,
+      hasRemote: false,
+      defaultBranch: "main",
+      gitCommonDir: "/Users/ada/workspace/legacy-repo/.git",
+      defaultMode: "worktree",
+      setupCommand: null,
+      setupApprovedAt: null,
+      trustedAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const chat = makeChat("c-migrated", "Fix bug", {
+      codebaseId: migratedRepo.codebaseId,
+      executionMode: "worktree",
+      worktreeBranch: "feat/fix-bug",
+      worktreePath: "/studio/worktrees/c-migrated/cb-migrated",
+    });
+    const page: StudioChatPage = {
+      scope: scopeA,
+      chatId: chat.chatId,
+      chatRevision: 1,
+      chat,
+      messages: [],
+      runs: [],
+      approvals: [],
+      activities: {},
+      handoffReceipts: {},
+      libraryFiles: [],
+      filesByRun: {},
+    };
+    let liveHasRemote = true;
+    await mountPage({
+      snapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        projects: [openDive],
+        codebases: [migratedRepo],
+        chats: [summaryOf(chat)],
+      },
+      pages: { [chat.chatId]: page },
+      handlers: {
+        getStudioChatDiffSummary: async () => ({
+          ok: true as const,
+          data: {
+            hasGitRepo: true,
+            hasRemote: liveHasRemote,
+            workingFolder: chat.worktreePath,
+            branch: chat.worktreeBranch,
+            baseBranch: "main",
+            clean: true,
+            files: [],
+            totalAdditions: 0,
+            totalDeletions: 0,
+            truncated: false,
+            countsPartial: false,
+            inspectedAt: now,
+          },
+        }),
+      },
+    });
+
+    await act(async () => {
+      await studioStore.getState().actions.selectChat(chat.chatId);
+    });
+
+    // Live git probe sees the remote, so Commit & PR stays visible despite stale saved `hasRemote: false`.
+    expect(await screen.findByRole("button", { name: "Commit & PR" })).toBeTruthy();
+
+    // If the live probe later reports no remote, Commit & PR hides.
+    liveHasRemote = false;
+    await act(async () => {
+      await studioStore.getState().actions.refreshDiffSummary(chat.chatId);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Commit & PR" })).toBeNull();
+    });
   });
 
   it("keeps general threads with auto-added codebases free of branch, worktree, diff, and PR header chrome", async () => {

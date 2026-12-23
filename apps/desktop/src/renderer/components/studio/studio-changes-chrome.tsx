@@ -1,5 +1,5 @@
 import type { StudioRun } from "@zeke/shared";
-import { isTerminalRunStatus } from "@zeke/shared/studioState";
+import { isManagedStudioCodebaseOrigin, isTerminalRunStatus } from "@zeke/shared/studioState";
 import { CheckIcon, GitPullRequestIcon, RotateCcwIcon } from "lucide-react";
 import { useState } from "react";
 import {
@@ -27,14 +27,24 @@ export function StudioChangesHeaderPills() {
     if (chatId === null) {
       return false;
     }
+    const liveHasRemote = s.diffSummaries[chatId]?.hasRemote;
+    if (liveHasRemote !== undefined) {
+      return liveHasRemote;
+    }
     const chat =
       s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat;
     if (chat === undefined || chat.codebaseId === null) {
       return false;
     }
     const codebase = s.codebases.find((entry) => entry.codebaseId === chat.codebaseId);
-    // Older test fixtures omit `hasRemote`; hide Commit & PR only when explicitly false.
-    return codebase !== undefined && codebase.hasRemote !== false;
+    if (codebase === undefined) {
+      return false;
+    }
+    // Migration 9 backfilled `has_remote = 0` on pre-existing attached rows;
+    // keep Commit & PR visible on attached repos until the live `diffSummaries`
+    // probe confirms there is no remote, while managed repos created without a
+    // remote stay quiet immediately until a live probe sees a remote added.
+    return isManagedStudioCodebaseOrigin(codebase.origin) ? codebase.hasRemote !== false : true;
   });
   const prLabel = useStudioStore((s) => {
     const pr = chatId !== null ? s.prStatuses[chatId]?.pr : undefined;

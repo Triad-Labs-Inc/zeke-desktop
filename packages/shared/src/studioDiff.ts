@@ -24,6 +24,8 @@ export interface StudioGitChangedFile {
 export interface StudioChatDiffSummary {
   /** `false` for a thread with no Git checkout: no Git or PR chrome shows for it. */
   readonly hasGitRepo: boolean;
+  /** Live remote presence from `git remote` when inspected; refreshes on open, turn end, and focus. */
+  readonly hasRemote?: boolean;
   readonly workingFolder: string | null;
   readonly branch: string | null;
   readonly baseBranch: string | null;
