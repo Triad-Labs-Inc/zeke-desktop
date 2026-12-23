@@ -42,6 +42,7 @@ import {
 } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
+import { StudioRunCodebaseReceipts } from "./studio-codebase-receipt.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioClayScanner } from "./studio-clay-scanner.tsx";
 import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
@@ -480,6 +481,7 @@ function StudioMessageTimeline({
                     onOpen={onPreviewFile}
                     onOpenFilesPanel={onOpenFilesPanel}
                   />
+                  <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
                   <StudioUndoTurn run={run} />
                 </div>
               ) : null}
@@ -513,6 +515,7 @@ function StudioMessageTimeline({
                   onOpen={onPreviewFile}
                   onOpenFilesPanel={onOpenFilesPanel}
                 />
+                <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
                 <StudioUndoTurn run={run} />
               </>
             ) : null}

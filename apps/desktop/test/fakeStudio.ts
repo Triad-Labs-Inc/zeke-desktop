@@ -859,6 +859,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       }
       return Promise.resolve({ ok: true as const, data: { revealed: true } });
     },
+    openStudioCodebaseInTerminal: (request) => {
+      record("openStudioCodebaseInTerminal", request);
+      if (options.studioHandlers?.openStudioCodebaseInTerminal !== undefined) {
+        return options.studioHandlers.openStudioCodebaseInTerminal(request);
+      }
+      return Promise.resolve({ ok: true as const, data: { opened: true } });
+    },
     pickStudioCodebaseStorageFolder: (request) => {
       record("pickStudioCodebaseStorageFolder", request);
       if (options.studioHandlers?.pickStudioCodebaseStorageFolder !== undefined) {

@@ -1,9 +1,21 @@
-import type { StudioLibraryFile, StudioMessage } from "@zeke/shared";
+import type {
+  StudioLibraryFile,
+  StudioMessage,
+  StudioProject,
+  StudioProjectCodebase,
+} from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { isNativeStudioDocumentPath, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
-import { FileTextIcon, MessageSquarePlusIcon, XIcon } from "lucide-react";
-import { memo, useMemo } from "react";
+import {
+  FileTextIcon,
+  FolderIcon,
+  GitBranchIcon,
+  MessageSquarePlusIcon,
+  XIcon,
+} from "lucide-react";
+import { memo, useMemo, useState } from "react";
 import type { StudioChatPage } from "../../../studioIpc.ts";
+import { activeProjectIdOf } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -18,6 +30,52 @@ import { StudioSidePane } from "./studio-side-pane.tsx";
 const newestFirst = (a: StudioLibraryFile, b: StudioLibraryFile) => {
   const cmp = b.updatedAt.localeCompare(a.updatedAt);
   return cmp !== 0 ? cmp : a.fileId.localeCompare(b.fileId);
+};
+
+const oldestCodebaseFirst = (a: StudioProjectCodebase, b: StudioProjectCodebase) => {
+  const cmp = a.createdAt.localeCompare(b.createdAt);
+  return cmp !== 0 ? cmp : a.codebaseId.localeCompare(b.codebaseId);
+};
+
+const codebaseLocationLabel = (
+  codebase: StudioProjectCodebase,
+  projects: ReadonlyArray<StudioProject>,
+): string => {
+  const activeId = activeProjectIdOf(codebase.projectId, projects);
+  if (activeId !== null) {
+    const project = projects.find((entry) => entry.projectId === activeId);
+    if (project !== undefined) {
+      return project.name;
+    }
+  }
+  return codebase.projectId === null ? "Personal" : "Codebases";
+};
+
+/**
+ * Codebases tied to this thread: its bound codebase (if any) first, followed by
+ * any Studio-managed codebases created or cloned in this thread, deduplicated.
+ */
+const collectThreadCodebases = (
+  chatId: string,
+  boundCodebaseId: string | null,
+  codebases: ReadonlyArray<StudioProjectCodebase>,
+): ReadonlyArray<StudioProjectCodebase> => {
+  const result: Array<StudioProjectCodebase> = [];
+  const seen = new Set<string>();
+  if (boundCodebaseId !== null) {
+    const bound = codebases.find((cb) => cb.codebaseId === boundCodebaseId);
+    if (bound !== undefined) {
+      seen.add(bound.codebaseId);
+      result.push(bound);
+    }
+  }
+  const authored = codebases
+    .filter((cb) => cb.sourceChatId === chatId && !seen.has(cb.codebaseId))
+    .toSorted(oldestCodebaseFirst);
+  for (const cb of authored) {
+    result.push(cb);
+  }
+  return result;
 };
 
 /**
@@ -300,10 +358,77 @@ function ThreadFileList({
   );
 }
 
+function ThreadCodebaseList({
+  codebases,
+  projects,
+  busyAction,
+  onOpenFolder,
+  onStartCodingThread,
+}: {
+  readonly codebases: ReadonlyArray<StudioProjectCodebase>;
+  readonly projects: ReadonlyArray<StudioProject>;
+  readonly busyAction: boolean;
+  readonly onOpenFolder: (codebaseId: string) => void;
+  readonly onStartCodingThread: (codebase: StudioProjectCodebase) => void;
+}) {
+  return (
+    <ul aria-label="Thread codebases" className="flex flex-col gap-1.5">
+      {codebases.map((codebase) => {
+        const Icon = codebase.isGitRepo ? GitBranchIcon : FolderIcon;
+        const location = codebaseLocationLabel(codebase, projects);
+        const subtitle =
+          codebase.isGitRepo && codebase.defaultBranch !== null
+            ? `${location} · ${codebase.defaultBranch}`
+            : location;
+        return (
+          <li
+            key={codebase.codebaseId}
+            data-studio-thread-codebase={codebase.codebaseId}
+            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40"
+          >
+            <button
+              type="button"
+              aria-label={`Open ${codebase.name} folder`}
+              onClick={() => onOpenFolder(codebase.codebaseId)}
+              className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <span
+                aria-hidden="true"
+                className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground"
+              >
+                <Icon className="size-4" />
+              </span>
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate text-[13px]/4.5 font-medium text-foreground">
+                  {codebase.name}
+                </span>
+                <span className="truncate text-[11.5px]/4 text-muted-foreground">{subtitle}</span>
+              </span>
+            </button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="md"
+              disabled={busyAction}
+              aria-label={`New thread in ${codebase.name}`}
+              title="Start coding thread"
+              onClick={() => onStartCodingThread(codebase)}
+              className="h-7 shrink-0 gap-1 px-2 text-[11.5px]/4 text-muted-foreground opacity-0 transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 hover:text-foreground focus-visible:opacity-100"
+            >
+              <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
+              <span>New thread</span>
+            </Button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /**
- * Right-side drawer listing the outputs and attached files in the open thread
- * (board 03). Replaces the bottom chat files strip so nothing ever sits under
- * a live turn.
+ * Right-side drawer listing the outputs, attached files, and codebases used in
+ * the open thread (board 03). Replaces the bottom chat files strip so nothing
+ * ever sits under a live turn.
  */
 export const StudioThreadFilesPane = memo(function StudioThreadFilesPane() {
   const chatId = useStudioStore((s) =>
@@ -323,8 +448,16 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
   const scopeLibraryFiles = useStudioStore((s) =>
     attachmentKey.length > 0 ? s.libraryFiles : undefined,
   );
+  const boundCodebaseId = useStudioStore((s) => {
+    const chat =
+      s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat;
+    return chat?.codebaseId ?? null;
+  });
+  const codebases = useStudioStore((s) => s.codebases);
+  const projects = useStudioStore((s) => s.projects);
   const busyAction = useStudioStore((s) => s.busyAction);
   const actions = useStudioStore((s) => s.actions);
+  const [codebaseError, setCodebaseError] = useState<string | null>(null);
   const { outputs, attachments, total } = useMemo(
     () =>
       collectThreadFiles({
@@ -335,12 +468,30 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
       }),
     [pageLibraryFiles, pageFilesByRun, attachmentKey, scopeLibraryFiles],
   );
+  const threadCodebases = useMemo(
+    () => collectThreadCodebases(chatId, boundCodebaseId, codebases),
+    [chatId, boundCodebaseId, codebases],
+  );
 
   const openPreview = (fileId: string) => {
     void actions.openFilePreview(fileId, null);
   };
   const startNewChatWithFile = (fileId: string) => {
     void actions.startNewChatWithFile(fileId);
+  };
+  const openCodebaseFolder = (codebaseId: string) => {
+    setCodebaseError(null);
+    void actions.revealCodebaseFolder(codebaseId).then((result) => {
+      if (!result.ok) {
+        setCodebaseError(result.message);
+      }
+    });
+  };
+  const startCodingThread = (codebase: StudioProjectCodebase) => {
+    actions.startNewChat(activeProjectIdOf(codebase.projectId, projects), {
+      codebaseId: codebase.codebaseId,
+      executionMode: codebase.defaultMode,
+    });
   };
 
   return (
@@ -394,6 +545,26 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
               onOpen={openPreview}
               onStartNewChatWithFile={startNewChatWithFile}
             />
+          </section>
+        ) : null}
+
+        {threadCodebases.length > 0 ? (
+          <section aria-label="Codebases used" className="flex flex-col gap-2">
+            <h3 className="font-mono text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+              Codebases used · {threadCodebases.length}
+            </h3>
+            <ThreadCodebaseList
+              codebases={threadCodebases}
+              projects={projects}
+              busyAction={busyAction}
+              onOpenFolder={openCodebaseFolder}
+              onStartCodingThread={startCodingThread}
+            />
+            {codebaseError !== null ? (
+              <p role="alert" className="text-[12px]/4 text-destructive">
+                {codebaseError}
+              </p>
+            ) : null}
           </section>
         ) : null}
       </div>

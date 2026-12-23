@@ -181,6 +181,8 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.removeStudioManagedCodebase, request),
   revealStudioCodebaseFolder: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.revealStudioCodebaseFolder, request),
+  openStudioCodebaseInTerminal: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.openStudioCodebaseInTerminal, request),
   pickStudioCodebaseStorageFolder: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.pickStudioCodebaseStorageFolder, request ?? {}),
   getStudioCodebaseStorageUsage: (request) =>

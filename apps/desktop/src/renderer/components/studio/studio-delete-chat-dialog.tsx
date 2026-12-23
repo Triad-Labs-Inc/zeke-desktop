@@ -1,6 +1,9 @@
-import { TriangleAlertIcon } from "lucide-react";
-import { type ReactNode, useEffect, useId, useState } from "react";
+import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
+import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
+import { FolderCheckIcon, TriangleAlertIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import type { StudioChatWorktreeInfo } from "../../../studioIpc.ts";
+import { activeProjectIdOf } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import {
   AlertDialog,
@@ -30,6 +33,57 @@ export const worktreeChangesSummary = (info: StudioChatWorktreeInfo): string | n
       : []),
   ];
   return parts.length === 0 ? null : parts.join(" and ");
+};
+
+function DeleteSafeNote({ children }: { readonly children: ReactNode }) {
+  return (
+    <div
+      role="status"
+      data-delete-safe-codebases=""
+      className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-[13px]/5 text-foreground"
+    >
+      <FolderCheckIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+      />
+      <span>{children}</span>
+    </div>
+  );
+}
+
+const managedCodebasesSafeNote = (
+  items: ReadonlyArray<StudioProjectCodebase>,
+  projects: ReadonlyArray<StudioProject>,
+): string | null => {
+  if (items.length === 0) {
+    return null;
+  }
+  const locationKeys = new Set<string>();
+  let singleProjectName: string | null = null;
+  for (const item of items) {
+    const activeId = activeProjectIdOf(item.projectId, projects);
+    if (activeId !== null) {
+      locationKeys.add(`project:${activeId}`);
+      singleProjectName = projects.find((project) => project.projectId === activeId)?.name ?? null;
+    } else if (item.projectId === null) {
+      locationKeys.add("personal");
+    } else {
+      locationKeys.add("other");
+    }
+  }
+  let destination = "Codebases";
+  if (locationKeys.size === 1) {
+    if (locationKeys.has("personal")) {
+      destination = "your Personal codebases";
+    } else if (singleProjectName !== null) {
+      destination = `${singleProjectName} codebases`;
+    }
+  }
+  const first = items[0];
+  if (items.length === 1 && first !== undefined) {
+    return `“${first.name}” stays safe in ${destination}.`;
+  }
+  return `${items.length} codebases from this thread stay safe in ${destination}.`;
 };
 
 function DeleteWarning({ children }: { readonly children: ReactNode }) {
@@ -66,6 +120,8 @@ export function StudioDeleteChatDialog({
     options: { readonly removeWorktree: boolean },
   ) => Promise<void>;
 }) {
+  const codebases = useStudioStore((s) => s.codebases);
+  const projects = useStudioStore((s) => s.projects);
   const actions = useStudioStore((s) => s.actions);
   // Both keyed by the thread they were made for, so another thread's dialog starts afresh.
   const [inspected, setInspected] = useState<{
@@ -78,6 +134,15 @@ export function StudioDeleteChatDialog({
   } | null>(null);
   const choiceLabelId = useId();
   const chatId = chat?.chatId ?? null;
+  const safeCodebasesNote = useMemo(() => {
+    if (!open || chatId === null) {
+      return null;
+    }
+    const managed = codebases.filter(
+      (cb) => cb.sourceChatId === chatId && isManagedStudioCodebaseOrigin(cb.origin),
+    );
+    return managedCodebasesSafeNote(managed, projects);
+  }, [open, chatId, codebases, projects]);
 
   useEffect(() => {
     if (!open || chatId === null) {
@@ -126,6 +191,8 @@ export function StudioDeleteChatDialog({
                 : "This removes the thread from Studio and moves its working folder to Trash. Saved library files and other threads stay untouched."}
             </AlertDialogDescription>
           </AlertDialogHeader>
+
+          {safeCodebasesNote !== null ? <DeleteSafeNote>{safeCodebasesNote}</DeleteSafeNote> : null}
 
           {hasClonedRepository ? (
             <DeleteWarning>

@@ -26,6 +26,7 @@ type CodebaseActionKeys =
   | "inspectCodebaseRemoval"
   | "removeManagedCodebase"
   | "revealCodebaseFolder"
+  | "openCodebaseInTerminal"
   | "pickCodebaseStorageFolder"
   | "getCodebaseStorageUsage"
   | "setExecutionTarget"
@@ -268,6 +269,13 @@ export const createStudioCodebaseActions = (
           api.revealStudioCodebaseFolder({ codebaseId, expectedScope: scope }),
         );
         return result.ok ? { ok: true, data: result.data.revealed } : result;
+      },
+
+      openCodebaseInTerminal: async (codebaseId) => {
+        const result = await call("Could not open Terminal.", (api, scope) =>
+          api.openStudioCodebaseInTerminal({ codebaseId, expectedScope: scope }),
+        );
+        return result.ok ? { ok: true, data: result.data.opened } : result;
       },
 
       pickCodebaseStorageFolder: () =>

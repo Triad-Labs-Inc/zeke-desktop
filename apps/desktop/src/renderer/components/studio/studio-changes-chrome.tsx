@@ -23,16 +23,33 @@ import { StudioDiffCounts } from "./studio-diff-pane.tsx";
 export function StudioChangesHeaderPills() {
   const chatId = useStudioStore(selectGitBackedChatId);
   const summary = useStudioStore((s) => changedSummaryOf(s, chatId));
+  const hasRemote = useStudioStore((s) => {
+    if (chatId === null) {
+      return false;
+    }
+    const chat =
+      s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat;
+    if (chat === undefined || chat.codebaseId === null) {
+      return false;
+    }
+    const codebase = s.codebases.find((entry) => entry.codebaseId === chat.codebaseId);
+    // Older test fixtures omit `hasRemote`; hide Commit & PR only when explicitly false.
+    return codebase !== undefined && codebase.hasRemote !== false;
+  });
   const prLabel = useStudioStore((s) => {
     const pr = chatId !== null ? s.prStatuses[chatId]?.pr : undefined;
     if (pr === undefined || pr === null) {
-      return "Commit & PR";
+      return null;
     }
     const state = pr.state === "merged" ? "Merged" : pr.state === "closed" ? "Closed" : "Open";
     return `PR #${pr.number} · ${state}`;
   });
   const actions = useStudioStore((s) => s.actions);
   if (chatId === null) {
+    return null;
+  }
+  const showPrButton = hasRemote || prLabel !== null;
+  if (summary === null && !showPrButton) {
     return null;
   }
   return (
@@ -54,16 +71,18 @@ export function StudioChangesHeaderPills() {
           />
         </Button>
       ) : null}
-      <Button
-        type="button"
-        variant="ghost"
-        size="md"
-        onClick={() => actions.openPrPanel(chatId)}
-        className="h-7 gap-1.5 rounded-full border border-border px-2.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
-      >
-        <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
-        {prLabel}
-      </Button>
+      {showPrButton ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="md"
+          onClick={() => actions.openPrPanel(chatId)}
+          className="h-7 gap-1.5 rounded-full border border-border px-2.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+        >
+          <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
+          {prLabel ?? "Commit & PR"}
+        </Button>
+      ) : null}
     </>
   );
 }
