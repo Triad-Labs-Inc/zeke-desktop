@@ -1,5 +1,5 @@
 import type { RunnerModelInfo, RunnerProviderCapability, StudioProvider } from "@zeke/shared";
-import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import { accessSync, constants as fsConstants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import semver from "semver";
@@ -536,29 +536,54 @@ const isExecutableFile = (candidate: string): boolean => {
   }
 };
 
-export const findCliBinary = (
+/**
+ * Returns every unique executable candidate for `spec` in priority order:
+ * `PATH` entries first, then `spec.extraCandidates(home)`.
+ * Duplicates and symlinks pointing to the same real path are kept once.
+ */
+export const findCliBinaries = (
   spec: Pick<ProviderCliSpec, "binaryName" | "extraCandidates">,
   searchPath: string,
   home = homedir(),
-): string | null => {
+): ReadonlyArray<string> => {
   const pathDirs = searchPath
     .split(path.delimiter)
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
+  const seen = new Set<string>();
+  const matches: Array<string> = [];
+
+  const consider = (candidate: string) => {
+    if (!isExecutableFile(candidate)) {
+      return;
+    }
+    let canonical = candidate;
+    try {
+      canonical = realpathSync(candidate);
+    } catch {
+      // Fall back to the raw path if `realpathSync` fails.
+    }
+    if (seen.has(canonical)) {
+      return;
+    }
+    seen.add(canonical);
+    matches.push(candidate);
+  };
 
   for (const dir of pathDirs) {
-    const candidate = path.join(dir, spec.binaryName);
-    if (isExecutableFile(candidate)) {
-      return candidate;
-    }
+    consider(path.join(dir, spec.binaryName));
   }
   for (const candidate of spec.extraCandidates(home)) {
-    if (isExecutableFile(candidate)) {
-      return candidate;
-    }
+    consider(candidate);
   }
-  return null;
+  return matches;
 };
+
+export const findCliBinary = (
+  spec: Pick<ProviderCliSpec, "binaryName" | "extraCandidates">,
+  searchPath: string,
+  home = homedir(),
+): string | null => findCliBinaries(spec, searchPath, home)[0] ?? null;
 
 const maxExecProbeOutputBytes = 256 * 1024;
 /** How long an exited CLI's pipes may stay open, held by a worker it left behind. */
@@ -716,8 +741,13 @@ export const probeProviderCapability = async (
         ...(explicitHome !== undefined ? { home: explicitHome } : {}),
         ...(baseEnv.SHELL !== undefined ? { shell: baseEnv.SHELL } : {}),
       });
-  const findBinary =
-    deps.findBinary ?? ((candidateSpec, sp) => findCliBinary(candidateSpec, sp, explicitHome));
+  const candidates =
+    deps.findBinary !== undefined
+      ? (() => {
+          const found = deps.findBinary(spec, resolvedPath);
+          return found !== null ? [found] : [];
+        })()
+      : findCliBinaries(spec, resolvedPath, explicitHome);
   const signalOption = options?.signal !== undefined ? { signal: options.signal } : {};
   const rawExecProbe = deps.execProbe ?? defaultExecProbe;
   const execProbe: ExecProbe = (binary, args, execOptions) =>
@@ -737,8 +767,7 @@ export const probeProviderCapability = async (
   const modelDiscoverer =
     deps.discoverModels ?? (deps.execProbe === undefined ? spec.discoverModels : undefined);
 
-  const binaryPath = findBinary(spec, resolvedPath);
-  if (binaryPath === null) {
+  if (candidates.length === 0) {
     return buildCapability(spec, {
       status: "not_installed",
       binaryPath: null,
@@ -755,25 +784,49 @@ export const probeProviderCapability = async (
     baseEnv,
     resolvedPath,
   });
-  const versionResult = await execProbe(binaryPath, ["--version"], {
-    env: probeEnv,
-    timeoutMillis,
-  });
-  const version =
-    versionResult.timedOut || versionResult.exitCode !== 0
-      ? null
-      : parseCliVersion(`${versionResult.stdout}\n${versionResult.stderr}`);
 
-  if (version === null || !semver.gte(version, spec.minimumVersion)) {
+  // Prefer the first candidate on PATH that meets `minimumVersion`; only fall
+  // through to later PATH entries / `extraCandidates` (e.g. `~/.local/bin`)
+  // when an earlier copy is outdated or unreadable.
+  let binaryPath: string | null = null;
+  let version: string | null = null;
+  let firstCandidateVersion: string | null = null;
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (options?.signal?.aborted === true) {
+      break;
+    }
+    const candidate = candidates[index];
+    if (candidate === undefined) {
+      continue;
+    }
+    const versionResult = await execProbe(candidate, ["--version"], {
+      env: probeEnv,
+      timeoutMillis,
+    });
+    const candidateVersion =
+      versionResult.timedOut || versionResult.exitCode !== 0
+        ? null
+        : parseCliVersion(`${versionResult.stdout}\n${versionResult.stderr}`);
+    if (index === 0) {
+      firstCandidateVersion = candidateVersion;
+    }
+    if (candidateVersion !== null && semver.gte(candidateVersion, spec.minimumVersion)) {
+      binaryPath = candidate;
+      version = candidateVersion;
+      break;
+    }
+  }
+
+  if (binaryPath === null || version === null) {
     return buildCapability(spec, {
       status: "unsupported_version",
-      binaryPath,
-      version,
+      binaryPath: candidates[0] ?? null,
+      version: firstCandidateVersion,
       configDir: requestedConfigDir,
       detail:
-        version === null
+        firstCandidateVersion === null
           ? `Could not determine ${spec.binaryName} CLI version (requires >= ${spec.minimumVersion}).`
-          : `${spec.binaryName} ${version} is below the required minimum ${spec.minimumVersion}.`,
+          : `${spec.binaryName} ${firstCandidateVersion} is below the required minimum ${spec.minimumVersion}.`,
     });
   }
 

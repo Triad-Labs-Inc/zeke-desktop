@@ -20,7 +20,7 @@ import {
   raceWithAbort,
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
-import { type CliDiscoveryDeps, defaultExecProbe, findCliBinary } from "./cliDiscovery.ts";
+import { type CliDiscoveryDeps, defaultExecProbe, findCliBinaries } from "./cliDiscovery.ts";
 import {
   canonicalizeConfigDir,
   type CredentialLockService,
@@ -559,28 +559,31 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       binaryName: "opencode",
       extraCandidates: opencodeExtraBinaryCandidates,
     };
-    const binaryPath = deps.findBinary
-      ? deps.findBinary(
-          {
-            provider: "opencode",
-            binaryName: "opencode",
-            minimumVersion: opencodeMinimumVersion,
-            installCommand: vendorInstallCommands.opencode,
-            authCommand: "opencode auth login",
-            configDirEnvKey: opencodeConfigDirEnvKey,
-            fallbackModels: opencodeFallbackModels,
-            extraCandidates: opencodeExtraBinaryCandidates,
-            probeAuth: async () => ({
-              signedIn: false,
-              detail: "Configure a provider with `opencode auth login`.",
-            }),
-          },
-          resolvedPath,
-        )
-      : findCliBinary(binarySpec, resolvedPath, explicitHome ?? homedir());
+    const candidates = deps.findBinary
+      ? (() => {
+          const found = deps.findBinary(
+            {
+              provider: "opencode",
+              binaryName: "opencode",
+              minimumVersion: opencodeMinimumVersion,
+              installCommand: vendorInstallCommands.opencode,
+              authCommand: "opencode auth login",
+              configDirEnvKey: opencodeConfigDirEnvKey,
+              fallbackModels: opencodeFallbackModels,
+              extraCandidates: opencodeExtraBinaryCandidates,
+              probeAuth: async () => ({
+                signedIn: false,
+                detail: "Configure a provider with `opencode auth login`.",
+              }),
+            },
+            resolvedPath,
+          );
+          return found !== null ? [found] : [];
+        })()
+      : findCliBinaries(binarySpec, resolvedPath, explicitHome ?? homedir());
 
     const requestedConfigDir = resolveConfigDir(options.configDir, undefined);
-    if (binaryPath === null) {
+    if (candidates.length === 0) {
       return {
         capability: buildOpenCodeCapability({
           status: "not_installed",
@@ -602,22 +605,37 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       resolvedPath,
     });
     const execProbe = deps.execProbe ?? defaultExecProbe;
-    const versionResult = await execProbe(binaryPath, ["--version"], {
-      env: probeEnv,
-      timeoutMillis: deps.probeTimeoutMillis ?? 5_000,
-      ...(probeOptions?.signal !== undefined ? { signal: probeOptions.signal } : {}),
-      tracker: probeTracker,
-    });
-    const classified =
-      versionResult.timedOut || versionResult.exitCode !== 0
-        ? null
-        : classifyOpenCodeCliVersion(`${versionResult.stdout}\n${versionResult.stderr}`);
+    // Prefer the first candidate on PATH that meets `opencodeMinimumVersion`;
+    // fall through to later PATH entries / `~/.opencode/bin` when shadowed by
+    // an outdated install.
+    let selectedBinaryPath: string | null = null;
+    let classified: ReturnType<typeof classifyOpenCodeCliVersion> = null;
+    for (const candidate of candidates) {
+      if (probeOptions?.signal?.aborted === true) {
+        break;
+      }
+      const versionResult = await execProbe(candidate, ["--version"], {
+        env: probeEnv,
+        timeoutMillis: deps.probeTimeoutMillis ?? 5_000,
+        ...(probeOptions?.signal !== undefined ? { signal: probeOptions.signal } : {}),
+        tracker: probeTracker,
+      });
+      const candidateClassified =
+        versionResult.timedOut || versionResult.exitCode !== 0
+          ? null
+          : classifyOpenCodeCliVersion(`${versionResult.stdout}\n${versionResult.stderr}`);
+      if (candidateClassified !== null) {
+        selectedBinaryPath = candidate;
+        classified = candidateClassified;
+        break;
+      }
+    }
 
-    if (classified === null) {
+    if (selectedBinaryPath === null || classified === null) {
       return {
         capability: buildOpenCodeCapability({
           status: "unsupported_version",
-          binaryPath,
+          binaryPath: candidates[0] ?? null,
           version: null,
           configDir: requestedConfigDir,
           detail: `Could not determine opencode CLI version (requires >= ${opencodeMinimumVersion}).`,
@@ -626,6 +644,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         variantsByModel: new Map(),
       };
     }
+    const binaryPath = selectedBinaryPath;
 
     const resolvedConfigDir = resolveConfigDir(
       requestedConfigDir,

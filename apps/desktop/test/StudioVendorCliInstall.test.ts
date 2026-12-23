@@ -1,7 +1,15 @@
 import type { RunnerProviderCapability } from "@zeke/shared";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { assert, describe, it } from "vitest";
 import { makeClaudeCodeAdapter } from "../src/runner/adapters/claudeCodeAdapter.ts";
-import { type CliExecResult, defaultExecProbe } from "../src/runner/adapters/cliDiscovery.ts";
+import {
+  type CliExecResult,
+  defaultExecProbe,
+  findCliBinaries,
+  makeCodexCliSpec,
+} from "../src/runner/adapters/cliDiscovery.ts";
 import { makeCodexAdapter } from "../src/runner/adapters/codexAdapter.ts";
 import { createProbeTracker } from "../src/runner/adapters/modelDiscovery.ts";
 import { makeOpenCodeAdapter } from "../src/runner/adapters/opencodeAdapter.ts";
@@ -297,4 +305,150 @@ describe("installVendorCli across Claude Code, Codex, and OpenCode", () => {
       assert.include(signInResult.message ?? "", "Terminal");
     },
   );
+
+  it("falls through to the newly installed native Codex copy even when an outdated Homebrew copy stays ahead on PATH", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "zeke-shadowed-codex-"));
+    try {
+      const brewBin = path.join(root, "homebrew", "bin");
+      const symlinkBin = path.join(root, "symlink", "bin");
+      const fakeHome = path.join(root, "home");
+      const localBin = path.join(fakeHome, ".local", "bin");
+      mkdirSync(brewBin, { recursive: true });
+      mkdirSync(symlinkBin, { recursive: true });
+      const oldCodex = path.join(brewBin, "codex");
+      const newCodex = path.join(localBin, "codex");
+      writeFileSync(oldCodex, "#!/bin/sh\n");
+      chmodSync(oldCodex, 0o755);
+      symlinkSync(oldCodex, path.join(symlinkBin, "codex"));
+
+      const searchPath = `${brewBin}${path.delimiter}${symlinkBin}`;
+      const probedBinaries: Array<string> = [];
+      const adapter = makeCodexAdapter({
+        discoveryDeps: {
+          baseEnv: { HOME: fakeHome, PATH: searchPath },
+          resolvedPath: () => searchPath,
+          probeAuth: async () => ({ signedIn: false, detail: "not signed in" }),
+          execProbe: async (binary, args) => {
+            if (binary === "/bin/bash") {
+              mkdirSync(localBin, { recursive: true });
+              writeFileSync(newCodex, "#!/bin/sh\n");
+              chmodSync(newCodex, 0o755);
+              return execOk("installed");
+            }
+            if (args[0] === "--version") {
+              probedBinaries.push(binary);
+              if (binary === oldCodex) {
+                return execOk("codex-cli 0.99.0\n");
+              }
+              if (binary === newCodex) {
+                return execOk("codex-cli 0.120.0\n");
+              }
+              return { exitCode: 1, stdout: "", stderr: "", timedOut: false };
+            }
+            return execOk("");
+          },
+        },
+      });
+      try {
+        // Before update: symlink to oldCodex is deduplicated and oldCodex reports unsupported_version.
+        const before = await adapter.probeCapability();
+        assert.strictEqual(before.status, "unsupported_version");
+        assert.strictEqual(before.binaryPath, oldCodex);
+        assert.strictEqual(before.version, "0.99.0");
+        assert.strictEqual(probedBinaries[0], oldCodex);
+        assert.notInclude(probedBinaries, path.join(symlinkBin, "codex"));
+
+        // Run one-click update: installs ~/.local/bin/codex while oldCodex stays first on PATH.
+        const setup = adapter.runSetupStep;
+        assert.isDefined(setup);
+        const result = await setup("install", new AbortController().signal);
+        assert.deepStrictEqual(result, { outcome: "done", message: null });
+
+        // Subsequent probes keep selecting the newly installed supported binary.
+        const after = await adapter.probeCapability();
+        assert.strictEqual(after.status, "signed_out");
+        assert.strictEqual(after.binaryPath, newCodex);
+        assert.strictEqual(after.version, "0.120.0");
+
+        // `findCliBinaries` returns both distinct copies in priority order (deduping the symlink).
+        assert.deepStrictEqual(
+          findCliBinaries(
+            {
+              binaryName: "codex",
+              extraCandidates: (home) => [path.join(home, ".local", "bin", "codex")],
+            },
+            searchPath,
+            fakeHome,
+          ),
+          [oldCodex, newCodex],
+        );
+        // `makeCodexCliSpec()` places `~/.local/bin/codex` ahead of `/opt/homebrew/bin/codex`.
+        const codexCandidates = findCliBinaries(makeCodexCliSpec(), searchPath, fakeHome);
+        assert.deepStrictEqual(codexCandidates.slice(0, 2), [oldCodex, newCodex]);
+      } finally {
+        adapter.dispose?.();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("falls through to the newly installed native OpenCode copy even when an outdated copy stays ahead on PATH", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "zeke-shadowed-opencode-"));
+    try {
+      const brewBin = path.join(root, "homebrew", "bin");
+      const fakeHome = path.join(root, "home");
+      const opencodeBin = path.join(fakeHome, ".opencode", "bin");
+      mkdirSync(brewBin, { recursive: true });
+      const oldOpenCode = path.join(brewBin, "opencode");
+      const newOpenCode = path.join(opencodeBin, "opencode");
+      writeFileSync(oldOpenCode, "#!/bin/sh\n");
+      chmodSync(oldOpenCode, 0o755);
+
+      const adapter = makeOpenCodeAdapter({
+        discoveryDeps: {
+          baseEnv: { HOME: fakeHome, PATH: brewBin },
+          resolvedPath: () => brewBin,
+          execProbe: async (binary, args) => {
+            if (binary === "/bin/bash") {
+              mkdirSync(opencodeBin, { recursive: true });
+              writeFileSync(newOpenCode, "#!/bin/sh\n");
+              chmodSync(newOpenCode, 0o755);
+              return execOk("installed");
+            }
+            if (args[0] === "--version") {
+              if (binary === oldOpenCode) {
+                return execOk("0.9.0\n");
+              }
+              if (binary === newOpenCode) {
+                return execOk("2.6.7\n");
+              }
+              return { exitCode: 1, stdout: "", stderr: "", timedOut: false };
+            }
+            return execOk("");
+          },
+        },
+        probeV2Inventory: async () => null,
+      });
+      try {
+        const before = await adapter.probeCapability();
+        assert.strictEqual(before.status, "unsupported_version");
+        assert.strictEqual(before.binaryPath, oldOpenCode);
+
+        const setup = adapter.runSetupStep;
+        assert.isDefined(setup);
+        const result = await setup("install", new AbortController().signal);
+        assert.deepStrictEqual(result, { outcome: "done", message: null });
+
+        const after = await adapter.probeCapability();
+        assert.strictEqual(after.status, "signed_out");
+        assert.strictEqual(after.binaryPath, newOpenCode);
+        assert.strictEqual(after.version, "2.6.7");
+      } finally {
+        adapter.dispose?.();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
