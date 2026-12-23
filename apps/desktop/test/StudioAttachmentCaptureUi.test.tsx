@@ -1051,6 +1051,88 @@ describe("Studio attachment picker, thread files drawer, and Start new chat with
     });
   });
 
+  it("shows reused attachments from other chats in Attached and stays stable across streamed text deltas", async () => {
+    const user = userEvent.setup();
+    const chat = makeChat("chat-reused", "Follow up on Q4");
+    const reusedFile = makeLibraryFile({
+      fileId: "file-from-chat-a",
+      sourceChatId: "chat-a",
+      origin: "generated",
+      displayName: "q4-from-a.md",
+      relativePath: "q4-from-a.md",
+    });
+    const userMsg: StudioMessage = {
+      messageId: "msg-reused-1",
+      chatId: chat.chatId,
+      runId: "run-reused-1",
+      role: "user",
+      content: "Summarize this file",
+      attachments: [
+        {
+          fileId: reusedFile.fileId,
+          name: reusedFile.displayName,
+          relativePath: reusedFile.storagePath,
+          mimeType: reusedFile.mimeType,
+          sizeBytes: reusedFile.sizeBytes,
+        },
+      ],
+      finalized: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        chats: [{ chat, activeRunStatus: null, pendingApprovalCount: 0, hasInterruptedRun: false }],
+        libraryFiles: [reusedFile],
+        capabilities,
+      },
+      studioHandlers: {
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: makeChatPage(chat, [userMsg], []),
+        }),
+      },
+    });
+
+    studioStore.getState().actions.setScope(scopeA);
+    studioStore.getState().actions.setVisible(true);
+    await studioStore.getState().actions.selectChat(chat.chatId);
+    render(<StudioPage />);
+
+    // Reused file appears in Files · 1 even though page.libraryFiles and filesByRun are empty.
+    const toggleBtn = await screen.findByRole("button", { name: "Thread files (1)" });
+    await user.click(toggleBtn);
+    const drawer = await screen.findByRole("complementary", { name: "Thread files" });
+    const attachedSection = within(drawer).getByRole("region", { name: "Attached files" });
+    expect(within(attachedSection).getByText("q4-from-a.md")).toBeTruthy();
+
+    // Streaming assistant text deltas keep the reused attachment intact without duplicating it.
+    act(() => {
+      studioStore.getState().actions.applyChangedEvent({
+        accountId: scopeA.accountId,
+        workspaceId: scopeA.workspaceId,
+        stream: studioChatStream(chat.chatId),
+        baseRevision: 1,
+        nextRevision: 2,
+        patches: [
+          {
+            kind: "text_delta",
+            chatId: chat.chatId,
+            runId: "run-reused-1",
+            messageId: "assistant-reused-1",
+            delta: "Here is the summary...",
+            createdAt: now,
+          },
+        ],
+      });
+    });
+
+    expect(screen.getByRole("button", { name: "Thread files (1)" })).toBeTruthy();
+    expect(within(attachedSection).getAllByRole("listitem")).toHaveLength(1);
+  });
+
   it("keeps failed files selected on partial bulk failure and closes preview when bulk-deleting the previewed file", async () => {
     const user = userEvent.setup();
     const file1 = makeLibraryFile({

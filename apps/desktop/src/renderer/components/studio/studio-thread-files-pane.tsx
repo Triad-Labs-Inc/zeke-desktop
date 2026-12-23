@@ -1,4 +1,4 @@
-import type { StudioLibraryFile } from "@zeke/shared";
+import type { StudioLibraryFile, StudioMessage } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { isNativeStudioDocumentPath, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { FileTextIcon, MessageSquarePlusIcon, XIcon } from "lucide-react";
@@ -21,30 +21,122 @@ const newestFirst = (a: StudioLibraryFile, b: StudioLibraryFile) => {
 };
 
 /**
- * All live library files created, edited, or attached in `page`, unioning
- * `page.libraryFiles` (files whose `sourceChatId === chatId`) with
- * `page.filesByRun` (including existing library files edited in this thread),
- * deduplicated by `fileId` and newest first.
+ * Stable primitive key of all message attachment `fileId`s in a chat page.
+ * Returns a string so Zustand's `Object.is` check skips re-renders during
+ * assistant `text_delta` streaming when no attachments change.
  */
-const collectThreadFiles = (
-  page:
-    | {
-        readonly libraryFiles?: StudioChatPage["libraryFiles"] | undefined;
-        readonly filesByRun?: StudioChatPage["filesByRun"] | undefined;
+const messageAttachmentKey = (messages: ReadonlyArray<StudioMessage> | undefined): string => {
+  if (messages === undefined || messages.length === 0) {
+    return "";
+  }
+  let key = "";
+  for (const message of messages) {
+    for (const attachment of message.attachments) {
+      if (attachment.fileId !== undefined && attachment.fileId.length > 0) {
+        key = key.length === 0 ? attachment.fileId : `${key}\0${attachment.fileId}`;
       }
-    | undefined,
-): {
+    }
+  }
+  return key;
+};
+
+interface ThreadFilesInput {
+  readonly libraryFiles?: StudioChatPage["libraryFiles"] | undefined;
+  readonly filesByRun?: StudioChatPage["filesByRun"] | undefined;
+  readonly attachmentKey: string;
+  readonly scopeLibraryFiles?: ReadonlyArray<StudioLibraryFile> | undefined;
+}
+
+const resolveReusedAttachments = (
+  attachmentKey: string,
+  scopeLibraryFiles: ReadonlyArray<StudioLibraryFile> | undefined,
+  excludeIds: ReadonlySet<string>,
+): ReadonlyArray<StudioLibraryFile> => {
+  if (
+    attachmentKey.length === 0 ||
+    scopeLibraryFiles === undefined ||
+    scopeLibraryFiles.length === 0
+  ) {
+    return [];
+  }
+  const wanted = new Set<string>();
+  for (const fileId of attachmentKey.split("\0")) {
+    if (fileId.length > 0 && !excludeIds.has(fileId)) {
+      wanted.add(fileId);
+    }
+  }
+  if (wanted.size === 0) {
+    return [];
+  }
+  const resolved: Array<StudioLibraryFile> = [];
+  for (const file of scopeLibraryFiles) {
+    if (file.deletedAt === null && wanted.has(file.fileId)) {
+      resolved.push(file);
+      wanted.delete(file.fileId);
+      if (wanted.size === 0) {
+        break;
+      }
+    }
+  }
+  return resolved;
+};
+
+/**
+ * Counts unique live library files created, edited, or attached in a thread
+ * without building or sorting display arrays.
+ */
+const countThreadFiles = ({
+  libraryFiles,
+  filesByRun,
+  attachmentKey,
+  scopeLibraryFiles,
+}: ThreadFilesInput): number => {
+  const seen = new Set<string>();
+  if (filesByRun !== undefined) {
+    for (const runFiles of Object.values(filesByRun)) {
+      for (const file of runFiles) {
+        if (file.deletedAt === null) {
+          seen.add(file.fileId);
+        }
+      }
+    }
+  }
+  if (libraryFiles !== undefined) {
+    for (const file of libraryFiles) {
+      if (file.deletedAt === null) {
+        seen.add(file.fileId);
+      }
+    }
+  }
+  if (attachmentKey.length > 0 && scopeLibraryFiles !== undefined) {
+    for (const file of resolveReusedAttachments(attachmentKey, scopeLibraryFiles, seen)) {
+      seen.add(file.fileId);
+    }
+  }
+  return seen.size;
+};
+
+/**
+ * All live library files created, edited, or attached in a thread, unioning
+ * `page.libraryFiles` (files whose `sourceChatId === chatId`), `page.filesByRun`
+ * (including existing library files edited in this thread), and reused library
+ * files referenced by `page.messages[].attachments` (e.g. via
+ * `startNewChatWithFile`), deduplicated by `fileId` and newest first.
+ */
+const collectThreadFiles = ({
+  libraryFiles,
+  filesByRun,
+  attachmentKey,
+  scopeLibraryFiles,
+}: ThreadFilesInput): {
   readonly outputs: ReadonlyArray<StudioLibraryFile>;
   readonly attachments: ReadonlyArray<StudioLibraryFile>;
   readonly total: number;
 } => {
-  if (page === undefined) {
-    return { outputs: [], attachments: [], total: 0 };
-  }
   const byId = new Map<string, StudioLibraryFile>();
   const touchedByRun = new Set<string>();
-  if (page.filesByRun !== undefined) {
-    for (const runFiles of Object.values(page.filesByRun)) {
+  if (filesByRun !== undefined) {
+    for (const runFiles of Object.values(filesByRun)) {
       for (const file of runFiles) {
         if (file.deletedAt === null) {
           touchedByRun.add(file.fileId);
@@ -53,8 +145,8 @@ const collectThreadFiles = (
       }
     }
   }
-  if (page.libraryFiles !== undefined) {
-    for (const file of page.libraryFiles) {
+  if (libraryFiles !== undefined) {
+    for (const file of libraryFiles) {
       if (file.deletedAt === null && !byId.has(file.fileId)) {
         byId.set(file.fileId, file);
       }
@@ -69,6 +161,13 @@ const collectThreadFiles = (
       outputs.push(file);
     }
   }
+  // Reused attachments from other threads (e.g. `startNewChatWithFile`) stay in
+  // Attached until a run in this thread edits them, even if their original
+  // library `origin` was `"generated"`.
+  const existingIds = new Set(byId.keys());
+  for (const file of resolveReusedAttachments(attachmentKey, scopeLibraryFiles, existingIds)) {
+    attachments.push(file);
+  }
   outputs.sort(newestFirst);
   attachments.sort(newestFirst);
   return { outputs, attachments, total: outputs.length + attachments.length };
@@ -77,17 +176,23 @@ const collectThreadFiles = (
 /**
  * Quiet `Files · N` toggle in a thread's header (boards 02, 03, R5). Counts
  * real thread files only (never codebases) and stays hidden when a thread has
- * none. Subscribes only to the count and drawer state so streaming text never
- * re-renders it.
+ * none. Subscribes only to narrow file slices so streaming text never triggers
+ * file collection or re-renders.
  */
 export const StudioThreadFilesButton = memo(function StudioThreadFilesButton() {
   const chatId = useStudioStore((s) => (s.activeView === "chats" ? s.selectedChatId : null));
-  const fileCount = useStudioStore((s) => {
-    if (s.activeView !== "chats" || s.selectedChatId === null) {
-      return 0;
-    }
-    return collectThreadFiles(s.chatPages[s.selectedChatId]).total;
-  });
+  const pageLibraryFiles = useStudioStore((s) =>
+    chatId !== null ? s.chatPages[chatId]?.libraryFiles : undefined,
+  );
+  const pageFilesByRun = useStudioStore((s) =>
+    chatId !== null ? s.chatPages[chatId]?.filesByRun : undefined,
+  );
+  const attachmentKey = useStudioStore((s) =>
+    chatId !== null ? messageAttachmentKey(s.chatPages[chatId]?.messages) : "",
+  );
+  const scopeLibraryFiles = useStudioStore((s) =>
+    attachmentKey.length > 0 ? s.libraryFiles : undefined,
+  );
   const open = useStudioStore(
     (s) =>
       s.activeView === "chats" &&
@@ -95,6 +200,18 @@ export const StudioThreadFilesButton = memo(function StudioThreadFilesButton() {
       s.filesDrawerChatId === s.selectedChatId,
   );
   const actions = useStudioStore((s) => s.actions);
+  const fileCount = useMemo(
+    () =>
+      chatId === null
+        ? 0
+        : countThreadFiles({
+            libraryFiles: pageLibraryFiles,
+            filesByRun: pageFilesByRun,
+            attachmentKey,
+            scopeLibraryFiles,
+          }),
+    [chatId, pageLibraryFiles, pageFilesByRun, attachmentKey, scopeLibraryFiles],
+  );
 
   if (chatId === null || fileCount === 0) {
     return null;
@@ -202,11 +319,21 @@ export const StudioThreadFilesPane = memo(function StudioThreadFilesPane() {
 function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
   const pageLibraryFiles = useStudioStore((s) => s.chatPages[chatId]?.libraryFiles);
   const pageFilesByRun = useStudioStore((s) => s.chatPages[chatId]?.filesByRun);
+  const attachmentKey = useStudioStore((s) => messageAttachmentKey(s.chatPages[chatId]?.messages));
+  const scopeLibraryFiles = useStudioStore((s) =>
+    attachmentKey.length > 0 ? s.libraryFiles : undefined,
+  );
   const busyAction = useStudioStore((s) => s.busyAction);
   const actions = useStudioStore((s) => s.actions);
   const { outputs, attachments, total } = useMemo(
-    () => collectThreadFiles({ libraryFiles: pageLibraryFiles, filesByRun: pageFilesByRun }),
-    [pageLibraryFiles, pageFilesByRun],
+    () =>
+      collectThreadFiles({
+        libraryFiles: pageLibraryFiles,
+        filesByRun: pageFilesByRun,
+        attachmentKey,
+        scopeLibraryFiles,
+      }),
+    [pageLibraryFiles, pageFilesByRun, attachmentKey, scopeLibraryFiles],
   );
 
   const openPreview = (fileId: string) => {
