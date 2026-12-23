@@ -72,8 +72,18 @@ class Desk {
     this.put(who, id, { ...this.fields(id), ...fields });
   }
   delete(who: string, ...ids: ReadonlyArray<string>) {
-    const ydoc = studioBoardToYDoc(this.body);
-    deleteWhiteboardItems(ydoc, ids);
+    this.save(who, {}, ids);
+  }
+  /** Several items at once: what the window holds back for a moment is one save. */
+  save(who: string, changed: Readonly<Record<string, Fields>>, deleted: ReadonlyArray<string>) {
+    const others = this.body.items.filter(({ id }) => changed[id] === undefined);
+    const items = Object.entries(changed).map(([id, fields]) => ({
+      ...this.fields(id),
+      ...fields,
+      id,
+    }));
+    const ydoc = studioBoardToYDoc({ ...this.body, items: [...others, ...items] });
+    deleteWhiteboardItems(ydoc, deleted);
     this.#commit(who, { title: this.title, body: studioBoardFromYDoc(ydoc) });
     ydoc.destroy();
   }
@@ -191,6 +201,62 @@ describe("a person at work on the same item", () => {
     expect(desk.fields("ab")!["to"]).not.toHaveProperty("itemId");
   });
 
+  it("keeps an arrow whose end they moved, whatever else the same save did", () => {
+    const b = sticky("b", "V", 400);
+    const to = { itemId: "c", at: [874, 74] };
+    for (const [added, deleted] of [
+      [{ c: sticky("c", "V", 800) }, []],
+      [{ c: sticky("c", "V", 800) }, ["b"]],
+      [{}, ["b"]],
+    ] as const) {
+      const desk = deskWith({ a: sticky("a"), b, ...(deleted.length > 0 ? { c: b } : {}) });
+      desk.put("run", "ab", arrow("a", "b"));
+      desk.save(person, { ...added, ab: { to } }, deleted);
+      expect(desk.discard("run")).toBe(1);
+      expect(desk.fields("ab")).toEqual({ ...arrow("a", "b"), to });
+    }
+    const desk = deskWith({ a: sticky("a"), b });
+    desk.put("run", "ab", arrow("a", "b"));
+    desk.save(person, { ab: { to: { at: [30, 700] } } }, ["b"]);
+    desk.discard("run");
+    expect(desk.fields("ab")).toMatchObject({ to: { at: [30, 700] } });
+    // Joining a loose end to something new is theirs too.
+    const other = deskWith({ a: sticky("a"), b });
+    other.put("run", "ab", arrow("a", "b"));
+    other.delete(person, "b");
+    other.save(person, { c: sticky("c", "V", 800), ab: { to } }, []);
+    other.discard("run");
+    expect(other.fields("ab")).toMatchObject({ to });
+  });
+
+  it("takes back an arrow that came loose and was put back as they undid a delete", () => {
+    const desk = deskWith({ a: sticky("a"), b: sticky("b", "V", 400) });
+    desk.put("run", "ab", arrow("a", "b"));
+    desk.delete(person, "b");
+    desk.save(person, { b: sticky("b", "V", 400), ab: arrow("a", "b") }, []);
+    expect(desk.discard("run")).toBe(0);
+    expect(desk.fields("ab")).toBeNull();
+  });
+
+  it("never takes an arrow another run brought back with another end for its own", () => {
+    const desk = deskWith({ a: sticky("a"), b: sticky("b", "V", 400), c: sticky("c", "V", 800) });
+    desk.put("run", "ab", arrow("a", "b"));
+    desk.delete("other", "ab");
+    desk.put("other", "ab", arrow("a", "c"));
+    desk.discard("run");
+    expect(desk.fields("ab")).toEqual(arrow("a", "c"));
+  });
+
+  it("counts a name that became theirs, though the run changed something else since", () => {
+    const desk = deskWith({ a: sticky("a") });
+    desk.rename("run", "One");
+    desk.rename(person, "Mine");
+    desk.rename(person, "One");
+    desk.set("run", "a", { text: "agent" });
+    expect(desk.discard("run")).toBe(1);
+    expect(desk.title).toBe("One");
+  });
+
   it("takes back a name only while it is the run's", () => {
     const desk = deskWith({});
     desk.rename("run", "One");
@@ -234,6 +300,8 @@ const modelled = ["order", "box", "color", "text"];
 
 class Model {
   readonly items = new Map<string, Life>();
+  /** Arrows a run brought back with other ends than it had found: only what the person did is told for them. */
+  readonly rejoined = new Set<string>();
 
   constructor(desk: Desk) {
     for (const { id, ...fields } of desk.body.items) this.items.set(id, this.#life(person, fields));
@@ -261,6 +329,29 @@ class Model {
       const isPutBack = who !== person && writes.length > 0 && same(writes.at(-1)!.value, value);
       if (!isPutBack) writes.push({ who, value });
     }
+  }
+  /** Goes on from what is there, nobody's in particular. */
+  start(id: string, fields: Fields | null) {
+    const none = { who: "nobody", fields: null, under: null };
+    this.items.set(id, fields === null ? none : this.#life("nobody", fields));
+  }
+  /** The person puts an arrow's end elsewhere. */
+  moveEnd(id: string, name: string, value: unknown) {
+    this.items.get(id)!.fields!.set(name, [{ who: person, value }]);
+  }
+  valueOf(id: string, name: string): unknown {
+    return this.items.get(id)?.fields?.get(name)?.at(-1)?.value;
+  }
+  isPersons(id: string, name?: string): boolean {
+    const life = this.items.get(id);
+    if (name !== undefined) return life?.fields?.get(name)?.at(-1)?.who === person;
+    return (
+      life !== undefined &&
+      (life.who === person ||
+        [...(life.fields ?? [])].some(
+          ([field, writes]) => field !== "order" && writes.some((write) => write.who === person),
+        ))
+    );
   }
   #isUntouched({ who, fields }: Life) {
     return [...(fields ?? [])].every(
@@ -303,7 +394,11 @@ class Model {
     const life = this.items.get(id);
     return life?.fields == null
       ? null
-      : Object.fromEntries([...life.fields].map(([name, writes]) => [name, writes.at(-1)!.value]));
+      : Object.fromEntries(
+          [...life.fields].flatMap(([name, writes]) =>
+            modelled.includes(name) ? [[name, writes.at(-1)!.value]] : [],
+          ),
+        );
   }
 }
 const itemOf = (end: unknown): string | undefined =>
@@ -321,7 +416,7 @@ const stepsEach = 40;
 
 describe("two runs and a person in many orders", () => {
   it(`agrees with who wrote what last, over ${seeds} orders of ${stepsEach} steps`, () => {
-    const seen = { discards: 0, kept: 0, revived: 0, removed: 0, changed: 0 };
+    const seen = { discards: 0, kept: 0, revived: 0, removed: 0, changed: 0, ends: 0 };
     for (let seed = 1; seed <= seeds; seed += 1) {
       let state = (seed * 7919) % 2147483647;
       const random = (below: number) => {
@@ -344,6 +439,17 @@ describe("two runs and a person in many orders", () => {
           if (!same(states.at(-1), fields)) past.set(id, [...states, fields]);
         }
       };
+      /** What the person deleted last, with the ends that came loose: for undo. */
+      let undoable: Record<string, Fields> = {};
+      const joinedTo = (gone: ReadonlyArray<string>) =>
+        Object.fromEntries(
+          desk.body.items.flatMap(({ id, from, to }) => {
+            const ends = Object.entries({ from, to }).filter(([, end]) =>
+              gone.includes(itemOf(end) ?? ""),
+            );
+            return ends.length === 0 || gone.includes(id) ? [] : [[id, Object.fromEntries(ends)]];
+          }),
+        );
       const runs = ["r0", "r1"];
       let named = 2;
       let made = 0;
@@ -353,7 +459,7 @@ describe("two runs and a person in many orders", () => {
         const here = desk.body.items.map(({ id }) => id);
         const placed = here.filter((id) => desk.fields(id)!["type"] !== "arrow");
         const gone = [...past.keys()].filter((id) => !here.includes(id));
-        const what = random(20);
+        const what = random(24);
         if (what < 8 && here.length > 0) {
           const id = pickOf(here);
           const isArrow = !placed.includes(id);
@@ -367,10 +473,18 @@ describe("two runs and a person in many orders", () => {
                   { box: [pickOf([0, 100, 200]), 0, 148, 148], text: pickOf(["one", "two"]) },
                 ]),
           ]);
-          desk.set(who, id, fields);
-          model.set(who, id, fields);
+          const other = random(3) === 0 ? pickOf(placed.length > 0 ? placed : [id]) : id;
+          if (other === id || isArrow) {
+            desk.set(who, id, fields);
+            model.set(who, id, fields);
+          } else {
+            desk.save(who, { [id]: fields, [other]: { color: "pink" } }, []);
+            model.set(who, id, fields);
+            model.set(who, other, { color: "pink" });
+          }
         } else if (what < 11 && here.length > 0) {
           const id = pickOf(here);
+          if (who === person) undoable = { ...joinedTo([id]), [id]: desk.fields(id)! };
           desk.delete(who, id);
           model.delete(who, id);
         } else if (what < 14 && gone.length > 0) {
@@ -382,8 +496,55 @@ describe("two runs and a person in many orders", () => {
             return itemId !== undefined && here.includes(itemId) ? end : { at: [1, 1] };
           };
           const ends = from === undefined ? {} : { from: free(from), to: free(to) };
+          const last = past.get(id)!.at(-1)!;
+          if (from !== undefined && !(same(last["from"], ends.from) && same(last["to"], ends.to))) {
+            if (who !== person) model.rejoined.add(id);
+          }
           desk.put(who, id, { ...fields, ...ends });
           model.put(who, id, fields);
+        } else if (what >= 22 && Object.keys(undoable).length > 0) {
+          // The person undoes a delete: the item is back, and each end that is still loose at it.
+          const changed = Object.entries(undoable).filter(([id, was]) =>
+            "type" in was
+              ? !here.includes(id)
+              : here.includes(id) &&
+                Object.keys(was).every((name) => itemOf(desk.fields(id)![name]) === undefined) &&
+                !["from", "to"].some((name) => model.isPersons(id, name)),
+          );
+          const isBack = changed.some(([, was]) => "type" in was);
+          undoable = {};
+          if (!isBack) continue;
+          const gained = Object.fromEntries(changed);
+          for (const [id, was] of changed) {
+            if ("type" in was) model.put(person, id, was);
+          }
+          for (const [id, was] of changed) {
+            if (!("type" in was)) continue;
+            for (const name of ["from", "to"]) {
+              const target = itemOf(was[name]);
+              if (target !== undefined && !here.includes(target)) {
+                gained[id] = { ...gained[id], [name]: { at: [1, 1] } };
+              }
+            }
+          }
+          desk.save(person, gained, []);
+        } else if (what >= 20 && placed.length < here.length) {
+          // The person moves an arrow's end, along with something else in the same save.
+          const id = pickOf(here.filter((each) => !placed.includes(each)));
+          const name = pickOf(["from", "to"]);
+          const old = itemOf(desk.fields(id)![name]);
+          const kind = random(4);
+          made += 1;
+          const target = kind === 0 ? `n${made}` : kind === 1 ? undefined : pickOf([...placed, ""]);
+          const isJoined = target !== undefined && target !== "" && target !== old;
+          const end = isJoined ? { itemId: target, at: [made, 1] } : { at: [made, 5_000] };
+          const isOldGone = old !== undefined && random(2) === 0;
+          const added = kind === 0 ? { [`n${made}`]: sticky("one") } : {};
+          desk.save(person, { ...added, [id]: { [name]: end } }, isOldGone ? [old] : []);
+          if (kind === 0) model.put(person, `n${made}`, sticky("one"));
+          model.moveEnd(id, name, end);
+          if (isOldGone) model.delete(person, old);
+          seen.ends += 1;
         } else if (what < 17) {
           made += 1;
           const id = `n${made}`;
@@ -402,17 +563,30 @@ describe("two runs and a person in many orders", () => {
             continue;
           }
           const before = new Map(desk.body.items.map(({ id }) => [id, pick(desk.fields(id))]));
+          const theirs = desk.body.items.flatMap(({ id, ...fields }) =>
+            ["from", "to"]
+              .filter((name) => model.isPersons(id, name) && !model.rejoined.has(id))
+              .map((name) => ({ id, name, end: fields[name], put: model.valueOf(id, name) })),
+          );
+          const persons = new Set([...before.keys()].filter((id) => model.isPersons(id)));
           const kept = desk.discard(run);
           model.discard(run);
           seen.discards += 1;
           seen.kept += kept;
           const context = `seed ${seed}, step ${step}`;
           const [expected, found]: [Array<unknown>, Array<unknown>] = [[], []];
-          for (const id of new Set([...before.keys(), ...model.items.keys()])) {
+          const after = desk.body.items.map(({ id }) => id);
+          for (const id of new Set([...before.keys(), ...model.items.keys(), ...after])) {
             const [was, is] = [before.get(id) ?? null, pick(desk.fields(id))];
             if (was === null && is !== null) seen.revived += 1;
             if (was !== null && is === null) seen.removed += 1;
             if (was !== null && is !== null && !same(was, is)) seen.changed += 1;
+            if (model.rejoined.has(id)) {
+              expected.push([context, id, persons.has(id) || is !== null]);
+              found.push([context, id, is !== null]);
+              if ((is === null) !== (model.fields(id) === null)) model.start(id, desk.fields(id));
+              continue;
+            }
             expected.push([context, id, model.fields(id)]);
             found.push([context, id, is]);
           }
@@ -420,6 +594,21 @@ describe("two runs and a person in many orders", () => {
           const dangling = desk.body.items
             .flatMap((item) => [item["from"], item["to"]])
             .filter((end) => !left.has(itemOf(end) ?? "a") && itemOf(end) !== undefined);
+          for (const { id, name, end, put } of theirs) {
+            const target = itemOf(end);
+            // It comes loose only as what it joins was the run's own.
+            if (target !== undefined && !left.has(target)) continue;
+            // One already loose, since what the person joined it to is gone, may lie elsewhere.
+            if (target === undefined && !left.has(itemOf(put) ?? id)) {
+              expected.push([context, id, undefined]);
+              found.push([context, id, itemOf(desk.fields(id)?.[name])]);
+              continue;
+            }
+            const now = desk.fields(id)?.[name];
+            // It is joined again as the run's delete is taken back.
+            expected.push([context, id, same(now, put) ? put : end]);
+            found.push([context, id, now]);
+          }
           const isValid = checkStudioBoardBody(desk.body, new Set()).ok;
           const { unreadable } = whiteboardFromStudioBoard(desk.body);
           expected.push([context, true, 0, []]);

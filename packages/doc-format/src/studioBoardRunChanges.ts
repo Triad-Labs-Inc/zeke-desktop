@@ -31,6 +31,10 @@ interface Step {
   readonly after: Fields;
   /** Of an item the run added: someone else wrote on it, so it is no longer the run's to remove. */
   readonly isShared?: true;
+  /** Of an arrow's ends that came loose since: what each was joined to. */
+  readonly loose?: Fields;
+  /** Of a save just made: the arrow's ends that came loose only because their item was deleted. */
+  readonly loosened?: ReadonlyArray<string>;
 }
 
 interface Steps {
@@ -115,6 +119,51 @@ const changeBetween = (was: Fields, is: Fields): Step | null => {
     : { kind: "changed", before: pickFields(was, names), after: pickFields(is, names) };
 };
 
+/**
+ * Marks the arrow ends in `items` that are where the canvas leaves one as
+ * its item is deleted. Any other place is where someone put it.
+ */
+const withLoosenedEnds = (
+  items: ReadonlyArray<ItemChanges>,
+  after: StudioBoardBody,
+): ReadonlyArray<ItemChanges> => {
+  const deleted = new Map(
+    items.flatMap(({ id, steps: [step] }) => (step?.kind === "deleted" ? [[id, step.before]] : [])),
+  );
+  const cameLoose = new Map(
+    items.flatMap(({ id, steps: [step] }) => {
+      if (step?.kind !== "changed") return [];
+      const names = ["from", "to"].filter(
+        (name) =>
+          deleted.has(targetOf(step.before[name]) ?? "") && targetOf(step.after[name]) === null,
+      );
+      return names.length === 0 ? [] : [[id, { step, names }] as const];
+    }),
+  );
+  if (cameLoose.size === 0) return items;
+  // The board just before the delete, as far as the save tells.
+  const ydoc = studioBoardToYDoc({
+    ...after,
+    items: [
+      ...after.items.map((item) => {
+        const { step, names = [] } = cameLoose.get(item.id) ?? {};
+        return step === undefined ? item : { ...item, ...pickFields(step.before, names) };
+      }),
+      ...[...deleted].map(([id, fields]) => ({ ...fields, id })),
+    ],
+  });
+  deleteWhiteboardItems(ydoc, deleted.keys());
+  const left = new Map(studioBoardFromYDoc(ydoc).items.map((item) => [item.id, item]));
+  ydoc.destroy();
+  return items.map((item) => {
+    const loose = cameLoose.get(item.id);
+    if (loose === undefined) return item;
+    const { step, names } = loose;
+    const loosened = names.filter((name) => sameValue(left.get(item.id)?.[name], step.after[name]));
+    return loosened.length === 0 ? item : { ...item, steps: [{ ...step, loosened }] };
+  });
+};
+
 /** The changes between two states of a board, each item's as one step. */
 export const studioBoardRunChangesBetween = (
   before: StudioBoardState,
@@ -143,7 +192,7 @@ export const studioBoardRunChangesBetween = (
   const title = changeBetween({ title: before.title }, { title: after.title });
   return {
     version: 1,
-    items,
+    items: withLoosenedEnds(items, after.body),
     assets: before.assets.filter(({ assetId }) => !kept.has(assetId)),
     title: title === null ? null : { steps: [title], stays: false },
   };
@@ -159,15 +208,30 @@ const lastWriteOf = (steps: ReadonlyArray<Step>, name: string): number => {
   return -1;
 };
 
+const targetOf = (end: unknown): string | null => {
+  const itemId = isRecord(end) ? end["itemId"] : null;
+  return typeof itemId === "string" ? itemId : null;
+};
+const isEnd = (name: string) => name === "from" || name === "to";
+
 /** `step` having left the field as `left` holds it; without the field when that is how it was. */
-const leaving = (step: Step, name: string, left: Fields): Step =>
-  step.kind === "changed" && sameValue(step.before[name], left[name])
+const leaving = (step: Step, name: string, left: Fields): Step => {
+  const { loose: known = {}, ...others } = step;
+  const isLoosened = isEnd(name) && name in left && targetOf(left[name]) === null;
+  const loose = !isLoosened
+    ? withoutField(known, name)
+    : targetOf(step.after[name]) === null
+      ? known
+      : withField(known, name, step.after);
+  const next = Object.keys(loose).length === 0 ? others : { ...others, loose };
+  return step.kind === "changed" && sameValue(step.before[name], left[name])
     ? {
-        ...step,
+        ...next,
         before: withoutField(step.before, name),
         after: withoutField(step.after, name),
       }
-    : { ...step, after: withField(step.after, name, left) };
+    : { ...next, after: withField(step.after, name, left) };
+};
 
 const isNothing = (step: Step) => step.kind === "changed" && namesIn(step).length === 0;
 
@@ -257,13 +321,8 @@ export const mergeStudioBoardRunChanges = (
     version: 1,
     items: [...items.values()],
     assets: [...assets.values()],
-    title: title === null || title.steps.length === 0 ? null : title,
+    title: title === null || (title.steps.length === 0 && !title.stays) ? null : title,
   };
-};
-
-const targetOf = (end: unknown): string | null => {
-  const itemId = isRecord(end) ? end["itemId"] : null;
-  return typeof itemId === "string" ? itemId : null;
 };
 
 /** `known` without a say in the field, which someone else made theirs. */
@@ -273,7 +332,7 @@ const withoutSay = ({ steps, stays }: Steps, name: string): Steps => {
     steps: steps.map((each, at): Step => {
       if (at > life) return leaving(each, name, each.before);
       if (at < life || each.kind === "deleted") return each;
-      const left = { ...each, after: withoutField(each.after, name) };
+      const left = leaving(each, name, {});
       return name === "order" ? left : { ...left, isShared: true };
     }),
     stays: stays || steps[life]?.kind !== "added" || name !== "order",
@@ -288,7 +347,7 @@ const stepsBeside = (
   known: Steps,
   by: Step,
   theirs: Steps | null,
-  isAboutTarget: (was: unknown, is: unknown) => boolean,
+  changeOf: (id: string | null) => Step | undefined,
 ): Steps => {
   const last = known.steps.at(-1);
   const isTheirs = (name: string) => {
@@ -313,6 +372,18 @@ const stepsBeside = (
   if (by.kind === "added" && isAllTheirs) {
     return last === undefined || last.kind === "deleted" ? known : { steps: [], stays: true };
   }
+  const isLoosened = (name: string) => by.loosened?.includes(name) === true;
+  /** An end that came loose with its item, or was put back to it as both came back. */
+  const isByItself = (name: string) => {
+    if (!isTheirs(name)) return true;
+    if (isLoosened(name)) return true;
+    const loose = left.steps[lastWriteOf(left.steps, name)]?.loose?.[name];
+    return (
+      loose !== undefined &&
+      sameValue(loose, by.after[name]) &&
+      changeOf(targetOf(loose))?.kind === "added"
+    );
+  };
   let left = known;
   for (const name of by.kind === "deleted" ? ["from", "to"] : namesIn(by)) {
     const index = lastWriteOf(left.steps, name);
@@ -323,14 +394,16 @@ const stepsBeside = (
       // Told apart while it still can be: the arrow may come back with other ends.
       if (!isAsLeft) left = withoutSay(left, name);
     } else if (
-      (name === "from" || name === "to") &&
-      (by.kind === "added" ||
-        (isAsLeft && (!isTheirs(name) || isAboutTarget(by.before[name], by.after[name]))))
+      isEnd(name) &&
+      (by.kind === "added" ? !isTheirs(name) : isAsLeft && isByItself(name))
     ) {
       const steps = [...left.steps];
       steps[index] = leaving(step, name, by.after);
       left = { ...left, steps };
-    } else if (isTheirs(name) && sameValue(step.after[name], by.after[name])) {
+    } else if (
+      (isTheirs(name) || isLoosened(name)) &&
+      sameValue(step.after[name], by.after[name])
+    ) {
       left = withoutSay(left, name);
     }
   }
@@ -341,8 +414,8 @@ const stepsBeside = (
  * What a run changed, once someone else made the changes `by` to the board
  * after it. `theirs` is all that another run changed by then, for what it
  * only put back as it had found it is not its own: nothing, for a Discard.
- * It is `null` for a person. An arrow's end that came loose or was joined
- * again because its item went or came back is as the run left it.
+ * It is `null` for a person. An arrow's end that came loose because its
+ * item was deleted, or was put back as that came back, is as the run left it.
  */
 export const studioBoardRunChangesBeside = (
   known: StudioBoardRunChanges,
@@ -351,14 +424,12 @@ export const studioBoardRunChangesBeside = (
 ): StudioBoardRunChanges => {
   const changeOf = new Map(by.items.map(({ id, steps }) => [id, steps[0]]));
   const theirsOf = new Map(theirs?.items.map((item) => [item.id, item]));
-  const kindOf = (id: string | null) => (id === null ? undefined : changeOf.get(id)?.kind);
-  const isAboutTarget = (was: unknown, is: unknown) =>
-    kindOf(targetOf(was)) === "deleted" || kindOf(targetOf(is)) === "added";
+  const changeTo = (id: string | null) => (id === null ? undefined : changeOf.get(id));
   const items = known.items.flatMap((item): ReadonlyArray<ItemChanges> => {
     const change = changeOf.get(item.id);
     if (change === undefined) return [item];
     const steps = theirs === null ? null : (theirsOf.get(item.id) ?? noSteps);
-    const beside = stepsBeside(item, change, steps, isAboutTarget);
+    const beside = stepsBeside(item, change, steps, changeTo);
     return beside.steps.length === 0 && !beside.stays ? [] : [{ ...item, ...beside }];
   });
   const renamed = by.title?.steps[0];
@@ -369,7 +440,7 @@ export const studioBoardRunChangesBeside = (
           known.title,
           renamed,
           theirs === null ? null : (theirs.title ?? noSteps),
-          () => false,
+          changeTo,
         );
   return { ...known, items, title };
 };
@@ -548,7 +619,8 @@ export const readStudioBoardRunChanges = (value: unknown): StudioBoardRunChanges
     (each["kind"] === "added" || each["kind"] === "changed" || each["kind"] === "deleted") &&
     isRecord(each["before"]) &&
     isRecord(each["after"]) &&
-    (each["isShared"] === undefined || each["isShared"] === true);
+    (each["isShared"] === undefined || each["isShared"] === true) &&
+    (each["loose"] === undefined || isRecord(each["loose"]));
   const isSteps = (each: unknown): each is Steps =>
     isRecord(each) &&
     typeof each["stays"] === "boolean" &&
