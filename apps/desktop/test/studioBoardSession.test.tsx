@@ -29,9 +29,12 @@ import {
   StudioBoardSession,
 } from "../src/renderer/lib/studioBoardSession.ts";
 import {
+  afterStudioSaves,
+  dropPendingDocSave,
   flushPendingDocSavesForScope,
   pendingDocSaveCountForTests,
   resetPendingDocSavesForTests,
+  stashPendingDocSave,
 } from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import type { StudioBoardFile } from "../src/renderer/lib/studioStoreTypes.ts";
 import type { StudioDocumentIpcAnswer } from "../src/studioIpc.ts";
@@ -42,11 +45,22 @@ import type { StudioDocumentIpcAnswer } from "../src/studioIpc.ts";
  * board instead of replacing it or losing to it.
  */
 
+/** What the window does before it closes, while there is anything to wait for. */
+let savesOnClose: (() => Promise<unknown>) | undefined;
+const onSaveStudioEdits = (save: () => Promise<unknown>) => {
+  savesOnClose = save;
+  return () => {
+    savesOnClose = undefined;
+  };
+};
+
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.stubGlobal("window", { zeke: { onSaveStudioEdits } });
 });
 afterEach(() => {
   resetPendingDocSavesForTests();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -608,6 +622,66 @@ describe("a whiteboard whose new pictures take several saves, left before they w
     expect(onLost).toHaveBeenCalledExactlyOnceWith("board");
     expect(file.items()[0]).toMatchObject(box(5));
     expect(pendingDocSaveCountForTests()).toBe(0);
+  });
+});
+
+describe("a held save on its way", () => {
+  const scope = { accountId: "ada", workspaceId: "w" };
+  type Patch = Parameters<typeof flushPendingDocSavesForScope>[1];
+  type Answer = Awaited<ReturnType<Patch>>;
+  const moved: Answer = { ok: false, error: "scope_mismatch", message: "It moved on." };
+  const ops = [{ op: "set_title" as const, title: "Photos" }];
+  const saved = (versionNumber: number) =>
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- all that is read of an answer
+    ({ ok: true, data: { version: { versionNumber } } }) as Answer;
+  /** Two saves held, and each answered by hand. */
+  const onItsWay = () => {
+    stashPendingDocSave(scope, { fileId: "board", expectedBaseVersionNumber: 1, ops }, [ops]);
+    const waiting: Array<(answer: Answer) => void> = [];
+    const bases: Array<number | undefined> = [];
+    const patch: Patch = (request) => {
+      bases.push(request.expectedBaseVersionNumber);
+      return new Promise((resolve) => waiting.push(resolve));
+    };
+    const answer = async (next: Answer) => {
+      waiting.shift()?.(next);
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    return { patch, bases, answer };
+  };
+
+  it("is waited for by a closing window and a workspace switch, with all that follows it", async () => {
+    const { patch, answer } = onItsWay();
+    void flushPendingDocSavesForScope(scope, patch);
+    expect(savesOnClose).toBeDefined();
+    const done: Array<string> = [];
+    void savesOnClose?.().then(() => done.push("closed"));
+    void afterStudioSaves(() => Promise.resolve(done.push("switched")));
+    await answer(saved(2));
+    expect(done).toEqual([]);
+    await answer(saved(3));
+    expect(done.toSorted()).toEqual(["closed", "switched"]);
+    expect(savesOnClose).toBeUndefined();
+  });
+
+  it("is sent again when the app left its workspace and came back before it was refused", async () => {
+    const { patch, bases, answer } = onItsWay();
+    void flushPendingDocSavesForScope(scope, patch);
+    await answer(saved(2));
+    void flushPendingDocSavesForScope(scope, patch);
+    await answer(moved);
+    await answer(saved(3));
+    expect(bases).toEqual([1, 2, 2]);
+    expect(pendingDocSaveCountForTests()).toBe(0);
+  });
+
+  it("is not called lost once a newer save of the whole file replaced it", async () => {
+    const { patch, answer } = onItsWay();
+    const onLost = vi.fn<(fileId: string) => void>();
+    void flushPendingDocSavesForScope(scope, patch, onLost);
+    dropPendingDocSave(scope, "board");
+    await answer({ ok: false, error: "version_conflict", message: "It changed." });
+    expect(onLost).not.toHaveBeenCalled();
   });
 });
 
