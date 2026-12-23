@@ -67,7 +67,7 @@ interface Kept {
 export class ItemPainter {
   readonly #context: CanvasRenderingContext2D;
   readonly #measure: MeasureText;
-  readonly #pictures: Pick<PictureStore, "get" | "startDrawing">;
+  readonly #pictures: Pick<PictureStore, "get" | "startDrawing" | "finishDrawing">;
   readonly #kept = new Map<string, Kept>();
   readonly #strokes = new WeakMap<Uint8Array, { readonly key: string; readonly path: Path2D }>();
   #shadow: { readonly key: string; readonly image: HTMLCanvasElement } | null = null;
@@ -78,7 +78,7 @@ export class ItemPainter {
   constructor(
     context: CanvasRenderingContext2D,
     measure: MeasureText,
-    pictures: Pick<PictureStore, "get" | "startDrawing">,
+    pictures: Pick<PictureStore, "get" | "startDrawing" | "finishDrawing">,
     cards: {
       readonly cardOf: (card: WhiteboardCard) => BoardCard;
       /** A card can be drawn sharper than it was, in a drawing to come. */

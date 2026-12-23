@@ -157,7 +157,7 @@ const drawOn = async (
   const painter = new ItemPainter(
     context,
     measure,
-    { get: () => picture, startDrawing: () => undefined },
+    { get: () => picture, startDrawing: () => undefined, finishDrawing: () => undefined },
     {
       cardOf: (item) => {
         const card = options.cardOf(item);
