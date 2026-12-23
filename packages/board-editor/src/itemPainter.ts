@@ -342,7 +342,9 @@ export class ItemPainter {
       const image = document.createElement("canvas");
       image.width = (shadowSize + 2 * margin) * scale;
       image.height = image.width;
-      const context = image.getContext("2d");
+      // Kept in memory, not on the GPU: Android's emulator loses what was painted around a
+      // picture that comes from another canvas on the GPU.
+      const context = image.getContext("2d", { willReadFrequently: true });
       if (context === null) return;
       context.scale(scale, scale);
       // 6px down, 12px of blur, 6px smaller on each side: only the lower edge shows.
