@@ -1,5 +1,5 @@
 import { type WhiteboardColor, whiteboardShapes } from "@zeke/shared/whiteboard";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import type { BoardController, BoardSnapshot, PhoneRoom } from "./boardController.ts";
 import { type BoardThemeName, boardThemes } from "./boardTheme.ts";
 import { ColorButton } from "./ColorButton.tsx";
@@ -65,6 +65,16 @@ export function PhoneTools({
   readonly onDone: () => void;
 }) {
   const [isAdding, setIsAdding] = useState(false);
+  useEffect(() => {
+    if (!isAdding) return undefined;
+    const close = (event: Event) => {
+      const isHere =
+        event.target instanceof Element && event.target.closest(".zeke-board-phone") !== null;
+      if (!isHere) setIsAdding(false);
+    };
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
+  }, [isAdding]);
   if (!snapshot.canEdit) return null;
   const { tool, selection, isGesturing } = snapshot;
   if (snapshot.editing !== null) {
@@ -126,7 +136,7 @@ export function PhoneTools({
         </div>
       )}
       {isAdding ? (
-        <div className="zeke-board-tray" role="group" aria-label="Add">
+        <div className="zeke-board-tray" role="group" aria-label="Shapes, arrow and frame">
           {whiteboardShapes.map((shape) => (
             <PhoneButton
               key={shape}

@@ -330,3 +330,64 @@ describe("asking an agent", () => {
     ]);
   });
 });
+
+describe("on a phone", () => {
+  const phone = { insets: { bottom: 34, left: 0, right: 0 } };
+  const openPhone = (canEdit = true) => {
+    const ydoc = boardWith([sticky("a", 0, 0, { text: "One" })]);
+    render(
+      <BoardEditor
+        ydoc={ydoc}
+        canEdit={canEdit}
+        theme="light"
+        people={[]}
+        onCursor={() => undefined}
+        phone={phone}
+      />,
+    );
+    return ydoc;
+  };
+
+  it("has its tools at the bottom, with what goes with the one in use over them", async () => {
+    const user = userEvent.setup();
+    openPhone();
+    const tools = within(screen.getByRole("toolbar", { name: "Tools" }));
+    expect(tools.getAllByRole("button").map((each) => each.getAttribute("aria-label"))).toEqual([
+      "Select",
+      "Sticky",
+      "Pen",
+      "Text",
+      "Add",
+    ]);
+    await user.click(tools.getByRole("button", { name: "Pen" }));
+    expect(screen.getByRole("group", { name: "Pen" })).toBeDefined();
+    await user.click(tools.getByRole("button", { name: "Add" }));
+    await user.click(screen.getByRole("button", { name: "Diamond" }));
+    expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
+    expect(tools.getByRole("button", { name: "Add" }).getAttribute("aria-pressed")).toBe("true");
+    await user.click(tools.getByRole("button", { name: "Add" }));
+    fireEvent.pointerDown(screen.getByRole("application"), { pointerType: "touch", pointerId: 1 });
+    expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
+  });
+
+  it("duplicates, colours and deletes what is picked from the list, and undoes it", async () => {
+    const user = userEvent.setup();
+    const ydoc = openPhone();
+    const colors = () =>
+      readWhiteboardFromYDoc(ydoc).items.map((item) => ("color" in item ? item.color : null));
+    await user.click(screen.getByRole("listbox"));
+    await user.click(screen.getByRole("button", { name: "Color, Yellow" }));
+    await user.click(screen.getByRole("button", { name: "Pink" }));
+    await user.click(screen.getByRole("button", { name: "Duplicate" }));
+    expect(colors()).toEqual(["pink", "pink"]);
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    expect(colors()).toEqual(["pink"]);
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+    expect(colors()).toEqual(["pink", "pink"]);
+  });
+
+  it("shows no tools to someone who may only look", () => {
+    openPhone(false);
+    expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+});
