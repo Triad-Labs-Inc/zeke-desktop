@@ -56,7 +56,7 @@ const roleChoices: ReadonlyArray<DocRole> = ["edit", "comment", "view"];
 
 /**
  * One Space's home: its name and who is in it, its description, the
- * kind pills, and its docs, decks and sheets, newest change first. An
+ * kind pills, and its docs, decks, sheets and whiteboards, newest change first. An
  * editor makes a new one here (`+ New`); `···` shows the Space's details
  * and members, and renames, leaves or deletes it for who may. The root
  * layout's guard keeps this route to a signed-in person in a workspace.
@@ -207,7 +207,8 @@ export default function SpaceScreen() {
   const leaveSpace = () =>
     confirmDestructive({
       title: `Leave “${space.name}”?`,
-      message: "Its docs, decks and sheets are no longer yours to open, unless you made them.",
+      message:
+        "Its docs, decks, sheets and whiteboards are no longer yours to open, unless you made them.",
       confirmLabel: "Leave space",
       onConfirm: () => {
         void report(actions.leaveSpace(spaceId)).then((left) => {
@@ -220,7 +221,7 @@ export default function SpaceScreen() {
     confirmDestructive({
       title: `Delete “${space.name}”?`,
       message:
-        "The space goes for everyone in it. Its docs, decks and sheets become Private to whoever made each.",
+        "The space goes for everyone in it. Its docs, decks, sheets and whiteboards become Private to whoever made each.",
       confirmLabel: "Delete space",
       onConfirm: () => {
         void report(actions.deleteSpace(spaceId)).then((deleted) => {
@@ -353,7 +354,9 @@ export default function SpaceScreen() {
               ? { dotColor: colors.slides }
               : pill.filter === "sheets"
                 ? { dotColor: colors.sheets }
-                : {}),
+                : pill.filter === "whiteboard"
+                  ? { dotColor: colors.whiteboard }
+                  : {}),
           }))}
         />
         {canEdit ? (
@@ -361,7 +364,7 @@ export default function SpaceScreen() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="New"
-              accessibilityHint="Makes a doc, slides or a sheet in this space"
+              accessibilityHint="Makes a doc, slides, a sheet or a whiteboard in this space"
               onPress={() => setSheet("new")}
               style={({ pressed }) => [
                 styles.newBar,
@@ -564,6 +567,12 @@ export default function SpaceScreen() {
               label: "New sheet",
               leading: <KindTile kind="sheets" size={28} />,
               onPress: newKind("sheets"),
+            },
+            {
+              key: "whiteboard",
+              label: "New whiteboard",
+              leading: <KindTile kind="whiteboard" size={28} />,
+              onPress: newKind("whiteboard"),
             },
           ]}
         />

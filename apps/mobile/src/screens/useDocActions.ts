@@ -37,7 +37,7 @@ export const useDocActions = () => {
 
   const openDoc = (docId: string) => router.push(docPath(docId));
 
-  /** A new Private doc, deck or workbook, in `folderId` when given; it opens at once. */
+  /** A new Private document of any kind, in `folderId` when given; it opens at once. */
   const newDoc = async (folderId: string | null = null, kind: DocKind = "doc") => {
     const doc = await report(actions.createDoc({ folderId, kind }));
     if (doc !== null) {
@@ -45,7 +45,7 @@ export const useDocActions = () => {
     }
   };
 
-  /** A new doc, deck or workbook in a Space (editors); it opens at once. */
+  /** A new document of any kind in a Space (editors); it opens at once. */
   const newSpaceDoc = async (spaceId: string, kind: DocKind) => {
     const doc = await report(spaceActions.createSpaceDoc(spaceId, kind));
     if (doc !== null) {

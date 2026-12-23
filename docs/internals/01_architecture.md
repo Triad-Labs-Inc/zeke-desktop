@@ -171,7 +171,8 @@ Durable Object room without changing message semantics.
   bundled by esbuild into two offline HTML strings that nothing commits: `metro.config.js` builds
   them synchronously before Metro starts, so a fresh checkout, `expo export`, Xcode, Android builds,
   and EAS all get them, and Vitest builds the same files lazily on first import of their
-  `virtual:` names. A page holds a copy of the document and nothing else: syncing, access, offline
+  `virtual:` names. A page holds a copy of the document, and a whiteboard's what its cards near the
+  screen draw, and nothing else: syncing, access, comments' words, offline
   edits and the token stay in native code, behind `docEditorBridge.ts` and `boardBridge.ts`, so a
   WebView the OS ends loses nothing. Each WebView loads its page under a reserved
   `https://….invalid/` address because the editor needs a secure context (`crypto.randomUUID` names

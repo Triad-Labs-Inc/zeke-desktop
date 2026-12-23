@@ -96,7 +96,7 @@ Most code changes do not need a documentation change. Agents can read the code.
 - `packages/shared`: Effect `Schema` wire contracts and pure Effect-free helpers (`lowercase` filenames) safe for the renderer and mobile bundles.
 - `packages/doc-format`: Effect-free, ES2022 shared Yjs + Tiptap document format for prose docs, decks (Slides), and workbooks (Sheets).
 - `packages/doc-editor`: Effect-free shared Tiptap prose editor UI (plain React, zero third-party UI libraries) mounted in both desktop and the mobile WebView.
-- `packages/board-editor`: Effect-free whiteboard canvas and tools (plain React and a 2D canvas, zero third-party UI libraries); mounted in both desktop and a mobile WebView; its host brings syncing, presence, the header, and uploads.
+- `packages/board-editor`: Effect-free whiteboard canvas and tools (plain React and a 2D canvas, zero third-party UI libraries); mounted in both desktop and a mobile WebView; its host brings syncing, presence, the header, and uploads. Its `cardContents` decides what a board's cards ask for, show and let go of on desktop and phone, and runs on Hermes too (ES2022, no DOM).
 - `packages/doc-sync`: Effect-free, ES2022 Yjs binary sync state machine shared by desktop main and mobile.
 - `alchemy.run.ts`: The Alchemy Stack declaring every Cloudflare and PlanetScale resource.
 

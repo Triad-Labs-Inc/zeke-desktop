@@ -210,6 +210,7 @@ describe("the Spaces hub's lists", () => {
     expect(spaceSummaryLine([deck, sheet, prose, docOf(9, { kind: "sheets" })], 4)).toBe(
       "1 doc · 1 deck · 2 sheets · 4 members",
     );
+    expect(spaceSummaryLine([docOf(9, { kind: "whiteboard" })], 1)).toBe("1 whiteboard · 1 member");
     expect(spaceSummaryLine([], 1)).toBe("Empty · 1 member");
   });
 

@@ -118,6 +118,11 @@ trusted.
   asked again. A doc that was never on the list (shared a moment ago) is asked for instead. A
   notice that channels changed names none, and the channel list lacks public channels someone reads
   without joining, so main then forgets every message card, and the window those off the screen.
+  On the phone the native side does what main and the window do, for one open board, and its page
+  holds only what is drawn of the cards near the screen: it can ask for none, and a card that must go
+  is taken out of it by the next message
+  ([boardCardsLink.ts](../../apps/mobile/src/state/boardCardsLink.ts)). A deck's pictures for a card
+  bypass the phone's memory of doc images, which would keep them after the person lost the deck.
 - A private copy of a whiteboard in Studio freezes what its cards show, so it outlives the original
   and the person's access to it; the confirmation says so. Only that person's own answers at that
   moment are kept: the window asks the server for every card again, the cards last, so access lost
