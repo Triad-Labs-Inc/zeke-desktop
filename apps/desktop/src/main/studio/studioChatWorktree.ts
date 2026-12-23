@@ -1,4 +1,5 @@
 import type { StudioChat, StudioProjectCodebase, StudioScope } from "@zeke/shared";
+import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { lstatSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import type { StudioAnswer, StudioChatWorktreeInfo } from "../../studioIpc.ts";
@@ -143,12 +144,9 @@ export const makeStudioChatWorktree = (deps: {
         return null;
       }
       const codebase = yield* readCodebase(scope, chat);
-      const projectCodebases =
-        chat.projectId === null
-          ? []
-          : yield* store
-              .listCodebases(scope, { projectId: chat.projectId })
-              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
+      const projectCodebases = yield* store
+        .listCodebases(scope, { projectId: chat.projectId })
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
       return { scope, chat, codebase, projectCodebases };
     });
 
@@ -336,8 +334,12 @@ export const makeStudioChatWorktree = (deps: {
         if (codebase === undefined) {
           return null;
         }
+        const canonicalizeOptions = isManagedStudioCodebaseOrigin(codebase.origin)
+          ? { allowManagedScope: ctx.scope }
+          : undefined;
         return yield* Effect.try(() =>
-          canonicalizeCodebaseFolder(codebase.rootPath, directories) === codebase.rootPath
+          canonicalizeCodebaseFolder(codebase.rootPath, directories, canonicalizeOptions) ===
+          codebase.rootPath
             ? codebase.rootPath
             : null,
         ).pipe(Effect.orElseSucceed(() => null));
@@ -369,8 +371,12 @@ export const makeStudioChatWorktree = (deps: {
       if (git === null) {
         return null;
       }
+      const canonicalizeOptions = isManagedStudioCodebaseOrigin(codebase.origin)
+        ? { allowManagedScope: ctx.scope }
+        : undefined;
       const folder = yield* Effect.try(() =>
-        canonicalizeCodebaseFolder(codebase.rootPath, directories) === codebase.rootPath
+        canonicalizeCodebaseFolder(codebase.rootPath, directories, canonicalizeOptions) ===
+        codebase.rootPath
           ? codebase.rootPath
           : null,
       ).pipe(Effect.orElseSucceed(() => null));

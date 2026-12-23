@@ -171,8 +171,20 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.attachStudioProjectCodebase, request),
   updateStudioProjectCodebase: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.updateStudioProjectCodebase, request),
+  moveStudioCodebaseToProject: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.moveStudioCodebaseToProject, request),
   detachStudioProjectCodebase: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.detachStudioProjectCodebase, request),
+  inspectStudioCodebaseRemoval: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.inspectStudioCodebaseRemoval, request),
+  removeStudioManagedCodebase: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.removeStudioManagedCodebase, request),
+  revealStudioCodebaseFolder: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.revealStudioCodebaseFolder, request),
+  pickStudioCodebaseStorageFolder: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.pickStudioCodebaseStorageFolder, request ?? {}),
+  getStudioCodebaseStorageUsage: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.getStudioCodebaseStorageUsage, request ?? {}),
   setStudioChatExecutionTarget: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.setStudioChatExecutionTarget, request),
   inspectStudioChatWorktree: (request) =>

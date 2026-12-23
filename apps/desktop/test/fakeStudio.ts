@@ -753,12 +753,16 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           projectId: request.projectId,
           name: request.rootPath.split("/").at(-1) ?? "folder",
           rootPath: request.rootPath,
+          origin: "attached" as const,
           isGitRepo,
+          hasRemote: false,
           defaultBranch: isGitRepo ? "main" : null,
           gitCommonDir: isGitRepo ? `${request.rootPath}/.git` : null,
           defaultMode: request.defaultMode,
           setupCommand,
           setupApprovedAt: setupCommand !== null && request.setupApproved === true ? now : null,
+          sourceChatId: null,
+          sourceRunId: null,
           trustedAt: now,
           createdAt: now,
           updatedAt: now,
@@ -776,12 +780,108 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "That folder is no longer attached to this project.",
       });
     },
+    moveStudioCodebaseToProject: (request) => {
+      record("moveStudioCodebaseToProject", request);
+      if (options.studioHandlers?.moveStudioCodebaseToProject !== undefined) {
+        return options.studioHandlers.moveStudioCodebaseToProject(request);
+      }
+      const existing = currentSnapshot.codebases.find((c) => c.codebaseId === request.codebaseId);
+      if (existing === undefined) {
+        return Promise.resolve({
+          ok: false as const,
+          error: "not_found" as const,
+          message: "Codebase not found.",
+        });
+      }
+      const updated = { ...existing, projectId: request.projectId };
+      currentSnapshot = {
+        ...currentSnapshot,
+        codebases: currentSnapshot.codebases.map((c) =>
+          c.codebaseId === request.codebaseId ? updated : c,
+        ),
+      };
+      return Promise.resolve({ ok: true as const, data: updated });
+    },
     detachStudioProjectCodebase: (request) => {
       record("detachStudioProjectCodebase", request);
       if (options.studioHandlers?.detachStudioProjectCodebase !== undefined) {
         return options.studioHandlers.detachStudioProjectCodebase(request);
       }
       return Promise.resolve({ ok: true as const, data: { detached: true } });
+    },
+    inspectStudioCodebaseRemoval: (request) => {
+      record("inspectStudioCodebaseRemoval", request);
+      if (options.studioHandlers?.inspectStudioCodebaseRemoval !== undefined) {
+        return options.studioHandlers.inspectStudioCodebaseRemoval(request);
+      }
+      const existing = currentSnapshot.codebases.find((c) => c.codebaseId === request.codebaseId);
+      if (existing === undefined) {
+        return Promise.resolve({
+          ok: false as const,
+          error: "not_found" as const,
+          message: "Codebase not found.",
+        });
+      }
+      return Promise.resolve({
+        ok: true as const,
+        data: {
+          codebaseId: existing.codebaseId,
+          name: existing.name,
+          rootPath: existing.rootPath,
+          origin: existing.origin ?? "attached",
+          isGitRepo: existing.isGitRepo,
+          folderExists: true,
+          modifiedCount: 0,
+          unpushedCount: 0,
+          activeRunCount: 0,
+        },
+      });
+    },
+    removeStudioManagedCodebase: (request) => {
+      record("removeStudioManagedCodebase", request);
+      if (options.studioHandlers?.removeStudioManagedCodebase !== undefined) {
+        return options.studioHandlers.removeStudioManagedCodebase(request);
+      }
+      currentSnapshot = {
+        ...currentSnapshot,
+        codebases: currentSnapshot.codebases.filter((c) => c.codebaseId !== request.codebaseId),
+      };
+      return Promise.resolve({
+        ok: true as const,
+        data: { removed: true, trashedFolder: true },
+      });
+    },
+    revealStudioCodebaseFolder: (request) => {
+      record("revealStudioCodebaseFolder", request);
+      if (options.studioHandlers?.revealStudioCodebaseFolder !== undefined) {
+        return options.studioHandlers.revealStudioCodebaseFolder(request);
+      }
+      return Promise.resolve({ ok: true as const, data: { revealed: true } });
+    },
+    pickStudioCodebaseStorageFolder: (request) => {
+      record("pickStudioCodebaseStorageFolder", request);
+      if (options.studioHandlers?.pickStudioCodebaseStorageFolder !== undefined) {
+        return options.studioHandlers.pickStudioCodebaseStorageFolder(request);
+      }
+      return Promise.resolve({ ok: true as const, data: null });
+    },
+    getStudioCodebaseStorageUsage: (request) => {
+      record("getStudioCodebaseStorageUsage", request);
+      if (options.studioHandlers?.getStudioCodebaseStorageUsage !== undefined) {
+        return options.studioHandlers.getStudioCodebaseStorageUsage(request);
+      }
+      const managed = currentSnapshot.codebases.filter(
+        (c) => c.origin === "cloned" || c.origin === "created",
+      );
+      return Promise.resolve({
+        ok: true as const,
+        data: {
+          defaultPath: "/tmp/.zeke/studio/codebases",
+          managedCount: managed.length,
+          totalBytes: 0,
+          byCodebaseId: {},
+        },
+      });
     },
     setStudioChatExecutionTarget: (request) => {
       record("setStudioChatExecutionTarget", request);
@@ -981,6 +1081,15 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       const settings: StudioSettings = {
         ...currentSnapshot.settings,
         ...(request.titleModel !== undefined ? { titleModel: request.titleModel } : {}),
+        ...(request.codebaseStorage !== undefined
+          ? { codebaseStorage: request.codebaseStorage }
+          : {}),
+        ...(request.autoManageClonedRepos !== undefined
+          ? { autoManageClonedRepos: request.autoManageClonedRepos }
+          : {}),
+        ...(request.autoManageCreatedProjects !== undefined
+          ? { autoManageCreatedProjects: request.autoManageCreatedProjects }
+          : {}),
       };
       currentSnapshot = { ...currentSnapshot, settings };
       return Promise.resolve<StudioAnswer<StudioSettings>>({ ok: true, data: settings });

@@ -349,12 +349,19 @@ export const decodeProjectCodebaseRow = (dbPath: string, row: SqlRow): StudioPro
     projectId: row.project_id,
     name: row.name,
     rootPath: row.root_path,
+    origin: row.origin ?? "attached",
     isGitRepo: readBoolColumn(dbPath, row.is_git_repo, "corrupt_project_codebase_git"),
+    hasRemote:
+      row.has_remote === undefined
+        ? false
+        : readBoolColumn(dbPath, row.has_remote, "corrupt_project_codebase_remote"),
     defaultBranch: row.default_branch,
     gitCommonDir: row.git_common_dir,
     defaultMode: row.default_mode,
     setupCommand: row.setup_command,
     setupApprovedAt: row.setup_approved_at,
+    sourceChatId: row.source_chat_id ?? null,
+    sourceRunId: row.source_run_id ?? null,
     trustedAt: row.trusted_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,

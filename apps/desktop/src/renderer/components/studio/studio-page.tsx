@@ -47,6 +47,7 @@ import { StudioClayScanner } from "./studio-clay-scanner.tsx";
 import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { studioAskStudioShortcut, studioExpandPreviewShortcut } from "./studio-focus-controls.tsx";
+import { StudioCodebasesView } from "./studio-codebases-view.tsx";
 import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioPageHeading } from "./studio-page-heading.tsx";
@@ -911,6 +912,9 @@ export function StudioPage({
     if (s.activeView === "files") {
       return "Private files";
     }
+    if (s.activeView === "codebases") {
+      return "Codebases";
+    }
     if (s.activeView === "project") {
       return s.projects.find((p) => p.projectId === s.selectedProjectId)?.name ?? "Studio";
     }
@@ -956,7 +960,7 @@ export function StudioPage({
   const expandKey: object | string | null = previewTarget ?? diffPaneKey;
   const [expandedTarget, setExpandedTarget] = useState<object | string | null>(null);
   const expanded = expandKey !== null && expandedTarget === expandKey;
-  const hasComposer = activeView !== "files";
+  const hasComposer = activeView !== "files" && activeView !== "codebases";
   // Closing or replacing the pane forgets its expansion, so the next one opens beside the chat.
   const [lastExpandKey, setLastExpandKey] = useState(expandKey);
   if (lastExpandKey !== expandKey) {
@@ -988,9 +992,11 @@ export function StudioPage({
       backLabel:
         activeView === "files"
           ? "Back to files"
-          : homeProjectId !== null
-            ? "Back to project"
-            : "Back to chat",
+          : activeView === "codebases"
+            ? "Back to codebases"
+            : homeProjectId !== null
+              ? "Back to project"
+              : "Back to chat",
       onAskStudio: hasComposer ? askStudio : undefined,
     }),
     [expanded, toggleExpanded, activeView, homeProjectId, hasComposer, askStudio],
@@ -1057,6 +1063,8 @@ export function StudioPage({
         >
           {activeView === "files" ? (
             <StudioFilesView />
+          ) : activeView === "codebases" ? (
+            <StudioCodebasesView />
           ) : homeProjectId !== null ? (
             <StudioProjectHome projectId={homeProjectId} />
           ) : (

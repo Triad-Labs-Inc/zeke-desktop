@@ -12,6 +12,7 @@ import {
   StudioCodebaseDefaultMode,
   StudioCodebaseId,
   StudioCodebaseSetupCommand,
+  StudioCodebaseStorageSetting,
   StudioDocumentCreateRequestSchema,
   type StudioDocumentCreateResult,
   StudioDocumentExportRequestSchema,
@@ -60,7 +61,10 @@ import {
   type StudioChannel,
   type StudioChatPage,
   type StudioChatWorktreeInfo,
+  type StudioCodebaseRemovalInfo,
+  type StudioCodebaseStorageUsage,
   type StudioCommitResult,
+  type StudioRemoveManagedCodebaseResult,
   type StudioTurnSnapshotSummary,
   type StudioUndoChatTurnResult,
   type StudioCreatePrResult,
@@ -147,7 +151,7 @@ const decodePickCodebaseFolder = Schema.decodeUnknownOption(
 
 const decodeAttachProjectCodebase = Schema.decodeUnknownOption(
   Schema.Struct({
-    projectId: SafeStudioProjectId,
+    projectId: Schema.NullOr(SafeStudioProjectId),
     rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
     defaultMode: StudioCodebaseDefaultMode,
     setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
@@ -163,6 +167,14 @@ const decodeUpdateProjectCodebase = Schema.decodeUnknownOption(
     defaultMode: Schema.optionalKey(StudioCodebaseDefaultMode),
     setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
     setupApproved: Schema.optionalKey(Schema.Boolean),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeMoveCodebaseToProject = Schema.decodeUnknownOption(
+  Schema.Struct({
+    codebaseId: SafeStudioCodebaseId,
+    projectId: Schema.NullOr(SafeStudioProjectId),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -250,6 +262,9 @@ const decodeDeleteLibraryFile = Schema.decodeUnknownOption(
 const decodeUpdateSettings = Schema.decodeUnknownOption(
   Schema.Struct({
     titleModel: Schema.optionalKey(StudioTitleModelSetting),
+    codebaseStorage: Schema.optionalKey(StudioCodebaseStorageSetting),
+    autoManageClonedRepos: Schema.optionalKey(Schema.Boolean),
+    autoManageCreatedProjects: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -787,9 +802,27 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.updateStudioProjectCodebase]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioProjectCodebase>>;
+  readonly [StudioIpcChannel.moveStudioCodebaseToProject]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioProjectCodebase>>;
   readonly [StudioIpcChannel.detachStudioProjectCodebase]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly detached: boolean }>>;
+  readonly [StudioIpcChannel.inspectStudioCodebaseRemoval]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioCodebaseRemovalInfo>>;
+  readonly [StudioIpcChannel.removeStudioManagedCodebase]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioRemoveManagedCodebaseResult>>;
+  readonly [StudioIpcChannel.revealStudioCodebaseFolder]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly revealed: boolean }>>;
+  readonly [StudioIpcChannel.pickStudioCodebaseStorageFolder]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly rootPath: string } | null>>;
+  readonly [StudioIpcChannel.getStudioCodebaseStorageUsage]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioCodebaseStorageUsage>>;
   readonly [StudioIpcChannel.setStudioChatExecutionTarget]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -1193,10 +1226,46 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       (req) => studio.updateProjectCodebase(req),
     ),
 
+    [StudioIpcChannel.moveStudioCodebaseToProject]: onValid(
+      decodeMoveCodebaseToProject,
+      "move codebase request",
+      (req) => studio.moveCodebaseToProject(req),
+    ),
+
     [StudioIpcChannel.detachStudioProjectCodebase]: onValid(
       decodeDetachProjectCodebase,
       "detach folder request",
       (req) => studio.detachProjectCodebase(req),
+    ),
+
+    [StudioIpcChannel.inspectStudioCodebaseRemoval]: onValid(
+      decodeDetachProjectCodebase,
+      "inspect codebase removal request",
+      (req) => studio.inspectCodebaseRemoval(req),
+    ),
+
+    [StudioIpcChannel.removeStudioManagedCodebase]: onValid(
+      decodeDetachProjectCodebase,
+      "remove codebase request",
+      (req) => studio.removeManagedCodebase(req),
+    ),
+
+    [StudioIpcChannel.revealStudioCodebaseFolder]: onValid(
+      decodeDetachProjectCodebase,
+      "reveal codebase folder request",
+      (req) => studio.revealCodebaseFolder(req),
+    ),
+
+    [StudioIpcChannel.pickStudioCodebaseStorageFolder]: onValid(
+      decodePickCodebaseFolder,
+      "pick storage folder request",
+      (req) => studio.pickCodebaseStorageFolder(req),
+    ),
+
+    [StudioIpcChannel.getStudioCodebaseStorageUsage]: onValid(
+      decodePickCodebaseFolder,
+      "storage usage request",
+      (req) => studio.getCodebaseStorageUsage(req),
     ),
 
     [StudioIpcChannel.setStudioChatExecutionTarget]: onValid(

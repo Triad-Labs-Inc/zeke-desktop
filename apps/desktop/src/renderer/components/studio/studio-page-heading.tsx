@@ -48,7 +48,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
   const actions = useStudioStore((s) => s.actions);
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
 
-  if (activeView === "files") {
+  if (activeView === "files" || activeView === "codebases") {
     return (
       <h1 title={fallbackTitle} className="truncate font-display text-base/5 font-bold">
         {fallbackTitle}

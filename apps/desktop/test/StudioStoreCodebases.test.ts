@@ -374,7 +374,7 @@ describe("StudioStore schema v4: project codebases", () => {
   );
 
   it.effect(
-    "the database's own rules: delete cascades from a project; FK sets threads to none",
+    "the database's own rules: deleting a project moves codebases to Personal; FK sets threads to none",
     () =>
       Effect.gen(function* () {
         const root = makeTempRoot();
@@ -400,9 +400,11 @@ describe("StudioStore schema v4: project codebases", () => {
             assert.isNull(orphaned?.codebaseId);
             assert.strictEqual(orphaned?.executionMode, "project_only");
 
-            // ON DELETE CASCADE: a project row removed takes its codebases with it.
+            // ON DELETE SET NULL (v9): deleting a project preserves its codebases under Personal (`project_id = NULL`).
             runRaw(root, "DELETE FROM projects WHERE project_id = ?", project.projectId);
-            assert.isUndefined(yield* studio.getCodebase(scopeA, repo.codebaseId));
+            const preserved = yield* studio.getCodebase(scopeA, repo.codebaseId);
+            assert.isDefined(preserved);
+            assert.isNull(preserved?.projectId);
             assert.deepStrictEqual(
               yield* studio.listCodebases(scopeA, { projectId: project.projectId }),
               [],

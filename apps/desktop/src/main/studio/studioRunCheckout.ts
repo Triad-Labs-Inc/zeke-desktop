@@ -173,7 +173,11 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       yield* projection.emitScopePatches(scope, [patch]);
     });
 
-  /** Codebases of the chat's (active) project, in attach order; `[]` when unreadable. */
+  /**
+   * Codebases of the chat's (active) project, in attach order; `[]` when the
+   * chat is Personal (`projectId === null`) or unreadable so unrelated Personal
+   * threads never receive every Personal repo as context.
+   */
   const projectCodebases = (
     scope: StudioScope,
     chat: StudioChat,
@@ -400,11 +404,16 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         };
       }
 
-      const codebase = codebases.find(
-        (candidate) => candidate.codebaseId === entry.worktreeCodebaseId,
-      );
+      const codebase =
+        codebases.find((candidate) => candidate.codebaseId === entry.worktreeCodebaseId) ??
+        (chat.projectId === null
+          ? yield* store
+              .getCodebase(entry.scope, entry.worktreeCodebaseId)
+              .pipe(Effect.orElseSucceed(() => undefined))
+          : undefined);
       if (
         codebase === undefined ||
+        codebase.projectId !== chat.projectId ||
         chat.codebaseId !== codebase.codebaseId ||
         chat.executionMode !== "worktree" ||
         !codebase.isGitRepo

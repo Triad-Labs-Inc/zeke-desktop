@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import { userEvent } from "@testing-library/user-event";
 import type { StudioChat, StudioProject, StudioProjectCodebase, StudioScope } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioSettings } from "../src/renderer/components/studio-settings.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { StudioSidebar } from "../src/renderer/components/studio/studio-sidebar.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
@@ -370,5 +371,212 @@ describe("Sidebar: repo counts and thread captions", () => {
     expect(state.newChatCodebaseId).toBeNull();
     expect(state.newChatExecutionMode).toBe("project_only");
     await waitFor(() => expect(screen.queryByText("1 repo")).toBeNull());
+  });
+});
+
+describe("Codebases view, conditional sidebar tab, safe removal, and Settings › Studio", () => {
+  it("hides the Codebases sidebar tab when there are no codebases", async () => {
+    await mountStudio(snapshotWith({ codebases: [] }));
+    expect(screen.queryByRole("button", { name: /^Codebases/ })).toBeNull();
+  });
+
+  it("shows Personal + Managed codebases in Codebases view with safe Remove to Trash confirmation", async () => {
+    const personalManaged: StudioProjectCodebase = {
+      ...repo,
+      codebaseId: "cb-freefall",
+      projectId: null,
+      name: "freefall",
+      rootPath: "/Users/ada/Code/freefall",
+      origin: "cloned",
+      hasRemote: true,
+      setupCommand: null,
+      setupApprovedAt: null,
+    };
+
+    const { zeke, user } = await mountStudio(snapshotWith({ codebases: [personalManaged, repo] }), {
+      inspectStudioCodebaseRemoval: async (req) => ({
+        ok: true,
+        data: {
+          codebaseId: req.codebaseId,
+          name: "freefall",
+          rootPath: "/Users/ada/Code/freefall",
+          origin: "cloned",
+          isGitRepo: true,
+          folderExists: true,
+          modifiedCount: 2,
+          unpushedCount: 1,
+          activeRunCount: 0,
+        },
+      }),
+    });
+
+    const codebasesNav = await screen.findByRole("button", { name: /Codebases.*2/ });
+    await user.click(codebasesNav);
+
+    const personalSection = await screen.findByRole("region", { name: "Personal codebases" });
+    expect(within(personalSection).getByText("freefall")).toBeTruthy();
+    expect(within(personalSection).getByText("Cloned by Studio")).toBeTruthy();
+
+    // Open Remove dialog for the managed codebase -> shows exact path, Inspect in Finder, and dirty warning.
+    await user.click(within(personalSection).getByRole("button", { name: "Actions for freefall" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Remove…" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/\/Users\/ada\/Code\/freefall/)).toBeTruthy();
+    expect(
+      await within(dialog).findByText(/2 uncommitted changes and 1 unpushed commit/),
+    ).toBeTruthy();
+    await user.click(within(dialog).getByRole("button", { name: "Inspect in Finder" }));
+    expect(
+      zeke.studioCalls.find((c) => c.name === "revealStudioCodebaseFolder")?.args[0],
+    ).toMatchObject({ codebaseId: "cb-freefall" });
+
+    await user.click(within(dialog).getByRole("button", { name: "Move to Trash" }));
+    await waitFor(() =>
+      expect(
+        zeke.studioCalls.find((c) => c.name === "removeStudioManagedCodebase")?.args[0],
+      ).toMatchObject({ codebaseId: "cb-freefall" }),
+    );
+  });
+
+  it("renders Codebases & Storage below existing Settings › Studio controls", async () => {
+    const user = userEvent.setup();
+    const { studioCalls } = stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        codebases: [],
+        settings: {
+          titleModel: "auto",
+          codebaseStorage: { kind: "studio" },
+          autoManageClonedRepos: true,
+          autoManageCreatedProjects: true,
+        },
+      },
+      studioHandlers: {
+        pickStudioCodebaseStorageFolder: async () => ({
+          ok: true,
+          data: { rootPath: "/Users/ada/Code" },
+        }),
+        getStudioCodebaseStorageUsage: async () => ({
+          ok: true,
+          data: {
+            defaultPath: "/Users/ada/.zeke/studio/codebases",
+            managedCount: 2,
+            totalBytes: 5_000_000,
+            byCodebaseId: {},
+          },
+        }),
+      },
+    });
+    studioStore.getState().actions.setScope(scopeA);
+    await studioStore.getState().actions.loadSnapshot();
+
+    render(<StudioSettings />);
+
+    // Existing settings stay in place.
+    expect(screen.getByText("Thread titles")).toBeTruthy();
+    expect(screen.getByText("Default permissions")).toBeTruthy();
+
+    // New Codebases & storage card renders below with disk usage and toggles.
+    const storageSection = screen.getByRole("region", { name: "Codebases and storage" });
+    expect(
+      await within(storageSection).findByText(/2 managed codebases · 5(?:\.0)? MB/),
+    ).toBeTruthy();
+
+    await user.click(within(storageSection).getByRole("button", { name: "Choose folder…" }));
+    await waitFor(() =>
+      expect(studioCalls.find((c) => c.name === "updateStudioSettings")?.args[0]).toMatchObject({
+        codebaseStorage: { kind: "custom", rootPath: "/Users/ada/Code" },
+      }),
+    );
+
+    const clonedSwitch = within(storageSection).getByRole("switch", {
+      name: "Auto-manage cloned repositories",
+    });
+    await user.click(clonedSwitch);
+    await waitFor(() =>
+      expect(
+        studioCalls.filter((c) => c.name === "updateStudioSettings").map((c) => c.args[0]),
+      ).toContainEqual(expect.objectContaining({ autoManageClonedRepos: false })),
+    );
+  });
+
+  it("supports picking and starting a new thread in a Personal codebase", async () => {
+    const personalRepo: StudioProjectCodebase = {
+      ...repo,
+      codebaseId: "cb-personal",
+      projectId: null,
+      name: "freefall",
+      rootPath: "/Users/ada/Code/freefall",
+      origin: "cloned",
+      hasRemote: true,
+      defaultMode: "worktree",
+      setupCommand: null,
+      setupApprovedAt: null,
+    };
+
+    const { zeke, user } = await mountStudio(snapshotWith({ codebases: [personalRepo] }), {
+      createStudioChat: async (req) => ({
+        ok: true,
+        data: {
+          ...fixThread,
+          chatId: "chat-personal-new",
+          title: "New conversation",
+          projectId: req?.projectId ?? null,
+          codebaseId: req?.codebaseId ?? null,
+          executionMode: req?.executionMode ?? "project_only",
+        },
+      }),
+    });
+
+    // Start a new Personal thread with the Personal codebase selected.
+    act(() =>
+      studioStore.getState().actions.startNewChat(null, {
+        codebaseId: personalRepo.codebaseId,
+        executionMode: personalRepo.defaultMode,
+      }),
+    );
+
+    const pickerTrigger = await screen.findByRole("button", { name: "Thread codebase: freefall" });
+    await user.click(pickerTrigger);
+    const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
+    expect(within(popover).getByText("Thread codebase · Personal")).toBeTruthy();
+    expect(within(popover).getByText("Personal only (no codebase)")).toBeTruthy();
+    await user.click(pickerTrigger);
+
+    // Sending creates a Personal chat bound to the Personal codebase.
+    const composer = screen.getByLabelText("Message Studio");
+    await user.type(composer, "Inspect README");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+
+    await waitFor(() =>
+      expect(zeke.studioCalls.find((c) => c.name === "createStudioChat")?.args[0]).toMatchObject({
+        projectId: null,
+        codebaseId: personalRepo.codebaseId,
+        executionMode: "worktree",
+      }),
+    );
+  });
+
+  it("shows an error fallback in Settings › Studio when managed storage usage fails to load", async () => {
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        codebases: [],
+      },
+      studioHandlers: {
+        getStudioCodebaseStorageUsage: async () => ({
+          ok: false,
+          error: "storage_error",
+          message: "Could not read folder.",
+        }),
+      },
+    });
+    studioStore.getState().actions.setScope(scopeA);
+    await studioStore.getState().actions.loadSnapshot();
+
+    render(<StudioSettings />);
+    const storageSection = screen.getByRole("region", { name: "Codebases and storage" });
+    expect(await within(storageSection).findByText("Could not calculate storage")).toBeTruthy();
   });
 });

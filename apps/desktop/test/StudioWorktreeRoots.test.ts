@@ -165,6 +165,63 @@ describe("Studio write policy: read-only and extra writable roots", () => {
     expect(own.decision).toBe("allow");
   });
 
+  it("allows a managed repo's worktree Git dir inside studioRoot while still blocking library, imports, and store", () => {
+    const outer = realpathSync.native(makeTempDir("zeke-managed-roots-"));
+    const studioRoot = path.join(outer, "studio");
+    const scopeDir = path.join(studioRoot, "acct", "ws");
+    const workDir = path.join(scopeDir, "worktrees", "chat-1");
+    const libraryDir = path.join(scopeDir, "library");
+    const importsDir = path.join(scopeDir, "imports");
+    const storeDir = path.join(scopeDir, "store");
+    const managedRepo = path.join(scopeDir, "codebases", "freefall");
+    const managedGitDir = path.join(managedRepo, ".git");
+    for (const dir of [workDir, libraryDir, importsDir, storeDir, managedGitDir]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(path.join(managedRepo, "index.ts"), "export {};\n");
+    writeFileSync(path.join(managedGitDir, "index"), "");
+
+    const roots = {
+      protectedRoots: [studioRoot, libraryDir, importsDir, storeDir],
+      readOnlyRoots: [managedRepo],
+      extraWritableRoots: [managedGitDir],
+    };
+
+    // Worktree can commit into the managed repo's `.git` inside `<scopeDir>/codebases/<repo>/.git`.
+    const gitWrite = evaluateStudioFileWritePolicy({
+      workDir,
+      targetPath: path.join(managedGitDir, "index"),
+      mode: "allow_edits",
+      ...roots,
+      allowCreateInSupervised: false,
+    });
+    expect(gitWrite.decision).toBe("allow");
+
+    // Writing to the managed repo's main working tree is still blocked (inside studioRoot / readOnlyRoots).
+    const repoWrite = evaluateStudioFileWritePolicy({
+      workDir,
+      targetPath: path.join(managedRepo, "index.ts"),
+      mode: "full_access",
+      ...roots,
+      allowCreateInSupervised: false,
+    });
+    expect(repoWrite).toEqual({ decision: "deny", reason: "protected_studio_root" });
+
+    // Protected subdirectories stay blocked even if someone passes them as extraWritableRoots.
+    for (const blockedDir of [libraryDir, importsDir, storeDir]) {
+      const decision = evaluateStudioFileWritePolicy({
+        workDir,
+        targetPath: path.join(blockedDir, "secret.txt"),
+        mode: "full_access",
+        protectedRoots: roots.protectedRoots,
+        readOnlyRoots: roots.readOnlyRoots,
+        extraWritableRoots: [blockedDir],
+        allowCreateInSupervised: false,
+      });
+      expect(decision.decision).toBe("deny");
+    }
+  });
+
   it("keeps the working folder writable when a read-only root holds it", () => {
     const layout = makeLayout();
     const nested = path.join(layout.sibling, "packages", "web");

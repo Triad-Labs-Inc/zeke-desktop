@@ -796,12 +796,20 @@ export const createStudioStore = (
         try {
           let createdNew = false;
           if (activeChatId === null) {
+            const draftCodebase =
+              state.newChatCodebaseId === null
+                ? undefined
+                : state.codebases.find(
+                    (codebase) =>
+                      codebase.codebaseId === state.newChatCodebaseId &&
+                      codebase.projectId === state.newChatProjectId,
+                  );
             const created = await api.createStudioChat({
               lastTarget: target,
               projectId: state.newChatProjectId,
-              ...(state.newChatProjectId !== null && state.newChatCodebaseId !== null
+              ...(draftCodebase !== undefined
                 ? {
-                    codebaseId: state.newChatCodebaseId,
+                    codebaseId: draftCodebase.codebaseId,
                     executionMode: state.newChatExecutionMode,
                   }
                 : {}),

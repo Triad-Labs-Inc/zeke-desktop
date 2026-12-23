@@ -384,9 +384,9 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       return project === undefined || project.archivedAt !== null ? "" : project.instructions;
     }).pipe(Effect.orElseSucceed(() => ""));
 
-  const codebaseStillAt = (dir: string): boolean => {
+  const codebaseStillAt = (scope: StudioScope, dir: string): boolean => {
     try {
-      return canonicalizeCodebaseFolder(dir, directories) === dir;
+      return canonicalizeCodebaseFolder(dir, directories, { allowManagedScope: scope }) === dir;
     } catch {
       return false;
     }
@@ -472,7 +472,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       if (
         inputsDir !== null &&
         entry.worktreeCodebaseId === undefined &&
-        !codebaseStillAt(entry.workDir)
+        !codebaseStillAt(entry.scope, entry.workDir)
       ) {
         // A queued run checks its folder again: it may have moved or been swapped since it queued.
         if (canFinalizeChat(entry)) {
@@ -788,8 +788,11 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           : yield* store
               .getProject(scope, chat.projectId)
               .pipe(Effect.orElseSucceed(() => undefined));
+      const projectAvailable =
+        chat.projectId === null ||
+        (activeProject !== undefined && activeProject.archivedAt === null);
       const codebase =
-        chat.codebaseId === null || activeProject === undefined || activeProject.archivedAt !== null
+        chat.codebaseId === null || !projectAvailable
           ? undefined
           : yield* store
               .getCodebase(scope, chat.codebaseId)
@@ -798,6 +801,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         chat,
         codebase,
         guard: directories,
+        scope,
       }).pipe(
         Effect.map((dir) => ({ ok: true as const, dir })),
         Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),

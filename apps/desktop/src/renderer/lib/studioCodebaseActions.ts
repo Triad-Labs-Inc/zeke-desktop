@@ -21,7 +21,13 @@ type CodebaseActionKeys =
   | "pickCodebaseFolder"
   | "attachProjectCodebase"
   | "updateProjectCodebase"
+  | "moveCodebaseToProject"
   | "detachProjectCodebase"
+  | "inspectCodebaseRemoval"
+  | "removeManagedCodebase"
+  | "revealCodebaseFolder"
+  | "pickCodebaseStorageFolder"
+  | "getCodebaseStorageUsage"
   | "setExecutionTarget"
   | "inspectChatWorktree"
   | "openChatInTerminal"
@@ -118,6 +124,42 @@ export const createStudioCodebaseActions = (
     }
   };
 
+  const removeCodebaseFromState = (codebaseId: string) =>
+    set((prev) => {
+      const affectedChatIds = new Set<string>();
+      for (const entry of prev.chats) {
+        if (entry.chat.codebaseId === codebaseId) {
+          affectedChatIds.add(entry.chat.chatId);
+        }
+      }
+      for (const page of Object.values(prev.chatPages)) {
+        if (page.chat.codebaseId === codebaseId) {
+          affectedChatIds.add(page.chatId);
+        }
+      }
+      const nextCodebases = prev.codebases.filter((codebase) => codebase.codebaseId !== codebaseId);
+      return {
+        codebases: nextCodebases,
+        ...(affectedChatIds.size > 0
+          ? {
+              diffSummaries: omitKeys(prev.diffSummaries, affectedChatIds),
+              diffSummaryErrors: omitKeys(prev.diffSummaryErrors, affectedChatIds),
+              prStatuses: omitKeys(prev.prStatuses, affectedChatIds),
+              turnSnapshots: omitKeys(prev.turnSnapshots, affectedChatIds),
+              ...(prev.diffPane !== null && affectedChatIds.has(prev.diffPane.chatId)
+                ? { diffPane: null }
+                : {}),
+              ...(prev.prPanelChatId !== null && affectedChatIds.has(prev.prPanelChatId)
+                ? { prPanelChatId: null }
+                : {}),
+            }
+          : {}),
+        ...(prev.newChatCodebaseId === codebaseId
+          ? { newChatCodebaseId: null, newChatExecutionMode: "project_only" as const }
+          : {}),
+      };
+    });
+
   return {
     resetTrackers,
     actions: {
@@ -152,25 +194,32 @@ export const createStudioCodebaseActions = (
             set((prev) => ({ codebases: upsertStudioCodebase(prev.codebases, codebase) })),
         ),
 
-      detachProjectCodebase: async (codebaseId) => {
-        const result = await call(
-          "Could not detach this folder.",
-          (api, scope) => api.detachStudioProjectCodebase({ codebaseId, expectedScope: scope }),
-          () =>
+      moveCodebaseToProject: (codebaseId, projectId) =>
+        call(
+          "Could not move this codebase.",
+          (api, scope) =>
+            api.moveStudioCodebaseToProject({ codebaseId, projectId, expectedScope: scope }),
+          (codebase) =>
             set((prev) => {
               const affectedChatIds = new Set<string>();
               for (const entry of prev.chats) {
-                if (entry.chat.codebaseId === codebaseId) {
+                if (
+                  entry.chat.codebaseId === codebase.codebaseId &&
+                  entry.chat.projectId !== codebase.projectId
+                ) {
                   affectedChatIds.add(entry.chat.chatId);
                 }
               }
               for (const page of Object.values(prev.chatPages)) {
-                if (page.chat.codebaseId === codebaseId) {
+                if (
+                  page.chat.codebaseId === codebase.codebaseId &&
+                  page.chat.projectId !== codebase.projectId
+                ) {
                   affectedChatIds.add(page.chatId);
                 }
               }
               return {
-                codebases: prev.codebases.filter((codebase) => codebase.codebaseId !== codebaseId),
+                codebases: upsertStudioCodebase(prev.codebases, codebase),
                 ...(affectedChatIds.size > 0
                   ? {
                       diffSummaries: omitKeys(prev.diffSummaries, affectedChatIds),
@@ -185,14 +234,51 @@ export const createStudioCodebaseActions = (
                         : {}),
                     }
                   : {}),
-                ...(prev.newChatCodebaseId === codebaseId
+                ...(prev.newChatCodebaseId === codebase.codebaseId &&
+                prev.newChatProjectId !== codebase.projectId
                   ? { newChatCodebaseId: null, newChatExecutionMode: "project_only" as const }
                   : {}),
               };
             }),
+        ),
+
+      detachProjectCodebase: async (codebaseId) => {
+        const result = await call(
+          "Could not detach this folder.",
+          (api, scope) => api.detachStudioProjectCodebase({ codebaseId, expectedScope: scope }),
+          () => removeCodebaseFromState(codebaseId),
         );
         return result.ok ? { ok: true, data: true } : result;
       },
+
+      inspectCodebaseRemoval: (codebaseId) =>
+        call("Could not inspect this codebase.", (api, scope) =>
+          api.inspectStudioCodebaseRemoval({ codebaseId, expectedScope: scope }),
+        ),
+
+      removeManagedCodebase: (codebaseId) =>
+        call(
+          "Could not remove this codebase.",
+          (api, scope) => api.removeStudioManagedCodebase({ codebaseId, expectedScope: scope }),
+          () => removeCodebaseFromState(codebaseId),
+        ),
+
+      revealCodebaseFolder: async (codebaseId) => {
+        const result = await call("Could not open this folder in Finder.", (api, scope) =>
+          api.revealStudioCodebaseFolder({ codebaseId, expectedScope: scope }),
+        );
+        return result.ok ? { ok: true, data: result.data.revealed } : result;
+      },
+
+      pickCodebaseStorageFolder: () =>
+        call("Could not open the folder picker.", (api, scope) =>
+          api.pickStudioCodebaseStorageFolder({ expectedScope: scope }),
+        ),
+
+      getCodebaseStorageUsage: () =>
+        call("Could not read Studio codebase storage usage.", (api, scope) =>
+          api.getStudioCodebaseStorageUsage({ expectedScope: scope }),
+        ),
 
       setExecutionTarget: async (target) => {
         const chatId = get().selectedChatId;

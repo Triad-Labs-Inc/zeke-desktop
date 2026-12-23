@@ -1,11 +1,13 @@
 import type {
   StudioChat,
   StudioCodebaseDefaultMode,
+  StudioCodebaseOrigin,
   StudioExecutionMode,
   StudioProjectCodebase,
 } from "@zeke/shared";
 import {
   isStudioCodebaseDefaultMode,
+  isStudioCodebaseOrigin,
   isStudioExecutionMode,
   studioCodebaseSetupCommandMaxLength,
 } from "@zeke/shared/studioState";
@@ -25,6 +27,7 @@ import {
   assertGuard,
   assertNonEmptyId,
   assertNullableBoundedString,
+  assertNullableId,
   assertOptionalId,
   assertOptionalIsoTimestamp,
 } from "./studioValidation.ts";
@@ -38,17 +41,22 @@ import {
 
 export interface AttachCodebaseInput {
   readonly codebaseId?: string;
-  readonly projectId: string;
+  /** `null` creates a Personal (unscoped) codebase outside any project. */
+  readonly projectId: string | null;
   readonly name: string;
   /** The folder's canonical absolute path. */
   readonly rootPath: string;
+  readonly origin?: StudioCodebaseOrigin;
   readonly isGitRepo: boolean;
+  readonly hasRemote?: boolean;
   readonly defaultBranch: string | null;
   readonly gitCommonDir: string | null;
   readonly defaultMode: StudioCodebaseDefaultMode;
   readonly setupCommand?: string | null;
   /** Saves `setupCommand` as approved to run; it never runs unless approved. */
   readonly setupApproved?: boolean;
+  readonly sourceChatId?: string | null;
+  readonly sourceRunId?: string | null;
   readonly at?: string;
 }
 
@@ -59,6 +67,12 @@ export interface UpdateCodebaseInput {
   readonly setupCommand?: string | null;
   readonly setupApproved?: boolean;
   readonly at?: string;
+}
+
+export interface MoveCodebaseToProjectResult {
+  readonly codebase: StudioProjectCodebase;
+  /** Threads whose execution target was reset because they belong to another project. */
+  readonly chats: ReadonlyArray<StudioChat>;
 }
 
 export interface DetachCodebaseResult {
@@ -134,7 +148,7 @@ export const assertExecutionTarget = (args: {
   if (codebase === undefined) {
     throw new StudioNotFoundError({ entity: "project_codebase", id: args.codebaseId });
   }
-  if (args.chatProjectId === null || codebase.projectId !== args.chatProjectId) {
+  if (codebase.projectId !== args.chatProjectId) {
     throw new StudioInvalidInputError({
       entity: "chat",
       field: "codebaseId",
@@ -164,11 +178,23 @@ export const makeCodebaseOps = (args: {
   const selectCodebaseByRootStmt = db.prepare(
     "SELECT 1 FROM project_codebases WHERE project_id = ? AND root_path = ?",
   );
+  const selectPersonalCodebaseByRootStmt = db.prepare(
+    "SELECT 1 FROM project_codebases WHERE project_id IS NULL AND root_path = ?",
+  );
+  const listAllCodebasesStmt = db.prepare(
+    `SELECT * FROM project_codebases
+      ORDER BY (project_id IS NOT NULL) ASC, project_id ASC, created_at ASC, codebase_id ASC`,
+  );
   const listActiveCodebasesStmt = db.prepare(
     `SELECT c.* FROM project_codebases c
-       JOIN projects p ON p.project_id = c.project_id
-      WHERE p.archived_at IS NULL
-      ORDER BY c.project_id ASC, c.created_at ASC, c.codebase_id ASC`,
+       LEFT JOIN projects p ON p.project_id = c.project_id
+      WHERE c.project_id IS NULL OR p.archived_at IS NULL
+      ORDER BY (c.project_id IS NOT NULL) ASC, c.project_id ASC, c.created_at ASC, c.codebase_id ASC`,
+  );
+  const listPersonalCodebasesStmt = db.prepare(
+    `SELECT * FROM project_codebases
+      WHERE project_id IS NULL
+      ORDER BY created_at ASC, codebase_id ASC`,
   );
   const listProjectCodebasesStmt = db.prepare(
     `SELECT * FROM project_codebases
@@ -177,15 +203,29 @@ export const makeCodebaseOps = (args: {
   );
   const insertCodebaseStmt = db.prepare(
     `INSERT INTO project_codebases (
-       codebase_id, project_id, name, root_path, is_git_repo, default_branch, git_common_dir,
-       default_mode, setup_command, setup_approved_at, trusted_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       codebase_id, project_id, name, root_path, origin, is_git_repo, has_remote,
+       default_branch, git_common_dir, default_mode, setup_command, setup_approved_at,
+       source_chat_id, source_run_id, trusted_at, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING *`,
   );
   const updateCodebaseStmt = db.prepare(
     `UPDATE project_codebases
         SET default_mode = ?, setup_command = ?, setup_approved_at = ?, updated_at = ?
       WHERE codebase_id = ?
+      RETURNING *`,
+  );
+  const moveCodebaseProjectStmt = db.prepare(
+    `UPDATE project_codebases
+        SET project_id = ?, updated_at = ?
+      WHERE codebase_id = ?
+      RETURNING *`,
+  );
+  const resetChatsForMovedCodebaseStmt = db.prepare(
+    `UPDATE chats
+        SET codebase_id = NULL, execution_mode = 'project_only',
+            worktree_path = NULL, worktree_branch = NULL
+      WHERE codebase_id = ? AND project_id IS NOT ?
       RETURNING *`,
   );
   const resetChatsForCodebaseStmt = db.prepare(
@@ -237,7 +277,9 @@ export const makeCodebaseOps = (args: {
       attachCodebase: (input: AttachCodebaseInput): StudioProjectCodebase =>
         runOp("attach_codebase", () => {
           assertOptionalId("project_codebase", "codebaseId", input.codebaseId);
-          assertNonEmptyId("project_codebase", "projectId", input.projectId);
+          assertNullableId("project_codebase", "projectId", input.projectId);
+          assertNullableId("project_codebase", "sourceChatId", input.sourceChatId);
+          assertNullableId("project_codebase", "sourceRunId", input.sourceRunId);
           assertOptionalIsoTimestamp("project_codebase", "at", input.at);
           const name = typeof input.name === "string" ? input.name.trim() : input.name;
           assertBoundedString("project_codebase", "name", name, 1, 255);
@@ -245,8 +287,19 @@ export const makeCodebaseOps = (args: {
           if (input.rootPath.includes("\0") || !path.isAbsolute(input.rootPath)) {
             invalid("rootPath", "expected_absolute_path");
           }
+          const origin: StudioCodebaseOrigin = input.origin ?? "attached";
+          assertGuard(
+            "project_codebase",
+            "origin",
+            "invalid_origin",
+            isStudioCodebaseOrigin,
+            origin,
+          );
           if (typeof input.isGitRepo !== "boolean") {
             invalid("isGitRepo", "expected_boolean");
+          }
+          if (input.hasRemote !== undefined && typeof input.hasRemote !== "boolean") {
+            invalid("hasRemote", "expected_boolean");
           }
           assertNullableBoundedString(
             "project_codebase",
@@ -272,10 +325,14 @@ export const makeCodebaseOps = (args: {
           assertDefaultModeFits(input.isGitRepo, input.defaultMode);
           const setupCommand = normalizeSetupCommand(input.setupCommand) ?? null;
           return inStudioTransaction(db, () => {
-            if (selectActiveProjectStmt.get(input.projectId) === undefined) {
-              throw new StudioNotFoundError({ entity: "project", id: input.projectId });
-            }
-            if (selectCodebaseByRootStmt.get(input.projectId, input.rootPath) !== undefined) {
+            if (input.projectId !== null) {
+              if (selectActiveProjectStmt.get(input.projectId) === undefined) {
+                throw new StudioNotFoundError({ entity: "project", id: input.projectId });
+              }
+              if (selectCodebaseByRootStmt.get(input.projectId, input.rootPath) !== undefined) {
+                invalid("rootPath", "already_attached");
+              }
+            } else if (selectPersonalCodebaseByRootStmt.get(input.rootPath) !== undefined) {
               invalid("rootPath", "already_attached");
             }
             const at = input.at ?? nowIso();
@@ -284,12 +341,16 @@ export const makeCodebaseOps = (args: {
               input.projectId,
               name,
               input.rootPath,
+              origin,
               input.isGitRepo ? 1 : 0,
+              input.isGitRepo && input.hasRemote === true ? 1 : 0,
               input.isGitRepo ? input.defaultBranch : null,
               input.isGitRepo ? input.gitCommonDir : null,
               input.defaultMode,
               setupCommand,
               setupCommand !== null && input.setupApproved === true ? at : null,
+              input.sourceChatId ?? null,
+              input.sourceRunId ?? null,
               at,
               at,
               at,
@@ -304,14 +365,22 @@ export const makeCodebaseOps = (args: {
       getCodebase: (codebaseId: string): StudioProjectCodebase | undefined =>
         runOp("get_codebase", () => getCodebaseSync(codebaseId)),
 
-      /** Codebases of active projects, or of one project (archived or not) when named. */
+      /**
+       * Codebases of active projects plus Personal (`projectId: null`) codebases,
+       * or of one project (`string`) or Personal only (`null`) when named.
+       */
       listCodebases: (options?: {
-        readonly projectId?: string;
+        readonly projectId?: string | null;
+        readonly includeArchived?: boolean;
       }): ReadonlyArray<StudioProjectCodebase> =>
         runOp("list_codebases", () =>
-          (options?.projectId !== undefined
-            ? listProjectCodebasesStmt.all(options.projectId)
-            : listActiveCodebasesStmt.all()
+          (options?.includeArchived === true
+            ? listAllCodebasesStmt.all()
+            : options?.projectId === undefined
+              ? listActiveCodebasesStmt.all()
+              : options.projectId === null
+                ? listPersonalCodebasesStmt.all()
+                : listProjectCodebasesStmt.all(options.projectId)
           ).map((row) => decodeProjectCodebaseRow(dbPath, row)),
         ),
 
@@ -331,7 +400,10 @@ export const makeCodebaseOps = (args: {
           const nextCommand = normalizeSetupCommand(input.setupCommand);
           return inStudioTransaction(db, () => {
             const existing = requireCodebase(input.codebaseId);
-            if (selectActiveProjectStmt.get(existing.projectId) === undefined) {
+            if (
+              existing.projectId !== null &&
+              selectActiveProjectStmt.get(existing.projectId) === undefined
+            ) {
               throw new StudioNotFoundError({ entity: "project", id: existing.projectId });
             }
             const defaultMode = input.defaultMode ?? existing.defaultMode;
@@ -361,6 +433,46 @@ export const makeCodebaseOps = (args: {
               dbPath,
               requireRow(dbPath, row, "missing_codebase_after_update"),
             );
+          });
+        }),
+
+      moveCodebaseToProject: (input: {
+        readonly codebaseId: string;
+        readonly projectId: string | null;
+        readonly at?: string;
+      }): MoveCodebaseToProjectResult =>
+        runOp("move_codebase_to_project", () => {
+          assertNonEmptyId("project_codebase", "codebaseId", input.codebaseId);
+          assertNullableId("project_codebase", "projectId", input.projectId);
+          assertOptionalIsoTimestamp("project_codebase", "at", input.at);
+          return inStudioTransaction(db, () => {
+            const existing = requireCodebase(input.codebaseId);
+            if (existing.projectId === input.projectId) {
+              return { codebase: existing, chats: [] };
+            }
+            if (input.projectId !== null) {
+              if (selectActiveProjectStmt.get(input.projectId) === undefined) {
+                throw new StudioNotFoundError({ entity: "project", id: input.projectId });
+              }
+              if (selectCodebaseByRootStmt.get(input.projectId, existing.rootPath) !== undefined) {
+                invalid("rootPath", "already_attached");
+              }
+            } else if (selectPersonalCodebaseByRootStmt.get(existing.rootPath) !== undefined) {
+              invalid("rootPath", "already_attached");
+            }
+            const at = input.at ?? nowIso();
+            const updatedRow = moveCodebaseProjectStmt.get(input.projectId, at, input.codebaseId);
+            const codebase = decodeProjectCodebaseRow(
+              dbPath,
+              requireRow(dbPath, updatedRow, "missing_codebase_after_move"),
+            );
+            const chats = resetChatsForMovedCodebaseStmt
+              .all(input.codebaseId, input.projectId)
+              .map((row) => decodeChatRow(dbPath, row));
+            for (const chat of chats) {
+              retireChatSessionsStmt.run(at, chat.chatId);
+            }
+            return { codebase, chats };
           });
         }),
 

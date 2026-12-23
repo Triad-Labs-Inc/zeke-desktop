@@ -88,6 +88,12 @@ export const studioCodebasesIn = (
 ): ReadonlyArray<StudioProjectCodebase> =>
   projectId === null ? [] : codebases.filter((codebase) => codebase.projectId === projectId);
 
+/** Personal (unscoped) codebases that do not belong to any project, oldest first. */
+export const studioPersonalCodebases = (
+  codebases: ReadonlyArray<StudioProjectCodebase>,
+): ReadonlyArray<StudioProjectCodebase> =>
+  codebases.filter((codebase) => codebase.projectId === null);
+
 /** "1 repo", "3 repos": the sidebar's quiet count beside a project. */
 export const studioRepoCountLabel = (count: number): string =>
   count === 1 ? "1 repo" : `${count} repos`;
