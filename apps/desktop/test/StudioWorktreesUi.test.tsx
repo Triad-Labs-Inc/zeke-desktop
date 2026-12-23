@@ -272,6 +272,7 @@ describe("Delete thread: worktree safety", () => {
     worktreePath: "/studio/worktrees/c-fix",
     modifiedCount: 3,
     unpushedCount: 2,
+    hasClonedRepository: false,
   };
 
   it("keeps the branch and worktree by default, and says what is uncommitted or unpushed", async () => {
@@ -331,6 +332,23 @@ describe("Delete thread: worktree safety", () => {
         removeWorktree: true,
       }),
     );
+  });
+
+  it("warns that a cloned repository in the working folder has no library copy", async () => {
+    const { user } = await mountStudio(baseSnapshot(), {
+      inspectStudioChatWorktree: () =>
+        Promise.resolve({
+          ok: true,
+          data: {
+            ...worktreeInfo,
+            modifiedCount: 0,
+            unpushedCount: 0,
+            hasClonedRepository: true,
+          },
+        }),
+    });
+    const dialog = await openDelete(user);
+    expect((await within(dialog).findByRole("status")).textContent).toContain("cloned repository");
   });
 
   it("words what a worktree still holds", () => {

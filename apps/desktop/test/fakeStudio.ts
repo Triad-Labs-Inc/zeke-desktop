@@ -821,6 +821,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           worktreePath: chat?.worktreePath ?? null,
           modifiedCount: 0,
           unpushedCount: 0,
+          hasClonedRepository: false,
         },
       });
     },

@@ -1,5 +1,5 @@
 import { TriangleAlertIcon } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import type { StudioChatWorktreeInfo } from "../../../studioIpc.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import {
@@ -31,6 +31,21 @@ export const worktreeChangesSummary = (info: StudioChatWorktreeInfo): string | n
   ];
   return parts.length === 0 ? null : parts.join(" and ");
 };
+
+function DeleteWarning({ children }: { readonly children: ReactNode }) {
+  return (
+    <div
+      role="status"
+      className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[13px]/5 text-foreground"
+    >
+      <TriangleAlertIcon
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-300"
+      />
+      <span>{children}</span>
+    </div>
+  );
+}
 
 /**
  * Confirms deleting a thread. A thread with its own worktree asks what to do
@@ -81,6 +96,7 @@ export function StudioDeleteChatDialog({
 
   const worktree = open && inspected?.chatId === chatId ? inspected.info : null;
   const choice: WorktreeChoice = open && chosen?.chatId === chatId ? chosen.choice : "keep";
+  const hasClonedRepository = worktree?.hasClonedRepository === true;
   const hasWorktree = worktree?.hasWorktree === true;
   const worktreeCount = hasWorktree ? Math.max(1, worktree?.worktreeCount ?? 1) : 0;
   const hasMultipleWorktrees = worktreeCount > 1;
@@ -111,23 +127,22 @@ export function StudioDeleteChatDialog({
             </AlertDialogDescription>
           </AlertDialogHeader>
 
+          {hasClonedRepository ? (
+            <DeleteWarning>
+              This thread&rsquo;s working folder has a cloned repository. Its files, with any
+              changes made there, aren&rsquo;t saved in your library and move to Trash with the
+              folder.
+            </DeleteWarning>
+          ) : null}
+
           {hasWorktree ? (
             <div className="flex flex-col gap-3">
               {changes !== null ? (
-                <div
-                  role="status"
-                  className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[13px]/5 text-foreground"
-                >
-                  <TriangleAlertIcon
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-300"
-                  />
-                  <span>
-                    {hasMultipleWorktrees
-                      ? `These ${worktreeCount} worktrees have ${changes}.`
-                      : `This worktree has ${changes}.`}
-                  </span>
-                </div>
+                <DeleteWarning>
+                  {hasMultipleWorktrees
+                    ? `These ${worktreeCount} worktrees have ${changes}.`
+                    : `This worktree has ${changes}.`}
+                </DeleteWarning>
               ) : null}
 
               <p id={choiceLabelId} className="sr-only">

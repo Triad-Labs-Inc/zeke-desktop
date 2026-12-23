@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   RunnerProviderCapability,
@@ -851,5 +851,86 @@ describe("Studio attachment picker, captured files bar, and Start new chat with 
     pendingResolvers.shift()!([makeVer("ver-4", 4), v3, v2, v1]);
     await listBeforeDelete;
     expect(studioStore.getState().fileVersionsById["file-race-1"]).toBeUndefined();
+  });
+
+  it("shows the first few of a long file list until asked for the rest", async () => {
+    const user = userEvent.setup();
+    const chat = makeChat("chat-1", "Clone and run");
+    const files = Array.from({ length: 40 }, (_, index) =>
+      makeLibraryFile({
+        fileId: `file-${index}`,
+        displayName: `part-${index}.md`,
+        relativePath: `part-${index}.md`,
+      }),
+    );
+    const run: StudioRun = {
+      runId: "run-1",
+      chatId: chat.chatId,
+      userMessageId: "m-0",
+      assistantMessageId: "m-1",
+      clientRequestId: "req-1",
+      requestHash: "hash",
+      target: chat.lastTarget!,
+      origin: "studio",
+      parentRunId: null,
+      recoveryOfRunId: null,
+      providerSessionId: null,
+      status: "completed",
+      plan: null,
+      errorCode: null,
+      errorMessage: null,
+      createdAt: now,
+      startedAt: now,
+      finishedAt: now,
+      suspendedAt: null,
+    };
+    const message: StudioMessage = {
+      messageId: "m-1",
+      chatId: chat.chatId,
+      runId: run.runId,
+      role: "assistant",
+      content: "Done.",
+      attachments: [],
+      finalized: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        chats: [{ chat, activeRunStatus: null, pendingApprovalCount: 0, hasInterruptedRun: false }],
+        capabilities,
+      },
+      studioHandlers: {
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: {
+            ...makeChatPage(chat, [message], files),
+            runs: [run],
+            filesByRun: { [run.runId]: files },
+          },
+        }),
+      },
+    });
+    studioStore.getState().actions.setScope(scopeA);
+    studioStore.getState().actions.setVisible(true);
+    await studioStore.getState().actions.selectChat(chat.chatId);
+    render(<StudioPage />);
+
+    const cards = await screen.findByRole("list", { name: "Files from this turn" });
+    const bar = screen.getByRole("region", { name: "Conversation files" });
+    const chips = () => within(bar).getAllByRole("button", { name: /^Preview / });
+    expect(within(cards).getAllByRole("listitem")).toHaveLength(6);
+    expect(chips()).toHaveLength(6);
+
+    await user.click(within(bar).getByRole("button", { name: "Show 34 more files" }));
+    expect(chips()).toHaveLength(40);
+    // Following the conversation would have scrolled past the list just opened.
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+    await user.click(within(bar).getByRole("button", { name: "Show fewer files" }));
+    expect(chips()).toHaveLength(6);
+
+    await user.click(screen.getAllByRole("button", { name: "Show 34 more files" })[0]!);
+    expect(within(cards).getAllByRole("listitem")).toHaveLength(40);
   });
 });

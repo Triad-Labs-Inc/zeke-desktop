@@ -4,6 +4,7 @@ import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { EyeIcon, FileTextIcon, MessageSquarePlusIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { memo } from "react";
 import { Button } from "../ui/button.tsx";
+import { StudioFileListToggle, useCollapsedFiles } from "./studio-file-list-toggle.tsx";
 
 /**
  * Calm Studio attachment and captured-file chip strips with "Start new chat
@@ -117,12 +118,15 @@ export const StudioChatFilesBar = memo(function StudioChatFilesBar({
   disabled,
   onStartNewChatWithFile,
   onPreviewFile,
+  onExpand,
 }: {
   readonly files: ReadonlyArray<StudioLibraryFile>;
   readonly disabled: boolean;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile?: (fileId: string) => void;
+  readonly onExpand: () => void;
 }) {
+  const { shown, hiddenCount, expanded, toggle } = useCollapsedFiles(files, onExpand);
   if (files.length === 0) {
     return null;
   }
@@ -135,9 +139,10 @@ export const StudioChatFilesBar = memo(function StudioChatFilesBar({
         <span className="text-[12px]/4 font-medium text-muted-foreground">
           Saved to your library ({files.length})
         </span>
+        <StudioFileListToggle hiddenCount={hiddenCount} expanded={expanded} onToggle={toggle} />
       </div>
       <div className="flex flex-wrap gap-1.5">
-        {files.map((file) => {
+        {shown.map((file) => {
           const title = studioDisplayTitle(file);
           return (
             <div
