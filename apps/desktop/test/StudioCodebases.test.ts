@@ -892,4 +892,148 @@ describe("Studio service: codebases end to end", () => {
         }).pipe(Effect.provide(harness.layer));
       }),
   );
+
+  it.effect(
+    "preserves worktree inspection and cleanup across project moves, blocks removing managed repos with linked worktrees, and counts archived managed repos in storage usage",
+    () =>
+      Effect.gen(function* () {
+        if (gitBinary === null) return;
+        const harness = makeStudioHarness({
+          adapters: () => [recordingAdapter([])],
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const directories = yield* StudioDirectories;
+
+          const p1 = yield* studio.createProject({ name: "Alpha", expectedScope: scopeA });
+          const p2 = yield* studio.createProject({ name: "Beta", expectedScope: scopeA });
+          assert.isTrue(p1.ok && p2.ok);
+          if (!p1.ok || !p2.ok) return;
+
+          // Create a real managed Git repo inside default `<scopeDir>/codebases/`.
+          const codebasesDir = yield* directories.ensureCodebasesDir(scopeA);
+          const repoDir = path.join(codebasesDir, "managed-git-app");
+          mkdirSync(repoDir, { recursive: true });
+          git(repoDir, "init", "--quiet", "--initial-branch=main");
+          git(repoDir, "config", "user.name", "Ada");
+          git(repoDir, "config", "user.email", "ada@example.com");
+          writeFileSync(path.join(repoDir, "README.md"), "hello managed repo\n");
+          git(repoDir, "add", "README.md");
+          git(repoDir, "commit", "--quiet", "-m", "initial");
+          const canonicalRepo = realpathSync.native(repoDir);
+          const gitInfo = yield* discoverGitInfo(canonicalRepo, { gitBinary });
+
+          const managed = yield* store.attachCodebase(scopeA, {
+            projectId: p1.data.projectId,
+            name: "managed-git-app",
+            rootPath: canonicalRepo,
+            origin: "cloned",
+            isGitRepo: gitInfo.isGitRepo,
+            hasRemote: gitInfo.hasRemote ?? false,
+            defaultBranch: gitInfo.defaultBranch,
+            gitCommonDir: gitInfo.gitCommonDir,
+            defaultMode: "worktree",
+          });
+
+          // Create a thread in Project Alpha with a real linked worktree on disk.
+          const thread = yield* studio.createChat({
+            projectId: p1.data.projectId,
+            codebaseId: managed.codebaseId,
+            executionMode: "worktree",
+            expectedScope: scopeA,
+          });
+          assert.isTrue(thread.ok);
+          if (!thread.ok) return;
+
+          const worktreeDir = path.join(
+            directories.scopeDir(scopeA),
+            "worktrees",
+            thread.data.chatId,
+            managed.codebaseId,
+          );
+          mkdirSync(path.dirname(worktreeDir), { recursive: true });
+          git(canonicalRepo, "worktree", "add", "--quiet", "-b", "feat/worktree-a", worktreeDir);
+          writeFileSync(path.join(worktreeDir, "uncommitted.txt"), "wip\n");
+          yield* store.setChatWorktree(scopeA, {
+            chatId: thread.data.chatId,
+            codebaseId: managed.codebaseId,
+            worktreePath: realpathSync.native(worktreeDir),
+            worktreeBranch: "feat/worktree-a",
+          });
+
+          // 1. inspectCodebaseRemoval reports the linked worktree AND its uncommitted change,
+          // and removeManagedCodebase refuses to trash while the linked worktree exists.
+          const inspectionWithWt = yield* studio.inspectCodebaseRemoval({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(inspectionWithWt.ok);
+          if (!inspectionWithWt.ok) return;
+          assert.strictEqual(inspectionWithWt.data.linkedWorktreeCount, 1);
+          assert.isAtLeast(inspectionWithWt.data.modifiedCount, 1);
+
+          const blockedRemove = yield* studio.removeManagedCodebase({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(blockedRemove.ok);
+          assert.isTrue(existsSync(canonicalRepo));
+
+          // 2. Moving the codebase from Alpha -> Beta clears the old thread's codebase link,
+          // yet inspectChatWorktree and deleteChat(removeWorktree: true) STILL find and remove it!
+          const moved = yield* studio.moveCodebaseToProject({
+            codebaseId: managed.codebaseId,
+            projectId: p2.data.projectId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(moved.ok);
+
+          const inspectedAfterMove = yield* studio.inspectChatWorktree({
+            chatId: thread.data.chatId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(inspectedAfterMove.ok);
+          if (!inspectedAfterMove.ok) return;
+          assert.isTrue(inspectedAfterMove.data.hasWorktree);
+          assert.strictEqual(inspectedAfterMove.data.worktreeCount, 1);
+          assert.isAtLeast(inspectedAfterMove.data.modifiedCount, 1);
+
+          // 3. Archiving Project Beta keeps its managed repo in disk usage totals!
+          const archivedBeta = yield* studio.archiveProject(p2.data.projectId, scopeA);
+          assert.isTrue(archivedBeta.ok);
+          const usageWithArchived = yield* studio.getCodebaseStorageUsage({
+            expectedScope: scopeA,
+          });
+          assert.isTrue(usageWithArchived.ok);
+          if (!usageWithArchived.ok) return;
+          assert.strictEqual(usageWithArchived.data.managedCount, 1);
+          assert.isAbove(usageWithArchived.data.totalBytes, 0);
+
+          // Deleting the old thread with removeWorktree: true removes the worktree even after move + archive!
+          const deletedThread = yield* studio.deleteChat(thread.data.chatId, scopeA, {
+            removeWorktree: true,
+          });
+          assert.isTrue(deletedThread.ok);
+          assert.isFalse(existsSync(worktreeDir));
+
+          // Now inspectCodebaseRemoval sees 0 linked worktrees and removeManagedCodebase succeeds!
+          const inspectionClean = yield* studio.inspectCodebaseRemoval({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(inspectionClean.ok);
+          if (!inspectionClean.ok) return;
+          assert.strictEqual(inspectionClean.data.linkedWorktreeCount, 0);
+
+          const removedAfterCleanup = yield* studio.removeManagedCodebase({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(removedAfterCleanup.ok);
+          assert.isFalse(existsSync(canonicalRepo));
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
 });

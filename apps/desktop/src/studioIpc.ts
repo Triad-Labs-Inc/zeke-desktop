@@ -512,6 +512,7 @@ export interface StudioCodebaseRemovalInfo {
   readonly modifiedCount: number;
   readonly unpushedCount: number;
   readonly activeRunCount: number;
+  readonly linkedWorktreeCount: number;
 }
 
 export interface StudioRemoveManagedCodebaseResult {

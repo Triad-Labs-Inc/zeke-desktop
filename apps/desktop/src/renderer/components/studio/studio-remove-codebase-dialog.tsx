@@ -94,6 +94,7 @@ export function StudioRemoveCodebaseDialog({
   const info = currentInspection?.status === "ready" ? currentInspection.info : null;
   const dirty = info !== null ? dirtySummaryOf(info) : null;
   const activeRuns = info?.activeRunCount ?? 0;
+  const linkedWorktrees = info?.linkedWorktreeCount ?? 0;
 
   const handleConfirm = async () => {
     if (codebase === null) {
@@ -176,6 +177,16 @@ export function StudioRemoveCodebaseDialog({
                 </div>
               ) : null}
 
+              {linkedWorktrees > 0 ? (
+                <p role="alert" className="text-[12px]/4 text-destructive">
+                  This repository still has{" "}
+                  {plural(linkedWorktrees, "linked worktree", "linked worktrees")}. Delete{" "}
+                  {linkedWorktrees === 1 ? "that thread" : "those threads"} (and remove{" "}
+                  {linkedWorktrees === 1 ? "its worktree" : "their worktrees"}) before moving this
+                  repository to Trash.
+                </p>
+              ) : null}
+
               {activeRuns > 0 ? (
                 <p role="alert" className="text-[12px]/4 text-destructive">
                   A thread is currently working in this codebase. Stop it before removing.
@@ -194,7 +205,7 @@ export function StudioRemoveCodebaseDialog({
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant={managed ? "destructive" : "default"}
-              disabled={managed && (inspecting || activeRuns > 0)}
+              disabled={managed && (inspecting || activeRuns > 0 || linkedWorktrees > 0)}
               action={handleConfirm}
             >
               {managed ? "Move to Trash" : "Detach"}

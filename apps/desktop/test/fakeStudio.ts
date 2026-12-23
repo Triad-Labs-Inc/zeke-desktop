@@ -834,6 +834,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           modifiedCount: 0,
           unpushedCount: 0,
           activeRunCount: 0,
+          linkedWorktreeCount: 0,
         },
       });
     },

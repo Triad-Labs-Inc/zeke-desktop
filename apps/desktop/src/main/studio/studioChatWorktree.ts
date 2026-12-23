@@ -55,7 +55,8 @@ export interface ChatWorktreeContext {
   readonly scope: StudioScope;
   readonly chat: StudioChat;
   readonly codebase: StudioProjectCodebase | undefined;
-  readonly projectCodebases: ReadonlyArray<StudioProjectCodebase>;
+  /** Every codebase in the scope (including moved/archived ones) so existing worktrees stay discoverable. */
+  readonly scopeCodebases: ReadonlyArray<StudioProjectCodebase>;
 }
 
 /** A coding thread's verified Git checkout, for diff and PR reads. */
@@ -144,10 +145,10 @@ export const makeStudioChatWorktree = (deps: {
         return null;
       }
       const codebase = yield* readCodebase(scope, chat);
-      const projectCodebases = yield* store
-        .listCodebases(scope, { projectId: chat.projectId })
+      const scopeCodebases = yield* store
+        .listCodebases(scope, { includeArchived: true })
         .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
-      return { scope, chat, codebase, projectCodebases };
+      return { scope, chat, codebase, scopeCodebases };
     });
 
   /**
@@ -191,7 +192,7 @@ export const makeStudioChatWorktree = (deps: {
       if (ctx.codebase !== undefined) {
         codebasesById.set(ctx.codebase.codebaseId, ctx.codebase);
       }
-      for (const cb of ctx.projectCodebases) {
+      for (const cb of ctx.scopeCodebases) {
         codebasesById.set(cb.codebaseId, cb);
       }
       const results: Array<VerifiedChatWorktree> = [];

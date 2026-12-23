@@ -14,6 +14,7 @@ import {
   constants,
   existsSync,
   lstatSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   type Stats,
@@ -574,6 +575,100 @@ const measureFolderBytesAsync = async (rootPath: string): Promise<number> => {
   return total;
 };
 
+export interface ListedWorktree {
+  readonly path: string;
+  readonly branch: string | null;
+  readonly isMain: boolean;
+}
+
+/** Parses `git worktree list --porcelain`; the first entry is the main checkout. */
+export const parseWorktreeList = (porcelain: string): ReadonlyArray<ListedWorktree> => {
+  const entries: Array<ListedWorktree> = [];
+  let current: { path: string; branch: string | null } | null = null;
+  const flush = () => {
+    if (current !== null) {
+      entries.push({ ...current, isMain: entries.length === 0 });
+      current = null;
+    }
+  };
+  for (const line of porcelain.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      flush();
+      current = { path: line.slice("worktree ".length), branch: null };
+    } else if (line.startsWith("branch ") && current !== null) {
+      const ref = line.slice("branch ".length);
+      current.branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+    } else if (line.length === 0) {
+      flush();
+    }
+  }
+  flush();
+  return entries;
+};
+
+const isExistingDirectory = (candidate: string): boolean => {
+  const stat = lstatOrNull(candidate);
+  return stat !== null && !stat.isSymbolicLink() && stat.isDirectory();
+};
+
+const countOnDiskWorktreeAdminEntries = (codebase: StudioProjectCodebase): number => {
+  const gitCommonDir = codebase.gitCommonDir ?? path.join(codebase.rootPath, ".git");
+  try {
+    return readdirSync(path.join(gitCommonDir, "worktrees")).length;
+  } catch {
+    return 0;
+  }
+};
+
+/**
+ * Finds all existing linked worktrees attached to a Git codebase. Fails closed
+ * (`ok: false`) if Git cannot be queried while worktree metadata may exist, so
+ * removing the main repository never silently breaks linked thread worktrees.
+ */
+const inspectLinkedWorktrees = (
+  codebase: StudioProjectCodebase,
+  options?: { readonly gitBinary?: string | null },
+): Effect.Effect<
+  | { readonly ok: true; readonly worktrees: ReadonlyArray<ListedWorktree> }
+  | { readonly ok: false; readonly count: number; readonly message: string }
+> =>
+  Effect.gen(function* () {
+    if (!codebase.isGitRepo || !isExistingDirectory(codebase.rootPath)) {
+      return { ok: true as const, worktrees: [] as ReadonlyArray<ListedWorktree> };
+    }
+    const git = options?.gitBinary !== undefined ? options.gitBinary : yield* resolveGitBinary();
+    if (git === null) {
+      const adminCount = countOnDiskWorktreeAdminEntries(codebase);
+      if (adminCount > 0) {
+        return {
+          ok: false as const,
+          count: adminCount,
+          message:
+            "This repository has linked worktrees, and Git isn't available to verify them. Delete their threads or remove those worktrees first.",
+        };
+      }
+      return { ok: true as const, worktrees: [] as ReadonlyArray<ListedWorktree> };
+    }
+    const listed = yield* runFileDetailed(
+      git,
+      ["worktree", "list", "--porcelain"],
+      codebase.rootPath,
+      gitTimeoutMillis,
+    );
+    if (!listed.ok) {
+      const adminCount = countOnDiskWorktreeAdminEntries(codebase);
+      return {
+        ok: false as const,
+        count: Math.max(1, adminCount),
+        message: "Could not inspect this repository's linked worktrees. Try again.",
+      };
+    }
+    const worktrees = parseWorktreeList(listed.stdout).filter(
+      (entry) => !entry.isMain && isExistingDirectory(entry.path),
+    );
+    return { ok: true as const, worktrees };
+  });
+
 /** Inspects uncommitted & unpushed counts in a codebase checkout (best-effort, bounded). */
 const inspectGitDirtyCounts = (
   rootPath: string,
@@ -591,7 +686,9 @@ const inspectGitDirtyCounts = (
         : statusOut.split(/\r?\n/u).filter((line) => line.length > 0).length;
     const unpushedOut = yield* runFile(git, ["rev-list", "--count", "@{u}..HEAD"], rootPath);
     const fallbackLocalCommits =
-      unpushedOut === null ? yield* runFile(git, ["rev-list", "--count", "HEAD"], rootPath) : null;
+      unpushedOut === null
+        ? yield* runFile(git, ["rev-list", "--count", "HEAD", "--not", "--remotes"], rootPath)
+        : null;
     const rawCount = unpushedOut ?? fallbackLocalCommits;
     const parsedUnpushed = rawCount !== null ? Number.parseInt(rawCount, 10) : 0;
     const unpushedCount =
@@ -1072,19 +1169,66 @@ export const makeStudioCodebaseService = (deps: {
                 chat.codebaseId === request.codebaseId &&
                 deps.hasActiveRunForChat(scope, chat.chatId),
             ).length;
-            return { ok: true as const, data: { codebase: codebaseAnswer.data, activeRunCount } };
+            const chatWorktreePaths = chats
+              .filter(
+                (chat) =>
+                  chat.codebaseId === request.codebaseId &&
+                  chat.worktreePath !== null &&
+                  isExistingDirectory(chat.worktreePath),
+              )
+              .map((chat) => chat.worktreePath!);
+            return {
+              ok: true as const,
+              data: { codebase: codebaseAnswer.data, activeRunCount, chatWorktreePaths },
+            };
           }),
         );
         if (!loaded.ok) {
           return loaded;
         }
-        const { codebase, activeRunCount } = loaded.data;
-        const stat = lstatOrNull(codebase.rootPath);
-        const folderExists = stat !== null && !stat.isSymbolicLink() && stat.isDirectory();
-        const dirty =
-          folderExists && codebase.isGitRepo
-            ? yield* inspectGitDirtyCounts(codebase.rootPath, gitOptions)
-            : { modifiedCount: 0, unpushedCount: 0 };
+        const { codebase, activeRunCount, chatWorktreePaths } = loaded.data;
+        const folderExists = isExistingDirectory(codebase.rootPath);
+        let modifiedCount = 0;
+        let unpushedCount = 0;
+        let linkedWorktreeCount = 0;
+        if (folderExists && codebase.isGitRepo) {
+          const mainDirty = yield* inspectGitDirtyCounts(codebase.rootPath, gitOptions);
+          modifiedCount += mainDirty.modifiedCount;
+          unpushedCount += mainDirty.unpushedCount;
+
+          const linked = yield* inspectLinkedWorktrees(codebase, gitOptions);
+          const seenWorktrees = new Set<string>();
+          if (linked.ok) {
+            for (const wt of linked.worktrees) {
+              const key = realpathOrNull(wt.path) ?? wt.path;
+              if (seenWorktrees.has(key)) {
+                continue;
+              }
+              seenWorktrees.add(key);
+              const wtDirty = yield* inspectGitDirtyCounts(wt.path, gitOptions);
+              modifiedCount += wtDirty.modifiedCount;
+              unpushedCount += wtDirty.unpushedCount;
+            }
+            for (const wtPath of chatWorktreePaths) {
+              const key = realpathOrNull(wtPath) ?? wtPath;
+              if (seenWorktrees.has(key)) {
+                continue;
+              }
+              seenWorktrees.add(key);
+              const wtDirty = yield* inspectGitDirtyCounts(wtPath, gitOptions);
+              modifiedCount += wtDirty.modifiedCount;
+              unpushedCount += wtDirty.unpushedCount;
+            }
+            linkedWorktreeCount = seenWorktrees.size;
+          } else {
+            for (const wtPath of chatWorktreePaths) {
+              seenWorktrees.add(realpathOrNull(wtPath) ?? wtPath);
+            }
+            linkedWorktreeCount = Math.max(linked.count, seenWorktrees.size);
+          }
+        } else {
+          linkedWorktreeCount = chatWorktreePaths.length;
+        }
         return {
           ok: true as const,
           data: {
@@ -1094,9 +1238,10 @@ export const makeStudioCodebaseService = (deps: {
             origin: codebase.origin ?? "attached",
             isGitRepo: codebase.isGitRepo,
             folderExists,
-            modifiedCount: dirty.modifiedCount,
-            unpushedCount: dirty.unpushedCount,
+            modifiedCount,
+            unpushedCount,
             activeRunCount,
+            linkedWorktreeCount,
           },
         };
       }),
@@ -1162,6 +1307,33 @@ export const makeStudioCodebaseService = (deps: {
               error: "invalid_state" as const,
               message: `Can't move this folder to Trash while "${overlapping.name}" is registered inside it.`,
             };
+          }
+          // Refuse to trash a Git repo while any linked worktree still exists on disk:
+          // trashing `.git` would break those worktrees and hide uncommitted/unpushed work.
+          if (codebase.isGitRepo && isExistingDirectory(codebase.rootPath)) {
+            const linked = yield* inspectLinkedWorktrees(codebase, gitOptions);
+            if (!linked.ok) {
+              return {
+                ok: false as const,
+                error: "invalid_state" as const,
+                message: linked.message,
+              };
+            }
+            const remainingChatWorktrees = chatsAnswer.data.filter(
+              (chat) =>
+                chat.codebaseId === request.codebaseId &&
+                chat.worktreePath !== null &&
+                isExistingDirectory(chat.worktreePath),
+            );
+            const totalLinked = Math.max(linked.worktrees.length, remainingChatWorktrees.length);
+            if (totalLinked > 0) {
+              const noun = totalLinked === 1 ? "linked worktree" : "linked worktrees";
+              return {
+                ok: false as const,
+                error: "invalid_state" as const,
+                message: `This repository still has ${totalLinked} ${noun}. Delete ${totalLinked === 1 ? "its thread" : "their threads"} (removing the worktree) or remove ${totalLinked === 1 ? "it" : "them"} before moving this repository to Trash.`,
+              };
+            }
           }
           const settingsAnswer = yield* answerOf<StudioSettings>(scope)(store.getSettings(scope));
           if (!settingsAnswer.ok) {
@@ -1308,7 +1480,7 @@ export const makeStudioCodebaseService = (deps: {
         const loaded = yield* withActiveScope(request?.expectedScope, (scope) =>
           Effect.gen(function* () {
             const listAnswer = yield* answerOf<ReadonlyArray<StudioProjectCodebase>>(scope)(
-              store.listCodebases(scope),
+              store.listCodebases(scope, { includeArchived: true }),
             );
             if (!listAnswer.ok) {
               return listAnswer;

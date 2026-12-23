@@ -406,6 +406,7 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings â€
           modifiedCount: 2,
           unpushedCount: 1,
           activeRunCount: 0,
+          linkedWorktreeCount: 0,
         },
       }),
     });
@@ -578,5 +579,48 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings â€
     render(<StudioSettings />);
     const storageSection = screen.getByRole("region", { name: "Codebases and storage" });
     expect(await within(storageSection).findByText("Could not calculate storage")).toBeTruthy();
+  });
+
+  it("blocks Move to Trash in Remove dialog when linked worktrees exist", async () => {
+    const personalManaged: StudioProjectCodebase = {
+      ...repo,
+      codebaseId: "cb-linked",
+      projectId: null,
+      name: "freefall",
+      rootPath: "/Users/ada/Code/freefall",
+      origin: "cloned",
+      hasRemote: true,
+      setupCommand: null,
+      setupApprovedAt: null,
+    };
+
+    const { user } = await mountStudio(snapshotWith({ codebases: [personalManaged] }), {
+      inspectStudioCodebaseRemoval: async (req) => ({
+        ok: true,
+        data: {
+          codebaseId: req.codebaseId,
+          name: "freefall",
+          rootPath: "/Users/ada/Code/freefall",
+          origin: "cloned",
+          isGitRepo: true,
+          folderExists: true,
+          modifiedCount: 1,
+          unpushedCount: 0,
+          activeRunCount: 0,
+          linkedWorktreeCount: 2,
+        },
+      }),
+    });
+
+    await user.click(await screen.findByRole("button", { name: /Codebases/ }));
+    const personalSection = await screen.findByRole("region", { name: "Personal codebases" });
+    await user.click(within(personalSection).getByRole("button", { name: "Actions for freefall" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Removeâ€¦" }));
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(await within(dialog).findByText(/2 linked worktrees/)).toBeTruthy();
+    expect(
+      within(dialog).getByRole<HTMLButtonElement>("button", { name: "Move to Trash" }).disabled,
+    ).toBe(true);
   });
 });
