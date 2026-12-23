@@ -642,6 +642,11 @@
   box-shadow: 0px 12px 28px -8px #00000066;
 }
 
+.zeke-board-dock[data-few] {
+  justify-content: space-around;
+  width: 180px;
+}
+
 .zeke-board-tray {
   justify-content: space-between;
   width: 100%;
@@ -674,6 +679,24 @@
 .zeke-board .zeke-board-history .zeke-board-touch {
   flex: none;
   width: 44px;
+}
+
+.zeke-board .zeke-board-named {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-size: 15px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.zeke-board .zeke-board-named:active {
+  background: var(--board-chosen);
 }
 
 .zeke-board-tray svg {
@@ -749,6 +772,13 @@
   content: "";
   position: absolute;
   inset: -4px 0;
+}
+
+/* A finger needs more room than a pin takes. */
+.zeke-board[data-phone] .zeke-board-pin::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
 }
 
 .zeke-board[data-phone] .zeke-board-notice button {

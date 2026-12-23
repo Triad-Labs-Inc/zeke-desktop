@@ -166,9 +166,14 @@ export const placeComments = (
     if (isShown) moveTo(pin, corner.x, corner.y);
     else moveTo(pin, -4 * pinSize, -4 * pinSize);
   }
-  if (draft === null || newPin === null || box === null) return;
+  if (draft === null || newPin === null) return;
   const corner = cornerFor(draft);
   newPin.hidden = corner === null;
+  // On a phone the host writes it in a sheet of its own.
+  if (box === null) {
+    if (corner !== null) moveTo(newPin, corner.x, corner.y);
+    return;
+  }
   // Once its item was deleted, the box stays where it is.
   if (corner === null && written.has(box)) return;
   const { x, y } = corner ?? { x: size.width / 2, y: size.height / 2 };

@@ -145,17 +145,37 @@ export interface ViewAnimation {
   readonly from: BoardView;
   readonly to: BoardView;
   readonly startedAt: number;
+  /** Left out, that of a view the board moves by itself. */
+  readonly lasts?: number;
 }
+
+const coastMs = 1_000;
+/** Slower than this, in screen pixels a millisecond, a finger did not mean to throw the view. */
+const slowestThrow = 0.15;
+const fastestThrow = 6;
+
+/** Where a view thrown at `vx` and `vy` screen pixels a millisecond comes to rest; `null` when it stays. */
+export const thrownView = (
+  view: BoardView,
+  vx: number,
+  vy: number,
+): Pick<ViewAnimation, "to" | "lasts"> | null => {
+  const speed = Math.hypot(vx, vy);
+  if (speed < slowestThrow) return null;
+  // The eased way starts at three times its middle speed: at the finger's own.
+  const reach = (Math.min(1, fastestThrow / speed) * coastMs) / 3;
+  return { to: pannedBy(view, -vx * reach, -vy * reach), lasts: coastMs };
+};
 
 /**
  * The view of `animation` at `now`, and whether it is over. The zoom moves
  * by equal ratios and the place follows it, so both seem to arrive together.
  */
 export const viewDuring = (
-  { from, to, startedAt }: ViewAnimation,
+  { from, to, startedAt, lasts = animationMs }: ViewAnimation,
   now: number,
 ): { readonly view: BoardView; readonly done: boolean } => {
-  const share = clamp((now - startedAt) / animationMs, 0, 1);
+  const share = clamp((now - startedAt) / lasts, 0, 1);
   if (share === 1) return { view: to, done: true };
   const eased = 1 - (1 - share) ** 3;
   const zoom = from.zoom * (to.zoom / from.zoom) ** eased;

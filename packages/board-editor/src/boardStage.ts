@@ -293,6 +293,11 @@ export class BoardStage {
     }
   }
 
+  /** Whether the board takes one more picture: asked before one is picked, and said when it does not. */
+  takesPicture(): boolean {
+    return this.controller.edits.allowsAdding([unplacedPicture]);
+  }
+
   showComment(id: string): boolean {
     // The list of comments may have opened beside the board just now, and taken some of its width.
     const { surface } = this.#elements;

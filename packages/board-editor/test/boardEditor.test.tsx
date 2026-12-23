@@ -10,7 +10,9 @@ import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { BoardAsk } from "../src/ask.ts";
 import { BoardEditor, type BoardEditorHandle, type BoardStatus } from "../src/BoardEditor.tsx";
+import type { BoardCardHost } from "../src/cards.ts";
 import { boardClipboardType } from "../src/clipboard.ts";
+import type { BoardComments } from "../src/comments.ts";
 import type { BoardPictureHost } from "../src/pictures.ts";
 import { boardTools, toolNames } from "../src/tools.ts";
 import { boardWith, sticky } from "./helpers.ts";
@@ -389,5 +391,106 @@ describe("on a phone", () => {
   it("shows no tools to someone who may only look", () => {
     openPhone(false);
     expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+
+  const docId = "10000000-0000-4000-8000-000000000001";
+  const cardHost = (status: "ready" | "locked") => {
+    const content = {
+      title: "Salaries",
+      place: "Sheet",
+      body: { kind: "note", text: "" },
+      footer: null,
+      label: "Sheet, Salaries",
+    } as const;
+    return {
+      get: () => (status === "ready" ? { status, content } : { status }),
+      show: () => undefined,
+      subscribe: () => () => undefined,
+      open: vi.fn<(target: unknown) => void>(),
+      readLink: () => Promise.resolve(null),
+      search: () => () => undefined,
+      choices: () => null,
+    } satisfies BoardCardHost;
+  };
+  const openWithCard = (status: "ready" | "locked", canComment: boolean) => {
+    const target = { kind: "sheets", docId } as const;
+    const ydoc = boardWith([{ type: "card", box: [0, 0, 300, 200], target }]);
+    const cards = cardHost(status);
+    const onStart = vi.fn<BoardComments["onStart"]>();
+    const comments: BoardComments = {
+      pins: [],
+      openId: null,
+      onOpen: () => undefined,
+      onPlaces: () => undefined,
+      onStart,
+      draft: null,
+    };
+    render(
+      <BoardEditor
+        ydoc={ydoc}
+        canEdit={false}
+        theme="light"
+        people={[]}
+        onCursor={() => undefined}
+        phone={phone}
+        cards={cards}
+        {...(canComment ? { comments } : {})}
+      />,
+    );
+    return { cards, onStart, target };
+  };
+
+  it("opens the card that is picked, also for someone who may only look", async () => {
+    const user = userEvent.setup();
+    const { cards, target } = openWithCard("ready", false);
+    expect(screen.queryByRole("toolbar")).toBeNull();
+    await user.click(screen.getByRole("listbox"));
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    expect(cards.open).toHaveBeenCalledExactlyOnceWith(target);
+  });
+
+  it("offers nothing on a card that cannot be opened", async () => {
+    const user = userEvent.setup();
+    const { cards } = openWithCard("locked", false);
+    await user.click(screen.getByRole("listbox"));
+    await user.click(screen.getByRole("option"));
+    expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+    expect(cards.open).not.toHaveBeenCalled();
+  });
+
+  it("gives someone who may comment the pointer and the comment tool, and nothing else", async () => {
+    const user = userEvent.setup();
+    const { onStart } = openWithCard("locked", true);
+    const tools = within(screen.getByRole("toolbar", { name: "Tools" }));
+    expect(tools.getAllByRole("button").map((each) => each.getAttribute("aria-label"))).toEqual([
+      "Select",
+      "Comment",
+    ]);
+    await user.click(tools.getByRole("button", { name: "Comment" }));
+    const board = screen.getByRole("application");
+    fireEvent.pointerDown(board, { pointerType: "touch", pointerId: 1, clientX: 5, clientY: 5 });
+    fireEvent.pointerUp(board, { pointerType: "touch", pointerId: 1, clientX: 5, clientY: 5 });
+    expect(onStart).toHaveBeenCalledOnce();
+    expect(JSON.stringify(onStart.mock.calls)).not.toContain("Salaries");
+  });
+
+  it("asks the host for a picture or something in Zeke from the plus", async () => {
+    const user = userEvent.setup();
+    const [onAddPicture, onAddCard] = [vi.fn<() => void>(), vi.fn<() => void>()];
+    render(
+      <BoardEditor
+        ydoc={boardWith([])}
+        canEdit
+        theme="light"
+        people={[]}
+        onCursor={() => undefined}
+        phone={{ ...phone, onAddPicture, onAddCard }}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await user.click(screen.getByRole("button", { name: "Picture" }));
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    await user.click(screen.getByRole("button", { name: /^From Zeke/ }));
+    expect([onAddPicture, onAddCard].map((each) => each.mock.calls.length)).toEqual([1, 1]);
   });
 });

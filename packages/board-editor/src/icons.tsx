@@ -80,6 +80,8 @@ export const AgentIcon = ({ size = 22 }: { readonly size?: number }) => (
     <circle cx="14.300" cy="10.500" r="0.800" fill="#ffffff" />
   </svg>
 );
+/** A page among lines: something of Zeke on the board. */
+export const CardIcon = () => <Icon size={17} path="M4 5h16v14H4zM8 10h8M8 14h5" />;
 export const PictureIcon = () => (
   <Icon size={18} path="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9h.01" />
 );

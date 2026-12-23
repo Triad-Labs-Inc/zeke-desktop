@@ -1,5 +1,5 @@
 import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
-import type { WhiteboardLook } from "@zeke/shared/whiteboard";
+import type { WhiteboardCardTarget, WhiteboardLook } from "@zeke/shared/whiteboard";
 import {
   type Ref,
   useCallback,
@@ -27,7 +27,7 @@ import type { BoardView } from "./view.ts";
 import { CloseIcon } from "./icons.tsx";
 import { ItemList } from "./ItemList.tsx";
 import { isOwnKey } from "./keyboard.ts";
-import type { BoardPictureHost } from "./pictures.ts";
+import type { BoardPictureHost, BoardUploadedPicture } from "./pictures.ts";
 import type { BoardPerson } from "./remotePeople.ts";
 import { placeSelectionBar, ReadOnlySelectionBar, SelectionBar } from "./SelectionBar.tsx";
 import { Toolbar } from "./Toolbar.tsx";
@@ -68,6 +68,9 @@ export interface BoardEditorHandle {
   readonly startComment: () => void;
   /** Brings a comment's pin into view; `false` when it stands nowhere. */
   readonly showComment: (id: string) => boolean;
+  /** Puts a picture the host stored, or a card, in the middle of what shows: one step to undo. */
+  readonly addPicture: (picture: BoardUploadedPicture) => void;
+  readonly addCard: (target: WhiteboardCardTarget) => void;
   /** What an export of the whole board or the selection would draw; `null` for nothing. */
   readonly partToExport: (which: "whole" | "selection") => BoardPart | null;
   /** Where what is selected shows, from the board's top left corner; `null` for nothing selected. */
@@ -351,6 +354,11 @@ function Board({
       finishTyping: () => holder.get()?.finishTyping(),
       interrupt: () => holder.get()?.interrupt(),
       startComment: () => board()?.startComment(),
+      addPicture: (picture) => {
+        const held = board();
+        held?.addPicture(picture, held.placeForNew());
+      },
+      addCard: (target) => board()?.addCard(target),
       showComment: (id) => holder.get()?.showComment(id) ?? false,
       selectedPlace: () => {
         const held = board();
@@ -441,6 +449,7 @@ function Board({
               theme={theme}
               phone={phone}
               onDone={() => stage?.finishTyping()}
+              takesPicture={() => stage?.takesPicture() === true}
             />
           )}
           {!isPhone &&
@@ -484,7 +493,8 @@ function Board({
             <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />
           )}
           <Notice controller={controller} snapshot={snapshot} />
-          {draft !== null && snapshot.canComment && (
+          {draft !== null && snapshot.canComment && isPhone && <NewCommentPin ref={newPin} />}
+          {draft !== null && snapshot.canComment && !isPhone && (
             <>
               <NewCommentPin ref={newPin} />
               <div
@@ -493,7 +503,7 @@ function Board({
                 data-board-keys="all"
                 data-board-popup=""
               >
-                {draft.box(commentLabel(controller.model, draft.place, controller.cardOf))}
+                {draft.box?.(commentLabel(controller.model, draft.place, controller.cardOf))}
               </div>
             </>
           )}

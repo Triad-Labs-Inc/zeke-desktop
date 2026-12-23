@@ -162,7 +162,8 @@ const loadingBody: BoardCardBody<never> = { kind: "loading" };
 export const plainBodyOf = (part: Exclude<BoardCardPart, { kind: "slide" }>) => {
   if (part.kind === "cells") return { kind: "cells", rows: part.rows } as const;
   if (part.kind === "chart") return { kind: "chart", chart: part.chart } as const;
-  return { kind: "note", text: "Nothing here yet" } as const;
+  const text = part.kind === "empty" ? "Nothing here yet" : "Open to see it";
+  return { kind: "note", text } as const;
 };
 
 const hasFailedParts = ({ drawn }: Entry<unknown>) =>

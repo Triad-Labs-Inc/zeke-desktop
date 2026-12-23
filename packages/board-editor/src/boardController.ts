@@ -70,6 +70,7 @@ import {
   pannedBy,
   type ScreenSize,
   toBoard,
+  thrownView,
   toScreen,
   viewCentredOn,
   type ViewAnimation,
@@ -553,6 +554,19 @@ export class BoardController {
 
   panBy(dx: number, dy: number): void {
     this.setView(pannedBy(this.#view, dx, dy));
+  }
+
+  /** A finger let go while it moved the view, which goes on a little: `vx` and `vy` in screen pixels a millisecond. */
+  throwView(vx: number, vy: number): void {
+    const thrown = this.#reducedMotion ? null : thrownView(this.#view, vx, vy);
+    if (thrown === null) return;
+    this.#animation = { ...thrown, from: this.#view, startedAt: this.#now() };
+    this.#onRedraw(true);
+  }
+
+  /** A finger landed: the view stands still under it, unless it makes room for what is typed. */
+  holdView(): void {
+    if (this.#writing === null) this.#animation = null;
   }
 
   /** Zooms by `factor`, the board under the screen point `at` staying; the middle by default. */

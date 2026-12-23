@@ -115,6 +115,41 @@ describe("one finger", () => {
     expect(board.controller.snapshot().canUndo).toBe(false);
   });
 
+  it("throws the view when it lets go moving, and the next touch holds it still", () => {
+    const board = open();
+    board.drag(
+      [
+        [400, 400],
+        [380, 400],
+        [340, 400],
+        [300, 400],
+      ],
+      16,
+    );
+    vi.advanceTimersByTime(200);
+    const { x } = board.controller.view;
+    expect(x).toBeGreaterThan(150);
+    vi.advanceTimersByTime(50);
+    expect(board.controller.view.x).toBeGreaterThan(x);
+    board.finger("Down", 1, 200, 200);
+    const held = board.controller.view;
+    vi.advanceTimersByTime(1_000);
+    expect(board.controller.view).toEqual(held);
+  });
+
+  it("leaves the view where a finger rested before it let go", () => {
+    const board = open();
+    board.finger("Down", 1, 400, 400);
+    board.finger("Move", 1, 380, 400);
+    vi.advanceTimersByTime(16);
+    board.finger("Move", 1, 300, 400);
+    vi.advanceTimersByTime(200);
+    board.finger("Up", 1, 300, 400);
+    const { view } = board.controller;
+    vi.advanceTimersByTime(1_000);
+    expect(board.controller.view).toEqual(view);
+  });
+
   it("picks an item with a tap, and types in it with the next", () => {
     const board = open([sticky("a", 100, 100), sticky("b", 300, 100)]);
     board.tap(150, 150);

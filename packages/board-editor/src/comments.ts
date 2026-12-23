@@ -48,7 +48,8 @@ export interface BoardComments {
   /** The comment being written; `box` is shown beside its pin, told what it is on. */
   readonly draft: {
     readonly place: WhiteboardCommentPlace;
-    readonly box: (label: string) => ReactNode;
+    /** Not shown on a phone, where the host writes over the board. */
+    readonly box?: (label: string) => ReactNode;
   } | null;
   /** The host's own key for commenting on what is selected, as people read it and as ARIA names it. */
   readonly keys?: { readonly label: string; readonly aria: string };

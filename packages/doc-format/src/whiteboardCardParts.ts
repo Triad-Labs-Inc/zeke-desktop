@@ -53,7 +53,9 @@ export type BoardCardPart =
       /** Its place in the deck, from 1. */
       readonly number: number;
     }
-  | { readonly kind: "empty" };
+  | { readonly kind: "empty" }
+  /** More than the device can draw, or work out as other devices would. */
+  | { readonly kind: "unshown" };
 
 /** What a card of the document can show, to choose from. */
 export type BoardCardContents =

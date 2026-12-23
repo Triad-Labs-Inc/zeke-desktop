@@ -20,6 +20,9 @@ const smallestSpread = 24;
 /** Tools that draw between two places. A tap with the others puts an item down, and a drag moves the view. */
 const drawingTools: ReadonlySet<BoardTool> = new Set(["shape", "arrow", "frame"]);
 
+/** A finger that rested this long before it left throws nothing. */
+const throwWithinMs = 80;
+
 type State =
   | { readonly kind: "idle" }
   /** One finger rests; what it does is not decided yet. */
@@ -47,6 +50,8 @@ export class TouchGestures {
   readonly #fingers = new Map<number, PointerInput>();
   #state: State = idle;
   #holdTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Where the finger that moves the view was, a moment ago. */
+  #trail: Array<{ readonly at: PointerInput; readonly when: number }> = [];
   #lastTap: { readonly at: PointerInput; readonly when: number } | null = null;
 
   constructor(board: BoardController, now: () => number = () => performance.now()) {
@@ -61,6 +66,8 @@ export class TouchGestures {
   /** `inField`: on the text being typed, where one finger is the text field's own. */
   down(id: number, input: PointerInput, inField = false): void {
     this.#fingers.set(id, input);
+    this.#trail = [];
+    this.#board.holdView();
     const [first, second] = this.#fingers.keys();
     if (this.#fingers.size === 2 && first !== undefined && second !== undefined) {
       this.#leaveOneFinger(this.#fingers.get(first), false);
@@ -89,7 +96,7 @@ export class TouchGestures {
         if (state.id === id) this.#decide(state, input);
         break;
       case "pan":
-        if (state.id === id) this.#board.panBy(before.x - input.x, before.y - input.y);
+        if (state.id === id) this.#pan(before, input);
         break;
       case "gesture":
         if (state.id === id) this.#board.pointerMove(input);
@@ -112,7 +119,8 @@ export class TouchGestures {
     if (state.kind === "idle" || state.id !== id) return;
     this.#state = idle;
     clearTimeout(this.#holdTimer);
-    if (state.kind === "gesture") this.#board.pointerUp(input);
+    if (state.kind === "pan") this.#throw(input);
+    else if (state.kind === "gesture") this.#board.pointerUp(input);
     else if (state.kind === "pressed" && !state.held) this.#tap(state.start);
   }
 
@@ -136,6 +144,22 @@ export class TouchGestures {
     this.#fingers.clear();
     this.#state = idle;
     this.#lastTap = null;
+  }
+
+  #pan(before: PointerInput, input: PointerInput) {
+    const now = this.#now();
+    this.#trail = this.#trail.filter(({ when }) => now - when <= throwWithinMs);
+    this.#trail.push({ at: input, when: now });
+    this.#board.panBy(before.x - input.x, before.y - input.y);
+  }
+
+  #throw(input: PointerInput) {
+    const now = this.#now();
+    const from = this.#trail.find(({ when }) => now - when <= throwWithinMs);
+    this.#trail = [];
+    if (from === undefined || now === from.when) return;
+    const passed = now - from.when;
+    this.#board.throwView((input.x - from.at.x) / passed, (input.y - from.at.y) / passed);
   }
 
   #begin(id: number, start: PointerInput) {

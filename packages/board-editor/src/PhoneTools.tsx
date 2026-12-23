@@ -4,8 +4,11 @@ import type { BoardController, BoardSnapshot, PhoneRoom } from "./boardControlle
 import { type BoardThemeName, boardThemes } from "./boardTheme.ts";
 import { ColorButton } from "./ColorButton.tsx";
 import {
+  CardIcon,
   DeleteIcon,
   DuplicateIcon,
+  OpenIcon,
+  PictureIcon,
   PlusIcon,
   RedoIcon,
   ShapeIcon,
@@ -29,6 +32,9 @@ import {
 export interface BoardPhone {
   /** What the screen's rounded corners and home bar take of the board's edges; no bottom while the keyboard is up. */
   readonly insets: { readonly bottom: number; readonly left: number; readonly right: number };
+  /** Picks a picture for the board, or something in Zeke for a card; `+` offers what the host can. */
+  readonly onAddPicture?: () => void;
+  readonly onAddCard?: () => void;
 }
 
 const phoneTools = ["select", "sticky", "pen", "text"] as const;
@@ -55,14 +61,16 @@ export function PhoneTools({
   controller,
   snapshot,
   theme,
-  phone: { insets },
+  phone: { insets, onAddPicture, onAddCard },
   onDone,
+  takesPicture,
 }: {
   readonly controller: BoardController;
   readonly snapshot: BoardSnapshot;
   readonly theme: BoardThemeName;
   readonly phone: BoardPhone;
   readonly onDone: () => void;
+  readonly takesPicture: () => boolean;
 }) {
   const [isAdding, setIsAdding] = useState(false);
   useEffect(() => {
@@ -75,8 +83,8 @@ export function PhoneTools({
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
   }, [isAdding]);
-  if (!snapshot.canEdit) return null;
-  const { tool, selection, isGesturing } = snapshot;
+  const { tool, selection, isGesturing, canEdit, canComment } = snapshot;
+  if (!canEdit && !canComment && snapshot.card?.status !== "ready") return null;
   if (snapshot.editing !== null) {
     const colors = selection?.colors ?? null;
     const all = colors === "fills" ? fillColors : lineColors;
@@ -135,6 +143,37 @@ export function PhoneTools({
           </PhoneButton>
         </div>
       )}
+      {isAdding && (onAddPicture !== undefined || onAddCard !== undefined) && (
+        <div className="zeke-board-tray" role="group" aria-label="Add from elsewhere">
+          {onAddPicture !== undefined && (
+            <button
+              type="button"
+              className="zeke-board-named"
+              onClick={() => {
+                setIsAdding(false);
+                if (takesPicture()) onAddPicture();
+              }}
+            >
+              <PictureIcon />
+              Picture
+            </button>
+          )}
+          {onAddCard !== undefined && (
+            <button
+              type="button"
+              className="zeke-board-named"
+              aria-label="From Zeke: a doc, slides, sheet or message"
+              onClick={() => {
+                setIsAdding(false);
+                onAddCard();
+              }}
+            >
+              <CardIcon />
+              From Zeke
+            </button>
+          )}
+        </div>
+      )}
       {isAdding ? (
         <div className="zeke-board-tray" role="group" aria-label="Shapes, arrow and frame">
           {whiteboardShapes.map((shape) => (
@@ -163,37 +202,60 @@ export function PhoneTools({
         </div>
       ) : tool === "pen" ? (
         <PenTray controller={controller} snapshot={snapshot} theme={theme} />
-      ) : selection !== null && !isGesturing ? (
+      ) : selection !== null && !isGesturing && canEdit ? (
         // Another selection's colours start closed.
         <SelectionTray
           key={[...snapshot.selected].join()}
           controller={controller}
+          snapshot={snapshot}
           selection={selection}
           theme={theme}
         />
+      ) : snapshot.card?.status === "ready" ? (
+        <div className="zeke-board-tray" role="toolbar" aria-label="Selection">
+          <OpenCard controller={controller} snapshot={snapshot} />
+        </div>
       ) : null}
-      <div className="zeke-board-dock" role="toolbar" aria-label="Tools">
-        {phoneTools.map((each) => (
-          <PhoneButton
-            key={each}
-            name={toolNames[each]}
-            isPressed={tool === each && !isAdding}
-            onPress={() => pick(each)}
-          >
-            <ToolIcon tool={each} size={22} />
-          </PhoneButton>
-        ))}
-        <button
-          type="button"
-          className="zeke-board-touch"
-          aria-label="Add"
-          aria-expanded={isAdding}
-          aria-pressed={isAdding || moreTools.has(tool)}
-          onClick={() => setIsAdding(!isAdding)}
+      {!canEdit && !canComment ? null : (
+        <div
+          className="zeke-board-dock"
+          role="toolbar"
+          aria-label="Tools"
+          data-few={canEdit ? undefined : ""}
         >
-          <PlusIcon size={22} />
-        </button>
-      </div>
+          {(canEdit ? phoneTools : (["select"] as const)).map((each) => (
+            <PhoneButton
+              key={each}
+              name={toolNames[each]}
+              isPressed={tool === each && !isAdding}
+              onPress={() => pick(each)}
+            >
+              <ToolIcon tool={each} size={22} />
+            </PhoneButton>
+          ))}
+          {canEdit && (
+            <button
+              type="button"
+              className="zeke-board-touch"
+              aria-label="Add"
+              aria-expanded={isAdding}
+              aria-pressed={isAdding || moreTools.has(tool)}
+              onClick={() => setIsAdding(!isAdding)}
+            >
+              <PlusIcon size={22} />
+            </button>
+          )}
+          {canComment && (
+            <PhoneButton
+              name={toolNames.comment}
+              isPressed={tool === "comment" && !isAdding}
+              onPress={() => pick("comment")}
+            >
+              <ToolIcon tool="comment" size={22} />
+            </PhoneButton>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -238,12 +300,35 @@ function PenTray({
   );
 }
 
+/** Goes to what the one card selected shows, for who may open it. */
+function OpenCard({
+  controller,
+  snapshot: { card },
+}: {
+  readonly controller: BoardController;
+  readonly snapshot: BoardSnapshot;
+}) {
+  if (card?.status !== "ready") return null;
+  return (
+    <button
+      type="button"
+      className="zeke-board-named"
+      onClick={() => controller.openCard(card.item)}
+    >
+      <OpenIcon />
+      Open
+    </button>
+  );
+}
+
 function SelectionTray({
   controller,
+  snapshot,
   selection: { colors, color: chosen },
   theme,
 }: {
   readonly controller: BoardController;
+  readonly snapshot: BoardSnapshot;
   readonly selection: NonNullable<BoardSnapshot["selection"]>;
   readonly theme: BoardThemeName;
 }) {
@@ -267,6 +352,7 @@ function SelectionTray({
         </div>
       )}
       <div className="zeke-board-tray" role="toolbar" aria-label="Selection">
+        <OpenCard controller={controller} snapshot={snapshot} />
         {colors !== null && (
           <button
             type="button"
