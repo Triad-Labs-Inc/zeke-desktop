@@ -25,7 +25,8 @@ import { failDocOp } from "./studioDocumentValidation.ts";
  * An agent reads the board as text and changes it with `boardOps` only, on
  * the board as it is now: the revision it read decides nothing, so two
  * agents and the person never turn each other away over it. What counts is
- * each item it changes, which must still be as this chat last saw it.
+ * each item it changes, and the title when it gives one, which must still be
+ * as this chat last saw it.
  */
 
 const guideHint =
@@ -79,8 +80,28 @@ const boardOpsIn = (
 const keyOf = ({ scope, chatId }: StudioBoardAgent, fileId: string) =>
   JSON.stringify([scope.accountId, scope.workspaceId, chatId ?? null, fileId]);
 
-const marksOf = (body: StudioBoardBody) =>
-  new Map(body.items.map((item) => [item.id, studioBoardItemMark(item)]));
+/** What a chat last saw of a board. */
+interface View {
+  /** `null` while it has not seen it. */
+  title: string | null;
+  /** How each item was. */
+  readonly items: Map<string, string>;
+}
+const emptyView = (): View => ({ title: null, items: new Map() });
+const viewOf = (title: string, body: StudioBoardBody): View => ({
+  title,
+  items: new Map(body.items.map((item) => [item.id, studioBoardItemMark(item)])),
+});
+
+const newerFormat = failDocOp(
+  "unsupported_format",
+  "A newer version of Zeke made this whiteboard. It can be read here, not changed.",
+);
+/** The refusal to change a board in a newer app's format; `null` for one this app writes. */
+export const newerBoardRefusal = (document: StudioDocumentEnvelope) =>
+  (extractStudioBoardBodyFromEnvelope(document)?.version ?? 0) > studioBoardVersion
+    ? newerFormat
+    : null;
 
 /** `document` with the board as text and without its file's parts. */
 const asText = (document: StudioDocumentEnvelope, body: Readonly<Record<string, unknown>>) => ({
@@ -92,9 +113,8 @@ const asText = (document: StudioDocumentEnvelope, body: Readonly<Record<string, 
 const notRead = failDocOp("invalid_payload", "This file does not read as a whiteboard.");
 
 export const makeStudioBoardAgents = () => {
-  /** For each chat and board, how each item was when the chat last saw it. */
-  const views = new Map<string, Map<string, string>>();
-  const remember = (key: string, view: Map<string, string>) => {
+  const views = new Map<string, View>();
+  const remember = (key: string, view: View) => {
     views.delete(key);
     views.set(key, view);
     const [oldest] = views.keys();
@@ -122,10 +142,11 @@ export const makeStudioBoardAgents = () => {
       });
       if (isLatest) {
         const key = keyOf(agent, fileId);
-        const view = views.get(key) ?? new Map<string, string>();
+        const view = views.get(key) ?? emptyView();
+        view.title = document.title;
         const shown = new Set(shownIds);
         for (const item of board.items) {
-          if (shown.has(item.id)) view.set(item.id, studioBoardItemMark(item));
+          if (shown.has(item.id)) view.items.set(item.id, studioBoardItemMark(item));
         }
         remember(key, view);
       }
@@ -171,12 +192,8 @@ export const makeStudioBoardAgents = () => {
     ): Edited => {
       const board = extractStudioBoardBodyFromEnvelope(document);
       if (board === null) return notRead;
-      if (board.version > studioBoardVersion) {
-        return failDocOp(
-          "unsupported_format",
-          "A newer version of Zeke made this whiteboard. It can be read here, not changed.",
-        );
-      }
+      const newer = newerBoardRefusal(document);
+      if (newer !== null) return newer;
       let { title } = document;
       let boardOps: ReadonlyArray<unknown> | null = null;
       for (const op of ops) {
@@ -193,11 +210,22 @@ export const makeStudioBoardAgents = () => {
           );
         }
       }
-      if (boardOps === null) return { ok: true, document: { ...document, title }, ids: {} };
       const key = keyOf(agent, fileId);
       const view =
-        views.get(key) ?? (latest.isCurrent ? marksOf(board) : new Map<string, string>());
-      const applied = applyStudioBoardOps(board, boardOps, view);
+        views.get(key) ?? (latest.isCurrent ? viewOf(document.title, board) : emptyView());
+      if (title !== document.title && view.title !== document.title) {
+        const isKnown = view.title !== null;
+        // Told what it is now, giving another is a choice made knowing it.
+        view.title = document.title;
+        remember(key, view);
+        return failDocOp(
+          "version_conflict",
+          `Nothing was changed. set_title: ${isKnown ? "the title changed since you read it" : "you have not read the title yet"}. Now: ${JSON.stringify(document.title)}. If yours still makes sense, send it again.`,
+          { versionId: latest.versionId, versionNumber: latest.versionNumber },
+        );
+      }
+      if (boardOps === null) return { ok: true, document: { ...document, title }, ids: {} };
+      const applied = applyStudioBoardOps(board, boardOps, view.items);
       if (applied.ok) {
         remember(key, view);
         return { ok: true, document: { ...document, title, body: applied.body }, ids: applied.ids };
@@ -206,11 +234,30 @@ export const makeStudioBoardAgents = () => {
       if (shown.size > 0) {
         // The refusal says what these are now, so sending the operation again is a choice made knowing it.
         for (const item of board.items) {
-          if (shown.has(item.id)) view.set(item.id, studioBoardItemMark(item));
+          if (shown.has(item.id)) view.items.set(item.id, studioBoardItemMark(item));
         }
         remember(key, view);
       }
       return failureOf(applied.problems, latest);
+    },
+
+    /** An earlier state `agent` brought back: what that changed is its own doing, and no news to it. */
+    restored: (
+      agent: StudioBoardAgent,
+      fileId: string,
+      document: StudioDocumentEnvelope,
+      changes: StudioBoardRunChanges,
+    ): void => {
+      const board = extractStudioBoardBodyFromEnvelope(document);
+      if (board === null) return;
+      const key = keyOf(agent, fileId);
+      const view = views.get(key) ?? emptyView();
+      if (changes.title !== null) view.title = document.title;
+      const changed = new Set(studioBoardRunItemIds(changes));
+      for (const item of board.items) {
+        if (changed.has(item.id)) view.items.set(item.id, studioBoardItemMark(item));
+      }
+      remember(key, view);
     },
 
     /** What an agent is told of its own change, once it is saved: the items it is about, as they are now. */
@@ -225,7 +272,8 @@ export const makeStudioBoardAgents = () => {
       const board = extractStudioBoardBodyFromEnvelope(document);
       if (board === null) return asText(document, {});
       const key = keyOf(agent, fileId);
-      const view = views.get(key) ?? new Map<string, string>();
+      const view = views.get(key) ?? emptyView();
+      view.title = document.title;
       const before = new Map(
         previous === null
           ? []
@@ -241,12 +289,12 @@ export const makeStudioBoardAgents = () => {
       const touched = new Set(changed);
       for (const item of board.items) {
         if (shown.has(item.id)) {
-          view.set(item.id, studioBoardItemMark(item));
+          view.items.set(item.id, studioBoardItemMark(item));
         } else if (touched.has(item.id)) {
           // Carried along by a frame, say: what someone did to it unseen stays unseen.
           const was = before.get(item.id);
-          const isKnown = was === undefined || view.get(item.id) === studioBoardItemMark(was);
-          if (isKnown) view.set(item.id, studioBoardItemMark(item));
+          const isKnown = was === undefined || view.items.get(item.id) === studioBoardItemMark(was);
+          if (isKnown) view.items.set(item.id, studioBoardItemMark(item));
         }
       }
       remember(key, view);

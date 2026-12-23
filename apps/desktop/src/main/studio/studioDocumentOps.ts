@@ -73,6 +73,7 @@ import type {
 import {
   carriesBoardFile,
   makeStudioBoardAgents,
+  newerBoardRefusal,
   outlinedBoardItems,
 } from "./studioBoardAgents.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
@@ -1689,6 +1690,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (Option.isNone(earlier) || earlier.value.kind !== base.kind) {
           return failDocOp("storage_error", "That point in this file's history does not read.");
         }
+        const newer = newerBoardRefusal(base) ?? newerBoardRefusal(earlier.value);
+        if (newer !== null) {
+          return newer;
+        }
         const checked = yield* validateAndAuthorize(
           scope,
           {
@@ -1725,6 +1730,10 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           base,
           ctx.runId ?? null,
         );
+        if (committed.ok) {
+          const changes = studioBoardRunChangesBetween(boardStateOf(base), boardStateOf(document));
+          boardAgents.restored(ctx, fileId, document, changes);
+        }
         return committed.ok
           ? {
               ok: true as const,

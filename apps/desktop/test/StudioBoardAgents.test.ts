@@ -480,6 +480,37 @@ describe("several at once on one whiteboard", () => {
     ),
   );
 
+  it.effect("refuses to rename over a name the person gave since, and says which", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const patch = (...ops: ReadonlyArray<unknown>) =>
+          agent.ask({ operation: "patch", expectedBaseVersionNumber: 1, ops });
+        yield* agent.read();
+        const { fileId } = desk;
+        const named = yield* desk.docOps.patchDocument(
+          { scope: scopeA },
+          { fileId, expectedBaseVersionNumber: 1, ops: [{ op: "set_title", title: "Mine" }] },
+        );
+        assert.isTrue(named.ok);
+        const body = { boardOps: [{ op: "set_text", item: "a", text: "x" }] };
+        const refused = refusalOf(
+          yield* patch({ op: "set_title", title: "Theirs" }, { op: "replace_body", body }),
+        );
+        assert.strictEqual(refused.error, "version_conflict");
+        assert.include(refused.message, 'the title changed since you read it. Now: "Mine"');
+        assert.strictEqual((yield* desk.board()).byId.get("a")!["text"], "Slow setup");
+        // Told the name, it may still choose another, and what it chose is no news to it.
+        assert.isTrue((yield* patch({ op: "set_title", title: "Theirs" })).ok);
+        assert.isTrue((yield* patch({ op: "set_title", title: "Theirs 2" })).ok);
+        yield* agent.finish();
+        assert.isTrue((yield* settle(desk, agent.runId, "discard")).ok);
+        const file = yield* desk.store.getLibraryFile(scopeA, fileId);
+        assert.strictEqual(file!.displayName, "Mine.board.json");
+      }),
+    ),
+  );
+
   it.effect("goes by the version alone when it does not know what the agent read", () =>
     atDesk(start, (desk) =>
       Effect.gen(function* () {
@@ -881,14 +912,47 @@ describe("keeping or taking back what a run changed", () => {
         );
         const later = yield* desk.board();
         const agent = yield* desk.startRun();
+        yield* agent.read();
         const listed = yield* agent.ask({ operation: "history_list" });
         if (!listed.ok || listed.operation !== "history_list") throw new Error("not listed");
         const { checkpointId } = listed.data.checkpoints.at(-1)!;
         assert.isTrue((yield* agent.ask({ operation: "history_restore", checkpointId })).ok);
         assert.deepStrictEqual((yield* desk.board()).items, start.items);
+        // What it brought back is no news to it.
+        assert.isTrue((yield* agent.patch([{ op: "set_text", item: "a", text: "Mine" }], 1)).ok);
         yield* agent.finish();
         assert.isTrue((yield* settle(desk, agent.runId, "discard")).ok);
         assert.deepStrictEqual(yield* desk.board(), later);
+      }),
+    ),
+  );
+
+  it.effect("brings back nothing over, or from, a version a newer app saved", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const mark = (isNewer: boolean) =>
+          desk.save((ydoc) => {
+            const meta = ydoc.getMap("whiteboard");
+            if (isNewer) meta.set("formatVersion.2", true);
+            else meta.delete("formatVersion.2");
+          });
+        const agent = yield* desk.startRun();
+        const checkpoints = Effect.gen(function* () {
+          const listed = yield* agent.ask({ operation: "history_list" });
+          if (!listed.ok || listed.operation !== "history_list") throw new Error("not listed");
+          return listed.data.checkpoints.map(({ checkpointId }) => checkpointId);
+        });
+        const restore = (checkpointId: string) =>
+          agent.ask({ operation: "history_restore", checkpointId });
+        yield* mark(true);
+        const over = yield* restore((yield* checkpoints).at(-1)!);
+        assert.strictEqual(refusalOf(over).error, "unsupported_format");
+        assert.strictEqual((yield* desk.board()).version, 2);
+        const newer = (yield* checkpoints)[0]!;
+        yield* mark(false);
+        yield* desk.save((ydoc) => moveWhiteboardItems(ydoc, ["a"], 5, 5));
+        assert.strictEqual(refusalOf(yield* restore(newer)).error, "unsupported_format");
+        assert.strictEqual((yield* desk.board()).version, 1);
       }),
     ),
   );
