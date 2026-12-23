@@ -54,7 +54,7 @@ import {
   type RecordLibraryCheckpointResult,
   type RecordTurnSnapshotInput,
 } from "./studioCheckpointOps.ts";
-import { makeBoardRunOps, type RecordBoardRunInput } from "./studioBoardRunOps.ts";
+import { type BoardRunRecord, type BoardRunWrite, makeBoardRunOps } from "./studioBoardRunOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
@@ -95,6 +95,8 @@ export type {
   AppendMessageChunkResult,
   AppendRunEventInput,
   AppendUserMessageInput,
+  BoardRunRecord,
+  BoardRunWrite,
   CommitLibraryFileWithVersionInput,
   CommitLibraryFileWithVersionResult,
   CreateApprovalInput,
@@ -109,7 +111,6 @@ export type {
   ListLibraryFilesOptions,
   MoveChatToProjectResult,
   RecordLibraryFileVersionInput,
-  RecordBoardRunInput,
   RecordCopiedFromInput,
   RecordPublishedCopyInput,
   RetireProviderSessionsFilter,
@@ -342,6 +343,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       dbPath,
       runOp,
       runSummaryOf: run.helpers.runSummaryOf,
+      writeBoardRunsInTx: boardRuns.helpers.writeBoardRunsInTx,
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });

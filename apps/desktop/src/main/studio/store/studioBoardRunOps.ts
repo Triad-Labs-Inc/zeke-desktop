@@ -1,10 +1,11 @@
 import {
   emptyStudioBoardRunChanges,
+  isEmptyStudioBoardRun,
   readStudioBoardRunChanges,
   type StudioBoardRunChanges,
   summarizeStudioBoardRunChanges,
 } from "@zeke/doc-format/studioBoardAgents";
-import { isTerminalRunStatus } from "@zeke/shared";
+import { isTerminalRunStatus, studioTerminalRunStatuses } from "@zeke/shared";
 import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
 import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
@@ -29,10 +30,23 @@ const studioMaxBoardRunWords = 200;
 /** The most files a run is said to have made. */
 const studioMaxBoardRunFiles = 5;
 
-export interface RecordBoardRunInput {
+/** What a run's row says once the board changed: written with the version that changed it, or not at all. */
+export type BoardRunWrite =
+  | {
+      /** The run whose change it is. */
+      readonly kind: "own";
+      readonly runId: string;
+      /** All it changed so far. */
+      readonly changes: StudioBoardRunChanges;
+      readonly shownIds: ReadonlyArray<string>;
+    }
+  /** Another run, whose changes someone made theirs. What it is said to have done stays. */
+  | { readonly kind: "beside"; readonly runId: string; readonly changes: StudioBoardRunChanges }
+  | { readonly kind: "settled"; readonly runId: string };
+
+export interface BoardRunRecord {
   readonly runId: string;
-  readonly fileId: string;
-  /** All the run changed so far; `null` when nothing of it is left. */
+  /** `null` when it does not read. */
   readonly changes: StudioBoardRunChanges | null;
   readonly shownIds: ReadonlyArray<string>;
 }
@@ -55,13 +69,14 @@ const isSummary = (value: unknown): value is StudioBoardRunSummary =>
 
 /**
  * A run's row is of use while no later run of its chat has begun. One that
- * was queued before this run ended says nothing about what this run did.
+ * was queued before this run ended says nothing about what this run did,
+ * and none does before it ended.
  */
 const isCurrentSql = `NOT EXISTS (
   SELECT 1 FROM runs later
    WHERE later.chat_id = r.chat_id
      AND later.started_at IS NOT NULL
-     AND later.created_at > COALESCE(r.finished_at, r.created_at)
+     AND later.created_at > r.finished_at
 )`;
 
 export const makeBoardRunOps = (deps: {
@@ -82,8 +97,11 @@ export const makeBoardRunOps = (deps: {
       updated_at = excluded.updated_at
   `);
   const deleteStmt = db.prepare("DELETE FROM board_run_changes WHERE run_id = ? AND file_id = ?");
-  const getStmt = db.prepare(
-    "SELECT changes_json FROM board_run_changes WHERE run_id = ? AND file_id = ?",
+  const besideStmt = db.prepare(
+    "UPDATE board_run_changes SET changes_json = ?, size_bytes = ? WHERE run_id = ? AND file_id = ?",
+  );
+  const recordsStmt = db.prepare(
+    "SELECT run_id, changes_json, shown_ids_json FROM board_run_changes WHERE file_id = ?",
   );
   const listStmt = db.prepare(`
     SELECT r.*, b.file_id AS board_file_id, b.summary_json, b.shown_ids_json,
@@ -116,9 +134,12 @@ export const makeBoardRunOps = (deps: {
         WHERE NOT ${isCurrentSql}
      )
   `);
-  const sizesStmt = db.prepare(
-    "SELECT run_id, file_id, size_bytes FROM board_run_changes ORDER BY updated_at DESC, rowid DESC",
-  );
+  const sizesStmt = db.prepare(`
+    SELECT b.run_id, b.file_id, b.size_bytes,
+           r.status IN (${studioTerminalRunStatuses.map((status) => `'${status}'`).join()}) AS has_ended
+      FROM board_run_changes b JOIN runs r ON r.run_id = b.run_id
+     ORDER BY b.updated_at DESC, b.rowid DESC
+  `);
 
   const askedOf = (row: Record<string, SQLOutputValue>): StudioBoardRun["asked"] => {
     if (row.asked_json === null) return null;
@@ -128,9 +149,15 @@ export const makeBoardRunOps = (deps: {
     return { words: words.slice(0, studioMaxBoardRunWords), job: job ?? null };
   };
 
+  const shownIdsOf = (json: SQLOutputValue | undefined): ReadonlyArray<string> => {
+    const shownIds = parseJson(readTextColumn(dbPath, json));
+    return Array.isArray(shownIds)
+      ? shownIds.filter((id): id is string => typeof id === "string")
+      : [];
+  };
+
   const fromRow = (row: Record<string, SQLOutputValue>): StudioBoardRun | null => {
     const summary = parseJson(readTextColumn(dbPath, row.summary_json));
-    const shownIds = parseJson(readTextColumn(dbPath, row.shown_ids_json));
     const run = decodeRunRow(dbPath, row);
     return isSummary(summary)
       ? {
@@ -149,9 +176,7 @@ export const makeBoardRunOps = (deps: {
               name: readTextColumn(dbPath, file.display_name),
             })),
           summary,
-          shownIds: Array.isArray(shownIds)
-            ? shownIds.filter((id): id is string => typeof id === "string")
-            : [],
+          shownIds: shownIdsOf(row.shown_ids_json),
         }
       : null;
   };
@@ -160,13 +185,16 @@ export const makeBoardRunOps = (deps: {
     pruneSettledStmt.run();
     let [count, bytes] = [0, 0];
     for (const row of sizesStmt.all()) {
-      count += 1;
-      bytes += Number(row.size_bytes);
-      // The newest always stays: it is the one being written.
-      const isOver = count > studioMaxBoardRunRecords || bytes > studioMaxBoardRunRecordBytes;
-      if (count > 1 && isOver) {
+      const size = Number(row.size_bytes);
+      const isOver =
+        count + 1 > studioMaxBoardRunRecords || bytes + size > studioMaxBoardRunRecordBytes;
+      // A run at work is stopped, and later taken back, by its row. The newest is the one being written.
+      if (isOver && count > 0 && Number(row.has_ended) === 1) {
         deleteStmt.run(readTextColumn(dbPath, row.run_id), readTextColumn(dbPath, row.file_id));
+        continue;
       }
+      count += 1;
+      bytes += size;
     }
   };
 
@@ -189,31 +217,47 @@ export const makeBoardRunOps = (deps: {
     prune();
   };
 
+  const writeInTx = (fileId: string, writes: ReadonlyArray<BoardRunWrite>): void => {
+    for (const each of writes) {
+      const { runId } = each;
+      if (each.kind === "settled") {
+        deleteStmt.run(runId, fileId);
+      } else if (each.kind === "beside") {
+        const json = JSON.stringify(each.changes);
+        besideStmt.run(json, Buffer.byteLength(json, "utf8"), runId, fileId);
+      } else if (!isEmptyStudioBoardRun(each.changes)) {
+        write(runId, fileId, each.changes, each.shownIds);
+      } else if (wasAskedStmt.get(runId, fileId) === undefined) {
+        deleteStmt.run(runId, fileId);
+      } else {
+        write(runId, fileId, emptyStudioBoardRunChanges, []);
+      }
+    }
+  };
+
   return {
     helpers: {
+      writeBoardRunsInTx: writeInTx,
       /** Counts a run just asked about a board as at work on it, before it changes anything. */
       joinBoardInTx: (runId: string, fileId: string): void =>
         write(runId, fileId, emptyStudioBoardRunChanges, []),
     },
     ops: {
-      recordBoardRun: ({ runId, fileId, changes, shownIds }: RecordBoardRunInput): void =>
-        runOp("record_board_run", () => {
-          assertNonEmptyId("run", "runId", runId);
+      writeBoardRuns: (fileId: string, writes: ReadonlyArray<BoardRunWrite>): void =>
+        runOp("write_board_runs", () => {
           assertNonEmptyId("library_file", "fileId", fileId);
-          inStudioTransaction(db, () => {
-            if (changes !== null) write(runId, fileId, changes, shownIds);
-            else if (wasAskedStmt.get(runId, fileId) === undefined) deleteStmt.run(runId, fileId);
-            else write(runId, fileId, emptyStudioBoardRunChanges, []);
-          });
+          for (const { runId } of writes) assertNonEmptyId("run", "runId", runId);
+          inStudioTransaction(db, () => writeInTx(fileId, writes));
         }),
-      getBoardRunChanges: (runId: string, fileId: string): StudioBoardRunChanges | null =>
-        runOp("get_board_run_changes", () => {
-          assertNonEmptyId("run", "runId", runId);
+      /** What each run changed on this board, the settled ones left out. */
+      listBoardRunRecords: (fileId: string): ReadonlyArray<BoardRunRecord> =>
+        runOp("list_board_run_records", () => {
           assertNonEmptyId("library_file", "fileId", fileId);
-          const row = getStmt.get(runId, fileId);
-          return row === undefined
-            ? null
-            : readStudioBoardRunChanges(parseJson(readTextColumn(dbPath, row.changes_json)));
+          return recordsStmt.all(fileId).map((row) => ({
+            runId: readTextColumn(dbPath, row.run_id),
+            changes: readStudioBoardRunChanges(parseJson(readTextColumn(dbPath, row.changes_json))),
+            shownIds: shownIdsOf(row.shown_ids_json),
+          }));
         }),
       /** The runs whose changes on this board are not settled, newest first. */
       listBoardRuns: (fileId: string): ReadonlyArray<StudioBoardRun> =>

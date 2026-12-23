@@ -87,11 +87,15 @@
   ([studioBoardAgents.ts](../../apps/desktop/src/main/studio/studioBoardAgents.ts)). A Space's board
   has no agent path.
 - **Keep or Discard goes by field, not by checkpoint:** `board_run_changes` holds what each run
-  wrote, field by field and before the save it belongs to, so Discard takes back that run alone and
-  leaves whatever anyone changed since
-  ([studioBoardRunChanges.ts](../../packages/doc-format/src/studioBoardRunChanges.ts)). Asking for
-  more in the same chat after a run ended keeps what it changed; a message that was already queued
-  says nothing about it, so both stay to settle.
+  did to each item as steps, before and after, and Discard walks them from last to first, field by
+  field, only while the board holds what the step left
+  ([studioBoardRunChanges.ts](../../packages/doc-format/src/studioBoardRunChanges.ts)). A value
+  cannot say who wrote it, so every save of the board also tells the other runs' rows what became
+  someone else's; the rows are written in the version's own transaction, never beside it. A row of
+  a run still at work is never dropped for room: Stop all goes by it. Bringing back a version or an
+  edit in another app only counts by the values it leaves. Asking for more in the same chat after a
+  run ended keeps what it changed; a message that was already queued says nothing about it, so both
+  stay to settle.
 - **A question from the whiteboard is an ordinary run:** its message keeps the person's words and,
   apart from them, which board and items they asked about; main writes the rest of the prompt when
   the run begins, from the board as it is then

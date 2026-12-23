@@ -7,10 +7,14 @@ export {
 } from "./studioBoardOps.ts";
 export {
   emptyStudioBoardRunChanges,
+  isEmptyStudioBoardRun,
   mergeStudioBoardRunChanges,
   readStudioBoardRunChanges,
   type StudioBoardRunChanges,
+  studioBoardRunChangesBeside,
   studioBoardRunChangesBetween,
+  studioBoardRunItemIds,
+  type StudioBoardState,
   summarizeStudioBoardRunChanges,
   takeBackStudioBoardRunChanges,
 } from "./studioBoardRunChanges.ts";

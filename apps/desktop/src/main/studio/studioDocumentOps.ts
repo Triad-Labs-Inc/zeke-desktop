@@ -43,7 +43,7 @@ import {
 import {
   emptyStudioBoardRunChanges,
   mergeStudioBoardRunChanges,
-  type StudioBoardRunChanges,
+  studioBoardRunChangesBeside,
   studioBoardRunChangesBetween,
   takeBackStudioBoardRunChanges,
 } from "@zeke/doc-format/studioBoardAgents";
@@ -65,6 +65,7 @@ import {
 } from "../../studio/fsHelpers.ts";
 import type { StudioSettleBoardRunResult } from "../../studioIpc.ts";
 import type {
+  BoardRunWrite,
   StudioLibraryCheckpoint,
   StudioStoreError,
   StudioStoreService,
@@ -580,7 +581,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       };
     });
 
-  const commitDocumentUnlocked = (args: {
+  interface CommitDocumentArgs {
     readonly scope: StudioScope;
     readonly fileId: string;
     readonly document: StudioDocumentEnvelope;
@@ -596,12 +597,14 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     readonly nextDisplayName?: string;
     readonly expectedLiveSha256?: string;
     readonly checkpointSummary: string;
-  }): Effect.Effect<
-    StudioDocumentOpResult<{
-      readonly file: StudioLibraryFile;
-      readonly version: StudioLibraryFileVersion;
-    }>
-  > =>
+    readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
+  }
+  type CommittedDocument = StudioDocumentOpResult<{
+    readonly file: StudioLibraryFile;
+    readonly version: StudioLibraryFileVersion;
+  }>;
+
+  const commitDocumentUnlocked = (args: CommitDocumentArgs): Effect.Effect<CommittedDocument> =>
     Effect.gen(function* () {
       const stagingDir = yield* directories
         .ensurePreviewsDir(args.scope)
@@ -647,6 +650,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         pruneMaxVersions: studioMaxLibraryVersions,
         checkpointSummary: args.checkpointSummary,
         rejectDeleted: true,
+        ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
         ...(args.expectedLiveSha256 !== undefined
           ? { expectedLiveSha256: args.expectedLiveSha256 }
           : {}),
@@ -713,56 +717,77 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       );
     });
 
+  /** What each run that is not settled changed on a whiteboard; `null` when that does not read. */
+  const boardRunRecords = (scope: StudioScope, fileId: string) =>
+    store.listBoardRunRecords(scope, fileId).pipe(
+      Effect.catch((error) => {
+        onStoreError?.(scope, error);
+        return Effect.succeed(null);
+      }),
+    );
+
   /**
-   * Commits an agent's change of a whiteboard with the record of what its
-   * run changed. The record goes first: after a crash in between it holds a
-   * change that is not on the board, which taking back passes over, and
-   * never the other way round.
+   * Commits a change of the whiteboard `base` with what the runs at work on
+   * it have to know of it: the run whose change it is, and all others whose
+   * changes it makes someone else's. `by` is that run, `null` for the person,
+   * or the run it takes back.
    */
-  const commitBoardRun = <Committed extends { readonly ok: boolean }>(
-    ctx: StudioDocumentExecutionContext,
-    fileId: string,
-    next: StudioDocumentEnvelope,
-    changes: StudioBoardRunChanges,
-    commit: Effect.Effect<Committed>,
-  ): Effect.Effect<Committed | StudioDocumentOpFailureWire> =>
+  const commitBoard = (
+    args: CommitDocumentArgs,
+    base: StudioDocumentEnvelope,
+    by: string | null | { readonly takenBack: string },
+  ): Effect.Effect<CommittedDocument> =>
     Effect.gen(function* () {
-      const { scope, runId } = ctx;
-      if (runId === undefined || runId === null) {
-        return yield* commit;
-      }
-      const shownIds = outlinedBoardItems(next, changes);
-      const record = (all: StudioBoardRunChanges) =>
-        store
-          .recordBoardRun(scope, {
-            runId,
-            fileId,
-            changes: all.items.length === 0 && all.title === null ? null : all,
-            shownIds,
-          })
-          .pipe(
-            Effect.as(true),
-            Effect.catch((error) => {
-              onStoreError?.(scope, error);
-              return Effect.succeed(false);
-            }),
-          );
-      const known = yield* store.getBoardRunChanges(scope, runId, fileId).pipe(
-        Effect.map((found) => found ?? emptyStudioBoardRunChanges),
-        Effect.catch((error) => {
-          onStoreError?.(scope, error);
-          return Effect.succeed(null);
-        }),
-      );
-      if (known === null || !(yield* record(mergeStudioBoardRunChanges(known, changes)))) {
+      const { scope, fileId, document } = args;
+      const ownId = typeof by === "string" ? by : null;
+      const takenBackId = typeof by === "object" ? (by?.takenBack ?? null) : null;
+      const records = yield* boardRunRecords(scope, fileId);
+      if (records === null && ownId !== null) {
         return failDocOp(
           "storage_error",
           "Could not note what changes on the whiteboard, so nothing was changed. Try again.",
         );
       }
-      const committed = yield* commit;
-      if (!committed.ok) {
-        yield* record(known);
+      if (ownId === null && (records ?? []).length === 0) {
+        return yield* commitDocumentUnlocked(args);
+      }
+      const known = new Map((records ?? []).map((record) => [record.runId, record]));
+      const changes = studioBoardRunChangesBetween(boardStateOf(base), boardStateOf(document));
+      const all =
+        ownId === null
+          ? emptyStudioBoardRunChanges
+          : mergeStudioBoardRunChanges(
+              known.get(ownId)?.changes ?? emptyStudioBoardRunChanges,
+              changes,
+            );
+      const boardRuns = [...known.values()].flatMap((record): ReadonlyArray<BoardRunWrite> => {
+        const { runId } = record;
+        if (runId === takenBackId) return [{ kind: "settled", runId }];
+        if (runId === ownId || record.changes === null) return [];
+        const theirs = by === null ? null : all;
+        const beside = studioBoardRunChangesBeside(record.changes, changes, theirs);
+        return [{ kind: "beside", runId, changes: beside }];
+      });
+      if (ownId !== null) {
+        const shownIds = outlinedBoardItems(document, changes);
+        boardRuns.push({ kind: "own", runId: ownId, changes: all, shownIds });
+      }
+      const committed = yield* commitDocumentUnlocked({ ...args, boardRuns });
+      if (!committed.ok && committed.error === "version_conflict") {
+        // Another app's save came in just after this version, and is the board now.
+        const before = boardRuns.map(({ kind, runId }): BoardRunWrite => {
+          const record = known.get(runId);
+          if (record === undefined || record.changes === null) return { kind: "settled", runId };
+          return kind === "beside"
+            ? { kind, runId, changes: record.changes }
+            : { kind: "own", runId, changes: record.changes, shownIds: record.shownIds };
+        });
+        yield* store.writeBoardRuns(scope, fileId, before).pipe(
+          Effect.catch((error) => {
+            onStoreError?.(scope, error);
+            return Effect.void;
+          }),
+        );
       }
       return committed;
     });
@@ -900,7 +925,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           if (!isContextActive(ctx)) {
             return failDocOp("storage_error", "Studio session or scope is no longer active.");
           }
-          const committed = yield* commitDocumentUnlocked({
+          const commitArgs = {
             scope: ctx.scope,
             fileId,
             document,
@@ -912,15 +937,17 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             runId: ctx.runId ?? null,
             chatId: ctx.chatId ?? null,
             checkpointSummary: ctx.caller === "agent" ? "Created by the agent" : "Created",
-          });
+          };
+          const empty = { ...document, body: emptyStudioBoardBody };
+          const committed = yield* isBoardByAgent
+            ? commitBoard(commitArgs, empty, ctx.runId ?? null)
+            : commitDocumentUnlocked(commitArgs);
           if (committed.ok && isBoardByAgent) {
             const changes = studioBoardRunChangesBetween(
-              boardStateOf({ ...document, body: emptyStudioBoardBody }),
+              boardStateOf(empty),
               boardStateOf(document),
             );
-            // The file's row is there only now; without a record the new board is just the person's.
             const { file, version } = committed.data;
-            yield* commitBoardRun(ctx, fileId, document, changes, Effect.succeed({ ok: true }));
             return {
               ok: true as const,
               data: {
@@ -1115,13 +1142,11 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               ? studioDocumentDisplayNameFor(nextDocument.title, nextDocument.kind)
               : undefined;
 
-          const boardChanges = isAgentBoard(ctx, nextDocument.kind)
-            ? studioBoardRunChangesBetween(boardStateOf(base), boardStateOf(nextDocument))
-            : null;
-          const commit = commitDocumentUnlocked({
+          const document = nextDocument;
+          const commitArgs = {
             scope: ctx.scope,
             fileId: targetFileId,
-            document: nextDocument,
+            document,
             canonicalJson: checked.canonicalJson,
             displayName: existingFile.displayName,
             ...(nextDisplayName !== undefined ? { nextDisplayName } : {}),
@@ -1134,14 +1159,15 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
               ctx.caller === "agent"
                 ? "Changed by the agent"
                 : `Edited in ${documentAppName[nextDocument.kind]}`,
-          });
-          const committed = yield* boardChanges === null
-            ? commit
-            : commitBoardRun(ctx, targetFileId, nextDocument, boardChanges, commit);
+          };
+          const isAgents = isAgentBoard(ctx, document.kind);
+          const committed = yield* document.kind === "whiteboard"
+            ? commitBoard(commitArgs, base, isAgents ? (ctx.runId ?? null) : null)
+            : commitDocumentUnlocked(commitArgs);
           if (!committed.ok) {
             return committed;
           }
-          if (boardChanges !== null) {
+          if (isAgents) {
             return {
               ok: true as const,
               data: {
@@ -1151,7 +1177,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
                   ctx,
                   targetFileId,
                   nextDocument,
-                  boardChanges,
+                  studioBoardRunChangesBetween(boardStateOf(base), boardStateOf(nextDocument)),
                   editedBoard?.ok === true ? editedBoard.ids : {},
                   base,
                 ),
@@ -1677,17 +1703,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           return checked;
         }
         const { document } = checked;
-        const changes = studioBoardRunChangesBetween(boardStateOf(base), boardStateOf(document));
         const nextDisplayName =
           document.title === base.title
             ? undefined
             : studioDocumentDisplayNameFor(document.title, document.kind);
-        const committed = yield* commitBoardRun(
-          ctx,
-          fileId,
-          document,
-          changes,
-          commitDocumentUnlocked({
+        const committed = yield* commitBoard(
+          {
             scope,
             fileId,
             document,
@@ -1700,7 +1721,9 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
             chatId: ctx.chatId ?? null,
             expectedLiveSha256: latest.sha256,
             checkpointSummary: "Changed by the agent",
-          }),
+          },
+          base,
+          ctx.runId ?? null,
         );
         return committed.ok
           ? {
@@ -1753,12 +1776,8 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           yield* forget;
           return { ok: true as const, data: { kept: 0 } };
         }
-        const changes = yield* store.getBoardRunChanges(scope, runId, fileId).pipe(
-          Effect.catch((error) => {
-            onStoreError?.(scope, error);
-            return Effect.succeed(null);
-          }),
-        );
+        const records = yield* boardRunRecords(scope, fileId);
+        const changes = records?.find((record) => record.runId === runId)?.changes ?? null;
         if (changes === null) {
           return notStored;
         }
@@ -1801,24 +1820,24 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           state.title === before.title
             ? undefined
             : studioDocumentDisplayNameFor(state.title, base.kind);
-        const committed = yield* commitDocumentUnlocked({
-          scope,
-          fileId,
-          document: checked.document,
-          canonicalJson: checked.canonicalJson,
-          displayName: file.displayName,
-          ...(nextDisplayName !== undefined ? { nextDisplayName } : {}),
-          relativePath: file.relativePath,
-          sourceChatId: file.sourceChatId,
-          runId: null,
-          expectedLiveSha256: latest.sha256,
-          checkpointSummary: "Took back the agent's changes",
-        });
-        if (!committed.ok) {
-          return committed;
-        }
-        yield* forget;
-        return { ok: true as const, data: { kept } };
+        const committed = yield* commitBoard(
+          {
+            scope,
+            fileId,
+            document: checked.document,
+            canonicalJson: checked.canonicalJson,
+            displayName: file.displayName,
+            ...(nextDisplayName !== undefined ? { nextDisplayName } : {}),
+            relativePath: file.relativePath,
+            sourceChatId: file.sourceChatId,
+            runId: null,
+            expectedLiveSha256: latest.sha256,
+            checkpointSummary: "Took back the agent's changes",
+          },
+          base,
+          { takenBack: runId },
+        );
+        return committed.ok ? { ok: true as const, data: { kept } } : committed;
       }),
     );
 

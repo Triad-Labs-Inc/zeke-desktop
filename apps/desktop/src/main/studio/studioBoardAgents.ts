@@ -3,6 +3,7 @@ import {
   outermostBoardItems,
   type StudioBoardRunChanges,
   studioBoardItemMark,
+  studioBoardRunItemIds,
   studioBoardText,
 } from "@zeke/doc-format/studioBoardAgents";
 import { emptyStudioBoardBody } from "@zeke/doc-format/whiteboardFile";
@@ -52,15 +53,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** The items of `document` the open board outlines for `changes`. */
 export const outlinedBoardItems = (
   document: StudioDocumentEnvelope,
-  { items }: StudioBoardRunChanges,
+  changes: StudioBoardRunChanges,
 ): ReadonlyArray<string> => {
   const board = extractStudioBoardBodyFromEnvelope(document);
   return board === null
     ? []
-    : outermostBoardItems(
-        board,
-        items.flatMap(({ id, kind }) => (kind === "deleted" ? [] : [id])),
-      ).slice(0, studioBoardRunShownItems);
+    : outermostBoardItems(board, studioBoardRunItemIds(changes)).slice(0, studioBoardRunShownItems);
 };
 
 /** The operations in `body`; a refusal for anything else an agent sent in their place. */
@@ -236,7 +234,7 @@ export const makeStudioBoardAgents = () => {
               item,
             ]),
       );
-      const changed = changes.items.flatMap(({ id, kind }) => (kind === "deleted" ? [] : [id]));
+      const changed = studioBoardRunItemIds(changes);
       const itemIds = changed.slice(0, studioMaxBoardItemsRead);
       const { text, shownIds } = studioBoardText(board, { title: document.title, itemIds });
       const shown = new Set(shownIds);

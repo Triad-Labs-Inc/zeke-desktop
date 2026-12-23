@@ -10,6 +10,7 @@ import {
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import type { BoardRunWrite } from "./studioBoardRunOps.ts";
 import {
   clampSqlLimit,
   decodeLibraryFileRow,
@@ -117,6 +118,8 @@ export interface CommitLibraryFileWithVersionInput {
   };
   /** See `RecordLibraryFileVersionInput.preserveExistingLatest`. */
   readonly preserveExistingLatest?: boolean;
+  /** Of a whiteboard: what the agent runs' rows say once this version is there. */
+  readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
 }
 
 export interface CommitLibraryFileWithVersionResult {
@@ -278,8 +281,9 @@ export const makeLibraryOps = (args: {
   readonly runSummaryOf: (
     runId: string,
   ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
+  readonly writeBoardRunsInTx: (fileId: string, writes: ReadonlyArray<BoardRunWrite>) => void;
 }) => {
-  const { db, dbPath, runOp, runSummaryOf } = args;
+  const { db, dbPath, runOp, runSummaryOf, writeBoardRunsInTx } = args;
 
   const selectChatTitleStmt = db.prepare("SELECT title, project_id FROM chats WHERE chat_id = ?");
   const selectActiveProjectStmt = db.prepare(
@@ -658,6 +662,7 @@ export const makeLibraryOps = (args: {
               : {}),
             ...(keepExistingHead ? { preserveExistingLatest: true } : {}),
           });
+          if (input.boardRuns !== undefined) writeBoardRunsInTx(upserted.fileId, input.boardRuns);
           const latestRow = selectFileByIdStmt.get(upserted.fileId);
           const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
           return { file, version };

@@ -29,11 +29,15 @@ import {
 } from "@zeke/shared/studioBoards";
 import { Effect } from "effect";
 import { randomUUID } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, vi } from "vitest";
-import { studioMaxBoardRunRecords } from "../src/main/studio/store/studioBoardRunOps.ts";
+import {
+  studioMaxBoardRunRecordBytes,
+  studioMaxBoardRunRecords,
+} from "../src/main/studio/store/studioBoardRunOps.ts";
 import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
+import { StudioStoreIOError } from "../src/main/studio/store/studioStoreErrors.ts";
 import type { StudioDocumentOpsService } from "../src/main/studio/studioDocumentOps.ts";
 import {
   isBoardPreviewUrl,
@@ -666,7 +670,10 @@ describe("keeping or taking back what a run changed", () => {
           (yield* runs).map(({ runId }) => runId),
           [third.runId],
         );
-        assert.isNull(yield* desk.store.getBoardRunChanges(scopeA, second.runId, desk.fileId));
+        assert.deepStrictEqual(
+          (yield* desk.store.listBoardRunRecords(scopeA, desk.fileId)).map(({ runId }) => runId),
+          [third.runId],
+        );
       }),
     ),
   );
@@ -676,20 +683,6 @@ describe("keeping or taking back what a run changed", () => {
       Effect.gen(function* () {
         const agent = yield* desk.startRun();
         yield* agent.patch(sort);
-        // A crash after noting a change and before saving it: the note is of nothing.
-        const changes = (yield* desk.store.getBoardRunChanges(scopeA, agent.runId, desk.fileId))!;
-        yield* desk.store.recordBoardRun(scopeA, {
-          runId: agent.runId,
-          fileId: desk.fileId,
-          shownIds: [],
-          changes: {
-            ...changes,
-            items: [
-              ...changes.items,
-              { id: "never", type: "sticky", kind: "added", before: {}, after: { type: "sticky" } },
-            ],
-          },
-        });
         yield* desk.store.closeScope(scopeA);
         yield* desk.store.openScope(scopeA);
         const [run] = yield* desk.store.listBoardRuns(scopeA, desk.fileId);
@@ -703,35 +696,164 @@ describe("keeping or taking back what a run changed", () => {
     ),
   );
 
-  it.effect(
-    "notes nothing for a patch that was not saved, and keeps a bounded number of runs",
-    () =>
-      atDesk(start, (desk) =>
-        Effect.gen(function* () {
-          const agent = yield* desk.startRun();
-          yield* agent.patch([{ op: "add_sticky", text: "x".repeat(20_000) }]);
-          assert.deepStrictEqual(yield* desk.store.listBoardRuns(scopeA, desk.fileId), []);
-          const changes = {
-            version: 1,
-            items: [],
-            assets: [],
-            title: { before: "a", after: "b" },
-          } as const;
-          for (let count = 0; count < studioMaxBoardRunRecords + 5; count += 1) {
-            const { runId } = yield* desk.startRun();
-            yield* desk.store.recordBoardRun(scopeA, {
-              runId,
+  it.effect("notes a change with the version that has it, or not at all", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const other = yield* desk.startRun();
+        yield* agent.patch([{ op: "set_text", item: "a", text: "First" }]);
+        yield* other.patch([{ op: "set_text", item: "b", text: "Other" }]);
+        const noted = yield* desk.store.listBoardRunRecords(scopeA, desk.fileId);
+        const shown = yield* desk.store.listBoardRuns(scopeA, desk.fileId);
+        const directories = yield* StudioDirectories;
+        const patchWith = (commit: StudioStoreService["commitLibraryFileWithVersion"]) =>
+          makeTestDocumentOps(
+            { ...desk.store, commitLibraryFileWithVersion: commit },
+            directories,
+          ).execute(
+            { scope: scopeA, chatId: agent.chatId, runId: agent.runId, caller: "agent" },
+            {
+              operation: "patch",
               fileId: desk.fileId,
-              changes,
-              shownIds: [],
-            });
-          }
-          assert.strictEqual(
-            (yield* desk.store.listBoardRuns(scopeA, desk.fileId)).length,
-            studioMaxBoardRunRecords,
+              expectedBaseVersionNumber: 3,
+              ops: [
+                {
+                  op: "replace_body",
+                  body: { boardOps: [{ op: "set_text", item: "a", text: "Second" }] },
+                },
+              ],
+            },
           );
-        }),
-      ),
+        const unsaved = yield* patchWith(() =>
+          Effect.fail(new StudioStoreIOError({ dbPath: "studio.sqlite", operation: "commit" })),
+        );
+        assert.strictEqual(refusalOf(unsaved).error, "storage_error");
+        assert.sameDeepMembers(
+          [...(yield* desk.store.listBoardRunRecords(scopeA, desk.fileId))],
+          [...noted],
+        );
+        // Another app saves the file right after the version is noted, and before it is there.
+        let hasSaved = false;
+        const overtaken = yield* patchWith((scope, input) =>
+          desk.store.commitLibraryFileWithVersion(scope, input).pipe(
+            Effect.tap(({ file }) =>
+              Effect.sync(() => {
+                if (hasSaved) return;
+                hasSaved = true;
+                const live = path.join(directories.scopeDir(scope), file.storagePath);
+                writeFileSync(live, readFileSync(live, "utf8").replace("Price?", "Cost?"));
+              }),
+            ),
+          ),
+        );
+        assert.strictEqual(refusalOf(overtaken).error, "version_conflict");
+        assert.sameDeepMembers(
+          [...(yield* desk.store.listBoardRunRecords(scopeA, desk.fileId))],
+          [...noted],
+        );
+        assert.deepStrictEqual(
+          (yield* desk.store.listBoardRuns(scopeA, desk.fileId)).map(({ shownIds }) => shownIds),
+          shown.map(({ shownIds }) => shownIds),
+        );
+        yield* agent.finish();
+        assert.deepStrictEqual(yield* settle(desk, agent.runId, "discard"), {
+          ok: true,
+          data: { kept: 0 },
+        });
+        const { byId } = yield* desk.board();
+        assert.strictEqual(byId.get("a")!["text"], "Slow setup");
+        assert.strictEqual(byId.get("b")!["text"], "Other");
+        assert.strictEqual(byId.get("c")!["text"], "Cost?");
+      }),
+    ),
+  );
+
+  it.effect("leaves the person's what they did to the same items in between", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const n = idsOf(yield* agent.patch([{ op: "add_sticky", id: "n", text: "Agent" }]))["n"]!;
+        yield* desk.save((ydoc) => writeWhiteboardText(whiteboardItemText(ydoc, n)!, "Person"));
+        yield* agent.read();
+        yield* agent.patch([{ op: "delete", items: [n, "b"] }]);
+        yield* desk.save((ydoc) => addWhiteboardItems(ydoc, [sticky("b", "Empty alone", 200)]));
+        yield* desk.save((ydoc) => deleteWhiteboardItems(ydoc, ["b"]));
+        yield* agent.finish();
+        assert.deepStrictEqual(yield* settle(desk, agent.runId, "discard"), {
+          ok: true,
+          data: { kept: 1 },
+        });
+        const { byId } = yield* desk.board();
+        assert.strictEqual(byId.get(n)!["text"], "Person");
+        assert.isFalse(byId.has("b"));
+      }),
+    ),
+  );
+
+  it.effect("notes nothing for a patch that was not saved", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        yield* agent.patch([{ op: "add_sticky", text: "x".repeat(20_000) }]);
+        assert.deepStrictEqual(yield* desk.store.listBoardRuns(scopeA, desk.fileId), []);
+      }),
+    ),
+  );
+
+  it.effect("keeps a bounded number of runs, and every one at work", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const listed = desk.store
+          .listBoardRuns(scopeA, desk.fileId)
+          .pipe(Effect.map((runs) => runs.map(({ runId }) => runId)));
+        const note = ({ runId }: Agent, title = "a") =>
+          desk.store.writeBoardRuns(scopeA, desk.fileId, [
+            {
+              kind: "own",
+              runId,
+              shownIds: [],
+              changes: {
+                version: 1,
+                items: [],
+                assets: [],
+                title: {
+                  steps: [{ kind: "changed", before: { title }, after: { title: "b" } }],
+                  stays: false,
+                },
+              },
+            },
+          ]);
+        const atWork = yield* desk.startRun();
+        yield* note(atWork);
+        const ended: Array<string> = [];
+        for (let count = 0; count < studioMaxBoardRunRecords + 5; count += 1) {
+          const agent = yield* desk.startRun();
+          yield* agent.finish();
+          yield* note(agent);
+          ended.unshift(agent.runId);
+        }
+        assert.sameMembers(
+          [...(yield* listed)],
+          [...ended.slice(0, studioMaxBoardRunRecords), atWork.runId],
+        );
+        // One too large to keep takes no other's place.
+        const large = "x".repeat(studioMaxBoardRunRecordBytes * 0.6);
+        const [first, second, third] = [
+          yield* desk.startRun(),
+          yield* desk.startRun(),
+          yield* desk.startRun(),
+        ];
+        for (const agent of [first, second, third]) yield* agent.finish();
+        yield* note(first, large);
+        yield* note(second, large);
+        yield* note(third);
+        const left = yield* listed;
+        assert.notInclude(left, first.runId);
+        for (const runId of [second.runId, third.runId, ended[0]!, atWork.runId]) {
+          assert.include(left, runId);
+        }
+      }),
+    ),
   );
 
   it.effect("never writes to a board a newer app saved, for an agent or a Discard", () =>

@@ -17,7 +17,7 @@ import {
   studioMaxFileBytes,
 } from "../../studio/fsHelpers.ts";
 import { assertContainedPath, StudioPathContainmentError } from "../../studio/pathContainment.ts";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type { BoardRunWrite, StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { StudioNotFoundError } from "./store/studioStoreErrors.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import {
@@ -342,6 +342,8 @@ export interface PromoteFileVersionArgs {
    * instead of overwriting the external edit.
    */
   readonly expectedLiveSha256?: string;
+  /** Of a whiteboard: the agent runs' rows, saved in the version's own transaction. */
+  readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
   /** When true, refuse saving into a soft-deleted file so concurrent deletes stay deleted. */
   readonly rejectDeleted?: boolean;
   readonly fileLock?: StudioLibraryFileLock;
@@ -804,6 +806,7 @@ export const promoteFileVersionToLibrary = (
           pinned: versionNumber === 1,
         },
         ...(preserveExistingLatest ? { preserveExistingLatest: true } : {}),
+        ...(args.boardRuns !== undefined ? { boardRuns: args.boardRuns } : {}),
       });
       committed = true;
       args.onCommitted?.();
