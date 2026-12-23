@@ -1,6 +1,15 @@
+import { OpenCode, type OpenCodeClient, type Permission } from "@opencode/client/effect";
+import { OpenCodeEvent } from "@opencode/protocol/groups/event";
+import { Mcp } from "@opencode/schema/mcp";
 import type { RunnerModelInfo, StudioActivityItem, StudioReasoningEffort } from "@zeke/shared";
 import { studioReasoningEfforts } from "@zeke/shared/studioState";
+import { Cause, Duration, Effect, Exit, Predicate, Result, Schema } from "effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { randomBytes } from "node:crypto";
+import path from "node:path";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
 import {
@@ -10,6 +19,7 @@ import {
   firstSingleLine,
   isRecord,
 } from "./adapterUtils.ts";
+import { studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   finalizeModels,
   normalizeDiscoveredEffort,
@@ -23,29 +33,62 @@ import {
   type OpenCodePermissionRequestPayload,
   parseLoopbackOpenCodeServerUrl,
 } from "./opencodeProtocol.ts";
+import type { StudioDocumentMcpHttpServerHandle } from "./studioDocumentMcpHttp.ts";
 
 /**
- * OpenCode 2.x loopback HTTP + SSE protocol helpers (`/api/info`, `/api/model`,
- * `/api/provider`, `/api/session`, `/api/event`, `/api/session/:id/prompt`,
- * `/api/session/:id/interrupt`, and `/api/session/:id/permission/request/:reqId/reply`).
+ * OpenCode 2.x Effect SDK client, schema-validated SSE stream parser,
+ * catalog loader, permission ruleset builder, and dynamic MCP wiring.
  *
  * Security invariants:
  * - Supplies a fresh 256-bit `OPENCODE_PASSWORD` and explicitly strips any
  *   inherited 1.x `OPENCODE_SERVER_PASSWORD`.
- * - Verifies `GET /api/info` returns JSON `{ version, pid }` (rejecting 1.x's
- *   `text/html` SPA fallback).
- * - Normalizes `permission.requested` events into Zeke's shared
- *   `evaluateOpenCodePermissionRequest` so `protectedRoots` and `readOnlyRoots`
- *   remain enforced across all permission tiers, replying strictly `"once"` or
- *   `"reject"`.
+ * - Refuses non-loopback server URLs before attaching HTTP Basic auth.
+ * - Verifies `GET /api/info` via `@opencode/client`'s typed `server.info()`
+ *   (rejecting 1.x's `text/html` SPA fallback).
+ * - Routes all mutating/command/external actions through `"ask"` using the
+ *   v2 `{ action, resource, effect }` schema (`shell`, `edit`, `external_directory`)
+ *   and mediates `permission.asked` events via Zeke's shared
+ *   `evaluateOpenCodePermissionRequest`, replying strictly `"once"` or `"reject"`
+ *   (always with a non-empty rejection message so OpenCode lets the turn recover).
+ * - Enforces a strict 4 MiB per-event SSE cap and a heartbeat silence timeout.
  */
 
 const maxStartupOutputChars = 64 * 1024;
+const loopbackHostnames = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+
+/** OpenCode 2 sends `: heartbeat` every 10–15s; longer silence indicates a wedged stream. */
+export const defaultOpenCode2SilentStreamTimeoutMillis = 45_000;
+
+export class OpenCode2SilentStreamError extends Error {
+  constructor() {
+    super("OpenCode 2.x event stream stopped responding.");
+    this.name = "OpenCode2SilentStreamError";
+  }
+}
+
+export class OpenCode2TimeoutError extends Schema.TaggedError<OpenCode2TimeoutError>()(
+  "OpenCode2TimeoutError",
+  {
+    message: Schema.String,
+  },
+) {}
 
 export interface OpenCode2Info {
   readonly version: string;
   readonly pid: number;
 }
+
+/** Ensures a URL targets loopback before sending HTTP Basic credentials. */
+export const assertLoopbackOpenCode2Url = (rawUrl: string): string => {
+  const parsed = new URL(rawUrl);
+  if (
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    !loopbackHostnames.has(parsed.hostname.toLowerCase())
+  ) {
+    throw new Error("Refused non-loopback OpenCode 2.x server URL.");
+  }
+  return parsed.origin;
+};
 
 /** Builds the child env additions for an OpenCode 2.x server (`OPENCODE_PASSWORD`, never 1.x key). */
 export const buildOpenCode2Env = (options: {
@@ -67,75 +110,195 @@ export const buildOpenCode2Env = (options: {
   return extra;
 };
 
-/** Performs a JSON HTTP request against an OpenCode 2.x loopback server. */
-export const fetchOpenCode2Json = async (options: {
-  readonly baseUrl: string;
-  readonly pathname: string;
-  readonly method?: "GET" | "POST";
-  readonly password: string;
-  readonly body?: unknown;
-  readonly signal?: AbortSignal;
-  readonly timeoutMillis?: number;
-}): Promise<{
-  readonly ok: boolean;
-  readonly status: number;
-  readonly contentType: string;
-  readonly data: unknown;
-}> => {
-  const headers: Record<string, string> = {
-    Authorization: buildOpenCodeBasicAuth(options.password),
-    Accept: "application/json",
-  };
-  if (options.body !== undefined) {
-    headers["Content-Type"] = "application/json";
+/**
+ * Builds OpenCode 2.x's session permission ruleset (`{ action, resource, effect }`).
+ *
+ * OpenCode 2 renames `bash` -> `shell` and uses `{ action, resource, effect }`
+ * instead of 1.x's `{ permission, pattern, action }`. Both `shell`/`bash` and
+ * `edit`/`write` are included as `"ask"` so Zeke's runner mediates all writes
+ * and shell commands fail-closed across OpenCode 2 minor versions.
+ */
+export const buildOpenCode2PermissionRuleset = (options: {
+  readonly studioDocumentMcpActive: boolean;
+}): Permission.Ruleset => {
+  const rules: Array<Permission.Rule> = [
+    { action: "*", resource: "*", effect: "ask" },
+    { action: "read", resource: "*", effect: "allow" },
+    { action: "glob", resource: "*", effect: "allow" },
+    { action: "grep", resource: "*", effect: "allow" },
+    { action: "list", resource: "*", effect: "allow" },
+    { action: "todowrite", resource: "*", effect: "allow" },
+    { action: "todoread", resource: "*", effect: "allow" },
+    { action: "read", resource: "*.env", effect: "ask" },
+    { action: "read", resource: "*.env.*", effect: "ask" },
+    { action: "read", resource: "*.env.example", effect: "allow" },
+    { action: "edit", resource: "*", effect: "ask" },
+    { action: "write", resource: "*", effect: "ask" },
+    { action: "shell", resource: "*", effect: "ask" },
+    { action: "bash", resource: "*", effect: "ask" },
+    { action: "external_directory", resource: "*", effect: "ask" },
+  ];
+  if (options.studioDocumentMcpActive) {
+    rules.push({
+      action: `${studioDocumentMcpServerName}_*`,
+      resource: "*",
+      effect: "allow",
+    });
   }
-  const timeoutSignal = AbortSignal.timeout(options.timeoutMillis ?? 15_000);
-  const combinedSignal =
-    options.signal !== undefined ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
-  const response = await fetch(`${options.baseUrl}${options.pathname}`, {
-    method: options.method ?? "GET",
-    headers,
-    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-    signal: combinedSignal,
-  });
-  const contentType = response.headers.get("content-type") ?? "";
-  const text = await response.text();
-  let data: unknown = null;
-  if (text.length > 0) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = text;
-    }
-  }
-  return { ok: response.ok, status: response.status, contentType, data };
+  return rules;
 };
 
-/** Verifies `/api/info` returns JSON `{ version: string, pid: number }`. */
+/** Creates a typed `@opencode/client/effect` client bound to a verified loopback server. */
+export const createOpenCode2Client = async (options: {
+  readonly baseUrl: string;
+  readonly password: string;
+  readonly requestTimeoutMillis?: number;
+}): Promise<OpenCodeClient> => {
+  const safeBaseUrl = assertLoopbackOpenCode2Url(options.baseUrl);
+  const authorization = buildOpenCodeBasicAuth(options.password);
+  const timeoutMillis = options.requestTimeoutMillis ?? 20_000;
+
+  return await Effect.runPromise(
+    Effect.gen(function* () {
+      const baseClient = yield* HttpClient.HttpClient;
+      const configured = HttpClient.mapRequest(baseClient, (request) =>
+        HttpClientRequest.setHeader(request, "authorization", authorization),
+      ).pipe(HttpClient.timeout(Duration.millis(timeoutMillis)));
+      return yield* OpenCode.make({ baseUrl: safeBaseUrl }).pipe(
+        Effect.provideService(HttpClient.HttpClient, configured),
+      );
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
+  );
+};
+
+/** Runs an Effect from `@opencode/client` with an `AbortSignal` and bounded timeout. */
+export const runOpenCode2Effect = async <A, E>(
+  effect: Effect.Effect<A, E>,
+  options?: { readonly signal?: AbortSignal; readonly timeoutMillis?: number },
+): Promise<A> => {
+  const bounded =
+    options?.timeoutMillis !== undefined
+      ? effect.pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.millis(options.timeoutMillis),
+            orElse: () =>
+              Effect.fail(
+                new OpenCode2TimeoutError({ message: "OpenCode 2.x request timed out." }),
+              ),
+          }),
+        )
+      : effect;
+  const exit = await Effect.runPromiseExit(
+    bounded,
+    options?.signal !== undefined ? { signal: options.signal } : undefined,
+  );
+  if (Exit.isSuccess(exit)) {
+    return exit.value;
+  }
+  if (Cause.hasInterruptsOnly(exit.cause)) {
+    throw new Error("opencode_aborted");
+  }
+  const failure = Cause.squash(exit.cause);
+  throw failure instanceof Error ? failure : new Error(formatOpenCode2Error(failure));
+};
+
+const extractHttpClientError = (error: unknown): HttpClientError.HttpClientError | undefined => {
+  if (HttpClientError.isHttpClientError(error)) {
+    return error;
+  }
+  if (isRecord(error) && Predicate.isTagged(error, "ClientError")) {
+    const innerCause: unknown = Reflect.get(error, "cause");
+    if (HttpClientError.isHttpClientError(innerCause)) {
+      return innerCause;
+    }
+  }
+  return undefined;
+};
+
+const readTaggedErrorName = (error: unknown): string | null => {
+  if (!isRecord(error)) {
+    return null;
+  }
+  const tag: unknown = Reflect.get(error, "_tag");
+  return typeof tag === "string" && tag.trim().length > 0 ? tag.trim() : null;
+};
+
+/** Extracts safe, actionable detail from `@opencode/client` / `@opencode/protocol` errors. */
+export const formatOpenCode2Error = (
+  error: unknown,
+  fallback = "OpenCode 2.x request failed.",
+): string => {
+  const httpErr = extractHttpClientError(error);
+  if (httpErr !== undefined) {
+    if (Predicate.isTagged(httpErr.reason, "TransportError")) {
+      return "Could not reach the OpenCode 2.x server.";
+    }
+    const status = httpErr.response?.status;
+    if (status === 401) {
+      return "OpenCode 2.x server rejected authentication (401).";
+    }
+    if (status !== undefined) {
+      return `OpenCode 2.x server returned HTTP ${status}.`;
+    }
+  }
+  if (isRecord(error)) {
+    const tag = readTaggedErrorName(error);
+    if (tag === "ClientError" && error.cause !== undefined && error.cause !== error) {
+      return formatOpenCode2Error(error.cause, fallback);
+    }
+    const rawMessage = error.message;
+    if (typeof rawMessage === "string" && rawMessage.trim().length > 0) {
+      const cleaned = sanitizeModelText(rawMessage, 320);
+      if (cleaned !== null) {
+        return cleaned;
+      }
+    }
+    if (tag !== null) {
+      return `OpenCode 2.x error (${tag}).`;
+    }
+  }
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return sanitizeModelText(error.message, 320) ?? fallback;
+  }
+  return fallback;
+};
+
+/** Checks whether an OpenCode 2.x error is a cold-start plugin activation 503. */
+export const isOpenCode2ActivatingPluginsError = (error: unknown): boolean =>
+  readTaggedErrorName(error) === "ServiceUnavailableError" &&
+  isRecord(error) &&
+  error.service === "plugin";
+
+/** Verifies `/api/info` returns a valid OpenCode 2.x `ServerInfo` payload (rejecting 1.x HTML). */
 export const verifyOpenCode2Info = async (options: {
   readonly baseUrl: string;
   readonly password: string;
+  readonly client?: OpenCodeClient;
   readonly signal?: AbortSignal;
   readonly timeoutMillis?: number;
 }): Promise<OpenCode2Info | null> => {
-  const resp = await fetchOpenCode2Json({
-    baseUrl: options.baseUrl,
-    pathname: "/api/info",
-    password: options.password,
-    ...(options.signal !== undefined ? { signal: options.signal } : {}),
-    ...(options.timeoutMillis !== undefined ? { timeoutMillis: options.timeoutMillis } : {}),
-  });
-  const mediaType = resp.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
-  if (!resp.ok || mediaType !== "application/json" || !isRecord(resp.data)) {
+  try {
+    const client =
+      options.client ??
+      (await createOpenCode2Client({
+        baseUrl: options.baseUrl,
+        password: options.password,
+        ...(options.timeoutMillis !== undefined
+          ? { requestTimeoutMillis: options.timeoutMillis }
+          : {}),
+      }));
+    const info = await runOpenCode2Effect(client.server.info(), {
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      ...(options.timeoutMillis !== undefined ? { timeoutMillis: options.timeoutMillis } : {}),
+    });
+    const version = info.version.trim();
+    if (version.length === 0 || !Number.isInteger(info.pid) || info.pid < 0) {
+      return null;
+    }
+    return { version, pid: info.pid };
+  } catch {
     return null;
   }
-  const version = typeof resp.data.version === "string" ? resp.data.version.trim() : "";
-  const pid =
-    typeof resp.data.pid === "number" && Number.isInteger(resp.data.pid) ? resp.data.pid : -1;
-  if (version.length === 0 || pid <= 0) {
-    return null;
-  }
-  return { version, pid };
 };
 
 const extractV2VariantIds = (rawVariants: unknown): ReadonlyArray<string> => {
@@ -285,7 +448,76 @@ export const parseOpenCode2Catalog = (
   };
 };
 
-/** Probes a short-lived loopback OpenCode 2.x server for `/api/info` + `/api/model` catalog. */
+const sleepWithAbort = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("opencode_aborted"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref();
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("opencode_aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+/**
+ * Loads the OpenCode 2.x model/provider/default catalog via `@opencode/client`,
+ * retrying cold-start `ServiceUnavailableError` (plugin activation) within the budget.
+ */
+export const loadOpenCode2Inventory = async (
+  client: OpenCodeClient,
+  options: {
+    readonly directory?: string;
+    readonly timeoutMillis: number;
+    readonly signal?: AbortSignal;
+  },
+): Promise<OpenCodeDiscoveredInventory | null> => {
+  const deadline = Date.now() + options.timeoutMillis;
+  const remaining = () => Math.max(250, deadline - Date.now());
+  const locationQuery =
+    options.directory !== undefined ? { location: { directory: options.directory } } : undefined;
+
+  let modelsPayload: unknown = null;
+  for (;;) {
+    try {
+      modelsPayload = await runOpenCode2Effect(client.model.list(locationQuery), {
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        timeoutMillis: remaining(),
+      });
+      break;
+    } catch (error) {
+      if (
+        options.signal?.aborted ||
+        !isOpenCode2ActivatingPluginsError(error) ||
+        Date.now() + 500 >= deadline
+      ) {
+        return null;
+      }
+      await sleepWithAbort(500, options.signal).catch(() => undefined);
+    }
+  }
+
+  const [providersPayload, defaultPayload] = await Promise.all([
+    runOpenCode2Effect(client.provider.list(locationQuery), {
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      timeoutMillis: Math.min(3_000, remaining()),
+    }).catch(() => undefined),
+    runOpenCode2Effect(client.model.default(locationQuery), {
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      timeoutMillis: Math.min(1_500, remaining()),
+    }).catch(() => undefined),
+  ]);
+
+  return parseOpenCode2Catalog(modelsPayload, providersPayload, defaultPayload);
+};
+
+/** Probes a short-lived loopback OpenCode 2.x server via `@opencode/client`. */
 export const probeOpenCode2Inventory = async (options: {
   readonly binaryPath: string;
   readonly env: NodeJS.ProcessEnv;
@@ -343,40 +575,22 @@ export const probeOpenCode2Inventory = async (options: {
       return null;
     }
 
-    const info = await verifyOpenCode2Info({ baseUrl, password, timeoutMillis: remaining() });
+    const client = await createOpenCode2Client({
+      baseUrl,
+      password,
+      requestTimeoutMillis: remaining(),
+    });
+    const info = await verifyOpenCode2Info({
+      baseUrl,
+      password,
+      client,
+      timeoutMillis: remaining(),
+    });
     if (info === null) {
       return null;
     }
 
-    const [modelsResp, providersResp, defaultResp] = await Promise.all([
-      fetchOpenCode2Json({
-        baseUrl,
-        pathname: "/api/model",
-        password,
-        timeoutMillis: remaining(),
-      }),
-      fetchOpenCode2Json({
-        baseUrl,
-        pathname: "/api/provider",
-        password,
-        timeoutMillis: Math.min(3_000, remaining()),
-      }).catch(() => null),
-      fetchOpenCode2Json({
-        baseUrl,
-        pathname: "/api/model/default",
-        password,
-        timeoutMillis: Math.min(1_500, remaining()),
-      }).catch(() => null),
-    ]);
-
-    if (!modelsResp.ok) {
-      return null;
-    }
-    return parseOpenCode2Catalog(
-      modelsResp.data,
-      providersResp?.ok ? providersResp.data : undefined,
-      defaultResp?.ok ? defaultResp.data : undefined,
-    );
+    return await loadOpenCode2Inventory(client, { timeoutMillis: remaining() });
   } catch {
     return null;
   } finally {
@@ -384,25 +598,136 @@ export const probeOpenCode2Inventory = async (options: {
   }
 };
 
+/**
+ * Registers and connects Studio's ephemeral loopback Document MCP server for a
+ * directory on an OpenCode 2.x server via `mcp.add` + `mcp.connect` (`oauth: false`).
+ * Returns a best-effort cleanup callback (`mcp.remove`).
+ */
+export const attachOpenCode2DocumentMcp = async (options: {
+  readonly client: OpenCodeClient;
+  readonly directory: string;
+  readonly docMcpServer: StudioDocumentMcpHttpServerHandle;
+  readonly signal: AbortSignal;
+  readonly timeoutMillis: number;
+}): Promise<() => Promise<void>> => {
+  const location = { directory: path.resolve(options.directory) };
+  const server = studioDocumentMcpServerName;
+  const config = new Mcp.RemoteConfig({
+    type: "remote",
+    url: options.docMcpServer.url,
+    headers: { Authorization: `Bearer ${options.docMcpServer.token}` },
+    oauth: false,
+    disabled: true,
+  });
+
+  const remove = async () => {
+    await runOpenCode2Effect(options.client.mcp.remove({ server, location }), {
+      timeoutMillis: 3_000,
+    }).catch(() => undefined);
+  };
+
+  try {
+    await runOpenCode2Effect(options.client.mcp.add({ server, location, config }), {
+      signal: options.signal,
+      timeoutMillis: options.timeoutMillis,
+    });
+  } catch (error) {
+    // If aborted while `mcp.add` was already accepted by the server, clean up best-effort.
+    if (options.signal.aborted) {
+      await remove();
+    }
+    throw error;
+  }
+
+  // Connect with a bounded timeout so a flaky MCP startup cannot wedge a turn.
+  await runOpenCode2Effect(options.client.mcp.connect({ server, location }), {
+    signal: options.signal,
+    timeoutMillis: Math.min(10_000, options.timeoutMillis),
+  }).catch(() => undefined);
+
+  return remove;
+};
+
 export interface OpenCode2SseEvent {
   readonly type: string;
   readonly data: Record<string, unknown>;
 }
 
-/** Consumes an OpenCode 2.x `/api/event` SSE stream with a strict 4 MiB per-event cap. */
+const decodeProtocolEvent = Schema.decodeUnknownResult(Schema.fromJsonString(OpenCodeEvent));
+
+const parseOpenCode2EventFrame = (payloadText: string): OpenCode2SseEvent | null => {
+  const decoded = decodeProtocolEvent(payloadText);
+  if (Result.isSuccess(decoded)) {
+    const evt = decoded.success;
+    const rawData: unknown = evt.data;
+    return {
+      type: evt.type,
+      data: isRecord(rawData) ? rawData : {},
+    };
+  }
+  // Forward-compatibility fallback: if a newer OpenCode 2 server adds fields or new
+  // event variants that fail strict schema decoding, still decode the envelope so
+  // lifecycle terminals (`session.execution.*`) and prompts never hang.
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payloadText);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || typeof parsed.type !== "string") {
+    return null;
+  }
+  const data = isRecord(parsed.data)
+    ? parsed.data
+    : isRecord(parsed.properties)
+      ? parsed.properties
+      : {};
+  return { type: parsed.type, data };
+};
+
+/**
+ * Consumes an OpenCode 2.x `/api/event` SSE stream with:
+ * - `@opencode/protocol`'s `OpenCodeEvent` schema decoding + forward-compatible fallback
+ * - A strict 4 MiB per-event cap (`maxOpenCodeSseEventBytes`)
+ * - A heartbeat silence timeout (`silentTimeoutMillis`, default 45s)
+ */
 export const consumeOpenCode2SseStream = async (options: {
   readonly body: ReadableStream<Uint8Array>;
   readonly signal: AbortSignal;
   readonly onEvent: (event: OpenCode2SseEvent) => void;
   readonly maxEventBytes?: number;
+  readonly silentTimeoutMillis?: number;
 }): Promise<void> => {
   const maxBytes = options.maxEventBytes ?? maxOpenCodeSseEventBytes;
+  const silentTimeoutMillis =
+    options.silentTimeoutMillis ?? defaultOpenCode2SilentStreamTimeoutMillis;
   const reader = options.body.getReader();
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let dataLines: Array<string> = [];
   let eventBytes = 0;
   let droppingEvent = false;
+  let timedOutSilent = false;
+  let silenceTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearSilenceTimer = () => {
+    if (silenceTimer !== undefined) {
+      clearTimeout(silenceTimer);
+      silenceTimer = undefined;
+    }
+  };
+
+  const resetSilenceTimer = () => {
+    clearSilenceTimer();
+    if (silentTimeoutMillis <= 0 || !Number.isFinite(silentTimeoutMillis)) {
+      return;
+    }
+    silenceTimer = setTimeout(() => {
+      timedOutSilent = true;
+      void reader.cancel("silent_stream_timeout").catch(() => undefined);
+    }, silentTimeoutMillis);
+    silenceTimer.unref();
+  };
 
   const flushEvent = () => {
     if (droppingEvent) {
@@ -420,21 +745,10 @@ export const consumeOpenCode2SseStream = async (options: {
     if (payloadText.length === 0) {
       return;
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(payloadText);
-    } catch {
-      return;
+    const event = parseOpenCode2EventFrame(payloadText);
+    if (event !== null) {
+      options.onEvent(event);
     }
-    if (!isRecord(parsed) || typeof parsed.type !== "string") {
-      return;
-    }
-    const data = isRecord(parsed.data)
-      ? parsed.data
-      : isRecord(parsed.properties)
-        ? parsed.properties
-        : {};
-    options.onEvent({ type: parsed.type, data });
   };
 
   const processLine = (rawLine: string) => {
@@ -462,19 +776,25 @@ export const consumeOpenCode2SseStream = async (options: {
   };
 
   const onAbort = () => {
+    clearSilenceTimer();
     void reader.cancel().catch(() => undefined);
   };
   options.signal.addEventListener("abort", onAbort, { once: true });
 
   try {
+    resetSilenceTimer();
     for (;;) {
       if (options.signal.aborted) {
         break;
       }
       const { done, value } = await reader.read();
+      if (timedOutSilent) {
+        throw new OpenCode2SilentStreamError();
+      }
       if (done) {
         break;
       }
+      resetSilenceTimer();
       buffer += decoder.decode(value, { stream: true });
       let nl = buffer.indexOf("\n");
       while (nl !== -1) {
@@ -489,6 +809,9 @@ export const consumeOpenCode2SseStream = async (options: {
         dataLines = [];
       }
     }
+    if (timedOutSilent) {
+      throw new OpenCode2SilentStreamError();
+    }
     const trailing = decoder.decode();
     if (trailing.length > 0) {
       buffer += trailing;
@@ -497,11 +820,15 @@ export const consumeOpenCode2SseStream = async (options: {
       processLine(buffer);
     }
     flushEvent();
-  } catch {
+  } catch (error) {
+    if (timedOutSilent || error instanceof OpenCode2SilentStreamError) {
+      throw new OpenCode2SilentStreamError();
+    }
     if (!options.signal.aborted) {
-      throw new Error("opencode_v2_sse_stream_failed");
+      throw new Error("opencode_v2_sse_stream_failed", { cause: error });
     }
   } finally {
+    clearSilenceTimer();
     options.signal.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
@@ -530,6 +857,21 @@ export const createOpenCode2StreamState = (sessionId: string): OpenCode2StreamSt
   turnErrorMessage: null,
   interrupted: false,
 });
+
+const v2TextPartKey = (data: Record<string, unknown>): string => {
+  const messageId =
+    typeof data.assistantMessageID === "string" && data.assistantMessageID.length > 0
+      ? data.assistantMessageID
+      : null;
+  const ordinal = typeof data.ordinal === "number" ? data.ordinal : null;
+  if (messageId !== null && ordinal !== null) {
+    return `${messageId}:${ordinal}`;
+  }
+  if (typeof data.id === "string" && data.id.length > 0) {
+    return data.id;
+  }
+  return messageId ?? "default";
+};
 
 const v2ToolKind = (toolName: string): StudioActivityItem["kind"] => {
   const lower = toolName.trim().toLowerCase();
@@ -600,7 +942,7 @@ const formatV2ToolTitle = (toolName: string, input: unknown): string => {
   return clampStudioTitle(toolName, "Tool call");
 };
 
-/** Normalizes an OpenCode 2.x `permission.requested` payload to Zeke's shared permission payload. */
+/** Normalizes an OpenCode 2.x `permission.asked` payload to Zeke's shared permission payload. */
 export const parseOpenCode2PermissionRequest = (
   data: Record<string, unknown>,
 ): OpenCodePermissionRequestPayload | null => {
@@ -649,18 +991,17 @@ export const handleOpenCode2SseEvent = (
   if (event.type === "session.text.delta") {
     const delta = typeof data.delta === "string" ? data.delta : "";
     if (delta.length > 0) {
-      const textId = typeof data.id === "string" ? data.id : "default";
-      state.sawDeltaForTextId.add(textId);
+      state.sawDeltaForTextId.add(v2TextPartKey(data));
       emitter.emitTextDelta(delta);
     }
     return { turnEnded: false };
   }
 
   if (event.type === "session.text.ended") {
-    const textId = typeof data.id === "string" ? data.id : "default";
+    const textKey = v2TextPartKey(data);
     const text = typeof data.text === "string" ? data.text : "";
-    if (!state.sawDeltaForTextId.has(textId) && text.length > 0) {
-      state.sawDeltaForTextId.add(textId);
+    if (!state.sawDeltaForTextId.has(textKey) && text.length > 0) {
+      state.sawDeltaForTextId.add(textKey);
       emitter.emitTextDelta(text);
     }
     return { turnEnded: false };

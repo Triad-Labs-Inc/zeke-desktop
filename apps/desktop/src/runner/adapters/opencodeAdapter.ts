@@ -1,6 +1,7 @@
+import { AbsolutePath, Form, Model, Permission, Session } from "@opencode/client/effect";
 import type { RunnerModelInfo, RunnerProviderCapability } from "@zeke/shared";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { randomBytes, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -46,15 +47,25 @@ import {
   resolveOpenCodeVariant,
 } from "./opencodeProtocol.ts";
 import {
+  attachOpenCode2DocumentMcp,
   buildOpenCode2Env,
+  buildOpenCode2PermissionRuleset,
   consumeOpenCode2SseStream,
   createOpenCode2StreamState,
-  fetchOpenCode2Json,
+  defaultOpenCode2SilentStreamTimeoutMillis,
+  formatOpenCode2Error,
   handleOpenCode2SseEvent,
+  loadOpenCode2Inventory,
+  OpenCode2SilentStreamError,
   parseOpenCode2PermissionRequest,
   probeOpenCode2Inventory,
-  verifyOpenCode2Info,
+  runOpenCode2Effect,
 } from "./opencodeV2Protocol.ts";
+import {
+  type BorrowedOpenCode2Server,
+  canonicalizeOpenCode2Path,
+  createOpenCode2ServerPool,
+} from "./opencodeV2Server.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import {
   startStudioDocumentMcpHttpServer,
@@ -62,18 +73,20 @@ import {
 } from "./studioDocumentMcpHttp.ts";
 
 /**
- * OpenCode harness adapter speaking OpenCode 1.x's loopback HTTP + SSE API
- * (`opencode serve --hostname 127.0.0.1 --port 0`), with an explicit
- * `classifyOpenCodeCliVersion` generation seam (`v1` vs `v2`).
+ * OpenCode harness adapter supporting both OpenCode 1.x (REST/SSE) and
+ * OpenCode 2.x (`@opencode/client` Effect SDK + shared pooled loopback server),
+ * routed dynamically via `classifyOpenCodeCliVersion`.
  *
  * Security & lifecycle invariants:
- * - Binds strictly to `127.0.0.1:0` with a fresh 256-bit per-instance
- *   `OPENCODE_SERVER_PASSWORD` (HTTP Basic Auth) and refuses non-loopback URLs.
- * - Injects Studio's loopback `StudioDocumentMcpHttpServer` via
- *   `OPENCODE_CONFIG_CONTENT` and enforces `protectedRoots` / `readOnlyRoots`
- *   in every permission mode via runner-mediated `"once"` / `"reject"` replies.
- * - Sends best-effort `POST /session/:id/abort` on cancel before full
- *   `ProcessHost` process-group teardown.
+ * - Binds strictly to `127.0.0.1:0` with a fresh 256-bit per-server password
+ *   (`OPENCODE_SERVER_PASSWORD` for 1.x; `OPENCODE_PASSWORD` with stripped 1.x
+ *   env for 2.x) and refuses non-loopback URLs.
+ * - Shares one pooled OpenCode 2.x daemon per `(binaryPath, configDir, credentialGeneration)`
+ *   with `cwd: tmpdir()`, `sharedDaemon: true`, and idle teardown, while keeping
+ *   concurrent Document MCP runs isolated per directory.
+ * - Enforces `protectedRoots` / `readOnlyRoots` in every permission mode via
+ *   runner-mediated `"once"` / `"reject"` replies (with rejection message on 2.x).
+ * - Sends best-effort abort/interrupt on cancel before teardown or borrow release.
  */
 
 export const opencodeDescriptor: HarnessAdapterDescriptor = {
@@ -126,6 +139,10 @@ export interface OpenCodeAdapterOptions {
   readonly configDir?: string | null;
   readonly requestTimeoutMillis?: number;
   readonly promptTimeoutMillis?: number;
+  /** Idle TTL before a shared OpenCode 2.x daemon closes with zero active runs. */
+  readonly v2IdleCloseMillis?: number;
+  /** Maximum silence on OpenCode 2.x `/api/event` before treating the stream as wedged. */
+  readonly v2SilentStreamTimeoutMillis?: number;
 }
 
 interface ActiveOpenCodeRun {
@@ -134,6 +151,12 @@ interface ActiveOpenCodeRun {
   readonly retire: () => Promise<void>;
   readonly dispose: (graceMillis?: number) => void;
 }
+
+const decodeV2AbsolutePath = Schema.decodeUnknownSync(AbsolutePath);
+const decodeV2SessionId = Schema.decodeUnknownSync(Session.ID);
+const decodeV2PermissionIdOption = Schema.decodeUnknownOption(Permission.ID);
+const decodeV2FormIdOption = Schema.decodeUnknownOption(Form.ID);
+const decodeV2ModelRef = Schema.decodeUnknownSync(Model.Ref);
 
 const opencodeConfigDirEnvKey = "OPENCODE_CONFIG_DIR";
 const opencodeFallbackModels: ReadonlyArray<string> = ["default"];
@@ -434,7 +457,30 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
   const credentialLock = options.credentialLock ?? makeCredentialLock();
   const requestTimeoutMillis = options.requestTimeoutMillis ?? 20_000;
   const promptTimeoutMillis = options.promptTimeoutMillis ?? defaultPromptTimeoutMillis;
+  const v2SilentStreamTimeoutMillis =
+    options.v2SilentStreamTimeoutMillis ?? defaultOpenCode2SilentStreamTimeoutMillis;
   const spawnServer = options.spawnServer ?? defaultSpawnOpenCodeServer;
+  const v2Pool = createOpenCode2ServerPool({
+    ...(options.spawnServer !== undefined
+      ? {
+          spawnProcess: (spawnOpts) =>
+            options.spawnServer!({
+              runId: spawnOpts.runId,
+              binaryPath: spawnOpts.binaryPath,
+              generation: "v2",
+              cwd: spawnOpts.cwd,
+              configDir: spawnOpts.configDir,
+              password: spawnOpts.password,
+              configContent: spawnOpts.configContent,
+              processHost: spawnOpts.processHost,
+              signal: spawnOpts.signal,
+            }),
+        }
+      : {}),
+    ...(options.v2IdleCloseMillis !== undefined
+      ? { idleCloseMillis: options.v2IdleCloseMillis }
+      : {}),
+  });
   const probeTracker = createProbeTracker();
   const accountTracker = makeAccountSessionTracker();
   const activeRuns = new Set<ActiveOpenCodeRun>();
@@ -557,20 +603,53 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       };
     }
 
-    const inventoryRunner =
-      classified.generation === "v2"
-        ? (options.probeV2Inventory ?? probeOpenCode2Inventory)
-        : (options.probeV1Inventory ?? defaultProbeV1Inventory);
-    const inventory = await inventoryRunner({
-      binaryPath,
-      env: probeEnv,
-      timeoutMillis: deps.modelProbeTimeoutMillis ?? opencodeDiscoveryTimeoutMillis,
-      tracker: probeTracker,
-    });
     const resolvedConfigDir = resolveConfigDir(
       requestedConfigDir,
       baseEnv[opencodeConfigDirEnvKey],
     );
+    const probeTimeoutMillis = deps.modelProbeTimeoutMillis ?? opencodeDiscoveryTimeoutMillis;
+    let inventory: OpenCodeDiscoveredInventory | null = null;
+    if (classified.generation === "v2") {
+      if (options.probeV2Inventory !== undefined) {
+        inventory = await options.probeV2Inventory({
+          binaryPath,
+          env: probeEnv,
+          timeoutMillis: probeTimeoutMillis,
+          tracker: probeTracker,
+        });
+      } else {
+        const currentGen = credentialLock.generationOf({
+          provider: "opencode",
+          configDir: resolvedConfigDir,
+        });
+        const warmClient = v2Pool.peekClient({
+          binaryPath,
+          configDir: resolvedConfigDir,
+          credentialGeneration: currentGen,
+        });
+        if (warmClient !== null) {
+          inventory = await loadOpenCode2Inventory(warmClient, {
+            timeoutMillis: probeTimeoutMillis,
+          });
+        }
+        if (inventory === null) {
+          inventory = await probeOpenCode2Inventory({
+            binaryPath,
+            env: probeEnv,
+            timeoutMillis: probeTimeoutMillis,
+            tracker: probeTracker,
+          });
+        }
+      }
+    } else {
+      const v1Runner = options.probeV1Inventory ?? defaultProbeV1Inventory;
+      inventory = await v1Runner({
+        binaryPath,
+        env: probeEnv,
+        timeoutMillis: probeTimeoutMillis,
+        tracker: probeTracker,
+      });
+    }
 
     if (inventory === null || !inventory.authenticated) {
       return {
@@ -631,7 +710,13 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               run.canonicalConfigDir === targetCanonical &&
               run.credentialGeneration < nextGeneration,
           );
-          await Promise.all(matchingRuns.map((run) => run.retire()));
+          await Promise.all([
+            ...matchingRuns.map((run) => run.retire()),
+            v2Pool.retireMatching({
+              canonicalConfigDir: targetCanonical,
+              beforeGeneration: nextGeneration,
+            }),
+          ]);
         },
         credentialGeneration,
       );
@@ -646,6 +731,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       for (const run of runsToStop) {
         run.dispose(graceMillis);
       }
+      void v2Pool.dispose(graceMillis);
     },
 
     startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
@@ -742,6 +828,10 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       let disposedByAdapter = false;
       let disposeGraceMillis: number | undefined;
       let serverHandle: SpawnedOpenCodeServer | undefined;
+      let borrowedV2Server: BorrowedOpenCode2Server | undefined;
+      let detachV2DocumentMcp: (() => Promise<void>) | undefined;
+      let v2ResourcesCleanupPromise: Promise<void> | undefined;
+      let v2TurnReachedTerminalEvent = false;
       let activeSessionId: string | undefined;
       let docMcpServer: StudioDocumentMcpHttpServerHandle | undefined;
       let cancelPromise: Promise<void> | undefined;
@@ -784,20 +874,26 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       };
 
       const sendBestEffortAbort = async () => {
-        if (abortRequestSent || serverHandle === undefined || activeSessionId === undefined) {
+        if (abortRequestSent || activeSessionId === undefined) {
+          return;
+        }
+        if (runGeneration === "v2") {
+          if (borrowedV2Server === undefined) {
+            return;
+          }
+          abortRequestSent = true;
+          await runOpenCode2Effect(
+            borrowedV2Server.client.session.interrupt({
+              sessionID: decodeV2SessionId(activeSessionId),
+            }),
+            { timeoutMillis: 1_500 },
+          ).catch(() => undefined);
+          return;
+        }
+        if (serverHandle === undefined) {
           return;
         }
         abortRequestSent = true;
-        if (runGeneration === "v2") {
-          await fetchOpenCode2Json({
-            baseUrl: serverHandle.baseUrl,
-            pathname: `/api/session/${encodeURIComponent(activeSessionId)}/interrupt`,
-            method: "POST",
-            password: serverHandle.password,
-            timeoutMillis: 1_500,
-          }).catch(() => undefined);
-          return;
-        }
         await fetchOpenCodeJson({
           baseUrl: serverHandle.baseUrl,
           pathname: `/session/${encodeURIComponent(activeSessionId)}/abort`,
@@ -808,13 +904,38 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         }).catch(() => undefined);
       };
 
+      /**
+       * Serialized, once-only teardown for OpenCode 2.x resources: strictly detaches
+       * Document MCP BEFORE releasing the shared server borrow so a subsequent run in
+       * the same directory cannot have its MCP deleted by a late `mcp.remove`.
+       */
+      const cleanupV2Resources = (): Promise<void> => {
+        if (v2ResourcesCleanupPromise !== undefined) {
+          return v2ResourcesCleanupPromise;
+        }
+        const detach = detachV2DocumentMcp;
+        detachV2DocumentMcp = undefined;
+        const borrowed = borrowedV2Server;
+        borrowedV2Server = undefined;
+        v2ResourcesCleanupPromise = (async () => {
+          await detach?.().catch(() => undefined);
+          await docMcpServer?.close().catch(() => undefined);
+          await borrowed?.release().catch(() => undefined);
+        })();
+        return v2ResourcesCleanupPromise;
+      };
+
       const shutdownRun = async (graceMillis?: number) => {
         await sendBestEffortAbort();
         if (!sseController.signal.aborted) {
           sseController.abort("shutdown");
         }
-        void docMcpServer?.close().catch(() => undefined);
-        await serverHandle?.terminate(graceMillis).catch(() => undefined);
+        if (runGeneration === "v2") {
+          await cleanupV2Resources();
+        } else {
+          void docMcpServer?.close().catch(() => undefined);
+          await serverHandle?.terminate(graceMillis).catch(() => undefined);
+        }
       };
 
       const cancel = (): Promise<void> => {
@@ -890,31 +1011,6 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             );
           }
 
-          const password = randomBytes(32).toString("hex");
-          const configContent = buildOpenCodeConfigContent(
-            docMcpServer !== undefined ? { docMcpServer } : {},
-          );
-
-          serverHandle = await spawnServer({
-            runId: input.runId,
-            binaryPath,
-            generation: runGeneration,
-            cwd: input.workDir,
-            configDir: opencodeConfigDir,
-            password,
-            configContent,
-            processHost: input.processHost,
-            signal: cancelController.signal,
-          });
-
-          if (cancelController.signal.aborted || startDisposeEpoch !== disposeEpoch) {
-            emitAbortedTerminal("OpenCode stopped before server health check.");
-            return;
-          }
-
-          const permissionRules = buildOpenCodePermissionRuleset({
-            studioDocumentMcpActive: docMcpServer !== undefined && input.documentOps !== undefined,
-          });
           const parsedModel = parseOpenCodeModelSlug(input.target.model);
           const requestedEffort = input.target.options.reasoningEffort;
           const resolvedVariant =
@@ -926,41 +1022,79 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               : undefined;
 
           if (runGeneration === "v2") {
-            const v2Info = await verifyOpenCode2Info({
-              baseUrl: serverHandle.baseUrl,
-              password: serverHandle.password,
+            const studioDocumentMcpActive =
+              docMcpServer !== undefined && input.documentOps !== undefined;
+            const v2Server = await v2Pool.borrow({
+              runId: input.runId,
+              binaryPath,
+              configDir: opencodeConfigDir,
+              credentialGeneration: runCredentialGeneration,
+              workDir: input.workDir,
+              needsDocumentMcp: studioDocumentMcpActive,
+              processHost: input.processHost,
               signal: cancelController.signal,
-              timeoutMillis: requestTimeoutMillis,
+              requestTimeoutMillis,
             });
-            if (v2Info === null) {
-              throw new Error("OpenCode 2.x server `/api/info` verification failed.");
+            borrowedV2Server = v2Server;
+
+            if (cancelController.signal.aborted || startDisposeEpoch !== disposeEpoch) {
+              emitAbortedTerminal("OpenCode stopped before server health check.");
+              return;
             }
 
-            let sessionId: string | undefined;
+            if (studioDocumentMcpActive && docMcpServer !== undefined) {
+              detachV2DocumentMcp = await attachOpenCode2DocumentMcp({
+                client: v2Server.client,
+                directory: path.resolve(input.workDir),
+                docMcpServer,
+                signal: cancelController.signal,
+                timeoutMillis: requestTimeoutMillis,
+              });
+            }
+
+            const v2PermissionRules = buildOpenCode2PermissionRuleset({
+              studioDocumentMcpActive,
+            });
+            const v2ModelRef =
+              parsedModel !== null
+                ? decodeV2ModelRef({
+                    providerID: parsedModel.providerID,
+                    id: parsedModel.modelID,
+                    ...(resolvedVariant !== undefined ? { variant: resolvedVariant } : {}),
+                  })
+                : undefined;
+
+            let sessionId: Session.ID | undefined;
             let resumedExisting = false;
+            let existingModel:
+              | { readonly providerID: string; readonly id: string; readonly variant?: string }
+              | undefined;
             let fellBackToFreshSession = false;
 
             if (input.nativeSessionRef !== null && input.nativeSessionRef.trim().length > 0) {
               const candidateId = input.nativeSessionRef.trim();
               try {
-                const existing = await fetchOpenCode2Json({
-                  baseUrl: serverHandle.baseUrl,
-                  pathname: `/api/session/${encodeURIComponent(candidateId)}`,
-                  password: serverHandle.password,
-                  signal: cancelController.signal,
-                  timeoutMillis: requestTimeoutMillis,
-                });
-                const existingRecord =
-                  isRecord(existing.data) && isRecord(existing.data.data)
-                    ? existing.data.data
-                    : existing.data;
+                const existing = await runOpenCode2Effect(
+                  v2Server.client.session.get({ sessionID: decodeV2SessionId(candidateId) }),
+                  { signal: cancelController.signal, timeoutMillis: requestTimeoutMillis },
+                );
+                // OpenCode 2 sessions are global across directories; only resume if the
+                // session's bound directory still matches this run's canonical `workDir`.
                 if (
-                  existing.ok &&
-                  isRecord(existingRecord) &&
-                  typeof existingRecord.id === "string"
+                  canonicalizeOpenCode2Path(existing.location.directory) ===
+                  canonicalizeOpenCode2Path(input.workDir)
                 ) {
-                  sessionId = existingRecord.id;
+                  sessionId = existing.id;
                   resumedExisting = true;
+                  if (existing.model !== undefined) {
+                    existingModel = {
+                      providerID: existing.model.providerID,
+                      id: existing.model.id,
+                      ...(existing.model.variant !== undefined
+                        ? { variant: existing.model.variant }
+                        : {}),
+                    };
+                  }
                 } else {
                   fellBackToFreshSession = true;
                 }
@@ -974,65 +1108,42 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             }
 
             if (sessionId === undefined) {
-              const created = await fetchOpenCode2Json({
-                baseUrl: serverHandle.baseUrl,
-                pathname: "/api/session",
-                method: "POST",
-                password: serverHandle.password,
-                body: {
-                  location: { directory: input.workDir },
-                  ...(parsedModel !== null
-                    ? {
-                        model: {
-                          providerID: parsedModel.providerID,
-                          id: parsedModel.modelID,
-                          ...(resolvedVariant !== undefined ? { variant: resolvedVariant } : {}),
-                        },
-                      }
-                    : {}),
-                  permissions: permissionRules,
-                },
-                signal: cancelController.signal,
-                timeoutMillis: requestTimeoutMillis,
-              });
-              const createdRecord =
-                isRecord(created.data) && isRecord(created.data.data)
-                  ? created.data.data
-                  : created.data;
+              const created = await runOpenCode2Effect(
+                v2Server.client.session.create({
+                  location: { directory: decodeV2AbsolutePath(path.resolve(input.workDir)) },
+                  ...(v2ModelRef !== undefined ? { model: v2ModelRef } : {}),
+                  permissions: v2PermissionRules,
+                }),
+                { signal: cancelController.signal, timeoutMillis: requestTimeoutMillis },
+              );
+              sessionId = created.id;
+            } else if (resumedExisting) {
+              await runOpenCode2Effect(
+                v2Server.client.session.update({
+                  sessionID: sessionId,
+                  permissions: v2PermissionRules,
+                }),
+                { signal: cancelController.signal, timeoutMillis: requestTimeoutMillis },
+              );
               if (
-                !created.ok ||
-                !isRecord(createdRecord) ||
-                typeof createdRecord.id !== "string" ||
-                createdRecord.id.trim().length === 0
+                v2ModelRef !== undefined &&
+                (existingModel === undefined ||
+                  existingModel.providerID !== v2ModelRef.providerID ||
+                  existingModel.id !== v2ModelRef.id ||
+                  existingModel.variant !== v2ModelRef.variant)
               ) {
-                throw new Error(`OpenCode 2.x could not create session (${created.status}).`);
-              }
-              sessionId = createdRecord.id.trim();
-            } else if (resumedExisting && parsedModel !== null) {
-              // Apply current model & reasoning variant on resumed sessions so mid-chat changes take effect.
-              const switched = await fetchOpenCode2Json({
-                baseUrl: serverHandle.baseUrl,
-                pathname: `/api/session/${encodeURIComponent(sessionId)}/model`,
-                method: "POST",
-                password: serverHandle.password,
-                body: {
-                  model: {
-                    providerID: parsedModel.providerID,
-                    id: parsedModel.modelID,
-                    ...(resolvedVariant !== undefined ? { variant: resolvedVariant } : {}),
-                  },
-                },
-                signal: cancelController.signal,
-                timeoutMillis: requestTimeoutMillis,
-              });
-              if (!switched.ok) {
-                throw new Error(
-                  `OpenCode 2.x could not apply model selection (${switched.status}).`,
+                await runOpenCode2Effect(
+                  v2Server.client.session.switchModel({
+                    sessionID: sessionId,
+                    model: v2ModelRef,
+                  }),
+                  { signal: cancelController.signal, timeoutMillis: requestTimeoutMillis },
                 );
               }
             }
 
-            activeSessionId = sessionId;
+            const boundSessionId = sessionId;
+            activeSessionId = boundSessionId;
 
             const boundValid = await credentialLock.withReadLock(
               { provider: "opencode", configDir: opencodeConfigDir },
@@ -1051,14 +1162,14 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                     : input.providerSessionId;
                 input.emitter.emitProviderSessionBound({
                   providerSessionId,
-                  nativeSessionRef: sessionId,
+                  nativeSessionRef: boundSessionId,
                   configDir: opencodeConfigDir,
                   accountFingerprint: null,
                   credentialGeneration: setup.expectedGen,
                 });
                 accountTracker.recordBoundSession({
                   canonicalConfigDir,
-                  nativeSessionRef: sessionId,
+                  nativeSessionRef: boundSessionId,
                   credentialGeneration: setup.expectedGen,
                   accountFingerprint: null,
                 });
@@ -1072,9 +1183,9 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
             const v2StreamSignal = AbortSignal.any([cancelController.signal, sseController.signal]);
             const sseResponse = await openBoundedSseStream({
-              url: `${serverHandle.baseUrl}/api/event`,
+              url: `${v2Server.baseUrl}/api/event`,
               headers: {
-                Authorization: buildOpenCodeBasicAuth(serverHandle.password),
+                Authorization: buildOpenCodeBasicAuth(v2Server.password),
                 Accept: "text/event-stream",
               },
               connectTimeoutMillis: requestTimeoutMillis,
@@ -1085,7 +1196,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             }
 
             const proseEmitter = withParagraphBreaks(input.emitter);
-            const streamState = createOpenCode2StreamState(sessionId);
+            const streamState = createOpenCode2StreamState(boundSessionId);
             const handledPermissions = new Set<string>();
             let acceptingTurnEvents = false;
             let resolveTurn: ((outcome: "ended" | "stream_closed") => void) | undefined;
@@ -1096,63 +1207,69 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             const sseTask = consumeOpenCode2SseStream({
               body: sseResponse.body,
               signal: v2StreamSignal,
+              silentTimeoutMillis: v2SilentStreamTimeoutMillis,
               onEvent: (event) => {
                 if (!acceptingTurnEvents || cancelController.signal.aborted || isUserCancelled()) {
                   return;
                 }
-                if (
-                  event.type === "permission.requested" ||
-                  event.type === "session.permission.requested"
-                ) {
+                if (event.type === "permission.asked") {
                   const permReq = parseOpenCode2PermissionRequest(event.data);
                   if (
                     permReq !== null &&
-                    permReq.sessionID === sessionId &&
+                    permReq.sessionID === boundSessionId &&
                     !handledPermissions.has(permReq.id)
                   ) {
                     handledPermissions.add(permReq.id);
-                    const srv = serverHandle;
-                    if (srv !== undefined) {
-                      void (async () => {
-                        const reply = await evaluateOpenCodePermissionRequest({
-                          input,
-                          signal: cancelController.signal,
-                          request: permReq,
-                          studioDocumentMcpActive:
-                            docMcpServer !== undefined && input.documentOps !== undefined,
-                        }).catch((): "reject" => "reject");
-                        const sendReply = () =>
-                          fetchOpenCode2Json({
-                            baseUrl: srv.baseUrl,
-                            pathname: `/api/session/${encodeURIComponent(sessionId)}/permission/request/${encodeURIComponent(permReq.id)}/reply`,
-                            method: "POST",
-                            password: srv.password,
-                            body: { reply },
+                    void (async () => {
+                      const decision = await evaluateOpenCodePermissionRequest({
+                        input,
+                        signal: cancelController.signal,
+                        request: permReq,
+                        studioDocumentMcpActive,
+                      }).catch((): "reject" => "reject");
+                      // Passing a message on reject lets OpenCode recover instead of
+                      // aborting the entire turn.
+                      const parsedPermId = decodeV2PermissionIdOption(permReq.id);
+                      if (Option.isNone(parsedPermId)) {
+                        streamState.turnErrorMessage =
+                          "Received an invalid permission request ID from OpenCode 2.x.";
+                        resolveTurn?.("ended");
+                        return;
+                      }
+                      const sendReply = () =>
+                        runOpenCode2Effect(
+                          v2Server.client.permission.reply({
+                            sessionID: boundSessionId,
+                            requestID: parsedPermId.value,
+                            decision,
+                            ...(decision === "reject"
+                              ? { message: "Denied by Zeke Studio policy or user." }
+                              : {}),
+                          }),
+                          {
                             signal: cancelController.signal,
                             timeoutMillis: requestTimeoutMillis,
-                          });
-                        let delivered = false;
-                        for (let attempt = 0; attempt < 2; attempt += 1) {
-                          try {
-                            const res = await sendReply();
-                            if (res.ok) {
-                              delivered = true;
-                              break;
-                            }
-                          } catch {
-                            // Retry once on transient transport failure.
-                          }
-                          if (cancelController.signal.aborted) {
-                            return;
-                          }
+                          },
+                        );
+                      let delivered = false;
+                      for (let attempt = 0; attempt < 2; attempt += 1) {
+                        try {
+                          await sendReply();
+                          delivered = true;
+                          break;
+                        } catch {
+                          // Retry once on transient transport failure.
                         }
-                        if (!delivered && !cancelController.signal.aborted) {
-                          streamState.turnErrorMessage =
-                            "Failed to deliver permission reply to OpenCode 2.x.";
-                          resolveTurn?.("ended");
+                        if (cancelController.signal.aborted) {
+                          return;
                         }
-                      })();
-                    }
+                      }
+                      if (!delivered && !cancelController.signal.aborted) {
+                        streamState.turnErrorMessage =
+                          "Failed to deliver permission reply to OpenCode 2.x.";
+                        resolveTurn?.("ended");
+                      }
+                    })();
                   }
                   return;
                 }
@@ -1163,48 +1280,48 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                     form !== null && typeof form.sessionID === "string"
                       ? form.sessionID.trim()
                       : "";
-                  if (
-                    formId.length > 0 &&
-                    formSession === sessionId &&
-                    serverHandle !== undefined
-                  ) {
-                    void fetchOpenCode2Json({
-                      baseUrl: serverHandle.baseUrl,
-                      pathname: `/api/session/${encodeURIComponent(sessionId)}/form/${encodeURIComponent(formId)}/cancel`,
-                      method: "POST",
-                      password: serverHandle.password,
-                      signal: cancelController.signal,
-                      timeoutMillis: requestTimeoutMillis,
-                    }).catch(() => undefined);
+                  const parsedFormId =
+                    formId.length > 0 ? decodeV2FormIdOption(formId) : Option.none();
+                  if (Option.isSome(parsedFormId) && formSession === boundSessionId) {
+                    void runOpenCode2Effect(
+                      v2Server.client.session.form.cancel({
+                        sessionID: boundSessionId,
+                        formID: parsedFormId.value,
+                        message:
+                          "Interactive forms are not supported in Studio; please ask the user directly in your message instead.",
+                      }),
+                      { signal: cancelController.signal, timeoutMillis: requestTimeoutMillis },
+                    ).catch(() => undefined);
                   }
                   return;
                 }
                 const { turnEnded } = handleOpenCode2SseEvent(proseEmitter, event, streamState);
                 if (turnEnded) {
+                  v2TurnReachedTerminalEvent = true;
                   resolveTurn?.("ended");
                 }
               },
             })
               .then(() => resolveTurn?.("stream_closed"))
-              .catch(() => resolveTurn?.("stream_closed"));
+              .catch((streamErr: unknown) => {
+                if (streamErr instanceof OpenCode2SilentStreamError) {
+                  streamState.turnErrorMessage = streamErr.message;
+                  resolveTurn?.("ended");
+                  return;
+                }
+                resolveTurn?.("stream_closed");
+              });
             void sseTask;
 
             const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
             acceptingTurnEvents = true;
-            const promptResp = await fetchOpenCode2Json({
-              baseUrl: serverHandle.baseUrl,
-              pathname: `/api/session/${encodeURIComponent(sessionId)}/prompt`,
-              method: "POST",
-              password: serverHandle.password,
-              body: {
-                prompt: [{ type: "text", text: effectivePrompt }],
-              },
-              signal: cancelController.signal,
-              timeoutMillis: requestTimeoutMillis,
-            });
-            if (!promptResp.ok) {
-              throw new Error(`OpenCode 2.x prompt submission failed (${promptResp.status}).`);
-            }
+            await runOpenCode2Effect(
+              v2Server.client.session.prompt({
+                sessionID: boundSessionId,
+                text: effectivePrompt,
+              }),
+              { signal: cancelController.signal, timeoutMillis: requestTimeoutMillis },
+            );
 
             let promptTimer: ReturnType<typeof setTimeout> | undefined;
             const outcome = await Promise.race([
@@ -1228,12 +1345,20 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               }
             });
 
-            if (
-              outcome === "aborted" ||
-              cancelController.signal.aborted ||
-              streamState.interrupted
-            ) {
+            if (outcome === "aborted" || cancelController.signal.aborted) {
               emitAbortedTerminal("OpenCode stopped before completing the turn.");
+              return;
+            }
+            if (streamState.interrupted) {
+              if (isUserCancelled() || retiredByCredentials || disposedByAdapter) {
+                emitAbortedTerminal("OpenCode stopped before completing the turn.");
+              } else {
+                emitTerminalOnce({
+                  status: "failed",
+                  errorCode: "opencode_provider_error",
+                  errorMessage: "OpenCode 2.x interrupted the turn.",
+                });
+              }
               return;
             }
             if (outcome === "timeout") {
@@ -1263,6 +1388,32 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             emitTerminalOnce({ status: "completed" });
             return;
           }
+
+          const password = randomBytes(32).toString("hex");
+          const configContent = buildOpenCodeConfigContent(
+            docMcpServer !== undefined ? { docMcpServer } : {},
+          );
+
+          serverHandle = await spawnServer({
+            runId: input.runId,
+            binaryPath,
+            generation: runGeneration,
+            cwd: input.workDir,
+            configDir: opencodeConfigDir,
+            password,
+            configContent,
+            processHost: input.processHost,
+            signal: cancelController.signal,
+          });
+
+          if (cancelController.signal.aborted || startDisposeEpoch !== disposeEpoch) {
+            emitAbortedTerminal("OpenCode stopped before server health check.");
+            return;
+          }
+
+          const permissionRules = buildOpenCodePermissionRuleset({
+            studioDocumentMcpActive: docMcpServer !== undefined && input.documentOps !== undefined,
+          });
 
           const health = await fetchOpenCodeJson({
             baseUrl: serverHandle.baseUrl,
@@ -1563,9 +1714,11 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             return;
           }
           const message =
-            error instanceof Error && error.message.trim().length > 0
-              ? error.message.trim()
-              : "OpenCode run failed unexpectedly.";
+            runGeneration === "v2"
+              ? formatOpenCode2Error(error, "OpenCode 2.x run failed unexpectedly.")
+              : error instanceof Error && error.message.trim().length > 0
+                ? error.message.trim()
+                : "OpenCode run failed unexpectedly.";
           emitTerminalOnce({
             status: "failed",
             errorCode: "opencode_runtime_error",
@@ -1579,8 +1732,18 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           if (!sseController.signal.aborted) {
             sseController.abort("run_finished");
           }
-          await docMcpServer?.close().catch(() => undefined);
-          await serverHandle?.terminate(disposeGraceMillis).catch(() => undefined);
+          if (runGeneration === "v2") {
+            // If the turn failed abnormally (timeout, silent stream, stream closed, or throw),
+            // interrupt the session on the shared daemon before releasing our borrow so it
+            // cannot keep executing tools unmonitored in the background.
+            if (!v2TurnReachedTerminalEvent) {
+              await sendBestEffortAbort();
+            }
+            await cleanupV2Resources();
+          } else {
+            await docMcpServer?.close().catch(() => undefined);
+            await serverHandle?.terminate(disposeGraceMillis).catch(() => undefined);
+          }
           emitTerminalOnce({
             status: isUserCancelled() ? "cancelled" : "failed",
             ...(isUserCancelled()

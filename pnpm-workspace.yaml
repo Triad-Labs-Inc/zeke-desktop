@@ -25,3 +25,9 @@ allowBuilds:
 patchedDependencies:
   pptxgenjs@4.0.1: patches/pptxgenjs@4.0.1.patch
   react-native-webview@14.0.1: patches/react-native-webview@14.0.1.patch
+
+overrides:
+  # OpenCode 2's protocol and schema packages hard-pin an exact Effect version as a
+  # dependency, and their schemas/services fail under a second Effect copy.
+  "@opencode/protocol>effect": "^4.1.5"
+  "@opencode/schema>effect": "^4.1.5"
