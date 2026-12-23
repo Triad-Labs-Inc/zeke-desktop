@@ -671,6 +671,16 @@
   touch-action: manipulation;
 }
 
+.zeke-board .zeke-board-history .zeke-board-touch {
+  flex: none;
+  width: 44px;
+}
+
+.zeke-board-tray svg {
+  width: 20px;
+  height: 20px;
+}
+
 .zeke-board .zeke-board-dock .zeke-board-touch {
   flex-basis: 52px;
   height: 46px;
