@@ -774,6 +774,11 @@
   inset: -4px 0;
 }
 
+/* Android's emulator loses some of the pins' own layers once the board was covered by another screen. */
+.zeke-board[data-phone] .zeke-board-pin {
+  will-change: auto;
+}
+
 /* A finger needs more room than a pin takes. */
 .zeke-board[data-phone] .zeke-board-pin::after {
   content: "";

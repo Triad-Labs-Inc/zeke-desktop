@@ -243,7 +243,11 @@ export function BoardEditorView({
               {...(pictureNotice.busy
                 ? {}
                 : view.canRetryPicture
-                  ? { actionLabel: "Try again", onAction: link.retryPicture }
+                  ? {
+                      actionLabel: "Try again",
+                      onAction: link.retryPicture,
+                      onDismiss: link.dismissPictureNotice,
+                    }
                   : { actionLabel: "Dismiss", onAction: link.dismissPictureNotice })}
             />
           </View>

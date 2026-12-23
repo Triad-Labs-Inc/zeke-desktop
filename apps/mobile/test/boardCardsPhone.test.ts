@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { bytesToBase64 } from "../src/lib/base64.ts";
 import {
+  type BoardToNativeMessage,
   encodeBoardMessage,
   type NativeToBoardMessage,
   readNativeToBoard,
@@ -670,6 +671,11 @@ describe("a whiteboard's comments on the phone", () => {
 
 const png = () => new Uint8Array([1, 2, 3]);
 
+const lastPlace = (said: ReadonlyArray<BoardToNativeMessage>) => {
+  const place = said.findLast((each) => each.type === "place");
+  return place?.type === "place" ? place.place : { x: 0, y: 0, zoom: 1 };
+};
+
 describe("adding to a whiteboard on the phone", () => {
   it("puts a card on the board in one step to undo", async () => {
     const { phone, room } = await openBoard([]);
@@ -692,6 +698,11 @@ describe("adding to a whiteboard on the phone", () => {
   it("uploads a picture, tries a failed one again, and places none once access ended", async () => {
     const server = fakeBoardServer();
     const { phone, room, device } = await openBoard([], { server });
+    phone.finger("pointerdown", 20, 20);
+    phone.finger("pointermove", 60, 60);
+    phone.finger("pointermove", 90, 90);
+    phone.finger("pointerup", 90, 90);
+    await wait(1_200);
     await phone.link.addPicture(png());
     expect(phone.link.view().pictureNotice).toMatchObject({ busy: false });
     phone.link.dismissPictureNotice();
@@ -712,7 +723,14 @@ describe("adding to a whiteboard on the phone", () => {
     await phone.sendSoon();
     await room.take();
     expect(phone.link.view()).toMatchObject({ pictureNotice: null, canRetryPicture: false });
-    expect(readWhiteboardFromYDoc(room.ydoc).items).toMatchObject([{ type: "picture" }]);
+    const [picture] = readWhiteboardFromYDoc(room.ydoc).items;
+    expect(picture).toMatchObject({ type: "picture" });
+    // In the middle of what shows, wherever the last finger was.
+    const { x, y, zoom } = lastPlace(phone.said);
+    const box = picture?.type === "picture" ? picture.box : [NaN, NaN, NaN, NaN];
+    expect([box[0] + box[2] / 2, box[1] + box[3] / 2].map(Math.round)).toEqual(
+      [x + 195 / zoom, y + 368 / zoom].map(Math.round),
+    );
 
     const slow = Promise.withResolvers<void>();
     answers.upload = async (...given) => {

@@ -1087,7 +1087,7 @@ export class BoardController {
     if (this.#writing === null) this.reveal(added);
   }
 
-  addPicture(picture: BoardUploadedPicture, middle: WhiteboardPoint): void {
+  addPicture(picture: BoardUploadedPicture, middle = this.#middleOfBoard()): void {
     const ids = this.edits.add([
       { type: "picture", box: newPictureBox(picture, middle), assetId: picture.assetId },
     ]);

@@ -360,10 +360,7 @@ function Board({
         const held = board();
         return held === undefined ? "" : commentLabel(held.model, place, held.cardOf);
       },
-      addPicture: (picture) => {
-        const held = board();
-        held?.addPicture(picture, held.placeForNew());
-      },
+      addPicture: (picture) => board()?.addPicture(picture),
       addCard: (target) => board()?.addCard(target),
       showComment: (id) => holder.get()?.showComment(id) ?? false,
       selectedPlace: () => {
