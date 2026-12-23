@@ -26,6 +26,7 @@ import { docTitleOf } from "../lib/docsSidebar.ts";
 import { documentPageViewOf } from "../lib/documentPageView.ts";
 import { type BoardCardSources, useBoardCards } from "../lib/useBoardCards.ts";
 import { useBoardPictures } from "../lib/useBoardPictures.ts";
+import { useBoardPrivateCopy } from "../lib/useBoardPrivateCopy.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, shallowEqual, useDocSessionValue } from "../lib/useDocSession.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
@@ -51,6 +52,7 @@ import {
   isOutsideSpaces,
 } from "./document-header.tsx";
 import { Notice } from "./notice.tsx";
+import { PrivateCopyNotice } from "./private-copy-notice.tsx";
 import { Button } from "./ui/button.tsx";
 import { WhiteboardExportDialog } from "./whiteboard-export-dialog.tsx";
 import { useWhiteboardComments } from "./whiteboard-comments.tsx";
@@ -87,6 +89,7 @@ interface ShownStatus {
   readonly canEdit: boolean;
   readonly isNewerFormat: boolean;
   readonly level: BoardFullness["level"];
+  readonly isEmpty: boolean;
 }
 
 function OpenWhiteboardPage({
@@ -112,8 +115,9 @@ function OpenWhiteboardPage({
   const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
   const [told, setTold] = useState<ShownStatus | null>(null);
   const onStatus = useCallback(
-    ({ look, canEdit, isNewerFormat, fullness }: BoardStatus) => {
-      const next = { ydoc, look, canEdit, isNewerFormat, level: fullness.level };
+    ({ look, canEdit, isNewerFormat, fullness, itemCount }: BoardStatus) => {
+      const isEmpty = itemCount === 0;
+      const next = { ydoc, look, canEdit, isNewerFormat, level: fullness.level, isEmpty };
       setTold((shown) => (shallowEqual(shown, next) ? shown : next));
     },
     [ydoc],
@@ -150,6 +154,12 @@ function OpenWhiteboardPage({
     closeComments: comments.close,
   });
   const duplicate = useDuplicateBoard({ docs, docId, title: frame.title, ydoc, say: setSaid });
+  const privateCopy = useBoardPrivateCopy({
+    source: { ...place, title: docTitleOf(frame.title) },
+    frame,
+    ydoc,
+    cards,
+  });
   const [isExporting, setIsExporting] = useState(false);
   const isShared = frame.doc !== undefined && !isOutsideSpaces(frame.doc);
   const isOpen = status !== null && frame.gone === null;
@@ -175,6 +185,7 @@ function OpenWhiteboardPage({
               comments={isOpen ? comments.button : null}
               // A board of a newer format may hold what this app would leave out of a copy.
               onDuplicate={isOpen && !status.isNewerFormat ? duplicate : null}
+              onPrivateCopy={isOpen && !status.isEmpty ? privateCopy.ask : null}
               onExport={
                 isOpen && cards !== null && history.cover === null
                   ? () => setIsExporting(true)
@@ -269,6 +280,14 @@ function OpenWhiteboardPage({
           onSaved={(fileName) => setSaid({ kind: "done", text: `Saved as ${fileName}.` })}
         />
       )}
+      <PrivateCopyNotice
+        copy={privateCopy.copy}
+        docKind="whiteboard"
+        title={docTitleOf(frame.title)}
+        spaceName={frame.space?.name ?? null}
+        cards={privateCopy.cardCount}
+        leftOut={privateCopy.unreadable}
+      />
     </DocumentFrame>
   );
 }

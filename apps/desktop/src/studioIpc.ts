@@ -41,6 +41,7 @@ import type {
 } from "@zeke/shared";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
+import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
@@ -88,6 +89,7 @@ export const StudioIpcChannel = {
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
   importStudioSlidesImage: "studio:import-slides-image",
   importStudioDocImage: "studio:import-doc-image",
+  readStudioDocImage: "studio:read-doc-image",
   saveStudioDocumentExportToDownloads: "studio:save-document-export-to-downloads",
   showStudioDocumentExport: "studio:show-document-export",
   createStudioProject: "studio:create-project",
@@ -161,6 +163,7 @@ export const studioChannels = [
   StudioIpcChannel.importStudioSpreadsheetCopy,
   StudioIpcChannel.importStudioSlidesImage,
   StudioIpcChannel.importStudioDocImage,
+  StudioIpcChannel.readStudioDocImage,
   StudioIpcChannel.saveStudioDocumentExportToDownloads,
   StudioIpcChannel.showStudioDocumentExport,
   StudioIpcChannel.createStudioProject,
@@ -688,6 +691,12 @@ export interface StudioDocImageImport {
   readonly height: number;
 }
 
+/** One of a private whiteboard's pictures, read when it shows. */
+export interface StudioReadDocImageRequest {
+  readonly expectedScope: StudioScope;
+  readonly libraryFileId: string;
+}
+
 /** A picture copied into the library, with its pixel size when its bytes tell it. */
 export interface StudioSlidesImageImport {
   readonly libraryFileId: string;
@@ -857,11 +866,34 @@ export interface StudioLibraryFileDocPreviewPayload {
   readonly notice?: string;
 }
 
+/** A private whiteboard (`.board.json`), its pictures read as they show (`readStudioDocImage`). */
+export interface StudioLibraryFileBoardPreviewPayload {
+  readonly kind: "whiteboard";
+  readonly fileId: string;
+  readonly versionId: string | null;
+  readonly versionNumber: number | null;
+  readonly isLatest: boolean;
+  readonly displayName: string;
+  readonly relativePath: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly bytes: Uint8Array;
+  readonly file: StudioLibraryFile;
+  readonly version: StudioLibraryFileVersion | null;
+  readonly title: string;
+  readonly body: StudioBoardBody;
+  /** Every picture the board declares; a picture item's `assetId` is one's. */
+  readonly assets: ReadonlyArray<StudioDocumentAssetRef>;
+  readonly companionPdfBytes?: Uint8Array;
+  readonly notice?: string;
+}
+
 export type StudioLibraryFilePreviewPayload =
   | StudioLibraryFileBinaryPreviewPayload
   | StudioLibraryFileSlidesPreviewPayload
   | StudioLibraryFileSheetsPreviewPayload
-  | StudioLibraryFileDocPreviewPayload;
+  | StudioLibraryFileDocPreviewPayload
+  | StudioLibraryFileBoardPreviewPayload;
 
 export interface StudioRevealLibraryFileRequest extends StudioExpectedScopeGuard {
   readonly fileId: string;
@@ -988,6 +1020,10 @@ export interface StudioZekeApi {
   readonly importStudioDocImage: (
     request: StudioImportDocImageRequest,
   ) => Promise<StudioAnswer<StudioDocImageImport>>;
+  /** `null` for a file that is gone or not an image a doc takes. */
+  readonly readStudioDocImage: (
+    request: StudioReadDocImageRequest,
+  ) => Promise<StudioAnswer<Uint8Array | null>>;
   readonly listStudioLibraryFiles: (
     request?: StudioListLibraryFilesRequest,
   ) => Promise<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;

@@ -333,7 +333,15 @@ export const createStudioStore = (
         });
         if (nextScope !== null) {
           void sync.fetchSnapshot(true);
-          void flushPendingDocSavesForScope(nextScope, actions.patchDocument);
+          void flushPendingDocSavesForScope(nextScope, actions.patchDocument, (fileId) => {
+            // An editor open on the file says itself what it could not save.
+            if (sameStudioScope(get().scope, nextScope) && get().previewTarget?.fileId !== fileId) {
+              set({
+                actionError:
+                  "The last edit you made here before leaving this workspace could not be saved, because the file changed since.",
+              });
+            }
+          });
         }
       },
 

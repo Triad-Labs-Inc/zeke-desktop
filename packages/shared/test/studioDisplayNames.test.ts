@@ -11,9 +11,11 @@ describe("isNativeStudioDocumentPath", () => {
     expect(isNativeStudioDocumentPath("q3-board-deck.slides.json")).toBe(true);
     expect(isNativeStudioDocumentPath("Model.SHEETS.JSON")).toBe(true);
     expect(isNativeStudioDocumentPath("notes/brief.doc.json")).toBe(true);
+    expect(isNativeStudioDocumentPath("notes/week-one.board.json")).toBe(true);
     expect(nativeStudioDocumentKindOf("deck.Slides.Json")).toBe("slides");
     expect(nativeStudioDocumentKindOf("model.sheets.json")).toBe("sheets");
     expect(nativeStudioDocumentKindOf("brief.doc.json")).toBe("doc");
+    expect(nativeStudioDocumentKindOf("week-one.board.json")).toBe("whiteboard");
   });
 
   it("leaves every other file alone, plain JSON included", () => {
@@ -82,6 +84,7 @@ describe("studioHumanizeActivityTitle", () => {
     expect(
       studioHumanizeActivityTitle("Read `models/enterprise_variance_model.sheets.json` (v3)"),
     ).toBe("Read `Enterprise Variance Model` (v3)");
+    expect(studioHumanizeActivityTitle("Reading week-one.board.json")).toBe("Reading Week One");
     expect(studioHumanizeActivityTitle('Create "launch-brief.doc.json"')).toBe(
       'Create "Launch Brief"',
     );

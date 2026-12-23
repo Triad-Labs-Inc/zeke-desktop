@@ -10,7 +10,7 @@ import {
   drawBoardPicture,
 } from "./boardPicture.ts";
 import { boardThemes } from "./boardTheme.ts";
-import type { BoardCardHost } from "./cards.ts";
+import type { BoardCardSource } from "./cards.ts";
 import {
   boardClipboardType,
   decodeCopiedItems,
@@ -207,14 +207,14 @@ export class BoardStage {
     this.#redraw(true);
   }
 
-  setCards(host: BoardCardHost | null): void {
+  setCards(source: BoardCardSource | null): void {
     this.#stopCards?.();
     this.#stopCards =
-      host?.subscribe(() => {
+      source?.subscribe(() => {
         this.#items?.keepCurrentCards((id) => this.#contentOf(id));
         this.controller.cardsChanged();
       }) ?? null;
-    this.controller.setCards(host);
+    this.controller.setCards(source);
     this.#items?.keepCurrentCards((id) => this.#contentOf(id));
   }
 
@@ -226,7 +226,7 @@ export class BoardStage {
 
   /** Tells the host which cards are worth asking for: those on the screen, and those about to be. */
   #showCards() {
-    const { cards, view, size, model } = this.controller;
+    const { cardSource: cards, view, size, model } = this.controller;
     if (cards === null) return;
     const near = grown(visibleBounds(view, size), nearScreen / view.zoom);
     const [x, y] = [(near.left + near.right) / 2, (near.top + near.bottom) / 2];

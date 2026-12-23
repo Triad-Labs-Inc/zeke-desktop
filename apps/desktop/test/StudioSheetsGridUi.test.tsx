@@ -20,6 +20,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { StudioSheetsViewer } from "../src/renderer/components/studio/studio-sheets-viewer.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import {
+  afterStudioSaves,
+  pendingDocSaveCountForTests,
+  resetPendingDocSavesForTests,
+} from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import type {
   StudioDocumentIpcAnswer,
   StudioLibraryFileSheetsPreviewPayload,
@@ -33,6 +38,7 @@ const scopeA: StudioScope = { accountId: "acct-a", workspaceId: "ws-a" };
 afterEach(() => {
   cleanup();
   studioStore.getState().actions.resetForTests();
+  resetPendingDocSavesForTests();
 });
 
 const formatTestNumber = (value: number, numberFormat: string | undefined): string => {
@@ -336,6 +342,38 @@ const getCell = (ref: string): HTMLElement => {
   return el;
 };
 
+/** Three edits, the first still on its way as the app moves to another workspace. */
+const editThenMoveOn = async () => {
+  const sheet = await setupRealSheetsPreview();
+  render(<StudioPreviewPane />);
+  const release = sheet.gateNextPatch();
+  const grid = screen.getByRole("grid", { name: "Spreadsheet Budget" });
+  for (const value of ["7", "8", "9"]) {
+    fireEvent.keyDown(grid, { key: value });
+    fireEvent.keyDown(screen.getByTestId("sheet-cell-editor"), { key: "Enter" });
+  }
+  await waitFor(() => expect(sheet.getPatchCalls()).toBe(1));
+  act(() => studioStore.getState().actions.setScope({ ...scopeA, workspaceId: "ws-b" }));
+  release();
+  await waitFor(() => expect(sheet.zeke.askToSaveStudioEdits()).toBeNull());
+  expect(sheet.getPatchCalls()).toBe(1);
+  expect(pendingDocSaveCountForTests()).toBe(1);
+  return sheet;
+};
+
+/** The sheet with `value` being typed in A2, which holds "Q1". */
+const typeInA2 = async (value: string, where: "cell" | "formula bar" = "cell") => {
+  const sheet = await setupRealSheetsPreview();
+  render(<StudioPreviewPane />);
+  fireEvent.doubleClick(getCell("A2"));
+  const input =
+    where === "cell"
+      ? screen.getByTestId("sheet-cell-editor")
+      : screen.getByRole("textbox", { name: "Formula bar" });
+  fireEvent.change(input, { target: { value } });
+  return { ...sheet, input, inFile: () => sheet.getWorkbook().sheets[0]!.cells["A2"]?.input };
+};
+
 describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
   it("loads a .sheets.json preview, edits via cell typing & formula bar without double-committing, recalculates, and updates live bound SVG chart", async () => {
     const { getPatchCalls } = await setupRealSheetsPreview();
@@ -381,6 +419,124 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     });
     expect(getPatchCalls()).toBe(2);
     expect(screen.queryByTestId("sheets-conflict-banner")).toBeNull();
+  }, 15_000);
+
+  it("has its saves waited for before the app quits, one queued behind another too, once it has closed", async () => {
+    const { zeke, gateNextPatch, getWorkbook } = await setupRealSheetsPreview();
+    render(<StudioPreviewPane />);
+    expect(zeke.askToSaveStudioEdits()).not.toBeNull();
+    const release = gateNextPatch();
+    const grid = screen.getByRole("grid", { name: "Spreadsheet Budget" });
+    for (const value of ["7", "8"]) {
+      fireEvent.keyDown(grid, { key: value });
+      fireEvent.keyDown(screen.getByTestId("sheet-cell-editor"), { key: "Enter" });
+    }
+    act(() => studioStore.getState().actions.closeFilePreview());
+    expect(screen.queryByTestId("studio-sheets-viewer")).toBeNull();
+    const asked = zeke.askToSaveStudioEdits();
+    expect(asked).not.toBeNull();
+    release();
+    await asked;
+    expect(getWorkbook().sheets[0]!.cells).toMatchObject({
+      A1: { input: "7" },
+      A2: { input: "8" },
+    });
+    await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
+  }, 15_000);
+
+  describe("a cell still being typed in as its editor goes", () => {
+    it.each(["cell", "formula bar"] as const)(
+      "is saved once before the window closes or the app quits, from the %s",
+      async (where) => {
+        const { zeke, input, inFile, getPatchCalls } = await typeInA2("Typed", where);
+        await act(async () => {
+          await zeke.askToSaveStudioEdits();
+        });
+        expect(inFile()).toBe("Typed");
+        fireEvent.blur(input);
+        await act(async () => {
+          await zeke.askToSaveStudioEdits();
+        });
+        expect(getPatchCalls()).toBe(1);
+      },
+    );
+
+    it("is saved in its own workspace before the app moves to another", async () => {
+      const { inFile } = await typeInA2("Typed");
+      await act(async () => {
+        expect(await afterStudioSaves(async () => inFile())).toBe("Typed");
+      });
+    });
+
+    it("is saved when the pane closes", async () => {
+      const { inFile, getPatchCalls } = await typeInA2("Typed");
+      act(() => studioStore.getState().actions.closeFilePreview());
+      await waitFor(() => expect(inFile()).toBe("Typed"));
+      expect(getPatchCalls()).toBe(1);
+    });
+
+    it("is not saved once Escape gave it up", async () => {
+      const { zeke, input, getPatchCalls } = await typeInA2("Typed");
+      fireEvent.keyDown(input, { key: "Escape" });
+      await act(async () => {
+        await zeke.askToSaveStudioEdits();
+      });
+      act(() => studioStore.getState().actions.closeFilePreview());
+      await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
+      expect(getPatchCalls()).toBe(0);
+    });
+
+    it.each([
+      ["what was typed before a composition", "Typed ", "Typed "],
+      ["the cell as it was when a composition had nothing before it", "", "Q1"],
+    ])("keeps %s", async (_what, before, expected) => {
+      const { zeke, input, inFile } = await typeInA2(before);
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: `${before}にほ` } });
+      await act(async () => {
+        await zeke.askToSaveStudioEdits();
+      });
+      expect(inFile()).toBe(expected);
+    });
+  });
+
+  it("saves in its own workspace only, what was queued as the app moved on once it is back", async () => {
+    const { zeke, getWorkbook } = await editThenMoveOn();
+    act(() => studioStore.getState().actions.setScope(scopeA));
+    await waitFor(() =>
+      expect(getWorkbook().sheets[0]!.cells).toMatchObject({
+        A1: { input: "7" },
+        A2: { input: "8" },
+        A3: { input: "9" },
+      }),
+    );
+    const patches = zeke.studioCalls.filter((call) => call.name === "patchStudioDocument");
+    expect(patches.map((call) => call.args[0])).toMatchObject([
+      { expectedScope: scopeA },
+      { expectedScope: scopeA },
+    ]);
+  }, 15_000);
+
+  it("says so when what was queued as the app moved on can no longer be saved", async () => {
+    const { applyPatch, fileId, getWorkbook } = await editThenMoveOn();
+    await applyPatch({
+      fileId,
+      expectedBaseVersionNumber: 2,
+      ops: [
+        {
+          op: "replace_body",
+          body: {
+            sheetOps: [
+              { op: "set_cells", sheetId: "sheet-budget", cells: { A2: { input: "Theirs" } } },
+            ],
+          },
+        },
+      ],
+    });
+    vi.spyOn(console, "error").mockImplementationOnce(() => undefined);
+    act(() => studioStore.getState().actions.setScope(scopeA));
+    await waitFor(() => expect(studioStore.getState().actionError).toContain("could not be saved"));
+    expect(getWorkbook().sheets[0]!.cells["A2"]).toMatchObject({ input: "Theirs" });
   }, 15_000);
 
   it("handles real IME composition without prematurely committing on Enter while composing", async () => {

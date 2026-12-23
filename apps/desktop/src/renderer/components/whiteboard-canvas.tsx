@@ -2,6 +2,7 @@ import "@zeke/board-editor/styles.css";
 import {
   BoardEditor,
   type BoardCardHost,
+  type BoardCardSource,
   type BoardComments,
   type BoardEditorHandle,
   type BoardPictureHost,
@@ -82,6 +83,45 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
 
 const nobody: ReadonlyArray<never> = [];
 const noCursor = () => undefined;
+
+/** A private whiteboard in Studio: no one else is ever on it, and its cards only show what was copied. */
+export function PrivateWhiteboardCanvas({
+  ydoc,
+  fileId,
+  canEdit,
+  pictures,
+  cards,
+  board,
+  onStatus,
+}: {
+  ydoc: Y.Doc;
+  fileId: string;
+  canEdit: boolean;
+  pictures: BoardPictureHost;
+  cards: BoardCardSource;
+  board: RefObject<BoardEditorHandle | null>;
+  onStatus: (status: BoardStatus) => void;
+}) {
+  const isDark = useDarkAppearance();
+  const area = useRef<HTMLDivElement>(null);
+  useBoardEditMenu(area, board);
+  return (
+    <div ref={area} className="min-h-0 flex-1">
+      <BoardEditor
+        ref={board}
+        ydoc={ydoc}
+        boardId={fileId}
+        canEdit={canEdit}
+        theme={isDark ? "dark" : "light"}
+        people={nobody}
+        onCursor={noCursor}
+        pictures={pictures}
+        cards={cards}
+        onStatus={onStatus}
+      />
+    </div>
+  );
+}
 
 /**
  * An older version of a board, read-only and in its own look, over the

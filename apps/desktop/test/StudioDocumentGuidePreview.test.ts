@@ -351,6 +351,10 @@ describe("Studio document guide, multi-issue validation, diagnostics, preview & 
           assert.strictEqual(responses.slidesGuide.data.schemaVersion, studioSlidesSchemaVersion);
         }
         assert.isTrue(responses.docGuideRefused?.ok === false);
+        if (responses.docGuideRefused?.ok === false) {
+          assert.include(responses.docGuideRefused.message, ".doc.json");
+          assert.include(responses.docGuideRefused.message, "whiteboards (.board.json)");
+        }
 
         // Multi-issue validation response.
         assert.isTrue(responses.invalidDeck?.ok === false);

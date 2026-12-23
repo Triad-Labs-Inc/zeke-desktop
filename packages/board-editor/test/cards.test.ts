@@ -114,7 +114,7 @@ describe("what a card draws", () => {
     expect(texts.at(-1)!.y).toBeLessThan(220 - 30);
   });
 
-  it("makes one number large, and green when it just changed", () => {
+  it("makes one number large, green when it just changed and quiet when it is a copy", () => {
     const body: BoardCardBody = {
       kind: "cells",
       rows: [[cell("38%", true)], [cell("still here on day seven")]],
@@ -125,6 +125,9 @@ describe("what a card draws", () => {
     const fresh = laid({ body, footer }).texts.find(({ text }) => text === "38%")!;
     expect(fresh.color).toBe(boardThemes.light.newText);
     expect(fresh.color).not.toBe(quiet.color);
+    const copied = { text: "Copied 22 Dec", isNew: false, isPast: true };
+    const past = laid({ body, footer: copied }).texts.find(({ text }) => text === "38%")!;
+    expect(past.color).toBe(boardThemes.light.mutedText);
   });
 
   it("leaves out the columns that do not fit, never half of one", () => {
@@ -243,14 +246,14 @@ describe("a card's content", () => {
     });
     const painter = new ScenePainter(canvas.context, recordingCanvas().context, items);
     const contentNow = () => {
-      const card = cards.host.get({ kind: "doc", docId: "" });
+      const card = cards.host.get({ kind: "doc", docId: "" }, "a");
       return card.status === "ready" ? card.content : null;
     };
     painter.drawScene(controller, 1);
     painter.drawScene(controller, 1);
     expect(drawn).toHaveBeenCalledTimes(1);
     // The same slide with another line under it is not drawn again.
-    const card = cards.host.get({ kind: "doc", docId: "" });
+    const card = cards.host.get({ kind: "doc", docId: "" }, "a");
     const body = card.status === "ready" ? card.content.body : undefined;
     cards.set(ready({ footer: null, ...(body === undefined ? {} : { body }) }));
     items.keepCurrentCards(contentNow);

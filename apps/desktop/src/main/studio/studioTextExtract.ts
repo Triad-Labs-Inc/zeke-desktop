@@ -1,3 +1,5 @@
+import { checkStudioBoardBody, studioBoardTexts } from "@zeke/doc-format/whiteboardFile";
+import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isStudioDocPath, studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import { closeSync, createReadStream } from "node:fs";
@@ -17,7 +19,9 @@ import { extractPdfTextBounded } from "./studioPdfText.ts";
  *   (strictly off-thread when invoked via `studioIndexWorker.ts`, never
  *   importing `pdfjs-dist`).
  * - Private docs (`.doc.json`) extract their title and block text, off-thread
- *   too, never the base64 state they store.
+ *   too, never the base64 state they store. Private whiteboards
+ *   (`.board.json`) extract their title and items' text, never what a card
+ *   shows.
  * - Other binary formats return `""` so they remain searchable by filename and path.
  */
 
@@ -26,29 +30,52 @@ const maxRichSourceBytes = 32 * 1024 * 1024;
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
 
+const isNativeTextPath = (relativePath: string): boolean =>
+  isStudioDocPath(relativePath) || isStudioBoardPath(relativePath);
+
 export const isRichOffThreadIndexableFile = (relativePath: string, mimeType: string): boolean => {
   const ext = path.extname(relativePath).toLowerCase();
-  return ext === ".pdf" || mimeType === "application/pdf" || isStudioDocPath(relativePath);
+  return ext === ".pdf" || mimeType === "application/pdf" || isNativeTextPath(relativePath);
+};
+
+const docTextsOf = (value: unknown): ReadonlyArray<string> => {
+  const body = studioDocBodyOf(value);
+  return (body === null ? null : readPrivateDocSnapshot(body.snapshot))?.blockTexts ?? [];
+};
+
+const boardTextsOf = (body: unknown, assets: unknown): ReadonlyArray<string> => {
+  const declared = Array.isArray(assets)
+    ? assets.map((asset: unknown) =>
+        typeof asset === "object" && asset !== null ? String(Reflect.get(asset, "assetId")) : "",
+      )
+    : [];
+  const checked = checkStudioBoardBody(body, new Set(declared));
+  return checked.ok ? studioBoardTexts(checked.body) : [];
 };
 
 /**
- * A private doc's searchable text: its title and each block's text, never
- * its base64 state. `""` for a file that is not a doc this app reads.
+ * A private doc's or whiteboard's searchable text: its title and the text
+ * of each block or item. `""` for a file that is neither.
  */
-const extractStudioDocText = (bytes: Uint8Array): string => {
+const extractNativeText = (bytes: Uint8Array): string => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(utf8Decoder.decode(bytes));
   } catch {
     return "";
   }
-  if (typeof parsed !== "object" || parsed === null || Reflect.get(parsed, "kind") !== "doc") {
+  if (typeof parsed !== "object" || parsed === null) {
+    return "";
+  }
+  const kind: unknown = Reflect.get(parsed, "kind");
+  if (kind !== "doc" && kind !== "whiteboard") {
     return "";
   }
   const title: unknown = Reflect.get(parsed, "title");
-  const body = studioDocBodyOf(Reflect.get(parsed, "body"));
-  const reading = body === null ? null : readPrivateDocSnapshot(body.snapshot);
-  const parts = [typeof title === "string" ? title : "", ...(reading?.blockTexts ?? [])];
+  const body: unknown = Reflect.get(parsed, "body");
+  const texts =
+    kind === "doc" ? docTextsOf(body) : boardTextsOf(body, Reflect.get(parsed, "assets"));
+  const parts = [typeof title === "string" ? title : "", ...texts];
   return parts
     .filter((part) => part.length > 0)
     .join("\n")
@@ -165,8 +192,8 @@ export const extractIndexableTextAsync = async (
     if (bytes === null) {
       return "";
     }
-    return isStudioDocPath(relativePath)
-      ? extractStudioDocText(bytes)
+    return isNativeTextPath(relativePath)
+      ? extractNativeText(bytes)
       : await extractPdfTextBounded(bytes, studioMaxIndexChars);
   }
   if (!isIndexableTextFile(relativePath, mimeType)) {

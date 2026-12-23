@@ -97,6 +97,7 @@ export const createStudioPreloadApi = (
   },
   importStudioSlidesImage: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.importStudioSlidesImage, request),
+  readStudioDocImage: (request) => ipcRenderer.invoke(StudioIpcChannel.readStudioDocImage, request),
   importStudioDocImage: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.importStudioDocImage, request),
   listStudioLibraryFiles: (request) =>

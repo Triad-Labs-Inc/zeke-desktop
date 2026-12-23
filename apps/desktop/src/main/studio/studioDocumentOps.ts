@@ -149,7 +149,9 @@ export const studioDocumentDisplayNameFor = (
 const agentKindRefused = (kind: string) =>
   failDocOp(
     "unsupported_format",
-    `Agents cannot create or edit Studio ${kind} documents; only slides and sheets.`,
+    kind === "whiteboard"
+      ? "Agents cannot create or edit whiteboards yet; only slides and sheets. A whiteboard can be read."
+      : `Agents cannot create or edit Studio ${kind} documents; only slides and sheets.`,
   );
 
 export interface StudioDocumentOpsDeps {
@@ -236,7 +238,7 @@ const guideDocument: StudioDocumentOpsService["guideDocument"] = (rawRequest) =>
     return Effect.succeed(
       failDocOp(
         "invalid_payload",
-        'Document guide requires kind: "slides" or "sheets". Prose docs (.doc.json) are user-edited only.',
+        'Document guide requires kind: "slides" or "sheets". Prose docs (.doc.json) and whiteboards (.board.json) are user-edited only.',
       ),
     );
   }
@@ -251,6 +253,7 @@ const documentAppName: Readonly<Record<StudioDocumentKind, string>> = {
   doc: "Docs",
   slides: "Slides",
   sheets: "Sheets",
+  whiteboard: "Whiteboards",
 };
 
 const parseJsonOrUndefined = (text: string): unknown => {
@@ -1121,7 +1124,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
 
           const stem = sanitizeDocumentFileStem(document.title);
           if (req.format === "json") {
-            const contentUtf8 = canonicalJsonStringify(document);
+            const contentUtf8 = handler?.serialize?.(document) ?? canonicalJsonStringify(document);
             const result: StudioDocumentOpResult<StudioDocumentExportResult> = {
               ok: true as const,
               data: {

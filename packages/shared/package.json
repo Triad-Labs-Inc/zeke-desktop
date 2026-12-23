@@ -72,6 +72,7 @@
     "./slackSharedChannels": "./src/slackSharedChannels.ts",
     "./slackText": "./src/slackText.ts",
     "./storagePool": "./src/storagePool.ts",
+    "./studioBoards": "./src/studioBoards.ts",
     "./studioCharts": "./src/studioCharts.ts",
     "./studioDiff": "./src/studioDiff.ts",
     "./studioDocs": "./src/studioDocs.ts",

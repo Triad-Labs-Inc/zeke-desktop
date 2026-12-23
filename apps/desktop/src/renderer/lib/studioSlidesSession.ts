@@ -382,6 +382,8 @@ export const createStudioSlidesSession = (
   }
 
   const isSettled = (): boolean => pending.length === 0 && !saving;
+  /** Settled, or stopped at a problem; a save on its way may still clear an earlier one. */
+  const isAtRest = (): boolean => isSettled() || (problem !== null && !saving);
 
   const settledNow = (): Settled => ({
     saved: problem === null,
@@ -394,7 +396,7 @@ export const createStudioSlidesSession = (
       cancelSave();
       void saveNow();
     }
-    if (isSettled() || problem !== null) {
+    if (isAtRest()) {
       return Promise.resolve(settledNow());
     }
     return new Promise((resolve) => {
@@ -407,7 +409,7 @@ export const createStudioSlidesSession = (
     for (const listener of listeners) {
       listener();
     }
-    if (isSettled() || problem !== null) {
+    if (isAtRest()) {
       const settled = settledNow();
       const waiters = savedWaiters;
       savedWaiters = [];

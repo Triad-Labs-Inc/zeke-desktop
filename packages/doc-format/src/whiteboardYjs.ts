@@ -28,7 +28,11 @@ import {
   whiteboardLookKey,
   whiteboardRootNames,
 } from "./whiteboardYjsLayout.ts";
-import { readWhiteboardItem, type Whiteboard } from "./whiteboardYjsRead.ts";
+import {
+  readWhiteboardFromYDoc,
+  readWhiteboardItem,
+  type Whiteboard,
+} from "./whiteboardYjsRead.ts";
 import { isYMap, type PlainValue, setEntry, yMapAt, yTextAt } from "./yjsEntries.ts";
 
 /**
@@ -448,6 +452,24 @@ export const whiteboardToYjsUpdate = (board: Pick<Whiteboard, "look" | "items">)
       for (const item of board.items) items.set(item.id, itemMapOf(item, item.order));
     });
     return Y.encodeStateAsUpdate(ydoc);
+  } finally {
+    ydoc.destroy();
+  }
+};
+
+/**
+ * The board of a whole state that may come from anyone, written afresh with
+ * only the entries an item has, or `null` when something on it does not
+ * read. What a reader skips would otherwise still reach everyone who syncs
+ * the board: a card's copied content, or text deleted long ago. Throws on
+ * bytes Yjs cannot apply.
+ */
+export const rebuildWhiteboardYjsUpdate = (update: Uint8Array): Uint8Array | null => {
+  const ydoc = new Y.Doc();
+  try {
+    Y.applyUpdate(ydoc, update);
+    const board = readWhiteboardFromYDoc(ydoc);
+    return board.items.length < itemsOf(ydoc).size ? null : whiteboardToYjsUpdate(board);
   } finally {
     ydoc.destroy();
   }

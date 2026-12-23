@@ -1,8 +1,7 @@
 import type { BoardEditorHandle, BoardPart } from "@zeke/board-editor";
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 import { boardNotExported } from "../../whiteboardIpc.ts";
-import { type BoardExportFormat, exportBoard } from "../lib/boardExport.ts";
-import type { BoardCards } from "../lib/boardCards.ts";
+import { type BoardExportFormat, type BoardExportSource, exportBoard } from "../lib/boardExport.ts";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -56,6 +55,7 @@ export function WhiteboardExportDialog({
 }
 
 function ExportForm({
+  zeke = window.zeke,
   place,
   board,
   cards,
@@ -63,9 +63,11 @@ function ExportForm({
   onClose,
   onSaved,
 }: {
+  /** What reads the board's pictures and saves the export; the app's own unless given. */
+  zeke?: BoardExportSource["zeke"];
   place: { readonly accountId: string; readonly workspaceId: string; readonly docId: string };
   board: RefObject<BoardEditorHandle | null>;
-  cards: BoardCards;
+  cards: BoardExportSource["cards"];
   title: string;
   onClose: () => void;
   onSaved: (fileName: string) => void;
@@ -96,7 +98,7 @@ function ExportForm({
     setWorking({ step: "drawing", share: 0 });
     try {
       const outcome = await exportBoard({
-        zeke: window.zeke,
+        zeke,
         place,
         board: editor,
         cards,

@@ -14,7 +14,14 @@ import type * as Y from "yjs";
 import { type BoardChange, BoardModel } from "./boardModel.ts";
 import { BoardEdits, boardRefusals } from "./boardEdits.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
-import { type BoardCard, type BoardCardHost, cardOf, newCardSizes } from "./cards.ts";
+import {
+  type BoardCard,
+  type BoardCardHost,
+  cardHostOf,
+  cardOf,
+  type BoardCardSource,
+  newCardSizes,
+} from "./cards.ts";
 import {
   boundsOfItems,
   type CopiedItems,
@@ -90,7 +97,7 @@ export interface BoardSnapshot {
   readonly selection: SelectionSummary | null;
   readonly selected: ReadonlySet<string>;
   readonly editing: string | null;
-  /** The card that is all of the selection, and what is known of it. */
+  /** The card that is all of the selection, and what is known of it, where cards can be opened. */
   readonly card: { readonly item: WhiteboardCard; readonly status: BoardCard["status"] } | null;
   readonly isGesturing: boolean;
   readonly canUndo: boolean;
@@ -192,7 +199,7 @@ export class BoardController {
   #announcement = "";
   /** Whether what was last said is what is selected: a card's name may go while it stands there. */
   #saysSelection = false;
-  #cards: BoardCardHost | null = null;
+  #cards: BoardCardSource | null = null;
   #comments: CommentPlaces | null = null;
   #nudgeTimer: ReturnType<typeof setTimeout> | undefined;
   #snapshot: BoardSnapshot | null = null;
@@ -401,13 +408,18 @@ export class BoardController {
     this.#onRedraw(true);
   }
 
-  setCards(host: BoardCardHost | null): void {
-    this.#cards = host;
+  setCards(source: BoardCardSource | null): void {
+    this.#cards = source;
     this.cardsChanged();
   }
 
-  get cards(): BoardCardHost | null {
+  get cardSource(): BoardCardSource | null {
     return this.#cards;
+  }
+
+  /** Where cards are opened and found; `null` on a board that only shows them. */
+  get cards(): BoardCardHost | null {
+    return cardHostOf(this.#cards);
   }
 
   readonly cardOf = (card: WhiteboardCard): BoardCard => cardOf(this.#cards, card);
@@ -422,6 +434,7 @@ export class BoardController {
 
   #selectedCard(): BoardSnapshot["card"] {
     const [only] = this.#selected;
+    if (this.cards === null) return null;
     const item = this.#selected.size !== 1 || only === undefined ? null : this.model.item(only);
     return item?.type === "card" ? { item, status: this.cardOf(item).status } : null;
   }
@@ -791,7 +804,7 @@ export class BoardController {
   }
 
   openCard(card: WhiteboardCard): void {
-    if (this.cardOf(card).status === "ready") this.#cards?.open(card.target);
+    if (this.cardOf(card).status === "ready") this.cards?.open(card.target);
   }
 
   #trackPointer({ x, y }: PointerInput) {

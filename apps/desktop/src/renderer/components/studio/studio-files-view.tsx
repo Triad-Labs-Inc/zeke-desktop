@@ -53,6 +53,7 @@ const filterChips: ReadonlyArray<{
   { value: "docs", label: "Docs" },
   { value: "slides", label: "Slides" },
   { value: "sheets", label: "Sheets" },
+  { value: "whiteboards", label: "Whiteboards" },
   { value: "images", label: "Images" },
   { value: "code", label: "Code" },
   { value: "pdf", label: "PDFs" },
@@ -81,6 +82,7 @@ const newFileKinds: ReadonlyArray<{ readonly kind: StudioDocumentKind; readonly 
   { kind: "doc", label: "New doc" },
   { kind: "slides", label: "New slides deck" },
   { kind: "sheets", label: "New sheet" },
+  { kind: "whiteboard", label: "New whiteboard" },
 ];
 
 /** The project filter's menu: All projects, No project, then each active project. */
@@ -389,7 +391,7 @@ export function StudioFilesView({
             <UploadIcon aria-hidden="true" />
             Import
           </Button>
-          {/* A private doc, deck or sheet starts here, on this computer alone: no network. */}
+          {/* A private doc, deck, sheet or whiteboard starts here, on this computer alone: no network. */}
           <div className="flex shrink-0 items-center">
             <Button
               type="button"

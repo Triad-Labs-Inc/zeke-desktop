@@ -35,6 +35,7 @@ import { lstatIfExists, readContainedBytesAsync } from "../../studio/fsHelpers.t
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import { makeStudioBoardHandler } from "./studioBoardHandler.ts";
 import { makeStudioDocHandler } from "./studioDocHandler.ts";
 import { resolveContainedLibraryFile } from "./studioPreviewReader.ts";
 
@@ -54,6 +55,8 @@ export interface StudioDocumentKindHandler {
   readonly validateEnvelope?: (
     document: StudioDocumentEnvelope,
   ) => { readonly ok: true } | StudioDocumentOpFailureWire;
+  /** The file's text; canonical JSON on one line without it. */
+  readonly serialize?: (document: StudioDocumentEnvelope) => string;
   readonly computeDiagnostics?: (
     document: StudioDocumentEnvelope,
   ) => StudioDocumentDiagnostics | undefined;
@@ -124,6 +127,7 @@ export const makeStudioDocumentHandlerRegistry = (
     ["slides", { kind: "slides" }],
     ["sheets", { kind: "sheets" }],
     ["doc", makeStudioDocHandler()],
+    ["whiteboard", makeStudioBoardHandler()],
   ]);
   for (const handler of initial) {
     handlers.set(handler.kind, handler);
@@ -302,6 +306,7 @@ const strictlyValidatedBodyKeys: Readonly<Record<StudioDocumentKind, string>> = 
   sheets: "workbook",
   slides: "deck",
   doc: "snapshot",
+  whiteboard: "items",
 };
 const forbiddenUriSchemeRegex = /^\s*(?:file|https?|data|javascript|vbscript|blob|ftp):/i;
 const forbiddenHostOrTraversalPathRegex =
@@ -579,7 +584,7 @@ export const validateDocumentStructureAndSerialize = (
 
   let canonicalJson: string;
   try {
-    canonicalJson = canonicalJsonStringify(doc);
+    canonicalJson = handler?.serialize?.(doc) ?? canonicalJsonStringify(doc);
   } catch {
     return failDocOp("invalid_payload", "Document payload cannot be serialized as JSON.");
   }

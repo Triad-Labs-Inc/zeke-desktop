@@ -1585,6 +1585,12 @@ export {
 } from "./studioDocumentContracts.ts";
 export { getStudioDocumentGuide, type StudioDocumentGuideResult } from "./studioDocumentGuide.ts";
 export {
+  extractStudioBoardBodyFromEnvelope,
+  isStudioBoardPath,
+  type StudioBoardBody,
+  studioBoardExtension,
+} from "./studioBoards.ts";
+export {
   extractStudioDocBodyFromEnvelope,
   isStudioDocFormatVersion,
   isStudioDocPath,

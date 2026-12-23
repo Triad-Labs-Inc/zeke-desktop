@@ -43,6 +43,7 @@ import type {
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { DeckIpcChannel, type DeckZekeApi } from "./deckIpc.ts";
+import type { StudioSavesZekeApi } from "./studioSavesIpc.ts";
 import { EditMenuIpcChannel, type EditMenuZekeApi } from "./editMenuIpc.ts";
 import { DocsIpcChannel, type DocsZekeApi } from "./docsIpc.ts";
 import { InboxIpcChannel, type InboxZekeApi } from "./inboxIpc.ts";
@@ -739,6 +740,7 @@ export interface ZekeApi
     SlidesPresenterZekeApi,
     WorkbookZekeApi,
     EditMenuZekeApi,
+    StudioSavesZekeApi,
     DeckZekeApi,
     WhiteboardZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;

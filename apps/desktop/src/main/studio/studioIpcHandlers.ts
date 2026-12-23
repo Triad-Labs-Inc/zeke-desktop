@@ -379,6 +379,13 @@ const decodeImportSlidesImage = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeReadDocImage = Schema.decodeUnknownOption(
+  Schema.Struct({
+    libraryFileId: Schema.String.check(Schema.isMaxLength(128)),
+    expectedScope: ExpectedScope,
+  }),
+);
+
 const decodeListLibraryFiles = Schema.decodeUnknownOption(
   Schema.Struct({
     sourceChatId: Schema.optionalKey(Schema.NullOr(SafeStudioChatId)),
@@ -652,6 +659,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.importStudioDocImage]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioDocImageImport>>;
+  readonly [StudioIpcChannel.readStudioDocImage]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<Uint8Array | null>>;
   readonly [StudioIpcChannel.listStudioLibraryFiles]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>;
@@ -928,6 +938,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeImportSlidesImage,
       "import doc image request",
       (req) => studio.importDocImage(req),
+    ),
+
+    [StudioIpcChannel.readStudioDocImage]: onValid(
+      decodeReadDocImage,
+      "read doc image request",
+      (req) => studio.readLibraryDocImage(req),
     ),
 
     [StudioIpcChannel.listStudioLibraryFiles]: onValid(

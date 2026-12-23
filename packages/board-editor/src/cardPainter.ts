@@ -65,7 +65,11 @@ export class CardPainter {
     if (card.status !== "ready") this.forget(id);
     if (card.status === "locked" || card.status === "failed") {
       this.#drawWords(card.status, width, height, paint);
-    } else if (card.status === "loading" || paint.zoom * titleSize < smallestTitle) {
+    } else if (
+      card.status === "loading" ||
+      card.status === "blank" ||
+      paint.zoom * titleSize < smallestTitle
+    ) {
       this.#drawBars(width, height, paint);
     } else {
       this.#drawContent(this.#layoutOf(id, card.content, width, height, paint), paint);

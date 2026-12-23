@@ -39,6 +39,7 @@ import {
   createStudioPrivateCopyPreloadApi,
   createStudioPublishPreloadApi,
 } from "./studioBridge.ts";
+import { createStudioSavesPreloadApi } from "./studioSavesBridge.ts";
 import type { BoardCardsChangedEvent } from "../whiteboardIpc.ts";
 import { customEmojiMaxBytes } from "@zeke/shared/customEmojiNames";
 import { workspaceIconMaxBytes } from "@zeke/shared/workspaceIcons";
@@ -1052,6 +1053,7 @@ const api: ZekeApi = {
     };
   },
   ...createStudioPreloadApi(ipcRenderer, (file) => webUtils.getPathForFile(file)),
+  ...createStudioSavesPreloadApi(ipcRenderer),
   ...createStudioPublishPreloadApi(ipcRenderer),
   ...createStudioPrivateCopyPreloadApi(ipcRenderer),
   ...createSlidesPresenterPreloadApi(ipcRenderer),

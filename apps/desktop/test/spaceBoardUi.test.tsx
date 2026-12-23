@@ -306,6 +306,7 @@ describe("A whiteboard's header", () => {
     expect(items.map((item) => item.textContent)).toEqual([
       "Duplicate",
       "Export…",
+      "Take a private copy to Studio",
       "Make private",
       "Delete whiteboard",
     ]);

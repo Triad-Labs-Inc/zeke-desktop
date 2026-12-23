@@ -10,6 +10,7 @@ export {
   moveWhiteboardItems,
   newWhiteboardItemId,
   type NewWhiteboardItem,
+  rebuildWhiteboardYjsUpdate,
   reorderWhiteboardItems,
   setWhiteboardArrowEnd,
   setWhiteboardCardTarget,

@@ -1,3 +1,4 @@
+import { extractStudioBoardBodyFromEnvelope } from "@zeke/shared/studioBoards";
 import { extractStudioDocBodyFromEnvelope } from "@zeke/shared/studioDocs";
 import { extractSheetsWorkbookFromEnvelope } from "@zeke/shared/studioSheets";
 import {
@@ -17,7 +18,10 @@ import type {
 
 /** Editable documents whose live preview updates in place. */
 export const refreshesLivePreviewInPlace = (payload: StudioLibraryFilePreviewPayload): boolean =>
-  payload.kind === "sheets" || payload.kind === "slides" || payload.kind === "doc";
+  payload.kind === "sheets" ||
+  payload.kind === "slides" ||
+  payload.kind === "doc" ||
+  payload.kind === "whiteboard";
 
 /** The live preview after our own save, or `null` when the saved document cannot show in it. */
 export const livePreviewPayloadAfterPatch = (
@@ -74,6 +78,12 @@ export const livePreviewPayloadAfterPatch = (
           assets: document.assets,
           resolvedAssets: current.resolvedAssets,
         };
+  }
+  if (current.kind === "whiteboard") {
+    const body = extractStudioBoardBodyFromEnvelope(document);
+    return body === null
+      ? null
+      : { kind: "whiteboard", ...shared, title: document.title, body, assets: document.assets };
   }
   return null;
 };

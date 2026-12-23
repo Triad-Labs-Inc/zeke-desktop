@@ -259,6 +259,7 @@ export const studioLibraryFileFilters = [
   "pdf",
   "spreadsheet",
   "presentation",
+  "whiteboard",
   "markdown",
   "image",
   "code",

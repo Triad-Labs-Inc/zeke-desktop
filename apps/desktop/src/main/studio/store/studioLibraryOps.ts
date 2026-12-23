@@ -204,6 +204,7 @@ const filterExtensionsByCategory: Readonly<
   pdf: ["pdf"],
   spreadsheet: ["xlsx", "xls", "csv", "tsv", "sheets.json"],
   presentation: ["pptx", "ppt", "slides.json"],
+  whiteboard: ["board.json"],
   markdown: ["md", "markdown", "txt", "docx", "doc", "rtf", "doc.json"],
   image: ["png", "jpg", "jpeg", "gif", "webp", "svg"],
   code: [
@@ -242,8 +243,13 @@ const filterExtensionsByCategory: Readonly<
 
 const knownNonOtherExts: ReadonlyArray<string> = Object.values(filterExtensionsByCategory).flat();
 
-/** Studio's own documents end in `.json` too, but are slides, sheets and docs, never code. */
-const nativeDocumentExts: ReadonlyArray<string> = ["slides.json", "sheets.json", "doc.json"];
+/** Studio's own documents end in `.json` too, but are never code. */
+const nativeDocumentExts: ReadonlyArray<string> = [
+  "slides.json",
+  "sheets.json",
+  "doc.json",
+  "board.json",
+];
 
 const sqlFilterClause = (filter: StudioLibraryFileFilter, alias = "f"): string => {
   assertGuard(

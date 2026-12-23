@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { type NewWhiteboardItem, readWhiteboardFromYDoc } from "@zeke/doc-format/whiteboardEditing";
 import { describe, expect, it, vi } from "vitest";
 import { BoardEditor } from "../src/BoardEditor.tsx";
-import type { BoardCardHost, BoardCardResults } from "../src/cards.ts";
+import type { BoardCardHost, BoardCardResults, BoardCardSource } from "../src/cards.ts";
 import { boardWith, cardItem, fakeCards, ready, sticky } from "./helpers.ts";
 
 const docId = "11111111-1111-4111-8111-111111111111";
@@ -12,7 +12,7 @@ const message = { kind: "message", channelId: docId, messageId: docId } as const
 
 const open = (
   items: ReadonlyArray<NewWhiteboardItem>,
-  cards: BoardCardHost,
+  cards: BoardCardSource | BoardCardHost,
   props: Partial<Parameters<typeof BoardEditor>[0]> = {},
 ) => {
   const ydoc = boardWith(items);
@@ -99,6 +99,46 @@ describe('"+"', () => {
     const click = vi.spyOn(picker, "click");
     await user.click(screen.getByRole("button", { name: /Picture/ }));
     expect(click).toHaveBeenCalledTimes(1);
+  });
+});
+
+const shownOnly = () => {
+  const asked: Array<string> = [];
+  const source: BoardCardSource = {
+    get: (_target, itemId) => {
+      asked.push(itemId);
+      return itemId === "a" ? ready() : { status: "blank" };
+    },
+    show: () => undefined,
+    subscribe: () => () => undefined,
+  };
+  return { source, asked };
+};
+
+describe("cards that are only shown", () => {
+  it("draws each by its own id, and opens, finds and changes none", async () => {
+    const { source, asked } = shownOnly();
+    const { user, canvas, items } = open([cardItem("a"), cardItem("b")], source);
+    act(() => screen.getByRole("listbox", { name: /Items/ }).focus());
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Doc, Exit interviews",
+      "Card, nothing to show",
+    ]);
+    expect(new Set(asked)).toEqual(new Set(["a", "b"]));
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("toolbar", { name: "Selection" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+    paste(canvas, `https://example.com/d/${docId}`);
+    expect(items().map((item) => item.type)).toEqual(["card", "card", "sticky"]);
+  });
+
+  it("offers a picture alone where one can be added", async () => {
+    const pictures = { resolve: () => Promise.resolve(""), upload: () => Promise.resolve(null) };
+    const { user } = open([], shownOnly().source, { pictures });
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.queryByRole("combobox", { name: "Search Zeke" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Picture/ })).toBeTruthy();
   });
 });
 

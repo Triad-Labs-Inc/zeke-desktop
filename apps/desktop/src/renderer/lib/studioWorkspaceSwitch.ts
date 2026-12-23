@@ -8,13 +8,48 @@ import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../s
  * save sent after the move is refused and the edit would be lost.
  */
 const savers = new Set<() => Promise<unknown>>();
+/** The last saves of editors that have closed, until each has answered. */
+const closingSaves = new Set<Promise<unknown>>();
 
-/** Runs `save` before every workspace switch, until the answer is called. */
+/** Held saves on their way, by doc (`flushPendingDocSavesForScope`). */
+const replaying = new Map<string, Promise<void>>();
+
+const saveEveryStudioEditor = () =>
+  Promise.allSettled([
+    ...closingSaves,
+    ...replaying.values(),
+    ...[...savers].map((save) => save()),
+  ]);
+let stopSavingOnClose: (() => void) | null = null;
+
+/** Main asks for the same before the window closes or the app quits, while there is anything to wait for. */
+const followWhatIsLeft = () => {
+  if (savers.size + closingSaves.size + replaying.size > 0) {
+    stopSavingOnClose ??= window.zeke.onSaveStudioEdits(saveEveryStudioEditor);
+  } else {
+    stopSavingOnClose?.();
+    stopSavingOnClose = null;
+  }
+};
+
+/** Runs `save` before every workspace switch and before the window closes, until the answer is called. */
 export const saveBeforeWorkspaceSwitch = (save: () => Promise<unknown>): (() => void) => {
   savers.add(save);
+  followWhatIsLeft();
   return () => {
     savers.delete(save);
+    followWhatIsLeft();
   };
+};
+
+/** Has a workspace switch and a closing window wait for `saved`, the last save of an editor that closes. */
+export const waitForClosingSave = (saved: Promise<unknown>): void => {
+  closingSaves.add(saved);
+  followWhatIsLeft();
+  const done = () => {
+    if (closingSaves.delete(saved)) followWhatIsLeft();
+  };
+  void saved.then(done, done);
 };
 
 /**
@@ -23,7 +58,7 @@ export const saveBeforeWorkspaceSwitch = (save: () => Promise<unknown>): (() => 
  * or joining a workspace) goes through it.
  */
 export const afterStudioSaves = async <T>(action: () => Promise<T>): Promise<T> => {
-  await Promise.allSettled([...savers].map((save) => save()));
+  await saveEveryStudioEditor();
   return action();
 };
 
@@ -58,6 +93,8 @@ export const signOutAfterStudioSaves = (accountId: string) =>
 interface PendingDocSave {
   readonly scope: StudioScope;
   readonly request: StudioDocumentPatchRequest;
+  /** What is to follow `request`, each on the version the one before it made. */
+  readonly later: ReadonlyArray<StudioDocumentPatchRequest["ops"]>;
 }
 
 type PatchDocument = (
@@ -70,7 +107,8 @@ const pendingKeyOf = (scope: StudioScope, fileId: string) =>
   JSON.stringify([scope.accountId, scope.workspaceId, fileId]);
 
 const pendingDocSaves = new Map<string, PendingDocSave>();
-const replaying = new Map<string, Promise<void>>();
+/** Docs whose workspace became active again while their held save was on its way. */
+const replayAgain = new Set<string>();
 // Accounts signing out: a save refused while their doc closes is dropped,
 // not held. One is open again when a workspace of it is active again.
 const signedOutAccounts = new Set<string>();
@@ -80,49 +118,114 @@ const signedOutAccounts = new Set<string>();
  * doc replaces it. It is never sent from here: an editor that is still open
  * retries in its own save chain, so its base version moves with the save.
  */
-export const stashPendingDocSave = (scope: StudioScope, request: StudioDocumentPatchRequest) => {
+export const stashPendingDocSave = (
+  scope: StudioScope,
+  request: StudioDocumentPatchRequest,
+  later: PendingDocSave["later"] = [],
+) => {
   if (signedOutAccounts.has(scope.accountId)) {
     return;
   }
-  pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request });
+  pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request, later });
 };
 
 /** Answers whether failing with `error` means the held save may still succeed once its workspace is active. */
 export const isTransientPendingDocSaveError = (error: string) =>
   error === "scope_mismatch" || error === "not_signed_in";
 
-/** Sends every save held for `scope`, now the active workspace. */
+/**
+ * Sends a deck's or a sheet's save to `docScope`, the workspace it was
+ * opened in, or nowhere. One the app left that workspace before is held
+ * like a doc's; `joinHeld` puts it after one already held, for a save that
+ * holds only what changed.
+ */
+export const patchInOpeningScope = async (
+  request: StudioDocumentPatchRequest,
+  docScope: StudioScope | undefined,
+  patchDocument: PatchDocument,
+  joinHeld = false,
+): ReturnType<PatchDocument> => {
+  const answer = await patchDocument(request, docScope);
+  if (docScope !== undefined && !answer.ok && isTransientPendingDocSaveError(answer.error)) {
+    const held = joinHeld
+      ? pendingDocSaves.get(pendingKeyOf(docScope, request.fileId))?.request
+      : undefined;
+    if (held === undefined) {
+      stashPendingDocSave(docScope, request);
+    } else {
+      // Both build on the older of their versions, so neither goes over a change it never saw.
+      const older = [held, request].toSorted(
+        (a, b) => (a.expectedBaseVersionNumber ?? 0) - (b.expectedBaseVersionNumber ?? 0),
+      )[0];
+      stashPendingDocSave(docScope, { ...older!, ops: [...held.ops, ...request.ops] });
+    }
+  } else if (docScope !== undefined && answer.ok && !joinHeld) {
+    dropPendingDocSave(docScope, request.fileId);
+  }
+  return answer;
+};
+
+/** Sends the save held under `key`, and what is to follow it, until one cannot be saved now. */
+const replay = async (
+  key: string,
+  patchDocument: PatchDocument,
+  onLost: (fileId: string) => void,
+): Promise<void> => {
+  let pending = pendingDocSaves.get(key);
+  while (pending !== undefined) {
+    const { scope, request, later } = pending;
+    const answer = await patchDocument(request, scope);
+    // A newer edit took its place meanwhile, or it was dropped: this one no longer matters.
+    if (pendingDocSaves.get(key) !== pending) return;
+    if (!answer.ok && isTransientPendingDocSaveError(answer.error)) return;
+    pendingDocSaves.delete(key);
+    if (!answer.ok) {
+      console.error("A held Studio doc edit could not be saved", answer.message);
+      onLost(request.fileId);
+      return;
+    }
+    const [ops, ...rest] = later;
+    if (ops === undefined) return;
+    const expectedBaseVersionNumber = answer.data.version.versionNumber;
+    pending = {
+      scope,
+      request: { fileId: request.fileId, expectedBaseVersionNumber, ops },
+      later: rest,
+    };
+    pendingDocSaves.set(key, pending);
+  }
+};
+
+/** Sends every save held for `scope`, now the active workspace; `onLost` hears of one that can never be saved. */
 export const flushPendingDocSavesForScope = (
   scope: StudioScope,
   patchDocument: PatchDocument,
+  onLost: (fileId: string) => void = () => undefined,
 ): Promise<void> => {
   signedOutAccounts.delete(scope.accountId);
   const scopeKey = scopeKeyOf(scope);
   const sends: Array<Promise<void>> = [];
-  for (const [key, pending] of pendingDocSaves) {
-    if (scopeKeyOf(pending.scope) !== scopeKey || replaying.has(key)) {
+  for (const [key, held] of pendingDocSaves) {
+    if (scopeKeyOf(held.scope) !== scopeKey) continue;
+    if (replaying.has(key)) {
+      // What is on its way may be refused still, for the workspace that was active in between.
+      replayAgain.add(key);
       continue;
     }
     const send = (async () => {
-      try {
-        const answer = await patchDocument(pending.request, pending.scope);
-        // A newer edit stashed meanwhile is kept for the next time.
-        if (
-          pendingDocSaves.get(key) === pending &&
-          (answer.ok || !isTransientPendingDocSaveError(answer.error))
-        ) {
-          pendingDocSaves.delete(key);
+      do {
+        replayAgain.delete(key);
+        try {
+          await replay(key, patchDocument, onLost);
+        } catch (error: unknown) {
+          console.error("A held Studio doc edit could not be saved", error);
         }
-        if (!answer.ok && !isTransientPendingDocSaveError(answer.error)) {
-          console.error("A held Studio doc edit could not be saved", answer.message);
-        }
-      } catch (error: unknown) {
-        console.error("A held Studio doc edit could not be saved", error);
-      } finally {
-        replaying.delete(key);
-      }
+      } while (replayAgain.has(key));
+      replaying.delete(key);
+      followWhatIsLeft();
     })();
     replaying.set(key, send);
+    followWhatIsLeft();
     sends.push(send);
   }
   return Promise.all(sends).then(() => undefined);
@@ -162,9 +265,12 @@ export const clearPendingDocSavesForWorkspace = (accountId: string, workspaceId:
 /** Test-only: how many saves are held. */
 export const pendingDocSaveCountForTests = () => pendingDocSaves.size;
 
-/** Test-only: forgets every held save and signed-out account. */
+/** Test-only: forgets every held save, closing editor's save and signed-out account. */
 export const resetPendingDocSavesForTests = () => {
   pendingDocSaves.clear();
   replaying.clear();
+  replayAgain.clear();
   signedOutAccounts.clear();
+  closingSaves.clear();
+  followWhatIsLeft();
 };

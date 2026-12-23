@@ -45,7 +45,7 @@ import { type BoardCardNames, boardCardOf, isLockedCard } from "./boardCardWords
 /** As many as a request takes (`whiteboardCardsMaxTargets`). */
 export const cardsPerRequest = 50;
 /** The most parts of one document asked for at once (`boardCardMaxParts`). */
-const partsPerRequest = 20;
+export const partsPerRequest = 20;
 /** The most cards kept up to date: far more than can be read on one screen. */
 export const maxNear = 200;
 /** The most kept that no longer show; those shown longest ago go first. */
@@ -63,7 +63,7 @@ const firstRetryMs = 10_000;
 /** A document someone is typing in is read again no more often than this. */
 const readAgainMs = 10_000;
 
-type Part = BoardSheetPart & BoardSlidePart;
+export type Part = BoardSheetPart & BoardSlidePart;
 
 interface DrawnPart {
   readonly part: Part;
@@ -95,6 +95,11 @@ export interface ListedDoc {
   readonly editedAt: string;
 }
 
+export type DrawSlide = (
+  docId: string,
+  part: Extract<BoardCardPart, { kind: "slide" }>,
+) => Promise<BoardCardPicture>;
+
 export interface BoardCardsOptions {
   readonly zeke: Pick<
     WhiteboardZekeApi,
@@ -102,24 +107,21 @@ export interface BoardCardsOptions {
   >;
   readonly accountId: string;
   readonly workspaceId: string;
-  readonly drawSlide: (
-    docId: string,
-    part: Extract<BoardCardPart, { kind: "slide" }>,
-  ) => Promise<BoardCardPicture>;
+  readonly drawSlide: DrawSlide;
   readonly now?: () => number;
 }
 
-const sourceOf = (target: WhiteboardCardTarget): BoardCardSource =>
+export const sourceOf = (target: WhiteboardCardTarget): BoardCardSource =>
   target.kind === "message"
     ? { kind: "message", channelId: target.channelId, messageId: target.messageId }
     : { kind: target.kind, docId: target.docId };
 
-const keyOf = (source: BoardCardSource) =>
+export const keyOf = (source: BoardCardSource) =>
   source.kind === "message"
     ? `message ${source.channelId} ${source.messageId}`
     : `${source.kind} ${source.docId}`;
 
-const partOf = (target: WhiteboardCardTarget): Part => {
+export const partOf = (target: WhiteboardCardTarget): Part => {
   if (target.kind === "slides") {
     return target.slideId === undefined ? {} : { slideId: target.slideId };
   }
@@ -132,10 +134,10 @@ const partOf = (target: WhiteboardCardTarget): Part => {
   };
 };
 
-const partKeyOf = ({ slideId, sheetId, range, chartId }: Part) =>
+export const partKeyOf = ({ slideId, sheetId, range, chartId }: Part) =>
   JSON.stringify([slideId, sheetId, range, chartId]);
 
-const hasParts = ({ kind }: BoardCardSource) => kind === "slides" || kind === "sheets";
+export const hasParts = ({ kind }: BoardCardSource) => kind === "slides" || kind === "sheets";
 
 /** The last edit of the document or message a card may show; `null` for a card with nothing to show. */
 const editOf = (answer: BoardCardAnswer | null): string | null =>
@@ -155,6 +157,13 @@ const notDrawn = "";
 const loadingCard: BoardCard = { status: "loading" };
 const notShown: BoardCardBody = { kind: "note", text: "Preview not available" };
 const loadingBody: BoardCardBody = { kind: "loading" };
+
+/** What a card draws of a part that is not a slide. */
+export const plainBodyOf = (part: Exclude<BoardCardPart, { kind: "slide" }>) => {
+  if (part.kind === "cells") return { kind: "cells", rows: part.rows } as const;
+  if (part.kind === "chart") return { kind: "chart", chart: part.chart } as const;
+  return { kind: "note", text: "Nothing here yet" } as const;
+};
 
 const hasFailedParts = ({ drawn }: Entry) =>
   [...drawn.values()].some(({ editedAt }) => editedAt === notDrawn);
@@ -684,19 +693,11 @@ export class BoardCards {
   ): Promise<BoardCardBody | null> {
     const part = answer.status === "done" ? answer.parts[index] : undefined;
     if (part === undefined || source.kind === "message") return null;
-    switch (part.kind) {
-      case "slide":
-        return this.#options.drawSlide(source.docId, part).then(
-          (picture) => ({ kind: "picture", picture }) as const,
-          () => null,
-        );
-      case "cells":
-        return { kind: "cells", rows: part.rows };
-      case "chart":
-        return { kind: "chart", chart: part.chart };
-      default:
-        return { kind: "note", text: "Nothing here yet" };
-    }
+    if (part.kind !== "slide") return plainBodyOf(part);
+    return this.#options.drawSlide(source.docId, part).then(
+      (picture) => ({ kind: "picture", picture }) as const,
+      () => null,
+    );
   }
 
   // An export.

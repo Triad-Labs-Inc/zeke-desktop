@@ -21,11 +21,12 @@ const outlineClass = "h-[30px] shrink-0 rounded-md px-3 text-sm/5 font-medium";
 
 /**
  * The right of a whiteboard's header, after its faces and save word: who
- * may only read or comment is told so; its editors get Share, which opens the
+ * may only read or comment is told so, and gets "Take a private copy" in
+ * a Space, as a deck's do; its editors get Share, which opens the
  * Space's Members, and `look`, the Clean / Sketchy switch. Outside a Space
  * a board is its owner's alone, as a deck is: "Move to a Space" in Share's
- * place. History is for who may edit, as a deck's. The ⋯ duplicates and
- * exports it for anyone who can read it, and moves, makes private or
+ * place. History is for who may edit, as a deck's. The ⋯ duplicates,
+ * exports and copies it into Studio for anyone who can read it, and moves, makes private or
  * deletes it, as the person may.
  */
 export function WhiteboardHeaderActions({
@@ -39,6 +40,7 @@ export function WhiteboardHeaderActions({
   comments,
   onDuplicate,
   onExport,
+  onPrivateCopy,
 }: {
   entry: AccountWorkspace;
   /** The board as the list has it; `undefined` until the list does. */
@@ -54,6 +56,8 @@ export function WhiteboardHeaderActions({
   /** `null` until the board shows, and while a copy is being made. */
   onDuplicate: (() => void) | null;
   onExport: (() => void) | null;
+  /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
+  onPrivateCopy: (() => void) | null;
 }) {
   const isNarrow = useNarrowEditor();
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
@@ -85,7 +89,21 @@ export function WhiteboardHeaderActions({
       )}
       {comments === null ? null : <CommentsButton {...comments} narrow={isNarrow} />}
       {roleChip !== null ? (
-        <RoleChip chip={roleChip} commentWords="Can comment" />
+        <>
+          <RoleChip chip={roleChip} commentWords="Can comment" />
+          {spaceId === null ? null : (
+            <Button
+              variant="outline"
+              className={outlineClass}
+              aria-haspopup="dialog"
+              disabled={onPrivateCopy === null}
+              onClick={() => onPrivateCopy?.()}
+              aria-label={isNarrow ? "Take a private copy" : undefined}
+            >
+              {isNarrow ? "Private copy" : "Take a private copy"}
+            </Button>
+          )}
+        </>
       ) : (
         <>
           {spaceId !== null ? (
@@ -138,6 +156,14 @@ export function WhiteboardHeaderActions({
                 }}
               >
                 Export…
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={onPrivateCopy === null}
+                onSelect={() => {
+                  if (onPrivateCopy !== null) then(onPrivateCopy);
+                }}
+              >
+                Take a private copy to Studio
               </DropdownMenuItem>
               {hasLifecycle ? (
                 <>

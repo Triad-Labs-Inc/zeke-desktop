@@ -47,6 +47,13 @@ export const studioPrivateCopyKinds: Partial<Record<DocKind, StudioPrivateCopyKi
         : `All ${count} slides, speaker notes and pictures`,
     agentsCanEdit: true,
   },
+  // Studio's agents do not work on whiteboards yet, so its confirmation never says they can.
+  whiteboard: {
+    studioKind: "whiteboard",
+    noun: "whiteboard",
+    copied: "Everything on the board, pictures too",
+    agentsCanEdit: false,
+  },
 };
 
 /** The private copy kind of a Space document kind, or `undefined` for one Studio cannot hold. */
