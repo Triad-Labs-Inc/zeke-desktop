@@ -1050,7 +1050,8 @@ describe("seeing it", () => {
 });
 
 describe("every harness", () => {
-  it.live("works on a whiteboard alike, in every permission mode", () =>
+  // What each harness itself lets through is in `StudioBoardPermissions.test.ts`.
+  it.live("has its runs' document calls reach a whiteboard, in every permission mode", () =>
     Effect.gen(function* () {
       for (const provider of studioProviders) {
         const answers: Array<StudioDocumentOpResponse> = [];
