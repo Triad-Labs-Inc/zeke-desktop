@@ -360,9 +360,13 @@ export const isProtectedStudioWritePath = (
   workDir: string,
   targetPath: string,
   protectedRoots?: ReadonlyArray<string> | null,
+  extraWritableRoots?: ReadonlyArray<string> | null,
+  readOnlyRoots?: ReadonlyArray<string> | null,
 ): boolean => {
   const inspected = inspectWorkDirTarget(workDir, targetPath, {
     protectedRoots: protectedRoots ?? null,
+    extraWritableRoots: extraWritableRoots ?? null,
+    readOnlyRoots: readOnlyRoots ?? null,
   });
   return !inspected.ok || inspected.protectedReason !== null;
 };

@@ -14,11 +14,12 @@ import { StringDecoder } from "node:string_decoder";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
+  filterVerifiedExtraWritableRoots,
   isProtectedStudioWritePath,
   rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
-import { isPathWithinRoot } from "../../studio/pathContainment.ts";
+import { isPathWithinRoot, resolveExistingDirectory } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
@@ -776,16 +777,25 @@ const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
 };
 
 const isPiReadablePath = (
-  input: Pick<AdapterRunInput, "workDir" | "inputsDir" | "readOnlyRoots">,
+  input: Pick<
+    AdapterRunInput,
+    "workDir" | "inputsDir" | "protectedRoots" | "readOnlyRoots" | "extraWritableRoots"
+  >,
   candidate: string,
 ): boolean => {
   if (candidate.includes("\0")) {
     return false;
   }
+  const canonicalWorkDir = resolveExistingDirectory(input.workDir);
+  const verifiedExtra =
+    canonicalWorkDir === null
+      ? []
+      : filterVerifiedExtraWritableRoots(canonicalWorkDir, writeRootsOf(input));
   const roots = [
     input.workDir,
     ...(input.inputsDir !== null ? [input.inputsDir] : []),
     ...(input.readOnlyRoots ?? []),
+    ...verifiedExtra,
   ];
   return roots.some((root) => isPathWithinRoot(root, candidate, input.workDir));
 };
@@ -865,12 +875,26 @@ export const evaluatePiToolGate = async (options: {
   if (isReadOnly) {
     if (
       gate.cwd !== null &&
-      isProtectedStudioWritePath(input.workDir, gate.cwd, input.protectedRoots)
+      isProtectedStudioWritePath(
+        input.workDir,
+        gate.cwd,
+        input.protectedRoots,
+        input.extraWritableRoots,
+        input.readOnlyRoots,
+      )
     ) {
       return false;
     }
     for (const candidate of targetPaths) {
-      if (isProtectedStudioWritePath(input.workDir, candidate, input.protectedRoots)) {
+      if (
+        isProtectedStudioWritePath(
+          input.workDir,
+          candidate,
+          input.protectedRoots,
+          input.extraWritableRoots,
+          input.readOnlyRoots,
+        )
+      ) {
         return false;
       }
     }

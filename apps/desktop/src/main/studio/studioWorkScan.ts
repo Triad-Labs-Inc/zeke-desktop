@@ -11,6 +11,7 @@ import {
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
+import { isClonedGitRepository, studioIgnoredProjectDirs } from "./studioProjectDetect.ts";
 
 /**
  * Bounded working-directory file scanner and strict protected-copy verifier
@@ -19,46 +20,220 @@ import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioD
 
 export const studioMaxScanFiles = 500;
 const studioMaxScanDepth = 12;
+const maxGitignoreBytes = 64 * 1024;
+const maxGitignoreRulesPerFile = 256;
 
-const ignoredDirNames = new Set([
-  ".git",
-  ".hg",
-  ".svn",
-  "node_modules",
-  "__pycache__",
-  ".venv",
-  ".zeke-versions",
-  ".DS_Store",
-]);
+const ignoredDirNames = studioIgnoredProjectDirs;
+const alwaysIgnoredEntryNames = new Set([".git", ".hg", ".svn", ".zeke-versions", ".DS_Store"]);
 
-const maxGitConfigBytes = 1024 * 1024;
+interface GitignoreRule {
+  readonly baseRel: string;
+  readonly negated: boolean;
+  readonly directoryOnly: boolean;
+  readonly anchoredToBase: boolean;
+  readonly matchPath: (candidate: string) => boolean;
+}
+
+type GlobToken =
+  | { readonly kind: "globstar_slash" }
+  | { readonly kind: "globstar" }
+  | { readonly kind: "star" }
+  | { readonly kind: "qmark" }
+  | { readonly kind: "char"; readonly ch: string };
+
+const tokenizeGitignoreGlob = (pattern: string): ReadonlyArray<GlobToken> => {
+  const tokens: Array<GlobToken> = [];
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i]!;
+    if (ch === "*") {
+      if (pattern[i + 1] === "*") {
+        while (pattern[i + 1] === "*") {
+          i += 1;
+        }
+        if (pattern[i + 1] === "/") {
+          if (tokens[tokens.length - 1]?.kind !== "globstar_slash") {
+            tokens.push({ kind: "globstar_slash" });
+          }
+          i += 2;
+          continue;
+        }
+        if (tokens[tokens.length - 1]?.kind !== "globstar") {
+          tokens.push({ kind: "globstar" });
+        }
+        i += 1;
+        continue;
+      }
+      if (tokens[tokens.length - 1]?.kind !== "star") {
+        tokens.push({ kind: "star" });
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "?") {
+      tokens.push({ kind: "qmark" });
+      i += 1;
+      continue;
+    }
+    tokens.push({ kind: "char", ch });
+    i += 1;
+  }
+  return tokens;
+};
 
 /**
- * Whether `dir` is a repository fetched from elsewhere: its Git config names a
- * remote, or `.git` is a file, as in a submodule or linked worktree. One the
- * agent started with `git init` is its own work and is captured like any other.
+ * Non-backtracking O(|tokens| * |candidate|) `.gitignore` glob matcher.
+ * Immune to ReDoS / exponential NFA backtracking on adversarial patterns.
  */
-const isClonedRepository = (dir: string, names: ReadonlyArray<string>): boolean => {
-  if (!names.includes(".git")) {
-    return false;
-  }
-  try {
-    const gitPath = path.join(dir, ".git");
-    const gitStat = lstatSync(gitPath);
-    if (gitStat.isFile()) {
-      return true;
+const compileGitignoreGlob = (pattern: string): ((candidate: string) => boolean) => {
+  const tokens = tokenizeGitignoreGlob(pattern);
+  const m = tokens.length;
+  return (candidate) => {
+    const n = candidate.length;
+    let prev = new Uint8Array(n + 1);
+    let curr = new Uint8Array(n + 1);
+    prev[0] = 1;
+    for (let ti = 0; ti < m; ti += 1) {
+      const token = tokens[ti]!;
+      curr.fill(0);
+      if (token.kind === "globstar") {
+        let seen = false;
+        for (let ci = 0; ci <= n; ci += 1) {
+          if (prev[ci] === 1) {
+            seen = true;
+          }
+          if (seen) {
+            curr[ci] = 1;
+          }
+        }
+      } else if (token.kind === "globstar_slash") {
+        let seen = false;
+        for (let ci = 0; ci <= n; ci += 1) {
+          if (prev[ci] === 1) {
+            curr[ci] = 1;
+            seen = true;
+          }
+          if (seen && ci > 0 && candidate[ci - 1] === "/") {
+            curr[ci] = 1;
+          }
+        }
+      } else if (token.kind === "star") {
+        let active = false;
+        for (let ci = 0; ci <= n; ci += 1) {
+          if (ci > 0 && candidate[ci - 1] === "/") {
+            active = false;
+          }
+          if (prev[ci] === 1) {
+            active = true;
+          }
+          if (active) {
+            curr[ci] = 1;
+          }
+        }
+      } else if (token.kind === "qmark") {
+        for (let ci = 1; ci <= n; ci += 1) {
+          if (prev[ci - 1] === 1 && candidate[ci - 1] !== "/") {
+            curr[ci] = 1;
+          }
+        }
+      } else {
+        for (let ci = 1; ci <= n; ci += 1) {
+          if (prev[ci - 1] === 1 && candidate[ci - 1] === token.ch) {
+            curr[ci] = 1;
+          }
+        }
+      }
+      const swap = prev;
+      prev = curr;
+      curr = swap;
     }
-    const configPath = path.join(gitPath, "config");
-    const configStat = lstatSync(configPath);
-    return (
-      gitStat.isDirectory() &&
-      configStat.isFile() &&
-      configStat.size <= maxGitConfigBytes &&
-      /^\s*\[remote\s/m.test(readFileSync(configPath, "utf8"))
-    );
+    return prev[n] === 1;
+  };
+};
+
+const loadGitignoreRules = (dir: string, baseRel: string): ReadonlyArray<GitignoreRule> => {
+  const filePath = path.join(dir, ".gitignore");
+  const stat = lstatIfExists(filePath);
+  if (
+    stat === undefined ||
+    stat.isSymbolicLink() ||
+    !stat.isFile() ||
+    stat.size === 0 ||
+    stat.size > maxGitignoreBytes
+  ) {
+    return [];
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(filePath, "utf8");
   } catch {
+    return [];
+  }
+  const rules: Array<GitignoreRule> = [];
+  for (const rawLine of raw.split(/\r?\n/u)) {
+    if (rules.length >= maxGitignoreRulesPerFile) {
+      break;
+    }
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) {
+      continue;
+    }
+    const negated = trimmed.startsWith("!");
+    let pattern = negated ? trimmed.slice(1) : trimmed;
+    if (pattern.length === 0 || pattern.length > 256) {
+      continue;
+    }
+    const directoryOnly = pattern.endsWith("/");
+    if (directoryOnly) {
+      pattern = pattern.slice(0, -1);
+    }
+    const leadingSlash = pattern.startsWith("/");
+    if (leadingSlash) {
+      pattern = pattern.slice(1);
+    }
+    if (pattern.length === 0) {
+      continue;
+    }
+    const anchoredToBase = leadingSlash || pattern.includes("/");
+    rules.push({
+      baseRel,
+      negated,
+      directoryOnly,
+      anchoredToBase,
+      matchPath: compileGitignoreGlob(pattern),
+    });
+  }
+  return rules;
+};
+
+const isIgnoredByGitignore = (
+  relFromWork: string,
+  name: string,
+  isDirectory: boolean,
+  rules: ReadonlyArray<GitignoreRule>,
+): boolean => {
+  if (rules.length === 0) {
     return false;
   }
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.directoryOnly && !isDirectory) {
+      continue;
+    }
+    let relFromBase: string;
+    if (rule.baseRel.length === 0) {
+      relFromBase = relFromWork;
+    } else if (relFromWork.startsWith(`${rule.baseRel}/`)) {
+      relFromBase = relFromWork.slice(rule.baseRel.length + 1);
+    } else {
+      continue;
+    }
+    const matched = rule.anchoredToBase ? rule.matchPath(relFromBase) : rule.matchPath(name);
+    if (matched) {
+      ignored = !rule.negated;
+    }
+  }
+  return ignored;
 };
 
 const isIgnoredFileName = (name: string): boolean =>
@@ -123,7 +298,12 @@ export const collectWorkFiles = (
   let skippedRegularFiles = 0;
   let retryableWalkErrors = 0;
 
-  const walk = (dir: string, relPrefix: string, depth: number): void => {
+  const walk = (
+    dir: string,
+    relPrefix: string,
+    depth: number,
+    inheritedRules: ReadonlyArray<GitignoreRule>,
+  ): void => {
     if (truncated) {
       return;
     }
@@ -141,11 +321,13 @@ export const collectWorkFiles = (
     }
     // A clone inside `work/` is code the agent fetched, like an attached codebase, so it never
     // enters the library. `work/` itself always counts as the chat's own folder.
-    if (depth > 0 && isClonedRepository(dir, names)) {
+    if (depth > 0 && isClonedGitRepository(dir, names)) {
       return;
     }
+    const localRules = names.includes(".gitignore") ? loadGitignoreRules(dir, relPrefix) : [];
+    const activeRules = localRules.length > 0 ? [...inheritedRules, ...localRules] : inheritedRules;
     for (const name of names) {
-      if (ignoredDirNames.has(name) || isIgnoredFileName(name)) {
+      if (alwaysIgnoredEntryNames.has(name) || isIgnoredFileName(name)) {
         continue;
       }
       const fullPath = path.join(dir, name);
@@ -162,13 +344,19 @@ export const collectWorkFiles = (
       }
       const rel = relPrefix.length > 0 ? `${relPrefix}/${name}` : name;
       if (stat.isDirectory()) {
-        walk(fullPath, rel, depth + 1);
+        if (ignoredDirNames.has(name) || isIgnoredByGitignore(rel, name, true, activeRules)) {
+          continue;
+        }
+        walk(fullPath, rel, depth + 1, activeRules);
         if (truncated) {
           return;
         }
         continue;
       }
       if (!stat.isFile()) {
+        continue;
+      }
+      if (isIgnoredByGitignore(rel, name, false, activeRules)) {
         continue;
       }
       if (stat.size > studioMaxFileBytes) {
@@ -206,7 +394,7 @@ export const collectWorkFiles = (
     }
   };
 
-  walk(workReal, "", 0);
+  walk(workReal, "", 0, []);
   return { workReal, files: discovered, truncated, skippedRegularFiles, retryableWalkErrors };
 };
 
@@ -219,7 +407,7 @@ export const hasClonedRepositoryInWorkDir = async (workDir: string): Promise<boo
     const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
     if (
       depth > 0 &&
-      isClonedRepository(
+      isClonedGitRepository(
         dir,
         entries.map((entry) => entry.name),
       )

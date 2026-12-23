@@ -11,6 +11,7 @@ import {
   checkProtectedStudioFolder,
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
+  filterVerifiedExtraWritableRoots,
   rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
@@ -801,6 +802,10 @@ export const doesExecuteCommandTouchProtectedRoot = (
   }
 
   const allowedAncestors = collectAllowedAncestorSymlinks(input.workDir, canonicalWorkDir);
+  const verifiedExtraRoots = filterVerifiedExtraWritableRoots(
+    canonicalWorkDir,
+    writeRootsOf(input),
+  );
   const checkResolvedPathProtected = (
     walkBaseDir: string,
     targetCandidate: string,
@@ -827,12 +832,20 @@ export const doesExecuteCommandTouchProtectedRoot = (
       return false;
     }
     if (
-      checkProtectedStudioFolder(walked.resolvedPath, canonicalWorkDir, canonicalProtectedRoots) !==
-      null
+      checkProtectedStudioFolder(
+        walked.resolvedPath,
+        canonicalWorkDir,
+        canonicalProtectedRoots,
+        verifiedExtraRoots,
+      ) !== null
     ) {
       return true;
     }
-    if (walked.danglingSymlink && !isWithinDirectory(canonicalWorkDir, walked.resolvedPath)) {
+    if (
+      walked.danglingSymlink &&
+      !isWithinDirectory(canonicalWorkDir, walked.resolvedPath) &&
+      !verifiedExtraRoots.some((root) => isWithinDirectory(root, walked.resolvedPath))
+    ) {
       return true;
     }
     for (const canonicalRoot of canonicalProtectedRoots) {
@@ -1029,18 +1042,27 @@ const couldExecuteCommandReachRoot = (
   });
 };
 
-/** Whether a read target sits in `workDir`, the inputs folder, or a read-only root. */
+/** Whether a read target sits in `workDir`, the inputs folder, a read-only root, or a verified extra writable root. */
 const isReadablePath = (
-  input: Pick<AdapterRunInput, "workDir" | "inputsDir" | "readOnlyRoots" | "protectedRoots">,
+  input: Pick<
+    AdapterRunInput,
+    "workDir" | "inputsDir" | "readOnlyRoots" | "protectedRoots" | "extraWritableRoots"
+  >,
   candidate: string,
 ): boolean => {
   if (candidate.includes("\0")) {
     return false;
   }
+  const canonicalWorkDir = resolveExistingDirectory(input.workDir);
+  const verifiedExtra =
+    canonicalWorkDir === null
+      ? []
+      : filterVerifiedExtraWritableRoots(canonicalWorkDir, writeRootsOf(input));
   const roots = [
     input.workDir,
     ...(input.inputsDir !== null ? [input.inputsDir] : []),
     ...(input.readOnlyRoots ?? []),
+    ...verifiedExtra,
   ];
   return roots.some((root) => isPathWithinRoot(root, candidate, input.workDir));
 };
