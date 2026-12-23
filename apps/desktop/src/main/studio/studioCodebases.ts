@@ -611,14 +611,17 @@ const isExistingDirectory = (candidate: string): boolean => {
   return stat !== null && !stat.isSymbolicLink() && stat.isDirectory();
 };
 
-const countOnDiskWorktreeAdminEntries = (codebase: StudioProjectCodebase): number => {
+const listOnDiskWorktreeAdminEntries = (codebase: StudioProjectCodebase): ReadonlyArray<string> => {
   const gitCommonDir = codebase.gitCommonDir ?? path.join(codebase.rootPath, ".git");
   try {
-    return readdirSync(path.join(gitCommonDir, "worktrees")).length;
+    return readdirSync(path.join(gitCommonDir, "worktrees"));
   } catch {
-    return 0;
+    return [];
   }
 };
+
+const countOnDiskWorktreeAdminEntries = (codebase: StudioProjectCodebase): number =>
+  listOnDiskWorktreeAdminEntries(codebase).length;
 
 /**
  * Finds all existing linked worktrees attached to a Git codebase. Fails closed
@@ -1247,138 +1250,212 @@ export const makeStudioCodebaseService = (deps: {
       }),
 
     removeManagedCodebase: (request) =>
-      withActiveScope(request.expectedScope, (scope) =>
-        Effect.gen(function* () {
-          const codebaseAnswer = yield* answerOf<StudioProjectCodebase | undefined>(scope)(
-            store.getCodebase(scope, request.codebaseId),
-          );
-          if (!codebaseAnswer.ok) {
-            return codebaseAnswer;
-          }
-          const codebase = codebaseAnswer.data;
-          if (codebase === undefined) {
-            return {
-              ok: false as const,
-              error: "not_found" as const,
-              message: "Codebase not found.",
-            };
-          }
-          if (!isManagedStudioCodebaseOrigin(codebase.origin)) {
-            return {
-              ok: false as const,
-              error: "invalid_request" as const,
-              message: "Folders you attached stay on your computer. Use Detach instead of Remove.",
-            };
-          }
-          const chatsAnswer = yield* answerOf<ReadonlyArray<StudioChat>>(scope)(
-            store.listChats(scope),
-          );
-          if (!chatsAnswer.ok) {
-            return chatsAnswer;
-          }
-          const working = chatsAnswer.data.some(
-            (chat) =>
-              chat.codebaseId === request.codebaseId &&
-              deps.hasActiveRunForChat(scope, chat.chatId),
-          );
-          if (working) {
-            return {
-              ok: false as const,
-              error: "invalid_state" as const,
-              message: "A thread is working in this codebase. Stop it, then remove.",
-            };
-          }
-          // Check overlap against EVERY codebase in the scope (including archived projects)
-          // and fail closed if the store cannot be read.
-          const allCodebasesAnswer = yield* answerOf<ReadonlyArray<StudioProjectCodebase>>(scope)(
-            store.listCodebases(scope, { includeArchived: true }),
-          );
-          if (!allCodebasesAnswer.ok) {
-            return allCodebasesAnswer;
-          }
-          const overlapping = allCodebasesAnswer.data.find(
-            (other) =>
-              other.codebaseId !== codebase.codebaseId &&
-              isWithinDirectoryCaseInsensitive(codebase.rootPath, other.rootPath),
-          );
-          if (overlapping !== undefined) {
+      Effect.gen(function* () {
+        if (!enabled) {
+          return studioDisabledAnswer();
+        }
+        // Phase 1: fast read under `scopeSyncMutex` so we can run Git worktree inspection outside the lock.
+        const initial = yield* withActiveScope(request.expectedScope, (scope) =>
+          Effect.gen(function* () {
+            const codebaseAnswer = yield* answerOf<StudioProjectCodebase | undefined>(scope)(
+              store.getCodebase(scope, request.codebaseId),
+            );
+            if (!codebaseAnswer.ok) {
+              return codebaseAnswer;
+            }
+            const codebase = codebaseAnswer.data;
+            if (codebase === undefined) {
+              return {
+                ok: false as const,
+                error: "not_found" as const,
+                message: "Codebase not found.",
+              };
+            }
+            if (!isManagedStudioCodebaseOrigin(codebase.origin)) {
+              return {
+                ok: false as const,
+                error: "invalid_request" as const,
+                message:
+                  "Folders you attached stay on your computer. Use Detach instead of Remove.",
+              };
+            }
+            return { ok: true as const, data: codebase };
+          }),
+        );
+        if (!initial.ok) {
+          return initial;
+        }
+        const initialCodebase = initial.data;
+        let seenAdminEntries: ReadonlySet<string> | null = null;
+
+        // Phase 2: run Git outside `scopeSyncMutex` so slow Git never delays Stop, approvals, or workspace switches.
+        if (initialCodebase.isGitRepo && isExistingDirectory(initialCodebase.rootPath)) {
+          const linked = yield* inspectLinkedWorktrees(initialCodebase, gitOptions);
+          if (!linked.ok) {
             return {
               ok: false as const,
               error: "invalid_state" as const,
-              message: `Can't move this folder to Trash while "${overlapping.name}" is registered inside it.`,
+              message: linked.message,
             };
           }
-          // Refuse to trash a Git repo while any linked worktree still exists on disk:
-          // trashing `.git` would break those worktrees and hide uncommitted/unpushed work.
-          if (codebase.isGitRepo && isExistingDirectory(codebase.rootPath)) {
-            const linked = yield* inspectLinkedWorktrees(codebase, gitOptions);
-            if (!linked.ok) {
+          if (linked.worktrees.length > 0) {
+            const count = linked.worktrees.length;
+            const noun = count === 1 ? "linked worktree" : "linked worktrees";
+            return {
+              ok: false as const,
+              error: "invalid_state" as const,
+              message: `This repository still has ${count} ${noun}. Delete ${count === 1 ? "its thread" : "their threads"} (removing the worktree) or remove ${count === 1 ? "it" : "them"} before moving this repository to Trash.`,
+            };
+          }
+          seenAdminEntries = new Set(listOnDiskWorktreeAdminEntries(initialCodebase));
+        }
+
+        // Phase 3: re-verify all guards atomically under `scopeSyncMutex` before trashing and detaching.
+        return yield* withActiveScope(request.expectedScope, (scope) =>
+          Effect.gen(function* () {
+            const codebaseAnswer = yield* answerOf<StudioProjectCodebase | undefined>(scope)(
+              store.getCodebase(scope, request.codebaseId),
+            );
+            if (!codebaseAnswer.ok) {
+              return codebaseAnswer;
+            }
+            const codebase = codebaseAnswer.data;
+            if (codebase === undefined) {
+              return {
+                ok: false as const,
+                error: "not_found" as const,
+                message: "Codebase not found.",
+              };
+            }
+            if (!isManagedStudioCodebaseOrigin(codebase.origin)) {
+              return {
+                ok: false as const,
+                error: "invalid_request" as const,
+                message:
+                  "Folders you attached stay on your computer. Use Detach instead of Remove.",
+              };
+            }
+            if (
+              codebase.rootPath !== initialCodebase.rootPath ||
+              codebase.isGitRepo !== initialCodebase.isGitRepo
+            ) {
               return {
                 ok: false as const,
                 error: "invalid_state" as const,
-                message: linked.message,
+                message: "This codebase changed while removing it. Try again.",
               };
             }
-            const remainingChatWorktrees = chatsAnswer.data.filter(
+            const chatsAnswer = yield* answerOf<ReadonlyArray<StudioChat>>(scope)(
+              store.listChats(scope),
+            );
+            if (!chatsAnswer.ok) {
+              return chatsAnswer;
+            }
+            const working = chatsAnswer.data.some(
               (chat) =>
                 chat.codebaseId === request.codebaseId &&
-                chat.worktreePath !== null &&
-                isExistingDirectory(chat.worktreePath),
+                deps.hasActiveRunForChat(scope, chat.chatId),
             );
-            const totalLinked = Math.max(linked.worktrees.length, remainingChatWorktrees.length);
-            if (totalLinked > 0) {
-              const noun = totalLinked === 1 ? "linked worktree" : "linked worktrees";
+            if (working) {
               return {
                 ok: false as const,
                 error: "invalid_state" as const,
-                message: `This repository still has ${totalLinked} ${noun}. Delete ${totalLinked === 1 ? "its thread" : "their threads"} (removing the worktree) or remove ${totalLinked === 1 ? "it" : "them"} before moving this repository to Trash.`,
+                message: "A thread is working in this codebase. Stop it, then remove.",
               };
             }
-          }
-          const settingsAnswer = yield* answerOf<StudioSettings>(scope)(store.getSettings(scope));
-          if (!settingsAnswer.ok) {
-            return settingsAnswer;
-          }
-          const customStorageRoot =
-            settingsAnswer.data.codebaseStorage?.kind === "custom"
-              ? settingsAnswer.data.codebaseStorage.rootPath
-              : null;
-          const trashed = yield* directories
-            .trashManagedCodebaseFolder(scope, codebase.rootPath, { customStorageRoot })
-            .pipe(
-              Effect.map((trashedFolder) => ({ ok: true as const, trashedFolder })),
-              Effect.catch((error) =>
-                Effect.succeed({
-                  ok: false as const,
-                  error: "storage_error" as const,
-                  message: error.message,
-                }),
-              ),
+            // Check overlap against EVERY codebase in the scope (including archived projects)
+            // and fail closed if the store cannot be read.
+            const allCodebasesAnswer = yield* answerOf<ReadonlyArray<StudioProjectCodebase>>(scope)(
+              store.listCodebases(scope, { includeArchived: true }),
             );
-          if (!trashed.ok) {
-            return trashed;
-          }
-          const detached = yield* answerOf<DetachCodebaseResult>(scope)(
-            store.detachCodebase(scope, request.codebaseId),
-          );
-          if (!detached.ok) {
-            return detached;
-          }
-          const chatPatches = yield* emitChatsChanged(scope, detached.data.chats);
-          yield* projection.emitScopePatches(scope, [
-            {
-              kind: "project_codebase_deleted",
-              codebaseId: detached.data.codebase.codebaseId,
-              projectId: detached.data.codebase.projectId,
-            },
-            ...chatPatches,
-          ]);
-          return {
-            ok: true as const,
-            data: { removed: true, trashedFolder: trashed.trashedFolder },
-          };
-        }),
-      ),
+            if (!allCodebasesAnswer.ok) {
+              return allCodebasesAnswer;
+            }
+            const overlapping = allCodebasesAnswer.data.find(
+              (other) =>
+                other.codebaseId !== codebase.codebaseId &&
+                isWithinDirectoryCaseInsensitive(codebase.rootPath, other.rootPath),
+            );
+            if (overlapping !== undefined) {
+              return {
+                ok: false as const,
+                error: "invalid_state" as const,
+                message: `Can't move this folder to Trash while "${overlapping.name}" is registered inside it.`,
+              };
+            }
+            if (codebase.isGitRepo && isExistingDirectory(codebase.rootPath)) {
+              const remainingChatWorktrees = chatsAnswer.data.filter(
+                (chat) =>
+                  chat.codebaseId === request.codebaseId &&
+                  chat.worktreePath !== null &&
+                  isExistingDirectory(chat.worktreePath),
+              );
+              if (remainingChatWorktrees.length > 0) {
+                const count = remainingChatWorktrees.length;
+                const noun = count === 1 ? "linked worktree" : "linked worktrees";
+                return {
+                  ok: false as const,
+                  error: "invalid_state" as const,
+                  message: `This repository still has ${count} ${noun}. Delete ${count === 1 ? "its thread" : "their threads"} (removing the worktree) or remove ${count === 1 ? "it" : "them"} before moving this repository to Trash.`,
+                };
+              }
+              const currentAdminEntries = listOnDiskWorktreeAdminEntries(codebase);
+              if (
+                seenAdminEntries === null ||
+                currentAdminEntries.some((entry) => !seenAdminEntries.has(entry))
+              ) {
+                return {
+                  ok: false as const,
+                  error: "invalid_state" as const,
+                  message: "A linked worktree changed while removing this repository. Try again.",
+                };
+              }
+            }
+            const settingsAnswer = yield* answerOf<StudioSettings>(scope)(store.getSettings(scope));
+            if (!settingsAnswer.ok) {
+              return settingsAnswer;
+            }
+            const customStorageRoot =
+              settingsAnswer.data.codebaseStorage?.kind === "custom"
+                ? settingsAnswer.data.codebaseStorage.rootPath
+                : null;
+            const trashed = yield* directories
+              .trashManagedCodebaseFolder(scope, codebase.rootPath, { customStorageRoot })
+              .pipe(
+                Effect.map((trashedFolder) => ({ ok: true as const, trashedFolder })),
+                Effect.catch((error) =>
+                  Effect.succeed({
+                    ok: false as const,
+                    error: "storage_error" as const,
+                    message: error.message,
+                  }),
+                ),
+              );
+            if (!trashed.ok) {
+              return trashed;
+            }
+            const detached = yield* answerOf<DetachCodebaseResult>(scope)(
+              store.detachCodebase(scope, request.codebaseId),
+            );
+            if (!detached.ok) {
+              return detached;
+            }
+            const chatPatches = yield* emitChatsChanged(scope, detached.data.chats);
+            yield* projection.emitScopePatches(scope, [
+              {
+                kind: "project_codebase_deleted",
+                codebaseId: detached.data.codebase.codebaseId,
+                projectId: detached.data.codebase.projectId,
+              },
+              ...chatPatches,
+            ]);
+            return {
+              ok: true as const,
+              data: { removed: true, trashedFolder: trashed.trashedFolder },
+            };
+          }),
+        );
+      }),
 
     revealCodebaseFolder: (request) =>
       withActiveScope(request.expectedScope, (scope) =>
