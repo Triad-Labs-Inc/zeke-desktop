@@ -312,7 +312,7 @@ export function BoardEditorView({
         />
       </CompactSheet>
       <CompactSheet
-        visible={sheet === "picture"}
+        visible={sheet === "picture" && view.canEdit}
         title="Add a picture"
         onClose={() => setSheet(null)}
         onDismiss={runAfterSheet}
@@ -336,12 +336,15 @@ export function BoardEditorView({
           if (view.canEdit) link.command({ kind: "addCard", target });
         }}
       />
-      <DocCommentsSheet
-        comments={link.comments}
-        view={commentsView}
-        people={people}
-        places={view.commentLabels}
-      />
+      {/* iOS shows one sheet at a time: a comment being written keeps its own. */}
+      {view.commentDraft === null && (
+        <DocCommentsSheet
+          comments={link.comments}
+          view={commentsView}
+          people={people}
+          places={view.commentLabels}
+        />
+      )}
       <NewCommentSheet
         draft={draft}
         comments={link.comments}

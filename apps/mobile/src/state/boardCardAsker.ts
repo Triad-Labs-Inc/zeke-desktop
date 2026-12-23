@@ -24,6 +24,9 @@ import type { BoardCardServices } from "./docServices.ts";
  *   channels changed. An answer on its way at that moment is not kept.
  */
 
+/** The most answers kept; those given longest ago go first. */
+const maxKept = 500;
+
 const failed = { status: "failed" } as const;
 const locked = { status: "locked" } as const;
 const lockedCard: AnsweredBoardCard = { _tag: "WhiteboardCardLocked" };
@@ -63,6 +66,16 @@ export const createBoardCardAsker = (
     for (const [key, { source }] of asking) if (isLost(source)) asking.delete(key);
   };
 
+  const keep = (source: BoardCardSource, card: AnsweredBoardCard) => {
+    const key = keyOf(source);
+    answers.delete(key);
+    answers.set(key, { source, card });
+    for (const oldest of answers.keys()) {
+      if (answers.size <= maxKept) break;
+      answers.delete(oldest);
+    }
+  };
+
   const lastAnswer = (source: BoardCardSource): BoardCardAnswer => {
     const known = answers.get(keyOf(source));
     return known === undefined ? failed : { status: "last", card: known.card };
@@ -78,15 +91,14 @@ export const createBoardCardAsker = (
         const { source } = each;
         // Forgotten meanwhile: what this says may be from before the person lost it.
         if (!isStillAsked(each) || leaving.signal.aborted) return failed;
-        const key = keyOf(source);
         if (result.ok) {
           const card = result.value[index];
           if (card === undefined) return failed;
-          answers.set(key, { source, card });
+          keep(source, card);
           return { status: "current", card };
         }
         if (result.error.kind === "offline") return lastAnswer(source);
-        answers.delete(key);
+        answers.delete(keyOf(source));
         return endsAccess(result.error) ? { status: "current", card: lockedCard } : failed;
       });
       for (const each of asked) if (isStillAsked(each)) asking.delete(keyOf(each.source));
@@ -104,11 +116,11 @@ export const createBoardCardAsker = (
         const read = boardCardPartsOf(result.value, kind, docId, parts);
         return read === null ? failed : { status: "done", ...read };
       }
+      if (result.error.kind === "unauthorized") forgetWhere(() => true);
       if (!endsAccess(result.error)) return failed;
       const isAll = result.error.kind !== "refused" || result.error.tag !== "DocNotFound";
       forgetWhere((source) => isAll || (source.kind !== "message" && source.docId === docId));
-      const source = { kind, docId };
-      answers.set(keyOf(source), { source, card: lockedCard });
+      keep({ kind, docId }, lockedCard);
       return locked;
     },
 

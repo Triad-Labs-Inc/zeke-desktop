@@ -494,4 +494,35 @@ describe("on a phone", () => {
     await user.click(screen.getByRole("button", { name: /^From Zeke/ }));
     expect([onAddPicture, onAddCard].map((each) => each.mock.calls.length)).toEqual([1, 1]);
   });
+
+  it("closes what the plus opened when the person may only comment from now on", async () => {
+    const user = userEvent.setup();
+    const ydoc = boardWith([]);
+    const comments: BoardComments = {
+      pins: [],
+      openId: null,
+      onOpen: () => undefined,
+      onPlaces: () => undefined,
+      onStart: () => undefined,
+      draft: null,
+    };
+    const board = (canEdit: boolean) => (
+      <BoardEditor
+        ydoc={ydoc}
+        canEdit={canEdit}
+        theme="light"
+        people={[]}
+        onCursor={() => undefined}
+        phone={{ ...phone, onAddPicture: () => undefined }}
+        comments={comments}
+      />
+    );
+    const { rerender } = render(board(true));
+    await user.click(screen.getByRole("button", { name: "Add" }));
+    expect(screen.getByRole("button", { name: "Diamond" })).toBeDefined();
+    rerender(board(false));
+    expect(screen.getByRole("button", { name: "Comment" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Diamond" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Picture" })).toBeNull();
+  });
 });

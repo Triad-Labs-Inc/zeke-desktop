@@ -158,7 +158,7 @@ const noticeOf = (
 
 export const createDocBoardLink = (options: DocBoardLinkOptions) => {
   const { docId, docs } = options;
-  const outbox = createBoardOutbox(options.post);
+  const outbox = createBoardOutbox(options.post, () => images.pageShowsDoc());
   const after = options.setTimer ?? setTimer;
   let theme = options.theme;
   let insets = options.insets;
@@ -203,7 +203,9 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
   });
 
   const showWanted = () => {
-    if (wanted === null || (places.get(wanted)?.order ?? null) === null) return;
+    // A page that is loading again would drop it.
+    if (wanted === null || !outbox.hasCopy()) return;
+    if ((places.get(wanted)?.order ?? null) === null) return;
     outbox.send({ type: "command", command: { kind: "showComment", commentId: wanted } });
     wanted = null;
   };
@@ -286,7 +288,6 @@ export const createDocBoardLink = (options: DocBoardLinkOptions) => {
     const config = configOf(screen.view().canEdit);
     sentConfig = config;
     outbox.send({ type: "snapshot", copy, update: bytesToBase64(update), config, place });
-    images.pageShowsDoc();
   };
 
   const screen = createDocScreenLink<BoardDocSync, DocBoardView>({

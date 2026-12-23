@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type BoardPagePerson,
   type BoardToNativeMessage,
@@ -178,6 +178,17 @@ describe("the screen's outbox", () => {
     ]);
     outbox.ready();
     expect(sent).toHaveLength(3);
+  });
+
+  it("says when the page takes commands: once it is sent its copy, not before", () => {
+    const [post, onCopySent] = [vi.fn<(text: string) => void>(), vi.fn<() => void>()];
+    const outbox = createBoardOutbox(post, onCopySent);
+    outbox.send(snapshot(1));
+    expect([onCopySent.mock.calls.length, outbox.hasCopy()]).toEqual([0, false]);
+    outbox.ready();
+    expect([onCopySent.mock.calls.length, outbox.hasCopy()]).toEqual([1, true]);
+    outbox.reset();
+    expect(outbox.hasCopy()).toBe(false);
   });
 
   it("keeps the room's edits for a page that waits for its copy", () => {

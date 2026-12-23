@@ -254,16 +254,20 @@ function CommentThread({
         body: sent.text,
         mentionedUserIds: mentionedIdsIn(sent.text, sent.picks),
       })
-      // Text typed while the reply was out stays.
-      .then((failure) =>
+      .then((failure) => {
+        // The sheet may have closed meanwhile: what was sent is not offered again.
+        if (failure === null && comments.unsentReply(comment.id) === sent) {
+          comments.keepReply(comment.id, emptyCommentText);
+        }
+        // Text typed while the reply was out stays.
         finish(failure, () =>
           setValue((current) => {
             const left = current === sent ? emptyCommentText : current;
             comments.keepReply(comment.id, left);
             return left;
           }),
-        ),
-      );
+        );
+      });
   };
   const toggleResolved = () => {
     if (!start()) return;

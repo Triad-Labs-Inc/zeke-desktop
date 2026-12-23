@@ -24,8 +24,10 @@ import {
   readNativeToBoard,
 } from "../src/lib/boardBridge.ts";
 import { longestCardState } from "../src/lib/boardCardParts.ts";
+import { createBoardCardAsker } from "../src/state/boardCardAsker.ts";
 import {
   button,
+  hello,
   phoneOf,
   rendered,
   type Role,
@@ -543,6 +545,49 @@ const anchor = (room: ReturnType<typeof roomOf>, index: number, place: object) =
     ydoc.getMap("commentAnchors").set(commentIdOf(index), place);
   });
 
+const askerOf = async () => {
+  const server = fakeBoardServer();
+  const { services, here } = await phoneOf("edit", server);
+  return { server, here, asker: createBoardCardAsker(services.boardCards, here) };
+};
+
+describe("what is kept of the server's answers", () => {
+  const offline = { kind: "offline", reason: "network" } as const;
+
+  it("is forgotten when a deck's state is refused because the session ended", async () => {
+    const { server, here, asker } = await askerOf();
+    server.set(plan, docCard("doc", planId, "Pay plan"));
+    await asker.loadBoardCards({ ...here, sources: [plan] });
+    server.fail({ kind: "unauthorized" });
+    await asker.loadBoardCardParts({
+      ...here,
+      viewId: "board",
+      kind: "slides",
+      docId: deckId,
+      parts: [],
+    });
+    server.fail(offline);
+    expect(await asker.loadBoardCards({ ...here, sources: [plan] })).toEqual([
+      { status: "failed" },
+    ]);
+  });
+
+  it("is no more than 500, the oldest going first", async () => {
+    const { server, here, asker } = await askerOf();
+    const sources = Array.from({ length: 501 }, (_, index): BoardCardSource => ({
+      kind: "doc",
+      docId: docIdOf(1_000 + index),
+    }));
+    await asker.loadBoardCards({ ...here, sources });
+    server.fail(offline);
+    const kept = await asker.loadBoardCards({ ...here, sources });
+    expect(kept.map(({ status }) => status)).toEqual([
+      "failed",
+      ...Array.from({ length: 500 }, () => "last"),
+    ]);
+  });
+});
+
 describe("a whiteboard's comments on the phone", () => {
   it("numbers pins and list alike, and names a card only for who can open it", async () => {
     const server = fakeBoardServer();
@@ -614,6 +659,38 @@ describe("a whiteboard's comments on the phone", () => {
     expect(button("Comment")).toBeUndefined();
     expect(viewer.phone.said.some(({ type }) => type === "commentPlaces")).toBe(false);
     await viewer.phone.stop();
+
+    const { device, phone, room } = await openBoard(items, { role: "comment", server });
+    await anchor(room, 1, { itemId: "c" });
+    await phone.press("Comment");
+    phone.finger("pointerdown", 195, 368);
+    phone.finger("pointerup", 195, 368);
+    await rendered();
+    expect(document.querySelector(".zeke-board-pin")).not.toBeNull();
+    expect(phone.link.view().commentDraft).not.toBeNull();
+    device.sockets.last().receive(hello("view"));
+    await loaded();
+    expect(document.querySelector(".zeke-board-pin")).toBeNull();
+    expect(button("Comment")).toBeUndefined();
+    expect(phone.link.view().commentDraft).toBeNull();
+    expect(phone.link.comments.view()).toMatchObject({ enabled: false, comments: [] });
+  });
+
+  it("brings the open comment back into view on a page that loaded anew", async () => {
+    const server = fakeBoardServer();
+    server.setComments([commentOf(1)]);
+    const { phone, room, messages } = await openBoard([sticky("c", 9_000, 9_000)], { server });
+    await anchor(room, 1, { itemId: "c" });
+    phone.link.comments.focusComment(commentIdOf(1));
+    await rendered();
+    const shows = () =>
+      messages().filter((each) => each.type === "command" && each.command.kind === "showComment");
+    const before = shows().length;
+    expect(before).toBeGreaterThan(0);
+    await phone.endPage();
+    await phone.load();
+    await loaded();
+    expect(shows().length).toBeGreaterThan(before);
   });
 
   it("lands on the pin of the comment a push named, resolved ones and deleted items too", async () => {
@@ -744,6 +821,20 @@ describe("adding to a whiteboard on the phone", () => {
     await going;
     await rendered();
     expect(readWhiteboardFromYDoc(room.ydoc).items).toHaveLength(1);
+  });
+
+  it("places a picture that went up while the page loaded again, though a refused edit came between", async () => {
+    const { phone, room, messages } = await openBoard([]);
+    const copy = messages().findLast((each) => each.type === "snapshot")?.copy ?? 0;
+    await phone.endPage();
+    await phone.link.addPicture(validPng());
+    // Said before the page ended: the sync cannot read it, and gives its own copy back.
+    phone.link.receive(encodeBoardMessage({ type: "update", copy, update: "/////w==" }));
+    await rendered();
+    await phone.load();
+    await phone.sendSoon();
+    await room.take();
+    expect(readWhiteboardFromYDoc(room.ydoc).items).toMatchObject([{ type: "picture" }]);
   });
 
   it("offers a viewer nothing to add, whatever their page says", async () => {

@@ -34,7 +34,7 @@ import {
 import { isBase64 } from "./base64.ts";
 import { type PageCardChange, readCardTargets, readPageCards } from "./boardPageCards.ts";
 import type { EditorTheme } from "./docEditorBridge.ts";
-import { type Fields, fieldsOfValue, isUuid } from "./docMediaModel.ts";
+import { type Fields, fieldsOfValue, isImageDataUrl, isUuid } from "./docMediaModel.ts";
 
 export const boardBridgeVersion = 1;
 
@@ -358,8 +358,7 @@ export const readNativeToBoard = (text: string): NativeToBoardMessage | undefine
     case "picture": {
       const assetId = field?.("assetId");
       const dataUrl = field?.("dataUrl");
-      const isAddress = typeof dataUrl === "string" && dataUrl.startsWith("data:image/");
-      return isUuid(assetId) && (dataUrl === null || isAddress)
+      return isUuid(assetId) && (dataUrl === null || isImageDataUrl(dataUrl))
         ? { type: "picture", assetId, dataUrl }
         : undefined;
     }
@@ -468,9 +467,13 @@ export const encodeBoardMessage = (message: NativeToBoardMessage | BoardToNative
  * Holds the screen's messages until the page has a copy of the board to
  * show, and then sends each at once. Before that only the latest of each
  * kind matters, but for the room's edits: each made since the copy waits in
- * its turn. Commands, pictures and cards are for a board that shows, and never wait.
+ * its turn. Commands, pictures and cards are for a board that shows, and never
+ * wait: `onCopySent` says when the page takes them.
  */
-export const createBoardOutbox = (post: (text: string) => void) => {
+export const createBoardOutbox = (
+  post: (text: string) => void,
+  onCopySent: () => void = () => undefined,
+) => {
   let isReady = false;
   let snapshot: Extract<NativeToBoardMessage, { readonly type: "snapshot" }> | null = null;
   let updates: Array<NativeToBoardMessage> = [];
@@ -488,6 +491,7 @@ export const createBoardOutbox = (post: (text: string) => void) => {
     comments = null;
     hasCopy = true;
     for (const message of waiting) post(encodeBoardMessage(message));
+    onCopySent();
   };
 
   return {
@@ -510,6 +514,7 @@ export const createBoardOutbox = (post: (text: string) => void) => {
         snapshot = { ...snapshot, config: message.config };
       }
     },
+    hasCopy: () => hasCopy,
     /** The page loaded. */
     ready: () => {
       isReady = true;

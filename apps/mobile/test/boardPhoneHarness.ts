@@ -287,17 +287,26 @@ export const phoneOf = async (role: Role = "edit", server = fakeBoardServer()) =
       insets: { bottom: 34, left: 0, right: 0 },
       setTimer: clock.setTimer,
     });
+    const hear = (text: string) => {
+      const message = readBoardToNative(text);
+      if (message !== undefined) said.push(message);
+      link.receive(text);
+    };
     const load = () => {
       const container = document.createElement("div");
       document.body.append(container);
+      // As from a WebView, nothing arrives before the page can be answered.
+      const early: Array<string> = [];
+      let isUp = false;
       page = startBoardHost({
         container,
         post: (text) => {
-          const message = readBoardToNative(text);
-          if (message !== undefined) said.push(message);
-          link.receive(text);
+          if (isUp) hear(text);
+          else early.push(text);
         },
       });
+      isUp = true;
+      for (const text of early) hear(text);
     };
     const stop = link.start();
     load();

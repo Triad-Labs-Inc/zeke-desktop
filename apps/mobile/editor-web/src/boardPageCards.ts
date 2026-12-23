@@ -34,7 +34,7 @@ const drawSlide = ({ slide, theme, number, pictures }: BoardCardSlide): Promise<
     {
       fontUrl: manropeLatin,
       readPicture: (imageId) => {
-        const dataUrl = pictures[imageId];
+        const dataUrl = Object.hasOwn(pictures, imageId) ? pictures[imageId] : undefined;
         const mimeType = dataUrl?.slice("data:".length, dataUrl.indexOf(";"));
         return Promise.resolve(
           dataUrl === undefined || mimeType === undefined ? undefined : { dataUrl, mimeType },
