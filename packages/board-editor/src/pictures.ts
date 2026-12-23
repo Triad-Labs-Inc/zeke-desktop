@@ -64,9 +64,19 @@ export class PictureStore {
     this.#host = host;
   }
 
-  /** A new drawing of the board begins: what the last one showed is kept until it ends. */
+  /** A new drawing of the board begins. */
   startDrawing(): void {
     this.#drawing += 1;
+  }
+
+  /** The drawing is done: past {@link maxKept}, pictures it did not show are let go of. */
+  finishDrawing(): void {
+    for (const id of this.#kept.keys()) {
+      // Those still showing stay, however many: letting one go would load it again at once.
+      if (this.#kept.size <= maxKept || this.#shownIn.get(id) === this.#drawing) return;
+      this.#kept.delete(id);
+      this.#shownIn.delete(id);
+    }
   }
 
   get(assetId: string): PictureState {
@@ -79,7 +89,6 @@ export class PictureStore {
     if (host === null) return { status: "loading" };
     const pending: Kept = { status: "loading" };
     this.#keep(assetId, pending);
-    this.#trim();
     void host
       .resolve(assetId)
       .then(this.#load)
@@ -106,15 +115,6 @@ export class PictureStore {
     this.#kept.delete(assetId);
     this.#kept.set(assetId, picture);
     this.#shownIn.set(assetId, this.#drawing);
-  }
-
-  #trim() {
-    for (const id of this.#kept.keys()) {
-      // Those still showing stay, however many: letting one go would load it again at once.
-      if (this.#kept.size <= maxKept || this.#shownIn.get(id)! >= this.#drawing - 1) return;
-      this.#kept.delete(id);
-      this.#shownIn.delete(id);
-    }
   }
 }
 

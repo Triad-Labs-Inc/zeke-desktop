@@ -89,6 +89,11 @@ export class ItemPainter {
     this.#pictures.startDrawing();
   }
 
+  /** All that shows is drawn. */
+  finishDrawing(): void {
+    this.#pictures.finishDrawing();
+  }
+
   draw(item: WhiteboardItem, state: ItemState, paint: Paint, curve: ArrowCurve | null): void {
     if (item.type === "arrow") {
       if (curve !== null) this.#drawArrow(item.id, curve, paint, paint.theme.strokes[item.color]);

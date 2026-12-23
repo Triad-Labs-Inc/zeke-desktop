@@ -127,6 +127,7 @@ export class ScenePainter {
     const lifts = raised.length <= maxLiftedShadows;
     for (const entry of raised) this.#drawEntry(controller, entry, placement, paint, lifts);
     this.#drawCopies(controller, paint);
+    this.#items.finishDrawing();
   }
 
   #drawEntry(

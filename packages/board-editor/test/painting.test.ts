@@ -260,6 +260,17 @@ describe("pictures", () => {
     expect(resolve.mock.calls.filter(([id]) => id === "p0")).toHaveLength(2);
   });
 
+  it("are let go by the very drawing that no longer shows them, with none to load", async () => {
+    const { controller, draw, onLoad, resolve } = album(many);
+    draw();
+    await vi.waitFor(() => expect(onLoad).toHaveBeenCalledTimes(300));
+    controller.setView({ x: 5_000, y: 0, zoom: 1 });
+    draw();
+    controller.setView({ x: 0, y: 0, zoom: 1 });
+    draw();
+    expect(resolve).toHaveBeenCalledTimes(400);
+  });
+
   it("are let go though the first of them failed and is asked for again", async () => {
     vi.useFakeTimers({ toFake: ["performance"] });
     let loads = 0;
