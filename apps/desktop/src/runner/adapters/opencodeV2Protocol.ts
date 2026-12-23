@@ -523,7 +523,11 @@ export const probeOpenCode2Inventory = async (options: {
   readonly env: NodeJS.ProcessEnv;
   readonly timeoutMillis: number;
   readonly tracker: ProbeTracker;
+  readonly signal?: AbortSignal;
 }): Promise<OpenCodeDiscoveredInventory | null> => {
+  if (options.signal?.aborted) {
+    return null;
+  }
   const password = randomBytes(32).toString("hex");
   const probeEnv: NodeJS.ProcessEnv = { ...options.env };
   delete probeEnv.OPENCODE_SERVER_PASSWORD;
@@ -541,6 +545,10 @@ export const probeOpenCode2Inventory = async (options: {
 
   const deadline = Date.now() + options.timeoutMillis;
   const remaining = () => Math.max(250, deadline - Date.now());
+  const onAbort = () => {
+    options.tracker.terminateProbeHandle(handle);
+  };
+  options.signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
     const baseUrl = await new Promise<string | null>((resolve) => {
@@ -550,10 +558,12 @@ export const probeOpenCode2Inventory = async (options: {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        options.signal?.removeEventListener("abort", onStartupAbort);
         handle.child.stdout.off("data", onChunk);
         handle.child.stderr.off("data", onChunk);
         resolve(url);
       };
+      const onStartupAbort = () => finish(null);
       const onChunk = (chunk: Buffer) => {
         if (output.length < maxStartupOutputChars) {
           output += chunk.toString("utf8");
@@ -563,15 +573,20 @@ export const probeOpenCode2Inventory = async (options: {
           finish(found);
         }
       };
+      if (options.signal?.aborted) {
+        finish(null);
+        return;
+      }
       const timer = setTimeout(() => finish(null), remaining());
       timer.unref();
+      options.signal?.addEventListener("abort", onStartupAbort, { once: true });
       handle.child.stdout.on("data", onChunk);
       handle.child.stderr.on("data", onChunk);
       handle.child.once("exit", () => finish(null));
       handle.child.once("error", () => finish(null));
     });
 
-    if (baseUrl === null) {
+    if (baseUrl === null || options.signal?.aborted) {
       return null;
     }
 
@@ -584,16 +599,21 @@ export const probeOpenCode2Inventory = async (options: {
       baseUrl,
       password,
       client,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
       timeoutMillis: remaining(),
     });
-    if (info === null) {
+    if (info === null || options.signal?.aborted) {
       return null;
     }
 
-    return await loadOpenCode2Inventory(client, { timeoutMillis: remaining() });
+    return await loadOpenCode2Inventory(client, {
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      timeoutMillis: remaining(),
+    });
   } catch {
     return null;
   } finally {
+    options.signal?.removeEventListener("abort", onAbort);
     options.tracker.terminateProbeHandle(handle);
   }
 };

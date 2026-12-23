@@ -60,6 +60,7 @@ import {
 } from "./jsonRpcTransport.ts";
 import { type CodexModelCatalog, createProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
+import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
 
 /**
  * Codex harness adapter backed by user-installed `codex app-server --stdio`.
@@ -564,6 +565,25 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
     descriptor: codexDescriptor,
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
+
+    runSetupStep: (step, abortSignal) =>
+      step === "install"
+        ? installVendorCli(
+            {
+              provider: "codex",
+              cliLabel: "Codex CLI",
+              installerLabel: "OpenAI's installer",
+              configDirEnvKey: "CODEX_HOME",
+              configDir: options.configDir ?? null,
+              probe: (signal) => prober.probeForRun({ bypassCache: true, signal }),
+              tracker: probeTracker,
+              ...(options.discoveryDeps !== undefined
+                ? { discoveryDeps: options.discoveryDeps }
+                : {}),
+            },
+            abortSignal,
+          )
+        : Promise.resolve(unsupportedSignInResult("codex login")),
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(

@@ -532,6 +532,15 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
           if (request.action === "open_install_url") {
             return { ok: true, data: { openedUrl: "https://example.invalid" } };
           }
+          if (request.action === "install") {
+            return {
+              ok: true,
+              data: {
+                setup: { outcome: "done", message: null },
+                capabilities: currentCaps,
+              },
+            };
+          }
           if (request.action === "disconnect") {
             currentCaps = currentCaps.map((c) =>
               c.provider === request.provider
@@ -559,17 +568,17 @@ describe("Studio combined picker, guided setup, and connection UI", () => {
       studioStore.getState().actions.completeOnboarding();
     });
 
-    // 1. Claude: not_installed recovery card asks before installing (Open download page,
-    //    Terminal command behind a disclosure, Check again).
+    // 1. Claude: not_installed recovery card offers one-click Install Claude Code,
+    //    Terminal command behind a disclosure, and Check again (never installs without a click).
     const claudeSetup = await screen.findByRole("region", { name: "Claude setup" });
     expect(claudeSetup.textContent).toContain("Install Claude Code to use Claude");
-    expect(claudeSetup.textContent).toContain("will not install it automatically");
+    expect(claudeSetup.textContent).toContain("official installer");
     expect(within(claudeSetup).getByRole("button", { name: "Check again" })).toBeTruthy();
-    await user.click(within(claudeSetup).getByRole("button", { name: "Open download page" }));
+    await user.click(within(claudeSetup).getByRole("button", { name: "Install Claude Code" }));
     await user.click(within(claudeSetup).getByRole("button", { name: "Prefer Terminal?" }));
     await user.click(within(claudeSetup).getByRole("button", { name: "Copy install command" }));
     expect(actionsLog.map((a) => `${a.provider}:${a.action}`)).toEqual([
-      "claude-code:open_install_url",
+      "claude-code:install",
       "claude-code:copy_install",
     ]);
 

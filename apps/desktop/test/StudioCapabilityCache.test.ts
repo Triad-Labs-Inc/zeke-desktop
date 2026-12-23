@@ -502,12 +502,22 @@ describe("Studio capability cache, provider states, and consent-guided actions",
             assert.strictEqual(openInstall.data.openedUrl, allowedProviderInstallUrls[provider]);
           }
 
-          // Studio installs and signs in only for providers with guided setup.
+          // Studio installs only curl-installable providers and signs in only for Antigravity.
           for (const action of ["install", "sign_in"] as const) {
-            const rejected = yield* studio.triggerProviderAction({ provider: "codex", action });
+            const rejected = yield* studio.triggerProviderAction({ provider: "pi", action });
             assert.strictEqual(rejected.ok, false);
             if (!rejected.ok) {
               assert.strictEqual(rejected.error, "invalid_request");
+            }
+          }
+          for (const provider of ["claude-code", "codex", "opencode"] as const) {
+            const rejectedSignIn = yield* studio.triggerProviderAction({
+              provider,
+              action: "sign_in",
+            });
+            assert.strictEqual(rejectedSignIn.ok, false);
+            if (!rejectedSignIn.ok) {
+              assert.strictEqual(rejectedSignIn.error, "invalid_request");
             }
           }
 
