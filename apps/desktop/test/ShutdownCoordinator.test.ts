@@ -242,6 +242,43 @@ describe("ShutdownCoordinator", () => {
     assert.strictEqual(quits, 1);
   });
 
+  it("saves the open doc again once the windows have answered, for an edit they only sent then", async () => {
+    const inMain: Array<string> = ["typed earlier"];
+    const saves: Array<ReadonlyArray<string>> = [];
+    const answer = Promise.withResolvers<void>();
+    let quits = 0;
+    const coordinator = makeShutdownCoordinator({
+      getActiveRunCount: () => 0,
+      needsDocSave: () => true,
+      confirmActiveRuns: async () => true,
+      saveDocSync: async () => {
+        saves.push([...inMain]);
+      },
+      saveStudioEditors: async () => {
+        await answer.promise;
+        inMain.push("still being typed");
+      },
+      shutdownRunner: async () => undefined,
+      checkpointStudio: async () => undefined,
+      quit: () => {
+        quits += 1;
+      },
+      onQuittingChanged: () => undefined,
+      withinMillis: 3_000,
+    });
+
+    coordinator.onBeforeQuit(makeQuitEvent());
+    await vi.advanceTimersByTimeAsync(0);
+    // What main already had never waits for a window that may hang.
+    assert.deepStrictEqual(saves, [["typed earlier"]]);
+    assert.strictEqual(quits, 0);
+
+    answer.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepStrictEqual(saves.at(-1), ["typed earlier", "still being typed"]);
+    assert.strictEqual(quits, 1);
+  });
+
   it("sets quitting = true on before-quit after prepareForUpdateInstall reaches ready_to_quit", async () => {
     const updateCoord = makeShutdownCoordinator({
       getActiveRunCount: () => 0,

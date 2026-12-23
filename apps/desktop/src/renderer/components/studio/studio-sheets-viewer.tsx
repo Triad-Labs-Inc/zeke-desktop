@@ -455,16 +455,9 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   useLayoutEffect(() => {
     latestSaveTyped.current = saveTyped;
   });
-  // A Space's workbook is not saved from here: main sends its edits.
-  const isSavedHere = onPatchDocument !== undefined && !readOnly;
-  useEffect(() => {
-    if (!isSavedHere) return undefined;
-    const stop = saveBeforeWorkspaceSwitch(() => latestSaveTyped.current());
-    return () => {
-      stop();
-      waitForClosingSave(latestSaveTyped.current());
-    };
-  }, [isSavedHere]);
+  useEffect(() => saveBeforeWorkspaceSwitch(() => latestSaveTyped.current()), []);
+  // A layout effect: a Space's page closes its doc in an effect's cleanup, and an edit after that is lost.
+  useLayoutEffect(() => () => waitForClosingSave(latestSaveTyped.current()), []);
 
   const commitBeforeMove = useCallback(() => {
     if (editingRef.current !== null) commitActiveEdit(editingRef.current);
