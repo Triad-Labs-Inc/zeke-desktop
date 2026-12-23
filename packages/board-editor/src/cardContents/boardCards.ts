@@ -1,27 +1,29 @@
 import type {
-  BoardCard,
-  BoardCardBody,
-  BoardCardChoices,
-  BoardCardPicture,
-} from "@zeke/board-editor";
-import { parseA1Range } from "@zeke/shared/studioSheets";
-import type { WhiteboardCardTarget } from "@zeke/shared/whiteboard";
-import type {
-  BoardCardAnswer,
   BoardCardContents,
   BoardCardPart,
-  BoardCardPartsAnswer,
-  BoardCardsChangedEvent,
-  BoardCardSource,
   BoardSheetPart,
   BoardSlidePart,
-  WhiteboardZekeApi,
-} from "../../whiteboardIpc.ts";
-import { type BoardCardNames, boardCardOf, isLockedCard } from "./boardCardWords.ts";
+} from "@zeke/doc-format/whiteboardCardParts";
+import { parseA1Range } from "@zeke/shared/studioSheets";
+import type { WhiteboardCardTarget } from "@zeke/shared/whiteboard";
+import type { BoardCard, BoardCardBody, BoardCardChoices, BoardCardPicture } from "../cards.ts";
+import {
+  type BoardCardAnswer,
+  type BoardCardAsker,
+  type BoardCardPartsAnswer,
+  boardCardMaxParts,
+  type BoardCardSource,
+} from "./answers.ts";
+import {
+  type BoardCardMoment,
+  type BoardCardNames,
+  boardCardOf,
+  isLockedCard,
+} from "./boardCardWords.ts";
 
 /**
  * What one open whiteboard's cards show, kept here and nowhere else, and
- * gone with the page. Main asks the server (`BoardCards.ts` in main); this
+ * gone with the board. The app asks the server (`BoardCardAsker`); this
  * decides what to ask for and when:
  *
  * - The cards the canvas shows, once it has rested a moment: panning over a
@@ -44,8 +46,6 @@ import { type BoardCardNames, boardCardOf, isLockedCard } from "./boardCardWords
 
 /** As many as a request takes (`whiteboardCardsMaxTargets`). */
 export const cardsPerRequest = 50;
-/** The most parts of one document asked for at once (`boardCardMaxParts`). */
-export const partsPerRequest = 20;
 /** The most cards kept up to date: far more than can be read on one screen. */
 export const maxNear = 200;
 /** The most kept that no longer show; those shown longest ago go first. */
@@ -65,14 +65,14 @@ const readAgainMs = 10_000;
 
 export type Part = BoardSheetPart & BoardSlidePart;
 
-interface DrawnPart {
+interface DrawnPart<Picture> {
   readonly part: Part;
-  readonly body: BoardCardBody;
+  readonly body: BoardCardBody<Picture>;
   /** The edit it was drawn from. */
   readonly editedAt: string;
 }
 
-interface Entry {
+interface Entry<Picture> {
   readonly key: string;
   readonly source: BoardCardSource;
   answer: BoardCardAnswer | null;
@@ -82,11 +82,11 @@ interface Entry {
   failures: number;
   changedAt: number | null;
   contents: BoardCardContents | null;
-  readonly drawn: Map<string, DrawnPart>;
+  readonly drawn: Map<string, DrawnPart<Picture>>;
   /** Until when what is drawn of it stays, whatever was edited meanwhile. */
   readsAgainAt: number;
   /** Each card of it in words, by where it points, until anything above changes. */
-  words: WeakMap<WhiteboardCardTarget, { readonly at: string; readonly card: BoardCard }>;
+  words: WeakMap<WhiteboardCardTarget, { readonly at: string; readonly card: BoardCard<Picture> }>;
 }
 
 /** What the docs list says of a doc that a card of it shows too. */
@@ -95,19 +95,19 @@ export interface ListedDoc {
   readonly editedAt: string;
 }
 
-export type DrawSlide = (
+export type DrawSlide<Picture = BoardCardPicture> = (
   docId: string,
   part: Extract<BoardCardPart, { kind: "slide" }>,
-) => Promise<BoardCardPicture>;
+) => Promise<Picture>;
 
-export interface BoardCardsOptions {
-  readonly zeke: Pick<
-    WhiteboardZekeApi,
-    "loadBoardCards" | "loadBoardCardParts" | "leaveBoardCards"
-  >;
+export interface BoardCardsOptions<Picture = BoardCardPicture> {
+  readonly zeke: BoardCardAsker;
+  /** This board among all the app has open. */
+  readonly viewId: string;
   readonly accountId: string;
   readonly workspaceId: string;
-  readonly drawSlide: DrawSlide;
+  readonly drawSlide: DrawSlide<Picture>;
+  readonly ago: BoardCardMoment["ago"];
   readonly now?: () => number;
 }
 
@@ -154,9 +154,9 @@ const isLocked = (answer: BoardCardAnswer | null) =>
 /** The edit named for a part that could not be drawn: none is it, so it is asked for again. */
 const notDrawn = "";
 
-const loadingCard: BoardCard = { status: "loading" };
-const notShown: BoardCardBody = { kind: "note", text: "Preview not available" };
-const loadingBody: BoardCardBody = { kind: "loading" };
+const loadingCard: BoardCard<never> = { status: "loading" };
+const notShown: BoardCardBody<never> = { kind: "note", text: "Preview not available" };
+const loadingBody: BoardCardBody<never> = { kind: "loading" };
 
 /** What a card draws of a part that is not a slide. */
 export const plainBodyOf = (part: Exclude<BoardCardPart, { kind: "slide" }>) => {
@@ -165,16 +165,15 @@ export const plainBodyOf = (part: Exclude<BoardCardPart, { kind: "slide" }>) => 
   return { kind: "note", text: "Nothing here yet" } as const;
 };
 
-const hasFailedParts = ({ drawn }: Entry) =>
+const hasFailedParts = ({ drawn }: Entry<unknown>) =>
   [...drawn.values()].some(({ editedAt }) => editedAt === notDrawn);
 
 const noNames: BoardCardNames = { personOf: () => undefined, conversationOf: () => undefined };
 
-export class BoardCards {
-  readonly #options: BoardCardsOptions;
+export class BoardCards<Picture = BoardCardPicture> {
+  readonly #options: BoardCardsOptions<Picture>;
   readonly #now: () => number;
-  readonly #viewId = crypto.randomUUID();
-  readonly #entries = new Map<string, Entry>();
+  readonly #entries = new Map<string, Entry<Picture>>();
   readonly #listeners = new Set<() => void>();
   #shown: ReadonlyArray<WhiteboardCardTarget> = [];
   /** The parts wanted of each card near the screen, by its key. */
@@ -198,7 +197,7 @@ export class BoardCards {
   #isPumping = false;
   #isPumpingParts = false;
 
-  constructor(options: BoardCardsOptions) {
+  constructor(options: BoardCardsOptions<Picture>) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
     this.#tick = setInterval(() => this.#onTick(), 30_000);
@@ -214,7 +213,7 @@ export class BoardCards {
     this.#shown = [];
     this.#near = new Map();
     this.#listeners.clear();
-    void this.#options.zeke.leaveBoardCards(this.#viewId).catch(() => undefined);
+    void this.#options.zeke.leaveBoardCards(this.#options.viewId).catch(() => undefined);
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -235,7 +234,7 @@ export class BoardCards {
 
   // What a card shows.
 
-  readonly get = (target: WhiteboardCardTarget): BoardCard => {
+  readonly get = (target: WhiteboardCardTarget): BoardCard<Picture> => {
     const entry = this.#entries.get(keyOf(sourceOf(target)));
     if (entry === undefined || entry.answer === null) return loadingCard;
     const now = this.#now();
@@ -244,7 +243,11 @@ export class BoardCards {
     if (known?.at === at) return known.card;
     const { answer, changedAt } = entry;
     const body = entry.drawn.get(partKeyOf(partOf(target)))?.body ?? loadingBody;
-    const card = boardCardOf(answer, body, this.#names, { now, changedAt });
+    const card = boardCardOf(answer, body, this.#names, {
+      now,
+      changedAt,
+      ago: this.#options.ago,
+    });
     entry.words.set(target, { at, card });
     return card;
   };
@@ -375,7 +378,7 @@ export class BoardCards {
   }
 
   /** The app heard that messages of these channels may have changed, or anything at all. */
-  messagesChanged({ channelIds }: Pick<BoardCardsChangedEvent, "channelIds">): void {
+  messagesChanged({ channelIds }: { readonly channelIds: ReadonlyArray<string> | null }): void {
     if (channelIds === null) {
       this.#catchUps += 1;
       // One dropped may start over, at the end of the entries.
@@ -423,11 +426,11 @@ export class BoardCards {
    * Whether a change is answered by asking again while the old answer shows.
    * Not so for an export, which draws what it holds and asks for nothing anew.
    */
-  #isAskedAnew({ key }: Entry): boolean {
+  #isAskedAnew({ key }: Entry<Picture>): boolean {
     return this.#near.has(key) && !this.#held.has(key);
   }
 
-  #isWanted({ key }: Entry): boolean {
+  #isWanted({ key }: Entry<Picture>): boolean {
     return this.#near.has(key) || this.#held.has(key);
   }
 
@@ -435,19 +438,19 @@ export class BoardCards {
    * Lets go of all of `entry`: what is on its way for it lands on nothing
    * shown. One still wanted starts over, as if it was never answered.
    */
-  #drop(entry: Entry) {
+  #drop(entry: Entry<Picture>) {
     if (this.#held.has(entry.key)) this.#heldLosses += 1;
     this.#entries.delete(entry.key);
     if (this.#isWanted(entry)) this.#entryOf(entry.source);
   }
 
-  #ask(isWanted: (entry: Entry) => boolean) {
+  #ask(isWanted: (entry: Entry<Picture>) => boolean) {
     const now = this.#now();
     for (const entry of this.#entries.values()) if (isWanted(entry)) entry.dueAt = now;
     this.#wakeIn(0);
   }
 
-  #entryOf(source: BoardCardSource): Entry {
+  #entryOf(source: BoardCardSource): Entry<Picture> {
     const key = keyOf(source);
     const known = this.#entries.get(key);
     // Used last: a Map keeps its order, so the first is the one longest unused.
@@ -456,7 +459,7 @@ export class BoardCards {
       this.#entries.set(key, known);
       return known;
     }
-    const entry: Entry = {
+    const entry: Entry<Picture> = {
       key,
       source,
       answer: null,
@@ -525,7 +528,7 @@ export class BoardCards {
     }
   }
 
-  #load(entries: ReadonlyArray<Entry>): Promise<void> {
+  #load(entries: ReadonlyArray<Entry<Picture>>): Promise<void> {
     const { zeke, accountId, workspaceId } = this.#options;
     const load = this.#asking.then(async () => {
       if (this.#isClosed) return;
@@ -552,7 +555,7 @@ export class BoardCards {
     return load;
   }
 
-  #isShownUnlisted({ source, answer }: Entry): boolean {
+  #isShownUnlisted({ source, answer }: Entry<Picture>): boolean {
     return (
       source.kind !== "message" &&
       editOf(answer) !== null &&
@@ -561,7 +564,7 @@ export class BoardCards {
     );
   }
 
-  #settle(entry: Entry, answer: BoardCardAnswer, isHeardSince: boolean) {
+  #settle(entry: Entry<Picture>, answer: BoardCardAnswer, isHeardSince: boolean) {
     const now = this.#now();
     const [before, after] = [editOf(entry.answer), editOf(answer)];
     if (before !== null && after !== null && Date.parse(after) > (Date.parse(before) || 0)) {
@@ -580,7 +583,7 @@ export class BoardCards {
     entry.words = new WeakMap();
   }
 
-  #forgetParts(entry: Entry) {
+  #forgetParts(entry: Entry<Picture>) {
     entry.drawn.clear();
     entry.contents = null;
     entry.changedAt = null;
@@ -590,7 +593,7 @@ export class BoardCards {
   // Decks and workbooks.
 
   /** The parts of `entry` wanted that were never drawn, or drawn before its last edit. */
-  #missingParts(entry: Entry, wanted: ReadonlyMap<string, Part>): ReadonlyArray<Part> {
+  #missingParts(entry: Entry<Picture>, wanted: ReadonlyMap<string, Part>): ReadonlyArray<Part> {
     const edit = editOf(entry.answer);
     if (edit === null || !hasParts(entry.source)) return [];
     return [...wanted]
@@ -605,7 +608,8 @@ export class BoardCards {
       while (!this.#isClosed && this.#isVisible) {
         const now = this.#now();
         let next = Number.POSITIVE_INFINITY;
-        let found: { readonly entry: Entry; readonly parts: ReadonlyArray<Part> } | null = null;
+        let found: { readonly entry: Entry<Picture>; readonly parts: ReadonlyArray<Part> } | null =
+          null;
         for (const [key, wanted] of this.#near) {
           const entry = this.#entries.get(key);
           const parts = entry === undefined ? [] : this.#missingParts(entry, wanted);
@@ -625,14 +629,14 @@ export class BoardCards {
           }
           return;
         }
-        await this.#read(found.entry, found.parts.slice(0, partsPerRequest));
+        await this.#read(found.entry, found.parts.slice(0, boardCardMaxParts));
       }
     } finally {
       this.#isPumpingParts = false;
     }
   }
 
-  #read(entry: Entry, parts: ReadonlyArray<Part>): Promise<void> {
+  #read(entry: Entry<Picture>, parts: ReadonlyArray<Part>): Promise<void> {
     const read = this.#reading.then(async () => {
       const edit = editOf(entry.answer);
       if (this.#isClosed || edit === null) return;
@@ -679,7 +683,7 @@ export class BoardCards {
       return Promise.resolve({ status: "failed" });
     }
     const { kind, docId } = source;
-    const of = { accountId, workspaceId, viewId: this.#viewId, docId, parts };
+    const of = { accountId, workspaceId, viewId: this.#options.viewId, docId, parts };
     return zeke
       .loadBoardCardParts(kind === "slides" ? { ...of, kind } : { ...of, kind })
       .catch(() => ({ status: "failed" }) as const);
@@ -690,7 +694,7 @@ export class BoardCards {
     source: BoardCardSource,
     answer: BoardCardPartsAnswer,
     index: number,
-  ): Promise<BoardCardBody | null> {
+  ): Promise<BoardCardBody<Picture> | null> {
     const part = answer.status === "done" ? answer.parts[index] : undefined;
     if (part === undefined || source.kind === "message") return null;
     if (part.kind !== "slide") return plainBodyOf(part);
@@ -745,9 +749,9 @@ export class BoardCards {
       }
       for (const entry of entries().filter(({ source }) => hasParts(source))) {
         const missing = this.#missingParts(entry, wanted.get(entry.key)!);
-        for (let from = 0; from < missing.length; from += partsPerRequest) {
+        for (let from = 0; from < missing.length; from += boardCardMaxParts) {
           signal.throwIfAborted();
-          await this.#read(entry, missing.slice(from, from + partsPerRequest));
+          await this.#read(entry, missing.slice(from, from + boardCardMaxParts));
         }
         step();
       }

@@ -1,11 +1,11 @@
 import type { BoardCardResult, BoardCardResults } from "@zeke/board-editor";
+import { boardCardKinds } from "@zeke/board-editor/cardContents";
 import type { DocKind } from "@zeke/shared";
 import { filesPreviewText } from "@zeke/shared/conversationPreviews";
 import { conversationTitle } from "@zeke/shared/conversationTitles";
 import { plainMessageText } from "@zeke/shared/mentionClaims";
 import type { DocEncoded } from "../../docsIpc.ts";
 import type { SearchAnswer, SearchHitEncoded, SearchZekeApi } from "../../searchIpc.ts";
-import { boardCardKinds } from "./boardCardWords.ts";
 import { docTitleOf } from "./docsSidebar.ts";
 import { canSearchWorkspace, matchRank } from "./quickSwitcher.ts";
 

@@ -6,7 +6,7 @@ import {
   type BoardPictureSaved,
   type WhiteboardZekeApi,
 } from "../../whiteboardIpc.ts";
-import type { BoardCards } from "./boardCards.ts";
+import type { BoardCards } from "@zeke/board-editor/cardContents";
 
 /**
  * A whiteboard's export: its cards are asked for once more, so what is

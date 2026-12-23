@@ -1,5 +1,4 @@
-import { readDeckFromYDoc } from "@zeke/doc-format/deckEditing";
-import { readWorkbookFromYDoc } from "@zeke/doc-format/workbookEditing";
+import type { StudioChartSpec } from "@zeke/shared/studioCharts";
 import {
   type ParsedA1Range,
   formatA1Ref,
@@ -7,26 +6,66 @@ import {
   parseA1Ref,
   resolveStudioSheetChartSpec,
   type StudioSheetCell,
+  type StudioSheetCellAlign,
   type StudioSheetDefinition,
   type StudioSheetsWorkbook,
 } from "@zeke/shared/studioSheets";
-import type { StudioSlide, StudioSlidesDeck } from "@zeke/shared/studioSlides";
+import type { StudioSlide, StudioSlidesDeck, StudioSlideTheme } from "@zeke/shared/studioSlides";
 import { keepWholeCharacters } from "@zeke/shared/studioSlidesPlainText";
+import type { WhiteboardCardTarget } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
-import type {
-  BoardCardCell,
-  BoardCardContents,
-  BoardCardPart,
-  BoardSheetPart,
-  BoardSlidePart,
-} from "../../whiteboardIpc.ts";
+import { readDeckFromYDoc } from "./deckEditing.ts";
+import { readWorkbookFromYDoc } from "./workbookEditing.ts";
 
 /**
  * What a whiteboard's card draws of a deck or a workbook, taken out of its
  * whole state (`WhiteboardCardState`): a few cells, a chart or one slide.
- * The window gets nothing else of the document, and a slide never with its
- * speaker notes.
+ * What draws the card gets nothing else of the document, and a slide never
+ * with its speaker notes.
  */
+
+export type BoardSheetPart = Pick<
+  Extract<WhiteboardCardTarget, { kind: "sheets" }>,
+  "sheetId" | "range" | "chartId"
+>;
+export type BoardSlidePart = Pick<Extract<WhiteboardCardTarget, { kind: "slides" }>, "slideId">;
+
+export interface BoardCardCell {
+  readonly text: string;
+  readonly align: StudioSheetCellAlign;
+  readonly bold: boolean;
+  readonly isNumber: boolean;
+}
+
+/** One part of a deck or workbook, with only what drawing it takes. */
+export type BoardCardPart =
+  | { readonly kind: "chart"; readonly chart: StudioChartSpec }
+  | {
+      readonly kind: "cells";
+      readonly sheetName: string;
+      readonly rows: ReadonlyArray<ReadonlyArray<BoardCardCell>>;
+    }
+  | {
+      readonly kind: "slide";
+      /** Never with its speaker notes. */
+      readonly slide: Omit<StudioSlide, "notes">;
+      readonly theme: StudioSlideTheme;
+      /** Its place in the deck, from 1. */
+      readonly number: number;
+    }
+  | { readonly kind: "empty" };
+
+/** What a card of the document can show, to choose from. */
+export type BoardCardContents =
+  | {
+      readonly kind: "slides";
+      readonly slides: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+    }
+  | {
+      readonly kind: "sheets";
+      readonly sheets: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+      readonly charts: ReadonlyArray<{ readonly id: string; readonly title: string }>;
+    };
 
 /** The most cells a card draws; one large enough to read them holds no more. */
 const maxRows = 14;

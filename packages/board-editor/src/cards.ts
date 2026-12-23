@@ -22,21 +22,22 @@ export interface BoardCardPicture {
   readonly height: number;
 }
 
-export type BoardCardBody =
+/** `Picture` is what a drawn slide is held as: an image where there is a page, or what one is drawn from. */
+export type BoardCardBody<Picture = BoardCardPicture> =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "cells"; readonly rows: ReadonlyArray<ReadonlyArray<BoardCardCell>> }
   | { readonly kind: "chart"; readonly chart: StudioChartSpec }
-  | { readonly kind: "picture"; readonly picture: BoardCardPicture }
+  | { readonly kind: "picture"; readonly picture: Picture }
   /** A quiet line in place of what it would show. */
   | { readonly kind: "note"; readonly text: string }
   | { readonly kind: "loading" };
 
-export interface BoardCardContent {
+export interface BoardCardContent<Picture = BoardCardPicture> {
   /** A document's title, or a message's author. */
   readonly title: string;
   /** What it is ("Sheet"), or where a message was written ("# support"). */
   readonly place: string;
-  readonly body: BoardCardBody;
+  readonly body: BoardCardBody<Picture>;
   readonly footer: {
     readonly text: string;
     /** It just changed: its figure and this line stand out. */
@@ -52,13 +53,13 @@ export interface BoardCardContent {
  * One card for this person now. `locked` says nothing of why, nor of what
  * the card points at; until an answer came it is `loading`, never locked.
  */
-export type BoardCard =
+export type BoardCard<Picture = BoardCardPicture> =
   | { readonly status: "loading" }
   /** There is nothing to show and no more to come, such as what a private copy froze in a newer app. */
   | { readonly status: "blank" }
   | { readonly status: "failed" }
   | { readonly status: "locked" }
-  | { readonly status: "ready"; readonly content: BoardCardContent };
+  | { readonly status: "ready"; readonly content: BoardCardContent<Picture> };
 
 /** Something to put on the board, as the search lists it. */
 export interface BoardCardResult {

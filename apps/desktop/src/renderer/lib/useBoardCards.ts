@@ -1,14 +1,14 @@
 import type { BoardCardHost } from "@zeke/board-editor";
+import { type BoardCardNames, BoardCards, type DrawSlide } from "@zeke/board-editor/cardContents";
 import type { WhiteboardCardTarget } from "@zeke/shared/whiteboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import type { SearchResultTarget } from "../../searchIpc.ts";
-import { BoardCards, type DrawSlide } from "./boardCards.ts";
 import { type RecentMessage, searchBoardCards } from "./boardCardSearch.ts";
-import type { BoardCardNames } from "./boardCardWords.ts";
 import { isConversation, placeName } from "./conversations.ts";
 import { rememberDocumentPlace } from "./documentPlace.ts";
 import { latestValue } from "./latestValue.ts";
 import { readQuickSwitcherRecents } from "./quickSwitcherRecents.ts";
+import { relativeTime } from "./relativeTime.ts";
 import type { ChannelEntry } from "./useChannels.ts";
 import type { DocsController } from "./useDocs.ts";
 
@@ -87,6 +87,8 @@ export function useBoardCards({
       accountId,
       workspaceId,
       drawSlide,
+      viewId: crypto.randomUUID(),
+      ago: relativeTime,
     });
     // oxlint-disable-next-line react/set-state-in-effect -- it holds timers and content: made here, closed by this effect's cleanup
     setCards(made);

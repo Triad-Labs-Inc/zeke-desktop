@@ -6,7 +6,8 @@ import {
   maxNear,
   refreshMs,
   restMs,
-} from "../src/renderer/lib/boardCards.ts";
+} from "@zeke/board-editor/cardContents";
+import { relativeTime } from "../src/renderer/lib/relativeTime.ts";
 import type {
   BoardCardAnswer,
   BoardCardPart,
@@ -65,6 +66,8 @@ const setUp = () => {
     state.loading -= 1;
   };
   const board = new BoardCards({
+    viewId: "view",
+    ago: relativeTime,
     accountId: "ada",
     workspaceId: cardUuid(1_000),
     zeke: {
