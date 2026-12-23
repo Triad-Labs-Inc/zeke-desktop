@@ -435,16 +435,20 @@ describe("undo and redo on a full board", () => {
   });
 
   it("ask for what they bring back and not much more, after others of their kind too", () => {
-    const ydoc = boardWith(stickies());
+    // Every run is weighed twice, so the board is only as large as the bounds below need.
+    const some = 200;
+    const last = ids[some - 1]!;
+    const others = ids.slice(0, some - 1);
+    const ydoc = boardWith(stickies().slice(0, some));
     const { edits, of } = noted(ydoc);
     const steps: ReadonlyArray<() => void> = [
-      () => edits.move(most, 13.25, 7.75, most),
-      () => edits.style(most, { color: "blue" }),
-      () => edits.delete(most.slice(0, 500)),
+      () => edits.move(others, 13.25, 7.75, others),
+      () => edits.style(others, { color: "blue" }),
+      () => edits.delete(others.slice(0, 100)),
       () => void edits.add(longOnes("new", 3)),
-      () => edits.setBox(ids[999]!, [0, 0, 300, 300]),
-      () => edits.type(ids[999]!, (text) => text.insert(3, long.slice(0, 5_000))),
-      () => edits.type(ids[999]!, (text) => text.delete(0, 4_000)),
+      () => edits.setBox(last, [0, 0, 300, 300]),
+      () => edits.type(last, (text) => text.insert(3, long.slice(0, 5_000))),
+      () => edits.type(last, (text) => text.delete(0, 4_000)),
     ];
     for (const step of steps) {
       step();
@@ -455,7 +459,7 @@ describe("undo and redo on a full board", () => {
         for (let time = 0; time < steps.length; time += 1) {
           const { asked, took } = of(run);
           expect(asked).toBeGreaterThanOrEqual(took);
-          expect(asked - Math.max(0, took)).toBeLessThan(60_000);
+          expect(asked - Math.max(0, took)).toBeLessThan(60 * some);
         }
       }
     }

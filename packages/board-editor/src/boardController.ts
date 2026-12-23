@@ -1,5 +1,7 @@
 import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
 import {
+  type WhiteboardCard,
+  type WhiteboardCardTarget,
   type WhiteboardColor,
   type WhiteboardItem,
   type WhiteboardLook,
@@ -7,10 +9,12 @@ import {
   type WhiteboardPoint,
   type WhiteboardShape,
 } from "@zeke/shared/whiteboard";
+import type { WhiteboardCommentPlace } from "@zeke/doc-format/whiteboardEditing";
 import type * as Y from "yjs";
 import { type BoardChange, BoardModel } from "./boardModel.ts";
 import { BoardEdits, boardRefusals } from "./boardEdits.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
+import { type BoardCard, type BoardCardHost, cardOf, newCardSizes } from "./cards.ts";
 import {
   boundsOfItems,
   type CopiedItems,
@@ -19,6 +23,13 @@ import {
   renewedItems,
   shiftToMiddle,
 } from "./clipboard.ts";
+import {
+  type BoardCommentPlaces,
+  type BoardNewComment,
+  CommentPlaces,
+  newCommentAt,
+  pinPointOf,
+} from "./comments.ts";
 import { type BoardFullness, FullnessGauge } from "./fullness.ts";
 import { boundsOfBox, clampCoordinate, holdsPoint } from "./geometry.ts";
 import {
@@ -64,6 +75,9 @@ import {
 /** What the controls around the canvas show. A new object whenever any of it changes. */
 export interface BoardSnapshot {
   readonly canEdit: boolean;
+  readonly canComment: boolean;
+  /** Where the comments stand; `null` for who may not comment. */
+  readonly commentPlaces: BoardCommentPlaces | null;
   readonly tool: BoardTool;
   readonly shape: WhiteboardShape;
   readonly penColor: WhiteboardColor;
@@ -76,6 +90,8 @@ export interface BoardSnapshot {
   readonly selection: SelectionSummary | null;
   readonly selected: ReadonlySet<string>;
   readonly editing: string | null;
+  /** The card that is all of the selection, and what is known of it. */
+  readonly card: { readonly item: WhiteboardCard; readonly status: BoardCard["status"] } | null;
   readonly isGesturing: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -96,6 +112,8 @@ export interface BoardControllerOptions {
   readonly onRedraw?: (scene: boolean) => void;
   /** The text field opens on an item, or closes (`null`). */
   readonly onEditText?: (id: string | null) => void;
+  /** The person starts a comment. */
+  readonly onComment?: (comment: BoardNewComment) => void;
   readonly now?: () => number;
 }
 
@@ -115,6 +133,8 @@ const nudgeRestMs = 600;
 const nudgeStepLarge = 24;
 const duplicateShift = 24;
 const besideGap = 16;
+/** What shows with a pin brought into view, in screen pixels: some of its item, clear of the tools. */
+const aroundPin = { left: 160, above: 60, right: 60, below: 160 } as const;
 
 /** Where an item of a selection of one can be taken hold of. */
 export type Handle =
@@ -143,6 +163,7 @@ export class BoardController {
   readonly #measure: MeasureText;
   readonly #onRedraw: (scene: boolean) => void;
   readonly #onEditText: (id: string | null) => void;
+  readonly #onComment: (comment: BoardNewComment) => void;
   readonly #now: () => number;
   readonly #listeners = new Set<() => void>();
   readonly #gestureBoard: GestureBoard;
@@ -169,6 +190,10 @@ export class BoardController {
   #notice: string | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   #announcement = "";
+  /** Whether what was last said is what is selected: a card's name may go while it stands there. */
+  #saysSelection = false;
+  #cards: BoardCardHost | null = null;
+  #comments: CommentPlaces | null = null;
   #nudgeTimer: ReturnType<typeof setTimeout> | undefined;
   #snapshot: BoardSnapshot | null = null;
   #readingOrder: { readonly version: number; readonly ids: ReadonlyArray<string> } | null = null;
@@ -177,6 +202,7 @@ export class BoardController {
     this.#measure = options.measure;
     this.#onRedraw = options.onRedraw ?? (() => undefined);
     this.#onEditText = options.onEditText ?? (() => undefined);
+    this.#onComment = options.onComment ?? (() => undefined);
     this.#now = options.now ?? (() => performance.now());
     this.#allowed = options.canEdit;
     this.boardId = options.boardId ?? null;
@@ -217,6 +243,7 @@ export class BoardController {
     this.stopEditing();
     this.#cursor.leave();
     this.#fullness.destroy();
+    this.#comments?.destroy();
     this.edits.destroy();
     this.model.destroy();
     this.#listeners.clear();
@@ -234,6 +261,8 @@ export class BoardController {
   readonly snapshot = (): BoardSnapshot => {
     this.#snapshot ??= {
       canEdit: this.canEdit,
+      canComment: this.canComment,
+      commentPlaces: this.#comments?.current ?? null,
       tool: this.#tool,
       shape: this.#shape,
       penColor: this.#penColor,
@@ -245,6 +274,7 @@ export class BoardController {
       selection: summaryOf(this.model, this.#selected),
       selected: this.#selected,
       editing: this.#editing?.id ?? null,
+      card: this.#selectedCard(),
       isGesturing: this.#gesture !== null && this.#gesture.kind !== "pan",
       canUndo: this.canEdit && this.edits.canUndo,
       canRedo: this.canEdit && this.edits.canRedo,
@@ -263,6 +293,14 @@ export class BoardController {
 
   get canEdit(): boolean {
     return this.#allowed && !this.model.isNewerFormat;
+  }
+
+  get canComment(): boolean {
+    return this.#comments !== null;
+  }
+
+  canUse(tool: BoardTool): boolean {
+    return tool === "select" || (tool === "comment" ? this.canComment : this.canEdit);
   }
 
   get view(): BoardView {
@@ -343,13 +381,49 @@ export class BoardController {
     if (this.canEdit) return;
     if (this.#gesture?.writes === true) this.cancelGesture();
     this.stopEditing();
-    if (this.#tool !== "select") this.setTool("select");
+    if (!this.canUse(this.#tool)) this.setTool("select");
+  }
+
+  /** Reads nothing of the comments for who may not comment. */
+  setCanComment(canComment: boolean): void {
+    if (this.canComment === canComment) return;
+    this.#comments?.destroy();
+    this.#comments = canComment
+      ? new CommentPlaces(this.model, this.cardOf, this.#onCommentPlaces)
+      : null;
+    if (!this.canUse(this.#tool)) this.setTool("select");
+    this.#changed();
   }
 
   setTheme(theme: BoardThemeName): void {
     if (this.#theme === theme) return;
     this.#theme = theme;
     this.#onRedraw(true);
+  }
+
+  setCards(host: BoardCardHost | null): void {
+    this.#cards = host;
+    this.cardsChanged();
+  }
+
+  get cards(): BoardCardHost | null {
+    return this.#cards;
+  }
+
+  readonly cardOf = (card: WhiteboardCard): BoardCard => cardOf(this.#cards, card);
+
+  /** Cards show something else now: whatever was said of them goes with it. */
+  cardsChanged(): void {
+    if (this.#saysSelection) this.#announceSelection();
+    this.#comments?.cardsChanged();
+    this.#changed();
+    this.#onRedraw(true);
+  }
+
+  #selectedCard(): BoardSnapshot["card"] {
+    const [only] = this.#selected;
+    const item = this.#selected.size !== 1 || only === undefined ? null : this.model.item(only);
+    return item?.type === "card" ? { item, status: this.cardOf(item).status } : null;
   }
 
   setReducedMotion(reduced: boolean): void {
@@ -372,11 +446,13 @@ export class BoardController {
   setSize(size: ScreenSize): void {
     if (size.width === this.#size.width && size.height === this.#size.height) return;
     this.#size = size;
+    // The list of comments may open beside the board a moment after it did.
+    if (!this.#hasMovedView) this.#hasShownItems = false;
     this.#openView();
     this.#onRedraw(true);
   }
 
-  /** Shows everything once, when the board first has a size and items. */
+  /** Shows everything once the board has a size and items, and again in a new size until the person moves the view. */
   #openView() {
     if (this.#hasMovedView || this.#hasShownItems) return;
     if (this.#size.width === 0 || this.#size.height === 0) return;
@@ -430,6 +506,33 @@ export class BoardController {
     if (next.x !== this.#view.x || next.y !== this.#view.y) this.#glideTo(next);
   }
 
+  commentPlaceOf(id: string): WhiteboardCommentPlace | null {
+    return this.#comments?.placeOf(id) ?? null;
+  }
+
+  /** Moves the view just enough that a comment's pin shows; `false` when it stands nowhere. */
+  showComment(id: string): boolean {
+    const place = this.commentPlaceOf(id);
+    const point = place === null ? null : pinPointOf(this.model, this.placement(), place);
+    if (point === null || this.#size.width === 0) return false;
+    const [x, y] = point;
+    const { zoom } = this.#view;
+    const { left, above, right, below } = aroundPin;
+    const next = viewRevealing(
+      this.#view,
+      {
+        left: x - left / zoom,
+        top: y - above / zoom,
+        right: x + right / zoom,
+        bottom: y + below / zoom,
+      },
+      this.#size,
+      0,
+    );
+    if (next.x !== this.#view.x || next.y !== this.#view.y) this.#glideTo(next);
+    return true;
+  }
+
   #glideTo(view: BoardView) {
     this.#hasMovedView = true;
     if (this.#reducedMotion) {
@@ -469,7 +572,7 @@ export class BoardController {
   // The tools.
 
   setTool(tool: BoardTool): void {
-    if (tool !== "select" && !this.canEdit) return;
+    if (!this.canUse(tool)) return;
     if (tool !== "select") {
       this.stopEditing();
       this.select([]);
@@ -507,11 +610,13 @@ export class BoardController {
   }
 
   #announceSelection() {
-    this.#announcement = describeSelection(this.model, this.#selected);
+    this.#announcement = describeSelection(this.model, this.#selected, this.cardOf);
+    this.#saysSelection = true;
   }
 
   announce(message: string): void {
     this.#announcement = message;
+    this.#saysSelection = false;
     this.#changed();
   }
 
@@ -599,6 +704,9 @@ export class BoardController {
         return new BoxGesture(board, input, null);
       case "arrow":
         return new ArrowGesture(board, input);
+      case "comment":
+        this.#commentAt(at);
+        return null;
       default:
         return this.#selectGesture(input, at);
     }
@@ -668,11 +776,22 @@ export class BoardController {
   }
 
   doubleClick(input: PointerInput): void {
-    if (this.#tool !== "select" || !this.canEdit) return;
+    if (this.#tool !== "select") return;
     const at = toBoard(this.#view, [input.x, input.y]);
     const hit = itemAt(this.model, at, this.#view.zoom);
-    if (hit === null) this.addSticky(at);
-    else this.editText(hit.id);
+    if (hit !== null) this.activate(hit.id);
+    else if (this.canEdit) this.addSticky(at);
+  }
+
+  /** What a double click or Enter does: goes to what a card shows, or opens an item's text. */
+  activate(id: string): void {
+    const item = this.model.item(id);
+    if (item?.type === "card") this.openCard(item);
+    else this.editText(id);
+  }
+
+  openCard(card: WhiteboardCard): void {
+    if (this.cardOf(card).status === "ready") this.#cards?.open(card.target);
   }
 
   #trackPointer({ x, y }: PointerInput) {
@@ -714,6 +833,34 @@ export class BoardController {
     this.#cursor.place(() => this.#place());
   }
 
+  // Comments.
+
+  /** Starts one on the item under `at`, or at that spot. */
+  #commentAt(at: WhiteboardPoint) {
+    const hit = itemAt(this.model, at, this.#view.zoom);
+    this.setTool("select");
+    this.#startComment(
+      hit === null ? { x: clampCoordinate(at[0]), y: clampCoordinate(at[1]) } : { itemId: hit.id },
+    );
+  }
+
+  #startComment(place: WhiteboardCommentPlace) {
+    this.#onComment(newCommentAt(this.model, place));
+  }
+
+  /** Starts a comment on what is selected, its first item as it is read; else in the middle. */
+  startComment(): void {
+    if (!this.canComment) return;
+    this.settleNudge();
+    this.cancelGesture();
+    this.stopEditing();
+    const selected = this.#selected;
+    const [first] = selected;
+    const itemId = selected.size > 1 ? this.readingOrder().find((id) => selected.has(id)) : first;
+    if (itemId === undefined) this.#commentAt(this.#middleOfBoard());
+    else this.#startComment({ itemId });
+  }
+
   // Edits from the keyboard and the controls.
 
   addSticky(middle: WhiteboardPoint): void {
@@ -751,6 +898,9 @@ export class BoardController {
       case "frame":
         addBoxItem(this.#gestureBoard, this.#tool === "shape" ? this.#shape : null, null, middle);
         break;
+      case "comment":
+        this.#commentAt(middle);
+        break;
       default:
         break;
     }
@@ -784,6 +934,32 @@ export class BoardController {
       { type: "picture", box: newPictureBox(picture, middle), assetId: picture.assetId },
     ]);
     if (ids !== null) this.select(ids);
+  }
+
+  /** Puts a card on the board, in the middle of the window unless it was dropped or pasted at a place. */
+  addCard(target: WhiteboardCardTarget, at?: WhiteboardPoint): void {
+    const [width, height] = newCardSizes[target.kind];
+    let [x, y] = at ?? this.#middleOfBoard();
+    const isTaken = () =>
+      [...this.model.cards].some(
+        ({ bounds }) =>
+          Math.abs(bounds.left - (x - width / 2)) < 8 &&
+          Math.abs(bounds.top - (y - height / 2)) < 8,
+      );
+    for (let tries = 0; tries < 50 && isTaken(); tries += 1) {
+      x += duplicateShift;
+      y += duplicateShift;
+    }
+    const box = [x - width / 2, y - height / 2, width, height] as const;
+    const id = this.edits.add([{ type: "card", box, target }])?.[0];
+    if (id === undefined) return;
+    this.setTool("select");
+    this.select([id]);
+    this.reveal(id);
+  }
+
+  setCardTarget(id: string, target: WhiteboardCardTarget): void {
+    this.edits.setCardTarget(id, target);
   }
 
   /** Where something new goes: at the pointer when it is over the board, else in the middle. */
@@ -881,10 +1057,10 @@ export class BoardController {
     if (added !== null) this.select(added);
   }
 
-  pasteText(pasted: string): void {
+  pasteText(pasted: string, at: WhiteboardPoint = this.placeForNew()): void {
     const text = pasted.replaceAll(/\r\n?/g, "\n").trim();
     if (text === "" || !this.canEdit) return;
-    const [x, y] = this.placeForNew();
+    const [x, y] = at;
     const side = newItemSizes.sticky;
     const id = this.edits.add(
       [
@@ -940,6 +1116,11 @@ export class BoardController {
   }
 
   // What the document does.
+
+  readonly #onCommentPlaces = () => {
+    this.#changed();
+    this.#onRedraw(false);
+  };
 
   readonly #onBoardChange = (change: BoardChange) => {
     if (change.local) this.#hasMovedView = true;

@@ -7,11 +7,13 @@ import {
 import type { DocBoardCursor } from "@zeke/shared/docSyncProtocol";
 import {
   type WhiteboardBox,
+  type WhiteboardCardTarget,
   type WhiteboardItem,
   whiteboardMaxTextLength,
 } from "@zeke/shared/whiteboard";
 import * as Y from "yjs";
 import { BoardController, type BoardControllerOptions } from "../src/boardController.ts";
+import type { BoardCard, BoardCardContent, BoardCardHost } from "../src/cards.ts";
 import { storedBytesOf } from "../src/fullness.ts";
 import type { PointerInput } from "../src/gestures.ts";
 import type { MeasureText } from "../src/textLayout.ts";
@@ -205,4 +207,58 @@ export const filledBoard = (bytes: number, items: ReadonlyArray<NewWhiteboardIte
     last = Math.min(last, long);
   }
   throw new Error("The board could not be filled so far.");
+};
+
+const docId = "11111111-1111-4111-8111-111111111111";
+
+export const cardItem = (
+  id: string,
+  target: WhiteboardCardTarget = { kind: "doc", docId },
+  box: WhiteboardBox = [0, 0, 320, 220],
+): NewWhiteboardItem => ({ id, type: "card", box, target });
+
+export const cardContent = (more: Partial<BoardCardContent> = {}): BoardCardContent => ({
+  title: "Exit interviews",
+  place: "Doc",
+  body: { kind: "text", text: "I set it up alone and never saw why my team would want it." },
+  footer: { text: "Edited 2 hours ago", isNew: false },
+  label: "Doc, Exit interviews",
+  ...more,
+});
+
+export const ready = (more: Partial<BoardCardContent> = {}): BoardCard => ({
+  status: "ready",
+  content: cardContent(more),
+});
+
+/** A host whose cards all show `card`, until `set` gives them another. */
+export const fakeCards = (first: BoardCard = { status: "loading" }) => {
+  let card = first;
+  const listeners = new Set<() => void>();
+  const shown: Array<ReadonlyArray<WhiteboardCardTarget>> = [];
+  const opened: Array<WhiteboardCardTarget> = [];
+  const host: BoardCardHost = {
+    get: () => card,
+    show: (targets) => void shown.push(targets),
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    open: (target) => void opened.push(target),
+    readLink: () => Promise.resolve(null),
+    search: (_query, onFound) => {
+      onFound({ results: [], isSearching: false, problem: null });
+      return () => undefined;
+    },
+    choices: () => null,
+  };
+  return {
+    host,
+    shown,
+    opened,
+    set: (next: BoardCard) => {
+      card = next;
+      for (const listener of listeners) listener();
+    },
+  };
 };

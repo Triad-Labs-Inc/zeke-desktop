@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   DocCommentEncoded,
   DocCommentReplyEncoded,
   NewDocCommentInput,
   NewDocCommentReplyInput,
 } from "../../docsIpc.ts";
+import { commentDraftsOf, type DocumentCommentDrafts } from "./commentDrafts.ts";
 
 /**
  * One open doc's comments, for someone who may comment. Comments are kept
@@ -38,6 +39,8 @@ export interface DocCommentsController {
     input: NewDocCommentReplyInput,
   ) => Promise<string | null>;
   readonly setResolved: (commentId: string, resolved: boolean) => Promise<string | null>;
+  /** What the person wrote on this doc and did not send, which outlives the doc on the screen. */
+  readonly drafts: DocumentCommentDrafts;
 }
 
 interface Loaded {
@@ -214,6 +217,11 @@ export function useDocComments({
     [run, accountId, workspaceId, docId],
   );
 
+  const drafts = useMemo(
+    () => commentDraftsOf({ accountId, workspaceId, docId }),
+    [accountId, workspaceId, docId],
+  );
+
   const shown = canComment && state.key === key ? state : emptyFor(key);
   return {
     comments: shown.comments,
@@ -222,5 +230,6 @@ export function useDocComments({
     createComment,
     replyToComment,
     setResolved,
+    drafts,
   };
 }

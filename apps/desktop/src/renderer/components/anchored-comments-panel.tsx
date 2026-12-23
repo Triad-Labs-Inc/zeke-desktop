@@ -29,14 +29,18 @@ import { Notice } from "./notice.tsx";
 export interface AnchoredCommentsCopy {
   /** "This slide · 2 open", "All slides · 3 open". */
   readonly summary: (mode: AnchoredCommentsMode, openCount: number) => string;
-  /** The switch to the other mode: "All slides" in `scope`, "This slide" in `all`. */
-  readonly switchTo: (mode: AnchoredCommentsMode) => string;
+  /**
+   * The switch to the other mode: "All slides" in `scope`, "This slide" in
+   * `all`. `null` for a document with no parts (a whiteboard), always
+   * listed whole: the resolved ones' button stands there instead.
+   */
+  readonly switchTo: ((mode: AnchoredCommentsMode) => string) | null;
   /** "1 resolved on this slide", "3 resolved in this deck". */
   readonly resolved: (mode: AnchoredCommentsMode, count: number) => string;
   /** The same button once the resolved threads show: "Hide resolved". */
   readonly hideResolved: string;
-  /** A part's heading in the whole document's list ("Slide 3"); `null` for threads on no part. */
-  readonly scopeHeading: (scopeId: string | null) => string;
+  /** A part's heading in the whole document's list ("Slide 3"); `null` for threads on no part. Answers `null` for no heading. */
+  readonly scopeHeading: (scopeId: string | null) => string | null;
   /** Nothing open: "No open comments on this slide.", "No open comments." */
   readonly empty: (mode: AnchoredCommentsMode) => string;
   readonly loading: string;
@@ -142,18 +146,37 @@ export function AnchoredCommentsPanel<TAnchor>({
   ) =>
     mode === "scope"
       ? scoped.map(card)
-      : groups.map((group) => (
-          <section
-            key={group.scopeId ?? ""}
-            aria-label={copy.scopeHeading(group.scopeId)}
-            className="flex flex-col gap-[10px]"
-          >
-            <h3 className="px-[6px] pt-1 text-xs/4 font-semibold text-muted-foreground/80">
-              {copy.scopeHeading(group.scopeId)}
-            </h3>
-            {group.threads.map(card)}
-          </section>
-        ));
+      : groups.map((group) => {
+          const heading = copy.scopeHeading(group.scopeId);
+          return (
+            <section
+              key={group.scopeId ?? ""}
+              aria-label={heading ?? undefined}
+              className="flex flex-col gap-[10px]"
+            >
+              {heading === null ? null : (
+                <h3 className="px-[6px] pt-1 text-xs/4 font-semibold text-muted-foreground/80">
+                  {heading}
+                </h3>
+              )}
+              {group.threads.map(card)}
+            </section>
+          );
+        });
+  const resolvedButton = (className: string) =>
+    resolvedCount === 0 ? null : (
+      <button
+        type="button"
+        aria-expanded={resolvedShown}
+        onClick={() => setShowResolved(!resolvedShown)}
+        className={cn(
+          "rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+          className,
+        )}
+      >
+        {resolvedShown ? copy.hideResolved : copy.resolved(mode, resolvedCount)}
+      </button>
+    );
 
   return (
     <section
@@ -165,13 +188,17 @@ export function AnchoredCommentsPanel<TAnchor>({
         <p className="truncate text-xs/4 font-semibold text-muted-foreground/80">
           {copy.summary(mode, openCount)}
         </p>
-        <button
-          type="button"
-          onClick={() => onModeChange(mode === "scope" ? "all" : "scope")}
-          className="shrink-0 rounded-sm text-xs/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {copy.switchTo(mode)}
-        </button>
+        {copy.switchTo === null ? (
+          resolvedButton("shrink-0 text-xs/4")
+        ) : (
+          <button
+            type="button"
+            onClick={() => onModeChange(mode === "scope" ? "all" : "scope")}
+            className="shrink-0 rounded-sm text-xs/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {copy.switchTo(mode)}
+          </button>
+        )}
       </div>
       <Notice text={comments.error} />
       {comments.loading && comments.comments.length === 0 ? (
@@ -181,16 +208,9 @@ export function AnchoredCommentsPanel<TAnchor>({
         <p className="px-[6px] text-[13px]/[18px] text-muted-foreground">{copy.empty(mode)}</p>
       ) : null}
       {threads(view.currentOpen, view.allOpen)}
-      {resolvedCount > 0 ? (
-        <button
-          type="button"
-          aria-expanded={resolvedShown}
-          onClick={() => setShowResolved(!resolvedShown)}
-          className="self-start rounded-sm px-[6px] py-1 text-left text-[13px]/[18px] text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {resolvedShown ? copy.hideResolved : copy.resolved(mode, resolvedCount)}
-        </button>
-      ) : null}
+      {copy.switchTo === null
+        ? null
+        : resolvedButton("self-start px-[6px] py-1 text-left text-[13px]/[18px]")}
       {resolvedShown ? threads(view.currentResolved, view.allResolved) : null}
     </section>
   );

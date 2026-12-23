@@ -1,12 +1,14 @@
 import type {
   WhiteboardBox,
+  WhiteboardCard,
   WhiteboardItem,
   WhiteboardLook,
   WhiteboardShape,
 } from "@zeke/shared/whiteboard";
 import type { ArrowCurve } from "./arrowCurve.ts";
 import type { BoardTheme } from "./boardTheme.ts";
-import { drawCardContent } from "./cards.ts";
+import { CardPainter } from "./cardPainter.ts";
+import type { BoardCard, BoardCardContent } from "./cards.ts";
 import { pointsInBox, strokeOutline } from "./penStroke.ts";
 import type { PictureStore } from "./pictures.ts";
 import { cleanArrow, cleanOutline, sketchyArrow, sketchyOutline, stickyTilt } from "./sketch.ts";
@@ -25,12 +27,15 @@ import {
   type TextLayout,
   untitledFrame,
 } from "./textLayout.ts";
+import { drawRoughText, isRoughAt } from "./roughText.ts";
 
 /** What an item is drawn with, the same for every item of one redraw. */
 export interface Paint {
   readonly theme: BoardTheme;
   readonly look: WhiteboardLook;
   readonly zoom: number;
+  /** Many items while the zoom moves: small words are drawn as lines (`roughText.ts`). */
+  readonly isRough: boolean;
   readonly pixelRatio: number;
 }
 
@@ -62,31 +67,56 @@ interface Kept {
 export class ItemPainter {
   readonly #context: CanvasRenderingContext2D;
   readonly #measure: MeasureText;
-  readonly #pictures: PictureStore;
+  readonly #pictures: Pick<PictureStore, "get" | "startDrawing" | "finishDrawing">;
   readonly #kept = new Map<string, Kept>();
   readonly #strokes = new WeakMap<Uint8Array, { readonly key: string; readonly path: Path2D }>();
   #shadow: { readonly key: string; readonly image: HTMLCanvasElement } | null = null;
   readonly #baselines = new Map<string, number>();
+  readonly #cards: CardPainter;
+  readonly #cardOf: (card: WhiteboardCard) => BoardCard;
 
-  constructor(context: CanvasRenderingContext2D, measure: MeasureText, pictures: PictureStore) {
+  constructor(
+    context: CanvasRenderingContext2D,
+    measure: MeasureText,
+    pictures: Pick<PictureStore, "get" | "startDrawing" | "finishDrawing">,
+    cards: {
+      readonly cardOf: (card: WhiteboardCard) => BoardCard;
+      /** A card can be drawn sharper than it was, in a drawing to come. */
+      readonly onSharper: () => void;
+    } = { cardOf: () => ({ status: "loading" }), onSharper: () => undefined },
+  ) {
     this.#context = context;
     this.#measure = measure;
     this.#pictures = pictures;
+    this.#cards = new CardPainter(context, measure, cards.onSharper);
+    this.#cardOf = cards.cardOf;
   }
 
   forgetItem(id: string): void {
     this.#kept.delete(id);
+    this.#cards.forget(id);
+  }
+
+  /** Lets go of what was drawn of cards that show something else by now. */
+  keepCurrentCards(contentOf: (id: string) => BoardCardContent | null): void {
+    this.#cards.keepCurrent(contentOf);
+  }
+
+  forgetCards(): void {
+    this.#cards.clear();
   }
 
   /** Lays out every text again: the fonts arrived. */
   forgetText(): void {
     this.#baselines.clear();
+    this.#cards.clear();
     for (const kept of this.#kept.values()) delete kept.text;
   }
 
   /** A new drawing of the whole board begins. */
   startDrawing(): void {
     this.#pictures.startDrawing();
+    this.#cards.startDrawing();
   }
 
   /** All that shows is drawn. */
@@ -128,14 +158,16 @@ export class ItemPainter {
       case "picture":
         this.#drawPicture(item, state, paint);
         break;
-      case "card":
+      case "card": {
+        const card = this.#cardOf(item);
         this.#drawBox(item.id, "rect", state, paint, {
-          fill: paint.theme.cardFill,
+          fill: card.status === "locked" ? paint.theme.lockedFill : paint.theme.cardFill,
           outline: paint.theme.cardOutline,
-          radius: 10,
+          radius: 12,
         });
-        if (paint.zoom > 0.2) drawCardContent(context, state.box, paint.theme);
+        if (paint.zoom > 0.2) this.#cards.draw(item.id, state.box, card, paint);
         break;
+      }
     }
     context.restore();
   }
@@ -290,12 +322,12 @@ export class ItemPainter {
     if (layout === null) return;
     const color = paint.theme.textOnFills[item.color];
     if (item.type === "sticky") {
-      this.#drawLines(layout, color, paint.zoom, boxTextPadding, boxTextPadding, height);
+      this.#drawLines(layout, color, paint, boxTextPadding, boxTextPadding, height);
       return;
     }
     const top = Math.max(0, (height - layout.lines.length * layout.lineHeight) / 2);
     context.textAlign = "center";
-    this.#drawLines(layout, color, paint.zoom, width / 2, top, height);
+    this.#drawLines(layout, color, paint, width / 2, top, height);
     context.textAlign = "left";
   }
 
@@ -338,13 +370,14 @@ export class ItemPainter {
   #drawLines(
     { lines, size, lineHeight, font }: TextLayout,
     color: string,
-    zoom: number,
+    paint: Paint,
     x: number,
     top: number,
     bottom: number,
   ) {
-    if (size * zoom < smallestText) return;
+    if (size * paint.zoom < smallestText) return;
     const context = this.#context;
+    const isRough = isRoughAt(paint, size);
     context.font = cssFont(font, size);
     context.letterSpacing = `${font.spacing * size}px`;
     context.fillStyle = color;
@@ -352,7 +385,8 @@ export class ItemPainter {
     lines.forEach((line, index) => {
       const at = index * lineHeight;
       if (line !== "" && top + at + lineHeight <= bottom + 1) {
-        context.fillText(line, x, baseline + at);
+        if (isRough) drawRoughText(context, line, size, x, baseline + at);
+        else context.fillText(line, x, baseline + at);
       }
     });
   }
@@ -378,14 +412,15 @@ export class ItemPainter {
   #drawHeading(
     item: Extract<WhiteboardItem, { type: "text" }>,
     { box, hidesText }: ItemState,
-    { theme, look, zoom }: Paint,
+    paint: Paint,
   ) {
     if (hidesText) return;
+    const { theme, look } = paint;
     const [, , width, height] = item.box;
     // While its size is dragged the whole text grows with it, breaks and all.
     this.#context.scale(box[2] / (width || 1), box[3] / (height || 1));
     const layout = this.textLayoutOf(item, item.box, look);
-    if (layout !== null) this.#drawLines(layout, theme.texts[item.color], zoom, 0, 0, Infinity);
+    if (layout !== null) this.#drawLines(layout, theme.texts[item.color], paint, 0, 0, Infinity);
   }
 
   #drawFrame(item: Extract<WhiteboardItem, { type: "frame" }>, state: ItemState, paint: Paint) {

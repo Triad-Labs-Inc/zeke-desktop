@@ -27,10 +27,13 @@ import { slideOfPerson } from "../lib/deckPresence.ts";
 import { docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import { slideOfSearchExcerpt, takeDeckSearchHit } from "../lib/deckSearchHit.ts";
 import type { DocShareSources, SharePerson } from "../lib/docShare.ts";
+import { type LatestValue, latestValue } from "../lib/latestValue.ts";
+import { takeSlidePlace } from "../lib/documentPlace.ts";
 import { deckPageViewOf, type SpaceDeck } from "../lib/spaceDeck.ts";
 import { makeSpaceDeckOutput } from "../lib/spaceDeckOutput.ts";
 import {
   type AnchoredCommentsSide,
+  commentPlacesSettledOf,
   useAnchoredCommentsSide,
 } from "../lib/useAnchoredCommentsSide.ts";
 import { type DocCommentsController, useDocComments } from "../lib/useDocComments.ts";
@@ -114,7 +117,17 @@ export function DeckPage(props: {
   const { attempt, reopen } = useDocumentAttempt();
   // The search hit that opened it, taken once for the page, not each attempt.
   const [searchExcerpt] = useState(() => takeDeckSearchHit(props.docId));
-  return <OpenDeckPage key={attempt} {...props} searchExcerpt={searchExcerpt} onReopen={reopen} />;
+  // The slide of the whiteboard's card that opened it, likewise.
+  const [cardSlideId] = useState(() => takeSlidePlace(props.docId));
+  return (
+    <OpenDeckPage
+      key={attempt}
+      {...props}
+      searchExcerpt={searchExcerpt}
+      cardSlideId={cardSlideId}
+      onReopen={reopen}
+    />
+  );
 }
 
 function OpenDeckPage({
@@ -124,6 +137,7 @@ function OpenDeckPage({
   notices,
   shareSources,
   searchExcerpt,
+  cardSlideId,
   onReopen,
 }: {
   entry: AccountWorkspace;
@@ -132,6 +146,7 @@ function OpenDeckPage({
   notices: ReactNode;
   shareSources: DocShareSources;
   searchExcerpt: string | null;
+  cardSlideId: string | undefined;
   onReopen: () => void;
 }) {
   // Offline is said in the header's status line, with its count (`DeckStatusLine`).
@@ -224,6 +239,7 @@ function OpenDeckPage({
         frame={frame}
         spaceDeck={spaceDeck}
         searchExcerpt={searchExcerpt}
+        cardSlideId={cardSlideId}
         slideShown={slideShown}
         history={history}
         actions={actions}
@@ -446,6 +462,7 @@ function DeckBody({
   frame,
   spaceDeck,
   searchExcerpt,
+  cardSlideId,
   slideShown,
   history,
   actions,
@@ -461,6 +478,7 @@ function DeckBody({
   frame: DocumentFrameState;
   spaceDeck: SpaceDeck;
   searchExcerpt: string | null;
+  cardSlideId: string | undefined;
   slideShown: LatestValue<string | undefined>;
   history: DeckHistory;
   actions: DeckActions;
@@ -516,6 +534,7 @@ function DeckBody({
           session={session}
           title={title}
           searchExcerpt={searchExcerpt}
+          cardSlideId={cardSlideId}
           slideShown={slideShown}
           history={history}
           actions={actions}
@@ -567,6 +586,7 @@ function DeckEditor({
   session,
   title,
   searchExcerpt,
+  cardSlideId,
   slideShown,
   history,
   actions,
@@ -583,6 +603,7 @@ function DeckEditor({
   session: NonNullable<ReturnType<typeof useSpaceSlidesSession>>;
   title: string;
   searchExcerpt: string | null;
+  cardSlideId: string | undefined;
   slideShown: LatestValue<string | undefined>;
   history: DeckHistory;
   actions: DeckActions;
@@ -624,8 +645,10 @@ function DeckEditor({
   const searchHit = useSearchHitSlide(frame.store, spaceDeck, searchExcerpt);
   // A new copy (refused edits dropped) reopens at the slide shown before.
   const [shownBefore] = useState(() => slideShown.get());
-  const initialSlideId = shownBefore ?? searchHit.initialSlideId;
-  const targetSlideId = shownBefore === undefined ? searchHit.targetSlideId : undefined;
+  const initialSlideId = shownBefore ?? cardSlideId ?? searchHit.initialSlideId;
+  // A copy kept here may not have the slide yet: the editor goes there once it does.
+  const targetSlideId =
+    shownBefore === undefined ? (cardSlideId ?? searchHit.targetSlideId) : undefined;
   const { collaborators, onPlace } = useSessionDeckPresence(frame.store);
   // Kept the same as the others move: the editor's place goes through it.
   const onDeckPlace = useCallback(
@@ -791,7 +814,7 @@ function useDeckComments({
   });
   const anchors = useDeckCommentAnchors(ydoc, enabled);
   const placesSettled = useDocSessionValue(frame.store, (snapshot) =>
-    deckPlacesSettledOf(snapshot.state),
+    commentPlacesSettledOf(snapshot.state),
   );
   const focus = docs.commentFocus?.docId === docId ? docs.commentFocus : null;
   // This computer's copy may not have an Inbox comment's place yet: it waits for the room's.
@@ -815,14 +838,6 @@ function useDeckComments({
   );
   return { enabled, controller, anchors, side, anchorOf };
 }
-
-/**
- * Whether a comment the window's copy does not place stands nowhere: the
- * room's copy has arrived, or none will for now (offline, ended), so an
- * offline deck never leaves an Inbox comment waiting.
- */
-const deckPlacesSettledOf = (state: DocSessionSnapshot["state"]): boolean =>
-  state !== null && (state.synced || (state.status !== "connecting" && state.status !== "live"));
 
 /**
  * The editor's comments (`StudioSlidesComments`), or `undefined` for who
@@ -945,6 +960,7 @@ function useDeckEditorComments({
     onSlideShown,
     you,
     people,
+    newCommentDraft: controller.drafts.newComment,
     anchorOf,
     create,
   };
@@ -976,22 +992,6 @@ function useSearchHitSlide(
   }
   return { initialSlideId, targetSlideId: settled?.slideId };
 }
-
-/** A value read later than it was given, such as the deck's name at an export. */
-interface LatestValue<A> {
-  readonly get: () => A;
-  readonly set: (next: A) => void;
-}
-
-const latestValue = <A,>(initial: A): LatestValue<A> => {
-  let now = initial;
-  return {
-    get: (): A => now,
-    set: (next: A) => {
-      now = next;
-    },
-  };
-};
 
 /** A Space deck has no charts outside its slides. */
 const noCharts: ReadonlyArray<never> = [];

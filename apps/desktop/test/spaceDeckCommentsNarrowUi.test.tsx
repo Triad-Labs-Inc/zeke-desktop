@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { keepCommentDraftsOf } from "../src/renderer/lib/commentDrafts.ts";
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installEditorShims } from "./docsFixtures.tsx";
@@ -39,6 +40,7 @@ Object.defineProperty(document, "fonts", {
 
 afterEach(() => {
   cleanup();
+  keepCommentDraftsOf([]);
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();

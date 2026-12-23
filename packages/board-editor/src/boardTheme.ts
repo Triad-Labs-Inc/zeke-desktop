@@ -29,7 +29,11 @@ export interface BoardTheme {
   readonly outline: string;
   readonly cardFill: string;
   readonly cardOutline: string;
-  /** What a card's or a picture's placeholder is drawn with. */
+  /** A card the person may not open, and the heading row of a sheet's. */
+  readonly lockedFill: string;
+  /** What changed a moment ago. */
+  readonly newText: string;
+  /** What stands in for a card's text or a picture on its way. */
   readonly placeholder: string;
   readonly frameFill: string;
   readonly frameOutline: string;
@@ -98,6 +102,8 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
     outline: lightInk,
     cardFill: "#FFFFFF",
     cardOutline: "#DEDDD9",
+    lockedFill: "#F7F6F3",
+    newText: "#2F7D4F",
     placeholder: "#E9E9E7",
     frameFill: "#FFFFFF99",
     frameOutline: "#C4C3BF",
@@ -156,6 +162,8 @@ export const boardThemes: Readonly<Record<BoardThemeName, BoardTheme>> = {
     outline: "#A39F9A",
     cardFill: "#22211F",
     cardOutline: "#34312F",
+    lockedFill: "#1D1C1A",
+    newText: "#4CC38A",
     placeholder: "#34312F",
     frameFill: "#22211F80",
     frameOutline: "#4A4744",

@@ -13,6 +13,7 @@ import {
   readWhiteboardFromYDoc,
   reorderWhiteboardItems,
   setWhiteboardArrowEnd,
+  setWhiteboardCardTarget,
   setWhiteboardItemBoxes,
   setWhiteboardLook,
   styleWhiteboardItems,
@@ -105,6 +106,22 @@ describe("a whiteboard's Yjs layout", () => {
     ] as const) {
       expect(yMapAt(itemsMap(board), id)?.get("target")).toEqual({ kind: "doc", docId: cardDocId });
     }
+  });
+
+  it("points a card elsewhere in one step, and stores only ids then too", () => {
+    const ydoc = new Y.Doc();
+    const docId = "11111111-1111-4111-8111-111111111111";
+    const [id, other] = addWhiteboardItems(ydoc, [
+      { type: "card", box: [0, 0, 300, 200], target: { kind: "slides", docId } },
+      { type: "sticky", box: [0, 0, 100, 100], color: "yellow", text: "" },
+    ])!;
+    const frozen = { kind: "slides", docId, slideId: "s2", title: "Secret" } as const;
+    setWhiteboardCardTarget(ydoc, id!, frozen);
+    setWhiteboardCardTarget(ydoc, other!, frozen);
+    const [card, sticky] = readWhiteboardFromYDoc(ydoc).items;
+    expect(card).toMatchObject({ target: { kind: "slides", docId, slideId: "s2" } });
+    expect(sticky).not.toHaveProperty("target");
+    expect(JSON.stringify(ydoc.getMap("items").toJSON())).not.toContain("Secret");
   });
 
   it("adds none past the most items a board holds", () => {

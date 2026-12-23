@@ -4,35 +4,8 @@ import { boardThemes } from "../src/boardTheme.ts";
 import { ItemPainter } from "../src/itemPainter.ts";
 import { PictureStore } from "../src/pictures.ts";
 import { ScenePainter } from "../src/scenePainter.ts";
+import { recordingCanvas } from "./recordingCanvas.ts";
 import { at, boardWith, measure, openBoard, pen, press, sticky } from "./helpers.ts";
-
-type Call = readonly [name: string, ...rest: ReadonlyArray<unknown>];
-
-/** A canvas that only remembers what it was told, with the fill colour of the moment. */
-const recordingCanvas = () => {
-  const calls: Array<Call> = [];
-  const state: Record<string, unknown> = {};
-  const context = new Proxy(state, {
-    get: (kept, name) => {
-      if (typeof name !== "string") return undefined;
-      if (name === "measureText") {
-        return () => ({ width: 10, fontBoundingBoxAscent: 90, fontBoundingBoxDescent: 30 });
-      }
-      if (name in kept) return kept[name];
-      return (...given: ReadonlyArray<unknown>) => {
-        calls.push([name, ...given, state["fillStyle"]]);
-        return name === "createPattern" ? { setTransform: () => undefined } : undefined;
-      };
-    },
-    set: (kept, name, value) => Reflect.set(kept, name, value),
-  });
-  return {
-    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- stands in for the browser's
-    context: context as unknown as CanvasRenderingContext2D,
-    calls,
-    texts: () => calls.filter(([name]) => name === "fillText").map(([, text]) => text),
-  };
-};
 
 const paintable = (
   items: ReadonlyArray<NewWhiteboardItem>,
@@ -50,14 +23,20 @@ const paintable = (
     controller,
     scene,
     over,
-    draw: () => {
+    draw: (pixelRatio = 1) => {
       scene.calls.length = 0;
       over.calls.length = 0;
-      painter.drawScene(controller, 1);
-      painter.drawOver(controller, 1);
+      const isRough = painter.drawScene(controller, pixelRatio);
+      painter.drawOver(controller, pixelRatio);
+      return isRough;
     },
   };
 };
+
+const notes = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    sticky(`s${index}`, (index % 10) * 110, Math.floor(index / 10) * 110, { text: "Note" }),
+  );
 
 const priya = (x: number) => ({
   id: "p",
@@ -123,6 +102,28 @@ describe("drawing the board", () => {
     ]);
     draw();
     expect(scene.texts()).toEqual(["Here"]);
+  });
+
+  it("draws many items roughly while the zoom moves, and sharp again once it rests", () => {
+    const { controller, draw, scene } = paintable(notes(40));
+    controller.setView({ x: 0, y: 0, zoom: 0.4 });
+    expect(draw(2)).toBe(false);
+    expect(scene.canvas).toEqual({ width: 2_000, height: 1_600 });
+    controller.setView({ x: 0, y: 0, zoom: 0.41 });
+    expect(draw(2)).toBe(true);
+    expect(scene.canvas).toEqual({ width: 1_000, height: 800 });
+    expect(scene.texts()).toEqual([]);
+    expect(draw(2)).toBe(false);
+    expect(scene.canvas).toEqual({ width: 2_000, height: 1_600 });
+    expect(scene.texts()).toHaveLength(40);
+
+    // Moving the view, and a few items, cost no more than a frame.
+    controller.setView({ x: 5, y: 0, zoom: 0.41 });
+    expect(draw(2)).toBe(false);
+    const few = paintable(notes(5));
+    few.draw(2);
+    few.controller.setView({ x: 0, y: 0, zoom: 0.5 });
+    expect(few.draw(2)).toBe(false);
   });
 
   it("draws an item too small to read as a plain patch of its colour", () => {

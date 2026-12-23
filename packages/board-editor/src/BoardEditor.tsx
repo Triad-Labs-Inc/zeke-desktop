@@ -14,13 +14,18 @@ import {
 import type * as Y from "yjs";
 import { type BoardController, boardNotices, type BoardSnapshot } from "./boardController.ts";
 import { BoardStage } from "./boardStage.ts";
+import type { BoardPart, BoardPictureOptions } from "./boardPicture.ts";
 import type { BoardThemeName } from "./boardTheme.ts";
+import type { BoardCardHost } from "./cards.ts";
+import { CommentPins, NewCommentPin, placeComments } from "./CommentPins.tsx";
+import { type BoardComments, commentLabel } from "./comments.ts";
 import type { BoardFullness } from "./fullness.ts";
 import { CloseIcon } from "./icons.tsx";
 import { ItemList } from "./ItemList.tsx";
+import { isOwnKey } from "./keyboard.ts";
 import type { BoardPictureHost } from "./pictures.ts";
 import type { BoardPerson } from "./remotePeople.ts";
-import { placeSelectionBar, SelectionBar } from "./SelectionBar.tsx";
+import { placeSelectionBar, ReadOnlySelectionBar, SelectionBar } from "./SelectionBar.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 import { toolKeys } from "./tools.ts";
 import { ZoomControls } from "./ZoomControls.tsx";
@@ -51,6 +56,14 @@ export interface BoardEditorHandle {
   readonly selectAll: () => void;
   readonly deleteSelected: () => void;
   readonly focus: () => void;
+  /** Starts a comment on what is selected, or in the middle of what shows. */
+  readonly startComment: () => void;
+  /** Brings a comment's pin into view; `false` when it stands nowhere. */
+  readonly showComment: (id: string) => boolean;
+  /** What an export of the whole board or the selection would draw; `null` for nothing. */
+  readonly partToExport: (which: "whole" | "selection") => BoardPart | null;
+  /** Draws a part as a PNG, its cards as they are known now. */
+  readonly drawPicture: (part: BoardPart, options: BoardPictureOptions) => Promise<Blob>;
 }
 
 export interface BoardEditorProps {
@@ -66,6 +79,10 @@ export interface BoardEditorProps {
   readonly onCursor: (cursor: DocBoardCursor | null) => void;
   /** Without it no picture can be added, and those there show as placeholders. */
   readonly pictures?: BoardPictureHost;
+  /** What cards show this person. Without it none can be added, and those there wait. */
+  readonly cards?: BoardCardHost;
+  /** Only for who may comment: without it nothing of the comments is read or shown. */
+  readonly comments?: BoardComments;
   readonly onStatus?: (status: BoardStatus) => void;
   readonly ref?: Ref<BoardEditorHandle>;
 }
@@ -143,6 +160,8 @@ function Board({
   people,
   onCursor,
   pictures,
+  cards,
+  comments,
   onStatus,
   ref,
 }: BoardEditorProps) {
@@ -153,13 +172,20 @@ function Board({
   const field = useRef<HTMLTextAreaElement>(null);
   const bar = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const pinLayer = useRef<HTMLDivElement>(null);
+  const newPin = useRef<HTMLDivElement>(null);
+  const newBox = useRef<HTMLDivElement>(null);
   const helpId = useId();
   const [holder] = useState(() => new StageHolder());
   const stage = useSyncExternalStore(holder.subscribe, holder.get);
 
   const sendCursor = useRef(onCursor);
   const allowed = useRef(canEdit);
+  const heldComments = useRef(comments);
+  /** What had the focus when the person started a comment. */
+  const focusBefore = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
+    heldComments.current = comments;
     sendCursor.current = onCursor;
     allowed.current = canEdit;
   });
@@ -178,8 +204,23 @@ function Board({
       boardId,
       canEdit: allowed.current,
       onCursor: (cursor) => sendCursor.current(cursor),
+      onComment: (comment) => {
+        const focused = document.activeElement;
+        focusBefore.current =
+          focused instanceof HTMLElement && focused.closest(".zeke-board-comment") === null
+            ? focused
+            : focusBefore.current;
+        heldComments.current?.onStart(comment);
+      },
       onDrawn: () => {
-        if (bar.current !== null) placeSelectionBar(bar.current, made.controller);
+        // The first drawing is made while the stage is, before anything lies over the board.
+        const drawn = holder.get()?.controller;
+        if (drawn === undefined) return;
+        if (bar.current !== null) placeSelectionBar(bar.current, drawn);
+        const held = heldComments.current;
+        if (held === undefined) return;
+        const lying = { pins: pinLayer.current, newPin: newPin.current, box: newBox.current };
+        placeComments(drawn, lying, held.draft?.place ?? null);
       },
     });
     holder.set(made);
@@ -192,7 +233,10 @@ function Board({
   useLayoutEffect(() => stage?.controller.setCanEdit(canEdit), [stage, canEdit]);
   useLayoutEffect(() => stage?.controller.setTheme(theme), [stage, theme]);
   useLayoutEffect(() => stage?.controller.setPeople(people), [stage, people]);
+  const canComment = comments !== undefined;
+  useLayoutEffect(() => stage?.controller.setCanComment(canComment), [stage, canComment]);
   useLayoutEffect(() => stage?.setPictures(pictures ?? null), [stage, pictures]);
+  useLayoutEffect(() => stage?.setCards(cards ?? null), [stage, cards]);
 
   const controller = stage?.controller ?? null;
   const readSnapshot = useCallback(() => controller?.snapshot() ?? null, [controller]);
@@ -207,6 +251,31 @@ function Board({
     onStatus(status);
   }, [snapshot, onStatus]);
 
+  const places = snapshot?.commentPlaces ?? null;
+  const onPlaces = comments?.onPlaces;
+  useEffect(() => {
+    if (places !== null) onPlaces?.(places);
+  }, [places, onPlaces]);
+  const draft = comments?.draft ?? null;
+  useLayoutEffect(() => {
+    if (controller === null || comments === undefined) return;
+    const lying = { pins: pinLayer.current, newPin: newPin.current, box: newBox.current };
+    placeComments(controller, lying, comments.draft?.place ?? null);
+  }, [controller, comments]);
+  const isWriting = draft !== null;
+  useLayoutEffect(() => {
+    if (!isWriting) return undefined;
+    const canvas = surface.current;
+    return () => {
+      const box = document.activeElement?.closest(".zeke-board-comment");
+      const isLost = document.activeElement === document.body || box != null;
+      if (!isLost) return;
+      const before = focusBefore.current;
+      if (before?.isConnected === true) before.focus({ preventScroll: true });
+      else canvas?.focus({ preventScroll: true });
+    };
+  }, [isWriting]);
+
   useImperativeHandle(ref, (): BoardEditorHandle => {
     // Looked up at each call, so a handle the host kept goes on working.
     const board = () => holder.get()?.controller;
@@ -219,10 +288,16 @@ function Board({
       selectAll: () => board()?.selectAll(),
       deleteSelected: () => board()?.deleteSelected(),
       focus: () => holder.get()?.focus(),
+      startComment: () => board()?.startComment(),
+      showComment: (id) => holder.get()?.showComment(id) ?? false,
+      partToExport: (which) => holder.get()?.partToExport(which) ?? null,
+      drawPicture: (part, options) =>
+        holder.get()?.drawPicture(part, options) ?? Promise.reject(new Error("The board closed.")),
     };
   }, [holder]);
 
   const focusBoard = () => stage?.focus();
+  const leavePins = useCallback(() => holder.get()?.focus(), [holder]);
   const pickPicture = () => picker.current?.click();
   const takesPictures = pictures !== undefined;
 
@@ -237,7 +312,7 @@ function Board({
           !event.metaKey &&
           !event.ctrlKey &&
           !event.altKey;
-        if (!isPictureKey || event.target === field.current) return;
+        if (!isPictureKey || isOwnKey(event.target, event.key)) return;
         if (takesPictures && snapshot?.canEdit === true) pickPicture();
       }}
     >
@@ -262,34 +337,69 @@ function Board({
       </div>
       <p id={helpId} className="zeke-board-hidden">
         {snapshot?.canEdit === true
-          ? "Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected."
-          : "Press Tab for the list of items. Arrow keys move around the board."}
+          ? "Press a tool's key, then Enter, to add an item. Press Tab for the list of items. Arrow keys move what is selected. Enter opens a card."
+          : "Press Tab for the list of items. Arrow keys move around the board. Enter opens a card."}
       </p>
       {controller !== null && snapshot !== null && (
         <>
           <ItemList controller={controller} snapshot={snapshot} />
+          {comments !== undefined && places !== null && (
+            <CommentPins
+              ref={pinLayer}
+              controller={controller}
+              pins={comments.pins}
+              places={places}
+              openId={comments.openId}
+              onOpen={comments.onOpen}
+              onLeave={leavePins}
+            />
+          )}
           {snapshot.canEdit && snapshot.selection !== null && !snapshot.isGesturing && (
             <SelectionBar
               ref={bar}
               controller={controller}
               snapshot={snapshot}
               theme={theme}
+              commentKeys={comments?.keys}
               onUsed={() => {
                 if (controller.editing === null) focusBoard();
               }}
             />
           )}
-          {snapshot.canEdit && (
+          {!snapshot.canEdit && !snapshot.isGesturing && (
+            <ReadOnlySelectionBar
+              ref={bar}
+              controller={controller}
+              snapshot={snapshot}
+              commentKeys={comments?.keys}
+            />
+          )}
+          {(snapshot.canEdit || snapshot.canComment) && (
             <Toolbar
               controller={controller}
               snapshot={snapshot}
               theme={theme}
               onUsed={focusBoard}
               onAddPicture={takesPictures ? pickPicture : undefined}
+              cards={cards}
+              isCommenting={isWriting && snapshot.tool === "select"}
             />
           )}
           <ZoomControls controller={controller} zoom={snapshot.zoom} onUsed={focusBoard} />
           <Notice controller={controller} snapshot={snapshot} />
+          {draft !== null && snapshot.canComment && (
+            <>
+              <NewCommentPin ref={newPin} />
+              <div
+                ref={newBox}
+                className="zeke-board-comment"
+                data-board-keys="all"
+                data-board-popup=""
+              >
+                {draft.box(commentLabel(controller.model, draft.place, controller.cardOf))}
+              </div>
+            </>
+          )}
           <div className="zeke-board-hidden" aria-live="polite">
             {snapshot.announcement}
           </div>

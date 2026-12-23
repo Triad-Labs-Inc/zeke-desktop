@@ -6,6 +6,7 @@ import {
   readWhiteboardItem,
   reorderWhiteboardItems,
   setWhiteboardArrowEnd,
+  setWhiteboardCardTarget,
   setWhiteboardItemBoxes,
   setWhiteboardLook,
   styleWhiteboardItems,
@@ -18,6 +19,7 @@ import {
 import {
   type WhiteboardArrowEnd,
   type WhiteboardBox,
+  type WhiteboardCardTarget,
   type WhiteboardItem,
   type WhiteboardLook,
   whiteboardMaxItems,
@@ -279,6 +281,12 @@ export class BoardEdits {
       styleWhiteboardItems(this.#ydoc, all, patch, undoable);
       if (patch.fontSize !== undefined) for (const id of all) this.#fitText(id);
     });
+  }
+
+  /** Points a card at another part of its document. */
+  setCardTarget(id: string, target: WhiteboardCardTarget): void {
+    if (!this.#allowsChanging(entryBytes + JSON.stringify(target).length)) return;
+    this.#step(() => setWhiteboardCardTarget(this.#ydoc, id, target, undoable));
   }
 
   reorder(ids: Iterable<string>, to: "front" | "back"): void {

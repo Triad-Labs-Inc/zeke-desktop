@@ -800,6 +800,39 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         return saved;
       });
 
+    const duplicateWhiteboard = (
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      title: string,
+      bytes: Uint8Array,
+    ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>> =>
+      Effect.gen(function* () {
+        if (serverAddress === undefined) {
+          return { status: "error", message: docNotices.noServer } as const;
+        }
+        const lookup = yield* findSession(accounts, accountId);
+        if (!lookup.found) {
+          return { status: "error", message: lookup.notice } as const;
+        }
+        return yield* saveRescueCopy({
+          server,
+          docSocket,
+          address: serverAddress,
+          token: lookup.session.token,
+          workspaceId,
+          title,
+          bytes,
+          kind: "whiteboard",
+          // Read from the server when not held here: the person has the board open.
+          keptImage: (imageId) =>
+            Effect.map(
+              pictures.serveImage({ accountId, workspaceId, docId, imageId }),
+              (picture) => (picture.status === "ok" ? picture.bytes : undefined),
+            ),
+        });
+      });
+
     const discardUnsentDocUpdates = (accountId: string, workspaceId: string, docId: string) =>
       oneAtATime(
         Effect.gen(function* () {
@@ -914,6 +947,7 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
           return open === undefined ? Effect.void : run(open, (session) => session.cursor(place));
         }),
       saveUnsentDocCopy,
+      duplicateWhiteboard,
       discardUnsentDocUpdates,
       docsListed,
       followUnsent: (follower) =>
@@ -962,6 +996,17 @@ export class DocSync extends Context.Service<
       workspaceId: string,
       docId: string,
       title: string,
+    ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
+    /**
+     * A new Private whiteboard titled "`title` (copy)" holding `bytes`, one
+     * Yjs update, with its own copies of the pictures of board `docId`.
+     */
+    duplicateWhiteboard(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      title: string,
+      bytes: Uint8Array,
     ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
     /** Forgets the doc's unsent edits and copy; an open doc starts again from the room's. */
     discardUnsentDocUpdates(

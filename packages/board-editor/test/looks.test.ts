@@ -28,6 +28,13 @@ describe.each(["light", "dark"] as const)("the %s theme", (name) => {
     expect(contrast(theme.texts[color], theme.board)).toBeGreaterThanOrEqual(4.5);
   });
 
+  it("keeps a card's text readable, a locked one's too", () => {
+    for (const color of [theme.mutedText, theme.newText, theme.texts.ink]) {
+      expect(contrast(color, theme.cardFill)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(contrast(theme.mutedText, theme.lockedFill)).toBeGreaterThanOrEqual(4.5);
+  });
+
   it("keeps quiet text and the selection visible", () => {
     expect(contrast(theme.mutedText, theme.board)).toBeGreaterThanOrEqual(4.5);
     expect(contrast(theme.selection, theme.board)).toBeGreaterThanOrEqual(3);

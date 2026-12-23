@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AnchoredCommentsMode } from "./anchoredComments.ts";
+import type { DocSessionState } from "../../docsIpc.ts";
 import type { CommentFocus } from "./useDocs.ts";
 
 /**
@@ -21,6 +22,14 @@ import type { CommentFocus } from "./useDocs.ts";
  * comments or moves on (`dropFocus`) while it waits: it never pulls them
  * back later.
  */
+
+/**
+ * Whether a comment the window's copy does not place stands nowhere: the
+ * room's copy has arrived, or none will for now (offline, ended), so an
+ * offline document never leaves an Inbox comment waiting.
+ */
+export const commentPlacesSettledOf = (state: DocSessionState | null): boolean =>
+  state !== null && (state.synced || (state.status !== "connecting" && state.status !== "live"));
 
 /** A thread whose place the page brings into view, once per Inbox request. */
 export interface AnchoredCommentsReveal {

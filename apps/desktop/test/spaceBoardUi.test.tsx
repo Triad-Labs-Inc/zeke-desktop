@@ -299,12 +299,16 @@ describe("A whiteboard's header", () => {
         "Why they leave",
       ]),
     );
-    for (const name of [/History/, /Comment/, /private copy/i, /Export/, /Duplicate/]) {
-      expect(within(header).queryByRole("button", { name })).toBeNull();
-    }
+    expect(within(header).getByRole("button", { name: "Comments" })).toBeTruthy();
+    expect(within(header).queryByRole("button", { name: /private copy/i })).toBeNull();
     await user.click(within(header).getByRole("button", { name: "Whiteboard options" }));
     const items = await screen.findAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Make private", "Delete whiteboard"]);
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Duplicate",
+      "Export…",
+      "Make private",
+      "Delete whiteboard",
+    ]);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await user.click(within(header).getByRole("button", { name: "Share" }));
@@ -385,10 +389,10 @@ describe("What a role and a state allow", () => {
       const { zeke } = launch({ doc: { role, isOwner: false } });
       const { user, main } = await openBoard();
       const canvas = await canvasOf(main);
-      expect(within(main).getByText("You can view")).toBeTruthy();
+      expect(within(main).getByText(role === "view" ? "You can view" : "Can comment")).toBeTruthy();
       expect(lookSwitch(main)).toBeNull();
       expect(within(main).queryByRole("button", { name: "Share" })).toBeNull();
-      expect(within(main).queryByRole("toolbar", { name: "Tools" })).toBeNull();
+      expect(within(main).queryByRole("button", { name: "Sticky" })).toBeNull();
       canvas.focus();
       await user.keyboard("{Control>}a{/Control}{Delete}s{Enter}Mine");
       fireEvent.paste(canvas, { clipboardData: { files: [], getData: () => "Mine" } });

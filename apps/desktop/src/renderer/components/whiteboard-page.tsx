@@ -1,4 +1,10 @@
-import type { BoardEditorHandle, BoardFullness, BoardStatus } from "@zeke/board-editor";
+import type {
+  BoardCardHost,
+  BoardComments,
+  BoardEditorHandle,
+  BoardFullness,
+  BoardStatus,
+} from "@zeke/board-editor";
 import type { WhiteboardLook } from "@zeke/shared/whiteboard";
 import {
   type ReactNode,
@@ -11,10 +17,14 @@ import {
   useSyncExternalStore,
 } from "react";
 import type * as Y from "yjs";
+import { boardNotDuplicated } from "../../whiteboardIpc.ts";
 import { useBoardCanvas } from "../lib/boardCanvas.ts";
+import { isCommentKey } from "../lib/commentKeys.ts";
+import type { DocShareSources } from "../lib/docShare.ts";
 import { boardConnectionsOf } from "../lib/boardPresence.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { documentPageViewOf } from "../lib/documentPageView.ts";
+import { type BoardCardSources, useBoardCards } from "../lib/useBoardCards.ts";
 import { useBoardPictures } from "../lib/useBoardPictures.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { type DocSessionStore, shallowEqual, useDocSessionValue } from "../lib/useDocSession.ts";
@@ -42,6 +52,9 @@ import {
 } from "./document-header.tsx";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
+import { WhiteboardExportDialog } from "./whiteboard-export-dialog.tsx";
+import { useWhiteboardComments } from "./whiteboard-comments.tsx";
+import { useWhiteboardHistory } from "./whiteboard-history.tsx";
 import { BoardLookSwitch, WhiteboardHeaderActions } from "./whiteboard-page-actions.tsx";
 
 /**
@@ -58,6 +71,10 @@ export function WhiteboardPage(props: {
   docs: DocsController;
   docId: string;
   notices: ReactNode;
+  /** What its cards need of the window. */
+  cardSources: BoardCardSources;
+  /** The workspace's people, for `@` in comments. */
+  shareSources: DocShareSources;
 }) {
   const { attempt, reopen } = useDocumentAttempt();
   return <OpenWhiteboardPage key={attempt} {...props} onReopen={reopen} />;
@@ -77,12 +94,16 @@ function OpenWhiteboardPage({
   docs,
   docId,
   notices,
+  cardSources,
+  shareSources,
   onReopen,
 }: {
   entry: AccountWorkspace;
   docs: DocsController;
   docId: string;
   notices: ReactNode;
+  cardSources: BoardCardSources;
+  shareSources: DocShareSources;
   onReopen: () => void;
 }) {
   const frame = useDocumentFrame(entry, docs, docId, { kind: "whiteboard" });
@@ -100,9 +121,36 @@ function OpenWhiteboardPage({
   // A replaced copy's board says nothing of the new one.
   const status = told?.ydoc === ydoc ? told : null;
   const [pictureProblem, setPictureProblem] = useState<string | null>(null);
+  const [said, setSaid] = useState<Said | null>(null);
   const place = { accountId: entry.accountId, workspaceId: entry.workspace.id, docId };
   const pictures = useBoardPictures(place, setPictureProblem);
-  useDroppedCommentFocus(docs, docId);
+  const cards = useBoardCards({
+    accountId: entry.accountId,
+    workspaceId: entry.workspace.id,
+    docs,
+    sources: cardSources,
+  });
+  const comments = useWhiteboardComments({
+    entry,
+    docs,
+    docId,
+    frame,
+    ydoc,
+    board,
+    people: shareSources.people,
+  });
+  const history = useWhiteboardHistory({
+    entry,
+    docs,
+    docId,
+    frame,
+    pictures,
+    cards: cards?.host ?? null,
+    commentsOpen: comments.isOpen,
+    closeComments: comments.close,
+  });
+  const duplicate = useDuplicateBoard({ docs, docId, title: frame.title, ydoc, say: setSaid });
+  const [isExporting, setIsExporting] = useState(false);
   const isShared = frame.doc !== undefined && !isOutsideSpaces(frame.doc);
   const isOpen = status !== null && frame.gone === null;
   return (
@@ -122,8 +170,18 @@ function OpenWhiteboardPage({
               doc={frame.doc}
               docs={docs}
               store={store}
+              isHistoryOpen={history.isOpen}
+              onHistory={history.toggle}
+              comments={isOpen ? comments.button : null}
+              // A board of a newer format may hold what this app would leave out of a copy.
+              onDuplicate={isOpen && !status.isNewerFormat ? duplicate : null}
+              onExport={
+                isOpen && cards !== null && history.cover === null
+                  ? () => setIsExporting(true)
+                  : null
+              }
               look={
-                isOpen ? (
+                isOpen && history.cover === null ? (
                   <BoardLookSwitch
                     look={status.look}
                     canChange={status.canEdit}
@@ -147,21 +205,68 @@ function OpenWhiteboardPage({
             </Button>
           </div>
         )}
+        {said === null ? null : (
+          <div className="flex items-center gap-3 pb-2 text-[13px]/5">
+            {said.kind === "problem" ? (
+              <Notice text={said.text} />
+            ) : (
+              <p role="status" className="text-muted-foreground">
+                {said.text}
+              </p>
+            )}
+            {said.kind === "working" ? null : (
+              <Button variant="ghost" size="md" onClick={() => setSaid(null)}>
+                Dismiss
+              </Button>
+            )}
+          </div>
+        )}
       </div>
       <WhiteboardBanners frame={frame} docs={docs} docId={docId} status={status} />
-      {ydoc === null ? (
-        <WhiteboardLoading title={docTitleOf(frame.title)} />
-      ) : (
-        <WhiteboardBody
-          // A new copy (refused or unsent edits were dropped) loads again before it shows.
-          key={ydoc.guid}
-          ydoc={ydoc}
-          frame={frame}
-          docId={docId}
-          pictures={pictures}
+      <div
+        className="flex min-h-0 flex-1"
+        onKeyDown={(event) => {
+          // From the list of comments too, but not from a new comment being written.
+          if (!isCommentKey(event) || isInNewComment(event.target)) return;
+          if (comments.canvas === undefined || history.cover !== null) return;
+          event.preventDefault();
+          board.current?.startComment();
+        }}
+      >
+        <div className="flex min-w-0 flex-1 flex-col">
+          {history.cover}
+          <div hidden={history.cover !== null} className="flex min-h-0 flex-1 flex-col">
+            {ydoc === null || cards === null ? (
+              <WhiteboardLoading title={docTitleOf(frame.title)} />
+            ) : (
+              <WhiteboardBody
+                // A new copy (refused or unsent edits were dropped) loads again before it shows.
+                key={ydoc.guid}
+                ydoc={ydoc}
+                frame={frame}
+                docId={docId}
+                pictures={pictures}
+                cards={cards.host}
+                comments={comments.canvas}
+                board={board}
+                onStatus={onStatus}
+                onReopen={onReopen}
+              />
+            )}
+          </div>
+        </div>
+        {history.panel}
+        {isOpen ? comments.panel : null}
+      </div>
+      {cards === null ? null : (
+        <WhiteboardExportDialog
+          isOpen={isExporting && isOpen}
+          onClose={() => setIsExporting(false)}
+          place={place}
           board={board}
-          onStatus={onStatus}
-          onReopen={onReopen}
+          cards={cards.cards}
+          title={docTitleOf(frame.title)}
+          onSaved={(fileName) => setSaid({ kind: "done", text: `Saved as ${fileName}.` })}
         />
       )}
     </DocumentFrame>
@@ -173,6 +278,8 @@ function WhiteboardBody({
   frame,
   docId,
   pictures,
+  cards,
+  comments,
   board,
   onStatus,
   onReopen,
@@ -181,6 +288,8 @@ function WhiteboardBody({
   frame: DocumentFrameState;
   docId: string;
   pictures: ReturnType<typeof useBoardPictures>;
+  cards: BoardCardHost;
+  comments: BoardComments | undefined;
   board: RefObject<BoardEditorHandle | null>;
   onStatus: (status: BoardStatus) => void;
   onReopen: () => void;
@@ -221,10 +330,70 @@ function WhiteboardBody({
       docId={docId}
       canEdit={state?.canEdit === true}
       pictures={pictures}
+      cards={cards}
+      comments={comments}
       board={board}
       onStatus={onStatus}
     />
   );
+}
+
+const isInNewComment = (target: EventTarget): boolean =>
+  target instanceof Element && target.closest(".zeke-board-comment") !== null;
+
+/** A line under the header about what the person asked for from the ⋯. */
+interface Said {
+  readonly kind: "working" | "done" | "problem";
+  readonly text: string;
+}
+
+/** The board alone: the window's copy still holds what was deleted, for undo, and the comments' places. */
+const contentsOf = async (ydoc: Y.Doc): Promise<Uint8Array> => {
+  const { readWhiteboardFromYDoc, whiteboardToYjsUpdate } =
+    await import("@zeke/doc-format/whiteboardEditing");
+  return whiteboardToYjsUpdate(readWhiteboardFromYDoc(ydoc));
+};
+
+/**
+ * Duplicates the board as this window shows it, unsent edits too, into a
+ * new private one, and opens it unless the person left meanwhile; `null`
+ * while a copy is being made.
+ */
+function useDuplicateBoard({
+  docs,
+  docId,
+  title,
+  ydoc,
+  say,
+}: {
+  docs: DocsController;
+  docId: string;
+  title: string;
+  ydoc: Y.Doc | null;
+  say: (said: Said | null) => void;
+}): (() => void) | null {
+  const [isCopying, setIsCopying] = useState(false);
+  const isShown = useRef(true);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
+  if (ydoc === null || isCopying) return null;
+  return () => {
+    setIsCopying(true);
+    say({ kind: "working", text: "Duplicating this whiteboard…" });
+    void contentsOf(ydoc)
+      .then((update) => docs.duplicateWhiteboard({ docId, title: docTitleOf(title), update }))
+      .catch(() => ({ ok: false, error: boardNotDuplicated }) as const)
+      .then((answer) => {
+        if (!isShown.current) return;
+        setIsCopying(false);
+        say(answer.ok ? null : { kind: "problem", text: answer.error });
+        if (answer.ok) docs.open(answer.docId);
+      });
+  };
 }
 
 /**
@@ -336,15 +505,6 @@ function WhiteboardBanners({
       </div>
     </>
   );
-}
-
-/** An Inbox comment opens its board; no comment shows on one, so the request is only dropped. */
-function useDroppedCommentFocus(docs: DocsController, docId: string) {
-  const { commentFocus, clearCommentFocus } = docs;
-  const request = commentFocus?.docId === docId ? commentFocus.request : null;
-  useEffect(() => {
-    if (request !== null) clearCommentFocus(request);
-  }, [request, clearCommentFocus]);
 }
 
 /** Loading (C22a): the page at once, and one quiet line. */

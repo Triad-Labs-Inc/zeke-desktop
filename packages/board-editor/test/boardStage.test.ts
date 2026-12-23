@@ -51,6 +51,7 @@ const open = (board: ReadonlyArray<NewWhiteboardItem> | Y.Doc) => {
     canEdit: true,
     onCursor: () => undefined,
     onDrawn: () => undefined,
+    onComment: () => undefined,
   });
   stage.controller.setView({ x: 0, y: 0, zoom: 1 });
   closing.push(() => {

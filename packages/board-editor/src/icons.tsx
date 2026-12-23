@@ -35,6 +35,7 @@ const toolPaths: Readonly<Record<BoardTool, string>> = {
   arrow: "M5 19L19 5M9 5h10v10",
   text: "M5 7V4h14v3M12 4v16M9 20h6",
   frame: "M7 3v18M17 3v18M3 7h18M3 17h18",
+  comment: "M4 5h16v11H9l-5 4z",
 };
 
 export const ToolIcon = ({ tool }: { readonly tool: BoardTool }) => <Icon path={toolPaths[tool]} />;
@@ -53,6 +54,10 @@ export const PenWidthIcon = ({ width }: { readonly width: number }) => (
   <Icon path="M4 15c4-8 6-8 8-3s4 4 8-3" strokeWidth={width * 0.8} />
 );
 
+export const CommentIcon = () => <Icon size={17} path={toolPaths.comment} />;
+export const OpenIcon = () => <Icon size={17} path="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6" />;
+export const ChevronIcon = () => <Icon size={14} path="M6 9l6 6 6-6" />;
+export const CheckIcon = () => <Icon size={15} path="M5 12.500l5 5L19 7.500" />;
 export const PlusIcon = () => <Icon path="M12 5v14M5 12h14" />;
 export const PictureIcon = () => (
   <Icon size={18} path="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.500 9h.01" />
@@ -62,4 +67,8 @@ export const LargerIcon = () => <Icon size={17} path="M12 6v12M6 12h12" />;
 export const ToFrontIcon = () => <Icon size={17} path="M12 20V8M6 13l6-6 6 6M5 3.500h14" />;
 export const ToBackIcon = () => <Icon size={17} path="M12 4v12M6 11l6 6 6-6M5 20.500h14" />;
 export const DeleteIcon = () => <Icon size={17} path="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" />;
+export const NewPinIcon = () => <Icon size={12} strokeWidth={2.6} path="M12 5v14M5 12h14" />;
+export const ResolvedPinIcon = () => (
+  <Icon size={13} strokeWidth={2.4} path="M5 12.500l5 5L19 7.500" />
+);
 export const CloseIcon = () => <Icon size={14} path="M6 6l12 12M18 6L6 18" />;

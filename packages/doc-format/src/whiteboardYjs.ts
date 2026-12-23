@@ -5,6 +5,7 @@ import {
   type WhiteboardArrow,
   type WhiteboardArrowEnd,
   type WhiteboardBox,
+  type WhiteboardCardTarget,
   type WhiteboardColor,
   type WhiteboardItem,
   type WhiteboardLook,
@@ -264,6 +265,22 @@ export const setWhiteboardArrowEnd = (
   ydoc.transact(() => {
     for (const { map, item } of heldItems(ydoc, [arrowId])) {
       if (item.type === "arrow") setEntry(map, end, endToStore(value));
+    }
+  }, origin);
+};
+
+/** Points a card at `target`: another document, or another part of the same one. */
+export const setWhiteboardCardTarget = (
+  ydoc: Y.Doc,
+  cardId: string,
+  target: WhiteboardCardTarget,
+  origin?: unknown,
+): void => {
+  const read = readWhiteboardCardTarget(target);
+  if (read === null) return;
+  ydoc.transact(() => {
+    for (const { map, item } of heldItems(ydoc, [cardId])) {
+      if (item.type === "card") setEntry(map, whiteboardItemKeys.target, read);
     }
   }, origin);
 };

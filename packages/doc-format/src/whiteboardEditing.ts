@@ -12,6 +12,7 @@ export {
   type NewWhiteboardItem,
   reorderWhiteboardItems,
   setWhiteboardArrowEnd,
+  setWhiteboardCardTarget,
   setWhiteboardItemBoxes,
   setWhiteboardLook,
   styleWhiteboardItems,
@@ -45,6 +46,7 @@ export {
 export {
   applyWhiteboardCommentAnchorToYDoc,
   readWhiteboardCommentAnchors,
+  storedWhiteboardCommentPlaces,
   stripWhiteboardCommentAnchorsFromYjsUpdate,
   type WhiteboardCommentPlace,
 } from "./whiteboardCommentAnchors.ts";

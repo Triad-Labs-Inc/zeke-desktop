@@ -110,7 +110,14 @@ trusted.
   is read for the person looking (`readWhiteboardCards`), through the same checks as the doc or
   channel itself, and every reason to show nothing is one identical locked answer: a reason would
   tell a board's reader that a private doc or message exists. A deck's card is its title only: the
-  deck's searchable text includes its speaker notes, which a card must never show.
+  deck's searchable text includes its speaker notes, which a card must never show. A comment on a card
+  quotes nothing, even for someone who may open it: everyone who may comment on the board reads the
+  quote. What it is on is worded in each window: the card's kind only once that person's own card
+  shows, else "On a card". The docs list and the cards follow one rule (`roleFor`), so a doc that
+  leaves the list takes its card's content with it in the window and in main, before the server is
+  asked again. A doc that was never on the list (shared a moment ago) is asked for instead. A
+  notice that channels changed names none, and the channel list lacks public channels someone reads
+  without joining, so main then forgets every message card, and the window those off the screen.
 - A client names the kinds it can open (`?kinds=`, `parseDocKinds`): desktop every kind
   (`apps/desktop/src/desktopDocKinds.ts`), mobile all but whiteboards
   (`apps/mobile/src/lib/docKindsRoutes.ts`). A server that does not know a kind refuses the whole

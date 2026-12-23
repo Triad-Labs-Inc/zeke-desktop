@@ -13,6 +13,7 @@ import type { DocEncoded } from "../../docsIpc.ts";
 import { workbookNotExported } from "../../workbookIpc.ts";
 import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
 import { docTitleOf, spaceIdOf } from "../lib/docsSidebar.ts";
+import { takeSheetPlace } from "../lib/documentPlace.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
 import { canTakePrivateCopyOf, usePrivateCopy } from "../lib/studioPrivateCopy.ts";
 import type { SpaceWorkbook } from "../lib/spaceWorkbook.ts";
@@ -614,6 +615,8 @@ function SheetWorkbook({
     people,
     userId,
   });
+  // The cells of the whiteboard's card that opened it, taken once.
+  const [cardCells] = useState(() => takeSheetPlace(docId));
   const store = frame.store;
   const useSheetsSession = useMemo(
     () => makeUseSpaceSheetsSession(workbook, () => store.get().state?.canEdit === true),
@@ -697,7 +700,7 @@ function SheetWorkbook({
         onActiveSheetChange={onActiveSheetChange}
         renderToolbar={renderToolbar}
         comments={gridComments.grid}
-        revealTarget={gridComments.revealTarget}
+        revealTarget={gridComments.revealTarget ?? cardCells}
       />
     </SheetCommentsBeside>
   );

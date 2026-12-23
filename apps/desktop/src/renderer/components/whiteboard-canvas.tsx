@@ -1,6 +1,8 @@
 import "@zeke/board-editor/styles.css";
 import {
   BoardEditor,
+  type BoardCardHost,
+  type BoardComments,
   type BoardEditorHandle,
   type BoardPictureHost,
   type BoardStatus,
@@ -27,6 +29,8 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
   docId,
   canEdit,
   pictures,
+  cards,
+  comments,
   board,
   onStatus,
 }: {
@@ -35,6 +39,8 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
   docId: string;
   canEdit: boolean;
   pictures: BoardPictureHost;
+  cards: BoardCardHost;
+  comments: BoardComments | undefined;
   board: RefObject<BoardEditorHandle | null>;
   onStatus: (status: BoardStatus) => void;
 }) {
@@ -56,7 +62,7 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
     }
   }, [board]);
   return (
-    <div ref={area} className="min-h-0 flex-1">
+    <div ref={area} data-mention-bounds="" className="min-h-0 flex-1">
       <BoardEditor
         ref={board}
         ydoc={ydoc}
@@ -66,8 +72,47 @@ export const WhiteboardCanvas = memo(function WhiteboardCanvas({
         people={people}
         onCursor={onCursor}
         pictures={pictures}
+        cards={cards}
+        {...(comments === undefined ? {} : { comments })}
         onStatus={onStatus}
       />
     </div>
   );
 });
+
+const nobody: ReadonlyArray<never> = [];
+const noCursor = () => undefined;
+
+/**
+ * An older version of a board, read-only and in its own look, over the
+ * version's own `Y.Doc`. Its cards show what they show this person now: a
+ * version holds only where they point.
+ */
+export function WhiteboardVersionCanvas({
+  ydoc,
+  docId,
+  pictures,
+  cards,
+}: {
+  ydoc: Y.Doc;
+  /** The open board: the version's pictures are its. */
+  docId: string;
+  pictures: BoardPictureHost;
+  cards: BoardCardHost;
+}) {
+  const isDark = useDarkAppearance();
+  return (
+    <div className="min-h-0 flex-1">
+      <BoardEditor
+        ydoc={ydoc}
+        boardId={docId}
+        canEdit={false}
+        theme={isDark ? "dark" : "light"}
+        people={nobody}
+        onCursor={noCursor}
+        pictures={pictures}
+        cards={cards}
+      />
+    </div>
+  );
+}
