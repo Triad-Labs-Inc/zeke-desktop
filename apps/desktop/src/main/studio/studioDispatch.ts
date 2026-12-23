@@ -31,6 +31,7 @@ import {
   type StudioStoreService,
 } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import type { StudioAutoCodebases } from "./studioAutoCodebases.ts";
 import {
   canonicalizeCodebaseFolder,
   codebaseRunNote,
@@ -99,6 +100,8 @@ export interface StudioDispatchDeps {
   readonly isProviderDisconnected?: (provider: StudioProvider, scope: StudioScope) => boolean;
   /** Serializes `git worktree add/remove` per repository; shared with chat deletion. */
   readonly checkoutLeases?: StudioCheckoutLeases;
+  /** Auto-managed codebases helper for upfront storage guidance and Turn-2 continuity. */
+  readonly autoCodebases?: StudioAutoCodebases;
   /** Tests pass a fixed `git` (or `null` for none); the app looks one up. */
   readonly gitBinary?: string | null;
   /**
@@ -213,6 +216,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     directories,
     projection,
     leases: deps.checkoutLeases ?? makeCheckoutLeases(),
+    ...(deps.autoCodebases !== undefined ? { autoCodebases: deps.autoCodebases } : {}),
     ...(deps.gitBinary !== undefined ? { gitBinary: deps.gitBinary } : {}),
   });
 
@@ -485,6 +489,21 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           });
         }
         return;
+      }
+
+      // Wait for any in-flight post-run managed-codebase promotion on this general thread before
+      // preparing checkout so queued/rapid Turn 2 never races promotion and sees newly promoted repos.
+      if (inputsDir === null && entry.worktreeCodebaseId === undefined) {
+        if (deps.autoCodebases !== undefined) {
+          yield* deps.autoCodebases.awaitPendingPromotion(entry.scope, entry.chatId);
+        }
+        if (deps.withChatFileLock !== undefined) {
+          yield* deps.withChatFileLock(entry.scope, entry.chatId, Effect.void);
+        }
+        if (shouldAbortStartup(entry)) {
+          yield* finalizeAbortedStartup(entry);
+          return;
+        }
       }
 
       // Where the run works: a worktree is made (and set up) or verified here,

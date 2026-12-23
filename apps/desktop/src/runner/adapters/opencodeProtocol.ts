@@ -15,11 +15,12 @@ import semver from "semver";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
+  filterVerifiedExtraWritableRoots,
   isProtectedStudioWritePath,
   rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
-import { isPathWithinRoot } from "../../studio/pathContainment.ts";
+import { isPathWithinRoot, resolveExistingDirectory } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
@@ -811,16 +812,25 @@ const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): Readonly
 };
 
 const isOpenCodeReadablePath = (
-  input: Pick<AdapterRunInput, "workDir" | "inputsDir" | "readOnlyRoots">,
+  input: Pick<
+    AdapterRunInput,
+    "workDir" | "inputsDir" | "protectedRoots" | "readOnlyRoots" | "extraWritableRoots"
+  >,
   candidate: string,
 ): boolean => {
   if (candidate.includes("\0")) {
     return false;
   }
+  const canonicalWorkDir = resolveExistingDirectory(input.workDir);
+  const verifiedExtra =
+    canonicalWorkDir === null
+      ? []
+      : filterVerifiedExtraWritableRoots(canonicalWorkDir, writeRootsOf(input));
   const roots = [
     input.workDir,
     ...(input.inputsDir !== null ? [input.inputsDir] : []),
     ...(input.readOnlyRoots ?? []),
+    ...verifiedExtra,
   ];
   return roots.some((root) => isPathWithinRoot(root, candidate, input.workDir));
 };
@@ -886,7 +896,15 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     lowerPerm === "list"
   ) {
     for (const candidate of targetPaths) {
-      if (isProtectedStudioWritePath(input.workDir, candidate, input.protectedRoots)) {
+      if (
+        isProtectedStudioWritePath(
+          input.workDir,
+          candidate,
+          input.protectedRoots,
+          input.extraWritableRoots,
+          input.readOnlyRoots,
+        )
+      ) {
         return "reject";
       }
     }
@@ -905,7 +923,13 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   if (lowerPerm === "external_directory") {
     for (const candidate of targetPaths) {
       if (
-        isProtectedStudioWritePath(input.workDir, candidate, input.protectedRoots) ||
+        isProtectedStudioWritePath(
+          input.workDir,
+          candidate,
+          input.protectedRoots,
+          input.extraWritableRoots,
+          input.readOnlyRoots,
+        ) ||
         doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
       ) {
         return "reject";
@@ -969,6 +993,10 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       doesExecuteCommandTouchProtectedRoot(commandToolCall, {
         workDir: input.workDir,
         protectedRoots: combinedProtected,
+        ...(input.extraWritableRoots !== undefined
+          ? { extraWritableRoots: input.extraWritableRoots }
+          : {}),
+        ...(input.readOnlyRoots !== undefined ? { readOnlyRoots: input.readOnlyRoots } : {}),
       })
     ) {
       return "reject";

@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { SupervisedStudioEvent } from "./RunnerSupervisor.ts";
 import { finalizeTracksAsInterrupted } from "./runnerEventCommitter.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioAutoCodebases } from "./studioAutoCodebases.ts";
 import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher } from "./studioDispatch.ts";
 import type { makeStudioFileCaptureController } from "./studioFileCapture.ts";
@@ -30,6 +31,8 @@ export interface StudioSupervisorEventDeps {
   readonly scopeNoticeFor: (scope: StudioScope, phase: RunnerSupervisorPhase) => string | null;
   /** Takes a finished coding turn's closing snapshot, so it can be undone. */
   readonly turnSnapshots?: StudioTurnSnapshots;
+  /** Promotes/registers newly cloned or scaffolded codebases when a run finishes. */
+  readonly autoCodebases?: Pick<StudioAutoCodebases, "beginRunEnd">;
   /** Runs slow follow-up work in the background, in the service's scope. */
   readonly forkInBackground?: (effect: Effect.Effect<void>) => Effect.Effect<void>;
 }
@@ -83,16 +86,23 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
               // generation so runner crashes/restarts never re-admit the stale ref.
               yield* capabilities.retireProviderOnSessionRetired(event.detail.run.target.provider);
             }
-            // Registered before the slot frees, so the thread's next turn waits for it.
+            // Registered before the slot frees, so the thread's next turn waits for both.
             const closingSnapshot =
               deps.turnSnapshots === undefined
                 ? null
                 : yield* deps.turnSnapshots.beginTurnEnd(event.scope, event.chatId, event.runId);
+            const postRunPromotion =
+              deps.autoCodebases?.beginRunEnd(event.scope, event.chatId, event.runId) ?? null;
             scheduler.releaseActive(event.runId);
             if (closingSnapshot !== null) {
               yield* deps.forkInBackground === undefined
                 ? closingSnapshot
                 : deps.forkInBackground(closingSnapshot);
+            }
+            if (postRunPromotion !== null) {
+              yield* deps.forkInBackground === undefined
+                ? postRunPromotion
+                : deps.forkInBackground(postRunPromotion);
             }
             yield* fileCapture.schedulePostRunCapture(event.scope, event.chatId, event.runId);
             yield* dispatcher.pumpScheduler;

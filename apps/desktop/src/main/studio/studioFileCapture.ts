@@ -629,6 +629,8 @@ export interface StudioFileCaptureControllerDeps {
     file: StudioLibraryFile,
     version: StudioLibraryFileVersion,
   ) => void;
+  /** Awaits any in-flight post-run managed-codebase promotion before scanning `work/`. */
+  readonly awaitPendingAutoCodebases?: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
 }
 
 const defaultCaptureMaxRetries = 3;
@@ -736,6 +738,12 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
     const task = trackInflight(
       key,
       Effect.gen(function* () {
+        if (deps.awaitPendingAutoCodebases !== undefined) {
+          yield* deps.awaitPendingAutoCodebases(scope, chatId);
+          if (!isCurrent()) {
+            return;
+          }
+        }
         const scannedInSweep = new Set<string>();
         let retryAttempts = 0;
         for (let pass = 0; pass < maxDrainPasses; pass += 1) {
@@ -836,6 +844,10 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
       const sKey = scopeKeyOf(scope);
       const key = captureChatKey(sKey, chatId);
       activeTokens.delete(key);
+
+      if (deps.awaitPendingAutoCodebases !== undefined) {
+        yield* deps.awaitPendingAutoCodebases(scope, chatId);
+      }
 
       while (true) {
         const pending = inflightByChat.get(key);
