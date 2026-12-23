@@ -1,5 +1,6 @@
 import type { BoardCard, BoardCardBody } from "@zeke/board-editor/cardContents";
 import { keyOf, partKeyOf, partOf, sourceOf } from "@zeke/board-editor/cardContents";
+import { validateStudioChartSpec } from "@zeke/shared/studioCharts";
 import { readWhiteboardCardTarget, type WhiteboardCardTarget } from "@zeke/shared/whiteboard";
 import type { BoardCardSlide } from "./boardCardParts.ts";
 import { type Fields, fieldsOfValue, isImageDataUrl } from "./docMediaModel.ts";
@@ -66,11 +67,6 @@ const isRows = (value: unknown): value is Extract<PageCardBody, { kind: "cells" 
       }),
   );
 
-const isChart = (value: unknown): value is Extract<PageCardBody, { kind: "chart" }>["chart"] => {
-  const field = fieldsOfValue(value);
-  return Array.isArray(field?.("categories")) && Array.isArray(field?.("series"));
-};
-
 const isSlide = (value: unknown): value is BoardCardSlide => {
   const field = fieldsOfValue(value);
   const slide = fieldsOfValue(field?.("slide"));
@@ -102,8 +98,9 @@ const readBody = (field: Fields | undefined): PageCardBody | undefined => {
       return isRows(rows) ? { kind, rows } : undefined;
     }
     case "chart": {
-      const chart = field?.("chart");
-      return isChart(chart) ? { kind, chart } : undefined;
+      // The canvas throws over a chart that is not one, and would draw nothing more.
+      const chart = validateStudioChartSpec(field?.("chart"));
+      return chart.ok ? { kind, chart: chart.value } : undefined;
     }
     case "picture": {
       const picture = field?.("picture");
