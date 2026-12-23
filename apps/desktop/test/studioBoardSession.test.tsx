@@ -28,7 +28,11 @@ import {
   type StudioBoardSaved,
   StudioBoardSession,
 } from "../src/renderer/lib/studioBoardSession.ts";
-import { flushPendingDocSavesForScope } from "../src/renderer/lib/studioWorkspaceSwitch.ts";
+import {
+  flushPendingDocSavesForScope,
+  pendingDocSaveCountForTests,
+  resetPendingDocSavesForTests,
+} from "../src/renderer/lib/studioWorkspaceSwitch.ts";
 import type { StudioBoardFile } from "../src/renderer/lib/studioStoreTypes.ts";
 import type { StudioDocumentIpcAnswer } from "../src/studioIpc.ts";
 
@@ -42,6 +46,7 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 afterEach(() => {
+  resetPendingDocSavesForTests();
   vi.useRealTimers();
 });
 
@@ -527,6 +532,82 @@ describe("a save the app moved to another workspace before", () => {
     expect(file.items()).toMatchObject([box(10)]);
     await session.takeSaved(file.latest());
     expect(session.state().status).toBe("saved");
+  });
+});
+
+describe("a whiteboard whose new pictures take several saves, left before they were done", () => {
+  const scope = { accountId: "ada", workspaceId: "w" };
+  type Patch = Parameters<typeof flushPendingDocSavesForScope>[1];
+  const moved: Refusal = { ok: false, error: "scope_mismatch", message: "It moved on." };
+
+  const leftOpen = async (pictures: number) => {
+    const file = fakeFile(sticky("note", "Setup"));
+    const { session, close } = openOn(file);
+    const ids = Array.from({ length: pictures }, (_, index) => `p${index}`);
+    for (const id of ids) {
+      session.addAsset({ assetId: id, libraryFileId: `lib-${id}`, mimeType: "image/png" });
+    }
+    file.refuse(moved);
+    addWhiteboardItems(
+      session.ydoc,
+      ids.map((id) => ({ id, type: "picture", box: [0, 0, 10, 10], assetId: id })),
+    );
+    session.setTitle("Photos");
+    await pause();
+    void close();
+    await pause(10_000);
+    // eslint-disable-next-line typescript/no-unsafe-type-assertion -- the file answers what a save reads
+    const patch = file.access.patch as unknown as Patch;
+    return { file, patch };
+  };
+
+  it("saves all of them once its workspace is active again, though its editor is gone", async () => {
+    const { file, patch } = await leftOpen(250);
+    expect(file.items()).toHaveLength(1);
+    file.refuse(null);
+    const onLost = vi.fn<(fileId: string) => void>();
+    await flushPendingDocSavesForScope(scope, patch, onLost);
+    expect(file.items()).toHaveLength(251);
+    expect(file.latest().assets).toHaveLength(250);
+    expect(file.latest().title).toBe("Photos");
+    expect(onLost).not.toHaveBeenCalled();
+    expect(pendingDocSaveCountForTests()).toBe(0);
+  });
+
+  it("keeps the rest when the app moves on again in between", async () => {
+    const { file, patch } = await leftOpen(250);
+    file.refuse(null);
+    await flushPendingDocSavesForScope(scope, async (request, docScope) => {
+      const answer = await patch(request, docScope);
+      file.refuse(moved);
+      return answer;
+    });
+    expect(file.items().length).toBeLessThan(251);
+    expect(pendingDocSaveCountForTests()).toBe(1);
+    file.refuse(null);
+    await flushPendingDocSavesForScope(scope, patch);
+    expect(file.items()).toHaveLength(251);
+    expect(pendingDocSaveCountForTests()).toBe(0);
+  });
+
+  it("says so when someone changed the file before the rest was saved", async () => {
+    const { file, patch } = await leftOpen(250);
+    file.refuse(null);
+    const onLost = vi.fn<(fileId: string) => void>();
+    await flushPendingDocSavesForScope(
+      scope,
+      async (request, docScope) => {
+        const answer = await patch(request, docScope);
+        if (answer.ok) {
+          file.changeElsewhere((ydoc) => moveWhiteboardItems(ydoc, ["note"], 5, 0));
+        }
+        return answer;
+      },
+      onLost,
+    );
+    expect(onLost).toHaveBeenCalledExactlyOnceWith("board");
+    expect(file.items()[0]).toMatchObject(box(5));
+    expect(pendingDocSaveCountForTests()).toBe(0);
   });
 });
 

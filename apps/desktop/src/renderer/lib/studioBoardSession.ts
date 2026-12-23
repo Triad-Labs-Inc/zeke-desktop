@@ -245,11 +245,11 @@ export class StudioBoardSession {
     return [...studioBoardAssetIds(body)].flatMap((id) => this.#assets.get(id) ?? []);
   }
 
-  #changesOf(body: StudioBoardBody): ReadonlyArray<StudioDocumentPatchOp> {
+  #changesOf(body: StudioBoardBody, base = this.#base): ReadonlyArray<StudioDocumentPatchOp> {
     const title = studioDocTitleOf(this.#state.title);
-    const renames = title !== "" && title !== studioDocTitleOf(this.#base.title);
-    const isSame = sameStudioBoard(body, this.#base.body);
-    const declared = new Set(this.#base.assets.map((asset) => asset.assetId));
+    const renames = title !== "" && title !== studioDocTitleOf(base.title);
+    const isSame = sameStudioBoard(body, base.body);
+    const declared = new Set(base.assets.map((asset) => asset.assetId));
     return [
       ...(renames ? [{ op: "set_title" as const, title }] : []),
       ...(isSame
@@ -269,14 +269,26 @@ export class StudioBoardSession {
    * follow in the next save; declared ahead of their items, main would drop
    * them as unused.
    */
-  #savableNow(body: StudioBoardBody): StudioBoardBody {
-    const declared = new Set(this.#base.assets.map((asset) => asset.assetId));
+  #savableNow(body: StudioBoardBody, base = this.#base): StudioBoardBody {
+    const declared = new Set(base.assets.map((asset) => asset.assetId));
     const undeclared = this.#shownAssets(body).filter(({ assetId }) => !declared.has(assetId));
     const later = new Set(undeclared.slice(newAssetsPerSave).map(({ assetId }) => assetId));
     if (later.size === 0) return body;
     const waits = (item: StudioBoardBody["items"][number]) =>
       [...studioBoardAssetIds({ ...body, items: [item] })].some((id) => later.has(id));
     return { ...body, items: body.items.filter((item) => !waits(item)) };
+  }
+
+  /** Every save it takes until the file holds all of `whole`, the next one first. */
+  #savesOf(whole: StudioBoardBody): ReadonlyArray<ReadonlyArray<StudioDocumentPatchOp>> {
+    const saves: Array<ReadonlyArray<StudioDocumentPatchOp>> = [];
+    let base = this.#base;
+    for (let body: StudioBoardBody | null = null; body !== whole;) {
+      body = this.#savableNow(whole, base);
+      saves.push(this.#changesOf(body, base));
+      base = { ...base, title: this.#state.title, body, assets: this.#shownAssets(body) };
+    }
+    return saves;
   }
 
   #hasUnsaved() {
@@ -326,7 +338,8 @@ export class StudioBoardSession {
       }
       if (this.#scope !== undefined && isTransientPendingDocSaveError(answer.error)) {
         // The app moved to another workspace first: held until this board's is active again.
-        stashPendingDocSave(this.#scope, request);
+        const [, ...later] = this.#savesOf(whole);
+        stashPendingDocSave(this.#scope, request, later);
         return this.#failed(null);
       }
       return this.#failed(answer.message);

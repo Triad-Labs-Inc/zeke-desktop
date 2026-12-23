@@ -86,6 +86,8 @@ export const signOutAfterStudioSaves = (accountId: string) =>
 interface PendingDocSave {
   readonly scope: StudioScope;
   readonly request: StudioDocumentPatchRequest;
+  /** What is to follow `request`, each on the version the one before it made. */
+  readonly later: ReadonlyArray<StudioDocumentPatchRequest["ops"]>;
 }
 
 type PatchDocument = (
@@ -108,11 +110,15 @@ const signedOutAccounts = new Set<string>();
  * doc replaces it. It is never sent from here: an editor that is still open
  * retries in its own save chain, so its base version moves with the save.
  */
-export const stashPendingDocSave = (scope: StudioScope, request: StudioDocumentPatchRequest) => {
+export const stashPendingDocSave = (
+  scope: StudioScope,
+  request: StudioDocumentPatchRequest,
+  later: PendingDocSave["later"] = [],
+) => {
   if (signedOutAccounts.has(scope.accountId)) {
     return;
   }
-  pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request });
+  pendingDocSaves.set(pendingKeyOf(scope, request.fileId), { scope, request, later });
 };
 
 /** Answers whether failing with `error` means the held save may still succeed once its workspace is active. */
@@ -160,23 +166,33 @@ export const flushPendingDocSavesForScope = (
   signedOutAccounts.delete(scope.accountId);
   const scopeKey = scopeKeyOf(scope);
   const sends: Array<Promise<void>> = [];
-  for (const [key, pending] of pendingDocSaves) {
-    if (scopeKeyOf(pending.scope) !== scopeKey || replaying.has(key)) {
+  for (const [key, first] of pendingDocSaves) {
+    if (scopeKeyOf(first.scope) !== scopeKey || replaying.has(key)) {
       continue;
     }
     const send = (async () => {
       try {
-        const answer = await patchDocument(pending.request, pending.scope);
         // A newer edit stashed meanwhile is kept for the next time.
-        if (
-          pendingDocSaves.get(key) === pending &&
-          (answer.ok || !isTransientPendingDocSaveError(answer.error))
-        ) {
-          pendingDocSaves.delete(key);
-        }
-        if (!answer.ok && !isTransientPendingDocSaveError(answer.error)) {
-          console.error("A held Studio doc edit could not be saved", answer.message);
-          onLost(pending.request.fileId);
+        for (let pending = first; pendingDocSaves.get(key) === pending;) {
+          const answer = await patchDocument(pending.request, pending.scope);
+          if (!answer.ok && isTransientPendingDocSaveError(answer.error)) return;
+          const isLatest = pendingDocSaves.get(key) === pending;
+          if (isLatest) pendingDocSaves.delete(key);
+          if (!answer.ok) {
+            console.error("A held Studio doc edit could not be saved", answer.message);
+            onLost(pending.request.fileId);
+            return;
+          }
+          const [ops, ...later] = pending.later;
+          if (!isLatest || ops === undefined) return;
+          const { fileId } = pending.request;
+          const expectedBaseVersionNumber = answer.data.version.versionNumber;
+          pending = {
+            scope: pending.scope,
+            request: { fileId, expectedBaseVersionNumber, ops },
+            later,
+          };
+          pendingDocSaves.set(key, pending);
         }
       } catch (error: unknown) {
         console.error("A held Studio doc edit could not be saved", error);
