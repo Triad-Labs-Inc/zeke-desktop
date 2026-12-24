@@ -1,4 +1,5 @@
 import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
+import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import { CheckIcon } from "lucide-react";
 import { useState } from "react";
@@ -185,40 +186,46 @@ export function StudioThreadRow({
             >
               Settle
             </DropdownMenuItem>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent aria-label="Move to project" className="w-56">
-                {projects.map((project) => (
+            {chat.worktreePath !== null ? (
+              <DropdownMenuItem disabled description={studioWorktreeBoundMessage}>
+                Move to project
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent aria-label="Move to project" className="w-56">
+                  {projects.map((project) => (
+                    <DropdownMenuItem
+                      key={project.projectId}
+                      label={project.name}
+                      disabled={project.projectId === currentProjectId}
+                      onSelect={() => {
+                        void actions.moveChatToProject(chat.chatId, project.projectId);
+                      }}
+                    >
+                      <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
+                      <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                      {project.projectId === currentProjectId ? (
+                        <CheckIcon aria-hidden="true" className="text-muted-foreground" />
+                      ) : null}
+                    </DropdownMenuItem>
+                  ))}
+                  {projects.length > 0 ? <DropdownMenuSeparator /> : null}
                   <DropdownMenuItem
-                    key={project.projectId}
-                    label={project.name}
-                    disabled={project.projectId === currentProjectId}
+                    label="No project"
+                    disabled={currentProjectId === null}
                     onSelect={() => {
-                      void actions.moveChatToProject(chat.chatId, project.projectId);
+                      void actions.moveChatToProject(chat.chatId, null);
                     }}
                   >
-                    <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
-                    <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                    {project.projectId === currentProjectId ? (
+                    <span className="min-w-0 flex-1 truncate">No project</span>
+                    {currentProjectId === null ? (
                       <CheckIcon aria-hidden="true" className="text-muted-foreground" />
                     ) : null}
                   </DropdownMenuItem>
-                ))}
-                {projects.length > 0 ? <DropdownMenuSeparator /> : null}
-                <DropdownMenuItem
-                  label="No project"
-                  disabled={currentProjectId === null}
-                  onSelect={() => {
-                    void actions.moveChatToProject(chat.chatId, null);
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate">No project</span>
-                  {currentProjectId === null ? (
-                    <CheckIcon aria-hidden="true" className="text-muted-foreground" />
-                  ) : null}
-                </DropdownMenuItem>
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem
               variant="destructive"

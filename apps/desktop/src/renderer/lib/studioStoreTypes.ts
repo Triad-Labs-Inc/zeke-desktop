@@ -5,7 +5,6 @@ import type {
   StudioApprovalDecision,
   StudioAttachmentRef,
   StudioChat,
-  StudioCodebaseDefaultMode,
   StudioDocumentAssetRef,
   StudioDocumentExportFormat,
   StudioExecutionMode,
@@ -476,14 +475,12 @@ export interface StudioStoreActions {
   readonly attachProjectCodebase: (input: {
     readonly projectId: string | null;
     readonly rootPath: string;
-    readonly defaultMode: StudioCodebaseDefaultMode;
     readonly setupCommand: string | null;
     readonly setupApproved: boolean;
   }) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
   readonly updateProjectCodebase: (
     codebaseId: string,
     patch: {
-      readonly defaultMode?: StudioCodebaseDefaultMode;
       readonly setupCommand?: string | null;
       readonly setupApproved?: boolean;
     },

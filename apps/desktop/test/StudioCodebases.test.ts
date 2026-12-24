@@ -36,6 +36,7 @@ import {
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+import { moveToMainFolderForTests } from "./studioStoreTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -320,7 +321,6 @@ describe("Studio service: codebases end to end", () => {
           const managed = yield* studio.attachProjectCodebase({
             projectId,
             rootPath: harness.studioRoot,
-            defaultMode: "folder",
             trustConfirmed: true,
           });
           assert.isFalse(managed.ok);
@@ -329,7 +329,6 @@ describe("Studio service: codebases end to end", () => {
           const unpicked = yield* studio.attachProjectCodebase({
             projectId,
             rootPath: folder,
-            defaultMode: "worktree",
             trustConfirmed: true,
           });
           assert.isFalse(unpicked.ok);
@@ -342,7 +341,6 @@ describe("Studio service: codebases end to end", () => {
           const attached = yield* studio.attachProjectCodebase({
             projectId,
             rootPath: picked.data.rootPath,
-            defaultMode: "worktree",
             setupCommand: "pnpm install",
             setupApproved: true,
             trustConfirmed: true,
@@ -452,7 +450,7 @@ describe("Studio service: codebases end to end", () => {
   );
 
   it.effect.skipIf(gitBinary === null)(
-    "runs a Main folder thread in the checkout, and keeps codebases inside their project",
+    "keeps an older Main folder thread working in the checkout, refuses new ones, and keeps codebases inside their project",
     () =>
       Effect.gen(function* () {
         const runs: Array<AdapterRunInput> = [];
@@ -476,7 +474,6 @@ describe("Studio service: codebases end to end", () => {
           const attached = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
             rootPath: picked.data.rootPath,
-            defaultMode: "worktree",
             trustConfirmed: true,
           });
           assert.isTrue(attached.ok);
@@ -492,13 +489,28 @@ describe("Studio service: codebases end to end", () => {
           if (!chat.ok) return;
           assert.strictEqual(chat.data.executionMode, "worktree");
 
-          // Switching to Main folder runs there.
+          // No thread can be moved to the main folder, or start there.
           const switched = yield* studio.setChatExecutionTarget({
             chatId: chat.data.chatId,
             codebaseId: attached.data.codebaseId,
             executionMode: "main",
           });
-          assert.isTrue(switched.ok);
+          assert.isFalse(switched.ok);
+          if (!switched.ok) {
+            assert.strictEqual(
+              switched.message,
+              "Threads in a Git repository always work in their own worktree.",
+            );
+          }
+          const inMain = yield* studio.createChat({
+            projectId: project.data.projectId,
+            codebaseId: attached.data.codebaseId,
+            executionMode: "main",
+          });
+          assert.isFalse(inMain.ok);
+
+          // One that worked there before still does.
+          moveToMainFolderForTests(harness.storageRoot, scopeA, chat.data.chatId);
           const started = yield* studio.startRun({
             chatId: chat.data.chatId,
             clientRequestId: "req-worktree-2",
@@ -508,6 +520,23 @@ describe("Studio service: codebases end to end", () => {
           assert.isTrue(started.ok);
           yield* waitForEffect(() => Effect.sync(() => runs.length === 1));
           assert.strictEqual(runs[0]!.workDir, repo);
+
+          const { chatId } = chat.data;
+          const summary = yield* studio.getChatDiffSummary({ chatId });
+          assert.isTrue(summary.ok);
+          if (summary.ok) {
+            assert.strictEqual(summary.data.workingFolder, repo);
+            assert.strictEqual(summary.data.branch, "main");
+            assert.isFalse(summary.data.clean);
+          }
+          git(repo, "config", "user.name", "Zeke Test");
+          git(repo, "config", "user.email", "test@example.invalid");
+          git(repo, "config", "commit.gpgsign", "false");
+          const committed = yield* studio.commitChatChanges({ chatId, message: "Fix the jump" });
+          assert.isTrue(committed.ok);
+          if (committed.ok) assert.strictEqual(committed.data.branch, "main");
+          const pr = yield* studio.getChatPrStatus({ chatId });
+          assert.isTrue(pr.ok && pr.data.branch === "main");
 
           // A thread moved to another project forgets the codebase.
           yield* waitForEffect(() =>
@@ -530,7 +559,7 @@ describe("Studio service: codebases end to end", () => {
           const cross = yield* studio.setChatExecutionTarget({
             chatId: chat.data.chatId,
             codebaseId: attached.data.codebaseId,
-            executionMode: "main",
+            executionMode: "worktree",
           });
           assert.isFalse(cross.ok);
           if (!cross.ok) {
@@ -563,7 +592,6 @@ describe("Studio service: codebases end to end", () => {
         const first = yield* studio.attachProjectCodebase({
           projectId: project.data.projectId,
           rootPath: pickedParent.data.rootPath,
-          defaultMode: "folder",
           trustConfirmed: true,
         });
         assert.isTrue(first.ok);
@@ -575,7 +603,6 @@ describe("Studio service: codebases end to end", () => {
         const nested = yield* studio.attachProjectCodebase({
           projectId: project.data.projectId,
           rootPath: pickedChild.data.rootPath,
-          defaultMode: "folder",
           trustConfirmed: true,
         });
         assert.isFalse(nested.ok);
@@ -643,7 +670,6 @@ describe("Studio service: codebases end to end", () => {
           const attached = yield* studio.attachProjectCodebase({
             projectId: null,
             rootPath: pickedAttached.data.rootPath,
-            defaultMode: "folder",
             trustConfirmed: true,
           });
           assert.isTrue(attached.ok);
@@ -657,7 +683,6 @@ describe("Studio service: codebases end to end", () => {
             isGitRepo: false,
             defaultBranch: null,
             gitCommonDir: null,
-            defaultMode: "folder",
           });
 
           // Storage usage counts only the managed folder, never the attached folder.
@@ -721,7 +746,6 @@ describe("Studio service: codebases end to end", () => {
           const personalA = yield* studio.attachProjectCodebase({
             projectId: null,
             rootPath: pickedA.data.rootPath,
-            defaultMode: "folder",
             trustConfirmed: true,
           });
           assert.isTrue(personalA.ok);
@@ -730,7 +754,6 @@ describe("Studio service: codebases end to end", () => {
           const dupPersonal = yield* studio.attachProjectCodebase({
             projectId: null,
             rootPath: pickedA.data.rootPath,
-            defaultMode: "folder",
             trustConfirmed: true,
           });
           assert.isFalse(dupPersonal.ok);
@@ -743,7 +766,6 @@ describe("Studio service: codebases end to end", () => {
           const nestedInB = yield* studio.attachProjectCodebase({
             projectId: p2.data.projectId,
             rootPath: pickedNested.data.rootPath,
-            defaultMode: "folder",
             trustConfirmed: true,
           });
           assert.isTrue(nestedInB.ok);
@@ -823,7 +845,6 @@ describe("Studio service: codebases end to end", () => {
             isGitRepo: false,
             defaultBranch: null,
             gitCommonDir: null,
-            defaultMode: "folder",
           });
           const refusedCustomRoot = yield* studio.removeManagedCodebase({
             codebaseId: badRootRow.codebaseId,
@@ -847,7 +868,6 @@ describe("Studio service: codebases end to end", () => {
             isGitRepo: false,
             defaultBranch: null,
             gitCommonDir: null,
-            defaultMode: "folder",
           });
           const archived = yield* studio.archiveProject(archivedProj.data.projectId, scopeA);
           assert.isTrue(archived.ok);
@@ -860,7 +880,6 @@ describe("Studio service: codebases end to end", () => {
             isGitRepo: false,
             defaultBranch: null,
             gitCommonDir: null,
-            defaultMode: "folder",
           });
           const refusedArchivedOverlap = yield* studio.removeManagedCodebase({
             codebaseId: managedPersonal.codebaseId,
@@ -894,7 +913,6 @@ describe("Studio service: codebases end to end", () => {
             isGitRepo: false,
             defaultBranch: null,
             gitCommonDir: null,
-            defaultMode: "folder",
           });
           const resolved = yield* resolveExecutionDirectory({
             chat: chatIn({
@@ -964,7 +982,6 @@ describe("Studio service: codebases end to end", () => {
             hasRemote: gitInfo.hasRemote ?? false,
             defaultBranch: gitInfo.defaultBranch,
             gitCommonDir: gitInfo.gitCommonDir,
-            defaultMode: "worktree",
           });
 
           // Create a thread in Project Alpha with a real linked worktree on disk.
@@ -1088,7 +1105,6 @@ describe("Studio service: codebases end to end", () => {
             isGitRepo: false,
             defaultBranch: null,
             gitCommonDir: null,
-            defaultMode: "folder",
           });
 
           const opened = yield* studio.openCodebaseInTerminal({
@@ -1133,7 +1149,6 @@ describe("Studio service: codebases end to end", () => {
             isGitRepo: false,
             defaultBranch: null,
             gitCommonDir: null,
-            defaultMode: "folder",
           });
           const altParent = makeFolder("alt-parent");
           mkdirSync(path.join(altParent, "sub"));

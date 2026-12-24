@@ -14,6 +14,7 @@ import path from "node:path";
 import { resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
 import { readCurrentBranch, StudioGitError } from "./studioGitDiff.ts";
+import { defaultBranchRemote, isSafeRefName, listRemotes } from "./studioGitRemotes.ts";
 
 /**
  * The minimum GitHub loop for a coding thread (`Effect 4`): commit, push, open
@@ -90,13 +91,6 @@ const shortDetail = (stderr: string): string => {
 export const isDefaultBranchName = (branch: string, baseBranch: string | null): boolean =>
   branch === baseBranch || branch === "main" || branch === "master";
 
-const isSafeRefName = (name: string): boolean =>
-  name.length > 0 &&
-  name.length <= 255 &&
-  !name.startsWith("-") &&
-  !name.includes("..") &&
-  /^[\w./@+-]+$/u.test(name);
-
 const gitRead = (git: string, folder: string, args: ReadonlyArray<string>) =>
   runStudioGitCommand(git, args, {
     cwd: folder,
@@ -126,18 +120,6 @@ const resolveDefaultBranch = (
     const named = firstOutputLine(remoteHead).replace(/^origin\//u, "");
     return remoteHead.ok && isSafeRefName(named) ? named : "main";
   });
-
-const listRemotes = (git: string, folder: string): Effect.Effect<ReadonlyArray<string>> =>
-  gitRead(git, folder, ["remote"]).pipe(
-    Effect.map((result) =>
-      result.ok
-        ? result.stdout
-            .split("\n")
-            .map((line) => line.trim())
-            .filter(isSafeRefName)
-        : [],
-    ),
-  );
 
 const readUpstream = (git: string, folder: string): Effect.Effect<string | null> =>
   gitRead(git, folder, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).pipe(
@@ -400,8 +382,8 @@ export const inspectStudioPrStatus = (
     if (upstream !== null) {
       counts = yield* aheadBehind(git, folder, "@{upstream}");
     } else if (isSafeRefName(baseBranch)) {
-      const remote = remotes.includes("origin") ? "origin" : remotes[0];
-      const remoteBase = remote !== undefined ? `refs/remotes/${remote}/${baseBranch}` : null;
+      const remote = yield* defaultBranchRemote(git, folder, baseBranch);
+      const remoteBase = remote !== null ? `refs/remotes/${remote}/${baseBranch}` : null;
       const compareRef =
         remoteBase !== null && (yield* refExists(git, folder, remoteBase))
           ? remoteBase

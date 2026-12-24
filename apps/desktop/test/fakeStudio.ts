@@ -744,7 +744,6 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         return options.studioHandlers.attachStudioProjectCodebase(request);
       }
       const now = new Date().toISOString();
-      const isGitRepo = request.defaultMode !== "folder";
       const setupCommand = request.setupCommand ?? null;
       return Promise.resolve({
         ok: true as const,
@@ -754,11 +753,11 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           name: request.rootPath.split("/").at(-1) ?? "folder",
           rootPath: request.rootPath,
           origin: "attached" as const,
-          isGitRepo,
+          isGitRepo: true,
           hasRemote: false,
-          defaultBranch: isGitRepo ? "main" : null,
-          gitCommonDir: isGitRepo ? `${request.rootPath}/.git` : null,
-          defaultMode: request.defaultMode,
+          defaultBranch: "main",
+          gitCommonDir: `${request.rootPath}/.git`,
+          defaultMode: "worktree" as const,
           setupCommand,
           setupApprovedAt: setupCommand !== null && request.setupApproved === true ? now : null,
           sourceChatId: null,
@@ -929,6 +928,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           worktreePath: chat?.worktreePath ?? null,
           modifiedCount: 0,
           unpushedCount: 0,
+          hasBranchlessCommits: false,
+          couldNotCheck: false,
           hasClonedRepository: false,
         },
       });

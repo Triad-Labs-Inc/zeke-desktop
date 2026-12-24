@@ -1,15 +1,10 @@
-import type {
-  StudioCodebaseDefaultMode,
-  StudioPickedCodebaseFolder,
-  StudioProjectCodebase,
-} from "@zeke/shared";
+import type { StudioPickedCodebaseFolder, StudioProjectCodebase } from "@zeke/shared";
 import {
   isManagedStudioCodebaseOrigin,
   studioCodebaseSetupCommandMaxLength,
 } from "@zeke/shared/studioState";
 import { useId, useState } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
-import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
@@ -18,21 +13,6 @@ import { Input } from "../ui/input.tsx";
 export type StudioCodebaseDrawerTarget =
   | { readonly kind: "attach"; readonly folder: StudioPickedCodebaseFolder }
   | { readonly kind: "configure"; readonly codebase: StudioProjectCodebase };
-
-const gitModeChoices: ReadonlyArray<{
-  readonly mode: StudioCodebaseDefaultMode;
-  readonly title: string;
-  readonly detail: string;
-  readonly recommended?: boolean;
-}> = [
-  {
-    mode: "worktree",
-    title: "Isolated worktree",
-    detail: "A fresh branch for each thread. Keeps the main checkout untouched.",
-    recommended: true,
-  },
-  { mode: "main", title: "Main folder", detail: "Edits the checkout directly, in place." },
-];
 
 /**
  * The right-side drawer that attaches a folder to a project after the person
@@ -56,15 +36,11 @@ export function StudioAttachCodebaseDrawer({
   const [folder, setFolder] = useState<StudioPickedCodebaseFolder>(
     target.kind === "attach" ? target.folder : target.codebase,
   );
-  const [mode, setMode] = useState<StudioCodebaseDefaultMode>(
-    editing?.defaultMode ?? (folder.isGitRepo ? "worktree" : "folder"),
-  );
   const [setupCommand, setSetupCommand] = useState(editing?.setupCommand ?? "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const setupId = useId();
   const setupHelpId = useId();
-  const modeLabelId = useId();
 
   const changeFolder = async () => {
     setError(null);
@@ -75,7 +51,6 @@ export function StudioAttachCodebaseDrawer({
     }
     if (picked.data !== null) {
       setFolder(picked.data);
-      setMode(picked.data.isGitRepo ? "worktree" : "folder");
     }
   };
 
@@ -90,13 +65,11 @@ export function StudioAttachCodebaseDrawer({
         ? await actions.attachProjectCodebase({
             projectId,
             rootPath: folder.rootPath,
-            defaultMode: mode,
             setupCommand: command,
             // Trust & attach with a command filled in is the approval to run it.
             setupApproved: command !== null,
           })
         : await actions.updateProjectCodebase(editing.codebaseId, {
-            defaultMode: mode,
             setupCommand: command,
             setupApproved: command !== null,
           });
@@ -174,69 +147,30 @@ export function StudioAttachCodebaseDrawer({
               ) : null}
             </div>
             {folder.isGitRepo ? (
-              <p className="flex items-center gap-2 rounded-md bg-pill-connected px-3 py-2 text-xs text-pill-connected-foreground">
-                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />
-                <span>
-                  Git repository detected
-                  {folder.defaultBranch !== null ? (
-                    <>
-                      {" · default branch "}
-                      <span className="font-mono">{folder.defaultBranch}</span>
-                    </>
-                  ) : null}
-                </span>
-              </p>
+              <>
+                <p className="flex items-center gap-2 rounded-md bg-pill-connected px-3 py-2 text-xs text-pill-connected-foreground">
+                  <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />
+                  <span>
+                    Git repository detected
+                    {folder.defaultBranch !== null ? (
+                      <>
+                        {" · default branch "}
+                        <span className="font-mono">{folder.defaultBranch}</span>
+                      </>
+                    ) : null}
+                  </span>
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Each new thread works in its own worktree, on a fresh branch. The files in this
+                  folder stay as they are.
+                </p>
+              </>
             ) : (
               <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
                 A plain folder. Threads work in it directly.
               </p>
             )}
           </section>
-
-          {folder.isGitRepo ? (
-            <section aria-labelledby={modeLabelId} className="flex flex-col gap-2">
-              <h3 id={modeLabelId} className="text-detail font-semibold text-foreground">
-                New threads start in
-              </h3>
-              <div
-                role="radiogroup"
-                aria-labelledby={modeLabelId}
-                className="grid grid-cols-2 gap-2"
-              >
-                {gitModeChoices.map((choice) => {
-                  const selected = mode === choice.mode;
-                  return (
-                    <button
-                      key={choice.mode}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      disabled={pending}
-                      onClick={() => setMode(choice.mode)}
-                      className={cn(
-                        "flex flex-col gap-1 rounded-md border px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
-                        selected
-                          ? "border-foreground bg-background"
-                          : "border-border bg-background hover:bg-accent",
-                      )}
-                    >
-                      <span className="flex items-center justify-between gap-2">
-                        <span className="text-detail font-semibold text-foreground">
-                          {choice.title}
-                        </span>
-                        {choice.recommended === true ? (
-                          <span className="text-xs font-medium text-pill-connected-foreground">
-                            Recommended
-                          </span>
-                        ) : null}
-                      </span>
-                      <span className="text-xs text-muted-foreground">{choice.detail}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
 
           {folder.isGitRepo ? (
             <section className="flex flex-col gap-2">

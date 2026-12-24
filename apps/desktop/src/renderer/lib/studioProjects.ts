@@ -109,11 +109,6 @@ const executionModeLabels: Readonly<Record<StudioExecutionMode, string>> = {
 export const studioExecutionModeLabel = (mode: StudioExecutionMode): string =>
   executionModeLabels[mode];
 
-/** The modes a codebase allows: a Git checkout's worktree or main folder, else the folder itself. */
-export const studioModesFor = (
-  codebase: Pick<StudioProjectCodebase, "isGitRepo">,
-): ReadonlyArray<StudioExecutionMode> => (codebase.isGitRepo ? ["worktree", "main"] : ["folder"]);
-
 /**
  * A thread's quiet sub-caption in a project with folders attached:
  * "zeke-desktop · worktree", or "Project only".

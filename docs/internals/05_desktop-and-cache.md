@@ -138,10 +138,25 @@
   repository below `work/` that has a remote (one the agent started with `git init` is its own work
   and is captured), so deleting the thread leaves no library copy of it and the
   delete dialog says so ([studioWorkScan.ts](../../apps/desktop/src/main/studio/studioWorkScan.ts)).
+- **Every new thread in a Git checkout gets its own worktree:** there is no main-folder choice, and
+  the store refuses `main` for a thread that isn't in it already. Threads from before this keep
+  `execution_mode = 'main'` and work as they did; a saved `default_mode` of `'main'` is read as
+  `worktree`, so neither value may be dropped from the schema
+  ([studioCodebaseOps.ts](../../apps/desktop/src/main/studio/store/studioCodebaseOps.ts)). Once its
+  worktree is saved, a thread can't be pointed at another codebase or none, or moved to another
+  project, which would leave the work there behind. Detaching or moving the codebase, and archiving
+  the project, still take the thread out of its worktree; the folder and branch stay on disk.
 - **A thread's worktree lives in Studio's storage, not beside the checkout:** it is made on the
   thread's first run at `<scopeDir>/worktrees/<chatId>/` on a new `feat/<slug>` branch, so it
   stays inside the scope's account and workspace
-  ([studioWorktrees.ts](../../apps/desktop/src/main/studio/studioWorktrees.ts)). Zeke uses or
+  ([studioWorktrees.ts](../../apps/desktop/src/main/studio/studioWorktrees.ts)). It starts from the
+  remote's latest default branch, or from the best local copy when that can't be fetched in time
+  ([studioWorktreeBase.ts](../../apps/desktop/src/main/studio/studioWorktreeBase.ts)). The remote is
+  asked which branch that is, and the codebase's saved one follows it, so PRs and counts agree. The
+  fetch runs before the repository's checkout lease is taken, so a remote that hangs never holds up
+  a commit or undo. It writes only that remote-tracking ref, never a local branch, so the two can
+  differ: count a thread's commits against both, never the local default branch alone. The new
+  branch has no upstream until it is pushed. Zeke uses or
   removes a folder there only after `git worktree list` proves it is this thread's worktree of
   the thread's own repository; a saved worktree that went missing fails the run rather than
   falling back to the main checkout. A codebase's setup command runs only once its exact text

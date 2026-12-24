@@ -427,7 +427,6 @@ export const makeStudioAutoCodebases = (deps: StudioAutoCodebasesDeps) => {
                   hasRemote: info.hasRemote ?? false,
                   defaultBranch: info.defaultBranch,
                   gitCommonDir: info.gitCommonDir,
-                  defaultMode: info.isGitRepo ? "worktree" : "folder",
                   sourceChatId: chatId,
                   sourceRunId: runId,
                 })

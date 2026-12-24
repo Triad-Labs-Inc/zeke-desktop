@@ -8,7 +8,6 @@ import type {
   StudioAttachmentRef,
   StudioChartSpec,
   StudioChat,
-  StudioCodebaseDefaultMode,
   StudioCodebaseOrigin,
   StudioCodebaseStorageSetting,
   StudioDocumentAssetRef,
@@ -468,7 +467,7 @@ export interface StudioCreateChatRequest extends StudioExpectedScopeGuard {
   readonly projectId?: string | null;
   /** One of that project's codebases to work in; missing or `null` for the project only. */
   readonly codebaseId?: string | null;
-  /** Missing uses the codebase's default mode, or `project_only` without one. */
+  /** Missing uses the codebase's default mode, or `project_only` without one. `main` is refused. */
   readonly executionMode?: StudioExecutionMode;
 }
 
@@ -479,7 +478,6 @@ export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeG
   readonly projectId: string | null;
   /** The folder as the picker returned it; Main checks it again before saving. */
   readonly rootPath: string;
-  readonly defaultMode: StudioCodebaseDefaultMode;
   readonly setupCommand?: string | null;
   /** The person approved `setupCommand` to run in new worktrees. */
   readonly setupApproved?: boolean;
@@ -489,7 +487,6 @@ export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeG
 
 export interface StudioUpdateProjectCodebaseRequest extends StudioExpectedScopeGuard {
   readonly codebaseId: string;
-  readonly defaultMode?: StudioCodebaseDefaultMode;
   readonly setupCommand?: string | null;
   readonly setupApproved?: boolean;
 }
@@ -552,6 +549,10 @@ export interface StudioChatWorktreeInfo {
   readonly worktreePath: string | null;
   readonly modifiedCount: number;
   readonly unpushedCount: number;
+  /** Some commits are on no branch, so removing the folder loses them. */
+  readonly hasBranchlessCommits: boolean;
+  /** Git couldn't say, so the counts may be too low. */
+  readonly couldNotCheck: boolean;
   /** The thread's own working folder holds a cloned repository, which has no library copy. */
   readonly hasClonedRepository: boolean;
 }
@@ -633,6 +634,7 @@ export interface StudioSetChatExecutionTargetRequest extends StudioExpectedScope
   readonly chatId: string;
   /** `null` with `project_only` works in the project only. */
   readonly codebaseId: string | null;
+  /** `main` is refused, unless the thread already works there. */
   readonly executionMode: StudioExecutionMode;
 }
 

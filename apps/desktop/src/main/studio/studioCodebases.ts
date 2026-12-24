@@ -445,7 +445,7 @@ export const resolveExecutionDirectory = (args: {
       if (!codebase.isGitRepo) {
         return yield* new StudioCodebaseError({
           code: "changed",
-          message: `Choose how this thread works in ${codebase.name} again.`,
+          message: `This thread can't work in ${codebase.name} any more. Start a new thread there.`,
         });
       }
       // The main checkout must still be where it was trusted; the worktree itself
@@ -472,7 +472,7 @@ export const resolveExecutionDirectory = (args: {
     if (!modeFits) {
       return yield* new StudioCodebaseError({
         code: "changed",
-        message: `Choose how this thread works in ${codebase.name} again.`,
+        message: `This thread can't work in ${codebase.name} any more. Start a new thread there.`,
       });
     }
     // The folder must still be where it was trusted: never follow a swapped symlink or a moved folder.
@@ -503,8 +503,7 @@ const codebaseRefusalMessages: Readonly<Record<string, string>> = {
   codebase_not_in_chat_project: "That folder belongs to another project.",
   codebase_required: "Choose a folder for this thread, or Project only.",
   mode_not_allowed_for_codebase: "That folder can't be used that way.",
-  expected_git_mode: "A Git repository starts threads in a worktree or its main folder.",
-  expected_folder_mode: "A plain folder starts threads in the folder itself.",
+  worktree_required: "Threads in a Git repository always work in their own worktree.",
 };
 
 const toCodebaseAnswer =
@@ -974,14 +973,6 @@ export const makeStudioCodebaseService = (deps: {
                 message: `This folder overlaps with "${overlapping.name}" in this project. Attach separate folders rather than nested ones.`,
               };
             }
-            const defaultMode = folder.isGitRepo ? request.defaultMode : "folder";
-            if (folder.isGitRepo && defaultMode === "folder") {
-              return {
-                ok: false as const,
-                error: "invalid_request" as const,
-                message: codebaseRefusalMessages.expected_git_mode!,
-              };
-            }
             const setupCommand = folder.isGitRepo ? (request.setupCommand ?? null) : null;
             const attached = yield* answerOf<StudioProjectCodebase>(scope)(
               store.attachCodebase(scope, {
@@ -993,7 +984,6 @@ export const makeStudioCodebaseService = (deps: {
                 hasRemote: folder.hasRemote === true,
                 defaultBranch: folder.defaultBranch,
                 gitCommonDir: folder.gitCommonDir,
-                defaultMode,
                 setupCommand,
                 setupApproved: setupCommand !== null && request.setupApproved === true,
               }),
@@ -1014,7 +1004,6 @@ export const makeStudioCodebaseService = (deps: {
           const updated = yield* answerOf<StudioProjectCodebase>(scope)(
             store.updateCodebase(scope, {
               codebaseId: request.codebaseId,
-              ...(request.defaultMode !== undefined ? { defaultMode: request.defaultMode } : {}),
               ...(request.setupCommand !== undefined ? { setupCommand: request.setupCommand } : {}),
               ...(request.setupApproved !== undefined
                 ? { setupApproved: request.setupApproved }

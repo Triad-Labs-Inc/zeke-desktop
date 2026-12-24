@@ -4,11 +4,13 @@ import { Effect } from "effect";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import {
   type StartRunInput,
   StudioInvalidInputError,
   StudioStore,
+  studioDbPath,
   type StudioStoreService,
 } from "../src/main/studio/store/StudioStore.ts";
 
@@ -49,6 +51,35 @@ export const withStudioStore = <A, E>(
     const store = yield* StudioStore;
     return yield* work(store);
   }).pipe(Effect.provide(StudioStore.layer({ storageRoot })));
+
+/** Writes to a scope's database beside the open store, for rows only an older Zeke would have saved. */
+export const runStudioSqlForTests = (
+  storageRoot: string,
+  scope: StudioScope,
+  sql: string,
+  ...params: ReadonlyArray<string>
+): void => {
+  const raw = new DatabaseSync(studioDbPath(storageRoot, scope));
+  try {
+    raw.exec("PRAGMA foreign_keys = ON;");
+    raw.prepare(sql).run(...params);
+  } finally {
+    raw.close();
+  }
+};
+
+/** Puts a thread in its codebase's main folder, as ones from before worktrees were always used are. */
+export const moveToMainFolderForTests = (
+  storageRoot: string,
+  scope: StudioScope,
+  chatId: string,
+): void =>
+  runStudioSqlForTests(
+    storageRoot,
+    scope,
+    "UPDATE chats SET execution_mode = 'main' WHERE chat_id = ?",
+    chatId,
+  );
 
 export const startTestRun = (
   store: StudioStoreService,

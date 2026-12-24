@@ -485,8 +485,10 @@ export const isStudioTitleSource = (value: unknown): value is StudioTitleSource 
 
 /**
  * Where a thread's agent works. `project_only` keeps it in Studio's own managed
- * folder; `folder` and `main` work directly in an attached folder or Git
- * checkout; `worktree` works in an isolated Git worktree of an attached repo.
+ * folder; `folder` works directly in an attached plain folder; `worktree` works
+ * in an isolated Git worktree of an attached repo. `main` works directly in a
+ * Git checkout: only threads from before worktrees were always used have it,
+ * and no thread can be given it now.
  */
 export const studioExecutionModes = ["project_only", "folder", "main", "worktree"] as const;
 export type StudioExecutionMode = (typeof studioExecutionModes)[number];
@@ -494,13 +496,13 @@ export type StudioExecutionMode = (typeof studioExecutionModes)[number];
 export const isStudioExecutionMode = (value: unknown): value is StudioExecutionMode =>
   typeof value === "string" && (studioExecutionModes as ReadonlyArray<string>).includes(value);
 
-/** Where new threads bound to an attached codebase start. */
-export const studioCodebaseDefaultModes = ["worktree", "main", "folder"] as const;
+/** Where new threads bound to an attached codebase start: a Git checkout's worktree, or the plain folder. */
+export const studioCodebaseDefaultModes = ["worktree", "folder"] as const;
 export type StudioCodebaseDefaultMode = (typeof studioCodebaseDefaultModes)[number];
 
-export const isStudioCodebaseDefaultMode = (value: unknown): value is StudioCodebaseDefaultMode =>
-  typeof value === "string" &&
-  (studioCodebaseDefaultModes as ReadonlyArray<string>).includes(value);
+/** Why a thread with a worktree can't change its codebase or project. */
+export const studioWorktreeBoundMessage =
+  "This thread already has its own worktree, so its folder can't change. Start a new thread to work somewhere else.";
 
 /** How a codebase entered Studio: attached by the person, or cloned/created by an agent. */
 export const studioCodebaseOrigins = ["attached", "cloned", "created"] as const;

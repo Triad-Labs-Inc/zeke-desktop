@@ -34,6 +34,8 @@ const noWorktree: StudioChatWorktreeInfo = {
   worktreePath: null,
   modifiedCount: 0,
   unpushedCount: 0,
+  hasBranchlessCommits: false,
+  couldNotCheck: false,
   hasClonedRepository: false,
 };
 
@@ -226,6 +228,8 @@ export const makeStudioChatWorktree = (deps: {
       // switching codebases never hides uncommitted or unpushed work in an older repo.
       let modifiedCount = 0;
       let unpushedCount = 0;
+      let hasBranchlessCommits = false;
+      let couldNotCheck = false;
       let primary = foundList[0]!;
       let primaryHasChanges = false;
       for (const found of foundList) {
@@ -233,9 +237,12 @@ export const makeStudioChatWorktree = (deps: {
           git: found.git,
           worktreePath: found.owned.path,
           defaultBranch: found.codebase.defaultBranch,
+          branch: found.owned.branch,
         });
         modifiedCount += changes.modifiedCount;
         unpushedCount += changes.unpushedCount;
+        hasBranchlessCommits ||= changes.hasBranchlessCommits;
+        couldNotCheck ||= changes.couldNotCheck;
         if (!primaryHasChanges && (changes.modifiedCount > 0 || changes.unpushedCount > 0)) {
           primary = found;
           primaryHasChanges = true;
@@ -263,6 +270,8 @@ export const makeStudioChatWorktree = (deps: {
           worktreePath: inspectPath,
           modifiedCount,
           unpushedCount,
+          hasBranchlessCommits,
+          couldNotCheck,
           hasClonedRepository,
         },
       };

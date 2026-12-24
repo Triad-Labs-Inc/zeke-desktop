@@ -1,28 +1,29 @@
-import type { StudioExecutionMode, StudioProjectCodebase } from "@zeke/shared";
+import type { StudioProjectCodebase } from "@zeke/shared";
+import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
 import { CheckIcon, ChevronDownIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   activeProjectIdOf,
   studioCodebasesIn,
   studioExecutionModeLabel,
-  studioModesFor,
   studioPersonalCodebases,
 } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import type { StudioExecutionTarget } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip.tsx";
 
-const pillClass = cn(
-  "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs text-foreground transition-colors",
-  "hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+const pillShape =
+  "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs text-foreground";
+const pillButtonClass = cn(
+  pillShape,
+  "transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
   "disabled:pointer-events-none disabled:opacity-50",
 );
 
-const codebaseDetail = (codebase: StudioProjectCodebase): string =>
-  codebase.isGitRepo
-    ? `Git · ${codebase.defaultMode === "main" ? "Main folder" : "Isolated worktree"}`
-    : "Folder";
+const codebaseDetail = (codebase: StudioProjectCodebase, inMainFolder: boolean): string =>
+  codebase.isGitRepo ? `Git · ${inMainFolder ? "Main folder" : "Isolated worktree"}` : "Folder";
 
 /** Where the open thread works (or the new-thread draft): its project, codebase and mode. */
 const useExecutionContext = () => {
@@ -61,19 +62,20 @@ const useExecutionContext = () => {
           codebaseId: selectedChat?.codebaseId ?? null,
           executionMode: selectedChat?.executionMode ?? "project_only",
         };
-  return { isPersonal, project, codebases, target };
+  // A thread stays in the worktree it was given; Main refuses any other target.
+  const hasWorktree = (selectedChat?.worktreePath ?? null) !== null;
+  return { isPersonal, project, codebases, target, hasWorktree };
 };
 
 /**
- * The composer's codebase pill and, for a Git codebase, its mode pill. Shown
- * when the open project (or Personal) has codebases attached; anywhere else the
- * composer has no folder controls at all.
+ * The composer's codebase pill and, for a Git codebase, where in it the thread
+ * works. Shown when the open project (or Personal) has codebases attached;
+ * anywhere else the composer has no folder controls at all.
  */
 export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean }) {
   const actions = useStudioStore((s) => s.actions);
-  const { isPersonal, project, codebases, target } = useExecutionContext();
+  const { isPersonal, project, codebases, target, hasWorktree } = useExecutionContext();
   const [codebaseOpen, setCodebaseOpen] = useState(false);
-  const [modeOpen, setModeOpen] = useState(false);
 
   if ((!isPersonal && project === null) || codebases.length === 0) {
     return null;
@@ -86,17 +88,29 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
       : codebases.find((codebase) => codebase.codebaseId === target.codebaseId);
   const choose = (next: StudioExecutionTarget) => {
     setCodebaseOpen(false);
-    setModeOpen(false);
-    if (next.codebaseId === target.codebaseId && next.executionMode === target.executionMode) {
+    // Picking the same codebase never moves an older thread out of its main folder.
+    if (next.codebaseId === target.codebaseId) {
       return;
     }
     void actions.setExecutionTarget(next);
   };
-  const modes: ReadonlyArray<StudioExecutionMode> =
-    selected === undefined ? [] : studioModesFor(selected);
 
-  return (
-    <>
+  const codebasePill =
+    selected !== undefined && hasWorktree ? (
+      <Tooltip>
+        <TooltipTrigger
+          type="button"
+          aria-label={`Thread codebase: ${selected.name}`}
+          className={cn(
+            pillShape,
+            "cursor-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+          )}
+        >
+          <span className="max-w-40 truncate">{selected.name}</span>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-64">{studioWorktreeBoundMessage}</TooltipContent>
+      </Tooltip>
+    ) : (
       <Popover open={codebaseOpen} onOpenChange={setCodebaseOpen}>
         <PopoverTrigger
           render={
@@ -104,7 +118,7 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
               type="button"
               disabled={disabled}
               aria-label={`Thread codebase: ${selected?.name ?? noCodebaseLabel}`}
-              className={pillClass}
+              className={pillButtonClass}
             />
           }
         >
@@ -138,7 +152,7 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate text-detail text-foreground">{codebase.name}</span>
                   <span className="truncate text-xs text-muted-foreground">
-                    {codebaseDetail(codebase)}
+                    {codebaseDetail(codebase, isSelected && target.executionMode === "main")}
                   </span>
                 </span>
                 {isSelected ? (
@@ -173,51 +187,22 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
           </button>
         </PopoverContent>
       </Popover>
+    );
 
+  return (
+    <>
+      {codebasePill}
       {selected !== undefined && selected.isGitRepo ? (
-        <Popover open={modeOpen} onOpenChange={setModeOpen}>
-          <PopoverTrigger
-            render={
-              <button
-                type="button"
-                disabled={disabled}
-                aria-label={`Thread works in: ${studioExecutionModeLabel(target.executionMode)}`}
-                className={cn(
-                  pillClass,
-                  target.executionMode === "worktree" &&
-                    "border-transparent bg-pill-connected text-pill-connected-foreground hover:bg-pill-connected",
-                )}
-              />
-            }
-          >
-            {studioExecutionModeLabel(target.executionMode)}
-            <ChevronDownIcon aria-hidden="true" className="size-3.5 opacity-70" />
-          </PopoverTrigger>
-          <PopoverContent
-            aria-label="Thread works in"
-            side="top"
-            align="start"
-            className="flex w-56 flex-col gap-0.5 p-1.5"
-          >
-            {modes.map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={mode === target.executionMode}
-                onClick={() => choose({ codebaseId: selected.codebaseId, executionMode: mode })}
-                className={cn(
-                  "flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-detail hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
-                  mode === target.executionMode && "bg-accent",
-                )}
-              >
-                <span className="flex-1">{studioExecutionModeLabel(mode)}</span>
-                {mode === target.executionMode ? (
-                  <CheckIcon aria-hidden="true" className="size-3.5 text-foreground" />
-                ) : null}
-              </button>
-            ))}
-          </PopoverContent>
-        </Popover>
+        <span
+          className={cn(
+            pillShape,
+            target.executionMode === "worktree" &&
+              "border-transparent bg-pill-connected text-pill-connected-foreground",
+          )}
+        >
+          <span className="sr-only">Thread works in: </span>
+          {studioExecutionModeLabel(target.executionMode)}
+        </span>
       ) : null}
     </>
   );

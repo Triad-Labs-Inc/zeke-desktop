@@ -1,14 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { StudioProjectCodebase, StudioScope } from "@zeke/shared";
+import type { StudioScope } from "@zeke/shared";
+import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
 import { Effect } from "effect";
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect } from "vitest";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
-import { resolveGitBinary } from "../src/main/studio/studioCodebases.ts";
 import { projectCodebasesNote } from "../src/main/studio/studioRunCheckout.ts";
 import { selectCompatibleSessions } from "../src/main/studio/studioSessionHandoff.ts";
 import {
@@ -24,55 +23,26 @@ import {
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import {
+  addRemoteAhead,
+  codebaseFor,
+  git,
+  gitBinary,
+  isRunning,
+  makeGitRepo,
+  makeRemoteHang,
+} from "./studioGitTestHelpers.ts";
+import {
   cleanupTempDirs,
   makeBaseTarget,
   makeTempDir,
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+import { runStudioSqlForTests } from "./studioStoreTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
-const gitBinary = await Effect.runPromise(resolveGitBinary());
-
-const git = (cwd: string, ...args: ReadonlyArray<string>): string =>
-  execFileSync(
-    gitBinary!,
-    ["-c", "user.name=Zeke Test", "-c", "user.email=test@example.invalid", ...args],
-    { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-  ).trim();
-
-/** A real Git checkout on `main` with one commit, in a fresh temp folder. */
-const makeGitRepo = (name = "zeke-desktop"): string => {
-  const parent = makeTempDir("zeke-worktree-repo-");
-  const repo = path.join(parent, name);
-  mkdirSync(repo);
-  git(repo, "init", "--quiet", "--initial-branch=main");
-  writeFileSync(path.join(repo, "README.md"), "# Repo\n");
-  git(repo, "add", "README.md");
-  git(repo, "commit", "--quiet", "-m", "Initial commit");
-  return realpathSync.native(repo);
-};
-
-const codebaseFor = (
-  rootPath: string,
-  overrides: Partial<StudioProjectCodebase> = {},
-): StudioProjectCodebase => ({
-  codebaseId: "cb-1",
-  projectId: "project-1",
-  name: path.basename(rootPath),
-  rootPath,
-  isGitRepo: true,
-  defaultBranch: "main",
-  gitCommonDir: realpathSync.native(path.join(rootPath, ".git")),
-  defaultMode: "worktree",
-  setupCommand: null,
-  setupApprovedAt: null,
-  trustedAt: "2026-01-01T00:00:00.000Z",
-  createdAt: "2026-01-01T00:00:00.000Z",
-  updatedAt: "2026-01-01T00:00:00.000Z",
-  ...overrides,
-});
+const localMain = { ref: "refs/heads/main", label: "local main" };
 
 const makeScopeDir = (): string => realpathSync.native(makeTempDir("zeke-worktree-scope-"));
 
@@ -172,6 +142,7 @@ describe("studioWorktrees: real Git worktrees", () => {
           scopeDir,
           chatId: "chat-1",
           title: "Fix the scroll jump",
+          base: localMain,
         });
         assert.isTrue(first.created);
         assert.strictEqual(first.branch, "feat/fix-the-scroll-jump");
@@ -191,6 +162,7 @@ describe("studioWorktrees: real Git worktrees", () => {
           scopeDir,
           chatId: "chat2abcdef",
           title: "Fix the scroll jump",
+          base: localMain,
         });
         assert.strictEqual(second.branch, "feat/fix-the-scroll-jump-chat2a");
 
@@ -201,6 +173,7 @@ describe("studioWorktrees: real Git worktrees", () => {
           scopeDir,
           chatId: "chat-1",
           title: "Something else",
+          base: localMain,
         });
         assert.isFalse(again.created);
         assert.strictEqual(again.branch, "feat/fix-the-scroll-jump");
@@ -226,6 +199,7 @@ describe("studioWorktrees: real Git worktrees", () => {
           scopeDir,
           chatId: "chat-1",
           title: "Fix",
+          base: localMain,
         }).pipe(Effect.flip);
         assert.strictEqual(squatted.code, "not_owned");
         const refusedRemove = yield* removeOwnedWorktree({
@@ -245,6 +219,7 @@ describe("studioWorktrees: real Git worktrees", () => {
           scopeDir,
           chatId: "chat-2",
           title: "Other",
+          base: localMain,
         });
         const crossed = yield* verifyOwnedWorktree({
           git: gitBinary!,
@@ -280,6 +255,7 @@ describe("studioWorktrees: real Git worktrees", () => {
           scopeDir,
           chatId: "chat-1",
           title: "Add notes",
+          base: localMain,
         });
         writeFileSync(path.join(worktree.path, "notes.md"), "draft\n");
         git(worktree.path, "add", "notes.md");
@@ -291,8 +267,14 @@ describe("studioWorktrees: real Git worktrees", () => {
           git: gitBinary!,
           worktreePath: worktree.path,
           defaultBranch: "main",
+          branch: worktree.branch,
         });
-        assert.deepStrictEqual(changes, { modifiedCount: 2, unpushedCount: 1 });
+        assert.deepStrictEqual(changes, {
+          modifiedCount: 2,
+          unpushedCount: 1,
+          hasBranchlessCommits: false,
+          couldNotCheck: false,
+        });
 
         yield* removeOwnedWorktree({
           git: gitBinary!,
@@ -402,7 +384,6 @@ describe("Studio service: worktree threads end to end", () => {
           const attached = yield* studio.attachProjectCodebase({
             projectId,
             rootPath: repo,
-            defaultMode: "worktree",
             setupCommand: "echo ready > .setup-ran",
             setupApproved: true,
             trustConfirmed: true,
@@ -414,7 +395,6 @@ describe("Studio service: worktree threads end to end", () => {
           const api = yield* studio.attachProjectCodebase({
             projectId,
             rootPath: sibling,
-            defaultMode: "main",
             trustConfirmed: true,
           });
           assert.isTrue(api.ok);
@@ -553,7 +533,6 @@ describe("Studio service: worktree threads end to end", () => {
           const attached = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
             rootPath: repo,
-            defaultMode: "worktree",
             setupCommand: "echo broke >&2; exit 3",
             setupApproved: true,
             trustConfirmed: true,
@@ -634,8 +613,122 @@ describe("Studio service: worktree threads end to end", () => {
     30_000,
   );
 
+  it.live.skipIf(gitBinary === null)(
+    "stops promptly while fetching without holding up another thread, then saves the remote's renamed default branch",
+    () =>
+      Effect.gen(function* () {
+        const runs: Array<AdapterRunInput> = [];
+        const repo = makeGitRepo();
+        const { bare, latest } = addRemoteAhead(repo);
+        git(repo, "config", "user.name", "Zeke Test");
+        git(repo, "config", "user.email", "test@example.invalid");
+        git(repo, "config", "commit.gpgsign", "false");
+        const harness = makeStudioHarness({
+          adapters: () => [recordingAdapter(runs)],
+          pickFolder: () => Effect.succeed(repo),
+        });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          const attached = yield* studio.attachProjectCodebase({
+            projectId: null,
+            rootPath: repo,
+            trustConfirmed: true,
+          });
+          assert.isTrue(attached.ok);
+          if (!attached.ok) return;
+          const { codebaseId } = attached.data;
+          const chat = yield* studio.createChat({ codebaseId });
+          const other = yield* studio.createChat({ codebaseId });
+          assert.isTrue(chat.ok && other.ok);
+          if (!chat.ok || !other.ok) return;
+          const { chatId } = chat.data;
+          const startRun = (inChatId: string, clientRequestId: string) =>
+            studio.startRun({
+              chatId: inChatId,
+              clientRequestId,
+              prompt: "Tidy the docs",
+              target: makeBaseTarget({ fakeScenario: "normal" }),
+            });
+          const lastRunIs = (inChatId: string, status: string) =>
+            waitForEffect(
+              () =>
+                studio
+                  .getChatPage(inChatId)
+                  .pipe(Effect.map((page) => page.ok && page.data.runs.at(-1)?.status === status)),
+              15_000,
+            );
+
+          assert.isTrue((yield* startRun(other.data.chatId, "req-other")).ok);
+          yield* lastRunIs(other.data.chatId, "completed");
+
+          const remote = makeRemoteHang(repo);
+          const stopped = yield* startRun(chatId, "req-stop");
+          assert.isTrue(stopped.ok);
+          if (!stopped.ok) return;
+          yield* waitForEffect(() => Effect.sync(() => remote.calls().length === 1), 10_000);
+          const { pid } = remote.calls()[0]!;
+          const committed = yield* studio.commitChatChanges({
+            chatId: other.data.chatId,
+            message: "Tidy",
+          });
+          assert.isTrue(committed.ok);
+          assert.isTrue(isRunning(pid));
+
+          const stoppedAt = Date.now();
+          yield* studio.cancelRun({ runId: stopped.data.run.runId });
+          yield* lastRunIs(chatId, "cancelled");
+          yield* waitForEffect(() => Effect.sync(() => !isRunning(pid)));
+          assert.isBelow(Date.now() - stoppedAt, 5_000);
+          assert.lengthOf(runs, 1);
+          assert.isNull((yield* store.getChat(scopeA, chatId))?.worktreePath);
+
+          git(repo, "remote", "set-url", "origin", bare);
+          git(bare, "branch", "-m", "main", "trunk");
+          git(bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
+          const again = yield* startRun(chatId, "req-again");
+          assert.isTrue(again.ok);
+          if (!again.ok) return;
+          yield* waitForEffect(() => Effect.sync(() => runs.length === 2), 15_000);
+          assert.strictEqual(git(runs[1]!.workDir, "rev-parse", "HEAD"), latest);
+          const events = yield* store.listRunEvents(scopeA, again.data.run.runId);
+          assert.isTrue(
+            events.some(
+              ({ payload }) =>
+                typeof payload === "object" &&
+                payload !== null &&
+                "title" in payload &&
+                payload.title ===
+                  "Created isolated branch feat/tidy-the-docs-" +
+                    chatId.replace(/[^a-z0-9]/giu, "").slice(0, 6) &&
+                "detail" in payload &&
+                payload.detail === "From the latest origin/trunk",
+            ),
+          );
+          assert.strictEqual(
+            (yield* store.getCodebase(scopeA, codebaseId))?.defaultBranch,
+            "trunk",
+          );
+          const pr = yield* studio.getChatPrStatus({ chatId });
+          assert.isTrue(pr.ok && pr.data.baseBranch === "trunk" && pr.data.aheadCount === 0);
+
+          // Moving it to a project would leave its worktree behind.
+          yield* lastRunIs(chatId, "completed");
+          const project = yield* studio.createProject({ name: "Docs" });
+          assert.isTrue(project.ok);
+          if (!project.ok) return;
+          const { projectId } = project.data;
+          const moved = yield* studio.moveChatToProject({ chatId, projectId });
+          assert.isFalse(moved.ok);
+          if (!moved.ok) assert.strictEqual(moved.message, studioWorktreeBoundMessage);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    45_000,
+  );
+
   it.effect.skipIf(gitBinary === null)(
-    "namespaces worktrees per codebase when a thread switches repos and cleans all of them on delete",
+    "keeps a thread in its worktree, and cleans every worktree of an older thread that switched repos",
     () =>
       Effect.gen(function* () {
         const repoA = makeGitRepo("repo-a");
@@ -659,7 +752,6 @@ describe("Studio service: worktree threads end to end", () => {
           const attachedA = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
             rootPath: repoA,
-            defaultMode: "worktree",
             trustConfirmed: true,
           });
           nextPick = repoB;
@@ -667,7 +759,6 @@ describe("Studio service: worktree threads end to end", () => {
           const attachedB = yield* studio.attachProjectCodebase({
             projectId: project.data.projectId,
             rootPath: repoB,
-            defaultMode: "worktree",
             trustConfirmed: true,
           });
           assert.isTrue(attachedA.ok && attachedB.ok);
@@ -709,13 +800,24 @@ describe("Studio service: worktree threads end to end", () => {
           // Leave an uncommitted change in Repo A before switching to Repo B.
           writeFileSync(path.join(worktreeA, "dirty-in-a.txt"), "unsaved work\n");
 
-          // Switch the same thread to Repo B and run again — must not collide with Repo A's worktree.
-          const switched = yield* studio.setChatExecutionTarget({
+          for (const target of [
+            { codebaseId: attachedB.data.codebaseId, executionMode: "worktree" as const },
+            { codebaseId: null, executionMode: "project_only" as const },
+          ]) {
+            const switched = yield* studio.setChatExecutionTarget({ chatId, ...target });
+            assert.isFalse(switched.ok);
+            if (!switched.ok) assert.include(switched.message, "Start a new thread");
+          }
+          assert.strictEqual((yield* store.getChat(scopeA, chatId))?.worktreePath, worktreeA);
+
+          // Zeke used to let a thread switch, leaving its first worktree behind.
+          runStudioSqlForTests(
+            harness.storageRoot,
+            scopeA,
+            "UPDATE chats SET codebase_id = ?, worktree_path = NULL, worktree_branch = NULL WHERE chat_id = ?",
+            attachedB.data.codebaseId,
             chatId,
-            codebaseId: attachedB.data.codebaseId,
-            executionMode: "worktree",
-          });
-          assert.isTrue(switched.ok);
+          );
 
           assert.isTrue(
             (yield* studio.startRun({

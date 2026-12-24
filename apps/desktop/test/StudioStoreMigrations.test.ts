@@ -755,7 +755,6 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               hasRemote: true,
               defaultBranch: "main",
               gitCommonDir: "/tmp/freefall/.git",
-              defaultMode: "worktree",
               sourceChatId: "legacy-chat",
             });
             assert.isNull(personal.projectId);

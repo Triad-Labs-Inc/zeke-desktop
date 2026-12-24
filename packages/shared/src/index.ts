@@ -1346,7 +1346,6 @@ export {
   studioExecutionModes,
   isStudioExecutionMode,
   studioCodebaseDefaultModes,
-  isStudioCodebaseDefaultMode,
   studioCodebaseSetupCommandMaxLength,
   transitionRunStatus,
   upsertStudioActivity,
