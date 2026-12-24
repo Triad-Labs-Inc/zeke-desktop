@@ -4,6 +4,7 @@ import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
 import { SearchInput } from "../ui/search-input.tsx";
+import { StudioSidebarScroll } from "./studio-sidebar-parts.tsx";
 
 /**
  * The sidebar's Settled drawer: threads put away with Settle, searchable
@@ -30,17 +31,17 @@ export function StudioSettledDrawer({
   }, [settledChats, query]);
 
   return (
-    <section aria-label="Settled threads" className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex flex-col gap-2 px-1">
+    <section aria-label="Settled threads" className="mt-3 flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex flex-col gap-2">
         <button
           type="button"
           onClick={actions.closeSettled}
-          className="flex h-6 items-center gap-1 self-start rounded-sm px-1 text-detail text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex h-6 items-center gap-1 self-start rounded-sm px-2 text-detail text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
           Active
         </button>
-        <h3 className="px-1 text-sm font-semibold text-sidebar-foreground">Settled</h3>
+        <h3 className="px-2.5 text-sm font-semibold text-sidebar-foreground">Settled</h3>
         <SearchInput
           label="Search settled threads"
           value={query}
@@ -49,56 +50,55 @@ export function StudioSettledDrawer({
         />
       </div>
       {settledChats === null && settledLoading ? (
-        <p className="flex items-center gap-2 px-2 py-2 text-detail text-muted-foreground">
+        <p className="flex items-center gap-2 px-2.5 py-2 text-detail text-muted-foreground">
           <Loader2Icon aria-hidden="true" className="size-3.5 animate-spin" />
           Loading…
         </p>
       ) : shown.length === 0 ? (
-        <p className="px-2 py-2 text-detail text-muted-foreground">
+        <p className="px-2.5 py-2 text-detail text-muted-foreground">
           {query.trim().length > 0
             ? "No settled threads match."
             : "Threads you settle rest here, out of the way."}
         </p>
       ) : (
-        <ul
-          aria-label="Settled threads"
-          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto [scrollbar-gutter:stable]"
-        >
-          {shown.map((chat) => {
-            const title = studioThreadTitle(chat);
-            return (
-              <li key={chat.chatId} className="flex items-center gap-1 rounded-sm px-2 py-1">
-                <span className="min-w-0 flex-1 truncate text-detail text-sidebar-foreground">
-                  {title}
-                </span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="px-1.5"
-                  disabled={busyAction}
-                  aria-label={`Reopen ${title}`}
-                  onClick={() => {
-                    void actions.reopenChat(chat.chatId);
-                  }}
-                >
-                  Reopen
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={busyAction}
-                  aria-label={`Delete ${title}`}
-                  className="px-1.5 text-muted-foreground hover:text-destructive"
-                  onClick={() => onDelete(chat.chatId, title)}
-                >
-                  Delete
-                </Button>
-              </li>
-            );
-          })}
-        </ul>
+        <StudioSidebarScroll>
+          <ul aria-label="Settled threads" className="flex flex-col gap-0.5">
+            {shown.map((chat) => {
+              const title = studioThreadTitle(chat);
+              return (
+                <li key={chat.chatId} className="flex h-9 shrink-0 items-center gap-1 pr-1 pl-2.5">
+                  <span className="min-w-0 flex-1 truncate text-sm text-sidebar-foreground">
+                    {title}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="px-1.5"
+                    disabled={busyAction}
+                    aria-label={`Reopen ${title}`}
+                    onClick={() => {
+                      void actions.reopenChat(chat.chatId);
+                    }}
+                  >
+                    Reopen
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={busyAction}
+                    aria-label={`Delete ${title}`}
+                    className="px-1.5 text-muted-foreground hover:text-destructive"
+                    onClick={() => onDelete(chat.chatId, title)}
+                  >
+                    Delete
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </StudioSidebarScroll>
       )}
     </section>
   );

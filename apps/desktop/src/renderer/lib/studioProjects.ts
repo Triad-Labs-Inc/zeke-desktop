@@ -109,20 +109,61 @@ const executionModeLabels: Readonly<Record<StudioExecutionMode, string>> = {
 export const studioExecutionModeLabel = (mode: StudioExecutionMode): string =>
   executionModeLabels[mode];
 
+/** A thread's quiet second line, and what it names. */
+export interface StudioThreadDetail {
+  readonly kind: "branch" | "place" | "model";
+  readonly text: string;
+  /** The shorter form that follows a word such as "Working": the repo, not its branch. */
+  readonly short: string;
+}
+
 /**
- * A thread's quiet sub-caption in a project with folders attached:
- * "zeke-desktop · worktree", or "Project only".
+ * The most telling thing known about a thread: the branch it works on, else
+ * where it works ("zeke-desktop · worktree"), else its model, else "Project
+ * only" in a project with folders. `null` when none is known. `codebases` are
+ * the folders it could work in.
  */
-export const studioThreadCodebaseCaption = (
-  chat: Pick<StudioChat, "codebaseId" | "executionMode">,
+export const studioThreadDetail = (
+  chat: Pick<StudioChat, "projectId" | "codebaseId" | "executionMode" | "worktreeBranch">,
   codebases: ReadonlyArray<StudioProjectCodebase>,
-): string => {
+  modelLabel: string | null,
+): StudioThreadDetail | null => {
   const codebase =
-    chat.codebaseId === null
+    chat.codebaseId === null || chat.executionMode === "project_only"
       ? undefined
       : codebases.find((entry) => entry.codebaseId === chat.codebaseId);
-  if (codebase === undefined || chat.executionMode === "project_only") {
-    return "Project only";
+  if (codebase !== undefined) {
+    return chat.executionMode === "worktree" && chat.worktreeBranch !== null
+      ? { kind: "branch", text: chat.worktreeBranch, short: codebase.name }
+      : {
+          kind: "place",
+          text: `${codebase.name} · ${chat.executionMode}`,
+          short: codebase.name,
+        };
   }
-  return `${codebase.name} · ${chat.executionMode}`;
+  if (modelLabel !== null) {
+    return { kind: "model", text: modelLabel, short: modelLabel };
+  }
+  return chat.projectId !== null && codebases.length > 0
+    ? { kind: "place", text: "Project only", short: "Project only" }
+    : null;
 };
+
+/**
+ * The threads a list shows before "Show N more": the first `limit`, and any
+ * further down that is open or needs the person or is at work, so none of
+ * those is ever out of sight.
+ */
+export const studioThreadsAtRest = (
+  threads: ReadonlyArray<StudioChatSummary>,
+  limit: number,
+  selectedChatId: string | null,
+): ReadonlyArray<StudioChatSummary> =>
+  threads.filter(
+    (summary, index) =>
+      index < limit ||
+      summary.chat.chatId === selectedChatId ||
+      summary.activeRunStatus !== null ||
+      summary.pendingApprovalCount > 0 ||
+      summary.hasInterruptedRun,
+  );

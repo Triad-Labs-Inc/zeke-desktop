@@ -51,26 +51,29 @@ export function StudioThreadCheckoutActions() {
   const hasFolder = executionMode !== "worktree" || branch !== null;
 
   return (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className="flex shrink-0 items-center gap-0.5">
       <StudioChangesHeaderPills />
+      <span aria-hidden="true" className="mx-1.5 h-4 w-px bg-input first:hidden last:hidden" />
       {branch !== null ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          title="Copy branch name"
+          title={`Copy branch name ${branch}`}
           aria-label={copied ? `Copied ${branch}` : `Copy branch name ${branch}`}
           onClick={() => {
             void copyToClipboard(branch, "Could not copy a branch name").then(setCopied);
           }}
-          className="max-w-56 rounded-full border border-border font-mono text-muted-foreground hover:text-foreground"
+          className="max-w-56 text-muted-foreground hover:text-foreground"
         >
           {copied ? (
             <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
           ) : (
             <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
           )}
-          <span className="truncate">{branch}</span>
+          <span className="hidden truncate font-mono text-xs font-normal @[920px]/page-header:inline">
+            {branch}
+          </span>
         </Button>
       ) : null}
       {hasFolder ? (
@@ -78,19 +81,20 @@ export function StudioThreadCheckoutActions() {
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="icon-sm"
+            aria-label="Open in Terminal"
+            title="Open in Terminal"
             onClick={() => {
               void actions.openChatInTerminal(chatId);
             }}
             className="text-muted-foreground hover:text-foreground"
           >
-            <SquareTerminalIcon aria-hidden="true" className="size-3.5" />
-            Open in Terminal
+            <SquareTerminalIcon aria-hidden="true" />
           </Button>
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="icon-sm"
             aria-label="Open in editor"
             title="Open in editor"
             onClick={() => {
@@ -98,7 +102,7 @@ export function StudioThreadCheckoutActions() {
             }}
             className="text-muted-foreground hover:text-foreground"
           >
-            <CodeIcon aria-hidden="true" className="size-3.5" />
+            <CodeIcon aria-hidden="true" />
           </Button>
         </>
       ) : null}

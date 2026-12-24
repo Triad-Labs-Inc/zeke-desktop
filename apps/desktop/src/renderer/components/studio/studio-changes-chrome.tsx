@@ -14,12 +14,15 @@ import { StudioDiffCounts } from "./studio-diff-pane.tsx";
 
 /**
  * The quiet Git chrome of a coding thread: the header's changed-files and
- * Commit & PR pills, the bar above the message box, and the sidebar's
+ * Commit & PR buttons, the bar above the message box, and the sidebar's
  * `+X −Y`. Each reads only the few values it shows, so streaming text never
  * re-renders it, and none shows for a thread without a Git checkout.
  */
 
-/** `N changed files +X −Y` and `Commit & PR` (or `PR #N · Open`) in the thread header. */
+/**
+ * `N changed files +X −Y` and `Commit & PR` (or `PR #N · Open`) in the thread
+ * header; a narrow one keeps `+X −Y` and the icon, so neither covers the title.
+ */
 export function StudioChangesHeaderPills() {
   const chatId = useStudioStore(selectGitBackedChatId);
   const summary = useStudioStore((s) => changedSummaryOf(s, chatId));
@@ -71,9 +74,9 @@ export function StudioChangesHeaderPills() {
           size="sm"
           aria-label={`Review ${changedFilesLabel(summary)}, ${summary.totalAdditions} added and ${summary.totalDeletions} removed lines`}
           onClick={() => actions.openDiffPane(chatId)}
-          className="gap-2 rounded-full border border-border text-muted-foreground hover:text-foreground"
+          className="gap-2 text-muted-foreground hover:text-foreground"
         >
-          <span>{changedFilesLabel(summary)}</span>
+          <span className="hidden @[760px]/page-header:inline">{changedFilesLabel(summary)}</span>
           <StudioDiffCounts
             additions={summary.totalAdditions}
             deletions={summary.totalDeletions}
@@ -86,11 +89,13 @@ export function StudioChangesHeaderPills() {
           type="button"
           variant="ghost"
           size="sm"
+          aria-label={prLabel ?? "Commit & PR"}
+          title={prLabel ?? "Commit & PR"}
           onClick={() => actions.openPrPanel(chatId)}
-          className="rounded-full border border-border text-muted-foreground hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground"
         >
           <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
-          {prLabel ?? "Commit & PR"}
+          <span className="hidden @[700px]/page-header:inline">{prLabel ?? "Commit & PR"}</span>
         </Button>
       ) : null}
     </>

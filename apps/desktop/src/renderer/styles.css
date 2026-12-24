@@ -194,6 +194,12 @@
   --pill-danger: #b4412f1a;
   --pill-danger-foreground: #9a3424;
   /*
+   * An agent at work, in words and in its turning ring
+   * (studio-thread-row.tsx): a green quieter than --connected, 4.5:1 or
+   * more on the sidebar and on a selected row.
+   */
+  --working: #1f6a3f;
+  /*
    * Links in a message's text (message-text.tsx), and the message box's
    * focus ring at 65% (message-composer.tsx). #1d5fbf on white is about
    * 6.1:1, and still above 5:1 on the hover and thread bands.
@@ -375,6 +381,7 @@
   --pill-external-foreground: #7cb4f5;
   --pill-danger: #f0705c29;
   --pill-danger-foreground: #f6a598;
+  --working: #88c39c;
   /* #83b5f0 on #191816 is about 8.3:1. */
   --link: #83b5f0;
   /*
@@ -451,6 +458,7 @@
   --shadow-slide: var(--slide-shadow);
   --shadow-slide-selection: 0 0 0 1px var(--slide-selection-ring);
   --color-connected: var(--connected);
+  --color-working: var(--working);
   --color-pill-connected: var(--pill-connected);
   --color-pill-connected-foreground: var(--pill-connected-foreground);
   --color-pill-external: var(--pill-external);
