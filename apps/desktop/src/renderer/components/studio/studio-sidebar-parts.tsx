@@ -1,8 +1,14 @@
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
 import type { StudioChatSummary } from "../../../studioIpc.ts";
-import { studioThreadsAtRest } from "../../lib/studioProjects.ts";
+import {
+  type StudioNeedsYou,
+  studioNeedsYou,
+  studioNeedsYouWords,
+  studioThreadsAtRest,
+} from "../../lib/studioProjects.ts";
 import { cn } from "../../lib/utils.ts";
+import { Badge } from "../ui/badge.tsx";
 
 /**
  * What Studio's sidebar is built from. Its rows are roomier than Home's
@@ -39,6 +45,28 @@ export function StudioSidebarScroll({ children }: { readonly children: ReactNode
       </div>
     </div>
   );
+}
+
+/**
+ * The mark of a thread that waits on the person, or of a fold that hides
+ * some: how many approvals to answer, else a dot for one that was
+ * interrupted. For the eye only: say `studioNeedsYouWords` beside it.
+ */
+export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }) {
+  if (needs.approvals > 0) {
+    return (
+      <Badge variant="count" aria-hidden="true">
+        {needs.approvals}
+      </Badge>
+    );
+  }
+  return needs.interrupted > 0 ? (
+    <span
+      aria-hidden="true"
+      title="Interrupted — click to continue or retry"
+      className="size-1.5 shrink-0 rounded-full bg-clay"
+    />
+  ) : null;
 }
 
 /** The quiet label over a list, with how many it holds: "Threads · 7". */
@@ -111,14 +139,20 @@ export function StudioThreadList({
   );
 }
 
-/** A project, or the threads in none, as a fold of its threads in All projects. */
+/**
+ * A project, or the threads in none, as a fold of its threads in All
+ * projects. Folded, its heading says what the threads inside need from the
+ * person.
+ */
 export function StudioThreadGroup({
   name,
   threadsName,
   newThreadName,
   icon,
   note,
+  threads,
   open,
+  busy,
   onToggle,
   onOpen,
   onNewThread,
@@ -131,13 +165,18 @@ export function StudioThreadGroup({
   readonly newThreadName: string;
   readonly icon: ReactNode;
   readonly note: string;
+  readonly threads: ReadonlyArray<StudioChatSummary>;
   readonly open: boolean;
+  /** Studio is in the middle of an action: no new thread now. */
+  readonly busy: boolean;
   readonly onToggle: () => void;
   /** Goes to the project's home; a group without one is only a heading. */
   readonly onOpen?: () => void;
   readonly onNewThread: () => void;
   readonly children: ReactNode;
 }) {
+  const needs = studioNeedsYou(open ? [] : threads);
+  const needsWords = studioNeedsYouWords(needs);
   const heading = (
     <>
       {icon}
@@ -155,7 +194,7 @@ export function StudioThreadGroup({
         <button
           type="button"
           aria-expanded={open}
-          aria-label={`${open ? "Hide" : "Show"} ${threadsName}`}
+          aria-label={`${open ? "Hide" : "Show"} ${threadsName}${needsWords === null ? "" : `, ${needsWords}`}`}
           onClick={onToggle}
           className={iconButtonClass}
         >
@@ -171,6 +210,9 @@ export function StudioThreadGroup({
             {heading}
           </button>
         )}
+        <span className="flex shrink-0 empty:hidden @max-[230px]:mr-1">
+          <StudioNeedsYouMark needs={needs} />
+        </span>
         {/* In the narrowest sidebars the name needs this room more. */}
         <span className="shrink-0 px-1.5 text-xs text-muted-foreground tabular-nums @max-[230px]:hidden">
           {note}
@@ -179,8 +221,9 @@ export function StudioThreadGroup({
           type="button"
           aria-label={newThreadName}
           title={newThreadName}
+          disabled={busy}
           onClick={onNewThread}
-          className={iconButtonClass}
+          className={cn(iconButtonClass, "disabled:pointer-events-none disabled:opacity-50")}
         >
           <PlusIcon aria-hidden="true" className="size-4" />
         </button>

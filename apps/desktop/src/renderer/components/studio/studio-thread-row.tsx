@@ -8,13 +8,13 @@ import { compactRelativeTime } from "../../lib/relativeTime.ts";
 import { studioTimeMs } from "../../lib/studioActivityBursts.ts";
 import {
   activeProjectIdOf,
+  studioNeedsYou,
   studioThreadDetail,
   studioThreadTitle,
 } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
-import { Badge } from "../ui/badge.tsx";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -26,7 +26,7 @@ import { StudioThreadDiffCounts } from "./studio-changes-chrome.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
-import { studioRowClass } from "./studio-sidebar-parts.tsx";
+import { StudioNeedsYouMark, studioRowClass } from "./studio-sidebar-parts.tsx";
 
 /**
  * How long a working thread has been at it. It reads the run from
@@ -61,23 +61,18 @@ const stateOf = (
   }
 };
 
-/** The slot before the title: approvals to answer, else at work, else interrupted. */
+/** The slot before the title: what needs the person (`StudioNeedsYouMark`), else at work. */
 function StudioThreadStatus({ summary }: { readonly summary: StudioChatSummary }) {
   return (
     <span aria-hidden="true" className="flex w-3.5 shrink-0 items-center justify-center">
-      {summary.pendingApprovalCount > 0 ? (
-        <Badge variant="count">{summary.pendingApprovalCount}</Badge>
-      ) : summary.activeRunStatus !== null ? (
+      {summary.pendingApprovalCount === 0 && summary.activeRunStatus !== null ? (
         <LoaderCircleIcon
           data-studio-thread-working=""
           className="size-3.5 animate-spin text-working motion-reduce:animate-none"
         />
-      ) : summary.hasInterruptedRun ? (
-        <span
-          title="Interrupted — click to continue or retry"
-          className="size-1.5 rounded-full bg-clay"
-        />
-      ) : null}
+      ) : (
+        <StudioNeedsYouMark needs={studioNeedsYou([summary])} />
+      )}
     </span>
   );
 }
@@ -147,22 +142,51 @@ export function StudioThreadRow({
       </>
     );
 
+  const titleClass = cn("text-sm tracking-[-0.015em]", selected && "font-semibold");
+  const secondLine = oneLine ? null : (
+    <span className="flex min-w-0 items-center gap-2 text-xs">
+      <span
+        id={detailId}
+        aria-hidden="true"
+        className="flex min-w-0 flex-1 items-center text-muted-foreground"
+      >
+        {state === null ? null : (
+          <span className={cn("shrink-0", state.className)}>{state.words}</span>
+        )}
+        {state !== null && detail !== null ? (
+          <span className="shrink-0 whitespace-pre"> · </span>
+        ) : null}
+        {detailWords}
+      </span>
+      <StudioThreadDiffCounts chatId={chat.chatId} />
+    </span>
+  );
+
   if (renaming) {
     return (
-      // The field's text sits where the title was: past its own border and padding.
-      <li className="flex h-14 flex-col justify-center pr-1 pl-[23px]">
-        <StudioInlineTitleInput
-          initial={title}
-          label={`Rename ${title}`}
-          className="shrink-0 text-sm"
-          onCommit={(next) => actions.renameChat(chat.chatId, next)}
-          onDone={() => setRenaming(false)}
-        />
-        {detail === null ? null : (
-          <span className="-mt-0.5 flex min-w-0 items-center pl-[9px] text-xs text-muted-foreground">
-            {detailWords}
-          </span>
+      <li
+        className={cn(
+          "flex h-14 items-center gap-2 rounded-lg px-2.5",
+          selected && "bg-sidebar-accent",
         )}
+      >
+        <StudioThreadStatus summary={summary} />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {/* The title's own line: the field's edge and ring stay clear of the line below. */}
+          <span className="flex h-5 items-center">
+            <StudioInlineTitleInput
+              initial={title}
+              label={`Rename ${title}`}
+              className={cn(
+                "-mr-1 -ml-[9px] h-6 w-auto flex-1 focus-visible:ring-1 focus-visible:ring-inset",
+                titleClass,
+              )}
+              onCommit={(next) => actions.renameChat(chat.chatId, next)}
+              onDone={() => setRenaming(false)}
+            />
+          </span>
+          {secondLine}
+        </span>
       </li>
     );
   }
@@ -187,9 +211,7 @@ export function StudioThreadRow({
         <StudioThreadStatus summary={summary} />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
-            <span className={cn("min-w-0 flex-1 truncate", selected && "font-semibold")}>
-              {title}
-            </span>
+            <span className={cn("min-w-0 flex-1 truncate", titleClass)}>{title}</span>
             {summary.pendingApprovalCount > 0 ? (
               <span className="sr-only">
                 ,{" "}
@@ -216,24 +238,7 @@ export function StudioThreadRow({
               ) : null}
             </span>
           </span>
-          {oneLine ? null : (
-            <span className="flex min-w-0 items-center gap-2 text-xs">
-              <span
-                id={detailId}
-                aria-hidden="true"
-                className="flex min-w-0 flex-1 items-center text-muted-foreground"
-              >
-                {state === null ? null : (
-                  <span className={cn("shrink-0", state.className)}>{state.words}</span>
-                )}
-                {state !== null && detail !== null ? (
-                  <span className="shrink-0 whitespace-pre"> · </span>
-                ) : null}
-                {detailWords}
-              </span>
-              <StudioThreadDiffCounts chatId={chat.chatId} />
-            </span>
-          )}
+          {secondLine}
         </span>
       </button>
       <RowMenu

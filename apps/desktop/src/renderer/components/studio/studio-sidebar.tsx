@@ -11,7 +11,7 @@ import {
   PlusIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { StudioChatSummary } from "../../../studioIpc.ts";
 import { modelLabelFor } from "../../lib/studioModels.ts";
 import {
@@ -136,6 +136,7 @@ export function StudioSidebar({
   const sidebarPane = useStudioStore((s) => s.sidebarPane);
   const sidebarMode = useStudioStore((s) => s.sidebarMode);
   const archivedChatCount = useStudioStore((s) => s.archivedChatCount);
+  const settledChats = useStudioStore((s) => s.settledChats);
   const activeView = useStudioStore((s) => s.activeView);
   const capabilities = useStudioStore((s) => s.capabilities);
   const previewFileId = useStudioStore((s) => s.previewTarget?.fileId ?? null);
@@ -194,6 +195,21 @@ export function StudioSidebar({
     }
     return labels;
   }, [chats, capabilities]);
+  // The window knows how many threads are settled, not in which project: with
+  // one chosen, its own count comes from the list, read again whenever the
+  // total changes.
+  const selectedId = selectedProject?.projectId ?? null;
+  const settledCount =
+    selectedId === null
+      ? archivedChatCount
+      : archivedChatCount === 0
+        ? 0
+        : (settledChats?.filter((chat) => chat.projectId === selectedId).length ?? null);
+  useEffect(() => {
+    if (selectedId !== null && archivedChatCount > 0) {
+      void actions.refreshSettled();
+    }
+  }, [actions, selectedId, archivedChatCount]);
   const looseThreads = useMemo(() => studioThreadsIn(chats, null, projects), [chats, projects]);
 
   const askDelete = (chatId: string, title: string) => {
@@ -206,8 +222,20 @@ export function StudioSidebar({
     actions.startNewChat(projectId);
   };
 
-  const threadList = (rows: ReadonlyArray<StudioChatSummary>, label: string, limit: number) => (
-    <StudioThreadList threads={rows} label={label} limit={limit} selectedChatId={selectedChatId}>
+  // Keyed by what it lists, so one project's "Show N more" never carries over to the next.
+  const threadList = (
+    key: string,
+    rows: ReadonlyArray<StudioChatSummary>,
+    label: string,
+    limit: number,
+  ) => (
+    <StudioThreadList
+      key={key}
+      threads={rows}
+      label={label}
+      limit={limit}
+      selectedChatId={selectedChatId}
+    >
       {(summary) => {
         const { chatId, projectId, lastTarget } = summary.chat;
         return (
@@ -274,7 +302,9 @@ export function StudioSidebar({
             newThreadName={`New thread in ${project.name}`}
             icon={<StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />}
             note={repos === undefined ? String(rows.length) : studioRepoCountLabel(repos.length)}
+            threads={rows}
             open={!collapsed.has(project.projectId)}
+            busy={busyAction}
             onToggle={() => toggleGroup(project.projectId)}
             onOpen={() => {
               pages?.closeSearch();
@@ -283,7 +313,7 @@ export function StudioSidebar({
             onNewThread={() => newThread(project.projectId)}
           >
             {rows.length > 0 ? (
-              threadList(rows, `${project.name} threads`, groupThreadLimit)
+              threadList(project.projectId, rows, `${project.name} threads`, groupThreadLimit)
             ) : (
               <p className="pt-0.5 pb-2 pl-8 text-xs text-muted-foreground">No threads yet</p>
             )}
@@ -293,7 +323,7 @@ export function StudioSidebar({
       {looseThreads.length === 0 ? null : projects.length === 0 ? (
         <div>
           <StudioSectionHeading title="Recent" count={looseThreads.length} />
-          {threadList(looseThreads, looseThreadsLabel, projectThreadLimit)}
+          {threadList(quickThreadsKey, looseThreads, looseThreadsLabel, projectThreadLimit)}
         </div>
       ) : (
         <StudioThreadGroup
@@ -307,11 +337,13 @@ export function StudioSidebar({
             />
           }
           note={String(looseThreads.length)}
+          threads={looseThreads}
           open={!collapsed.has(quickThreadsKey)}
+          busy={busyAction}
           onToggle={() => toggleGroup(quickThreadsKey)}
           onNewThread={() => newThread(null)}
         >
-          {threadList(looseThreads, looseThreadsLabel, groupThreadLimit)}
+          {threadList(quickThreadsKey, looseThreads, looseThreadsLabel, groupThreadLimit)}
         </StudioThreadGroup>
       )}
       {newProjectButton}
@@ -330,7 +362,7 @@ export function StudioSidebar({
             note={repoCount > 0 ? `${studioRepoCountLabel(repoCount)} linked` : undefined}
           />
           {rows.length > 0 ? (
-            threadList(rows, `${project.name} threads`, projectThreadLimit)
+            threadList(project.projectId, rows, `${project.name} threads`, projectThreadLimit)
           ) : (
             <p className="px-2.5 py-1 text-detail text-muted-foreground">
               No threads yet. Start one with New thread.
@@ -397,7 +429,7 @@ export function StudioSidebar({
   return (
     <div className="flex min-h-0 flex-1 flex-col px-1">
       <div className="mb-3.5 flex h-7 shrink-0 items-center gap-1 pl-2.5">
-        <h2 className="min-w-0 flex-1 truncate text-xl font-semibold tracking-tight text-sidebar-foreground">
+        <h2 className="min-w-0 flex-1 truncate text-xl font-semibold tracking-[-0.015em] text-sidebar-foreground">
           Studio
         </h2>
         <Button
@@ -426,7 +458,7 @@ export function StudioSidebar({
       />
 
       {sidebarMode === "settled" ? (
-        <StudioSettledDrawer onDelete={askDelete} />
+        <StudioSettledDrawer project={selectedProject} onDelete={askDelete} />
       ) : (
         <>
           {selectedProject === undefined ? null : (
@@ -510,7 +542,8 @@ export function StudioSidebar({
         </>
       )}
 
-      <div className="shrink-0 border-t border-border pt-1.5">
+      {/* A 52-pixel strip that ends at the window's edge, in the column's own margin. */}
+      <div className="-mb-3.5 flex h-[52px] shrink-0 items-center border-t border-border">
         <button
           type="button"
           aria-current={sidebarMode === "settled" ? "page" : undefined}
@@ -524,8 +557,10 @@ export function StudioSidebar({
           className={cn(studioNavRowClass, "px-2.5 text-muted-foreground")}
         >
           <ArchiveIcon aria-hidden="true" />
-          <span className="min-w-0 flex-1 truncate">Settled</span>
-          <span className="shrink-0 text-xs tabular-nums">{archivedChatCount}</span>
+          <span className="min-w-0 flex-1 truncate">
+            {selectedProject === undefined ? "Settled" : `Settled in ${selectedProject.name}`}
+          </span>
+          <span className="shrink-0 text-xs tabular-nums">{settledCount}</span>
           <ChevronRightIcon aria-hidden="true" className="size-3.5!" />
         </button>
       </div>

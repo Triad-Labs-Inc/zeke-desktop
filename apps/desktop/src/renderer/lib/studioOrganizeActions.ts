@@ -32,6 +32,7 @@ type OrganizeActionKeys =
   | "openProjectHome"
   | "setSidebarPane"
   | "openSettled"
+  | "refreshSettled"
   | "closeSettled"
   | "createProject"
   | "updateProject"
@@ -106,6 +107,10 @@ export const createStudioOrganizeActions = (
   const { getApi, get, set, runScopedAction, syncMainVisibility } = deps;
   let settledRequestSeq = 0;
 
+  /** The list also loads behind the sidebar, for its count: a failure is told only in the drawer. */
+  const settledError = (message: string): Partial<StudioStoreSlice> =>
+    get().sidebarMode === "settled" ? { actionError: message } : {};
+
   const loadSettled = async (): Promise<void> => {
     const api = getApi();
     const state = get();
@@ -123,11 +128,11 @@ export const createStudioOrganizeActions = (
       set(
         answer.ok
           ? { settledChats: answer.data, settledLoading: false }
-          : { settledLoading: false, actionError: answer.message },
+          : { settledLoading: false, ...settledError(answer.message) },
       );
     } catch {
       if (get().scopeGeneration === gen && seq === settledRequestSeq) {
-        set({ settledLoading: false, actionError: "Could not load settled threads." });
+        set({ settledLoading: false, ...settledError("Could not load settled threads.") });
       }
     }
   };
@@ -194,6 +199,8 @@ export const createStudioOrganizeActions = (
       set({ sidebarMode: "settled" });
       await loadSettled();
     },
+
+    refreshSettled: loadSettled,
 
     closeSettled: () => {
       set({ sidebarMode: "active" });

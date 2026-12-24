@@ -1,3 +1,4 @@
+import type { StudioProject } from "@zeke/shared";
 import { ArrowLeftIcon, Loader2Icon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
@@ -8,27 +9,32 @@ import { StudioSidebarScroll } from "./studio-sidebar-parts.tsx";
 
 /**
  * The sidebar's Settled drawer: threads put away with Settle, searchable
- * by title, each with Reopen and Delete. Delete asks first, as from the
+ * by title and only `project`'s when the sidebar is narrowed to one, each with Reopen and Delete. Delete asks first, as from the
  * thread's own menu (`onDelete`).
  */
 export function StudioSettledDrawer({
+  project,
   onDelete,
 }: {
+  readonly project: StudioProject | undefined;
   readonly onDelete: (chatId: string, title: string) => void;
 }) {
   const settledChats = useStudioStore((s) => s.settledChats);
   const settledLoading = useStudioStore((s) => s.settledLoading);
   const busyAction = useStudioStore((s) => s.busyAction);
   const actions = useStudioStore((s) => s.actions);
+  const projectId = project?.projectId ?? null;
   const [query, setQuery] = useState("");
 
   const shown = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
-    const all = settledChats ?? [];
+    const all = (settledChats ?? []).filter(
+      (chat) => projectId === null || chat.projectId === projectId,
+    );
     return needle.length === 0
       ? all
       : all.filter((chat) => studioThreadTitle(chat).toLocaleLowerCase().includes(needle));
-  }, [settledChats, query]);
+  }, [settledChats, projectId, query]);
 
   return (
     <section aria-label="Settled threads" className="mt-3 flex min-h-0 flex-1 flex-col gap-2">
@@ -41,7 +47,9 @@ export function StudioSettledDrawer({
           <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
           Active
         </button>
-        <h3 className="px-2.5 text-sm font-semibold text-sidebar-foreground">Settled</h3>
+        <h3 className="truncate px-2.5 text-sm font-semibold text-sidebar-foreground">
+          {project === undefined ? "Settled" : `Settled in ${project.name}`}
+        </h3>
         <SearchInput
           label="Search settled threads"
           value={query}

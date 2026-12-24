@@ -5,7 +5,8 @@ import { useStudioStore } from "../../lib/studioStore.ts";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 
-const headingClass = "flex min-w-0 items-center gap-1.5 text-heading font-semibold";
+const titleClass = "text-heading font-semibold tracking-[-0.015em]";
+const headingClass = `flex min-w-0 items-center gap-1.5 ${titleClass}`;
 
 /**
  * The Studio page's title. In a project it reads as a breadcrumb, the
@@ -51,7 +52,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
 
   if (activeView === "files" || activeView === "codebases") {
     return (
-      <h1 title={fallbackTitle} className="truncate text-heading font-semibold">
+      <h1 title={fallbackTitle} className={`truncate ${titleClass}`}>
         {fallbackTitle}
       </h1>
     );
@@ -63,7 +64,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
         type="button"
         onClick={() => actions.openProjectHome(projectId)}
         // Gives way before the thread's own title does, down to a few letters.
-        className="-ml-1 h-6 max-w-64 min-w-10 shrink-[3] truncate rounded-sm px-1 text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        className="-ml-1 h-6 max-w-64 min-w-10 shrink-[3] truncate rounded-sm px-1 text-sm font-medium tracking-normal text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
         {projectName}
       </button>
@@ -103,7 +104,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
         <StudioInlineTitleInput
           initial={chatTitle}
           label={`Rename ${chatTitle}`}
-          className="w-96 font-sans text-heading font-semibold"
+          className={`w-96 font-sans ${titleClass}`}
           onCommit={(next) => actions.renameChat(selectedChatId, next)}
           onDone={() => setRenamingChatId(null)}
         />

@@ -203,7 +203,7 @@ export interface StudioStoreState {
   readonly selectedProjectId: string | null;
   readonly sidebarPane: StudioSidebarPane;
   readonly sidebarMode: StudioSidebarMode;
-  /** Settled (archived) threads, loaded when the drawer opens; `null` before that. */
+  /** Settled (archived) threads, loaded for the drawer or a project's count; `null` before that. */
   readonly settledChats: ReadonlyArray<StudioChat> | null;
   readonly settledLoading: boolean;
   /** The project a new thread starts in when its first message is sent. */
@@ -455,6 +455,8 @@ export interface StudioStoreActions {
   readonly openProjectHome: (projectId: string) => void;
   readonly setSidebarPane: (pane: StudioSidebarPane) => void;
   readonly openSettled: () => Promise<void>;
+  /** Reads the settled threads again without opening their drawer, for one project's count. */
+  readonly refreshSettled: () => Promise<void>;
   readonly closeSettled: () => void;
   readonly createProject: (input: {
     readonly name: string;

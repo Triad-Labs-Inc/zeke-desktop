@@ -5,6 +5,7 @@ import type {
   StudioProject,
   StudioProjectCodebase,
 } from "@zeke/shared";
+import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import type { StudioChatSummary } from "../../studioIpc.ts";
 
 /**
@@ -147,6 +148,43 @@ export const studioThreadDetail = (
   return chat.projectId !== null && codebases.length > 0
     ? { kind: "place", text: "Project only", short: "Project only" }
     : null;
+};
+
+/** How much in some threads waits on the person. */
+export interface StudioNeedsYou {
+  /** Approvals to answer, over all of them. */
+  readonly approvals: number;
+  /** Threads that were cut off, at rest until the person continues or retries. */
+  readonly interrupted: number;
+}
+
+/**
+ * What `threads` need from the person: for one row, or for whatever hides
+ * several (a folded group). It must show wherever they do not.
+ */
+export const studioNeedsYou = (threads: ReadonlyArray<StudioChatSummary>): StudioNeedsYou => {
+  let approvals = 0;
+  let interrupted = 0;
+  for (const summary of threads) {
+    approvals += summary.pendingApprovalCount;
+    if (summary.activeRunStatus === null && summary.hasInterruptedRun) {
+      interrupted += 1;
+    }
+  }
+  return { approvals, interrupted };
+};
+
+/** `needs` in words, for a screen reader: "2 pending approvals, 1 interrupted thread"; `null` for nothing. */
+export const studioNeedsYouWords = ({ approvals, interrupted }: StudioNeedsYou): string | null => {
+  const parts = [
+    ...(approvals > 0
+      ? [unreadCountWords(approvals, "pending approval", "pending approvals")]
+      : []),
+    ...(interrupted > 0
+      ? [unreadCountWords(interrupted, "interrupted thread", "interrupted threads")]
+      : []),
+  ];
+  return parts.length > 0 ? parts.join(", ") : null;
 };
 
 /**
