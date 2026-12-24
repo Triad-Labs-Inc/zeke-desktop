@@ -337,7 +337,7 @@ export function XlsxViewer({
                   : isFrozenRow
                     ? "bg-muted/40 font-medium"
                     : "bg-background",
-                isFrozenCol && !isFrozenRow && !isUncached ? "bg-card" : "",
+                isFrozenCol && !isFrozenRow && !isUncached ? "bg-background" : "",
                 isFrozenRow && isFrozenCol
                   ? "sticky z-30"
                   : isFrozenRow
@@ -377,7 +377,7 @@ export function XlsxViewer({
       {/* Read-only formula bar */}
       <div
         aria-label="Formula bar"
-        className="flex items-center gap-2 border-b border-border bg-card px-3 py-1.5 text-xs"
+        className="flex items-center gap-2 border-b border-border bg-background px-3 py-1.5 text-xs"
       >
         <span className="min-w-[44px] rounded border border-border bg-muted/40 px-1.5 py-0.5 text-center tabular-nums text-xs font-medium text-foreground">
           {activeCellRef}
@@ -534,7 +534,7 @@ export function XlsxViewer({
       <div
         role="tablist"
         aria-label="Worksheets"
-        className="flex items-center gap-1 overflow-x-auto border-t border-border bg-card px-2 py-1.5"
+        className="flex items-center gap-1 overflow-x-auto border-t border-border bg-background px-2 py-1.5"
       >
         {state.workbook.sheets.map((sheet, idx) => {
           const active = idx === sheetIndex;

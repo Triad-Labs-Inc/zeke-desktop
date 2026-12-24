@@ -696,8 +696,8 @@ export function StudioModelPicker({
             aria-keyshortcuts={shortcutHint.ariaKeyshortcuts}
             data-fast-mode={fastModeActive ? "true" : "false"}
             className={cn(
-              "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-detail font-medium text-foreground transition-colors",
-              "hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-quiet-button px-2.5 text-detail font-medium text-foreground transition-colors",
+              "hover:bg-muted dark:hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               "disabled:pointer-events-none disabled:opacity-50",
             )}
           />

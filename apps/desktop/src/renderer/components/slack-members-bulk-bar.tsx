@@ -77,7 +77,7 @@ export function SlackMembersBulkBar({
               <SelectTrigger
                 id={roleId}
                 aria-label="Role for selected Slack members"
-                className="min-w-[104px] bg-background"
+                className="min-w-[104px]"
               >
                 <SelectValue placeholder="Mixed" />
               </SelectTrigger>

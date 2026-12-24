@@ -53,9 +53,9 @@ export function DocHistoryPanel({
   return (
     <aside
       aria-label="History"
-      className="flex w-[332px] shrink-0 flex-col border-l border-border bg-background"
+      className="flex w-[332px] shrink-0 flex-col border-l border-pane-border bg-background"
     >
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3">
         <h2 className="px-1 text-sm font-semibold text-foreground">History</h2>
         <Button
           variant="ghost"

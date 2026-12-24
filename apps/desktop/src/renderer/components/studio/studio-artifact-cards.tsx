@@ -45,7 +45,7 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
         data-studio-artifact-summary=""
         aria-label={`${live.length} files created — View in panel`}
         onClick={onOpenFilesPanel}
-        className="group/artifact flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring"
+        className="group/artifact flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/40 dark:hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
       >
         <span
           aria-hidden="true"
@@ -84,7 +84,7 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
               data-studio-artifact-card=""
               aria-label={`Open ${title}`}
               onClick={() => onOpen(file.fileId)}
-              className="group/artifact flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring"
+              className="group/artifact flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/40 dark:hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring"
             >
               <StudioFileKindTile kind={kind} />
               <span className="flex min-w-0 flex-1 flex-col">

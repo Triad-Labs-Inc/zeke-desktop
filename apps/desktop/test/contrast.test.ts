@@ -17,7 +17,7 @@ const read = (file: string) =>
 
 type Rgb = readonly [number, number, number];
 
-type Selector = ":root" | ".dark";
+type Selector = ":root" | ".dark" | ".dark .bg-popover";
 
 /** A stylesheet's first block with that selector. */
 const blockOf = (css: string, selector: Selector): string => {
@@ -52,6 +52,8 @@ const dark = new Map([...light, ...darkOnly]);
 for (const name of darkNotHex) {
   dark.delete(name);
 }
+/** The dark theme inside a menu or a dialog, where a few tokens step up with the surface. */
+const darkPopover = new Map([...dark, ...hexTokens(styles, ".dark .bg-popover")]);
 
 const channels = (hex: string): Rgb => {
   const at = (index: number) => Number.parseInt(hex.slice(index, index + 2), 16);
@@ -99,12 +101,21 @@ describe.each([
     return contrast(over(token(ink), ground), ground);
   };
 
-  it.each(["background", "sidebar", "popover", "muted", "accent", "sidebar-accent"])(
-    "keeps muted text at 4.5:1 on --%s",
-    (surface) => {
-      expect(ratio("muted-foreground", surface)).toBeGreaterThanOrEqual(4.5);
-    },
-  );
+  it.each([
+    "background",
+    "card",
+    "sidebar",
+    "rail",
+    "popover",
+    "muted",
+    "accent",
+    "sidebar-accent",
+    "quiet-button",
+    "inset",
+    "inset-chosen",
+  ])("keeps muted text at 4.5:1 on --%s", (surface) => {
+    expect(ratio("muted-foreground", surface)).toBeGreaterThanOrEqual(4.5);
+  });
 
   it("keeps a message's details at 4.5:1 at rest, under the pointer and on the band", () => {
     expect(ratio("message-meta", "background")).toBeGreaterThanOrEqual(4.5);
@@ -116,6 +127,7 @@ describe.each([
 
   it.each([
     "background",
+    "card",
     "sidebar",
     "popover",
     "muted",
@@ -126,7 +138,7 @@ describe.each([
     expect(ratio("control-border", surface)).toBeGreaterThanOrEqual(3);
   });
 
-  it.each(["background", "sidebar", "message-hover", "accent"])(
+  it.each(["background", "card", "sidebar", "message-hover", "accent"])(
     "keeps small clay words at 4.5:1 on --%s",
     (surface) => {
       expect(ratio("mention", surface)).toBeGreaterThanOrEqual(4.5);
@@ -181,15 +193,60 @@ describe.each([
     expect(ratio("mention-solid-foreground", "mention-solid")).toBeGreaterThanOrEqual(least);
   });
 
-  it("shows a hover on the page, the sidebar and a muted control", () => {
-    for (const surface of ["background", "sidebar", "muted"]) {
+  it("shows a hover on the page, a card, the sidebar, a muted control and a quiet button", () => {
+    for (const surface of ["background", "card", "sidebar", "muted", "quiet-button"]) {
       expect(ratio("accent", surface)).toBeGreaterThan(1.05);
     }
   });
 });
 
-it("lifts dark menus and dialogs off the page", () => {
-  expect(dark.get("popover")).not.toBe(dark.get("background"));
+describe("the dark theme's surfaces", () => {
+  const hex = (tokens: ReadonlyMap<string, string>, name: string): Rgb => {
+    const value = tokens.get(name);
+    if (value === undefined) {
+      throw new Error(`--${name} has no hex value`);
+    }
+    return channels(value);
+  };
+
+  it.each([
+    ["background", "card"],
+    ["background", "sidebar"],
+    ["rail", "sidebar"],
+    ["card", "popover"],
+    ["card", "quiet-button"],
+    ["inset", "card"],
+    ["inset", "inset-chosen"],
+  ] as const)("raises what sits on --%s: --%s is lighter", (under, raised) => {
+    const [below, above] = [hex(dark, under), hex(dark, raised)];
+    expect(luminance(above)).toBeGreaterThan(luminance(below));
+    expect(contrast(above, below)).toBeGreaterThan(1.04);
+  });
+
+  it.each([
+    ["border", "background"],
+    ["border", "card"],
+    ["pane-border", "background"],
+    ["sidebar-border", "sidebar"],
+    ["sidebar-border", "rail"],
+    ["input", "card"],
+    ["input", "quiet-button"],
+    ["input", "inset"],
+  ] as const)("draws --%s so it shows on --%s", (line, surface) => {
+    expect(contrast(hex(dark, line), hex(dark, surface))).toBeGreaterThan(1.3);
+  });
+
+  it("keeps a menu's edge, muted fills, hover, text and controls apart from its surface", () => {
+    const popover = hex(darkPopover, "popover");
+    expect(contrast(hex(darkPopover, "border"), popover)).toBeGreaterThan(1.3);
+    for (const name of ["muted", "secondary", "accent"]) {
+      const fill = hex(darkPopover, name);
+      expect(contrast(fill, popover)).toBeGreaterThan(1.05);
+      expect(contrast(hex(darkPopover, "muted-foreground"), fill)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(hex(darkPopover, "control-border"), fill)).toBeGreaterThanOrEqual(3);
+    }
+    expect(contrast(hex(darkPopover, "accent"), hex(darkPopover, "muted"))).toBeGreaterThan(1.05);
+  });
 });
 
 it("keeps white names at 4.5:1 on every presence flag", () => {

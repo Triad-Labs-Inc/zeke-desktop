@@ -17,7 +17,7 @@ function Textarea({ className, ...props }: TextareaProps) {
   return (
     <TextareaPrimitive
       className={cn(
-        "w-full min-w-0 resize-none rounded-sm border border-input bg-transparent px-2.5 py-1.5 text-sm text-foreground outline-none dark:bg-input/30",
+        "w-full min-w-0 resize-none rounded-sm border border-input bg-transparent px-2.5 py-1.5 text-sm text-foreground outline-none dark:bg-inset",
         "placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground",
         "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
         "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40",

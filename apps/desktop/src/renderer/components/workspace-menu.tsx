@@ -132,7 +132,7 @@ export function WorkspaceMenu({
           {unreadElsewhere ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute -top-[3px] -right-[3px] size-[9px] rounded-full border-2 border-sidebar bg-clay"
+              className="pointer-events-none absolute -top-[3px] -right-[3px] size-[9px] rounded-full border-2 border-rail bg-clay"
             />
           ) : null}
           <span
@@ -309,7 +309,7 @@ export function QuickCreateMenu({
                   variant="outline"
                   size="icon"
                   aria-label="Create or join"
-                  className="shrink-0 rounded-full bg-background text-muted-foreground"
+                  className="shrink-0 rounded-full text-muted-foreground"
                 />
               }
             />

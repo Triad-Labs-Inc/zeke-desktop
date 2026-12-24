@@ -243,7 +243,7 @@ export function StudioOnboarding({
                   onClick={() => toggle(provider)}
                   className={cn(
                     "flex flex-col items-start gap-1 rounded-xl border bg-card p-3 text-left transition-colors",
-                    "hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                    "hover:bg-muted/40 dark:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
                     checked ? "border-foreground/50" : "border-border",
                   )}
                 >
@@ -292,7 +292,7 @@ export function StudioOnboarding({
                         onClick={() => toggle(provider)}
                         className={cn(
                           "flex flex-col items-start gap-1 rounded-lg border bg-card p-2.5 text-left transition-colors",
-                          "hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                          "hover:bg-muted/40 dark:hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
                           checked ? "border-foreground/50" : "border-border",
                         )}
                       >

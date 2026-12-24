@@ -78,7 +78,7 @@ function FileStrip({
               "inline-flex h-7 shrink-0 items-center gap-2 rounded-full border px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-ring",
               selected
                 ? "border-border-strong bg-accent text-foreground"
-                : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
+                : "border-border bg-quiet-button text-muted-foreground hover:bg-accent hover:text-foreground",
             )}
           >
             <span className="max-w-48 truncate font-medium">{studioDiffFileName(file.path)}</span>
@@ -345,6 +345,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
         <div className="ml-auto flex items-center gap-1">
           <SegmentedControl<StudioDiffViewMode>
             aria-label="Diff layout"
+            className="dark:bg-muted"
             value={mode}
             onValueChange={(next) => {
               if (next === "unified" || next === "split") {

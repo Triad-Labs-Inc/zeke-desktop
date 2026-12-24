@@ -72,7 +72,7 @@ export function PausedBadge() {
     <span
       aria-hidden="true"
       data-paused-badge=""
-      className="absolute -top-0.5 -right-0.5 flex size-3.5 items-center justify-center rounded-full bg-sidebar text-muted-foreground ring-1 ring-border [&_svg]:size-2.5"
+      className="absolute -top-0.5 -right-0.5 flex size-3.5 items-center justify-center rounded-full bg-rail text-muted-foreground ring-1 ring-border [&_svg]:size-2.5"
     >
       <MoonIcon />
     </span>

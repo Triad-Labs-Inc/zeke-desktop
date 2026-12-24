@@ -27,7 +27,7 @@ function SegmentedControl<T extends string = string>({
   return (
     <SegmentedControlPrimitive<T>
       className={cn(
-        "grid auto-cols-fr grid-flow-col gap-0.5 rounded-lg bg-muted p-[3px]",
+        "grid auto-cols-fr grid-flow-col gap-0.5 rounded-lg bg-inset p-[3px]",
         className,
       )}
       {...props}
@@ -50,7 +50,7 @@ function SegmentedControlItem({ className, ...props }: SegmentedControlItemProps
         "inline-flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-detail font-medium whitespace-nowrap text-muted-foreground",
         "[&_svg]:pointer-events-none [&_svg]:size-[13px] [&_svg]:shrink-0",
         "hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-        "data-checked:bg-background data-checked:text-foreground data-checked:shadow-xs",
+        "data-checked:bg-inset-chosen data-checked:text-foreground data-checked:shadow-xs",
         "data-disabled:cursor-not-allowed data-disabled:opacity-50",
         className,
       )}

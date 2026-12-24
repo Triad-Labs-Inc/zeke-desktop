@@ -24,7 +24,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { WorkspaceAvatar, workspaceIconSrc } from "./workspace-avatar.tsx";
 
 const cardClass =
-  "flex w-full min-w-0 items-center gap-2 rounded-md border border-sidebar-border bg-background px-2.5 py-2 text-left";
+  "flex w-full min-w-0 items-center gap-2 rounded-md border border-sidebar-border bg-quiet-button px-2.5 py-2 text-left";
 
 /**
  * The selected workspace at the top of Settings' "Workspace settings":

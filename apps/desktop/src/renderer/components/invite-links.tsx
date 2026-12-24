@@ -69,7 +69,7 @@ export function InviteLinks({
   return (
     <section
       aria-labelledby={titleId}
-      className="flex flex-col gap-4 rounded-lg border border-border bg-background p-5"
+      className="flex flex-col gap-4 rounded-lg border border-border bg-card p-5"
     >
       <div className="flex flex-col gap-1">
         <h2 id={titleId} className="text-base font-semibold">

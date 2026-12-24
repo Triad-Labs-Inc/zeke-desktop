@@ -180,7 +180,7 @@ export function AccountMenu({
               <InitialAvatar userId={shown.id} name={shown.name} size="sm" />
             )}
             {updateBadge === null ? null : (
-              <UpdateDot className="absolute -right-px -bottom-px ring-2 ring-sidebar" />
+              <UpdateDot className="absolute -right-px -bottom-px ring-2 ring-rail" />
             )}
             {paused ? <PausedBadge /> : null}
           </TooltipTrigger>

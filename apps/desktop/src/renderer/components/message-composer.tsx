@@ -784,7 +784,7 @@ function ComposerBox({
         <div
           ref={setBox}
           className={cn(
-            "group/box flex flex-col rounded-lg border bg-background",
+            "group/box flex flex-col rounded-lg border bg-card",
             // The edit box has the strong border throughout, and no ring:
             // the band of the row it sits on already marks it.
             // A 2-pixel ring of the link blue at 65% while its text has the focus.

@@ -147,8 +147,8 @@ export function FileTileList({
  * A {@link FileCard}'s box, a 1px hairline border on the card colour (never
  * a coloured stripe): a file with a problem takes the destructive
  * outline; a card that is pressable and has none takes the strong border
- * and the sidebar's paper background while pointed at or focused from the
- * keyboard.
+ * and the sidebar's paper background (in dark, where that is the card's own
+ * colour, the muted one) while pointed at or focused from the keyboard.
  */
 const fileCardVariants = cva(
   "group/card relative flex h-14 w-[340px] max-w-full shrink-0 items-center gap-2.5 rounded-lg border bg-card pr-2.5 pl-3",
@@ -158,7 +158,7 @@ const fileCardVariants = cva(
         plain: "",
         problem: "border-destructive",
         pressable:
-          "hover:border-border-strong hover:bg-sidebar has-focus-visible:border-border-strong has-focus-visible:bg-sidebar",
+          "hover:border-border-strong hover:bg-sidebar has-focus-visible:border-border-strong has-focus-visible:bg-sidebar dark:hover:bg-muted dark:has-focus-visible:bg-muted",
       },
     },
     defaultVariants: { look: "plain" },

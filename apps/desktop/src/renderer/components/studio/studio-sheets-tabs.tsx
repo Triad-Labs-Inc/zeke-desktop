@@ -108,7 +108,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
   };
 
   return (
-    <div className="flex shrink-0 flex-col border-t border-border bg-card">
+    <div className="flex shrink-0 flex-col border-t border-border bg-background">
       {renameError !== null ? (
         <div
           role="alert"

@@ -15,8 +15,8 @@ Zeke Desktop aims for a calm, plain-language interface:
 
 - **shadcn token conventions:** `apps/desktop/src/renderer/theme.css` holds standard shadcn/Tailwind
   4 `:root`, `.dark`, and `@theme inline` tokens so themes exported from tweakcn paste cleanly.
-  Extra tokens (`--online`, `--away`, `--avatar-1`..`--avatar-6`, `--thread-tint`,
-  `--border-strong`, `--control-border`, `--clay`) live in `styles.css` so theme pastes never
+  Extra tokens (such as `--online`, `--avatar-1`..`--avatar-6`, `--rail`, `--pane-border`,
+  `--quiet-button`, `--inset`, `--control-border`, `--clay`) live in `styles.css` so theme pastes never
   overwrite them. Always pick avatar tints deterministically via `lib/avatarTint.ts`. The mobile app
   copies the six tints into `apps/mobile/src/theme/tokens.ts` (its test reads `styles.css`) and
   shares the hash through `@zeke/shared/avatarTints`, so a teammate has one colour on both.
@@ -34,6 +34,13 @@ Zeke Desktop aims for a calm, plain-language interface:
   the design's own choice.
 - **`--control-border` is not `--input`:** an unchecked checkbox, radio or switch has only its edge to
   be found by, so it gets the darker token; darkening `--input` would outline every field.
+- **Dark surfaces are told apart by lightness; light ones are mostly white:** `--background`,
+  `--card`, `--popover` and `--quiet-button` are one colour in light, so a wrong pick shows only in
+  dark. A pane or a bar across it is `bg-background`, a box on it `bg-card`, anything floating
+  `bg-popover`, a secondary button `bg-quiet-button`. `.dark .bg-popover` steps the border, muted
+  and hover tokens up for what sits inside, so a floating surface must use that class. A see-through
+  hover (`hover:bg-accent/40`) replaces a card's fill and lets the page show, which hides it in dark:
+  give a card a solid `dark:hover:`.
 - **Smooth text in dark only:** `antialiased` thins Geist on a light page on macOS, so the window,
   `packages/doc-editor` and `packages/board-editor` each set it under their dark theme alone.
 - **Two button heights:** 28px (`sm`) and 32px (`default`), each with its own text size, so a call

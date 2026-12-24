@@ -124,7 +124,7 @@ export function ChannelBrowsePage({
 
   return (
     <main aria-labelledby={headingId} className="flex min-w-0 flex-1 flex-col bg-background">
-      <header className="flex h-12 shrink-0 items-center gap-3 border-b px-6">
+      <header className="flex h-12 shrink-0 items-center gap-3 border-b border-pane-border px-6">
         <h1
           ref={heading}
           id={headingId}
@@ -208,7 +208,7 @@ export function ChannelBrowsePage({
               ) : (
                 <ul
                   aria-label={`${directoryTabTitles[tab]} channels`}
-                  className="flex flex-col rounded-md border border-border"
+                  className="flex flex-col rounded-md border border-border bg-card"
                 >
                   {rows.map((channel) => (
                     <ChannelBrowseRow

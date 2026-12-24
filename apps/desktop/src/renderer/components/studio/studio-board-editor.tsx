@@ -286,7 +286,7 @@ export default function StudioBoardEditor({
         }
       }}
     >
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3.5">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <KindTile kind="whiteboard" size="header" />
           <div className="flex min-w-0 flex-1 flex-col">

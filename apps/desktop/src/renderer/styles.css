@@ -94,6 +94,26 @@
    */
   --border-strong: #c4c3bf;
   /*
+   * The line between panes and under a pane's header (page-header.tsx,
+   * side-drawer.tsx): in dark a step stronger than --border, which edges
+   * the cards inside a pane, and the same as --sidebar-border beside it.
+   */
+  --pane-border: #e9e9e7;
+  /* The rail at the window's left (rail.tsx): in dark, darker than the sidebar beside it. */
+  --rail: #f7f6f3;
+  /*
+   * A button that is not the main action (`outline` in components/ui/button.tsx):
+   * in dark it is lighter than the card it sits on.
+   */
+  --quiet-button: #ffffff;
+  /*
+   * What is cut into a surface: a segmented control's track, with its chosen
+   * part (components/ui/segmented-control.tsx), and in dark a field's fill
+   * (components/ui/input.tsx).
+   */
+  --inset: #f1f1ef;
+  --inset-chosen: #ffffff;
+  /*
    * The edge of a checkbox or a radio, and the track of a switch, while it
    * is off (components/ui): 3:1 or more on the page, the sidebar and a
    * hovered or selected row, where --input is a hairline too faint to find
@@ -237,8 +257,8 @@
   /*
    * Onboarding (onboarding-layout.tsx): the warm paper canvas the
    * sign-in, launcher and invite cards sit on, the crisp card itself and
-   * its hairline. Apart from --background and --card, which the dark
-   * theme gives one colour, so the card stands off the canvas in both.
+   * its hairline. Apart from --background and --card, which are one colour
+   * in light, so the card stands off the canvas in both.
    */
   --onboarding-canvas: #f7f6f3;
   --onboarding-surface: #ffffff;
@@ -306,6 +326,11 @@
   --avatar-6: #3f625f;
   --thread-tint: #3a3524;
   --border-strong: #4a4744;
+  --pane-border: #403e3b;
+  --rail: #1e1d1b;
+  --quiet-button: #2b2a28;
+  --inset: #1a1917;
+  --inset-chosen: #34312f;
   --control-border: #827e78;
   /* The same hue, lighter, so it stands out on the dark rail and page. */
   --clay: #d9785a;
@@ -354,7 +379,7 @@
   --pdf-stage: #191816;
   --onboarding-canvas: #191816;
   --onboarding-surface: #22211f;
-  --onboarding-border: #2e2c2a;
+  --onboarding-border: #373532;
   --diff-add: #4cc47e17;
   --diff-add-strong: #4cc47e2e;
   --diff-add-foreground: #6fd197;
@@ -362,6 +387,17 @@
   --diff-del-strong: #e08b6b2e;
   --diff-del-foreground: #f0a184;
   color-scheme: dark;
+}
+
+/*
+ * In dark a menu or a dialog (--popover) is lighter than a card, so what sits
+ * on it steps up with it: its edge and lines, its muted fills and its hover.
+ */
+.dark .bg-popover {
+  --border: #484642;
+  --secondary: #302e2b;
+  --muted: #302e2b;
+  --accent: #363330;
 }
 
 /*
@@ -445,6 +481,11 @@
   --color-avatar-6: var(--avatar-6);
   --color-thread-tint: var(--thread-tint);
   --color-border-strong: var(--border-strong);
+  --color-pane-border: var(--pane-border);
+  --color-rail: var(--rail);
+  --color-quiet-button: var(--quiet-button);
+  --color-inset: var(--inset);
+  --color-inset-chosen: var(--inset-chosen);
   --color-control-border: var(--control-border);
   --color-clay: var(--clay);
   --color-clay-foreground: var(--clay-foreground);

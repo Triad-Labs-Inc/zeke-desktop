@@ -29,7 +29,7 @@ export const StudioSheetsFormulaBar = memo(function StudioSheetsFormulaBar({
   onBlur,
 }: StudioSheetsFormulaBarProps) {
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-border bg-card px-2.5 py-1.5">
+    <div className="flex shrink-0 items-center gap-2 border-b border-border bg-background px-2.5 py-1.5">
       <span
         data-testid="sheets-selection-ref"
         className="min-w-16 rounded-sm border border-border bg-background px-1.5 py-0.5 text-center tabular-nums text-xs font-medium text-foreground"

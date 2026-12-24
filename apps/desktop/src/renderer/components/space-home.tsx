@@ -539,7 +539,7 @@ function EmptySpace({
             type="button"
             disabled={creating}
             onClick={onNewDoc}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+            className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
             <KindTile kind="doc" size="card" />
             <span className="text-sm font-semibold text-foreground">New doc</span>
@@ -551,7 +551,7 @@ function EmptySpace({
             type="button"
             disabled={creating}
             onClick={onNewSlides}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+            className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
             <KindTile kind="slides" size="card" />
             <span className="text-sm font-semibold text-foreground">New slides</span>
@@ -561,7 +561,7 @@ function EmptySpace({
             type="button"
             disabled={creating}
             onClick={onNewSheet}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+            className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
             <KindTile kind="sheets" size="card" />
             <span className="text-sm font-semibold text-foreground">New sheet</span>
@@ -573,7 +573,7 @@ function EmptySpace({
             type="button"
             disabled={creating}
             onClick={onNewWhiteboard}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+            className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
             <KindTile kind="whiteboard" size="card" />
             <span className="text-sm font-semibold text-foreground">New whiteboard</span>
