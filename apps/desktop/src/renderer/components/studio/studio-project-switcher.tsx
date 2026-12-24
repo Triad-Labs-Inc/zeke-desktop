@@ -48,7 +48,7 @@ export function StudioProjectSwitcher({
             type="button"
             aria-label={`Project: ${label}`}
             className={cn(
-              "flex h-10 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-lg border border-sidebar-border bg-quiet-button px-2 text-left text-sm text-sidebar-foreground hover:bg-accent",
+              "flex h-10 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-lg border border-input bg-quiet-button px-2 text-left text-sm text-sidebar-foreground hover:bg-quiet-button-hover",
               "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
             )}
           />
