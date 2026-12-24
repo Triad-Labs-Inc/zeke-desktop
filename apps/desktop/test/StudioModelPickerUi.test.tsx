@@ -255,6 +255,29 @@ const mountComposerWithRichCaps = async (
   return zeke;
 };
 
+const loadingChatOn = (model: string): StudioChat => ({
+  chatId: "chat-loading",
+  title: "Loading thread",
+  titleSource: "auto",
+  projectId: null,
+  codebaseId: null,
+  executionMode: "project_only",
+  worktreePath: null,
+  worktreeBranch: null,
+  status: "active",
+  workDir: "/tmp/studio/chat-loading/work",
+  draftText: "",
+  lastTarget: {
+    providerInstanceId: "codex:default",
+    provider: "codex",
+    model,
+    options: { permissionMode: "supervised" },
+  },
+  createdAt: now,
+  updatedAt: now,
+  deletedAt: null,
+});
+
 describe("StudioModelPicker 3-column UI & native options", () => {
   it("renders native 3-column options (all thinking levels, secondary options), says so when a model has none, and shows Standard | Fast ONLY for eligible models", async () => {
     const user = userEvent.setup();
@@ -1183,6 +1206,39 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       service_tier: "standard",
     });
     expect(store2.getState().selectedReasoningEffort).toBe("low");
+  });
+
+  it("keeps the current model picked again while a chat's page is still loading", async () => {
+    const loading = Promise.withResolvers<void>();
+    await mountComposerWithRichCaps([loadingChatOn("gpt-5.4")], {
+      getStudioChatPage: async () => {
+        await loading.promise;
+        return {
+          ok: true,
+          data: {
+            scope: scopeA,
+            chatId: "chat-loading",
+            chatRevision: 1,
+            chat: loadingChatOn("gpt-4.1-mini"),
+            messages: [],
+            runs: [],
+            approvals: [],
+            activities: {},
+            handoffReceipts: {},
+          },
+        };
+      },
+    });
+    const { actions } = studioStore.getState();
+    await act(async () => {
+      const opened = actions.selectChat("chat-loading");
+      expect(studioStore.getState().selectedModel).toBe("gpt-5.4");
+      actions.setModelSelection("codex", "gpt-5.4");
+      loading.resolve();
+      await opened;
+    });
+    expect(studioStore.getState().chatPages["chat-loading"]).toBeDefined();
+    expect(studioStore.getState().selectedModel).toBe("gpt-5.4");
   });
 
   it("supports legacy onSelectEffort callback when onSelectOption is omitted", async () => {

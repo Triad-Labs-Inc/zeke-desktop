@@ -542,8 +542,14 @@ export const createStudioStore = (
           state.selectedModel === model
         ) {
           // Picking the current model again keeps its options, which in a
-          // reopened chat can differ from the sticky ones.
-          set({ lastModels: rememberModel(provider, model) });
+          // reopened chat can differ from the sticky ones. It is still a pick, so
+          // a chat page or handoff preview in flight must not replace it.
+          handoffPreviewSeq += 1;
+          set({
+            lastModels: rememberModel(provider, model),
+            loadingHandoffPreview: false,
+            selectionEpoch: state.selectionEpoch + 1,
+          });
           return;
         }
         handoffPreviewSeq += 1;
