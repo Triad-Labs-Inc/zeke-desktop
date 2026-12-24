@@ -201,72 +201,71 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     expect(dotdotEscape.decision).toBe("prompt");
   });
 
-  it("allows reading staged attachments in inputsDir via positively verified read-only commands or under an OS sandbox, while failing closed for unrecognized/mutating commands", () => {
+  it("allows disposable inputsDir outside protectedRoots while hard-denying unsandboxed access to protectedRoots", () => {
     const ws = makeWorkspace();
     const externalCheckout = makeTempDir("zeke-shell-checkout-");
-    const inputsDir = ws.workDir; // `<studioRoot>/.../chats/chat-1/work`
+    const disposableInputsDir = makeTempDir("zeke-studio-inputs-");
+    const protectedInputsDir = ws.workDir; // `<studioRoot>/.../chats/chat-1/work`
     const siblingChat = path.join(ws.scopeDir, "chats", "chat-2", "work");
     mkdirSync(siblingChat, { recursive: true });
-    writeFileSync(path.join(inputsDir, "report.pdf"), "%PDF");
-    writeFileSync(path.join(inputsDir, "bundle.zip"), "PK");
+    writeFileSync(path.join(disposableInputsDir, "report.pdf"), "%PDF");
+    writeFileSync(path.join(disposableInputsDir, "bundle.zip"), "PK");
+    writeFileSync(path.join(protectedInputsDir, "report.pdf"), "%PDF");
+    writeFileSync(path.join(protectedInputsDir, "bundle.zip"), "PK");
 
-    // Positively verified read-only commands & safe copy-out into `workDir` prompt as `read_only_root`
-    // even when unsandboxed (e.g. `full_access` or OpenCode/Pi/Antigravity/Codex).
-    for (const readCmd of [
-      `unzip -l "${path.join(inputsDir, "bundle.zip")}"`,
-      `tar -tf "${path.join(inputsDir, "bundle.tar.gz")}"`,
-      `pdftotext "${path.join(inputsDir, "report.pdf")}" -`,
-      `pdftotext "${path.join(inputsDir, "report.pdf")}" - > summary.txt`,
-      `cp "${path.join(inputsDir, "report.pdf")}" ./report.pdf`,
-      `cat "${path.join(inputsDir, "report.pdf")}"`,
+    // Disposable per-run inputs outside `protectedRoots`: any normal command auto-allows in
+    // `full_access` and prompts via `mode_requires_approval` in narrower modes.
+    for (const cmd of [
+      `unzip -l "${path.join(disposableInputsDir, "bundle.zip")}"`,
+      `tar -tf "${path.join(disposableInputsDir, "bundle.tar.gz")}"`,
+      `pdftotext "${path.join(disposableInputsDir, "report.pdf")}" -`,
+      `python3 parse.py "${path.join(disposableInputsDir, "report.pdf")}"`,
+      `cat "${path.join(disposableInputsDir, "report.pdf")}"`,
     ]) {
-      const result = evaluateShellCommandPolicy({
-        toolCall: { title: "bash", rawInput: { command: readCmd } },
-        mode: "full_access",
-        workDir: externalCheckout,
-        inputsDir,
-        protectedRoots: ws.protectedRoots,
-        readOnlyRoots: ws.readOnlyRoots,
+      expect(
+        evaluateShellCommandPolicy({
+          toolCall: { title: "bash", rawInput: { command: cmd } },
+          mode: "full_access",
+          workDir: externalCheckout,
+          inputsDir: disposableInputsDir,
+          protectedRoots: ws.protectedRoots,
+          readOnlyRoots: ws.readOnlyRoots,
+        }),
+      ).toEqual({
+        decision: "allow",
+        commandText: cmd,
       });
-      expect(result).toEqual({
+
+      expect(
+        evaluateShellCommandPolicy({
+          toolCall: { title: "bash", rawInput: { command: cmd } },
+          mode: "supervised",
+          workDir: externalCheckout,
+          inputsDir: disposableInputsDir,
+          protectedRoots: ws.protectedRoots,
+          readOnlyRoots: ws.readOnlyRoots,
+        }),
+      ).toEqual({
         decision: "prompt",
-        reason: "read_only_root",
-        commandText: readCmd,
+        reason: "mode_requires_approval",
+        commandText: cmd,
       });
     }
 
-    // Sandboxed run (`sandboxEnforcesReadOnlyInputs: true`): unrecognized non-mutating commands
-    // (e.g. `python3 parse.py ...`) also prompt as `read_only_root` because Seatbelt enforces read-only.
-    const sandboxedPython = evaluateShellCommandPolicy({
-      toolCall: {
-        title: "bash",
-        rawInput: { command: `python3 parse.py "${path.join(inputsDir, "report.pdf")}"` },
-      },
-      mode: "supervised",
-      workDir: externalCheckout,
-      inputsDir,
-      sandboxEnforcesReadOnlyInputs: true,
-      protectedRoots: ws.protectedRoots,
-      readOnlyRoots: ws.readOnlyRoots,
-    });
-    expect(sandboxedPython).toEqual({
-      decision: "prompt",
-      reason: "read_only_root",
-      commandText: `python3 parse.py "${path.join(inputsDir, "report.pdf")}"`,
-    });
-
-    // Unsandboxed run: unrecognized or write-capable commands touching `inputsDir` fail closed (`deny`).
+    // Unsandboxed runs NEVER exempt any path inside `protectedRoots` (including a protected `inputsDir`).
     for (const unsandboxedCmd of [
-      `python3 -c 'open("${path.join(inputsDir, "report.pdf")}", "w").write("x")'`,
-      `pdftotext "${path.join(inputsDir, "report.pdf")}"`,
-      `unzip "${path.join(inputsDir, "bundle.zip")}" -d "${inputsDir}"`,
-      `cp "${path.join(inputsDir, "report.pdf")}" "${path.join(inputsDir, "copy.pdf")}"`,
+      `cat "${path.join(protectedInputsDir, "report.pdf")}"`,
+      `./cat "${path.join(protectedInputsDir, "report.pdf")}"`,
+      `unzip -l "${path.join(protectedInputsDir, "bundle.zip")}"`,
+      `cp "${path.join(protectedInputsDir, "report.pdf")}" ./report.pdf`,
+      `cp -l "${path.join(protectedInputsDir, "report.pdf")}" ./report.pdf`,
+      `python3 parse.py "${path.join(protectedInputsDir, "report.pdf")}"`,
     ]) {
       const result = evaluateShellCommandPolicy({
         toolCall: { title: "bash", rawInput: { command: unsandboxedCmd } },
         mode: "full_access",
         workDir: externalCheckout,
-        inputsDir,
+        inputsDir: protectedInputsDir,
         protectedRoots: ws.protectedRoots,
         readOnlyRoots: ws.readOnlyRoots,
       });
@@ -276,11 +275,31 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
       });
     }
 
-    // Even when sandboxed, mutating commands targeting `inputsDir`, sibling chats, or `library/` stay hard-denied.
+    // OS-sandboxed run (`sandboxEnforcesReadOnlyInputs: true`): non-mutating reads inside
+    // `protectedInputsDir` prompt as `read_only_root` while Seatbelt enforces OS-level read-only.
+    const sandboxedPython = evaluateShellCommandPolicy({
+      toolCall: {
+        title: "bash",
+        rawInput: { command: `python3 parse.py "${path.join(protectedInputsDir, "report.pdf")}"` },
+      },
+      mode: "supervised",
+      workDir: externalCheckout,
+      inputsDir: protectedInputsDir,
+      sandboxEnforcesReadOnlyInputs: true,
+      protectedRoots: ws.protectedRoots,
+      readOnlyRoots: ws.readOnlyRoots,
+    });
+    expect(sandboxedPython).toEqual({
+      decision: "prompt",
+      reason: "read_only_root",
+      commandText: `python3 parse.py "${path.join(protectedInputsDir, "report.pdf")}"`,
+    });
+
+    // Even when sandboxed, mutating commands targeting `protectedInputsDir`, sibling chats, or `library/` stay hard-denied.
     for (const deniedCmd of [
-      `rm -rf "${path.join(inputsDir, "report.pdf")}"`,
-      `echo pwn > "${path.join(inputsDir, "pwn.txt")}"`,
-      `cp local.txt "${path.join(inputsDir, "pwn.txt")}"`,
+      `rm -rf "${path.join(protectedInputsDir, "report.pdf")}"`,
+      `echo pwn > "${path.join(protectedInputsDir, "pwn.txt")}"`,
+      `cp local.txt "${path.join(protectedInputsDir, "pwn.txt")}"`,
       `cat "${path.join(siblingChat, "other.txt")}"`,
       `cat "${path.join(ws.libraryDir, "secret.md")}"`,
     ]) {
@@ -288,7 +307,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
         toolCall: { title: "bash", rawInput: { command: deniedCmd } },
         mode: "supervised",
         workDir: externalCheckout,
-        inputsDir,
+        inputsDir: protectedInputsDir,
         sandboxEnforcesReadOnlyInputs: true,
         protectedRoots: ws.protectedRoots,
         readOnlyRoots: ws.readOnlyRoots,

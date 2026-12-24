@@ -583,131 +583,6 @@ const writesToToken = (part: ShellCommandPart, rawToken: string): boolean => {
   return false;
 };
 
-const strictlyReadOnlyPrograms: ReadonlySet<string> = new Set([
-  "cat",
-  "head",
-  "tail",
-  "wc",
-  "file",
-  "stat",
-  "ls",
-  "strings",
-  "hexdump",
-  "od",
-  "shasum",
-  "sha256sum",
-  "md5",
-  "md5sum",
-  "cksum",
-  "diff",
-  "cmp",
-  "comm",
-  "grep",
-  "egrep",
-  "fgrep",
-  "rg",
-  "jq",
-  "zipinfo",
-  "zcat",
-  "gzcat",
-  "bzcat",
-  "xzcat",
-  "pdfinfo",
-  "ffprobe",
-]);
-
-/**
- * Positively identifies a simple read-only command (or safe copy-out into
- * `canonicalWorkDir`) for a staged attachment path inside `inputsDir`, failing
- * closed for unrecognized commands, scripts, or write-capable invocations.
- */
-const isPositivelyReadOnlyForInputsToken = (
-  part: ShellCommandPart,
-  rawToken: string,
-  partBase: string,
-  canonicalWorkDir: string,
-  allowedAncestors: ReadonlySet<string>,
-): boolean => {
-  if (part.kind !== "command" || writesToToken(part, rawToken)) {
-    return false;
-  }
-  const nonAssignIndex = part.words.findIndex(
-    ({ value, quoted }) => quoted || !/^\w+=/.test(value),
-  );
-  const progWord = nonAssignIndex === -1 ? undefined : part.words[nonAssignIndex];
-  if (progWord === undefined || progWord.quoted) {
-    return false;
-  }
-  const progBase = path.basename(progWord.value);
-  const args = part.words.slice(nonAssignIndex + 1);
-  // Strip any shell redirection operators and their target tokens before inspecting positional args.
-  const positionalAndFlagArgs: Array<{ readonly value: string; readonly quoted: boolean }> = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i]!;
-    if (!arg.quoted && /^(?:\d*>>?|\d*>\|?|&>>?|<>|<)$/.test(arg.value)) {
-      i += 1;
-      continue;
-    }
-    if (!arg.quoted && /^(?:\d*>>?|\d*>\|?|&>>?|<>|<).+$/.test(arg.value)) {
-      continue;
-    }
-    positionalAndFlagArgs.push(arg);
-  }
-  const nonFlagArgs = positionalAndFlagArgs
-    .filter(({ value, quoted }) => quoted || value === "-" || !value.startsWith("-"))
-    .map(({ value }) => value);
-
-  if (strictlyReadOnlyPrograms.has(progBase)) {
-    return true;
-  }
-  if (progBase === "unzip") {
-    const hasReadOnlyFlag = positionalAndFlagArgs.some(
-      ({ value, quoted }) => !quoted && /^-(?:[a-zA-Z]*[lZtp]|-list)$/.test(value),
-    );
-    const hasOutputDirFlag = positionalAndFlagArgs.some(
-      ({ value, quoted }) => !quoted && (value === "-d" || value.startsWith("-d")),
-    );
-    return hasReadOnlyFlag && !hasOutputDirFlag;
-  }
-  if (progBase === "tar") {
-    const hasListFlag = positionalAndFlagArgs.some(
-      ({ value, quoted }) => !quoted && (value === "--list" || /^-[a-zA-Z]*t/.test(value)),
-    );
-    const hasMutatingFlag = positionalAndFlagArgs.some(
-      ({ value, quoted }) => !quoted && /^-[a-zA-Z]*[cxru]/.test(value),
-    );
-    return hasListFlag && !hasMutatingFlag;
-  }
-  if (progBase === "pdftotext") {
-    // `pdftotext <in.pdf>` with a single positional arg writes `<in.txt>` beside the input;
-    // require an explicit output target (e.g. `-` or a file path) distinct from `rawToken`.
-    return (
-      nonFlagArgs.length >= 2 &&
-      nonFlagArgs[0] === rawToken &&
-      nonFlagArgs[1] !== undefined &&
-      nonFlagArgs[1] !== rawToken &&
-      !nonFlagArgs[1].includes(rawToken)
-    );
-  }
-  if (progBase === "cp") {
-    if (nonFlagArgs.length < 2) {
-      return false;
-    }
-    const dest = nonFlagArgs.at(-1);
-    if (dest === undefined || dest === rawToken || dest.includes(rawToken)) {
-      return false;
-    }
-    const walkedDest = walkPathResolvingSymlinks(partBase, dest, allowedAncestors);
-    return (
-      walkedDest.ok &&
-      !walkedDest.danglingSymlink &&
-      !walkedDest.sawSymlink &&
-      isWithinDirectory(canonicalWorkDir, walkedDest.resolvedPath)
-    );
-  }
-  return false;
-};
-
 const doesExecuteCommandTouchRoots = (
   toolCall: Record<string, unknown>,
   input: Pick<AdapterRunInput, "workDir" | "protectedRoots"> &
@@ -741,13 +616,16 @@ const doesExecuteCommandTouchRoots = (
     canonicalTargetRoots.push(canonical);
   }
 
-  // On attached-codebase / worktree threads, `inputsDir` holds this chat's staged
-  // attachments inside `<studioRoot>`. Never exempt `inputsDir` if it matches a
-  // disk root or directly equals a protected root; token-level inspection below
-  // allows `inputsDir` ONLY when the OS sandbox enforces read-only there OR the
-  // command is positively verified as a read-only viewer/lister/copy-out.
+  // Allow read-only access to an `inputsDir` nested inside a protected root ONLY
+  // when the caller's OS sandbox independently enforces read-only there (e.g. Claude
+  // Code Seatbelt in `supervised`/`allow_edits`). Unsandboxed runs never exempt any
+  // path inside `protectedRoots` (attached-codebase runs stage a disposable per-run
+  // copy outside `protectedRoots` via `studioRunInputs.ts`).
   const rawCanonicalInputsDir =
-    checkKind === "protected" && input.inputsDir !== undefined && input.inputsDir !== null
+    checkKind === "protected" &&
+    input.sandboxEnforcesReadOnlyInputs === true &&
+    input.inputsDir !== undefined &&
+    input.inputsDir !== null
       ? resolveExistingDirectory(input.inputsDir)
       : null;
   const safeInputsDir =
@@ -796,7 +674,6 @@ const doesExecuteCommandTouchRoots = (
     targetCandidate: string,
     ignoreParents = false,
     mayChangeFiles = true,
-    allowInputsDirRead = false,
   ): boolean => {
     const walked = walkPathResolvingSymlinks(walkBaseDir, targetCandidate, allowedAncestors);
     if (!walked.ok) {
@@ -810,14 +687,11 @@ const doesExecuteCommandTouchRoots = (
     ) {
       return false;
     }
-    // Allow non-mutating reads strictly inside this chat's staged `inputsDir` ONLY when
-    // either the OS sandbox enforces read-only there or the command was positively verified
-    // as read-only (never a dangling symlink or inside any other protected root such as `library/`).
-    // `evaluateShellCommandPolicy` still treats `inputsDir` as a read-only root so runs prompt
-    // and `dangerouslyDisableSandbox` is denied.
+    // Allow non-mutating reads strictly inside `inputsDir` ONLY when the caller's OS
+    // sandbox enforces read-only there (`safeInputsDir !== null`). Never allow a
+    // dangling symlink or any other protected root such as `library/`.
     if (
       checkKind === "protected" &&
-      allowInputsDirRead &&
       !mayChangeFiles &&
       !walked.danglingSymlink &&
       safeInputsDir !== null &&
@@ -940,26 +814,8 @@ const doesExecuteCommandTouchRoots = (
           // `../..`, `~`, or `/users` inside a message or code is not a request to use
           // that folder. Only the exact folders inside it are refused there.
           const mutatesToken = writesToToken(part, rawToken);
-          const allowInputsDirRead =
-            !mutatesToken &&
-            (input.sandboxEnforcesReadOnlyInputs === true ||
-              isPositivelyReadOnlyForInputsToken(
-                part,
-                rawToken,
-                partBase,
-                canonicalWorkDir,
-                allowedAncestors,
-              ));
           const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
-          if (
-            checkResolvedPath(
-              partBase,
-              candidateTarget,
-              ignoreParents,
-              mutatesToken,
-              allowInputsDirRead,
-            )
-          ) {
+          if (checkResolvedPath(partBase, candidateTarget, ignoreParents, mutatesToken)) {
             return true;
           }
         }
@@ -1171,7 +1027,11 @@ export const evaluateShellCommandPolicy = (
 
   const readOnlyRoots = (options.readOnlyRoots ?? []).filter((root) => root.trim().length > 0);
   const trimmedInputsDir =
-    options.inputsDir !== undefined && options.inputsDir !== null ? options.inputsDir.trim() : "";
+    options.sandboxEnforcesReadOnlyInputs === true &&
+    options.inputsDir !== undefined &&
+    options.inputsDir !== null
+      ? options.inputsDir.trim()
+      : "";
   const effectiveReadOnlyRoots =
     trimmedInputsDir.length > 0 ? [...readOnlyRoots, trimmedInputsDir] : readOnlyRoots;
   if (

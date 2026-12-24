@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -263,12 +264,16 @@ describe("studioCodebases: folders and Git discovery", () => {
 });
 
 /** A fake agent that records where it ran and writes one file there. */
-const recordingAdapter = (runs: Array<AdapterRunInput>): HarnessAdapter => {
+const recordingAdapter = (
+  runs: Array<AdapterRunInput>,
+  onRun?: (input: AdapterRunInput) => void,
+): HarnessAdapter => {
   const base = makeFakeAdapter({ provider: "claude-code" });
   return {
     ...base,
     startRun: async (input) => {
       runs.push(input);
+      onRun?.(input);
       writeFileSync(path.join(input.workDir, "agent-output.md"), "# Changes\n");
       return base.startRun(input);
     },
@@ -281,9 +286,21 @@ describe("Studio service: codebases end to end", () => {
     () =>
       Effect.gen(function* () {
         const runs: Array<AdapterRunInput> = [];
+        let observedStagedBriefContent: string | null = null;
+        let observedStagedBriefIno: number | null = null;
         const folder = makeFolder("checkout-api");
         const harness = makeStudioHarness({
-          adapters: () => [recordingAdapter(runs)],
+          adapters: () => [
+            recordingAdapter(runs, (input) => {
+              if (input.inputsDir !== null) {
+                const stagedBrief = path.join(input.inputsDir, "brief.txt");
+                if (existsSync(stagedBrief)) {
+                  observedStagedBriefContent = readFileSync(stagedBrief, "utf8");
+                  observedStagedBriefIno = lstatSync(stagedBrief).ino;
+                }
+              }
+            }),
+          ],
           pickFolder: () => Effect.succeed(folder),
         });
         writeFileSync(path.join(folder, "README.md"), "existing code");
@@ -379,10 +396,23 @@ describe("Studio service: codebases end to end", () => {
           );
 
           const managedWorkDir = realpathSync.native(dirs.chatPaths(scopeA, chatId).workDir);
+          const dispatchedInputsDir = runs[0]!.inputsDir;
           assert.lengthOf(runs, 1);
           assert.strictEqual(runs[0]!.workDir, folder);
-          assert.strictEqual(runs[0]!.inputsDir, managedWorkDir);
-          assert.include(runs[0]!.prompt, managedWorkDir);
+          assert.isNotNull(dispatchedInputsDir);
+          assert.notStrictEqual(dispatchedInputsDir, managedWorkDir);
+          assert.isFalse(dispatchedInputsDir.startsWith(realpathSync.native(harness.studioRoot)));
+          assert.isFalse(dispatchedInputsDir.startsWith(folder));
+          assert.include(runs[0]!.prompt, dispatchedInputsDir);
+          assert.notInclude(runs[0]!.prompt, managedWorkDir);
+          // During the run, the disposable inputs copy held a distinct byte copy of the attachment.
+          assert.strictEqual(observedStagedBriefContent, "Attached brief");
+          assert.notStrictEqual(
+            observedStagedBriefIno,
+            lstatSync(path.join(managedWorkDir, "brief.txt")).ino,
+          );
+          // After the run completes, the disposable temp copy is cleaned up automatically.
+          assert.isFalse(existsSync(dispatchedInputsDir));
           // The attachment's working copy stays in Zeke's folder, never in the codebase.
           assert.isTrue(existsSync(path.join(managedWorkDir, "brief.txt")));
           assert.isFalse(existsSync(path.join(folder, "brief.txt")));

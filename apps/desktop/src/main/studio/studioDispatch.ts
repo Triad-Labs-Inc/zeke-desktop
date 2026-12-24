@@ -39,6 +39,7 @@ import {
 } from "./studioCodebases.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import { makeStudioRunCheckout } from "./studioRunCheckout.ts";
+import { cleanupDisposableRunInputs, stageDisposableRunInputs } from "./studioRunInputs.ts";
 import { makeCheckoutLeases, type StudioCheckoutLeases } from "./studioWorktrees.ts";
 import {
   bindPendingAttachmentsToChat,
@@ -246,6 +247,22 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   const pendingBackgroundFinalizations = new Set<string>();
   const pendingFallbackReceipts = new Map<string, PendingFallbackReceipt>();
+  const runInputsDirs = new Map<string, string>();
+
+  const cleanupRunInputsDir = (runId: string): void => {
+    const dir = runInputsDirs.get(runId);
+    if (dir !== undefined) {
+      runInputsDirs.delete(runId);
+      cleanupDisposableRunInputs(dir);
+    }
+  };
+
+  const cleanupAllRunInputs = (): void => {
+    for (const [runId, dir] of Array.from(runInputsDirs.entries())) {
+      runInputsDirs.delete(runId);
+      cleanupDisposableRunInputs(dir);
+    }
+  };
 
   const onProviderSessionBound = (
     scope: StudioScope,
@@ -288,6 +305,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   const clearPendingFallbackReceipt = (runId: string): void => {
     pendingFallbackReceipts.delete(runId);
+    cleanupRunInputsDir(runId);
   };
 
   const scheduleBackgroundFinalizeRetry = (
@@ -651,9 +669,60 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         pendingFallbackReceipts.set(entry.runId, pendingFallbackReceipt);
       }
 
+      const protectedRoots = directories.protectedRootsForScope(entry.scope);
+      const stagedRunInputs =
+        inputsDir === null
+          ? { ok: true as const, dir: null }
+          : yield* deps.withChatFileLock !== undefined
+              ? deps.withChatFileLock(
+                  entry.scope,
+                  entry.chatId,
+                  stageDisposableRunInputs({
+                    managedWorkDir: inputsDir,
+                    studioRoot: directories.studioRoot,
+                    protectedRoots,
+                    workDir: checkout.workDir,
+                  }),
+                )
+              : stageDisposableRunInputs({
+                  managedWorkDir: inputsDir,
+                  studioRoot: directories.studioRoot,
+                  protectedRoots,
+                  workDir: checkout.workDir,
+                });
+      if (!stagedRunInputs.ok) {
+        pendingFallbackReceipts.delete(entry.runId);
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "failed",
+            errorCode: "storage_error",
+            errorMessage: stagedRunInputs.message,
+          });
+        }
+        return;
+      }
+      const dispatchedInputsDir = stagedRunInputs.dir;
+      if (dispatchedInputsDir !== null) {
+        runInputsDirs.set(entry.runId, dispatchedInputsDir);
+      }
+
+      if (shouldAbortStartup(entry)) {
+        pendingFallbackReceipts.delete(entry.runId);
+        cleanupRunInputsDir(entry.runId);
+        yield* finalizeAbortedStartup(entry);
+        return;
+      }
+      if (isDisconnectedEntry(entry)) {
+        pendingFallbackReceipts.delete(entry.runId);
+        cleanupRunInputsDir(entry.runId);
+        yield* finalizeDisconnectedStartup(entry);
+        return;
+      }
+
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
       const runNotes = [
-        ...(inputsDir === null ? [] : [codebaseRunNote(inputsDir)]),
+        ...(dispatchedInputsDir === null ? [] : [codebaseRunNote(dispatchedInputsDir)]),
         ...(checkout.contextNote === null ? [] : [checkout.contextNote]),
       ];
       const withRunNote = (prompt: string): string =>
@@ -674,10 +743,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
               ? assemblePrompt(dispatchPrompt, true)
               : null,
         workDir: checkout.workDir,
-        protectedRoots: directories.protectedRootsForScope(entry.scope),
+        protectedRoots,
         extraWritableRoots: checkout.extraWritableRoots,
         readOnlyRoots: checkout.readOnlyRoots,
-        inputsDir,
+        inputsDir: dispatchedInputsDir,
         attachments: entry.attachments,
         target: effectiveTarget,
         providerSessionId: reusable?.providerSessionId ?? null,
@@ -689,6 +758,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       if (shouldAbortStartup(entry)) {
         pendingFallbackReceipts.delete(entry.runId);
+        cleanupRunInputsDir(entry.runId);
         if (didDispatch) {
           yield* supervisor.forgetRun(
             entry.runId,
@@ -703,6 +773,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       if (!didDispatch) {
         pendingFallbackReceipts.delete(entry.runId);
+        cleanupRunInputsDir(entry.runId);
         if (canFinalizeChat(entry)) {
           yield* finalizeWithRetry(entry.scope, entry.chatId, {
             runId: entry.runId,
@@ -735,6 +806,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           if (scheduler.isStarting(entry.runId)) {
             deps.onStartupAborted?.(entry.runId);
             pendingFallbackReceipts.delete(entry.runId);
+            cleanupRunInputsDir(entry.runId);
             scheduler.releaseActive(entry.runId);
             yield* pumpScheduler;
           }
@@ -1254,12 +1326,15 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       for (const item of prepared.dispatchedToForget) {
         pendingFallbackReceipts.delete(item.runId);
+        cleanupRunInputsDir(item.runId);
       }
       for (const runId of prepared.dispatchingToAwait) {
         pendingFallbackReceipts.delete(runId);
+        cleanupRunInputsDir(runId);
       }
       for (const item of prepared.toFinalize) {
         pendingFallbackReceipts.delete(item.runId);
+        cleanupRunInputsDir(item.runId);
         yield* finalizeWithRetry(item.scope, item.chatId, {
           runId: item.runId,
           status: "cancelled",
@@ -1295,6 +1370,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     recoverRun,
     onProviderSessionBound,
     clearPendingFallbackReceipt,
+    cleanupAllRunInputs,
     pumpScheduler,
     prepareCancelMatchingRuns,
     completeCancelMatchingRuns,
