@@ -13,6 +13,7 @@ import type {
   StudioLibraryFileVersion,
   StudioRun,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import {
   extractStudioBoardBodyFromEnvelope,
   type StudioBoardBody,
@@ -757,6 +758,7 @@ const chatSummary = (chatId: string) => ({
     chatId,
     title: "Chat",
     titleSource: "auto" as const,
+    ...topLevelStudioChatPlace,
     projectId: null,
     codebaseId: null,
     executionMode: "project_only" as const,

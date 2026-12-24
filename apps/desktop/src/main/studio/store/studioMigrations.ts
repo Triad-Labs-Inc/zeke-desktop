@@ -422,6 +422,81 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         WHERE source_chat_id IS NOT NULL;
     `);
   },
+  // 10: Threads inside threads, and the messages between them. A chat's `parent_chat_id` is
+  // the thread it works for and `root_chat_id` the top of that tree, both `NULL` for a
+  // top-level chat (`studioThreadOps.ts`). `thread_messages` is the one mailbox for briefs,
+  // reports, messages, questions and answers (`studioThreadMessageOps.ts`); a question with no
+  // `to_chat_id` is for the person, and `asked_after_seq` is the last `messages.seq` its thread
+  // had when it asked. `passed_by_run_id` is the person's run that went on without answering.
+  (database) => {
+    database.exec(`
+      ALTER TABLE chats
+        ADD COLUMN parent_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL;
+      ALTER TABLE chats
+        ADD COLUMN root_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL;
+      ALTER TABLE chats
+        ADD COLUMN created_by TEXT NOT NULL DEFAULT 'user'
+          CHECK (created_by IN ('user', 'agent'));
+      ALTER TABLE chats
+        ADD COLUMN spawned_by_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL;
+      ALTER TABLE chats
+        ADD COLUMN access TEXT NOT NULL DEFAULT 'write'
+          CHECK (access IN ('write', 'read_only'));
+      ALTER TABLE chats
+        ADD COLUMN reads_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL;
+      CREATE INDEX idx_chats_parent
+        ON chats (parent_chat_id, created_at ASC)
+        WHERE parent_chat_id IS NOT NULL;
+      CREATE INDEX idx_chats_root ON chats (root_chat_id) WHERE root_chat_id IS NOT NULL;
+      CREATE INDEX idx_chats_spawned_by_run
+        ON chats (spawned_by_run_id)
+        WHERE spawned_by_run_id IS NOT NULL;
+
+      CREATE TABLE thread_messages (
+        id TEXT PRIMARY KEY,
+        from_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL,
+        from_label TEXT NOT NULL,
+        from_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL,
+        to_chat_id TEXT REFERENCES chats (chat_id) ON DELETE CASCADE,
+        kind TEXT NOT NULL
+          CHECK (kind IN ('brief', 'report', 'message', 'question', 'answer')),
+        body TEXT NOT NULL,
+        payload_json TEXT,
+        in_reply_to TEXT REFERENCES thread_messages (id) ON DELETE SET NULL,
+        asked_after_seq INTEGER,
+        passed_by_run_id TEXT,
+        state TEXT NOT NULL DEFAULT 'pending'
+          CHECK (state IN ('pending', 'delivered', 'cancelled')),
+        created_at TEXT NOT NULL,
+        delivered_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL,
+        delivered_at TEXT,
+        CHECK (to_chat_id IS NOT NULL OR kind = 'question'),
+        CHECK (from_chat_id <> to_chat_id)
+      ) STRICT;
+      CREATE INDEX idx_thread_messages_pending
+        ON thread_messages (to_chat_id, created_at ASC)
+        WHERE state = 'pending';
+      CREATE INDEX idx_thread_messages_to ON thread_messages (to_chat_id, created_at DESC);
+      CREATE INDEX idx_thread_messages_from
+        ON thread_messages (from_chat_id, created_at DESC)
+        WHERE from_chat_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_questions
+        ON thread_messages (from_chat_id)
+        WHERE kind = 'question';
+      CREATE INDEX idx_thread_messages_to_person
+        ON thread_messages (created_at ASC)
+        WHERE kind = 'question' AND to_chat_id IS NULL;
+      CREATE INDEX idx_thread_messages_from_run
+        ON thread_messages (from_run_id)
+        WHERE from_run_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_delivered_run
+        ON thread_messages (delivered_run_id)
+        WHERE delivered_run_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_reply
+        ON thread_messages (in_reply_to)
+        WHERE in_reply_to IS NOT NULL;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -443,6 +518,12 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "execution_mode",
     "worktree_path",
     "worktree_branch",
+    "parent_chat_id",
+    "root_chat_id",
+    "created_by",
+    "spawned_by_run_id",
+    "access",
+    "reads_chat_id",
   ],
   messages: [
     "message_id",
@@ -613,6 +694,23 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "size_bytes",
     "updated_at",
   ],
+  thread_messages: [
+    "id",
+    "from_chat_id",
+    "from_label",
+    "from_run_id",
+    "to_chat_id",
+    "kind",
+    "body",
+    "payload_json",
+    "in_reply_to",
+    "asked_after_seq",
+    "passed_by_run_id",
+    "state",
+    "created_at",
+    "delivered_run_id",
+    "delivered_at",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -628,6 +726,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   library_file_checkpoints: 6,
   coding_turn_snapshots: 6,
   board_run_changes: 7,
+  thread_messages: 10,
 };
 
 /**
@@ -643,6 +742,12 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
     execution_mode: 4,
     worktree_path: 4,
     worktree_branch: 4,
+    parent_chat_id: 10,
+    root_chat_id: 10,
+    created_by: 10,
+    spawned_by_run_id: 10,
+    access: 10,
+    reads_chat_id: 10,
   },
   library_files: { project_id: 3, created_run_id: 8 },
   messages: { board_json: 8 },

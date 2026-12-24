@@ -17,7 +17,7 @@ import {
   studioTitleModelChoices,
   studioTitlePrompt,
 } from "../src/studioTitles.ts";
-import type { StudioProvider } from "../src/studioState.ts";
+import { type StudioProvider, topLevelStudioChatPlace } from "../src/studioState.ts";
 
 const ready = (provider: StudioProvider, models: ReadonlyArray<string>, status = "ready") => ({
   provider,
@@ -142,6 +142,7 @@ describe("Studio project and title contracts", () => {
       chatId: "c-1",
       title: "T",
       titleSource: "generated",
+      ...topLevelStudioChatPlace,
       projectId: null,
       codebaseId: null,
       executionMode: "project_only",

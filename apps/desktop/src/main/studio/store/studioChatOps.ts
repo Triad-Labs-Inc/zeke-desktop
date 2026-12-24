@@ -2,11 +2,13 @@ import type {
   RunTarget,
   StudioAttachmentRef,
   StudioChat,
+  StudioChatPlace,
   StudioChatStatus,
   StudioExecutionMode,
   StudioLibraryFile,
   StudioMessage,
   StudioProjectCodebase,
+  StudioThreadMessage,
   StudioTitleSource,
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
@@ -21,6 +23,7 @@ import {
   nowIso,
   readTextColumn,
   requireRow,
+  storedInstant,
 } from "./studioRows.ts";
 import {
   StudioInvalidInputError,
@@ -38,7 +41,7 @@ import {
   isRunTarget,
   isStudioChatStatus,
 } from "./studioValidation.ts";
-import { isStudioTitleSource } from "@zeke/shared/studioState";
+import { isStudioTitleSource, topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { assertExecutionTarget } from "./studioCodebaseOps.ts";
 
 /**
@@ -59,6 +62,8 @@ export interface CreateChatInput {
   readonly executionMode?: StudioExecutionMode;
   readonly workDir?: string | null;
   readonly lastTarget?: RunTarget | null;
+  /** The run that starts it, when an agent and not the person does. */
+  readonly spawnedByRunId?: string | null;
   readonly createdAt?: string;
 }
 
@@ -92,6 +97,13 @@ export interface MoveChatToProjectResult {
   readonly files: ReadonlyArray<StudioLibraryFile>;
 }
 
+export interface DeleteChatResult {
+  /** The threads that were inside it, whose parent or root changed. */
+  readonly movedChats: ReadonlyArray<StudioChat>;
+  /** What others had asked it and still wait to hear, now for the person to answer. */
+  readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+}
+
 export interface FinalizeAssistantMessageResult {
   readonly message: StudioMessage;
   readonly compactedChunkCount: number;
@@ -103,18 +115,24 @@ export const makeChatOps = (args: {
   readonly runOp: <A>(operation: string, work: () => A) => A;
   readonly streamingMessageLengths?: Map<string, number>;
   readonly getCodebase: (codebaseId: string) => StudioProjectCodebase | undefined;
+  readonly promoteChildrenInTx: (chatId: string) => ReadonlyArray<StudioChat>;
+  readonly handQuestionsToPersonInTx: (askedChatId: string, fromChatId: string | null) => unknown;
+  readonly settleQuestionsOfDeletedInTx: (chatId: string) => ReadonlyArray<StudioThreadMessage>;
 }) => {
   const { db, dbPath, runOp, streamingMessageLengths, getCodebase } = args;
 
   const selectActiveProjectStmt = db.prepare(
     "SELECT 1 FROM projects WHERE project_id = ? AND archived_at IS NULL",
   );
+  const isActiveProject = (projectId: string): boolean =>
+    selectActiveProjectStmt.get(projectId) !== undefined;
   const assertActiveProject = (projectId: string): void => {
-    if (selectActiveProjectStmt.get(projectId) === undefined) {
+    if (!isActiveProject(projectId)) {
       throw new StudioNotFoundError({ entity: "project", id: projectId });
     }
   };
 
+  const hasRunStmt = db.prepare("SELECT 1 FROM runs WHERE run_id = ?");
   const hasChatStmt = db.prepare("SELECT 1 FROM chats WHERE chat_id = ?");
   const selectChatStmt = db.prepare("SELECT * FROM chats WHERE chat_id = ?");
   const listActiveChatsStmt = db.prepare(
@@ -122,8 +140,8 @@ export const makeChatOps = (args: {
   );
   const listAllChatsStmt = db.prepare("SELECT * FROM chats ORDER BY updated_at DESC, chat_id ASC");
   const insertChatStmt = db.prepare(
-    `INSERT INTO chats (chat_id, title, title_source, project_id, codebase_id, execution_mode, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'active', ?, '', ?, ?, ?, NULL)
+    `INSERT INTO chats (chat_id, title, title_source, project_id, codebase_id, execution_mode, status, work_dir, draft_text, last_target_json, created_at, updated_at, deleted_at, parent_chat_id, root_chat_id, created_by, spawned_by_run_id, access, reads_chat_id)
+     VALUES (?, ?, ?, ?, ?, ?, 'active', ?, '', ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
      RETURNING *`,
   );
   const renameChatStmt = db.prepare(
@@ -282,8 +300,67 @@ export const makeChatOps = (args: {
     };
   };
 
+  /** Saves a new chat in the caller's transaction; whoever calls checked its parent. */
+  const insertChatInTx = (input: CreateChatInput, place: StudioChatPlace): StudioChat => {
+    assertOptionalId("chat", "chatId", input.chatId);
+    assertOptionalIsoTimestamp("chat", "createdAt", input.createdAt);
+    if (input.lastTarget !== undefined && input.lastTarget !== null) {
+      assertGuard("chat", "lastTarget", "invalid_run_target", isRunTarget, input.lastTarget);
+    }
+    assertNullableId("chat", "projectId", input.projectId);
+    assertNullableId("chat", "codebaseId", input.codebaseId);
+    assertNullableId("chat", "spawnedByRunId", place.spawnedByRunId);
+    if (input.titleSource !== undefined) {
+      assertGuard(
+        "chat",
+        "titleSource",
+        "invalid_title_source",
+        isStudioTitleSource,
+        input.titleSource,
+      );
+    }
+    const projectId = input.projectId ?? null;
+    if (projectId !== null) {
+      assertActiveProject(projectId);
+    }
+    if (place.spawnedByRunId !== null && hasRunStmt.get(place.spawnedByRunId) === undefined) {
+      throw new StudioNotFoundError({ entity: "run", id: place.spawnedByRunId });
+    }
+    const codebaseId = input.codebaseId ?? null;
+    const executionMode =
+      input.executionMode ??
+      (codebaseId === null
+        ? "project_only"
+        : (getCodebase(codebaseId)?.defaultMode ?? "project_only"));
+    assertExecutionTarget({ chatProjectId: projectId, codebaseId, executionMode, getCodebase });
+    const createdAt = storedInstant(input.createdAt);
+    const row = insertChatStmt.get(
+      input.chatId ?? randomUUID(),
+      input.title ?? "",
+      input.titleSource ?? "auto",
+      projectId,
+      codebaseId,
+      executionMode,
+      input.workDir ?? null,
+      input.lastTarget === undefined || input.lastTarget === null
+        ? null
+        : JSON.stringify(input.lastTarget),
+      createdAt,
+      createdAt,
+      place.parentChatId,
+      place.rootChatId,
+      place.createdBy,
+      place.spawnedByRunId,
+      place.access,
+      place.readsChatId,
+    );
+    return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_insert"));
+  };
+
   return {
     helpers: {
+      insertChatInTx,
+      isActiveProject,
       hasChat: hasChatSync,
       getChat: getChatSync,
       getMessage: getMessageSync,
@@ -294,63 +371,16 @@ export const makeChatOps = (args: {
 
     ops: {
       createChat: (input: CreateChatInput = {}): StudioChat =>
-        runOp("create_chat", () => {
-          assertOptionalId("chat", "chatId", input.chatId);
-          assertOptionalIsoTimestamp("chat", "createdAt", input.createdAt);
-          if (input.lastTarget !== undefined && input.lastTarget !== null) {
-            assertGuard("chat", "lastTarget", "invalid_run_target", isRunTarget, input.lastTarget);
-          }
-          assertNullableId("chat", "projectId", input.projectId);
-          assertNullableId("chat", "codebaseId", input.codebaseId);
-          if (input.titleSource !== undefined) {
-            assertGuard(
-              "chat",
-              "titleSource",
-              "invalid_title_source",
-              isStudioTitleSource,
-              input.titleSource,
-            );
-          }
-          return inStudioTransaction(db, () => {
-            const chatId = input.chatId ?? randomUUID();
-            const createdAt = input.createdAt ?? nowIso();
-            const title = input.title ?? "";
-            const projectId = input.projectId ?? null;
-            if (projectId !== null) {
-              assertActiveProject(projectId);
-            }
-            const codebaseId = input.codebaseId ?? null;
-            const executionMode =
-              input.executionMode ??
-              (codebaseId === null
-                ? "project_only"
-                : (getCodebase(codebaseId)?.defaultMode ?? "project_only"));
-            assertExecutionTarget({
-              chatProjectId: projectId,
-              codebaseId,
-              executionMode,
-              getCodebase,
+        runOp("create_chat", () =>
+          inStudioTransaction(db, () => {
+            const spawnedByRunId = input.spawnedByRunId ?? null;
+            return insertChatInTx(input, {
+              ...topLevelStudioChatPlace,
+              createdBy: spawnedByRunId === null ? "user" : "agent",
+              spawnedByRunId,
             });
-            const workDir = input.workDir ?? null;
-            const lastTargetJson =
-              input.lastTarget === undefined || input.lastTarget === null
-                ? null
-                : JSON.stringify(input.lastTarget);
-            const row = insertChatStmt.get(
-              chatId,
-              title,
-              input.titleSource ?? "auto",
-              projectId,
-              codebaseId,
-              executionMode,
-              workDir,
-              lastTargetJson,
-              createdAt,
-              createdAt,
-            );
-            return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_insert"));
-          });
-        }),
+          }),
+        ),
 
       getChat: (chatId: string): StudioChat | undefined =>
         runOp("get_chat", () => getChatSync(chatId)),
@@ -393,6 +423,10 @@ export const makeChatOps = (args: {
               updatedAt,
               input.chatId,
             );
+            if (input.status === "archived") {
+              // A settled thread reads nothing until it is reopened.
+              args.handQuestionsToPersonInTx(input.chatId, null);
+            }
             return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_update"));
           });
         }),
@@ -427,7 +461,10 @@ export const makeChatOps = (args: {
           });
         }),
 
-      /** Brings a settled (archived) chat back to the active list. */
+      /**
+       * Brings a settled (archived) chat back to the active list. Like
+       * settling, it touches only this chat, never the threads inside it.
+       */
       reopenChat: (chatId: string, at?: string): StudioChat =>
         runOp("reopen_chat", () => {
           assertNonEmptyId("chat", "chatId", chatId);
@@ -460,6 +497,8 @@ export const makeChatOps = (args: {
       /**
        * Moves a chat into an active project, or out of any (`null`). The
        * chat's files that sat in its old project (or in none) move with it.
+       * Its sub-threads stay in their own project, still inside it: moving
+       * one would take its codebase and worktree away.
        */
       moveChatToProject: (chatId: string, projectId: string | null): MoveChatToProjectResult =>
         runOp("move_chat_to_project", () => {
@@ -500,12 +539,15 @@ export const makeChatOps = (args: {
       /**
        * Atomically deletes a chat and its transient execution records while
        * preserving all scope-owned library files, versions, and FTS5 search
-       * entries with `source_chat_id` detached.
+       * entries with `source_chat_id` detached. Its direct sub-threads become
+       * top-level and keep all of theirs. What it sent others stays, but for
+       * its own unanswered questions. What was sent to it goes with it, but
+       * for unanswered questions, which the person gets instead.
        */
-      deleteChat: (chatId: string): void =>
+      deleteChat: (chatId: string): DeleteChatResult =>
         runOp("delete_chat", () => {
           assertNonEmptyId("chat", "chatId", chatId);
-          inStudioTransaction(db, () => {
+          const result = inStudioTransaction(db, () => {
             if (!hasChatSync(chatId)) {
               throw new StudioNotFoundError({ entity: "chat", id: chatId });
             }
@@ -513,6 +555,9 @@ export const makeChatOps = (args: {
             // 1. Detach scope-owned library files and version run links while keeping metadata, versions, and FTS5 intact.
             detachLibraryFilesStmt.run(chatId);
             detachVersionRunsStmt.run(chatId);
+
+            const movedChats = args.promoteChildrenInTx(chatId);
+            const questionsForPerson = args.settleQuestionsOfDeletedInTx(chatId);
 
             // 2. Delete transient chat execution data in FK-safe order, then delete the chat row.
             deleteChatChunksStmt.run(chatId);
@@ -524,8 +569,10 @@ export const makeChatOps = (args: {
             deleteChatSessionsStmt.run(chatId);
             deleteChatMessagesStmt.run(chatId);
             deleteChatStmt.run(chatId);
+            return { movedChats, questionsForPerson };
           });
           streamingMessageLengths?.clear();
+          return result;
         }),
 
       appendUserMessage: (input: AppendUserMessageInput): StudioMessage =>

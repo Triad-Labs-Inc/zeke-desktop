@@ -11,6 +11,7 @@ import {
 import {
   type AppendUserMessageInput,
   type CreateChatInput,
+  type DeleteChatResult,
   type FinalizeMessageOptions,
   makeChatOps,
   type MoveChatToProjectResult,
@@ -79,6 +80,24 @@ import {
   type AppendRunEventInput,
   makeRunStreamOps,
 } from "./studioRunStreamOps.ts";
+import {
+  type AddThreadMessageInput,
+  type AnswerQuestionInput,
+  type CancelThreadMessagesFilter,
+  type HandQuestionToPersonInput,
+  type ListThreadMessagesOptions,
+  type OpenQuestionsFilter,
+  makeThreadMessageOps,
+  type ReleaseThreadMessagesOptions,
+  type SettledRunMessages,
+} from "./studioThreadMessageOps.ts";
+import {
+  type CreateChildChatInput,
+  type CreateChildChatResult,
+  makeThreadOps,
+  makeThreadTreeWrites,
+  type ReparentChatResult,
+} from "./studioThreadOps.ts";
 import { StudioStoreCorruptError, StudioStoreVersionError } from "./studioStoreErrors.ts";
 import { prepareStudioDbFile, tightenStudioSideFiles } from "./studioStoreFiles.ts";
 import { assertStudioScope } from "./studioValidation.ts";
@@ -90,6 +109,18 @@ import { assertStudioScope } from "./studioValidation.ts";
  */
 
 export type {
+  AddThreadMessageInput,
+  AnswerQuestionInput,
+  CancelThreadMessagesFilter,
+  CreateChildChatInput,
+  CreateChildChatResult,
+  DeleteChatResult,
+  HandQuestionToPersonInput,
+  ListThreadMessagesOptions,
+  OpenQuestionsFilter,
+  ReleaseThreadMessagesOptions,
+  SettledRunMessages,
+  ReparentChatResult,
   PruneLibraryCheckpointsOptions,
   RecordLibraryCheckpointInput,
   RecordLibraryCheckpointResult,
@@ -315,18 +346,24 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
 
     const streamingMessageLengths = new Map<string, number>();
     const codebase = makeCodebaseOps({ db: database, dbPath, runOp });
+    const threadMessages = makeThreadMessageOps({ db: database, dbPath, runOp });
+    const threadTree = makeThreadTreeWrites({ db: database, dbPath });
     const chat = makeChatOps({
       db: database,
       dbPath,
       runOp,
       streamingMessageLengths,
       getCodebase: codebase.helpers.getCodebase,
+      promoteChildrenInTx: threadTree.promoteChildrenInTx,
+      handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
+      settleQuestionsOfDeletedInTx: threadMessages.helpers.settleQuestionsOfDeletedInTx,
     });
     const reconcile = makeReconcileOps({
       db: database,
       dbPath,
       runOp,
       readChunksText: chat.helpers.readChunksText,
+      settleEndedRunsInTx: threadMessages.helpers.settleEndedRunsInTx,
     });
     const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
     const run = makeRunOps({
@@ -337,7 +374,23 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       getMessage: chat.helpers.getMessage,
       nextMessageSeq: chat.helpers.nextMessageSeq,
       joinBoardInTx: boardRuns.helpers.joinBoardInTx,
+      addReportInTx: threadMessages.helpers.addReportInTx,
+      settleRunInTx: threadMessages.helpers.settleRunInTx,
+      closePassedQuestionsInTx: threadMessages.helpers.closePassedQuestionsInTx,
+      handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
+    });
+    const threads = makeThreadOps({
+      db: database,
+      dbPath,
+      runOp,
+      getChat: chat.helpers.getChat,
+      isActiveProject: chat.helpers.isActiveProject,
+      insertChatInTx: chat.helpers.insertChatInTx,
+      runSummaryOf: run.helpers.runSummaryOf,
+      addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
+      handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
+      placeInTx: threadTree.placeInTx,
     });
     const runStream = makeRunStreamOps({
       db: database,
@@ -390,6 +443,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...reconcile,
       ...chat.ops,
       ...run.ops,
+      ...threads,
+      ...threadMessages.ops,
       ...runStream,
       ...approval,
       ...library,

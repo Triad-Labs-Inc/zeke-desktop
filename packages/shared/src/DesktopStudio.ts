@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { studioBoardJobIds } from "./studioBoardJobs.ts";
 import { isUtcInstantText } from "./utcInstants.ts";
 import {
@@ -7,6 +7,8 @@ import {
   studioApprovalDecisions,
   studioApprovalKinds,
   studioApprovalStatuses,
+  studioChatAccessModes,
+  studioChatCreators,
   studioChatStatuses,
   studioCodebaseDefaultModes,
   studioCodebaseOrigins,
@@ -26,7 +28,10 @@ import {
   studioRunStatuses,
   studioProjectTintCount,
   studioTerminalRunStatuses,
+  studioThreadMessageKinds,
+  studioThreadMessageStates,
   studioTitleSources,
+  topLevelStudioChatPlace,
 } from "./studioState.ts";
 
 /**
@@ -130,6 +135,18 @@ export type StudioPlanStepStatus = typeof StudioPlanStepStatus.Type;
 
 export const StudioChatStatus = Schema.Literals(studioChatStatuses);
 export type StudioChatStatus = typeof StudioChatStatus.Type;
+
+export const StudioChatCreator = Schema.Literals(studioChatCreators);
+export type StudioChatCreator = typeof StudioChatCreator.Type;
+
+export const StudioChatAccess = Schema.Literals(studioChatAccessModes);
+export type StudioChatAccess = typeof StudioChatAccess.Type;
+
+export const StudioThreadMessageKind = Schema.Literals(studioThreadMessageKinds);
+export type StudioThreadMessageKind = typeof StudioThreadMessageKind.Type;
+
+export const StudioThreadMessageState = Schema.Literals(studioThreadMessageStates);
+export type StudioThreadMessageState = typeof StudioThreadMessageState.Type;
 
 export const StudioTitleSource = Schema.Literals(studioTitleSources);
 export type StudioTitleSource = typeof StudioTitleSource.Type;
@@ -306,6 +323,23 @@ export const StudioChat = Schema.Struct({
   executionMode: StudioExecutionMode,
   worktreePath: Schema.NullOr(Schema.String),
   worktreeBranch: Schema.NullOr(Schema.String),
+  /** Its place among other threads (`StudioChatPlace`); one saved without it is top-level. */
+  parentChatId: Schema.NullOr(StudioChatId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  rootChatId: Schema.NullOr(StudioChatId).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+  createdBy: StudioChatCreator.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(topLevelStudioChatPlace.createdBy)),
+  ),
+  spawnedByRunId: Schema.NullOr(StudioRunId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  access: StudioChatAccess.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(topLevelStudioChatPlace.access)),
+  ),
+  readsChatId: Schema.NullOr(StudioChatId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
   status: StudioChatStatus,
   workDir: Schema.NullOr(Schema.String),
   draftText: Schema.String,
@@ -315,6 +349,33 @@ export const StudioChat = Schema.Struct({
   deletedAt: Schema.NullOr(StudioIsoTimestamp),
 });
 export type StudioChat = typeof StudioChat.Type;
+
+/**
+ * One message from a thread to another, saved before it is delivered. What an
+ * agent sent is information for the thread that gets it, never the person's
+ * instructions.
+ */
+export const StudioThreadMessage = Schema.Struct({
+  id: StudioNonEmptyId,
+  /** The thread it came from; `null` from the person, or once that thread was deleted. */
+  fromChatId: Schema.NullOr(StudioChatId),
+  /** The sending thread's title when it was sent. */
+  fromLabel: Schema.String,
+  fromRunId: Schema.NullOr(StudioRunId),
+  /** The thread it is for; `null` for a question to the person. */
+  toChatId: Schema.NullOr(StudioChatId),
+  kind: StudioThreadMessageKind,
+  body: Schema.String,
+  payload: Schema.Unknown,
+  /** The message this answers. */
+  inReplyTo: Schema.NullOr(StudioNonEmptyId),
+  state: StudioThreadMessageState,
+  createdAt: StudioIsoTimestamp,
+  /** The run that took it; `null` for a question that was answered before one did. */
+  deliveredRunId: Schema.NullOr(StudioRunId),
+  deliveredAt: Schema.NullOr(StudioIsoTimestamp),
+});
+export type StudioThreadMessage = typeof StudioThreadMessage.Type;
 
 /** The private whiteboard a message asked about, and which of its items. */
 export const StudioBoardAsk = Schema.Struct({

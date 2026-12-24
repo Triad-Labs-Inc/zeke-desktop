@@ -11,7 +11,11 @@ import type {
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
-import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "@zeke/shared/studioState";
+import {
+  studioSnippetCloseSentinel,
+  studioSnippetOpenSentinel,
+  topLevelStudioChatPlace,
+} from "@zeke/shared/studioState";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -64,6 +68,7 @@ const makeChat = (chatId: string, title: string): StudioChat => ({
   chatId,
   title,
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only" as const,
@@ -1565,6 +1570,7 @@ describe("FilePreviewShell · kind-aware widths, expand and hidden columns", () 
       worktreePath: null,
       worktreeBranch: null,
       titleSource: "user",
+      ...topLevelStudioChatPlace,
       createdAt: "2026-04-02T09:00:00.000Z",
       updatedAt: "2026-04-02T09:00:00.000Z",
       deletedAt: null,

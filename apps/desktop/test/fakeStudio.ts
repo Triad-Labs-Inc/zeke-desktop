@@ -14,6 +14,7 @@ import type {
   StudioScope,
   StudioSettings,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import type {
   StudioAnswer,
   StudioChangedEvent,
@@ -110,6 +111,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         chatId: `chat-${studioCalls.length}`,
         title: request?.title ?? "New conversation",
         titleSource: "auto",
+        ...topLevelStudioChatPlace,
         projectId: request?.projectId ?? null,
         codebaseId: request?.codebaseId ?? null,
         executionMode:
@@ -138,6 +140,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           chatId: request.chatId,
           title: "Conversation",
           titleSource: "auto",
+          ...topLevelStudioChatPlace,
           projectId: null,
           codebaseId: null,
           executionMode: "project_only" as const,
@@ -165,6 +168,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           chatId,
           title: "Archived",
           titleSource: "auto",
+          ...topLevelStudioChatPlace,
           projectId: null,
           codebaseId: null,
           executionMode: "project_only" as const,
@@ -378,6 +382,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         chatId: `chat-file-${studioCalls.length}`,
         title: request.title ?? "New conversation",
         titleSource: "auto",
+        ...topLevelStudioChatPlace,
         projectId: null,
         codebaseId: null,
         executionMode: "project_only" as const,
@@ -685,6 +690,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           chatId,
           title: "Reopened",
           titleSource: "auto",
+          ...topLevelStudioChatPlace,
           projectId: null,
           codebaseId: null,
           executionMode: "project_only" as const,

@@ -472,6 +472,110 @@ export type StudioPlanStepStatus = (typeof studioPlanStepStatuses)[number];
 export const studioChatStatuses = ["active", "archived"] as const;
 export type StudioChatStatus = (typeof studioChatStatuses)[number];
 
+/** Who started a thread: the person, or an agent working in another thread. */
+export const studioChatCreators = ["user", "agent"] as const;
+export type StudioChatCreator = (typeof studioChatCreators)[number];
+
+/** Whether a thread may change files, or only read them (a reviewer). */
+export const studioChatAccessModes = ["write", "read_only"] as const;
+export type StudioChatAccess = (typeof studioChatAccessModes)[number];
+
+/** Where a thread sits among the others, and what it may do there. */
+export interface StudioChatPlace {
+  /** The thread it works for; `null` for a top-level thread. */
+  readonly parentChatId: string | null;
+  /** The top-level thread above it; `null` when it is that thread itself. */
+  readonly rootChatId: string | null;
+  readonly createdBy: StudioChatCreator;
+  /** The run that started it. */
+  readonly spawnedByRunId: string | null;
+  readonly access: StudioChatAccess;
+  /** The thread whose worktree a reviewer reads. */
+  readonly readsChatId: string | null;
+}
+
+/** The place of a thread the person started themselves, and of every one saved before threads nested. */
+export const topLevelStudioChatPlace: StudioChatPlace = {
+  parentChatId: null,
+  rootChatId: null,
+  createdBy: "user",
+  spawnedByRunId: null,
+  access: "write",
+  readsChatId: null,
+};
+
+/** The top-level thread of the tree `chat` is in: itself when nothing is above it. */
+export const studioChatRootId = (chat: {
+  readonly chatId: string;
+  readonly rootChatId: string | null;
+}): string => chat.rootChatId ?? chat.chatId;
+
+/** What one thread sends another. */
+export const studioThreadMessageKinds = [
+  "brief",
+  "report",
+  "message",
+  "question",
+  "answer",
+] as const;
+export type StudioThreadMessageKind = (typeof studioThreadMessageKinds)[number];
+
+/** `delivered` once a run took the message, or once a question was answered. */
+export const studioThreadMessageStates = ["pending", "delivered", "cancelled"] as const;
+export type StudioThreadMessageState = (typeof studioThreadMessageStates)[number];
+
+/**
+ * The `errorCode` of a run the person, or the thread above, stopped on purpose.
+ * Other cancelled runs (a settled thread, a disconnected tool) have their own.
+ */
+export const studioUserStopErrorCode = "user_stop";
+
+/** The longest message one thread may send another; a longer report is shortened. */
+export const studioThreadMessageBodyMaxLength = 50_000;
+/** The most a message's payload may take, as JSON text. */
+export const studioThreadMessagePayloadMaxLength = 256 * 1024;
+
+const shortenedReportNote = (left: number): string =>
+  `\n\n[Shortened by Zeke: ${left} more characters were left out.]`;
+
+/** A report within `studioThreadMessageBodyMaxLength`, saying so when some of it was left out. */
+export const shortenStudioThreadReport = (body: string): string => {
+  if (body.length <= studioThreadMessageBodyMaxLength) {
+    return body;
+  }
+  const room = studioThreadMessageBodyMaxLength - shortenedReportNote(body.length).length;
+  // `toWellFormed` would leave a replacement mark, so half a character goes instead.
+  const kept = body.slice(0, room).replace(/[\uD800-\uDBFF]$/, "");
+  return `${kept}${shortenedReportNote(body.length - kept.length)}`;
+};
+
+/**
+ * How the threads inside one thread are doing, at every depth, without the
+ * thread itself or any settled ones. Each thread is in at most one of
+ * `running` to `finished`: one that has no run yet, or finished its own part
+ * while others inside it are still open, is only in `total`.
+ */
+export interface StudioThreadCounts {
+  readonly total: number;
+  /**
+   * `running`, `queued`, `waiting` and `interrupted` together. A thread whose
+   * own last run completed is done when this is 0.
+   */
+  readonly open: number;
+  /** An agent is at work. */
+  readonly running: number;
+  /** A run waits for its turn, or a message waits to wake the thread. */
+  readonly queued: number;
+  /** It asked for an approval, or asked its parent or the person something still unanswered. */
+  readonly waiting: number;
+  /** Its last run was interrupted, and waits for the person to go on. */
+  readonly interrupted: number;
+  /** Its last run failed or was cancelled. Its parent was told, so it is not open. */
+  readonly stopped: number;
+  /** Its last run completed, and nothing inside it is open. */
+  readonly finished: number;
+}
+
 /**
  * Where a chat's title came from: `auto` from the first message, `generated`
  * by a model after the first reply, `user` when the person renamed it. A

@@ -61,6 +61,7 @@ export const studioInvalidInputEntities = [
   "settings",
   "library_file_checkpoint",
   "coding_turn_snapshot",
+  "thread_message",
 ] as const;
 export type StudioInvalidInputEntity = (typeof studioInvalidInputEntities)[number];
 
@@ -77,7 +78,7 @@ export class StudioInvalidTransitionError extends Schema.TaggedError<
   StudioInvalidTransitionError,
   { readonly brand: unique symbol }
 >()("StudioInvalidTransitionError", {
-  entity: Schema.Literals(["run", "approval", "message"]),
+  entity: Schema.Literals(["run", "approval", "message", "thread_message"]),
   id: Schema.String,
   from: Schema.String,
   to: Schema.String,
@@ -97,6 +98,7 @@ export class StudioNotFoundError extends Schema.TaggedError<
     "library_file",
     "project",
     "project_codebase",
+    "thread_message",
   ]),
   id: Schema.String,
 }) {}

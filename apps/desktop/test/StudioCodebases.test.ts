@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { StudioChat, StudioProjectCodebase } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { execFileSync } from "node:child_process";
 import {
@@ -96,6 +97,7 @@ const chatIn = (overrides: Partial<StudioChat>): StudioChat => ({
   chatId: "chat-1",
   title: "Fix it",
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: "project-1",
   codebaseId: "cb-1",
   executionMode: "main",

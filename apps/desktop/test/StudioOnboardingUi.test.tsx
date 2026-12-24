@@ -7,6 +7,7 @@ import type {
   StudioProvider,
   StudioScope,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSettings } from "../src/renderer/components/studio-settings.tsx";
 import { StudioModelPicker } from "../src/renderer/components/studio/studio-model-picker.tsx";
@@ -75,6 +76,7 @@ const makeChat = (chatId: string): StudioChat => ({
   chatId,
   title: "Earlier thread",
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only" as const,

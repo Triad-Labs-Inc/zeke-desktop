@@ -28,9 +28,13 @@ import {
   RunnerToMainEnvelope,
   RunTarget,
   settleApprovalState,
+  shortenStudioThreadReport,
+  studioThreadMessageBodyMaxLength,
   StartRunCommand,
   StudioActivityItem,
   StudioApproval,
+  StudioChat,
+  studioChatRootId,
   StudioLibraryFile,
   StudioLibraryFileVersion,
   StudioLibrarySearchMatch,
@@ -40,6 +44,7 @@ import {
   studioRunnerProtocolVersion,
   studioTerminalApprovalStatuses,
   studioTerminalRunStatuses,
+  topLevelStudioChatPlace,
   transitionRunStatus,
   upsertStudioActivity,
 } from "@zeke/shared";
@@ -713,5 +718,63 @@ describe("Studio model option classification, formatting, and extra sanitization
       default: "medium",
     };
     expect(findOptionValueForLegacyEffort(cappedOpt, "max")).toBe("high");
+  });
+});
+
+describe("Studio threads inside threads", () => {
+  const saved = {
+    chatId: "c-1",
+    title: "T",
+    titleSource: "auto",
+    projectId: null,
+    codebaseId: null,
+    executionMode: "project_only",
+    worktreePath: null,
+    worktreeBranch: null,
+    status: "active",
+    workDir: null,
+    draftText: "",
+    lastTarget: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    deletedAt: null,
+  };
+  const decodeChat = Schema.decodeUnknownSync(StudioChat);
+
+  it("reads a chat saved before threads nested as a top-level one", () => {
+    const chat = decodeChat(saved);
+    expect(chat).toEqual({ ...saved, ...topLevelStudioChatPlace });
+    expect(studioChatRootId(chat)).toBe("c-1");
+  });
+
+  it("keeps a sub-thread's place, and refuses an unknown access", () => {
+    const place = {
+      parentChatId: "c-0",
+      rootChatId: "c-top",
+      createdBy: "agent",
+      spawnedByRunId: "r-1",
+      access: "read_only",
+      readsChatId: "c-2",
+    };
+    const chat = decodeChat({ ...saved, ...place });
+    expect(chat).toEqual({ ...saved, ...place });
+    expect(studioChatRootId(chat)).toBe("c-top");
+    expect(() => decodeChat({ ...saved, access: "admin" })).toThrow(/access/);
+  });
+
+  it("shortens only a report that is too long, and says by how much", () => {
+    const fits = "x".repeat(studioThreadMessageBodyMaxLength);
+    expect(shortenStudioThreadReport(fits)).toBe(fits);
+    // An emoji on the cut goes whole, wherever the cut falls.
+    for (const start of ["", "x"]) {
+      const body = `${start}${"😀".repeat(studioThreadMessageBodyMaxLength)}`;
+      const short = shortenStudioThreadReport(body);
+      expect(short.length).toBeLessThanOrEqual(studioThreadMessageBodyMaxLength);
+      expect(short.isWellFormed()).toBe(true);
+      const [kept = "", note = ""] = short.split("\n\n");
+      expect(note).toBe(
+        `[Shortened by Zeke: ${body.length - kept.length} more characters were left out.]`,
+      );
+    }
   });
 });
