@@ -389,9 +389,23 @@ describe("Main-side clamping and the capability cache", () => {
     });
     expect(unsafeGrant).toEqual({ decision: "decline" });
 
-    // 4. Escalated command / network permission request mediates to user approval.
-    const cmd = await router.handleServerRequest({
+    // 4. Escalated command touching a protected root is hard-declined without prompting.
+    const protectedCmd = await router.handleServerRequest({
       id: 4,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread-auto",
+        turnId: "turn-auto",
+        command: `rm -rf "${path.join(libraryDir, "secret.md")}"`,
+        cwd: workDir,
+      },
+    });
+    expect(protectedCmd).toEqual({ decision: "decline" });
+    expect(prompted).toHaveLength(0);
+
+    // 5. Escalated command / network permission request mediates to user approval.
+    const cmd = await router.handleServerRequest({
+      id: 5,
       method: "item/commandExecution/requestApproval",
       params: {
         threadId: "thread-auto",
@@ -403,6 +417,55 @@ describe("Main-side clamping and the capability cache", () => {
     expect(cmd).toEqual({ decision: "decline" });
     expect(prompted.length).toBeGreaterThanOrEqual(1);
     router.unregisterTurn(controller);
+
+    // 6. Nested readOnlyRoot inside workDir: `handleCommandApproval` still mediates benign `ls` in workDir
+    //    instead of silently declining every command because `workDir` encloses the nested readOnlyRoot.
+    const nestedReadOnly = path.join(workDir, "vendor-ro");
+    mkdirSync(nestedReadOnly, { recursive: true });
+    const nestedPrompted: Array<AdapterApprovalRequest> = [];
+    const nestedController: ActiveTurnController = {
+      input: {
+        ...makeAntigravityRunInput({
+          workDir,
+          protectedRoots,
+          target: targetFor("codex", "full_access"),
+          onApproval: async (req) => {
+            nestedPrompted.push(req);
+            return { decision: "approved", decisionNote: null };
+          },
+        }),
+        readOnlyRoots: [nestedReadOnly],
+      },
+      threadId: "thread-nested",
+      cancelController: new AbortController(),
+      isUserCancelled: () => false,
+      fileChangePathsByItemId: new Map(),
+      streamedAgentMessageIds: new Set(),
+      hasUnkeyedAgentDelta: false,
+      turnId: undefined,
+      settle: () => {},
+      settled: false,
+    };
+    const releaseNested = await router.beginTurnStart(
+      "thread-nested",
+      nestedController,
+      nestedController.cancelController.signal,
+    );
+    router.confirmTurnId("thread-nested", nestedController, "turn-nested");
+    releaseNested?.();
+    const nestedLs = await router.handleServerRequest({
+      id: 6,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread-nested",
+        turnId: "turn-nested",
+        command: "ls",
+        cwd: workDir,
+      },
+    });
+    expect(nestedLs).toEqual({ decision: "accept" });
+    expect(nestedPrompted).toHaveLength(1);
+    router.unregisterTurn(nestedController);
   });
 
   it("Main admission and cross-provider handoff clamp unsupported Auto to Allow edits on Claude Code", async () => {

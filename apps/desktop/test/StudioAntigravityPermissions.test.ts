@@ -1155,5 +1155,47 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       await outcomeOf({ title: "Do it", name: "call_mcp_tool", rawInput: { command: "x" } }),
       "asked",
     );
+
+    // `read` / `search` targeting protectedRoots must be hard-refused even in `full_access`.
+    for (const kind of ["read", "search"] as const) {
+      let askedOnRead = false;
+      const readRes = await handleAcpPermissionRequest(
+        {
+          ...makeBaseInput({
+            workDir,
+            protectedRoots: [library, path.join(studio, "threads")],
+            target: {
+              providerInstanceId: "antigravity:default",
+              provider: "antigravity",
+              model: "gemini-3.1-pro",
+              options: { permissionMode: "full_access", reasoningEffort: "medium" },
+            },
+            onApproval: async () => {
+              askedOnRead = true;
+              return { decision: "approved", decisionNote: null };
+            },
+          }),
+          readOnlyRoots: [codebase],
+        },
+        new AbortController().signal,
+        {
+          id: 2,
+          method: "session/request_permission",
+          params: {
+            toolCall: {
+              kind,
+              title: `${kind} library`,
+              locations: [{ path: path.join(library, "secret.md") }],
+            },
+            options: [
+              { optionId: "yes", kind: "allow_once" },
+              { optionId: "no", kind: "reject_once" },
+            ],
+          },
+        },
+      );
+      assert.isFalse(askedOnRead, `${kind} should refuse without asking`);
+      assert.deepStrictEqual(readRes, { outcome: { outcome: "selected", optionId: "no" } });
+    }
   });
 });

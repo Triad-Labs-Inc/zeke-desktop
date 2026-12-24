@@ -23,6 +23,7 @@ import {
   validateCodexNetworkPermissions,
 } from "./codexProtocol.ts";
 import type { JsonRpcNotification, JsonRpcServerRequest } from "./jsonRpcTransport.ts";
+import { evaluateShellCommandPolicy } from "./shellCommandPolicy.ts";
 
 /**
  * Cohesive per-server Codex turn router and approval mediator.
@@ -172,13 +173,30 @@ const handleCommandApproval = async (
       doesDirectoryGrantEncloseProtectedRoot(
         params.cwd,
         turn.input.workDir,
-        rootsGrantsMustNotEnclose(turn.input),
+        turn.input.protectedRoots,
       ))
   ) {
     return { decision: "decline" };
   }
 
   const command = readCodexCommandText(params.command);
+  const shellPolicy = evaluateShellCommandPolicy({
+    toolCall: {
+      title: "codex-command",
+      rawInput: {
+        ...(command.length > 0 ? { command } : {}),
+        ...(typeof params.cwd === "string" && params.cwd.trim().length > 0
+          ? { cwd: params.cwd.trim() }
+          : {}),
+      },
+    },
+    mode: "supervised",
+    workDir: turn.input.workDir,
+    ...writeRootsOf(turn.input),
+  });
+  if (shellPolicy.decision === "deny") {
+    return { decision: "decline" };
+  }
   const reason =
     typeof params.reason === "string" && params.reason.trim().length > 0
       ? params.reason.trim()
@@ -229,9 +247,9 @@ const handleFileChangeApproval = async (
     return { decision: "decline" };
   }
 
-  // In `allow_edits` and `auto`, auto-approve file changes strictly verified inside
-  // `workDir` (or the worktree's Git dir) and outside protected and read-only roots;
-  // anything else asks the user.
+  // In `allow_edits`, `auto`, and `full_access`, auto-approve file changes strictly
+  // verified inside `workDir` (or the worktree's Git dir) and outside protected and
+  // read-only roots; anything else asks the user.
   const grantRootSafeForAutoApprove =
     typeof params.grantRoot !== "string" ||
     params.grantRoot.trim().length === 0 ||
@@ -245,7 +263,8 @@ const handleFileChangeApproval = async (
     }).decision === "allow";
   if (
     (turn.input.target.options.permissionMode === "allow_edits" ||
-      turn.input.target.options.permissionMode === "auto") &&
+      turn.input.target.options.permissionMode === "auto" ||
+      turn.input.target.options.permissionMode === "full_access") &&
     candidatePaths.length > 0 &&
     grantRootSafeForAutoApprove
   ) {

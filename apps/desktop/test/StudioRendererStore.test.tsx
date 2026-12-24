@@ -1033,6 +1033,74 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().defaultPermissionMode).toBe("auto");
     expect(store.getState().selectedPermissionMode).toBe("allow_edits");
   });
+
+  it("scopes Full access selected in the composer to the current thread without overwriting defaultPermissionMode", async () => {
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: [
+          makeReadyCap("claude-code", ["claude-sonnet-4-6", "claude-opus-4-6"]),
+          makeReadyCap("codex", ["gpt-5.4"]),
+        ],
+      },
+    });
+
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+    expect(store.getState().selectedPermissionMode).toBe("supervised");
+
+    // Switching to Full access in the composer keeps `defaultPermissionMode` unchanged.
+    store.getState().actions.setPermissionMode("full_access");
+    expect(store.getState().selectedPermissionMode).toBe("full_access");
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+    // Picking a different model or late capability switching default provider on the same new-thread draft
+    // preserves the thread-scoped Full access choice without touching `defaultPermissionMode`.
+    store.getState().actions.setModelSelection("claude-code", "claude-opus-4-6");
+    expect(store.getState().selectedPermissionMode).toBe("full_access");
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+    store.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 1,
+      nextRevision: 2,
+      patches: [
+        {
+          kind: "capabilities_updated",
+          capabilities: [
+            {
+              ...makeReadyCap("claude-code", []),
+              status: "not_installed",
+              binaryPath: null,
+              models: [],
+              modelInfos: [],
+            },
+            makeReadyCap("codex", ["gpt-5.4"]),
+          ],
+        },
+      ],
+    });
+    expect(store.getState().selectedPermissionMode).toBe("full_access");
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+    // Starting a new chat returns to the sticky default (`supervised`), never leaking Full access.
+    store.getState().actions.startNewChat();
+    expect(store.getState().selectedPermissionMode).toBe("supervised");
+    expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+    // Setting Full access explicitly in Settings › Studio (`setDefaultPermissionMode`) updates the default for new threads.
+    store.getState().actions.setDefaultPermissionMode("full_access");
+    expect(store.getState().defaultPermissionMode).toBe("full_access");
+    expect(store.getState().selectedPermissionMode).toBe("full_access");
+    store.getState().actions.startNewChat();
+    expect(store.getState().selectedPermissionMode).toBe("full_access");
+  });
 });
 
 const project = (projectId: string, name: string, archivedAt: string | null = null) => ({

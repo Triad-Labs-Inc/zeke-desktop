@@ -151,10 +151,16 @@
   storage, which leaves Git a stale worktree entry that `git worktree prune` clears.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
-  a worktree thread's main checkout, in any permission mode. Antigravity has no sandbox to
-  enforce this, so there only file edits and commands that name such a folder are caught
-  ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). A native session is
-  resumed only in the folder it was bound in (`provider_sessions.work_dir`).
+  a worktree thread's main checkout, in any permission mode
+  ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). In `full_access`,
+  Codex keeps `workspace-write` (with escalation approvals enabled, or `read-only` + `untrusted`
+  if a guarded root sits strictly inside `workDir`) whenever `readOnlyRoots` are active and
+  switches to `danger-full-access` when none are; Claude Code, Antigravity, OpenCode,
+  and Pi run commands unsandboxed in `full_access` and guard `protectedRoots` and `readOnlyRoots`
+  through [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)
+  (hard-denying `protectedRoots`, prompting on `readOnlyRoots`, uninspectable commands, or
+  wildcard/shell evasions). A native session is resumed only in the folder it was bound in
+  (`provider_sessions.work_dir`).
 
 ## Studio runner, harnesses, and local Git/PR loop
 
@@ -175,16 +181,23 @@
   chat's words go only to the provider it runs on, titles included. Four permission tiers
   (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
   enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
-  handoffs or resume fallbacks (`capPermissionMode`).
+  handoffs or resume fallbacks (`capPermissionMode`). In the composer, switching to `full_access`
+  is scoped to the current thread rather than overwriting the global default (setting
+  `full_access` as the global default stays in Settings › Studio). In `supervised` and
+  `allow_edits`, Claude Code keeps its OS sandbox (Seatbelt on macOS) enabled with
+  `network.allowLocalBinding: true` and `allowUnsandboxedCommands: true` so one-shot
+  user-approved unsandboxed escapes work without widening the thread's permission tier.
 - **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
   itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
   login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through
   interfaces such as ACP, and forbid using its tokens elsewhere, so never read them, and do not add
-  unattended or scheduled runs on a personal Google login. `agy` has no filesystem sandbox: Full
-  access runs its commands without asking, refuses ones that name a protected folder, and still
-  asks when one names a read-only codebase or could reach either through a wildcard. It cannot
-  see what a script does. The matching in `shellCommandText.ts` is best effort, and a needless
-  prompt or refusal there stalls a run, so check ordinary commands as well as evasions.
+  unattended or scheduled runs on a personal Google login. `agy`, OpenCode, and Pi have no OS
+  filesystem sandbox, and Claude Code disables its OS sandbox in `full_access`: all four share
+  `shellCommandPolicy.ts` and `shellCommandText.ts` to auto-allow ordinary commands in
+  `full_access`, refuse ones that name a protected folder, and prompt when one names a read-only
+  codebase, is uninspectable, or could reach either through a wildcard. Best-effort command-text
+  matching cannot see what a script does, and a needless prompt or refusal stalls a run, so check
+  ordinary commands as well as evasions.
 - **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that read/write Studio
   documents over MCP connect to a per-run Streamable HTTP server bound strictly to `127.0.0.1:0`
   with a fresh 256-bit Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin`
