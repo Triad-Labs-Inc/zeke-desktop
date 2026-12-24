@@ -65,7 +65,7 @@ import type {
 } from "../../studioIpc.ts";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioBoardAskAnswer, StudioBoardAskInput } from "./studioBoardAskActions.ts";
-import { clampPermissionModeForProvider } from "./studioModels.ts";
+import { clampPermissionModeForProvider, type StickyModelOptionsMap } from "./studioModels.ts";
 
 /**
  * State, action, and initial-slice definitions for Studio's scoped Zustand store.
@@ -247,6 +247,7 @@ export interface StudioStoreState {
   readonly selectedProvider: StudioProvider;
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
+  readonly selectedModelOptions: Readonly<Record<string, string>>;
   readonly selectedPermissionMode: StudioPermissionMode;
   /** Sticky per-scope mode new chats start in; non-Full-access composer picks and Settings › Studio update it. */
   readonly defaultPermissionMode: StudioPermissionMode;
@@ -256,6 +257,7 @@ export interface StudioStoreState {
   readonly onboardingCompleted: boolean;
   readonly favorites: ReadonlyArray<string>;
   readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
+  readonly stickyModelOptions: StickyModelOptionsMap;
   readonly userPickedModel: boolean;
   readonly selectionEpoch: number;
   readonly busyAction: boolean;
@@ -285,6 +287,7 @@ export interface StudioStoreActions {
   readonly setDraft: (chatId: string | null, text: string) => void;
   readonly flushDraft: (chatId: string) => Promise<void>;
   readonly setModelSelection: (provider: StudioProvider, model: string) => void;
+  readonly setModelOption: (optionId: string, valueId: string) => void;
   readonly setReasoningEffort: (effort: StudioReasoningEffort) => void;
   /** Sets the current thread's mode; non-Full-access picks also update the sticky default for new threads. */
   readonly setPermissionMode: (mode: StudioPermissionMode) => void;
@@ -618,12 +621,14 @@ export const initialScopedFields = (): Omit<
   selectedProvider: "claude-code",
   selectedModel: "claude-sonnet-4-6",
   selectedReasoningEffort: "medium",
+  selectedModelOptions: {},
   selectedPermissionMode: "supervised",
   defaultPermissionMode: "supervised",
   fullAccessAcknowledged: false,
   onboardingCompleted: false,
   favorites: [],
   stickyEfforts: {},
+  stickyModelOptions: {},
   userPickedModel: false,
   selectionEpoch: 0,
   busyAction: false,

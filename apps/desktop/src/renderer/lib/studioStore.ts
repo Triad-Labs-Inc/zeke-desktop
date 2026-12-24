@@ -6,7 +6,11 @@ import type {
   StudioScope,
   StudioProvider,
 } from "@zeke/shared";
-import { capPermissionMode } from "@zeke/shared/studioState";
+import {
+  capPermissionMode,
+  findOptionValueForLegacyEffort,
+  sanitizeRunTargetExtraOptions,
+} from "@zeke/shared/studioState";
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -20,19 +24,25 @@ import { createStudioBoardAskActions } from "./studioBoardAskActions.ts";
 import {
   buildRunTarget,
   clampPermissionModeForProvider,
+  classifyModelChoiceOptions,
+  modelOptionsForChoice,
   modelsForProvider,
   readDefaultPermissionMode,
   readFullAccessAcknowledged,
   readOnboardingCompleted,
   readStickyEfforts,
+  readStickyModelOptions,
   readStudioFavorites,
   reconcileModelSelection,
+  resolveEffectiveModelOptions,
   resolveEffortForModel,
   studioModelKey,
+  updateStickyModelOption,
   writeDefaultPermissionMode,
   writeFullAccessAcknowledged,
   writeOnboardingCompleted,
   writeStickyEfforts,
+  writeStickyModelOptions,
   writeStudioFavorites,
 } from "./studioModels.ts";
 import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
@@ -115,10 +125,12 @@ export const createStudioStore = (
           provider: state.selectedProvider,
           model: state.selectedModel,
           reasoningEffort: state.selectedReasoningEffort,
+          extra: sanitizeRunTargetExtraOptions(state.selectedModelOptions),
         },
         userPickedModel: state.userPickedModel,
         capabilities,
         stickyEfforts: state.stickyEfforts,
+        stickyOptions: state.stickyModelOptions,
       });
       // Never touches `selectedPermissionMode` or `draftsByChat`; callers pass the
       // result through `withSupportedPermissionMode`, which can only narrow the mode.
@@ -126,6 +138,7 @@ export const createStudioStore = (
         selectedProvider: nextModel.provider,
         selectedModel: nextModel.model,
         selectedReasoningEffort: nextModel.reasoningEffort,
+        selectedModelOptions: nextModel.extra ?? {},
       };
     };
 
@@ -134,19 +147,25 @@ export const createStudioStore = (
       if (target === null) {
         return { selectedPermissionMode: newChatPermissionMode(state) };
       }
+      const explicitExtra = sanitizeRunTargetExtraOptions(target.options.extra);
       const reconciled = reconcileModelSelection({
         current: {
           provider: target.provider,
           model: target.model,
           reasoningEffort: target.options.reasoningEffort,
+          extra: explicitExtra,
         },
         userPickedModel: true,
         capabilities: state.capabilities,
+        // Keep chat history isolated from another model/thread's sticky options
+        // while still resolving descriptor defaults when live capabilities exist.
+        stickyOptions: {},
       });
       return {
         selectedProvider: reconciled.provider,
         selectedModel: reconciled.model,
         selectedReasoningEffort: reconciled.reasoningEffort,
+        selectedModelOptions: reconciled.extra ?? {},
         selectedPermissionMode: clampPermissionModeForProvider(
           target.options.permissionMode,
           reconciled.provider,
@@ -312,18 +331,36 @@ export const createStudioStore = (
         resetTransientTrackers();
         const favorites = nextScope !== null ? readStudioFavorites(nextScope) : [];
         const stickyEfforts = nextScope !== null ? readStickyEfforts(nextScope) : {};
+        const stickyModelOptions = nextScope !== null ? readStickyModelOptions(nextScope) : {};
         const defaultPermissionMode =
           nextScope !== null ? readDefaultPermissionMode(nextScope) : "supervised";
         const fullAccessAcknowledged =
           nextScope !== null ? readFullAccessAcknowledged(nextScope) : false;
         const onboardingCompleted = nextScope !== null ? readOnboardingCompleted(nextScope) : false;
         const scoped = initialScopedFields();
+        const initialChoice =
+          nextScope !== null
+            ? modelsForProvider(scoped.selectedProvider, prev.capabilities).find(
+                (entry) => entry.model === scoped.selectedModel,
+              )
+            : undefined;
+        const initialOptions =
+          nextScope !== null
+            ? resolveEffectiveModelOptions({
+                choice: initialChoice,
+                stickyOptions: stickyModelOptions,
+                stickyEfforts,
+              })
+            : { extra: undefined, reasoningEffort: scoped.selectedReasoningEffort };
         set({
           scope: nextScope,
           scopeGeneration: prev.scopeGeneration + 1,
           ...scoped,
+          selectedReasoningEffort: initialOptions.reasoningEffort,
+          selectedModelOptions: initialOptions.extra ?? {},
           favorites,
           stickyEfforts,
+          stickyModelOptions,
           defaultPermissionMode,
           fullAccessAcknowledged,
           onboardingCompleted,
@@ -476,10 +513,25 @@ export const createStudioStore = (
         const choice = modelsForProvider(provider, state.capabilities).find(
           (entry) => entry.model === model,
         );
-        const nextEffort = resolveEffortForModel(
-          choice,
-          state.stickyEfforts[key] ?? state.selectedReasoningEffort,
-        );
+        const savedExtra = sanitizeRunTargetExtraOptions(state.stickyModelOptions[key]);
+        const hasNativeOptions = choice?.options !== undefined && choice.options.length > 0;
+        const resolved =
+          choice !== undefined
+            ? resolveEffectiveModelOptions({
+                choice,
+                stickyOptions: state.stickyModelOptions,
+                stickyEfforts: state.stickyEfforts,
+              })
+            : {
+                extra: savedExtra,
+                reasoningEffort: state.stickyEfforts[key],
+              };
+        // Before live capabilities load, preserve saved native sticky options
+        // (e.g. `reasoning_effort: "xhigh"`, `service_tier: "fast"`) so late
+        // capability reconciliation never clobbers them with a synthetic default.
+        const nextModelOptions = hasNativeOptions
+          ? (resolved.extra ?? {})
+          : (savedExtra ?? resolved.extra ?? {});
         const activePage =
           state.selectedChatId !== null ? state.chatPages[state.selectedChatId] : undefined;
         const baselineRun =
@@ -512,7 +564,8 @@ export const createStudioStore = (
         set({
           selectedProvider: provider,
           selectedModel: model,
-          selectedReasoningEffort: nextEffort,
+          selectedReasoningEffort: resolved.reasoningEffort,
+          selectedModelOptions: nextModelOptions,
           selectedPermissionMode: nextPermissionMode,
           userPickedModel: true,
           loadingHandoffPreview: false,
@@ -520,19 +573,90 @@ export const createStudioStore = (
         });
       },
 
-      setReasoningEffort: (effort) => {
+      setModelOption: (optionId, valueId) => {
         const state = get();
-        const key = studioModelKey(state.selectedProvider, state.selectedModel);
         const choice = modelsForProvider(state.selectedProvider, state.capabilities).find(
           (entry) => entry.model === state.selectedModel,
         );
+        if (choice === undefined) {
+          return;
+        }
+        const descriptors = modelOptionsForChoice(choice);
+        const descriptor = descriptors.find((entry) => entry.id === optionId);
+        if (descriptor === undefined) {
+          return;
+        }
+        const trimmed = valueId.trim();
+        const matchedValue =
+          descriptor.values.find((entry) => entry.id === trimmed)?.id ??
+          descriptor.values.find((entry) => entry.id.toLowerCase() === trimmed.toLowerCase())?.id;
+        if (matchedValue === undefined) {
+          return;
+        }
+        const nextStickyModelOptions = updateStickyModelOption(
+          state.stickyModelOptions,
+          state.selectedProvider,
+          state.selectedModel,
+          descriptor.id,
+          matchedValue,
+        );
+        const resolved = resolveEffectiveModelOptions({
+          choice,
+          stickyOptions: nextStickyModelOptions,
+          stickyEfforts: state.stickyEfforts,
+          explicitExtra: {
+            ...state.selectedModelOptions,
+            [descriptor.id]: matchedValue,
+          },
+        });
+        handoffPreviewSeq += 1;
+        if (state.scope !== null) {
+          writeStickyModelOptions(nextStickyModelOptions, state.scope);
+        }
+        const classified = classifyModelChoiceOptions(choice);
+        let nextStickyEfforts = state.stickyEfforts;
+        if (classified.thinking?.id === descriptor.id && resolved.reasoningEffort !== undefined) {
+          const key = studioModelKey(state.selectedProvider, state.selectedModel);
+          if (state.stickyEfforts[key] !== resolved.reasoningEffort) {
+            nextStickyEfforts = { ...state.stickyEfforts, [key]: resolved.reasoningEffort };
+            if (state.scope !== null) {
+              writeStickyEfforts(nextStickyEfforts, state.scope);
+            }
+          }
+        }
+        set({
+          selectedModelOptions: resolved.extra ?? {},
+          selectedReasoningEffort: resolved.reasoningEffort,
+          stickyModelOptions: nextStickyModelOptions,
+          stickyEfforts: nextStickyEfforts,
+          loadingHandoffPreview: false,
+          selectionEpoch: state.selectionEpoch + 1,
+        });
+      },
+
+      setReasoningEffort: (effort) => {
+        const state = get();
+        const choice = modelsForProvider(state.selectedProvider, state.capabilities).find(
+          (entry) => entry.model === state.selectedModel,
+        );
+        const classified = classifyModelChoiceOptions(choice);
+        if (classified.thinking !== null) {
+          const mapped = findOptionValueForLegacyEffort(classified.thinking, effort);
+          if (mapped !== undefined) {
+            actions.setModelOption(classified.thinking.id, mapped);
+            return;
+          }
+        }
+        const key = studioModelKey(state.selectedProvider, state.selectedModel);
         const resolved = resolveEffortForModel(choice, effort);
         if (resolved === undefined) {
           return;
         }
         handoffPreviewSeq += 1;
         const nextStickyEfforts = { ...state.stickyEfforts, [key]: resolved };
-        writeStickyEfforts(nextStickyEfforts, state.scope);
+        if (state.scope !== null) {
+          writeStickyEfforts(nextStickyEfforts, state.scope);
+        }
         set({
           selectedReasoningEffort: resolved,
           stickyEfforts: nextStickyEfforts,
@@ -597,25 +721,50 @@ export const createStudioStore = (
         const choice = modelsForProvider(target.provider, state.capabilities).find(
           (entry) => entry.model === target.model,
         );
-        const resolvedEffort = resolveEffortForModel(
+        const explicitExtra = sanitizeRunTargetExtraOptions(target.options.extra);
+        const resolved = resolveEffectiveModelOptions({
           choice,
-          target.options.reasoningEffort ?? state.stickyEfforts[key],
-        );
+          stickyOptions: state.stickyModelOptions,
+          stickyEfforts: state.stickyEfforts,
+          explicitExtra,
+          explicitReasoningEffort: target.options.reasoningEffort,
+        });
         let nextStickyEfforts = state.stickyEfforts;
-        if (resolvedEffort !== undefined && state.stickyEfforts[key] !== resolvedEffort) {
-          nextStickyEfforts = { ...state.stickyEfforts, [key]: resolvedEffort };
-          writeStickyEfforts(nextStickyEfforts, state.scope);
+        if (
+          resolved.reasoningEffort !== undefined &&
+          state.stickyEfforts[key] !== resolved.reasoningEffort
+        ) {
+          nextStickyEfforts = { ...state.stickyEfforts, [key]: resolved.reasoningEffort };
+          if (state.scope !== null) {
+            writeStickyEfforts(nextStickyEfforts, state.scope);
+          }
+        }
+        let nextStickyModelOptions = state.stickyModelOptions;
+        const effectiveExtra = choice !== undefined ? resolved.extra : explicitExtra;
+        if (choice !== undefined && effectiveExtra !== undefined) {
+          let updated = nextStickyModelOptions;
+          for (const [optId, valId] of Object.entries(effectiveExtra)) {
+            updated = updateStickyModelOption(updated, target.provider, target.model, optId, valId);
+          }
+          if (updated !== nextStickyModelOptions) {
+            nextStickyModelOptions = updated;
+            if (state.scope !== null) {
+              writeStickyModelOptions(nextStickyModelOptions, state.scope);
+            }
+          }
         }
         set({
           selectedProvider: target.provider,
           selectedModel: target.model,
-          selectedReasoningEffort: resolvedEffort,
+          selectedReasoningEffort: resolved.reasoningEffort,
+          selectedModelOptions: effectiveExtra ?? {},
           selectedPermissionMode: clampPermissionModeForProvider(
             target.options.permissionMode,
             target.provider,
             state.capabilities,
           ),
           stickyEfforts: nextStickyEfforts,
+          stickyModelOptions: nextStickyModelOptions,
           userPickedModel: true,
           loadingHandoffPreview: false,
           selectionEpoch: state.selectionEpoch + 1,
@@ -755,6 +904,7 @@ export const createStudioStore = (
               provider: state.selectedProvider,
               model: state.selectedModel,
               reasoningEffort: state.selectedReasoningEffort,
+              extra: state.selectedModelOptions,
             },
             state.selectedPermissionMode,
             state.capabilities,
@@ -952,6 +1102,7 @@ export const createStudioStore = (
             provider: state.selectedProvider,
             model: state.selectedModel,
             reasoningEffort: state.selectedReasoningEffort,
+            extra: state.selectedModelOptions,
           },
           state.selectedPermissionMode,
           state.capabilities,

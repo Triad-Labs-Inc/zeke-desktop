@@ -106,6 +106,7 @@ export interface StudioStoreSyncDeps {
     readonly selectedProvider: StudioProvider;
     readonly selectedModel: string;
     readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
+    readonly selectedModelOptions: Readonly<Record<string, string>>;
   };
   readonly applyTargetFromChat: (target: RunTarget | null) => Partial<StudioStoreState>;
   readonly getCapabilitiesVersion: () => number;
@@ -189,7 +190,6 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     }
     clearInitialSnapshotRetry();
     const gen = state.scopeGeneration;
-    const selectionEpochAtStart = state.selectionEpoch;
     const startCapVersion = getCapabilitiesVersion();
     const expectedScope = state.scope;
     const reqSeq = ++snapshotFetchSeq;
@@ -218,10 +218,9 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
       }
 
       const shouldApplyCapabilities = getCapabilitiesVersion() === startCapVersion;
-      const modelUpdate =
-        shouldApplyCapabilities && latest.selectionEpoch === selectionEpochAtStart
-          ? reconcileCapabilitiesIntoState(snapshot.capabilities)
-          : {};
+      const modelUpdate = shouldApplyCapabilities
+        ? reconcileCapabilitiesIntoState(snapshot.capabilities)
+        : {};
       if (shouldApplyCapabilities && snapshot.capabilities.length > 0) {
         onCapabilitiesPublished();
       }

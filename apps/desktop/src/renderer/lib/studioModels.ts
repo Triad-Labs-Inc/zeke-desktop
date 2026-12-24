@@ -19,6 +19,7 @@ import {
   isStudioReasoningEffort,
   sanitizeRunTargetExtraOptions,
   type StudioModelOptionDescriptor,
+  studioPrimaryThinkingOptionIds,
   studioProviderPermissionModes,
   studioProviders,
   studioReasoningEffortFromOptionValue,
@@ -513,10 +514,21 @@ export const resolveEffectiveModelOptions = (args: {
     if (picked === undefined) {
       picked = matchDeclaredOptionValue(descriptor, saved?.[descriptor.id]);
     }
-    if (picked === undefined && isThinking) {
-      const savedFallback = saved?.reasoningEffort;
+    if (picked === undefined && isThinking && saved !== undefined) {
+      const savedFallback = saved.reasoningEffort;
       if (isStudioReasoningEffort(savedFallback)) {
         picked = findOptionValueForLegacyEffort(descriptor, savedFallback);
+      } else if (descriptor.id === "reasoningEffort") {
+        for (const nativeId of studioPrimaryThinkingOptionIds) {
+          const nativeSaved = saved[nativeId];
+          if (nativeSaved !== undefined) {
+            const projected = studioReasoningEffortFromOptionValue(nativeSaved);
+            if (projected !== undefined) {
+              picked = findOptionValueForLegacyEffort(descriptor, projected);
+              break;
+            }
+          }
+        }
       }
     }
     if (picked === undefined && isThinking && legacyStickyEffort !== undefined) {
@@ -648,10 +660,11 @@ export const reconcileModelSelection = (args: {
     if (currentCap?.status === "ready") {
       const chosen = pickDefaultModelChoice(currentChoices);
       if (chosen !== undefined) {
-        const preferred =
-          stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
-          current.reasoningEffort ??
-          "medium";
+        const preferred = shouldResolveExtra
+          ? undefined
+          : (stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
+            current.reasoningEffort ??
+            "medium");
         return finish(chosen, preferred, undefined);
       }
     }
@@ -662,11 +675,12 @@ export const reconcileModelSelection = (args: {
   if (currentCap?.status === "ready") {
     const chosen = pickDefaultModelChoice(currentChoices) ?? currentChoice;
     if (chosen !== undefined) {
-      const preferred =
-        stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
-        current.reasoningEffort ??
-        "medium";
-      return finish(chosen, preferred, chosen.model === current.model ? current.extra : undefined);
+      const preferred = shouldResolveExtra
+        ? undefined
+        : (stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
+          current.reasoningEffort ??
+          "medium");
+      return finish(chosen, preferred, undefined);
     }
   }
 
@@ -676,10 +690,11 @@ export const reconcileModelSelection = (args: {
     const readyChoices = modelsForProvider(readyCap.provider, capabilities);
     const chosen = pickDefaultModelChoice(readyChoices);
     if (chosen !== undefined) {
-      const preferred =
-        stickyEfforts?.[studioModelKey(readyCap.provider, chosen.model)] ??
-        current.reasoningEffort ??
-        "medium";
+      const preferred = shouldResolveExtra
+        ? undefined
+        : (stickyEfforts?.[studioModelKey(readyCap.provider, chosen.model)] ??
+          current.reasoningEffort ??
+          "medium");
       return finish(chosen, preferred, undefined);
     }
   }
