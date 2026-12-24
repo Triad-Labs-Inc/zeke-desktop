@@ -75,6 +75,11 @@ export interface StartRunInput {
   readonly parentRunId?: string | null;
   readonly recoveryOfRunId?: string | null;
   readonly clearDraft?: boolean;
+  /**
+   * Leaves the model and permissions chosen for the thread's next message as
+   * they are, for a run the person did not send.
+   */
+  readonly keepLastTarget?: boolean;
   readonly runId?: string;
   readonly userMessageId?: string;
   readonly createdAt?: string;
@@ -442,7 +447,9 @@ export const makeRunOps = (args: {
             );
             if (input.board !== undefined) joinBoardInTx(runId, input.board.fileId);
             updateChatOnStartStmt.run(
-              targetJson,
+              input.keepLastTarget === true && chat.lastTarget !== null
+                ? JSON.stringify(chat.lastTarget)
+                : targetJson,
               input.clearDraft ? "" : chat.draftText,
               createdAt,
               input.chatId,

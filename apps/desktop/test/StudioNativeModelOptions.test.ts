@@ -192,6 +192,7 @@ const makeBaseAdapterInput = (
   abortSignal: new AbortController().signal,
   emitter: {
     emitStarted: () => {},
+    emitPromptHandedOver: () => {},
     emitTextDelta: () => {},
     emitActivity: (item) => activities.push(item),
     emitPlan: () => {},

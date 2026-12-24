@@ -13,6 +13,7 @@ import {
   type StudioRunEvent,
   type StudioScope,
   type StudioSettings,
+  type StudioThreadMessage,
   upsertStudioActivity,
 } from "@zeke/shared";
 import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
@@ -348,12 +349,21 @@ export const buildStudioChatPage = (
     if (chat === undefined || chat.deletedAt !== null) {
       return null;
     }
-    const [messages, runs, approvals, libraryFiles] = yield* Effect.all([
-      store.listMessages(scope, chatId),
-      store.listRuns(scope, chatId),
-      store.listApprovals(scope, { chatId }),
-      store.listLibraryFiles(scope, { sourceChatId: chatId }),
-    ]);
+    const [messages, runs, approvals, libraryFiles, threadMessages, stoppedMessagesByRun] =
+      yield* Effect.all([
+        store.listMessages(scope, chatId),
+        store.listRuns(scope, chatId),
+        store.listApprovals(scope, { chatId }),
+        store.listLibraryFiles(scope, { sourceChatId: chatId }),
+        store.listDeliveredThreadMessages(scope, chatId),
+        store.countStoppedThreadMessages(scope, chatId),
+      ]);
+    const threadMessagesByRun: Record<string, Array<StudioThreadMessage>> = {};
+    for (const message of threadMessages) {
+      if (message.deliveredRunId !== null) {
+        (threadMessagesByRun[message.deliveredRunId] ??= []).push(message);
+      }
+    }
     const activities: Record<string, ReadonlyArray<StudioActivityItem>> = {};
     const handoffReceipts: Record<string, StudioHandoffReceipt> = {};
     const filesByRun = yield* listFilesByRun(
@@ -381,6 +391,8 @@ export const buildStudioChatPage = (
       handoffReceipts,
       libraryFiles,
       filesByRun,
+      threadMessagesByRun,
+      stoppedMessagesByRun,
     };
   });
 
@@ -393,6 +405,8 @@ export interface StudioProjectionDeps {
   readonly getCurrentScope: () => StudioScope | null;
   readonly getVisibleChatId: () => string | null;
   readonly isScopeOpen: (scopeKey: string) => boolean;
+  /** How many messages wait for the person, by thread. */
+  readonly heldMail?: (scope: StudioScope) => Readonly<Record<string, number>>;
 }
 
 const streamKey = (scope: StudioScope, stream: StudioStream): string =>
@@ -667,6 +681,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           codebases: data.codebases,
           archivedChatCount: data.archivedChatCount,
           settings: data.settings,
+          heldMailByChat: deps.heldMail?.(args.scope) ?? {},
         };
       }),
     );

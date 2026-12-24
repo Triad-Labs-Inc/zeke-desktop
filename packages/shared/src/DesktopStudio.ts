@@ -376,7 +376,7 @@ export const StudioThreadMessage = Schema.Struct({
   id: StudioNonEmptyId,
   /** The thread it came from; `null` from the person, or once that thread was deleted. */
   fromChatId: Schema.NullOr(StudioChatId),
-  /** The sending thread's title when it was sent. */
+  /** The sending thread's title when it was sent; empty from the person (`isThreadMessageFromPerson`). */
   fromLabel: Schema.String,
   fromRunId: Schema.NullOr(StudioRunId),
   /** The thread it is for; `null` for a question to the person. */
@@ -388,7 +388,10 @@ export const StudioThreadMessage = Schema.Struct({
   inReplyTo: Schema.NullOr(StudioNonEmptyId),
   state: StudioThreadMessageState,
   createdAt: StudioIsoTimestamp,
-  /** The run that took it; `null` for a question that was answered before one did. */
+  /**
+   * The run that took it; `null` for a question that was answered before one
+   * did. For a `cancelled` message, the run the person stopped.
+   */
   deliveredRunId: Schema.NullOr(StudioRunId),
   deliveredAt: Schema.NullOr(StudioIsoTimestamp),
 });

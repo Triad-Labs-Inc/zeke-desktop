@@ -1311,6 +1311,14 @@ export const createStudioStore = (
         });
       },
 
+      continueWithMail: async (chatId) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not go on with this conversation.",
+          run: (api, scope) => api.continueStudioChatWithMail({ chatId, expectedScope: scope }),
+        });
+      },
+
       recoverRun: async (chatId, runId, mode) => {
         await runScopedAction({
           busy: true,

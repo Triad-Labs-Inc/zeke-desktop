@@ -1,0 +1,133 @@
+import type { StudioRun, StudioThreadMessage, StudioThreadMessageKind } from "@zeke/shared";
+import { isTerminalRunStatus, isThreadMessageFromPerson } from "@zeke/shared/studioState";
+import { cn } from "../../lib/utils.ts";
+import { Button } from "../ui/button.tsx";
+import {
+  MarkdownContent,
+  type MarkdownLocalLinkResolution,
+} from "../file-preview/markdown-content.tsx";
+import { studioCardClass } from "./studio-card.tsx";
+import { studioColumnClass } from "./studio-chat-layout.ts";
+
+/**
+ * What a run read from other threads, above the reply. Never drawn like the
+ * person's own messages: another agent wrote it, and it says so.
+ */
+
+const kindLabels: Readonly<Record<StudioThreadMessageKind, string>> = {
+  brief: "Brief",
+  report: "Report",
+  message: "Message",
+  question: "Question",
+  answer: "Answer",
+};
+
+/** A run that was to read messages and never did, and left nothing worth a place in the thread. */
+export const isSpentStudioWake = (
+  run: StudioRun,
+  messages: ReadonlyArray<StudioThreadMessage> | undefined,
+  stoppedCount: number,
+): boolean =>
+  stoppedCount === 0 &&
+  run.origin === "delegation" &&
+  isTerminalRunStatus(run.status) &&
+  run.status !== "completed" &&
+  run.assistantMessageId === null &&
+  (messages ?? []).length === 0;
+
+export function StudioThreadMail({
+  run,
+  messages,
+  stoppedCount,
+  onOpenLink,
+  resolveLocalLink,
+}: {
+  readonly run: StudioRun;
+  readonly messages: ReadonlyArray<StudioThreadMessage> | undefined;
+  /** How many went undelivered when the person stopped the run, said below it. */
+  readonly stoppedCount: number;
+  readonly onOpenLink: (url: string) => void;
+  readonly resolveLocalLink: (filePath: string) => MarkdownLocalLinkResolution | null;
+}) {
+  if (messages === undefined || messages.length === 0) {
+    return run.origin === "delegation" && stoppedCount === 0 ? (
+      <p className="text-detail text-muted-foreground">
+        {isTerminalRunStatus(run.status)
+          ? "Messages from other threads were not delivered."
+          : "Messages from other threads are waiting."}
+      </p>
+    ) : null;
+  }
+  return (
+    <ul aria-label="Messages from other threads" className="flex min-w-0 flex-col gap-2">
+      {messages.map((message) => {
+        const isFromPerson = isThreadMessageFromPerson(message);
+        return (
+          <li
+            key={message.id}
+            className={cn(studioCardClass, "px-4 py-3 text-reading text-foreground")}
+          >
+            <p className="mb-1.5 flex min-w-0 items-baseline gap-1.5 text-detail text-muted-foreground">
+              <span className="min-w-0 truncate font-medium text-foreground">
+                {isFromPerson ? "You" : `From thread “${message.fromLabel}”`}
+              </span>
+              <span className="shrink-0">
+                · {kindLabels[message.kind]}
+                {isFromPerson ? "" : " by another agent"}
+              </span>
+            </p>
+            <div className="max-h-80 overflow-y-auto">
+              <MarkdownContent
+                text={message.body}
+                onOpenLink={onOpenLink}
+                resolveLocalLink={resolveLocalLink}
+                className="gap-2 text-reading"
+              />
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+/** Under a run the person stopped: what was cancelled along with it. */
+export function StudioStoppedMail({ count }: { readonly count: number }) {
+  return count === 0 ? null : (
+    <p className="text-detail text-muted-foreground">
+      {count === 1 ? "1 message was not delivered." : `${count} messages were not delivered.`}
+    </p>
+  );
+}
+
+/** Messages the thread does not read until the person is there. */
+export function StudioHeldMailNotice({
+  count,
+  onContinue,
+}: {
+  readonly count: number;
+  readonly onContinue: () => void;
+}) {
+  return (
+    <section
+      aria-label="Messages waiting for you"
+      className={cn(
+        studioColumnClass,
+        studioCardClass,
+        "mb-2 flex items-center justify-between gap-3 px-4 py-2",
+      )}
+    >
+      <p className="min-w-0 text-detail text-foreground">
+        {count === 1
+          ? "1 message from another thread is waiting for you."
+          : `${count} messages from other threads are waiting for you.`}{" "}
+        <span className="text-muted-foreground">
+          Send a message or continue to deliver {count === 1 ? "it" : "them"}.
+        </span>
+      </p>
+      <Button type="button" variant="outline" size="sm" onClick={onContinue}>
+        Continue
+      </Button>
+    </section>
+  );
+}

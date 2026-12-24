@@ -849,6 +849,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
           let racedPrompt:
             { readonly aborted: true } | { readonly aborted: false; readonly value: unknown };
           try {
+            input.emitter.emitPromptHandedOver();
             racedPrompt = await raceWithAbort(
               rpc.request(
                 "session/prompt",

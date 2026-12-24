@@ -43,6 +43,7 @@ import {
   studioLiveTextClass,
   studioRunStartMs,
 } from "./studio-activity-and-plan.tsx";
+import { isSpentStudioWake, StudioStoppedMail, StudioThreadMail } from "./studio-thread-mail.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
@@ -307,6 +308,8 @@ function StudioMessageTimeline({
   handoffReceipts,
   libraryFiles,
   filesByRun,
+  threadMessagesByRun,
+  stoppedMessagesByRun,
   capabilities,
   composerTarget,
   busyAction,
@@ -323,6 +326,8 @@ function StudioMessageTimeline({
   readonly handoffReceipts: Readonly<Record<string, StudioHandoffReceipt>>;
   readonly libraryFiles: ReadonlyArray<StudioLibraryFile>;
   readonly filesByRun: Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>> | undefined;
+  readonly threadMessagesByRun: StudioChatPage["threadMessagesByRun"];
+  readonly stoppedMessagesByRun: StudioChatPage["stoppedMessagesByRun"];
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
@@ -415,11 +420,22 @@ function StudioMessageTimeline({
         const run = message.runId !== null ? runsById.get(message.runId) : undefined;
         const handoff = switches.handoffByMessageId.get(message.messageId);
         const sameProviderSwitch = switches.sameProviderSwitchByMessageId.get(message.messageId);
+        const stoppedCount = run !== undefined ? (stoppedMessagesByRun?.[run.runId] ?? 0) : 0;
         const receipt = run !== undefined ? handoffReceipts[run.runId] : undefined;
         if (message.role === "user") {
           const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
           const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
           const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
+          const mail = run !== undefined ? threadMessagesByRun?.[run.runId] : undefined;
+          // A run other threads' messages started has none of the person's words.
+          const isTyped = run?.origin !== "delegation";
+          if (
+            run !== undefined &&
+            run !== latestRun &&
+            isSpentStudioWake(run, mail, stoppedCount)
+          ) {
+            return null;
+          }
           return (
             <div key={message.messageId} className="flex min-w-0 flex-col gap-4.5">
               {handoff !== undefined ? (
@@ -442,33 +458,44 @@ function StudioMessageTimeline({
               {receipt !== undefined ? (
                 <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
               ) : null}
-              <div className="flex justify-end">
-                <div className="max-w-[min(520px,90%)] min-w-0 rounded-2xl bg-muted px-4.5 py-3 text-reading text-foreground">
-                  {message.content.trim().length > 0 ? (
-                    <MarkdownContent
-                      text={message.content}
-                      showCopyButton
-                      surface="muted"
-                      onOpenLink={openStudioLink}
-                      resolveLocalLink={resolveLocalLink}
-                      className="gap-2 text-reading"
-                    />
-                  ) : null}
-                  {message.board === undefined ? null : (
-                    <StudioBoardAskLine
-                      ask={message.board}
-                      words={message.content}
+              {run !== undefined ? (
+                <StudioThreadMail
+                  run={run}
+                  messages={mail}
+                  stoppedCount={stoppedCount}
+                  onOpenLink={openStudioLink}
+                  resolveLocalLink={resolveLocalLink}
+                />
+              ) : null}
+              {isTyped ? (
+                <div className="flex justify-end">
+                  <div className="max-w-[min(520px,90%)] min-w-0 rounded-2xl bg-muted px-4.5 py-3 text-reading text-foreground">
+                    {message.content.trim().length > 0 ? (
+                      <MarkdownContent
+                        text={message.content}
+                        showCopyButton
+                        surface="muted"
+                        onOpenLink={openStudioLink}
+                        resolveLocalLink={resolveLocalLink}
+                        className="gap-2 text-reading"
+                      />
+                    ) : null}
+                    {message.board === undefined ? null : (
+                      <StudioBoardAskLine
+                        ask={message.board}
+                        words={message.content}
+                        onPreviewFile={onPreviewFile}
+                      />
+                    )}
+                    <StudioMessageAttachmentChips
+                      attachments={message.attachments}
+                      disabled={busyAction}
+                      onStartNewChatWithFile={onStartNewChatWithFile}
                       onPreviewFile={onPreviewFile}
                     />
-                  )}
-                  <StudioMessageAttachmentChips
-                    attachments={message.attachments}
-                    disabled={busyAction}
-                    onStartNewChatWithFile={onStartNewChatWithFile}
-                    onPreviewFile={onPreviewFile}
-                  />
+                  </div>
                 </div>
-              </div>
+              ) : null}
 
               {runHasNoAssistantYet && run !== undefined ? (
                 <div className="flex min-w-0 flex-col gap-2.5">
@@ -488,6 +515,7 @@ function StudioMessageTimeline({
                     onOpenFilesPanel={onOpenFilesPanel}
                   />
                   <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
+                  <StudioStoppedMail count={stoppedCount} />
                   <StudioUndoTurn run={run} />
                 </div>
               ) : null}
@@ -522,6 +550,7 @@ function StudioMessageTimeline({
                   onOpenFilesPanel={onOpenFilesPanel}
                 />
                 <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
+                <StudioStoppedMail count={stoppedCount} />
                 <StudioUndoTurn run={run} />
               </>
             ) : null}
@@ -731,6 +760,8 @@ function StudioChatViewportInner({
               handoffReceipts={page.handoffReceipts}
               libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
               filesByRun={page.filesByRun}
+              threadMessagesByRun={page.threadMessagesByRun}
+              stoppedMessagesByRun={page.stoppedMessagesByRun}
               capabilities={capabilities}
               composerTarget={composerTarget}
               busyAction={busyAction}

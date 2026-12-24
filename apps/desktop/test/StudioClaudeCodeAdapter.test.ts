@@ -106,6 +106,7 @@ const makeBaseInput = (overrides: {
   abortSignal: overrides.abortSignal ?? new AbortController().signal,
   emitter: {
     emitStarted: () => {},
+    emitPromptHandedOver: () => {},
     emitTextDelta: (d) => overrides.onDelta?.(d),
     emitActivity: (item) => overrides.onActivity?.(item),
     emitPlan: (plan) => overrides.onPlan?.(plan),

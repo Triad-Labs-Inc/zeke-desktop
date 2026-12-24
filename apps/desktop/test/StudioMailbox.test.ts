@@ -1,0 +1,1215 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { StudioProvider, StudioRun, StudioScope, StudioThreadMessageKind } from "@zeke/shared";
+import { Effect, Fiber } from "effect";
+import { afterEach } from "vitest";
+import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
+import { StudioStore, StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
+import { Studio } from "../src/main/studio/Studio.ts";
+import {
+  isLastWordStop,
+  maxFailedWakes,
+  mayWake,
+  messagesWaitingErrorCode,
+  readWakeHistory,
+  unansweredRunsBefore,
+  wakeTargetOf,
+} from "../src/main/studio/studioWakeRules.ts";
+import { studioMailLimit } from "../src/main/studio/studioMailFormat.ts";
+import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import {
+  cleanupTempDirs,
+  makeBaseTarget,
+  makeTempDir,
+  waitForEffect,
+} from "./studioRunnerTestHelpers.ts";
+import {
+  makeStudioHarness,
+  scopeA,
+  scopeB,
+  scopeOtherAccount,
+  type StudioServiceHarness,
+} from "./studioServiceTestHelpers.ts";
+
+afterEach(cleanupTempDirs);
+
+/**
+ * Delivery between threads through the whole of Main, with a real store and
+ * an agent the test holds: a run ends only when the test says so.
+ */
+const makeAgent = () => {
+  const inputs: Array<AdapterRunInput> = [];
+  const endings = new Map<string, () => void>();
+  const control = { refuse: false };
+  const adapterFor = (provider: StudioProvider): HarnessAdapter => ({
+    ...makeFakeAdapter({ provider, generateTitle: null }),
+    startRun: async (input) => {
+      inputs.push(input);
+      if (control.refuse) {
+        // As a harness does whose process or sign-in fails: it started, but gave no prompt to anyone.
+        input.emitter.emitStarted();
+        input.emitter.emitTerminal({
+          status: "failed",
+          errorCode: "provider_signed_out",
+          errorMessage: "Sign in to go on.",
+        });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      input.emitter.emitStarted();
+      input.emitter.emitPromptHandedOver();
+      const done = new Promise<void>((resolve) => {
+        endings.set(input.runId, () => {
+          input.emitter.emitTextDelta("Done");
+          input.emitter.emitTerminal({ status: "completed" });
+          resolve();
+        });
+      });
+      return {
+        cancel: async () => {
+          input.emitter.emitTerminal({ status: "cancelled" });
+        },
+        done,
+      };
+    },
+  });
+  return {
+    adapters: [adapterFor("claude-code"), adapterFor("antigravity")],
+    inputs,
+    control,
+    prompts: () => inputs.map(({ prompt }) => prompt),
+    finish: (index: number) => endings.get(inputs[index]!.runId)?.(),
+  };
+};
+
+const pause = (millis: number) =>
+  Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, millis)));
+const delays = { wakeMillis: 60, retryMillis: [60, 60] };
+/** Longer than the mailbox waits before it wakes a thread. */
+const settle = pause(220);
+
+const makeChat = (title: string, scope: StudioScope = scopeA) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    const chat = yield* store.createChat(scope, {
+      title,
+      titleSource: "user",
+      lastTarget: makeBaseTarget(),
+    });
+    return chat.chatId;
+  });
+
+const send = (
+  toChatId: string,
+  body: string,
+  options?: {
+    readonly from?: string | null;
+    readonly kind?: StudioThreadMessageKind;
+    readonly inReplyTo?: string;
+    readonly scope?: StudioScope;
+  },
+) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    return yield* studio.mailbox.send(options?.scope ?? scopeA, {
+      fromChatId: options?.from ?? null,
+      toChatId,
+      kind: options?.kind ?? "message",
+      body,
+      ...(options?.inReplyTo === undefined ? {} : { inReplyTo: options.inReplyTo }),
+    });
+  });
+
+const say = (chatId: string, prompt: string) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const started = yield* studio.startRun({
+      chatId,
+      clientRequestId: `req-${prompt}`,
+      prompt,
+      target: makeBaseTarget(),
+    });
+    if (!started.ok) return yield* Effect.die(new Error(started.message));
+    return started.data.run.runId;
+  });
+
+const runsOf = (chatId: string, scope: StudioScope = scopeA) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    return yield* store.listRuns(scope, chatId);
+  });
+
+const pendingOf = (chatId: string, scope: StudioScope = scopeA) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    return (yield* store.listPendingThreadMessages(scope, chatId)).map(({ body }) => body);
+  });
+
+const waitForRuns = (chatId: string, wanted: (runs: ReadonlyArray<StudioRun>) => boolean) =>
+  waitForEffect(() => runsOf(chatId).pipe(Effect.map(wanted)));
+
+const waitForPrompts = (agent: ReturnType<typeof makeAgent>, count: number) =>
+  waitForEffect(() => Effect.sync(() => agent.inputs.length >= count));
+
+/** The app with the runner ready, and what it is given to keep across a restart. */
+const withApp = <A, E>(
+  agent: ReturnType<typeof makeAgent>,
+  work: (
+    harness: StudioServiceHarness,
+  ) => Effect.Effect<A, E, Studio | StudioStore | RunnerSupervisor>,
+  options?: Parameters<typeof makeStudioHarness>[0],
+) => {
+  const harness = makeStudioHarness({
+    adapters: () => agent.adapters,
+    mailboxDelays: delays,
+    ...options,
+  });
+  return Effect.gen(function* () {
+    const supervisor = yield* RunnerSupervisor;
+    yield* supervisor.waitUntilReady();
+    return yield* work(harness);
+  }).pipe(Effect.provide(harness.layer));
+};
+
+const makeDirs = () => ({
+  storageRoot: makeTempDir("zeke-mailbox-db-"),
+  studioRoot: makeTempDir("zeke-mailbox-root-"),
+});
+
+/** Runs `end` right after the run was marked as starting, before its agent has the prompt. */
+const endWhileStarting = <E>(
+  end: (
+    chatId: string,
+    runId: string,
+    harness: StudioServiceHarness,
+  ) => Effect.Effect<unknown, E, Studio | StudioStore | RunnerSupervisor>,
+  check: (
+    agent: ReturnType<typeof makeAgent>,
+    chatId: string,
+    harness: StudioServiceHarness,
+  ) => Effect.Effect<void, E, Studio | StudioStore | RunnerSupervisor>,
+) => {
+  const agent = makeAgent();
+  let isHeld = true;
+  const gate = Promise.withResolvers<void>();
+  return withApp(
+    agent,
+    (harness) =>
+      Effect.gen(function* () {
+        const chatId = yield* makeChat("Starting");
+        yield* send(chatId, "Taken");
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "starting");
+        assert.deepStrictEqual(yield* pendingOf(chatId), []);
+        const [run] = yield* runsOf(chatId);
+        const ending = yield* Effect.forkChild(end(chatId, run!.runId, harness));
+        yield* pause(40);
+        isHeld = false;
+        gate.resolve();
+        yield* Fiber.join(ending);
+        yield* check(agent, chatId, harness);
+      }),
+    {
+      wrapStore: (real) => ({
+        transitionRun: (scope, input) =>
+          real
+            .transitionRun(scope, input)
+            .pipe(
+              Effect.tap(() =>
+                isHeld && input.to === "starting"
+                  ? Effect.promise(() => gate.promise)
+                  : Effect.void,
+              ),
+            ),
+      }),
+    },
+  );
+};
+
+const heldIn = (chatId: string) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    return (yield* studio.getSnapshot).heldMailByChat?.[chatId] ?? 0;
+  });
+const waitForHeld = (chatId: string, count: number) =>
+  waitForEffect(() => heldIn(chatId).pipe(Effect.map((held) => held === count)));
+const makeFamily = Effect.gen(function* () {
+  const store = yield* StudioStore;
+  const root = yield* makeChat("Root");
+  const lastTarget = makeBaseTarget(undefined, "antigravity");
+  const child = (title: string) =>
+    store.createChildChat(scopeA, { parentChatId: root, title, lastTarget });
+  const { chat: first } = yield* child("First");
+  const { chat: second } = yield* child("Second");
+  return { root, first: first.chatId, second: second.chatId };
+});
+
+describe("StudioMailbox", () => {
+  it.live("wakes an idle thread once for a burst, and never in the person's name", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const parent = yield* makeChat("Parent");
+          const chatId = yield* makeChat("Child");
+          const fromRunId = yield* say(parent, "Start something");
+          yield* store.updateChat(scopeA, { chatId, draftText: "Half a thou" });
+          yield* studio.mailbox.send(scopeA, {
+            fromChatId: parent,
+            fromRunId,
+            toChatId: chatId,
+            kind: "brief",
+            body: "First",
+          });
+          yield* send(chatId, "Second", { from: parent });
+          yield* send(chatId, "Third", { from: parent, kind: "report" });
+          yield* waitForPrompts(agent, 2);
+          yield* settle;
+
+          const [run, ...others] = yield* runsOf(chatId);
+          assert.deepStrictEqual(others, []);
+          assert.deepInclude(run, { origin: "delegation", parentRunId: fromRunId });
+          const prompt = agent.prompts()[1]!;
+          assert.isBelow(prompt.indexOf("First"), prompt.indexOf("Second"));
+          assert.isBelow(prompt.indexOf("Second"), prompt.indexOf("Third"));
+          assert.include(prompt, `kind="brief" from_thread="Parent" from_thread_id="${parent}"`);
+          assert.include(prompt, "not by the person you work for");
+          assert.include(prompt, "The person has written nothing for this turn.");
+          assert.notInclude(prompt, "Current user request");
+
+          const page = yield* studio.getChatPage(chatId);
+          assert.isTrue(page.ok);
+          if (!page.ok) return;
+          // Nothing typed: the message is empty, and what other threads wrote sits beside it.
+          assert.strictEqual(page.data.messages[0]?.content, "");
+          assert.deepStrictEqual(
+            page.data.threadMessagesByRun?.[run!.runId]?.map(({ body }) => body),
+            ["First", "Second", "Third"],
+          );
+          assert.deepInclude(page.data.chat, { title: "Child", draftText: "Half a thou" });
+          assert.deepStrictEqual(yield* pendingOf(chatId), []);
+        }),
+      // Room for a slow machine to save all three before the thread wakes.
+      { mailboxDelays: { ...delays, wakeMillis: 400 } },
+    );
+  });
+
+  it.live("waits for a busy thread, then delivers in order in one run", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const other = yield* makeChat("Other");
+        const chatId = yield* makeChat("Busy");
+        yield* say(chatId, "Long work");
+        yield* waitForPrompts(agent, 1);
+        yield* send(chatId, "One", { from: other });
+        yield* settle;
+        yield* send(chatId, "Two", { from: other });
+        yield* settle;
+        assert.lengthOf(yield* runsOf(chatId), 1);
+        assert.deepStrictEqual(yield* pendingOf(chatId), ["One", "Two"]);
+
+        agent.finish(0);
+        yield* waitForPrompts(agent, 2);
+        const prompt = agent.prompts()[1]!;
+        assert.isBelow(prompt.indexOf("One"), prompt.indexOf("Two"));
+        agent.finish(1);
+        yield* waitForRuns(chatId, (runs) => runs[1]?.status === "completed");
+        yield* settle;
+        assert.lengthOf(yield* runsOf(chatId), 2);
+      }),
+    );
+  });
+
+  it.live("goes along with the person's own message, theirs set apart", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const other = yield* makeChat("Other");
+        const chatId = yield* makeChat("Mine");
+        yield* say(chatId, "Begin");
+        yield* waitForPrompts(agent, 1);
+        yield* send(chatId, "From the other", { from: other });
+        yield* say(chatId, "Also do this");
+        agent.finish(0);
+        yield* waitForPrompts(agent, 2);
+        yield* settle;
+
+        const runs = yield* runsOf(chatId);
+        assert.deepStrictEqual(
+          runs.map(({ origin }) => origin),
+          ["studio", "studio"],
+        );
+        const prompt = agent.prompts()[1]!;
+        assert.isBelow(
+          prompt.indexOf("From the other"),
+          prompt.indexOf("The person's own message for this turn:\nAlso do this"),
+        );
+        const messages = yield* store.listMessages(scopeA, chatId);
+        assert.deepStrictEqual(
+          messages.filter(({ role }) => role === "user").map(({ content }) => content),
+          ["Begin", "Also do this"],
+        );
+      }),
+    );
+  });
+
+  it.live("lets the person's message take over a wake still in the queue", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const other = yield* makeChat("Other");
+        for (const name of ["a", "b", "c"]) {
+          yield* say(yield* makeChat(name), `Fill ${name}`);
+        }
+        yield* waitForPrompts(agent, 3);
+        const chatId = yield* makeChat("Waits for a slot");
+        yield* send(chatId, "Mail", { from: other });
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "queued");
+        assert.deepStrictEqual(yield* pendingOf(chatId), ["Mail"]);
+        yield* say(chatId, "My words");
+        agent.finish(0);
+        yield* waitForPrompts(agent, 4);
+        assert.include(agent.prompts()[3], "Mail");
+        assert.include(agent.prompts()[3], "My words");
+        const runs = yield* runsOf(chatId);
+        assert.deepStrictEqual(
+          runs.map(({ origin, status }) => [origin, status === "cancelled"]),
+          [
+            ["delegation", true],
+            ["studio", false],
+          ],
+        );
+      }),
+    );
+  });
+
+  it.live("runs on the thread's last model and access, not on one picked since", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const chatId = yield* makeChat("Mine");
+        yield* say(chatId, "Begin");
+        yield* waitForPrompts(agent, 1);
+        agent.finish(0);
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "completed");
+        const picked = makeBaseTarget(undefined, "codex", "gpt-picked");
+        yield* store.updateChat(scopeA, { chatId, lastTarget: picked });
+        yield* send(chatId, "Go on", { from: yield* makeChat("Other") });
+        yield* waitForPrompts(agent, 2);
+        assert.deepInclude(agent.inputs[1]?.target, {
+          provider: "claude-code",
+          model: "fake-model-v1",
+        });
+        const chat = yield* store.getChat(scopeA, chatId);
+        assert.deepStrictEqual(chat?.lastTarget, picked);
+      }),
+    );
+  });
+
+  it.live("puts messages back when the agent never started, and stops trying", () => {
+    const agent = makeAgent();
+    agent.control.refuse = true;
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const chatId = yield* makeChat("Signed out");
+        yield* send(chatId, "Keep me", { from: yield* makeChat("Other") });
+        yield* waitForEffect(() =>
+          runsOf(chatId).pipe(
+            Effect.map((runs) => runs.at(-1)?.errorCode === messagesWaitingErrorCode),
+          ),
+        );
+        const runs = yield* runsOf(chatId);
+        assert.lengthOf(agent.inputs, maxFailedWakes);
+        assert.lengthOf(runs, maxFailedWakes + 1);
+        assert.strictEqual(runs.at(-1)?.status, "interrupted");
+        assert.include(runs.at(-1)?.errorMessage, "Sign in to go on.");
+        assert.deepStrictEqual(yield* pendingOf(chatId), ["Keep me"]);
+        const snapshot = yield* studio.getSnapshot;
+        const row = snapshot.chats.find(({ chat }) => chat.chatId === chatId);
+        assert.isTrue(row?.hasInterruptedRun);
+
+        // More mail is no reason to try again; the person is.
+        yield* send(chatId, "Me too", { from: null, kind: "message" });
+        yield* settle;
+        assert.lengthOf(agent.inputs, maxFailedWakes);
+        agent.control.refuse = false;
+        const recovered = yield* studio.recoverRun({
+          chatId,
+          runId: runs.at(-1)!.runId,
+          clientRequestId: "again",
+          mode: "retry",
+        });
+        assert.isTrue(recovered.ok && recovered.data.run.origin === "delegation");
+        yield* waitForPrompts(agent, maxFailedWakes + 1);
+        assert.include(agent.prompts().at(-1), "Keep me");
+        assert.include(agent.prompts().at(-1), "Me too");
+        const [message] = (yield* store.listMessages(scopeA, chatId)).slice(-1);
+        assert.strictEqual(message?.content, "");
+      }),
+    );
+  });
+
+  it.live("does not resend what a failed agent may have read, but tells the next run of it", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const chatId = yield* makeChat("Fails late");
+        yield* send(chatId, "Read or not");
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "running");
+        agent.inputs[0]!.emitter.emitTerminal({ status: "failed", errorCode: "claude_sdk_error" });
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "failed");
+        yield* settle;
+        assert.lengthOf(agent.inputs, 1);
+        assert.deepStrictEqual(yield* pendingOf(chatId), []);
+        yield* say(chatId, "Try again");
+        yield* waitForPrompts(agent, 2);
+        const prompt = agent.prompts()[1]!;
+        assert.isBelow(prompt.indexOf("may have read them already"), prompt.indexOf("Read or not"));
+        assert.isBelow(prompt.indexOf("Read or not"), prompt.indexOf("Try again"));
+      }),
+    );
+  });
+
+  it.live("asks for the person when a wake is refused outright", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chatId = yield* makeChat("Disconnected");
+        const off = yield* studio.triggerProviderAction({
+          provider: "claude-code",
+          action: "disconnect",
+        });
+        assert.isTrue(off.ok);
+        yield* send(chatId, "Keep me", { from: yield* makeChat("Other") });
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
+        assert.include((yield* runsOf(chatId))[0]?.errorMessage, "Connect this tool in Studio");
+        assert.deepStrictEqual(yield* pendingOf(chatId), ["Keep me"]);
+        assert.lengthOf(agent.inputs, 0);
+      }),
+    );
+  });
+
+  it.live("keeps messages for the next try when the store cannot start a run", () => {
+    const agent = makeAgent();
+    let failures = 1;
+    return withApp(
+      agent,
+      () =>
+        Effect.gen(function* () {
+          const chatId = yield* makeChat("Flaky");
+          yield* send(chatId, "Keep me", { from: yield* makeChat("Other") });
+          yield* waitForEffect(() => Effect.sync(() => agent.inputs.length === 1));
+          assert.lengthOf(yield* runsOf(chatId), 1);
+          assert.include(agent.prompts()[0], "Keep me");
+        }),
+      {
+        wrapStore: (real) => ({
+          startRun: (scope, input) =>
+            Effect.suspend(() => {
+              failures -= 1;
+              return failures >= 0
+                ? Effect.fail(
+                    new StudioStoreIOError({
+                      dbPath: "/x",
+                      operation: "start_run",
+                    }),
+                  )
+                : real.startRun(scope, input);
+            }),
+        }),
+      },
+    );
+  });
+
+  it.live("cancels what waits when the person stops the thread", () => {
+    const agent = makeAgent();
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const other = yield* makeChat("Other");
+        const chatId = yield* makeChat("Stopped");
+        const runId = yield* say(chatId, "Work");
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "running");
+        yield* studio.mailbox.send(scopeA, {
+          fromChatId: chatId,
+          fromRunId: runId,
+          toChatId: null,
+          kind: "question",
+          body: "Which one?",
+        });
+        yield* studio.setVisibleChat(chatId);
+        const tooLate = yield* send(chatId, "Too late", { from: other });
+        assert.strictEqual(yield* studio.mailbox.deliveryOf(scopeA, other, tooLate.id), "waiting");
+        yield* studio.cancelRun({ runId });
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "cancelled");
+        yield* settle;
+        assert.lengthOf(yield* runsOf(chatId), 1);
+        const all = yield* store.listThreadMessages(scopeA, chatId);
+        assert.deepStrictEqual(
+          all.map(({ state }) => state),
+          ["cancelled", "cancelled"],
+        );
+        assert.deepStrictEqual(yield* store.listOpenQuestionsForPerson(scopeA), []);
+        // The thread says so under the stopped run, and the sender can find out.
+        const page = yield* studio.getChatPage(chatId);
+        assert.deepStrictEqual(page.ok && page.data.stoppedMessagesByRun, { [runId]: 1 });
+        assert.isTrue(
+          harness.changed.some(({ patches }) =>
+            patches.some((patch) => patch.kind === "thread_messages_stopped" && patch.count === 1),
+          ),
+        );
+        assert.strictEqual(
+          yield* studio.mailbox.deliveryOf(scopeA, other, tooLate.id),
+          "not_delivered",
+        );
+        assert.isUndefined(yield* studio.mailbox.deliveryOf(scopeA, chatId, tooLate.id));
+        // What comes later is new work.
+        yield* send(chatId, "New", { from: other });
+        yield* waitForPrompts(agent, 2);
+        assert.notInclude(agent.prompts()[1], "Too late");
+        assert.include(agent.prompts()[1], "This thread's work was stopped on purpose");
+        assert.notInclude(agent.prompts()[1], "Go on with your work");
+      }),
+    );
+  });
+
+  describe("while a run that took messages is still starting", () => {
+    it.live("cancels them when the person stops it", () =>
+      endWhileStarting(
+        (_chatId, runId) => Effect.flatMap(Studio, (studio) => studio.cancelRun({ runId })),
+        (agent, chatId) =>
+          Effect.gen(function* () {
+            const store = yield* StudioStore;
+            yield* settle;
+            assert.lengthOf(agent.inputs, 0);
+            assert.strictEqual((yield* runsOf(chatId))[0]?.status, "cancelled");
+            const [message] = yield* store.listThreadMessages(scopeA, chatId);
+            assert.strictEqual(message?.state, "cancelled");
+          }).pipe(Effect.orDie),
+      ),
+    );
+
+    it.live("keeps them when the thread is settled", () =>
+      endWhileStarting(
+        (chatId) => Effect.flatMap(Studio, (studio) => studio.archiveChat(chatId)),
+        (agent, chatId) =>
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            yield* settle;
+            assert.lengthOf(agent.inputs, 0);
+            assert.deepStrictEqual(yield* pendingOf(chatId), ["Taken"]);
+            yield* studio.reopenChat(chatId);
+            yield* waitForPrompts(agent, 1);
+            assert.include(agent.prompts()[0], "Taken");
+          }).pipe(Effect.orDie),
+      ),
+    );
+
+    it.live("keeps them when the account signs out", () =>
+      endWhileStarting(
+        (_chatId, _runId, harness) => harness.signOutAccount(scopeA.accountId),
+        (agent, chatId, harness) =>
+          Effect.gen(function* () {
+            yield* settle;
+            assert.lengthOf(agent.inputs, 0);
+            yield* harness.signInAccount(scopeA.accountId, scopeA.workspaceId);
+            yield* waitForPrompts(agent, 1);
+            assert.include(agent.prompts()[0], "Taken");
+            assert.lengthOf(yield* runsOf(chatId), 2);
+          }).pipe(Effect.orDie),
+      ),
+    );
+  });
+
+  it.live("does not take over the model and access of a message the person took back", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chatId = yield* makeChat("Mine");
+        yield* say(chatId, "Work");
+        yield* waitForPrompts(agent, 1);
+        const target = makeBaseTarget(undefined, "claude-code", "bigger-model");
+        const queued = yield* studio.startRun({
+          chatId,
+          clientRequestId: "wider",
+          prompt: "With everything open",
+          target: { ...target, options: { ...target.options, permissionMode: "full_access" } },
+        });
+        assert.isTrue(queued.ok);
+        if (!queued.ok) return;
+        yield* studio.cancelRun({ runId: queued.data.run.runId });
+        agent.finish(0);
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "completed");
+        yield* send(chatId, "Mail");
+        yield* waitForPrompts(agent, 2);
+        assert.strictEqual(agent.inputs[1]?.target.model, "fake-model-v1");
+        assert.strictEqual(agent.inputs[1]?.target.options.permissionMode, "supervised");
+      }),
+    );
+  });
+
+  it.live("goes on with a thread whose deletion failed", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          for (const name of ["a", "b", "c"]) {
+            yield* say(yield* makeChat(name), `Fill ${name}`);
+          }
+          yield* waitForPrompts(agent, 3);
+          const chatId = yield* makeChat("Kept");
+          yield* send(chatId, "Still wanted");
+          yield* waitForRuns(chatId, (runs) => runs[0]?.status === "queued");
+          const deleted = yield* studio.deleteChat(chatId);
+          assert.isFalse(deleted.ok);
+          const [dropped] = yield* runsOf(chatId);
+          assert.deepInclude(dropped, { status: "interrupted", errorCode: "delete_failed" });
+          agent.finish(0);
+          yield* waitForPrompts(agent, 4);
+          assert.include(agent.prompts()[3], "Still wanted");
+        }),
+      {
+        wrapStore: () => ({
+          deleteChat: () =>
+            Effect.fail(new StudioStoreIOError({ dbPath: "/x", operation: "delete_chat" })),
+        }),
+      },
+    );
+  });
+
+  it.live("hands the person a question whose thread was stopped, and tells the window", () => {
+    const agent = makeAgent();
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const asked = yield* makeChat("Asked");
+        const { chat: asker } = yield* store.createChildChat(scopeA, {
+          parentChatId: asked,
+          title: "Asker",
+          lastTarget: makeBaseTarget(),
+        });
+        const askerRun = yield* say(asker.chatId, "Work");
+        const askedRun = yield* say(asked, "Other work");
+        yield* waitForPrompts(agent, 2);
+        const question = yield* studio.mailbox.send(scopeA, {
+          fromChatId: asker.chatId,
+          fromRunId: askerRun,
+          toChatId: asked,
+          kind: "question",
+          body: "Which one?",
+        });
+        yield* studio.cancelRun({ runId: askedRun });
+        assert.deepStrictEqual(
+          (yield* store.listOpenQuestionsForPerson(scopeA)).map(({ id }) => id),
+          [question.id],
+        );
+        const told = harness.changed.flatMap(({ patches }) =>
+          patches.flatMap((patch) =>
+            patch.kind === "questions_for_person" ? patch.questions : [],
+          ),
+        );
+        assert.deepStrictEqual(
+          told.map(({ id }) => id),
+          [question.id],
+        );
+        // It is not undelivered: somebody still has it.
+        const page = yield* studio.getChatPage(asked);
+        assert.deepStrictEqual(page.ok && page.data.stoppedMessagesByRun, {});
+      }),
+    );
+  });
+
+  it.live("keeps mail when the person takes back a message it would have gone along with", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chatId = yield* makeChat("Mine");
+        yield* say(chatId, "Work");
+        yield* waitForPrompts(agent, 1);
+        const second = yield* say(chatId, "Never mind");
+        yield* send(chatId, "Still here", { from: yield* makeChat("Other") });
+        yield* studio.cancelRun({ runId: second });
+        assert.deepStrictEqual(yield* pendingOf(chatId), ["Still here"]);
+        agent.finish(0);
+        yield* waitForPrompts(agent, 2);
+        assert.include(agent.prompts()[1], "Still here");
+        assert.notInclude(agent.prompts()[1], "Never mind");
+      }),
+    );
+  });
+
+  it.live("keeps mail for a settled thread until it is reopened", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const other = yield* makeChat("Other");
+        const chatId = yield* makeChat("Settled");
+        yield* say(chatId, "Work");
+        yield* waitForPrompts(agent, 1);
+        yield* send(chatId, "Before", { from: other });
+        yield* studio.archiveChat(chatId);
+        yield* send(chatId, "After", { from: other });
+        yield* settle;
+        assert.lengthOf(agent.inputs, 1);
+        assert.deepStrictEqual(yield* pendingOf(chatId), ["Before", "After"]);
+        yield* studio.reopenChat(chatId);
+        yield* waitForPrompts(agent, 2);
+        assert.include(agent.prompts()[1], "Before");
+        assert.include(agent.prompts()[1], "After");
+      }),
+    );
+  });
+
+  it.live("never wakes a deleted thread, and shows its sub-threads at the top", () => {
+    const agent = makeAgent();
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const parent = yield* makeChat("Parent");
+        const { chat: child, brief } = yield* store.createChildChat(scopeA, {
+          parentChatId: parent,
+          title: "Child",
+          lastTarget: makeBaseTarget(),
+          brief: { body: "Look into it" },
+        });
+        const { chat: inner } = yield* store.createChildChat(scopeA, {
+          parentChatId: child.chatId,
+          title: "Inner",
+        });
+        yield* studio.setVisibleChat(child.chatId);
+        yield* send(parent, "Too late", { from: child.chatId });
+        harness.changed.length = 0;
+        const deleted = yield* studio.deleteChat(parent);
+        assert.isTrue(deleted.ok);
+        yield* settle;
+        assert.lengthOf(agent.inputs, 0);
+        assert.deepStrictEqual(yield* runsOf(parent), []);
+
+        const moved = harness.changed.flatMap(({ stream, patches }) =>
+          patches.flatMap((patch) =>
+            patch.kind === "chat_upserted"
+              ? [[stream === "scope", patch.summary.chat.chatId, patch.summary.chat.parentChatId]]
+              : [],
+          ),
+        );
+        assert.deepInclude(moved, [true, child.chatId, null]);
+        assert.deepInclude(moved, [false, child.chatId, null]);
+        assert.deepInclude(moved, [true, inner.chatId, child.chatId]);
+
+        // A brief saved with its thread wakes it once Main hears of it.
+        yield* studio.mailbox.saved(scopeA, [brief]);
+        yield* waitForPrompts(agent, 1);
+        assert.include(agent.prompts()[0], "Look into it");
+        assert.include(agent.prompts()[0], 'kind="brief" from_thread="Parent"');
+      }),
+    );
+  });
+
+  it.live("wakes only the thread's own scope, and none once it closed", () => {
+    const agent = makeAgent();
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const chatId = yield* makeChat("In A");
+        yield* harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
+        yield* waitForEffect(() =>
+          studio.getSnapshot.pipe(
+            Effect.map(({ scope }) => scope?.workspaceId === scopeB.workspaceId),
+          ),
+        );
+        // The same ID in another workspace is another thread.
+        yield* store.createChat(scopeB, { chatId, title: "In B", lastTarget: makeBaseTarget() });
+        yield* send(chatId, "For B", { scope: scopeB });
+        yield* waitForPrompts(agent, 1);
+        assert.lengthOf(yield* runsOf(chatId, scopeA), 0);
+        assert.lengthOf(yield* runsOf(chatId, scopeB), 1);
+
+        const closed = yield* send(chatId, "Nowhere", { scope: scopeOtherAccount }).pipe(
+          Effect.flip,
+        );
+        assert.strictEqual(closed["_tag"], "StudioNotFoundError");
+
+        // Signing out right after a message is saved keeps it for the next time.
+        const other = yield* makeChat("Also in A");
+        yield* send(other, "Later");
+        yield* harness.signOutAccount(scopeA.accountId);
+        yield* settle;
+        assert.lengthOf(agent.inputs, 1);
+        yield* harness.signInAccount(scopeA.accountId, scopeA.workspaceId);
+        yield* waitForPrompts(agent, 2);
+        assert.include(agent.prompts()[1], "Later");
+      }),
+    );
+  });
+
+  it.live("takes what fits, and the rest in the next run", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const other = yield* makeChat("Other");
+        const chatId = yield* makeChat("Flooded");
+        const long = "x".repeat(studioMailLimit.maxCharsEach + 5_000);
+        yield* send(chatId, `One ${long}`, { from: other });
+        yield* send(chatId, `Two ${long}`, { from: other });
+        const third = yield* send(chatId, "Three", { from: other });
+        yield* waitForPrompts(agent, 1);
+        const [first] = agent.prompts();
+        assert.isBelow(first!.length, studioMailLimit.maxChars + 8_000);
+        assert.include(first, "more characters are not shown.");
+        assert.include(first, "1 more message waits for this thread.");
+        assert.notInclude(first, third.id);
+        agent.finish(0);
+        yield* waitForPrompts(agent, 2);
+        assert.include(agent.prompts()[1], third.id);
+      }),
+    );
+  });
+
+  describe("across a restart", () => {
+    it.live("delivers what was saved, and what a wake took but never started with", () => {
+      const agent = makeAgent();
+      const dirs = makeDirs();
+      return Effect.gen(function* () {
+        const [idle, taken] = yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              const store = yield* StudioStore;
+              const saved = yield* makeChat("Saved, not woken");
+              yield* store.addThreadMessage(scopeA, {
+                fromChatId: null,
+                toChatId: saved,
+                kind: "message",
+                body: "Saved before the crash",
+              });
+              const claimed = yield* makeChat("Taken, not started");
+              yield* store.addThreadMessage(scopeA, {
+                fromChatId: null,
+                toChatId: claimed,
+                kind: "message",
+                body: "Taken before the crash",
+              });
+              const { run } = yield* store.startRun(scopeA, {
+                chatId: claimed,
+                clientRequestId: "wake",
+                prompt: "",
+                target: makeBaseTarget(),
+                origin: "delegation",
+              });
+              yield* store.claimThreadMessages(scopeA, run.runId);
+              return [saved, claimed] as const;
+            }),
+          dirs,
+        );
+        yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              yield* waitForPrompts(agent, 2);
+              yield* settle;
+              assert.lengthOf(agent.inputs, 2);
+              assert.deepStrictEqual(yield* pendingOf(idle), []);
+              assert.deepStrictEqual(yield* pendingOf(taken), []);
+              assert.lengthOf(yield* runsOf(taken), 2);
+            }),
+          dirs,
+        );
+      });
+    });
+
+    it.live("leaves an interrupted thread to the person, and never sends twice", () => {
+      const agent = makeAgent();
+      const dirs = makeDirs();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              const id = yield* makeChat("Interrupted");
+              const other = yield* makeChat("Other");
+              yield* send(id, "Read already", { from: other });
+              yield* waitForRuns(id, (runs) => runs[0]?.status === "running");
+              yield* send(id, "Came later", { from: other });
+              return id;
+            }),
+          dirs,
+        );
+        yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              const studio = yield* Studio;
+              yield* settle;
+              yield* send(chatId, "Newer still");
+              yield* settle;
+              assert.lengthOf(agent.inputs, 1);
+              const [run] = yield* runsOf(chatId);
+              assert.strictEqual(run?.status, "interrupted");
+              assert.deepStrictEqual(yield* pendingOf(chatId), ["Came later", "Newer still"]);
+              yield* studio.recoverRun({
+                chatId,
+                runId: run!.runId,
+                clientRequestId: "go-on",
+                mode: "continue",
+              });
+              yield* waitForPrompts(agent, 2);
+              const prompt = agent.prompts()[1]!;
+              const before = prompt.indexOf("so you may have read them already");
+              const fresh = prompt.indexOf("These are new:");
+              assert.isBelow(before, prompt.indexOf("Read already"));
+              assert.isBelow(prompt.indexOf("Read already"), fresh);
+              assert.isBelow(fresh, prompt.indexOf("Came later"));
+            }),
+          dirs,
+        );
+      });
+    });
+  });
+
+  describe("on Antigravity, which may not run unattended", () => {
+    it.live("waits until the person writes anywhere in the thread's tree", () => {
+      const agent = makeAgent();
+      return withApp(agent, (harness) =>
+        Effect.gen(function* () {
+          const { root, first, second } = yield* makeFamily;
+          const elsewhere = yield* makeChat("Elsewhere");
+          yield* send(first, "Mail", { from: root });
+          yield* waitForHeld(first, 1);
+          yield* send(first, "More", { from: root });
+          yield* waitForHeld(first, 2);
+          assert.isTrue(
+            harness.changed.some(({ stream, patches }) =>
+              patches.some((p) => stream === "scope" && p.kind === "thread_mail_held"),
+            ),
+          );
+          // A message in another tree says nothing about this one.
+          yield* say(elsewhere, "Hello");
+          yield* waitForPrompts(agent, 1);
+          yield* settle;
+          assert.lengthOf(yield* runsOf(first), 0);
+          assert.deepStrictEqual(yield* pendingOf(first), ["Mail", "More"]);
+
+          yield* say(second, "I am here");
+          yield* waitForPrompts(agent, 3);
+          assert.isTrue(agent.prompts().some((prompt) => prompt.includes("More")));
+          assert.strictEqual(yield* heldIn(first), 0);
+        }),
+      );
+    });
+
+    it.live("wakes nothing at app start, until the person presses Continue", () => {
+      const agent = makeAgent();
+      const dirs = makeDirs();
+      return Effect.gen(function* () {
+        const family = yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              const store = yield* StudioStore;
+              const made = yield* makeFamily;
+              yield* say(made.root, "Started by me");
+              yield* waitForPrompts(agent, 1);
+              agent.finish(0);
+              yield* waitForRuns(made.root, (runs) => runs[0]?.status === "completed");
+              yield* store.addThreadMessage(scopeA, {
+                fromChatId: made.root,
+                toChatId: made.first,
+                kind: "brief",
+                body: "Left over",
+              });
+              return made;
+            }),
+          dirs,
+        );
+        yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              const studio = yield* Studio;
+              yield* waitForHeld(family.first, 1);
+              yield* settle;
+              assert.lengthOf(yield* runsOf(family.first), 0);
+              assert.lengthOf(agent.inputs, 1);
+              const continued = yield* studio.continueWithMail({ chatId: family.first });
+              assert.isTrue(continued.ok);
+              yield* waitForPrompts(agent, 2);
+              assert.include(agent.prompts()[1], "Left over");
+              assert.strictEqual(yield* heldIn(family.first), 0);
+              const [run] = yield* runsOf(family.first);
+              assert.strictEqual(run?.origin, "delegation");
+            }),
+          dirs,
+        );
+      });
+    });
+  });
+
+  it.live("wakes again after sleep, not during it", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const supervisor = yield* RunnerSupervisor;
+        const chatId = yield* makeChat("Asleep");
+        yield* supervisor.onSuspend;
+        yield* send(chatId, "Good night");
+        yield* settle;
+        assert.lengthOf(yield* runsOf(chatId), 0);
+        yield* supervisor.onResume;
+        yield* waitForPrompts(agent, 1);
+        assert.lengthOf(yield* runsOf(chatId), 1);
+      }),
+    );
+  });
+});
+
+const makeRun = (fields: Partial<StudioRun>): StudioRun => ({
+  runId: "r",
+  chatId: "c",
+  userMessageId: "m",
+  assistantMessageId: null,
+  clientRequestId: "q",
+  requestHash: "h",
+  target: makeBaseTarget(),
+  origin: "delegation",
+  parentRunId: null,
+  recoveryOfRunId: null,
+  providerSessionId: null,
+  status: "failed",
+  plan: null,
+  errorCode: "runner_unavailable",
+  errorMessage: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
+  startedAt: null,
+  finishedAt: null,
+  suspendedAt: null,
+  ...fields,
+});
+const historyOf = (runs: ReadonlyArray<StudioRun>, withMail: ReadonlyArray<string> = []) =>
+  readWakeHistory(runs, new Set(withMail));
+
+const before = (runs: ReadonlyArray<StudioRun>) => [...unansweredRunsBefore(runs, "next")];
+
+describe("waking rules", () => {
+  it("counts wakes that never reached the agent, back to the last real run", () => {
+    const done = makeRun({ origin: "studio", status: "completed" });
+    assert.deepStrictEqual(historyOf([]), { waitsForPerson: false, failedWakes: 0 });
+    assert.deepStrictEqual(historyOf([makeRun({}), done, makeRun({}), makeRun({})]), {
+      waitsForPerson: false,
+      failedWakes: 2,
+    });
+    const crashed = makeRun({ status: "interrupted", errorCode: "app_restarted" });
+    assert.strictEqual(historyOf([crashed, crashed]).failedWakes, 2);
+    // Quitting says nothing against the thread.
+    const quit = makeRun({ status: "interrupted", errorCode: "app_shutdown" });
+    assert.deepStrictEqual(historyOf([done, quit]), { waitsForPerson: false, failedWakes: 0 });
+  });
+
+  it("tells the next run of what earlier ones ended with, back to the last that answered", () => {
+    const answered = makeRun({ runId: "answered", status: "completed", assistantMessageId: "a" });
+    const failed = makeRun({ runId: "failed" });
+    const stopped = makeRun({ runId: "stopped", status: "cancelled", errorCode: "user_stop" });
+    const next = makeRun({ runId: "next", status: "queued" });
+    assert.deepStrictEqual(before([failed, answered, next]), []);
+    assert.deepStrictEqual(before([answered, failed, next]), ["failed"]);
+    // What the person stopped is not brought back.
+    assert.deepStrictEqual(before([failed, stopped, next]), []);
+    for (const errorCode of [
+      "joined_by_message",
+      "chat_archived",
+      "provider_disconnected",
+      "nothing_to_deliver",
+    ]) {
+      const passed = makeRun({ runId: errorCode, status: "cancelled", errorCode });
+      assert.include(before([failed, passed, next]), "failed", errorCode);
+    }
+    const goesOn = makeRun({ runId: "next", status: "queued", recoveryOfRunId: "cut-off" });
+    const cutOff = makeRun({
+      runId: "cut-off",
+      status: "interrupted",
+      assistantMessageId: "half",
+      recoveryOfRunId: "first",
+    });
+    assert.deepStrictEqual(before([cutOff, goesOn]), ["cut-off", "first"]);
+  });
+
+  it("waits for the person behind interrupted work, until they go on", () => {
+    const mine = makeRun({ origin: "studio", status: "interrupted", errorCode: "app_restarted" });
+    assert.isTrue(historyOf([mine]).waitsForPerson);
+    assert.isTrue(historyOf([mine, makeRun({})]).waitsForPerson);
+    const read = makeRun({ runId: "read", status: "interrupted", errorCode: "app_restarted" });
+    assert.isTrue(historyOf([read], ["read"]).waitsForPerson);
+    const held = makeRun({ status: "interrupted", errorCode: messagesWaitingErrorCode });
+    assert.isTrue(historyOf([held]).waitsForPerson);
+    assert.deepStrictEqual(historyOf([held, makeRun({ recoveryOfRunId: "held" })]), {
+      waitsForPerson: false,
+      failedWakes: 1,
+    });
+  });
+
+  it("uses the model of the last run that had an agent, with the narrowest access", () => {
+    const wide = makeBaseTarget();
+    const withMode = (permissionMode: "supervised" | "full_access", model = wide.model) => ({
+      ...wide,
+      model,
+      options: { ...wide.options, permissionMode },
+    });
+    const ran = (target: StudioRun["target"]) =>
+      makeRun({ target, startedAt: "2026-01-01T00:00:00.000Z", assistantMessageId: "a" });
+    const supervised = withMode("supervised");
+    const full = withMode("full_access", "other");
+    assert.deepStrictEqual(wakeTargetOf({ lastTarget: supervised }, []), supervised);
+    assert.isNull(wakeTargetOf({ lastTarget: null }, []));
+    // Sent with more access and another model, then taken back before it started.
+    const takenBack = makeRun({ origin: "studio", target: full, status: "cancelled" });
+    assert.deepStrictEqual(
+      wakeTargetOf({ lastTarget: full }, [ran(supervised), takenBack]),
+      supervised,
+    );
+    assert.strictEqual(
+      wakeTargetOf({ lastTarget: supervised }, [ran(full)])?.options.permissionMode,
+      "supervised",
+    );
+  });
+
+  it("knows Stop as the person's last word, until they write again", () => {
+    const at = "2026-01-01T00:00:00.000Z";
+    const stopped = makeRun({
+      origin: "studio",
+      status: "cancelled",
+      errorCode: "user_stop",
+      startedAt: at,
+    });
+    const woken = makeRun({ status: "completed", startedAt: at });
+    const takenBack = makeRun({ origin: "studio", status: "cancelled", errorCode: "user_stop" });
+    const settled = makeRun({ status: "cancelled", errorCode: "chat_archived", startedAt: at });
+    const mine = makeRun({ origin: "studio", status: "completed", startedAt: at });
+    const next = makeRun({ runId: "next", status: "queued" });
+    assert.isTrue(isLastWordStop([stopped, next], "next"));
+    assert.isTrue(isLastWordStop([mine, stopped, woken, takenBack, next], "next"));
+    assert.isFalse(isLastWordStop([stopped, mine, next], "next"));
+    assert.isFalse(isLastWordStop([mine, takenBack, settled, next], "next"));
+  });
+
+  it("lets only Antigravity wait for the person", () => {
+    assert.isTrue(mayWake("claude-code", false));
+    assert.isTrue(mayWake("codex", false));
+    assert.isFalse(mayWake("antigravity", false));
+    assert.isTrue(mayWake("antigravity", true));
+  });
+});

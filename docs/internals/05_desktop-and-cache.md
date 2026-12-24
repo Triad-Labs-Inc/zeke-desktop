@@ -195,6 +195,17 @@
   and no agent can answer it. An open question never waits on a thread that will not answer: it
   becomes the person's. Only an answer, stopping or deleting the asker, cancelling it by its ID, or
   the person going on in the asker's thread closes it.
+- **A message from another thread is never the person's words**
+  ([studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)): a run started only to
+  read messages has origin `delegation` and an empty user message, and their text is joined in from
+  `thread_messages`. A missing sender does not mean the person wrote one, so ask
+  `isThreadMessageFromPerson`. Mail never restarts interrupted work by itself.
+- **A harness adapter must call `emitPromptHandedOver` right before its prompt leaves:** a run that
+  ends without it puts its messages back to be sent again.
+- **Mail wakes an Antigravity thread only while the person is there** (`mayWake` in
+  [studioWakeRules.ts](../../apps/desktop/src/main/studio/studioWakeRules.ts)): Google's terms rule
+  out unattended runs on a personal login, so it needs a message from them in the thread's tree since
+  the app started, which is kept in memory only.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode

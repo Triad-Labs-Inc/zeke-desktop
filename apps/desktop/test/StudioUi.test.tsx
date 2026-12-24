@@ -7,6 +7,7 @@ import type {
   StudioMessage,
   StudioRun,
   StudioScope,
+  StudioThreadMessage,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
@@ -596,6 +597,181 @@ describe("Studio private chat UI", () => {
     });
     await user.click(within(recoveryBanner).getByRole("button", { name: "Continue" }));
     expect(zeke.studioCalls.some((c) => c.name === "recoverStudioRun")).toBe(true);
+  });
+
+  it("shows what other threads sent as theirs, never as the person's words", async () => {
+    const chat = makeChat("chat-mail", "Child thread");
+    const mail = (
+      id: string,
+      deliveredRunId: string,
+      fields: Partial<StudioThreadMessage>,
+    ): StudioThreadMessage => ({
+      id,
+      fromChatId: "chat-parent",
+      fromLabel: "Fix the login",
+      fromRunId: null,
+      toChatId: chat.chatId,
+      kind: "report",
+      body: "",
+      payload: null,
+      inReplyTo: null,
+      state: "delivered",
+      createdAt: now,
+      deliveredRunId,
+      deliveredAt: now,
+      ...fields,
+    });
+    const wake = { origin: "delegation" as const };
+    stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        chats: [makeSummary(chat)],
+        activeRuns: [
+          makeRun("run-mine", chat.chatId, "running"),
+          makeRun("run-next", chat.chatId, "queued", { ...wake, startedAt: null }),
+        ],
+      },
+      studioHandlers: {
+        getStudioChatPage: (chatId) =>
+          Promise.resolve({
+            ok: true,
+            data: makeChatPage(chat, 1, {
+              messages: [
+                makeMessage("m-spent", chatId, "user", "", { runId: "run-spent" }),
+                makeMessage("m-stopped", chatId, "user", "Look into it", { runId: "run-stopped" }),
+                makeMessage("m-wake", chatId, "user", "", { runId: "run-wake" }),
+                makeMessage("m-reply", chatId, "assistant", "On it", { runId: "run-wake" }),
+                makeMessage("m-mine", chatId, "user", "My own words", { runId: "run-mine" }),
+                makeMessage("m-next", chatId, "user", "", { runId: "run-next" }),
+              ],
+              runs: [
+                makeRun("run-spent", chatId, "failed", {
+                  ...wake,
+                  errorMessage: "Could not start this time.",
+                }),
+                makeRun("run-stopped", chatId, "cancelled", { errorCode: "user_stop" }),
+                makeRun("run-wake", chatId, "completed", {
+                  ...wake,
+                  assistantMessageId: "m-reply",
+                }),
+                makeRun("run-mine", chatId, "running"),
+                makeRun("run-next", chatId, "queued", { ...wake, startedAt: null }),
+              ],
+              stoppedMessagesByRun: { "run-stopped": 2 },
+              threadMessagesByRun: {
+                "run-wake": [
+                  mail("mail-1", "run-wake", { body: "The report text" }),
+                  mail("mail-2", "run-wake", {
+                    kind: "answer",
+                    fromChatId: null,
+                    fromLabel: "",
+                    body: "The answer text",
+                  }),
+                  mail("mail-you", "run-wake", {
+                    kind: "answer",
+                    fromChatId: null,
+                    fromLabel: "you",
+                    body: "Not the person",
+                  }),
+                ],
+              },
+            }),
+          }),
+      },
+    });
+    render(<StudioPage />);
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+    });
+    await act(() => studioStore.getState().actions.selectChat(chat.chatId));
+
+    const [list] = await screen.findAllByRole("list", { name: "Messages from other threads" });
+    const items = within(list!).getAllByRole("listitem");
+    expect(items[0]?.textContent).toContain("From thread “Fix the login”· Report by another agent");
+    expect(items[0]?.textContent).toContain("The report text");
+    expect(items[1]?.textContent).toMatch(/^You· Answer(?! by another agent)/u);
+    // A thread may call itself anything; it still reads as a thread.
+    expect(items[2]?.textContent).toContain("From thread “you”· Answer by another agent");
+    // A wake that came to nothing leaves nothing behind once another run followed.
+    expect(screen.queryByText("Could not start this time.")).toBeNull();
+    expect(screen.getByText("Messages from other threads are waiting.")).toBeTruthy();
+    expect(screen.getByText("2 messages were not delivered.")).toBeTruthy();
+    const queue = screen.getByRole("region", { name: "Queued next" });
+    expect(within(queue).getByText("Messages from other threads")).toBeTruthy();
+
+    // What the running message takes along shows as soon as it is taken, and goes when given back.
+    const take = (nextRevision: number, messages: ReadonlyArray<StudioThreadMessage>) =>
+      act(() =>
+        studioStore.getState().actions.applyChangedEvent({
+          ...scopeA,
+          stream: studioChatStream(chat.chatId),
+          baseRevision: nextRevision - 1,
+          nextRevision,
+          patches: [
+            {
+              kind: "thread_messages_taken",
+              chatId: chat.chatId,
+              runId: "run-mine",
+              messages,
+            },
+          ],
+        }),
+      );
+    take(2, [mail("mail-3", "run-mine", { body: "Taken along" })]);
+    expect((await screen.findByText("Taken along")).closest("li")).not.toBeNull();
+    expect(screen.getByText("My own words").closest("li")).toBeNull();
+    take(3, []);
+    await waitFor(() => {
+      expect(screen.queryByText("Taken along")).toBeNull();
+    });
+  });
+
+  it("shows messages that wait for the person, in the thread and its row, until they continue", async () => {
+    const chat = makeChat("chat-held", "Runs on Antigravity");
+    const zeke = stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        chats: [makeSummary(chat)],
+        heldMailByChat: { [chat.chatId]: 2 },
+      },
+      studioHandlers: {
+        getStudioChatPage: () => Promise.resolve({ ok: true, data: makeChatPage(chat, 1) }),
+      },
+    });
+    const user = userEvent.setup();
+    render(
+      <div className="flex w-[420px]">
+        <StudioSidebar />
+        <StudioPage />
+      </div>,
+    );
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+    });
+    await screen.findByRole("button", { name: /Runs on Antigravity.*messages waiting for you/u });
+    await act(() => studioStore.getState().actions.selectChat(chat.chatId));
+    const notice = await screen.findByRole("region", { name: "Messages waiting for you" });
+    expect(notice.textContent).toContain("2 messages from other threads are waiting for you.");
+    await user.click(within(notice).getByRole("button", { name: "Continue" }));
+    expect(zeke.studioCalls.find((c) => c.name === "continueStudioChatWithMail")?.args).toEqual([
+      { chatId: chat.chatId, expectedScope: scopeA },
+    ]);
+    act(() => {
+      studioStore.getState().actions.applyChangedEvent({
+        ...scopeA,
+        stream: "scope",
+        baseRevision: 1,
+        nextRevision: 2,
+        patches: [{ kind: "thread_mail_held", chatId: chat.chatId, count: 0 }],
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "Messages waiting for you" })).toBeNull();
+    });
   });
 
   it("shows loading and error states with Retry, and integrates Studio place into App shell + sign-out dialog", async () => {

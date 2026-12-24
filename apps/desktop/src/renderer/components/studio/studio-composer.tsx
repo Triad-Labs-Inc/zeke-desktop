@@ -19,6 +19,7 @@ import { studioCardClass } from "./studio-card.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioThreadPlace } from "./studio-codebase-picker.tsx";
 import { StudioPendingAttachmentChips } from "./studio-file-chips.tsx";
+import { StudioHeldMailNotice } from "./studio-thread-mail.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
 import { StudioPermissionControl } from "./studio-permission-control.tsx";
 
@@ -79,6 +80,9 @@ export const StudioComposer = memo(function StudioComposer() {
   );
   const activeRunId = chatRuns[0]?.runId ?? null;
   const queuedRuns = useMemo(() => chatRuns.slice(1), [chatRuns]);
+  const heldMailCount = useStudioStore((s) =>
+    selectedChatId === null ? 0 : (s.heldMailByChat[selectedChatId] ?? 0),
+  );
   const stickyModelOptions = useStudioStore((s) => s.stickyModelOptions);
   const stickyEfforts = useStudioStore((s) => s.stickyEfforts);
   const lastModels = useStudioStore((s) => s.lastModels);
@@ -284,6 +288,14 @@ export const StudioComposer = memo(function StudioComposer() {
   return (
     <div className="@container shrink-0 bg-background">
       <div className={cn("overflow-hidden pb-4.5 short:pb-2", studioGutterClass)}>
+        {selectedChatId !== null && heldMailCount > 0 ? (
+          <StudioHeldMailNotice
+            count={heldMailCount}
+            onContinue={() => {
+              void actions.continueWithMail(selectedChatId);
+            }}
+          />
+        ) : null}
         {selectedChatId !== null && queuedRuns.length > 0 ? (
           <StudioQueuedNextStrip
             chatId={selectedChatId}
@@ -443,6 +455,9 @@ function StudioQueuedNextStrip({
 }) {
   const messages = useStudioStore((s) => s.chatPages[chatId]?.messages);
   const textOf = (run: StudioRun): string => {
+    if (run.origin === "delegation") {
+      return "Messages from other threads";
+    }
     const content = messages?.find((message) => message.messageId === run.userMessageId)?.content;
     const oneLine = (content ?? "").replace(/\s+/gu, " ").trim();
     if (oneLine.length === 0) {

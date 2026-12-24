@@ -126,6 +126,7 @@ interface ActiveRunEntry {
   readonly settledPromise: Promise<void>;
   boundSessionId: string | undefined;
   abortedByShutdown: boolean;
+  promptHandedOver: boolean;
   terminalReserved: boolean;
   terminalEmitted: boolean;
 }
@@ -230,6 +231,9 @@ const startAdapterRun = (args: {
       errorCode: info.errorCode ?? null,
       errorMessage: info.errorMessage ?? null,
       finishedAt: nowIso(),
+      ...(runEntry.promptHandedOver || info.status === "completed"
+        ? {}
+        : { neverReachedAgent: true }),
     });
   };
 
@@ -248,6 +252,7 @@ const startAdapterRun = (args: {
     settledPromise,
     boundSessionId: command.providerSessionId ?? undefined,
     abortedByShutdown: false,
+    promptHandedOver: false,
     terminalReserved: false,
     terminalEmitted: false,
   };
@@ -300,6 +305,7 @@ const startAdapterRun = (args: {
         resolve(refusal("limit_exceeded", `${sentenceNoun} request exceeds maximum wire size.`));
         return;
       }
+      runEntry.promptHandedOver = true;
       const requestId = randomUUID();
       const deadlineAt = Date.now() + mainCallTimeoutMillis;
       const timer = setTimeout(() => {
@@ -412,7 +418,13 @@ const startAdapterRun = (args: {
     execute: executeDocumentOp,
   };
 
+  /** Also said by anything only a working agent does, should an adapter miss its moment. */
+  const markPromptHandedOver = () => {
+    runEntry.promptHandedOver = true;
+  };
+
   const emitter: AdapterRunEmitter = {
+    emitPromptHandedOver: markPromptHandedOver,
     emitStarted: () => {
       if (runEntry.terminalEmitted) {
         return;
@@ -427,6 +439,7 @@ const startAdapterRun = (args: {
       if (runEntry.terminalEmitted) {
         return;
       }
+      markPromptHandedOver();
       coalescer.push(command.runId, delta);
     },
     emitActivity: (item) => {
@@ -434,12 +447,15 @@ const startAdapterRun = (args: {
         return;
       }
       coalescer.flush(command.runId);
+      // Notes are the adapter's own, about options it changed before the prompt.
+      if (item.kind !== "note") markPromptHandedOver();
       queue.emit({ _tag: "ActivityEvent", runId: command.runId, item });
     },
     emitPlan: (plan) => {
       if (runEntry.terminalEmitted) {
         return;
       }
+      markPromptHandedOver();
       coalescer.flush(command.runId);
       queue.emit({ _tag: "PlanUpdated", runId: command.runId, plan });
     },
@@ -453,6 +469,7 @@ const startAdapterRun = (args: {
           reject(new Error("duplicate_approval_id"));
           return;
         }
+        markPromptHandedOver();
         const failApprovalDelivery = (errorCode: string, errorMessage: string) => {
           // Reserve terminal ownership BEFORE invoking abort listeners or native interrupts
           // so synchronous callbacks cannot race ahead and emit `cancelled`.
@@ -728,6 +745,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         errorCode: "runner_shutting_down",
         errorMessage: "Runner is shutting down.",
         finishedAt: nowIso(),
+        neverReachedAgent: true,
       });
       return;
     }
@@ -749,6 +767,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         errorCode: "adapter_not_registered",
         errorMessage: "This AI tool is not available yet.",
         finishedAt: nowIso(),
+        neverReachedAgent: true,
       });
       return;
     }

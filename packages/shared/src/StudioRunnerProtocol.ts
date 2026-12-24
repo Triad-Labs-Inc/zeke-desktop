@@ -359,6 +359,11 @@ export const RunTerminalEvent = Schema.TaggedStruct("RunTerminal", {
   errorCode: Schema.NullOr(Schema.String),
   errorMessage: Schema.NullOr(Schema.String),
   finishedAt: StudioIsoTimestamp,
+  /**
+   * The run ended before its prompt was handed to the agent. Missing means it
+   * may have been: a crash never gets to say, so nothing is assumed.
+   */
+  neverReachedAgent: Schema.optionalKey(Schema.Boolean),
 });
 
 export const LivenessReportEvent = Schema.TaggedStruct("LivenessReport", {

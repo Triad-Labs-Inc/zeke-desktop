@@ -1299,6 +1299,7 @@ export {
   decideApprovalState,
   expireApprovalState,
   isStudioReasoningEffort,
+  isThreadMessageFromPerson,
   isTerminalApprovalStatus,
   isTerminalRunStatus,
   orphanApprovalState,

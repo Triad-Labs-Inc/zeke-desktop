@@ -921,6 +921,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
           const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
           acceptingTurnEvents = true;
           try {
+            input.emitter.emitPromptHandedOver();
             const racedPromptAck = await raceWithAbort(
               rpc.request({ type: "prompt", message: effectivePrompt }, rpcTimeoutMillis),
               cancelController.signal,

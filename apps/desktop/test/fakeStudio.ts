@@ -292,6 +292,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       };
       return Promise.resolve({ ok: true, data: approval });
     },
+    continueStudioChatWithMail: (request) => {
+      record("continueStudioChatWithMail", request);
+      return Promise.resolve({ ok: true, data: { continued: true } });
+    },
     recoverStudioRun: (request) => {
       record("recoverStudioRun", request);
       if (options.studioHandlers?.recoverStudioRun !== undefined) {

@@ -189,7 +189,13 @@ export interface AdapterZekeToolsBridge {
 }
 
 export interface AdapterRunEmitter {
+  /** The run is being set up: its process, sign-in and session may still fail. */
   readonly emitStarted: () => void;
+  /**
+   * Call it right before the prompt leaves for the agent. A run that ends
+   * without it is taken as never read, and messages it carried are sent again.
+   */
+  readonly emitPromptHandedOver: () => void;
   readonly emitTextDelta: (delta: string) => void;
   readonly emitActivity: (item: StudioActivityItem) => void;
   readonly emitPlan: (plan: StudioPlan) => void;
