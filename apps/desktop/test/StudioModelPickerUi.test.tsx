@@ -373,6 +373,16 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     expect(studioStore.getState().selectedProvider).toBe("antigravity");
     expect(studioStore.getState().selectedModel).toBe("gemini-3.1-pro");
 
+    // Reopen, search with zero matches, press Enter -> closes picker without changing model.
+    await user.click(screen.getByRole("button", { name: /Gemini 3\.1 Pro/ }));
+    const pickerNoMatch = await screen.findByRole("dialog");
+    const searchNoMatch = within(pickerNoMatch).getByRole("searchbox", { name: "Search models…" });
+    await user.type(searchNoMatch, "nonexistent-model-xyz");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(studioStore.getState().selectedProvider).toBe("antigravity");
+    expect(studioStore.getState().selectedModel).toBe("gemini-3.1-pro");
+
     // Reopen and close with Escape.
     await user.click(screen.getByRole("button", { name: /Gemini 3\.1 Pro/ }));
     await screen.findByRole("dialog");
@@ -867,6 +877,179 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     expect(
       readStickyModelOptions(scopeA)[studioModelKey("claude-code", "claude-haiku-4-5")],
     ).toBeUndefined();
+  });
+
+  it("preserves reopened chat Fast mode through partial/late capability discovery and prevents global sticky Fast mode from spilling into legacy chats", async () => {
+    const fastChat: StudioChat = {
+      chatId: "chat-fast",
+      title: "Fast Codex Thread",
+      titleSource: "auto",
+      projectId: null,
+      codebaseId: null,
+      executionMode: "project_only",
+      worktreePath: null,
+      worktreeBranch: null,
+      status: "active",
+      workDir: "/tmp/studio/chat-fast/work",
+      draftText: "",
+      lastTarget: {
+        providerInstanceId: "codex:default",
+        provider: "codex",
+        model: "gpt-5.4",
+        options: {
+          permissionMode: "supervised",
+          reasoningEffort: "high",
+          extra: { reasoning_effort: "high", service_tier: "fast" },
+        },
+      },
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    const legacyChat: StudioChat = {
+      chatId: "chat-legacy",
+      title: "Legacy Codex Thread",
+      titleSource: "auto",
+      projectId: null,
+      codebaseId: null,
+      executionMode: "project_only",
+      worktreePath: null,
+      worktreeBranch: null,
+      status: "active",
+      workDir: "/tmp/studio/chat-legacy/work",
+      draftText: "",
+      lastTarget: {
+        providerInstanceId: "codex:default",
+        provider: "codex",
+        model: "gpt-5.4",
+        options: {
+          permissionMode: "supervised",
+          reasoningEffort: "low",
+        },
+      },
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+
+    const claudeOnlyCap = richCapabilities.filter((c) => c.provider === "claude-code");
+    const codexLiveCap = richCapabilities.filter(
+      (c) => c.provider === "claude-code" || c.provider === "codex",
+    );
+
+    // 1. Reopening a Fast chat when capabilities are non-empty (Claude ready, Codex not probed yet)
+    // preserves `service_tier: "fast"` and keeps it once live Codex descriptors arrive.
+    const fake1 = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: claudeOnlyCap,
+        chats: [
+          {
+            chat: fastChat,
+            activeRunStatus: null,
+            pendingApprovalCount: 0,
+            hasInterruptedRun: false,
+          },
+        ],
+      },
+      studioHandlers: {
+        getStudioChatPage: async () => ({
+          ok: true as const,
+          data: {
+            scope: scopeA,
+            chatId: fastChat.chatId,
+            chatRevision: 1,
+            chat: fastChat,
+            messages: [],
+            runs: [],
+            approvals: [],
+            activities: {},
+            handoffReceipts: {},
+          },
+        }),
+      },
+    });
+    const store1 = createStudioStore(() => fake1.api);
+    store1.getState().actions.setScope(scopeA);
+    await waitFor(() => expect(store1.getState().snapshotLoaded).toBe(true));
+
+    await store1.getState().actions.selectChat(fastChat.chatId);
+    expect(store1.getState().selectedModelOptions).toEqual({
+      reasoning_effort: "high",
+      service_tier: "fast",
+    });
+
+    // Live Codex capabilities arrive later: Fast mode must remain intact.
+    store1.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 1,
+      nextRevision: 2,
+      patches: [{ kind: "capabilities_updated", capabilities: codexLiveCap }],
+    });
+    expect(store1.getState().selectedModelOptions).toEqual({
+      reasoning_effort: "high",
+      service_tier: "fast",
+    });
+
+    // 2. Save global sticky Fast mode for GPT-5.4 in localStorage, then open a legacy chat (no Fast)
+    // while capabilities are still empty. When live Codex capabilities arrive, global Fast MUST NOT spill in.
+    store1.getState().actions.setModelSelection("codex", "gpt-5.4");
+    store1.getState().actions.setModelOption("service_tier", "fast");
+
+    let resolveCaps: ((caps: ReadonlyArray<RunnerProviderCapability>) => void) | undefined;
+    const fake2 = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: [],
+        chats: [
+          {
+            chat: legacyChat,
+            activeRunStatus: null,
+            pendingApprovalCount: 0,
+            hasInterruptedRun: false,
+          },
+        ],
+      },
+      studioHandlers: {
+        getStudioCapabilities: () =>
+          new Promise((resolve) => {
+            resolveCaps = resolve;
+          }),
+        getStudioChatPage: async () => ({
+          ok: true as const,
+          data: {
+            scope: scopeA,
+            chatId: legacyChat.chatId,
+            chatRevision: 1,
+            chat: legacyChat,
+            messages: [],
+            runs: [],
+            approvals: [],
+            activities: {},
+            handoffReceipts: {},
+          },
+        }),
+      },
+    });
+    const store2 = createStudioStore(() => fake2.api);
+    store2.getState().actions.setScope(scopeA);
+    await waitFor(() => expect(store2.getState().snapshotLoaded).toBe(true));
+
+    await store2.getState().actions.selectChat(legacyChat.chatId);
+    expect(store2.getState().selectedReasoningEffort).toBe("low");
+    expect(store2.getState().selectedModelOptions).toEqual({});
+
+    resolveCaps?.(codexLiveCap);
+    await waitFor(() => expect(store2.getState().capabilities.length).toBeGreaterThan(0));
+    expect(store2.getState().selectedModelOptions).toEqual({
+      reasoning_effort: "low",
+      service_tier: "standard",
+    });
+    expect(store2.getState().selectedReasoningEffort).toBe("low");
   });
 
   it("supports legacy onSelectEffort callback when onSelectOption is omitted", async () => {

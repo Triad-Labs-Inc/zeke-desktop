@@ -350,9 +350,7 @@ export function StudioModelPicker({
       const first = searchResults[0];
       if (first !== undefined) {
         selectModel(first.provider, first.model);
-        setOpen(false);
       }
-      return;
     }
     setOpen(false);
   };
@@ -397,10 +395,7 @@ export function StudioModelPicker({
               )}
             >
               {options.showProviderIcon ? (
-                <StudioProviderIcon
-                  provider={choice.provider}
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                />
+                <StudioProviderIcon provider={choice.provider} className="size-3.5 shrink-0" />
               ) : null}
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate">{choice.label}</span>
@@ -429,11 +424,11 @@ export function StudioModelPicker({
               aria-pressed={isFav}
               onClick={() => onToggleFavorite(choice.provider, choice.model)}
               className={cn(
-                "flex size-7 shrink-0 items-center justify-center rounded-sm transition-opacity",
-                "focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+                "flex size-7 shrink-0 items-center justify-center rounded-sm transition-colors",
+                "focus-visible:outline-2 focus-visible:outline-ring",
                 isFav
-                  ? "text-clay opacity-100"
-                  : "text-muted-foreground opacity-35 group-hover/row:opacity-100 hover:text-foreground hover:opacity-100",
+                  ? "text-clay"
+                  : "text-muted-foreground group-hover/row:text-foreground hover:text-foreground",
               )}
             >
               <StarIcon aria-hidden="true" className={cn("size-3.5", isFav && "fill-current")} />
@@ -639,10 +634,7 @@ export function StudioModelPicker({
           />
         }
       >
-        <StudioProviderIcon
-          provider={target.provider}
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
+        <StudioProviderIcon provider={target.provider} className="size-3.5 shrink-0" />
         <span className="max-w-[180px] truncate">{currentModelLabel}</span>
         {activeThinkingLabel !== null ? (
           <span className="shrink-0 text-muted-foreground">· {activeThinkingLabel}</span>

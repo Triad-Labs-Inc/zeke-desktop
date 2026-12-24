@@ -143,6 +143,7 @@ export const createStudioOrganizeActions = (
       newChatExecutionMode: "project_only",
       // Project Home starts a new thread, so a chat's own mode must not carry over.
       selectedPermissionMode: newChatPermissionMode(prev),
+      selectionFromChatTarget: false,
       sidebarMode: "active",
       pendingHandoff: null,
       loadingHandoffPreview: false,

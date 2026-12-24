@@ -259,6 +259,8 @@ export interface StudioStoreState {
   readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
   readonly stickyModelOptions: StickyModelOptionsMap;
   readonly userPickedModel: boolean;
+  /** True while the current model/options came from a restored chat's `lastTarget`. */
+  readonly selectionFromChatTarget: boolean;
   readonly selectionEpoch: number;
   readonly busyAction: boolean;
   readonly sending: boolean;
@@ -630,6 +632,7 @@ export const initialScopedFields = (): Omit<
   stickyEfforts: {},
   stickyModelOptions: {},
   userPickedModel: false,
+  selectionFromChatTarget: false,
   selectionEpoch: 0,
   busyAction: false,
   sending: false,

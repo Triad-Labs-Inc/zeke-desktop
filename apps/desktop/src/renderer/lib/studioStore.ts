@@ -129,8 +129,11 @@ export const createStudioStore = (
         },
         userPickedModel: state.userPickedModel,
         capabilities,
-        stickyEfforts: state.stickyEfforts,
-        stickyOptions: state.stickyModelOptions,
+        // Keep restored chat history isolated from global model stickies even
+        // when live capabilities arrive after `selectChat`.
+        ...(state.selectionFromChatTarget
+          ? { stickyOptions: {} }
+          : { stickyEfforts: state.stickyEfforts, stickyOptions: state.stickyModelOptions }),
       });
       // Never touches `selectedPermissionMode` or `draftsByChat`; callers pass the
       // result through `withSupportedPermissionMode`, which can only narrow the mode.
@@ -145,7 +148,10 @@ export const createStudioStore = (
     const applyTargetFromChat = (target: RunTarget | null) => {
       const state = get();
       if (target === null) {
-        return { selectedPermissionMode: newChatPermissionMode(state) };
+        return {
+          selectedPermissionMode: newChatPermissionMode(state),
+          selectionFromChatTarget: false,
+        };
       }
       const explicitExtra = sanitizeRunTargetExtraOptions(target.options.extra);
       const reconciled = reconcileModelSelection({
@@ -172,6 +178,7 @@ export const createStudioStore = (
           state.capabilities,
         ),
         userPickedModel: true,
+        selectionFromChatTarget: true,
       };
     };
 
@@ -423,6 +430,7 @@ export const createStudioStore = (
             activeView: "chats",
             selectedChatId: null,
             selectedPermissionMode: newChatPermissionMode(state),
+            selectionFromChatTarget: false,
             selectionEpoch: nextSelectionEpoch,
             pendingHandoff: null,
             loadingHandoffPreview: false,
@@ -467,6 +475,7 @@ export const createStudioStore = (
           newChatCodebaseId: target?.codebaseId ?? null,
           newChatExecutionMode: target?.executionMode ?? "project_only",
           selectedPermissionMode: newChatPermissionMode(prev),
+          selectionFromChatTarget: false,
           selectionEpoch: prev.selectionEpoch + 1,
           pendingHandoff: null,
           loadingHandoffPreview: false,
@@ -568,6 +577,7 @@ export const createStudioStore = (
           selectedModelOptions: nextModelOptions,
           selectedPermissionMode: nextPermissionMode,
           userPickedModel: true,
+          selectionFromChatTarget: false,
           loadingHandoffPreview: false,
           selectionEpoch: state.selectionEpoch + 1,
         });
@@ -766,6 +776,7 @@ export const createStudioStore = (
           stickyEfforts: nextStickyEfforts,
           stickyModelOptions: nextStickyModelOptions,
           userPickedModel: true,
+          selectionFromChatTarget: false,
           loadingHandoffPreview: false,
           selectionEpoch: state.selectionEpoch + 1,
         });

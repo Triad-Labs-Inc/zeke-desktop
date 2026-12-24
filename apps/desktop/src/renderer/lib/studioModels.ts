@@ -502,10 +502,21 @@ export const resolveEffectiveModelOptions = (args: {
   for (const descriptor of descriptors) {
     const isThinking = classified.thinking?.id === descriptor.id;
     let picked = matchDeclaredOptionValue(descriptor, explicitExtra?.[descriptor.id]);
-    if (picked === undefined && isThinking) {
-      const explicitFallback = explicitExtra?.reasoningEffort;
+    if (picked === undefined && isThinking && explicitExtra !== undefined) {
+      const explicitFallback = explicitExtra.reasoningEffort;
       if (isStudioReasoningEffort(explicitFallback)) {
         picked = findOptionValueForLegacyEffort(descriptor, explicitFallback);
+      } else if (descriptor.id === "reasoningEffort") {
+        for (const nativeId of studioPrimaryThinkingOptionIds) {
+          const nativeExplicit = explicitExtra[nativeId];
+          if (typeof nativeExplicit === "string") {
+            const projected = studioReasoningEffortFromOptionValue(nativeExplicit);
+            if (projected !== undefined) {
+              picked = findOptionValueForLegacyEffort(descriptor, projected);
+              break;
+            }
+          }
+        }
       }
     }
     if (picked === undefined && isThinking && explicitReasoningEffort !== undefined) {
@@ -655,6 +666,23 @@ export const reconcileModelSelection = (args: {
 
   if (userPickedModel) {
     if (currentChoice !== undefined) {
+      // Static fallback catalog lacks live provider-specific option descriptors
+      // (e.g. `service_tier`, `fast_mode`, native thinking IDs). Preserve
+      // explicit options until live `modelInfos` arrive to validate them.
+      if (currentChoice.driverKind === undefined && current.extra !== undefined) {
+        const preservedExtra = sanitizeRunTargetExtraOptions(current.extra);
+        const fallback = finish(currentChoice, current.reasoningEffort, preservedExtra);
+        return {
+          provider: fallback.provider,
+          model: fallback.model,
+          reasoningEffort: fallback.reasoningEffort,
+          ...(preservedExtra !== undefined
+            ? { extra: preservedExtra }
+            : fallback.extra !== undefined
+              ? { extra: fallback.extra }
+              : {}),
+        };
+      }
       return finish(currentChoice, current.reasoningEffort, current.extra);
     }
     if (currentCap?.status === "ready") {
