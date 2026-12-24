@@ -846,6 +846,7 @@ const makeStudio = Effect.gen(function* () {
       fileOps.disposeSheetsEngine();
       yield* fileOps.closeAllWatchersAndAwait();
       yield* Effect.promise(() => supervisorEventChain);
+      dispatcher.cleanupAllRunInputs();
       yield* titleGenerator.cancelAllAndAwait();
       for (const sKey of Array.from(knownOpenScopes.keys())) {
         yield* fileCapture.cancelScopeAndAwait(sKey);

@@ -163,6 +163,7 @@ export const createStudioOrganizeActions = (
                 newChatProjectId: null,
                 newChatCodebaseId: null,
                 newChatExecutionMode: "project_only" as const,
+                selectedPermissionMode: newChatPermissionMode(prev),
               }
             : {}),
           ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),

@@ -4,6 +4,7 @@ import {
   canonicalizePathWithMissingTail,
   collectAllowedAncestorSymlinks,
   foldPathSegment,
+  isPathWithinRoot,
   isWithinDirectory,
   isWithinDirectoryCaseInsensitive,
   resolveExistingDirectory,
@@ -12,7 +13,8 @@ import {
 
 /**
  * Shared Studio file-write policy evaluator and protected-root guards for
- * Electron main and all runner adapters (`claude-code`, `codex`, `antigravity`).
+ * Electron main and all runner adapters (`claude-code`, `codex`, `antigravity`,
+ * `opencode`, `pi`).
  *
  * Plain Node/TypeScript with zero Electron, Effect, or `node:sqlite` imports.
  */
@@ -482,6 +484,39 @@ export const isReadOnlyRootWritePath = (
 ): boolean => {
   const inspected = inspectWorkDirTarget(workDir, targetPath, roots);
   return !inspected.ok || inspected.readOnlyDenial !== null;
+};
+
+/**
+ * Whether `candidate` resolves inside a directory this run is always allowed to
+ * read without prompting: `workDir`, `inputsDir`, `readOnlyRoots`, or a verified
+ * `extraWritableRoot` (e.g. a worktree's `.git` common dir).
+ */
+export const isReadableStudioPath = (
+  input: {
+    readonly workDir: string;
+    readonly inputsDir: string | null;
+    readonly protectedRoots: ReadonlyArray<string>;
+    readonly readOnlyRoots?: ReadonlyArray<string>;
+    readonly extraWritableRoots?: ReadonlyArray<string>;
+  },
+  candidate: string,
+  baseCwd: string = input.workDir,
+): boolean => {
+  if (candidate.includes("\0")) {
+    return false;
+  }
+  const canonicalWorkDir = resolveExistingDirectory(input.workDir);
+  const verifiedExtra =
+    canonicalWorkDir === null
+      ? []
+      : filterVerifiedExtraWritableRoots(canonicalWorkDir, writeRootsOf(input));
+  const roots = [
+    input.workDir,
+    ...(input.inputsDir !== null ? [input.inputsDir] : []),
+    ...(input.readOnlyRoots ?? []),
+    ...verifiedExtra,
+  ];
+  return roots.some((root) => isPathWithinRoot(root, candidate, baseCwd));
 };
 
 /** A run's roots in the shape every write check takes, with missing lists as empty ones. */

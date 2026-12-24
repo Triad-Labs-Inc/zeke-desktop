@@ -490,12 +490,15 @@ export const createStudioStore = (
                 activePage.activities,
               )
             : null;
-        // A new-chat draft follows the sticky default for the new harness; an open
+        // A new-chat draft follows the sticky default for the new harness unless the
+        // user explicitly opted this draft into thread-scoped Full access; an open
         // chat keeps its mode, capped by a cross-provider baseline and narrowed to
         // what the new harness supports.
         const nextPermissionMode =
           state.selectedChatId === null
-            ? newChatPermissionMode(state, provider)
+            ? state.selectedPermissionMode === "full_access"
+              ? clampPermissionModeForProvider("full_access", provider, state.capabilities)
+              : newChatPermissionMode(state, provider)
             : clampPermissionModeForProvider(
                 baselineRun !== null && baselineRun.target.provider !== provider
                   ? capPermissionMode(
@@ -546,10 +549,15 @@ export const createStudioStore = (
           state.capabilities,
         );
         handoffPreviewSeq += 1;
-        writeDefaultPermissionMode(mode, state.scope);
+        // Switching a thread to Full access in the composer stays scoped to the
+        // current thread; setting Full access as the global default stays deliberate
+        // in Settings › Studio (`setDefaultPermissionMode`).
+        if (mode !== "full_access") {
+          writeDefaultPermissionMode(mode, state.scope);
+        }
         set((prev) => ({
           selectedPermissionMode: mode,
-          defaultPermissionMode: mode,
+          ...(mode !== "full_access" ? { defaultPermissionMode: mode } : {}),
           loadingHandoffPreview: false,
           selectionEpoch: prev.selectionEpoch + 1,
         }));

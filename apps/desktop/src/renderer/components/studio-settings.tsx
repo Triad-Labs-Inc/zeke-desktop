@@ -251,7 +251,7 @@ export function StudioSettings() {
           titleId={permissionsTitleId}
           descriptionId={permissionsDescriptionId}
           title="Default permissions"
-          description="The tier new threads start in. The composer's permission pill changes it too."
+          description="The tier new threads start in. Switching a thread to Full access in the composer applies to that thread only."
         >
           <StudioPermissionControl
             mode={defaultPermissionMode}
@@ -259,6 +259,7 @@ export function StudioSettings() {
             supportedModes={studioPermissionModes}
             fullAccessAcknowledged={fullAccessAcknowledged}
             disabled={busyAction}
+            scope="default"
             onSelect={actions.setDefaultPermissionMode}
             onAcknowledgeFullAccess={actions.acknowledgeFullAccess}
           />

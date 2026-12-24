@@ -248,7 +248,7 @@ export interface StudioStoreState {
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
   readonly selectedPermissionMode: StudioPermissionMode;
-  /** Sticky per-scope mode new chats start in; the composer's permission pill sets it. */
+  /** Sticky per-scope mode new chats start in; non-Full-access composer picks and Settings › Studio update it. */
   readonly defaultPermissionMode: StudioPermissionMode;
   /** Whether the one-time Full access confirmation was accepted in this scope. */
   readonly fullAccessAcknowledged: boolean;
@@ -286,7 +286,7 @@ export interface StudioStoreActions {
   readonly flushDraft: (chatId: string) => Promise<void>;
   readonly setModelSelection: (provider: StudioProvider, model: string) => void;
   readonly setReasoningEffort: (effort: StudioReasoningEffort) => void;
-  /** Sets the current chat's mode and makes it the sticky default for new chats. */
+  /** Sets the current thread's mode; non-Full-access picks also update the sticky default for new threads. */
   readonly setPermissionMode: (mode: StudioPermissionMode) => void;
   readonly acknowledgeFullAccess: () => void;
   /**
@@ -658,7 +658,13 @@ export const withSupportedPermissionMode = <P extends Partial<StudioStoreState>>
   const merged = { ...prev, ...patch };
   const mode =
     merged.selectedChatId === null && merged.selectedProvider !== prev.selectedProvider
-      ? newChatPermissionMode(merged)
+      ? merged.selectedPermissionMode === "full_access"
+        ? clampPermissionModeForProvider(
+            "full_access",
+            merged.selectedProvider,
+            merged.capabilities,
+          )
+        : newChatPermissionMode(merged)
       : clampPermissionModeForProvider(
           merged.selectedPermissionMode,
           merged.selectedProvider,

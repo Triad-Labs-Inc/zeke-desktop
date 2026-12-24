@@ -33,15 +33,16 @@ const permissionIcons: Readonly<Record<StudioPermissionMode, LucideIcon>> = {
   full_access: ShieldOffIcon,
 };
 
-const antigravityUnsandboxedNote =
-  "Antigravity has no sandbox, so its commands can change any file you can";
+const fullAccessUnsandboxedNote = "Runs outside the sandbox with your user permissions";
 
 /**
  * The composer's four-tier permission pill (Supervised, Allow edits, Auto,
- * Full access). The choice sticks as the default for new chats. Tiers the
- * selected harness cannot enforce stay visible but disabled, with the reason in
- * their tooltip. The first switch to Full access in a scope asks once; after
- * that it switches straight away. Full access keeps a clay tint while active.
+ * Full access). Non-Full-access choices stick as the default for new threads;
+ * Full access applies to the current thread unless set as the default in
+ * Settings › Studio (`scope="default"`). Tiers the selected harness cannot
+ * enforce stay visible but disabled, with the reason in their tooltip. The
+ * first switch to Full access in a scope asks once; after that it switches
+ * straight away. Full access keeps a clay tint while active.
  */
 export function StudioPermissionControl({
   mode,
@@ -49,6 +50,7 @@ export function StudioPermissionControl({
   supportedModes,
   fullAccessAcknowledged,
   disabled,
+  scope = "thread",
   onSelect,
   onAcknowledgeFullAccess,
 }: {
@@ -57,6 +59,7 @@ export function StudioPermissionControl({
   readonly supportedModes: ReadonlyArray<StudioPermissionMode>;
   readonly fullAccessAcknowledged: boolean;
   readonly disabled: boolean;
+  readonly scope?: "thread" | "default";
   readonly onSelect: (mode: StudioPermissionMode) => void;
   readonly onAcknowledgeFullAccess: () => void;
 }) {
@@ -94,7 +97,7 @@ export function StudioPermissionControl({
           const active = choice.value === mode;
           const supported = supportedModes.includes(choice.value);
           const tooltip = supported
-            ? `${choice.label}: ${choice.summary}${choice.value === "full_access" && provider === "antigravity" ? `. ${antigravityUnsandboxedNote}` : ""}`
+            ? `${choice.label}: ${choice.summary}${choice.value === "full_access" ? `. ${fullAccessUnsandboxedNote}` : ""}`
             : `${studioProviderLabels[provider]} does not support ${choice.label} mode`;
           return (
             <Tooltip key={choice.value}>
@@ -146,14 +149,14 @@ export function StudioPermissionControl({
             </Badge>
             <AlertDialogTitle>Enable Full access?</AlertDialogTitle>
             <AlertDialogDescription>
-              In Full access, Studio agents can edit files and run commands without asking for
-              confirmation first.
-              {provider === "antigravity" ? ` ${antigravityUnsandboxedNote}.` : null}
+              In Full access, Studio agents can edit files and run commands outside the sandbox,
+              with your user permissions, without asking for confirmation first.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-[13px]/5 text-muted-foreground">
-            This preference stays active across new Studio threads until you switch tiers. You won’t
-            be asked again.
+            {scope === "default"
+              ? "This sets Full access as the default for new Studio threads until you switch tiers. You won’t be asked again."
+              : "Full access applies to this thread only. New threads still start in your default tier, which you can change in Settings › Studio. You won’t be asked again."}
           </p>
           <AlertDialogFooter>
             <AlertDialogCancel>Keep {studioPermissionLabel(mode)}</AlertDialogCancel>

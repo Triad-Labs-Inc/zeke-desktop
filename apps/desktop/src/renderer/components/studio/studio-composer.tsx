@@ -29,9 +29,10 @@ const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
  * - Narrow Zustand selectors so streaming text deltas do NOT re-render the
  *   composer.
  * - Split model picker (harness rail, favorites, search, reasoning effort) and a
- *   separate four-tier permission pill whose choice sticks for new chats; zero
- *   billing or local-machine controls, and folder pills only in a project with
- *   folders attached (`studio-codebase-picker.tsx`).
+ *   separate four-tier permission pill (non-Full-access choices stick for new
+ *   threads; Full access applies to the current thread only); zero billing or
+ *   local-machine controls, and folder pills only in a project with folders
+ *   attached (`studio-codebase-picker.tsx`).
  * - 500ms post-stop guard prevents accidental sends immediately after Stop.
  * - While a task runs the box stays open: sending queues the message (Main runs
  *   a thread's messages one at a time, in order), and a "Queued next" strip
