@@ -41,6 +41,12 @@ global timeouts.
 6. **Parallel contention timeouts:** Under `pnpm check`, Turborepo runs all packages' tests in
    parallel (jsdom workers beside Postgres tests). Give genuinely heavy multi-round race tests
    explicit room (`timeout * 3`) instead of flaky 10s defaults.
+7. **No wall-clock expiration dates:** Never hardcode a calendar date (such as `"2026-12-31"`,
+   `"2030-01-01"`, or `"2099-01-01"`) for a test value compared against the live clock (`Date.now()`,
+   `new Date()`, `todayInputValue()`, or Postgres `now()`). Compute relative dates from `now`, or
+   freeze `Date` in an isolated suite (`vi.useFakeTimers({ toFake: ["Date"] })`). CI's
+   `test-future-clock` job runs non-DB tests with `scripts/test-future-clock.mjs` (+100 years) to
+   catch regressions on the PR.
 
 ## Specialized checks
 

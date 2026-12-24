@@ -54,6 +54,14 @@ const withHandlers = <A, E>(
 const writes = (world: TestWorld) =>
   world.server.requests.filter((request) => request.method !== "GET");
 
+const futureDay = (days: number) => {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+};
+
 describe("Members IPC handlers", () => {
   it.effect("answer with a MembersView the shared Schema decodes, holding no token", () =>
     Effect.gen(function* () {
@@ -79,10 +87,11 @@ describe("Members IPC handlers", () => {
       const view = yield* withHandlers(world, ({ members }) =>
         Effect.gen(function* () {
           const onScreen = { accountId: ada.id, workspaceId: engine };
+          const endDay = futureDay(30);
           yield* members[IpcChannel.createInvite]({
             ...onScreen,
             role: "guest",
-            guestAccessEndDay: "2099-01-01",
+            guestAccessEndDay: endDay,
           });
           const sent = yield* members[IpcChannel.sendEmailInvites]({
             ...onScreen,
@@ -96,7 +105,7 @@ describe("Members IPC handlers", () => {
               {
                 slackPersonId: slackPerson.id,
                 role: "guest",
-                guestAccessEndDay: "2099-01-01",
+                guestAccessEndDay: endDay,
               },
             ],
           });
@@ -112,7 +121,7 @@ describe("Members IPC handlers", () => {
           yield* members[IpcChannel.setGuestAccessEnd]({
             ...onScreen,
             userId: grace.id,
-            endDay: "2099-01-01",
+            endDay,
           });
           return yield* members[IpcChannel.changeMemberRole]({
             ...onScreen,
@@ -168,16 +177,20 @@ describe("Members IPC handlers", () => {
           }
           // Bad for one call each.
           const target = { ...onScreen, userId: grace.id };
+          const endDay = futureDay(30);
           yield* members[IpcChannel.removeMember]({ ...onScreen, userId: "a/b" });
           yield* members[IpcChannel.changeMemberRole]({ ...target, role: "owner" });
           yield* members[IpcChannel.changeMemberRole]({ ...target });
-          yield* members[IpcChannel.setGuestAccessEnd]({ ...target, endDay: "2099-02-30" });
+          yield* members[IpcChannel.setGuestAccessEnd]({
+            ...target,
+            endDay: `${new Date().getFullYear() + 1}-02-30`,
+          });
           yield* members[IpcChannel.setGuestAccessEnd]({ ...target, endDay: "tomorrow" });
           yield* members[IpcChannel.setGuestAccessEnd]({ ...target });
           yield* members[IpcChannel.createInvite]({
             ...onScreen,
             role: "member",
-            guestAccessEndDay: "2099-01-01",
+            guestAccessEndDay: endDay,
           });
           yield* members[IpcChannel.createInvite]({
             ...onScreen,
@@ -207,7 +220,7 @@ describe("Members IPC handlers", () => {
             ...onScreen,
             emails: ["valid@test.invalid"],
             role: "member",
-            guestAccessEndDay: "2099-01-01",
+            guestAccessEndDay: endDay,
           });
           yield* members[IpcChannel.sendEmailInvites]({
             ...onScreen,
@@ -234,9 +247,7 @@ describe("Members IPC handlers", () => {
           });
           yield* members[IpcChannel.sendSlackInvites]({
             ...onScreen,
-            people: [
-              { slackPersonId: validPersonId, role: "member", guestAccessEndDay: "2099-01-01" },
-            ],
+            people: [{ slackPersonId: validPersonId, role: "member", guestAccessEndDay: endDay }],
           });
           yield* members[IpcChannel.sendSlackInvites]({
             ...onScreen,

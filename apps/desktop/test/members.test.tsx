@@ -71,12 +71,23 @@ const memberLink: InviteEncoded = {
   createdByName: "Ada Lovelace",
 };
 
+const relativeDay = (days: number) => {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return {
+    day: `${date.getFullYear()}-${month}-${day}`,
+    iso: new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12).toISOString(),
+  };
+};
+
 const guestLink: InviteEncoded = {
   id: "00000000-0000-4000-8000-0000000000a2",
   role: "guest",
   createdAt: "2026-11-27T12:00:00.000Z",
   expiresAt: "2026-12-04T12:00:00.000Z",
-  guestAccessEndsAt: "2026-12-31T12:00:00.000Z",
+  guestAccessEndsAt: relativeDay(30).iso,
   createdByName: null,
 };
 
@@ -403,11 +414,12 @@ describe("Managing people", () => {
     expect(field instanceof HTMLInputElement && field.value).toBe("2026-12-12");
     // A day that has passed cannot be picked; the main process checks again.
     expect(field.getAttribute("min")).toBe(todayInputValue());
+    const nextEndDay = relativeDay(30).day;
     await user.clear(field);
-    await user.type(field, "2027-01-31");
+    await user.type(field, nextEndDay);
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     expect(zeke.memberCalls).toEqual([
-      { name: "setGuestAccessEnd", arguments: [adaAccount.id, engine.id, "u-guest", "2027-01-31"] },
+      { name: "setGuestAccessEnd", arguments: [adaAccount.id, engine.id, "u-guest", nextEndDay] },
     ]);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -457,10 +469,11 @@ describe("Managing people", () => {
     expect(within(dialog).queryByRole("button", { name: "Remove end date" })).toBeNull();
     const save = within(dialog).getByRole("button", { name: "Save" });
     expect(save.hasAttribute("disabled") || save.hasAttribute("data-disabled")).toBe(true);
-    await user.type(within(dialog).getByLabelText("Last day"), "2026-12-24");
+    const endDay = relativeDay(14).day;
+    await user.type(within(dialog).getByLabelText("Last day"), endDay);
     await user.click(save);
     expect(zeke.memberCalls).toEqual([
-      { name: "setGuestAccessEnd", arguments: [adaAccount.id, engine.id, "u-guest", "2026-12-24"] },
+      { name: "setGuestAccessEnd", arguments: [adaAccount.id, engine.id, "u-guest", endDay] },
     ]);
     expect((await within(dialog).findByRole("alert")).textContent).toBe(problem);
     expect(screen.getByRole("dialog", { name: "When access ends" })).toBeTruthy();

@@ -324,10 +324,11 @@ describe("Saved for later", () => {
       yield* run(setup.world, setup.liveWorld, () =>
         Effect.gen(function* () {
           const handlers = yield* makeSavedItemsIpcHandlers;
+          const futureRemindAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
           const saved = yield* handlers[IpcChannel.saveMessage]({
             ...setup.key,
             messageId: setup.plan.id,
-            remindAt: "2099-01-01T09:00:00Z",
+            remindAt: futureRemindAt,
           });
           assert.deepStrictEqual(saved, { ok: true });
           assert.isTrue((yield* shownMessage(setup.plan.id))?.isSaved);
@@ -335,7 +336,7 @@ describe("Saved for later", () => {
             request.path.endsWith("/save"),
           );
           assert.strictEqual(sent?.method, "PUT");
-          assert.include(sent?.body ?? "", "2099-01-01T09:00:00");
+          assert.include(sent?.body ?? "", futureRemindAt);
 
           const unsaved = yield* handlers[IpcChannel.unsaveMessage]({
             ...setup.key,
@@ -455,7 +456,7 @@ describe("Saved for later", () => {
           // A snoozed (not due) item never notifies even if a stale room notice names it.
           setup.pinsAndSaved.saved = [
             savedItem(savedId(2), setup.plan.id, setup.general.id, {
-              remindAt: "2026-12-25T08:00:00.000Z",
+              remindAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
               isDue: false,
             }),
           ];

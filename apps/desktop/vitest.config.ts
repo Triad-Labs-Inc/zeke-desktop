@@ -17,6 +17,12 @@ const isolatedNodeTests = [
   "test/threadWords.test.ts",
 ];
 
+// Under `scripts/test-future-clock.mjs`, JS `Date.now()` is shifted +100 years
+// while OS filesystem `stat.mtimeMs` stays real, so crash-sweeper tests that
+// compare the two cannot run under a JS-only clock shift.
+const futureClockExcluded =
+  process.env["ZEKE_TEST_FUTURE_CLOCK"] === "1" ? ["test/MessageFiles.test.ts"] : [];
+
 // At least two workers. Vitest's default, one fewer than the CPUs, is one
 // on CI's two-CPU runner, where this package's tests are the longest task
 // of `pnpm test` and the database packages' tests finish well before them:
@@ -35,7 +41,7 @@ export default defineConfig({
         test: {
           name: "node",
           include: ["test/**/*.test.ts"],
-          exclude: isolatedNodeTests,
+          exclude: [...isolatedNodeTests, ...futureClockExcluded],
           isolate: false,
         },
       },

@@ -482,11 +482,13 @@ const membersServer = () => {
   return { server, routes, token, id };
 };
 
+const futureEndsAt = () => DateTime.makeUnsafe(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
 describe("ServerApi member calls", () => {
   it.effect("send each request with one bearer token, JSON where it changes something", () =>
     Effect.gen(function* () {
       const { server, token, id } = membersServer();
-      const endsAt = DateTime.makeUnsafe("2099-01-01T23:59:59.999Z");
+      const endsAt = futureEndsAt();
       yield* withFetch(server.fetch, (api) =>
         Effect.gen(function* () {
           const list = yield* api.listMembers(token, id);
@@ -531,7 +533,7 @@ describe("ServerApi member calls", () => {
       }
       // Exactly one key in each change.
       assert.strictEqual(role?.body, '{"role":"admin"}');
-      assert.strictEqual(date?.body, '{"accessEndsAt":"2099-01-01T23:59:59.999Z"}');
+      assert.strictEqual(date?.body, JSON.stringify({ accessEndsAt: DateTime.formatIso(endsAt) }));
       assert.strictEqual(clear?.body, '{"accessEndsAt":null}');
       assert.isUndefined(remove?.body);
     }),
@@ -643,7 +645,7 @@ describe("ServerApi invite calls", () => {
   it.effect("list, create and revoke links, with JSON where it changes something", () =>
     Effect.gen(function* () {
       const { server, token, id } = membersServer();
-      const endsAt = DateTime.makeUnsafe("2099-01-01T23:59:59.999Z");
+      const endsAt = futureEndsAt();
       const { created, guest, revoked } = yield* withFetch(server.fetch, (api) =>
         Effect.gen(function* () {
           const memberLink = yield* api.createInvite(token, id, {
@@ -673,7 +675,7 @@ describe("ServerApi invite calls", () => {
       assert.strictEqual(member?.body, '{"role":"member"}');
       assert.strictEqual(
         guestRequest?.body,
-        '{"role":"guest","guestAccessEndsAt":"2099-01-01T23:59:59.999Z"}',
+        JSON.stringify({ role: "guest", guestAccessEndsAt: DateTime.formatIso(endsAt) }),
       );
       assert.strictEqual(list?.method, "GET");
       assert.strictEqual(list?.path, `/api/workspaces/${id}/invites`);
@@ -693,7 +695,7 @@ describe("ServerApi invite calls", () => {
         api
           .createInvite(token, id, {
             role: "member",
-            guestAccessEndsAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+            guestAccessEndsAt: futureEndsAt(),
           })
           .pipe(Effect.flip),
       );
@@ -730,7 +732,7 @@ describe("ServerApi invite calls", () => {
     Effect.gen(function* () {
       const { server, routes, token, id } = membersServer();
       routes.emailControls.failEmails.add("bounce@test.invalid");
-      const endsAt = DateTime.makeUnsafe("2099-01-01T23:59:59.999Z");
+      const endsAt = futureEndsAt();
 
       const sent = yield* withFetch(server.fetch, (api) =>
         api.sendEmailInvites(token, id, {
@@ -853,7 +855,7 @@ describe("ServerApi invite calls", () => {
         email: "bounce@test.invalid",
       });
       routes.emailControls.failEmails.add("bounce@test.invalid");
-      const endsAt = DateTime.makeUnsafe("2099-01-01T23:59:59.999Z");
+      const endsAt = futureEndsAt();
 
       const sent = yield* withFetch(server.fetch, (api) =>
         api.sendSlackInvites(token, id, [
@@ -929,7 +931,7 @@ describe("ServerApi invite calls", () => {
             {
               slackPersonId: "00000000-0000-4000-8000-000000000101",
               role: "member",
-              guestAccessEndsAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+              guestAccessEndsAt: futureEndsAt(),
             },
           ])
           .pipe(Effect.flip),

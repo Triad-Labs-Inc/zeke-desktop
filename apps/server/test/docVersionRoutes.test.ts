@@ -131,8 +131,9 @@ const sharedDocWithVersions = (team: Team) =>
     yield* shared(team, team.linus, doc.id, user(team.ada), "edit");
     yield* shared(team, team.linus, doc.id, user(team.grace), "comment");
     yield* shared(team, team.linus, doc.id, user(vic), "view");
-    yield* keepVersion(team, doc.id, commentedState(), new Date("2030-01-01T00:00:00Z"));
-    yield* keepVersion(team, doc.id, commentedState(), new Date("2030-01-01T01:00:00Z"));
+    const base = Date.now() + 60_000;
+    yield* keepVersion(team, doc.id, commentedState(), new Date(base));
+    yield* keepVersion(team, doc.id, commentedState(), new Date(base + 3_600_000));
     team.recordedRooms.told.splice(0);
     return { docId: doc.id, vic };
   });
@@ -228,7 +229,7 @@ describe("doc version routes", () => {
 
           // A Private doc of Linus's: Ada (the workspace's owner) and Grace (an admin) cannot see it.
           const secret = yield* createDoc(team, team.linus, { title: "Secret" });
-          yield* keepVersion(team, secret.id, commentedState(), new Date("2030-01-01T00:00:00Z"));
+          yield* keepVersion(team, secret.id, commentedState(), new Date(Date.now() + 60_000));
           const [secretVersion] = (yield* listVersions(team, team.linus, secret.id)).versions;
           if (secretVersion === undefined) {
             throw new Error("the secret doc kept no version");
@@ -402,13 +403,14 @@ describe("doc version routes", () => {
                 snapshot,
               }),
             );
-          yield* project(commentedState(), new Date("2030-01-01T00:00:00Z"));
+          const base = Date.now() + 60_000;
+          yield* project(commentedState(), new Date(base));
           const [previewed] = (yield* listVersions(team, team.linus, doc.id)).versions;
           if (previewed === undefined) {
             throw new Error("no version was kept");
           }
           // Another editor's change within the interval replaces version 1.
-          yield* project(commentedState(), new Date("2030-01-01T00:00:30Z"));
+          yield* project(commentedState(), new Date(base + 30_000));
           const [replaced, ...others] = (yield* listVersions(team, team.linus, doc.id)).versions;
           assert.deepStrictEqual(others, []);
           assert.strictEqual(replaced?.versionNumber, 1);
@@ -436,7 +438,12 @@ describe("doc version routes", () => {
       withTeam((team) =>
         Effect.gen(function* () {
           const doc = yield* createDoc(team, team.linus, { title: "Broken" });
-          yield* keepVersion(team, doc.id, new Uint8Array([1, 2, 3]), new Date("2030-01-01Z"));
+          yield* keepVersion(
+            team,
+            doc.id,
+            new Uint8Array([1, 2, 3]),
+            new Date(Date.now() + 60_000),
+          );
           const [version] = (yield* listVersions(team, team.linus, doc.id)).versions;
           if (version === undefined) {
             throw new Error("no versions were kept");
