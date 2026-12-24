@@ -1094,12 +1094,66 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().selectedPermissionMode).toBe("supervised");
     expect(store.getState().defaultPermissionMode).toBe("supervised");
 
-    // Setting Full access explicitly in Settings › Studio (`setDefaultPermissionMode`) updates the default for new threads.
-    store.getState().actions.setDefaultPermissionMode("full_access");
-    expect(store.getState().defaultPermissionMode).toBe("full_access");
-    expect(store.getState().selectedPermissionMode).toBe("full_access");
-    store.getState().actions.startNewChat();
-    expect(store.getState().selectedPermissionMode).toBe("full_access");
+    // Setting Full access explicitly in Settings › Studio (`setDefaultPermissionMode`) with `.v2`
+    // acknowledgment persists Full access for new threads across reloads.
+    const backing = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    });
+    try {
+      store.getState().actions.acknowledgeFullAccess();
+      store.getState().actions.setDefaultPermissionMode("full_access");
+      expect(store.getState().defaultPermissionMode).toBe("full_access");
+      expect(store.getState().selectedPermissionMode).toBe("full_access");
+      store.getState().actions.startNewChat();
+      expect(store.getState().selectedPermissionMode).toBe("full_access");
+
+      const reloadedConfirmed = createStudioStore(() => fake.api);
+      reloadedConfirmed.getState().actions.setScope(scopeA);
+      expect(reloadedConfirmed.getState().fullAccessAcknowledged).toBe(true);
+      expect(reloadedConfirmed.getState().defaultPermissionMode).toBe("full_access");
+      expect(reloadedConfirmed.getState().selectedPermissionMode).toBe("full_access");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("downgrades legacy v1 Full access defaults to supervised until the v2 unsandboxed disclosure is acknowledged", () => {
+    const scopeKey = `${scopeA.accountId}:${scopeA.workspaceId}`;
+    const backing = new Map<string, string>([
+      [`zeke.studio.defaultPermissionMode.v1:${scopeKey}`, JSON.stringify("full_access")],
+      [`zeke.studio.fullAccessAcknowledged.v1:${scopeKey}`, JSON.stringify(true)],
+    ]);
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => backing.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        backing.set(key, value);
+      },
+    });
+    try {
+      const fake = fakeStudioApi({ studioSnapshot: emptyStudioSnapshot(scopeA) });
+      const store = createStudioStore(() => fake.api);
+      store.getState().actions.setScope(scopeA);
+
+      expect(store.getState().fullAccessAcknowledged).toBe(false);
+      expect(store.getState().defaultPermissionMode).toBe("supervised");
+      expect(store.getState().selectedPermissionMode).toBe("supervised");
+
+      // Non-Full-access legacy defaults (`allow_edits`) still restore without requiring `.v2` consent.
+      backing.set(
+        `zeke.studio.defaultPermissionMode.v1:${scopeKey}`,
+        JSON.stringify("allow_edits"),
+      );
+      const storeAllowEdits = createStudioStore(() => fake.api);
+      storeAllowEdits.getState().actions.setScope(scopeA);
+      expect(storeAllowEdits.getState().defaultPermissionMode).toBe("allow_edits");
+      expect(storeAllowEdits.getState().selectedPermissionMode).toBe("allow_edits");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

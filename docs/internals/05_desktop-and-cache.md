@@ -154,9 +154,10 @@
   a worktree thread's main checkout, in any permission mode
   ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). In `full_access`,
   Codex keeps `workspace-write` (with escalation approvals enabled, or `read-only` + `untrusted`
-  if a guarded root sits strictly inside `workDir`) whenever `readOnlyRoots` are active and
-  switches to `danger-full-access` when none are; Claude Code, Antigravity, OpenCode,
-  and Pi run commands unsandboxed in `full_access` and guard `protectedRoots` and `readOnlyRoots`
+  if a guarded root sits strictly inside `workDir`) whenever `readOnlyRoots` are active, and runs
+  `danger-full-access` gated through Studio's pre-execution approval handler (`codexRouting.ts`)
+  when only `protectedRoots` are active; Claude Code, Antigravity, OpenCode, and Pi run commands
+  unsandboxed in `full_access` and guard `protectedRoots`, `inputsDir`, and `readOnlyRoots`
   through [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)
   (hard-denying `protectedRoots`, prompting on `readOnlyRoots`, uninspectable commands, or
   wildcard/shell evasions). A native session is resumed only in the folder it was bound in
@@ -184,9 +185,9 @@
   handoffs or resume fallbacks (`capPermissionMode`). In the composer, switching to `full_access`
   is scoped to the current thread rather than overwriting the global default (setting
   `full_access` as the global default stays in Settings › Studio). In `supervised` and
-  `allow_edits`, Claude Code keeps its OS sandbox (Seatbelt on macOS) enabled with
-  `network.allowLocalBinding: true` and `allowUnsandboxedCommands: true` so one-shot
-  user-approved unsandboxed escapes work without widening the thread's permission tier.
+  `allow_edits`, Claude Code retains OS sandboxing (Seatbelt on macOS) with loopback binding and
+  user-approved one-shot unsandboxed escapes that never widen the thread's permission tier
+  ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts)).
 - **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
   itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
   login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through

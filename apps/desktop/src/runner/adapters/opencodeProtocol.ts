@@ -1014,6 +1014,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       toolCall: commandToolCall,
       mode,
       workDir: input.workDir,
+      inputsDir: input.inputsDir,
       ...writeRootsOf(input),
     });
     if (shellPolicy.decision === "deny") {

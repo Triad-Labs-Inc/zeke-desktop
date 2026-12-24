@@ -486,7 +486,9 @@ export const buildRunTarget = (
 const favoritesStoragePrefix = "zeke.studio.favorites.v1";
 const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
 const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v1";
-const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v1";
+// Versioned separately from `.v1` so workspaces that acknowledged Full access
+// before Claude Code and Codex ran unsandboxed must re-confirm once.
+const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v2";
 const onboardingCompletedStoragePrefix = "zeke.studio.onboardingCompleted.v1";
 
 const scopedStorageKey = (prefix: string, scope: StudioScope | null): string =>
@@ -628,7 +630,15 @@ export const readDefaultPermissionMode = (
       return "supervised";
     }
     const parsed: unknown = JSON.parse(raw);
-    return isStudioPermissionMode(parsed) ? parsed : "supervised";
+    if (!isStudioPermissionMode(parsed)) {
+      return "supervised";
+    }
+    // Never silently restore a legacy Full access default under the unsandboxed
+    // semantics until the user explicitly acknowledges the `.v2` disclosure.
+    if (parsed === "full_access" && !readFullAccessAcknowledged(scope)) {
+      return "supervised";
+    }
+    return parsed;
   } catch {
     return "supervised";
   }

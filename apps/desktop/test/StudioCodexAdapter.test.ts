@@ -421,13 +421,15 @@ describe("Codex Sandbox, Protected Roots & Approval Mediation", () => {
     assert.strictEqual(autoPolicy.approvalsReviewer, "user");
     assert.strictEqual(autoPolicy.sandbox, "workspace-write");
 
-    // Standard `protectedRoots` must NOT trap `full_access` inside `workspace-write` with `sandbox_approval: false`.
+    // Standard `protectedRoots` keep `danger-full-access` paired with `approvalPolicy: "untrusted"`
+    // so Studio's pre-execution handler gates every command and file write instead of bypassing protected roots.
     const fullWithProtectedRoots = mapCodexPermissionPolicy("full_access", workDir, [
       scopeDir,
       libraryDir,
     ]);
     assert.strictEqual(fullWithProtectedRoots.sandbox, "danger-full-access");
     assert.deepStrictEqual(fullWithProtectedRoots.sandboxPolicy, { type: "dangerFullAccess" });
+    assert.strictEqual(fullWithProtectedRoots.approvalPolicy, "untrusted");
     assert.strictEqual(fullWithProtectedRoots.approvalsReviewer, "user");
 
     // When `readOnlyRoots` are active, `full_access` keeps `workspace-write` AND enables escalation approvals

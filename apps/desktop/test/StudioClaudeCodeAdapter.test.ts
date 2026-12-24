@@ -836,6 +836,47 @@ describe("Claude Code SDK Adapter", () => {
       assert.strictEqual(deniedEvasion.behavior, "deny");
       // None of the four hard-denied calls prompted the user.
       assert.strictEqual(escalationSummaries.length, 1);
+
+      // Attached-codebase thread: sandboxed Bash reading a staged attachment in `inputsDir`
+      // prompts for user approval (Seatbelt enforces read-only) while `dangerouslyDisableSandbox: true`
+      // and writes to `inputsDir` remain hard-denied.
+      const attachedRepo = makeTempDir("zeke-claude-attached-");
+      const attachedPrompts: Array<string> = [];
+      const attachedInput = makeBaseInput({
+        workDir: attachedRepo,
+        inputsDir: workDir,
+        protectedRoots: [scopeDir, protectedRoot],
+        target: {
+          providerInstanceId: "claude-code:default",
+          provider: "claude-code",
+          model: "claude-sonnet-4-6",
+          options: { permissionMode: tier, reasoningEffort: "medium" },
+        },
+        onApproval: async (req) => {
+          attachedPrompts.push(req.plainSummary);
+          return { decision: "approved", decisionNote: null };
+        },
+      });
+      const readStaged = await evaluateClaudeToolPermission(
+        attachedInput,
+        "Bash",
+        { command: `pdftotext "${path.join(workDir, "brief.pdf")}" -` },
+        new AbortController().signal,
+      );
+      assert.strictEqual(readStaged.behavior, "allow");
+      assert.strictEqual(attachedPrompts.length, 1);
+
+      const unsandboxedStaged = await evaluateClaudeToolPermission(
+        attachedInput,
+        "Bash",
+        {
+          command: `pdftotext "${path.join(workDir, "brief.pdf")}" -`,
+          dangerouslyDisableSandbox: true,
+        },
+        new AbortController().signal,
+      );
+      assert.strictEqual(unsandboxedStaged.behavior, "deny");
+      assert.strictEqual(attachedPrompts.length, 1);
     }
 
     // 2. Multi-key path confusion: NotebookEdit decoy `file_path` + protected `notebook_path`

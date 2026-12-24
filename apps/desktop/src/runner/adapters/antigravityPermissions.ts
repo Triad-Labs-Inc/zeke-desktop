@@ -530,6 +530,7 @@ export const handleAcpPermissionRequest = async (
           toolCall: sanitizedExecuteToolCall,
           mode,
           workDir: input.workDir,
+          inputsDir: input.inputsDir,
           ...writeRootsOf(input),
         })
       : null;

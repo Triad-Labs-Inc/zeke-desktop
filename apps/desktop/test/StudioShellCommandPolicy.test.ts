@@ -201,6 +201,58 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     expect(dotdotEscape.decision).toBe("prompt");
   });
 
+  it("allows reading staged attachments in inputsDir on attached-codebase threads while still denying writes and sibling chats", () => {
+    const ws = makeWorkspace();
+    const externalCheckout = makeTempDir("zeke-shell-checkout-");
+    const inputsDir = ws.workDir; // `<studioRoot>/.../chats/chat-1/work`
+    const siblingChat = path.join(ws.scopeDir, "chats", "chat-2", "work");
+    mkdirSync(siblingChat, { recursive: true });
+    writeFileSync(path.join(inputsDir, "report.pdf"), "%PDF");
+
+    // Non-mutating reads of staged inputs prompt as `read_only_root` (never hard-denied before approval).
+    for (const readCmd of [
+      `pdftotext "${path.join(inputsDir, "report.pdf")}" -`,
+      `pdftotext "${path.join(inputsDir, "report.pdf")}" - > summary.txt`,
+      `cp "${path.join(inputsDir, "report.pdf")}" ./report.pdf`,
+    ]) {
+      const result = evaluateShellCommandPolicy({
+        toolCall: { title: "bash", rawInput: { command: readCmd } },
+        mode: "supervised",
+        workDir: externalCheckout,
+        inputsDir,
+        protectedRoots: ws.protectedRoots,
+        readOnlyRoots: ws.readOnlyRoots,
+      });
+      expect(result).toEqual({
+        decision: "prompt",
+        reason: "read_only_root",
+        commandText: readCmd,
+      });
+    }
+
+    // Mutating commands targeting `inputsDir`, sibling chats, or `library/` stay hard-denied.
+    for (const deniedCmd of [
+      `rm -rf "${path.join(inputsDir, "report.pdf")}"`,
+      `echo pwn > "${path.join(inputsDir, "pwn.txt")}"`,
+      `cp local.txt "${path.join(inputsDir, "pwn.txt")}"`,
+      `cat "${path.join(siblingChat, "other.txt")}"`,
+      `cat "${path.join(ws.libraryDir, "secret.md")}"`,
+    ]) {
+      const result = evaluateShellCommandPolicy({
+        toolCall: { title: "bash", rawInput: { command: deniedCmd } },
+        mode: "supervised",
+        workDir: externalCheckout,
+        inputsDir,
+        protectedRoots: ws.protectedRoots,
+        readOnlyRoots: ws.readOnlyRoots,
+      });
+      expect({ deniedCmd, decision: result.decision }).toEqual({
+        deniedCmd,
+        decision: "deny",
+      });
+    }
+  });
+
   it("prompts for normal commands in supervised, allow_edits, and auto", () => {
     const ws = makeWorkspace();
     for (const mode of ["supervised", "allow_edits", "auto"] as const) {

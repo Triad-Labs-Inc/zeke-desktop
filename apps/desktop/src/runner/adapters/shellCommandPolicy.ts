@@ -532,10 +532,61 @@ const executeTexts = (
   strings: ReadonlyArray<string>,
 ): ReadonlyArray<string> => Array.from(new Set([...strings, extractShellCommandText(toolCall)]));
 
+/** Whether a command part mutates or redirects output into `rawToken`. */
+const writesToToken = (part: ShellCommandPart, rawToken: string): boolean => {
+  if (changesFiles(part)) {
+    return true;
+  }
+  if (part.kind === "file") {
+    return false;
+  }
+  const words = part.words;
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i]!;
+    if (!word.quoted && /^(?:\d*>>?|\d*>\|?|&>>?|<>)$/.test(word.value)) {
+      const next = words[i + 1]?.value;
+      if (next !== undefined && (next === rawToken || next.includes(rawToken))) {
+        return true;
+      }
+    }
+    const inlineTarget = !word.quoted
+      ? /^(?:\d*>>?|\d*>\|?|&>>?|<>)(.+)$/.exec(word.value)?.[1]
+      : undefined;
+    if (
+      inlineTarget !== undefined &&
+      (inlineTarget === rawToken || inlineTarget.includes(rawToken))
+    ) {
+      return true;
+    }
+  }
+  const program = words.find(({ value, quoted }) => !quoted && !/^\w+=/.test(value))?.value ?? "";
+  const progBase = path.basename(program);
+  if (/^(?:touch|truncate|tee|dd|install|mkdir)$/.test(progBase)) {
+    return true;
+  }
+  if (
+    /^(?:sed|perl|ruby)$/.test(progBase) &&
+    words.some(({ value, quoted }) => !quoted && /^-\w*i/.test(value))
+  ) {
+    return true;
+  }
+  if (progBase === "cp") {
+    const nonFlagArgs = words
+      .slice(1)
+      .filter(({ value, quoted }) => quoted || !value.startsWith("-"))
+      .map(({ value }) => value);
+    const dest = nonFlagArgs.at(-1);
+    if (dest !== undefined && (dest === rawToken || dest.includes(rawToken))) {
+      return true;
+    }
+  }
+  return false;
+};
+
 const doesExecuteCommandTouchRoots = (
   toolCall: Record<string, unknown>,
   input: Pick<AdapterRunInput, "workDir" | "protectedRoots"> &
-    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots">>,
+    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots" | "inputsDir">>,
   rootsToCheck: ReadonlyArray<string>,
   checkKind: "protected" | "readOnly",
 ): boolean => {
@@ -561,15 +612,44 @@ const doesExecuteCommandTouchRoots = (
       return true;
     }
     canonicalTargetRoots.push(canonical);
+  }
+
+  // On attached-codebase / worktree threads, `inputsDir` holds this chat's staged
+  // attachments inside `<studioRoot>`. Never exempt `inputsDir` if it matches a
+  // disk root or directly equals a protected root.
+  const rawCanonicalInputsDir =
+    checkKind === "protected" && input.inputsDir !== undefined && input.inputsDir !== null
+      ? resolveExistingDirectory(input.inputsDir)
+      : null;
+  const safeInputsDir =
+    rawCanonicalInputsDir !== null &&
+    path.dirname(rawCanonicalInputsDir) !== rawCanonicalInputsDir &&
+    !canonicalTargetRoots.some((root) => root === rawCanonicalInputsDir)
+      ? rawCanonicalInputsDir
+      : null;
+  const protectedRootsNotEnclosingInputs =
+    safeInputsDir === null
+      ? canonicalTargetRoots
+      : canonicalTargetRoots.filter(
+          (root) => !(isWithinDirectory(root, safeInputsDir) && root !== safeInputsDir),
+        );
+
+  for (let i = 0; i < nonEmptyRoots.length; i += 1) {
+    const rawRoot = nonEmptyRoots[i]!;
+    const canonical = canonicalTargetRoots[i]!;
     const enclosesWorkDir =
       isWithinDirectory(canonical, canonicalWorkDir) && canonical !== canonicalWorkDir;
+    const enclosesInputsDir =
+      safeInputsDir !== null &&
+      isWithinDirectory(canonical, safeInputsDir) &&
+      canonical !== safeInputsDir;
     // In `readOnly` mode, skip raw substring matching when the read-only root encloses a
     // verified `extraWritableRoot` (e.g. a linked worktree's `/repo/.git` inside `/repo`);
     // token-level path resolution below still catches any access outside `verifiedExtraRoots`.
     const enclosesVerifiedExtra =
       checkKind === "readOnly" &&
       verifiedExtraRoots.some((extra) => isWithinDirectoryCaseInsensitive(canonical, extra));
-    if (!enclosesWorkDir && !enclosesVerifiedExtra) {
+    if (!enclosesWorkDir && !enclosesInputsDir && !enclosesVerifiedExtra) {
       nonAncestorRoots.push(rawRoot);
       if (canonical !== rawRoot) {
         nonAncestorRoots.push(canonical);
@@ -597,6 +677,22 @@ const doesExecuteCommandTouchRoots = (
     if (
       checkKind === "readOnly" &&
       verifiedExtraRoots.some((extra) => isWithinDirectory(extra, walked.resolvedPath))
+    ) {
+      return false;
+    }
+    // Allow non-mutating reads strictly inside this chat's staged `inputsDir` (not a
+    // dangling symlink and not inside any other protected root such as `library/`).
+    // `evaluateShellCommandPolicy` still treats `inputsDir` as a read-only root so
+    // unsandboxed runs prompt and `dangerouslyDisableSandbox` is denied.
+    if (
+      checkKind === "protected" &&
+      !mayChangeFiles &&
+      !walked.danglingSymlink &&
+      safeInputsDir !== null &&
+      isWithinDirectory(safeInputsDir, walked.resolvedPath) &&
+      !protectedRootsNotEnclosingInputs.some((root) =>
+        isWithinDirectoryCaseInsensitive(root, walked.resolvedPath),
+      )
     ) {
       return false;
     }
@@ -711,8 +807,9 @@ const doesExecuteCommandTouchRoots = (
               : expanded;
           // `../..`, `~`, or `/users` inside a message or code is not a request to use
           // that folder. Only the exact folders inside it are refused there.
+          const mutatesToken = writesToToken(part, rawToken);
           const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
-          if (checkResolvedPath(partBase, candidateTarget, ignoreParents, removesFiles)) {
+          if (checkResolvedPath(partBase, candidateTarget, ignoreParents, mutatesToken)) {
             return true;
           }
         }
@@ -731,7 +828,7 @@ const doesExecuteCommandTouchRoots = (
 export const doesExecuteCommandTouchProtectedRoot = (
   toolCall: Record<string, unknown>,
   input: Pick<AdapterRunInput, "workDir" | "protectedRoots"> &
-    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots">>,
+    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots" | "inputsDir">>,
 ): boolean => doesExecuteCommandTouchRoots(toolCall, input, input.protectedRoots, "protected");
 
 /**
@@ -853,6 +950,7 @@ export interface EvaluateShellCommandPolicyOptions {
   readonly toolCall: Record<string, unknown>;
   readonly mode: StudioPermissionMode;
   readonly workDir: string;
+  readonly inputsDir?: string | null;
   readonly protectedRoots: ReadonlyArray<string>;
   readonly readOnlyRoots?: ReadonlyArray<string>;
   readonly extraWritableRoots?: ReadonlyArray<string>;
@@ -896,6 +994,7 @@ export const evaluateShellCommandPolicy = (
     doesExecuteCommandTouchProtectedRoot(options.toolCall, {
       workDir: options.workDir,
       protectedRoots: options.protectedRoots,
+      ...(options.inputsDir !== undefined ? { inputsDir: options.inputsDir } : {}),
       ...(options.extraWritableRoots !== undefined
         ? { extraWritableRoots: options.extraWritableRoots }
         : {}),
@@ -910,8 +1009,12 @@ export const evaluateShellCommandPolicy = (
   }
 
   const readOnlyRoots = (options.readOnlyRoots ?? []).filter((root) => root.trim().length > 0);
+  const trimmedInputsDir =
+    options.inputsDir !== undefined && options.inputsDir !== null ? options.inputsDir.trim() : "";
+  const effectiveReadOnlyRoots =
+    trimmedInputsDir.length > 0 ? [...readOnlyRoots, trimmedInputsDir] : readOnlyRoots;
   if (
-    readOnlyRoots.length > 0 &&
+    effectiveReadOnlyRoots.length > 0 &&
     doesExecuteCommandTouchRoots(
       options.toolCall,
       {
@@ -920,9 +1023,9 @@ export const evaluateShellCommandPolicy = (
         ...(options.extraWritableRoots !== undefined
           ? { extraWritableRoots: options.extraWritableRoots }
           : {}),
-        readOnlyRoots,
+        readOnlyRoots: effectiveReadOnlyRoots,
       },
-      readOnlyRoots,
+      effectiveReadOnlyRoots,
       "readOnly",
     )
   ) {
@@ -932,7 +1035,7 @@ export const evaluateShellCommandPolicy = (
   if (
     couldExecuteCommandReachRoot(options.toolCall, options.workDir, [
       ...options.protectedRoots,
-      ...readOnlyRoots,
+      ...effectiveReadOnlyRoots,
     ])
   ) {
     return { decision: "prompt", reason: "may_reach_guarded_root", commandText };
