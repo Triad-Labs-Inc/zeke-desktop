@@ -229,7 +229,7 @@ function DefaultChannels({ role }: { role: GrantableRole }) {
   return (
     <div
       data-default-channels=""
-      className="flex flex-wrap items-center gap-2 rounded-md bg-sidebar px-3.5 py-2.5 text-xs text-muted-foreground"
+      className="flex flex-wrap items-center gap-2 rounded-md bg-card-fill px-3.5 py-2.5 text-xs text-muted-foreground"
     >
       {isAlwaysInGeneral(role) ? (
         <>

@@ -92,7 +92,7 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
             <li
               key={codebase.codebaseId}
               data-studio-codebase-receipt={codebase.codebaseId}
-              className="group/receipt flex w-full max-w-md items-center gap-2 rounded-xl border border-border bg-card px-3 py-2.5 transition-colors hover:bg-accent/40 dark:hover:bg-muted"
+              className="group/receipt flex w-full max-w-md items-center gap-2 rounded-xl border border-border bg-card px-3 py-2.5 transition-colors hover:bg-accent/40 dark:hover:bg-accent"
             >
               <button
                 type="button"

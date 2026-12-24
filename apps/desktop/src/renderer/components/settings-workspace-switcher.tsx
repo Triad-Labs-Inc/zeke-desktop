@@ -24,7 +24,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { WorkspaceAvatar, workspaceIconSrc } from "./workspace-avatar.tsx";
 
 const cardClass =
-  "flex w-full min-w-0 items-center gap-2 rounded-md border border-sidebar-border bg-quiet-button px-2.5 py-2 text-left";
+  "flex w-full min-w-0 items-center gap-2 rounded-md border border-input bg-quiet-button px-2.5 py-2 text-left";
 
 /**
  * The selected workspace at the top of Settings' "Workspace settings":
@@ -98,7 +98,7 @@ export function SettingsWorkspaceSwitcher({
             aria-label={`Switch workspace: ${selected.workspace.name}, ${role}, ${position} of ${entries.length}`}
             className={cn(
               cardClass,
-              "hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "hover:border-foreground/30 dark:hover:bg-quiet-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
             )}
           />
         }

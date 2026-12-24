@@ -17,7 +17,8 @@ const buttonVariants = cva(
         default: "bg-primary text-primary-foreground hover:bg-primary/90",
         // An action that deletes, such as a confirmation's Delete.
         destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
-        outline: "border border-input bg-quiet-button hover:bg-accent hover:text-accent-foreground",
+        outline:
+          "border border-input bg-quiet-button hover:bg-quiet-button-hover hover:text-accent-foreground",
         // A filled button that is not the main action, such as those of a
         // picture opened large, on its dark surface.
         secondary: "bg-secondary text-secondary-foreground hover:bg-sidebar-accent",

@@ -523,7 +523,7 @@ export function StudioFilesView({
                     "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     active
                       ? "border-foreground/20 bg-accent text-foreground"
-                      : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                      : "border-input bg-quiet-button text-muted-foreground hover:bg-muted/40 dark:hover:bg-quiet-button-hover hover:text-foreground",
                   )}
                 >
                   {chip.label}

@@ -17,17 +17,25 @@ type SegmentedControlProps<T extends string> = Omit<
   "className"
 > & {
   className?: string;
+  /**
+   * What it sits on. `page` lifts the track in dark, where the inset one is
+   * all but the page's own colour; elsewhere the track is cut into the
+   * surface.
+   */
+  on?: "surface" | "page";
 };
 
 /** ui-sdk's SegmentedControl. Name it with `aria-label` or `aria-labelledby`. */
 function SegmentedControl<T extends string = string>({
   className,
+  on = "surface",
   ...props
 }: SegmentedControlProps<T>) {
   return (
     <SegmentedControlPrimitive<T>
       className={cn(
         "grid auto-cols-fr grid-flow-col gap-0.5 rounded-lg bg-inset p-[3px]",
+        on === "page" && "dark:bg-muted",
         className,
       )}
       {...props}

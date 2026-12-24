@@ -111,7 +111,7 @@ export function StudioPermissionControl({
                 "disabled:pointer-events-none disabled:opacity-50",
                 isFullAccess
                   ? "border-away/50 bg-away/10 text-foreground hover:bg-away/15"
-                  : "border-border bg-quiet-button text-foreground hover:bg-muted dark:hover:bg-accent",
+                  : "border-input bg-quiet-button text-foreground hover:bg-muted dark:hover:bg-quiet-button-hover",
               )}
             />
           }

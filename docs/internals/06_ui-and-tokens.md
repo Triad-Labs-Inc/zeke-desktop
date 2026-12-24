@@ -37,10 +37,12 @@ Zeke Desktop aims for a calm, plain-language interface:
 - **Dark surfaces are told apart by lightness; light ones are mostly white:** `--background`,
   `--card`, `--popover` and `--quiet-button` are one colour in light, so a wrong pick shows only in
   dark. A pane or a bar across it is `bg-background`, a box on it `bg-card`, anything floating
-  `bg-popover`, a secondary button `bg-quiet-button`. `.dark .bg-popover` steps the border, muted
-  and hover tokens up for what sits inside, so a floating surface must use that class. A see-through
-  hover (`hover:bg-accent/40`) replaces a card's fill and lets the page show, which hides it in dark:
-  give a card a solid `dark:hover:`.
+  `bg-popover`, a secondary button `bg-quiet-button` with a `border-input` edge. In dark `--card`
+  equals `--sidebar`, so `bg-sidebar` marks nothing on a card: a strip or box there is
+  `bg-card-fill`. The `.dark :is(.bg-popover, …)` rule in `styles.css` steps the border, fills and
+  hover up for what sits on a floating surface, so one drawn without that class must be named in it.
+  A see-through hover (`hover:bg-accent/40`) replaces a card's fill and lets the page show, which
+  hides it in dark: give a card a solid `dark:hover:`.
 - **Smooth text in dark only:** `antialiased` thins Geist on a light page on macOS, so the window,
   `packages/doc-editor` and `packages/board-editor` each set it under their dark theme alone.
 - **Two button heights:** 28px (`sm`) and 32px (`default`), each with its own text size, so a call

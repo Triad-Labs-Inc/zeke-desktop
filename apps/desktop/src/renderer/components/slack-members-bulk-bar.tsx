@@ -54,7 +54,7 @@ export function SlackMembersBulkBar({
     <div
       role="region"
       aria-label="Selected Slack members"
-      className="flex flex-col gap-2.5 rounded-lg border bg-sidebar/60 px-4 py-3"
+      className="flex flex-col gap-2.5 rounded-lg border bg-card-fill/60 dark:bg-card-fill px-4 py-3"
     >
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-end gap-x-3 gap-y-2">

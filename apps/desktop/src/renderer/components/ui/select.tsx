@@ -36,7 +36,7 @@ function SelectTrigger({ className, size = "default", children, ...props }: Sele
       data-size={size}
       className={cn(
         "flex w-fit items-center justify-between gap-1.5 rounded-sm border border-input bg-transparent px-2.5 text-detail whitespace-nowrap text-foreground dark:bg-quiet-button",
-        "hover:bg-accent dark:hover:bg-accent focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
+        "hover:bg-accent dark:hover:bg-quiet-button-hover focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
         "data-disabled:pointer-events-none data-disabled:opacity-50 data-placeholder:text-muted-foreground",
         "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
         "data-[size=default]:h-8 data-[size=sm]:h-7",

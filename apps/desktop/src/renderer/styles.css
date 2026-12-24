@@ -88,9 +88,10 @@
   /* The band behind the message whose thread is open (message-rows.tsx). */
   --thread-tint: #fbf4e2;
   /*
-   * A step darker than --border: the message box's border while its text
+   * A step stronger than --border: the message box's border while its text
    * has the focus, and Send's icon while there is nothing to send
-   * (message-composer.tsx).
+   * (message-composer.tsx). In dark it is level with --input, so it says
+   * nothing as the hover of a button or a field, whose edge is --input.
    */
   --border-strong: #c4c3bf;
   /*
@@ -106,6 +107,13 @@
    * in dark it is lighter than the card it sits on.
    */
   --quiet-button: #ffffff;
+  --quiet-button-hover: #eceae5;
+  /*
+   * A strip or a box that sits on a card: a table's header row, a note, the
+   * message box's formatting row. Not --sidebar, which in dark is the
+   * card's own colour.
+   */
+  --card-fill: #f7f6f3;
   /*
    * What is cut into a surface: a segmented control's track, with its chosen
    * part (components/ui/segmented-control.tsx), and in dark a field's fill
@@ -329,6 +337,8 @@
   --pane-border: #403e3b;
   --rail: #1e1d1b;
   --quiet-button: #2b2a28;
+  --quiet-button-hover: #383532;
+  --card-fill: #2a2927;
   --inset: #1a1917;
   --inset-chosen: #34312f;
   --control-border: #827e78;
@@ -391,13 +401,26 @@
 
 /*
  * In dark a menu or a dialog (--popover) is lighter than a card, so what sits
- * on it steps up with it: its edge and lines, its muted fills and its hover.
+ * on it steps up with it: its edge and lines, its muted fills, its hover and
+ * what is chosen. The doc editor's menus and the whiteboard's tools are drawn
+ * by their own packages, without the `bg-popover` class.
  */
-.dark .bg-popover {
+.dark
+  :is(
+    .bg-popover,
+    .zeke-doc-toolbar,
+    .zeke-doc-menu,
+    .zeke-doc-comment-button,
+    .zeke-doc-image__replacing,
+    .zeke-board
+  ) {
   --border: #484642;
   --secondary: #302e2b;
   --muted: #302e2b;
+  --card-fill: #302e2b;
+  --kind-doc-tile: #302e2b;
   --accent: #363330;
+  --pressed: #393633;
 }
 
 /*
@@ -484,6 +507,8 @@
   --color-pane-border: var(--pane-border);
   --color-rail: var(--rail);
   --color-quiet-button: var(--quiet-button);
+  --color-quiet-button-hover: var(--quiet-button-hover);
+  --color-card-fill: var(--card-fill);
   --color-inset: var(--inset);
   --color-inset-chosen: var(--inset-chosen);
   --color-control-border: var(--control-border);

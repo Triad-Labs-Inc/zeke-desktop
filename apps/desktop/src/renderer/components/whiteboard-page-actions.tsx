@@ -206,7 +206,8 @@ export function BoardLookSwitch({
       onValueChange={(next) => {
         if (next !== null && next !== look) onChange(next);
       }}
-      className="shrink-0 dark:bg-muted"
+      on="page"
+      className="shrink-0"
     >
       <SegmentedControlItem value="clean" className="px-2.5 text-sm">
         Clean

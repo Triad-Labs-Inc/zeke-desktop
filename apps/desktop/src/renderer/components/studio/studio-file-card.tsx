@@ -181,7 +181,7 @@ export function StudioFileCard({
       aria-label={`File: ${title}`}
       data-studio-file-row=""
       className={cn(
-        "group/file flex flex-col gap-2 rounded-lg border bg-card px-3 py-2 text-detail transition-colors hover:bg-accent/30 dark:hover:bg-muted",
+        "group/file flex flex-col gap-2 rounded-lg border bg-card px-3 py-2 text-detail transition-colors hover:bg-accent/30 dark:hover:bg-accent",
         selected || checked ? "border-ring ring-1 ring-ring" : "border-border",
       )}
     >

@@ -42,8 +42,8 @@
   --board-text: #f2f1ef;
   --board-muted-text: #a39f9a;
   --board-surface: var(--popover, #22211f);
-  --board-hover: #302e2b;
-  --board-chosen: #34312f;
+  --board-hover: var(--accent, #302e2b);
+  --board-chosen: var(--pressed, #34312f);
   --board-border: var(--border, #34312f);
   --board-canvas: #191816;
   --board-focus: #e08b6b;

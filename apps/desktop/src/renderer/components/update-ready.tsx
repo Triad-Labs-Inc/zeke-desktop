@@ -9,7 +9,7 @@ import { RestartToUpdateButton } from "./restart-to-update.tsx";
  * sidebar in both themes.
  */
 export const sidebarCardClass =
-  "flex flex-col gap-2 rounded-md border border-sidebar-border bg-background px-3 py-2.5 shadow-xs";
+  "flex flex-col gap-2 rounded-md border border-sidebar-border bg-background dark:bg-card-fill px-3 py-2.5 shadow-xs";
 
 /** The heading of a card at the sidebar's foot. */
 export const sidebarCardHeadingClass = "text-detail font-semibold text-sidebar-foreground";

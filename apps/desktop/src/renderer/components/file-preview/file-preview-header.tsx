@@ -77,7 +77,7 @@ export function FilePreviewHeader({
 
       <div className="flex flex-wrap items-center gap-1">
         {supportsZoom ? (
-          <div className="mr-1 inline-flex items-center gap-0.5 rounded-md border border-border bg-quiet-button px-1">
+          <div className="mr-1 inline-flex items-center gap-0.5 rounded-md border border-input bg-quiet-button px-1">
             <Button
               type="button"
               variant="ghost"

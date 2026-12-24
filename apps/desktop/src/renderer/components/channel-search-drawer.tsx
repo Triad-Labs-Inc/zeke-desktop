@@ -59,7 +59,7 @@ function FilterPill({
         "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5",
         pressed
           ? "border-clay/40 bg-clay/12 font-medium text-foreground"
-          : "border-border bg-quiet-button text-muted-foreground hover:text-foreground",
+          : "border-input bg-quiet-button text-muted-foreground hover:text-foreground",
       )}
     >
       {icon}
@@ -105,7 +105,7 @@ function FromFilter({
         render={
           <button
             type="button"
-            className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border bg-quiet-button px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5"
+            className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-input bg-quiet-button px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5"
           />
         }
       >

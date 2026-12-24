@@ -228,7 +228,7 @@ export function CreatedInvite({
   return (
     <div
       data-created-invite=""
-      className="flex flex-col gap-3 rounded-md border border-border bg-sidebar p-4"
+      className="flex flex-col gap-3 rounded-md border border-border bg-card-fill p-4"
     >
       <div className="flex items-center gap-2">
         <Label htmlFor={linkId}>New {roleName[created.role].toLowerCase()} link</Label>

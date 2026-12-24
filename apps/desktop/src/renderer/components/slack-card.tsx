@@ -80,7 +80,7 @@ export function SlackCardHeader({
  * Classes for a `Table` framed edge to edge inside
  * `<SlackCard as="div" className="gap-0 overflow-hidden p-0">`: the first
  * and last columns keep the card's 16-pixel inset, and the header row
- * (give it `bg-sidebar/60`) is a little taller.
+ * (give it `bg-card-fill/60 dark:bg-card-fill`) is a little taller.
  */
 export const slackCardTableClass =
   "[&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4 [&_th]:h-9";

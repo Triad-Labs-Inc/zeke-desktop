@@ -75,7 +75,7 @@ function AppearanceTiles({ appearance }: { appearance: AppearanceController }) {
               "h-auto flex-col items-stretch justify-start gap-2.5 rounded-xl border bg-card p-3 text-left whitespace-normal text-foreground",
               "hover:not-data-checked:border-border-strong",
               // The chosen picture: its outline twice as strong, never a stripe.
-              "data-checked:border-primary data-checked:bg-sidebar data-checked:shadow-[0_0_0_1px_var(--primary)]",
+              "data-checked:border-primary data-checked:bg-card-fill data-checked:shadow-[0_0_0_1px_var(--primary)]",
             )}
           >
             <ThemePicture theme={theme} />

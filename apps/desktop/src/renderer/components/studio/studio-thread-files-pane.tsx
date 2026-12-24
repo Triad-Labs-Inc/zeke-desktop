@@ -316,7 +316,7 @@ function ThreadFileList({
         return (
           <li
             key={file.fileId}
-            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40 dark:hover:bg-muted"
+            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40 dark:hover:bg-accent"
           >
             <button
               type="button"
@@ -382,7 +382,7 @@ function ThreadCodebaseList({
           <li
             key={codebase.codebaseId}
             data-studio-thread-codebase={codebase.codebaseId}
-            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40 dark:hover:bg-muted"
+            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40 dark:hover:bg-accent"
           >
             <button
               type="button"
