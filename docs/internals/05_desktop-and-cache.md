@@ -152,13 +152,12 @@
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode
-  ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). Unsandboxed
-  `full_access` runs across harnesses enforce `protectedRoots` and `readOnlyRoots` through the
-  shared command policy
-  ([shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)), while
-  Codex retains OS sandboxing whenever read-only roots require it
-  ([codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts)). A native session
-  is resumed only in the folder it was bound in (`provider_sessions.work_dir`).
+  ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts),
+  [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts),
+  [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts)). Where a harness
+  runs without an OS filesystem sandbox, only file operations and commands that name such a folder
+  are caught (best effort; scripts remain opaque). A native session is resumed only in the folder
+  it was bound in (`provider_sessions.work_dir`).
 
 ## Studio runner, harnesses, and local Git/PR loop
 
@@ -179,23 +178,20 @@
   chat's words go only to the provider it runs on, titles included. Four permission tiers
   (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
   enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
-  handoffs or resume fallbacks (`capPermissionMode`). In the composer, switching to `full_access`
-  is scoped to the current thread rather than overwriting the global default (setting
-  `full_access` as the global default stays in Settings › Studio). In `supervised` and
-  `allow_edits`, Claude Code retains OS sandboxing (Seatbelt on macOS) with loopback binding and
-  user-approved one-shot unsandboxed escapes that never widen the thread's permission tier
-  ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts)).
+  handoffs or resume fallbacks (`capPermissionMode`). Selecting `full_access` in the composer
+  applies only to that thread (never overwriting the global default in Settings › Studio);
+  per-harness sandbox and escape rules live in the adapters
+  ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts),
+  [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts),
+  [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)).
 - **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
   itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
   login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through
   interfaces such as ACP, and forbid using its tokens elsewhere, so never read them, and do not add
-  unattended or scheduled runs on a personal Google login. `agy`, OpenCode, and Pi have no OS
-  filesystem sandbox, and Claude Code disables its OS sandbox in `full_access`: all four share
-  `shellCommandPolicy.ts` and `shellCommandText.ts` to auto-allow ordinary commands in
-  `full_access`, refuse ones that name a protected folder, and prompt when one names a read-only
-  codebase, is uninspectable, or could reach either through a wildcard. Best-effort command-text
-  matching cannot see what a script does, and a needless prompt or refusal stalls a run, so check
-  ordinary commands as well as evasions.
+  unattended or scheduled runs on a personal Google login. Command-text matching in
+  `shellCommandPolicy.ts` / `shellCommandText.ts` is best effort (it cannot see what a script
+  does), and a needless prompt or refusal stalls a run, so check ordinary commands as well as
+  evasions.
 - **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that read/write Studio
   documents over MCP connect to a per-run Streamable HTTP server bound strictly to `127.0.0.1:0`
   with a fresh 256-bit Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin`
