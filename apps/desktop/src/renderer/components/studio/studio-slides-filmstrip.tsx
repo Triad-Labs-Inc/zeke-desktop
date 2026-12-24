@@ -127,7 +127,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
                   canEdit={canEdit}
                   open={menuOpen}
                   onOpenChange={(open) => list.setMenuSlideId(open ? slide.id : null)}
-                  triggerClassName="top-0.5 right-0.5 size-5 [&_svg]:size-3"
+                  triggerClassName="top-0.5 right-0.5 size-6 [&_svg]:size-3.5"
                   onAddAfter={onAddAfter}
                   onDuplicate={onDuplicate}
                   onChangeLayout={onChangeLayout}

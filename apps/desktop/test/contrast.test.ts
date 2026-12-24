@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
-import { docPresenceColors, docPresenceFlagPercent } from "@zeke/shared/docPresence";
+import {
+  docPresenceColors,
+  docPresenceDarkTintPercent,
+  docPresenceFlagPercent,
+} from "@zeke/shared/docPresence";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -13,10 +17,21 @@ const read = (file: string) =>
 
 type Rgb = readonly [number, number, number];
 
-/** The `--name: #hex` values of a stylesheet's first block with that selector. */
-const hexTokens = (css: string, selector: ":root" | ".dark"): ReadonlyMap<string, string> => {
+type Selector = ":root" | ".dark";
+
+/** A stylesheet's first block with that selector. */
+const blockOf = (css: string, selector: Selector): string => {
   const start = css.indexOf(`\n${selector} {`);
-  const block = css.slice(start, css.indexOf("\n}", start));
+  return css.slice(start, css.indexOf("\n}", start));
+};
+
+/** The name of every token the block sets. */
+const tokenNames = (css: string, selector: Selector): ReadonlyArray<string> =>
+  [...blockOf(css, selector).matchAll(/^\s*--([\w-]+):/gm)].map((match) => match[1] ?? "");
+
+/** The `--name: #hex` values of the block. */
+const hexTokens = (css: string, selector: Selector): ReadonlyMap<string, string> => {
+  const block = blockOf(css, selector);
   return new Map(
     [...block.matchAll(/^\s*--([\w-]+):\s*(#[\da-f]{6}(?:[\da-f]{2})?);/gim)].map((match) => [
       match[1] ?? "",
@@ -28,7 +43,15 @@ const hexTokens = (css: string, selector: ":root" | ".dark"): ReadonlyMap<string
 const theme = read("theme.css");
 const styles = read("styles.css");
 const light = new Map([...hexTokens(theme, ":root"), ...hexTokens(styles, ":root")]);
-const dark = new Map([...light, ...hexTokens(theme, ".dark"), ...hexTokens(styles, ".dark")]);
+const darkOnly = new Map([...hexTokens(theme, ".dark"), ...hexTokens(styles, ".dark")]);
+/** What `.dark` sets to anything else, such as another token: it must never be read as light's. */
+const darkNotHex = [theme, styles].flatMap((css) =>
+  tokenNames(css, ".dark").filter((name) => !darkOnly.has(name)),
+);
+const dark = new Map([...light, ...darkOnly]);
+for (const name of darkNotHex) {
+  dark.delete(name);
+}
 
 const channels = (hex: string): Rgb => {
   const at = (index: number) => Number.parseInt(hex.slice(index, index + 2), 16);
@@ -106,6 +129,30 @@ describe.each([
       expect(ratio("mention", surface)).toBeGreaterThanOrEqual(4.5);
     },
   );
+
+  it.each(["background", "sidebar", "accent", "sidebar-accent"])(
+    "keeps how many are here now at 4.5:1 on --%s",
+    (surface) => {
+      expect(ratio("pill-connected-foreground", surface)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it("keeps a face's initial and a column's letter at 4.5:1 on each person's tint", () => {
+    const page = channels(token("background"));
+    for (const { strong, tint } of docPresenceColors) {
+      const share = docPresenceDarkTintPercent / 100;
+      const [r, g, b] = channels(strong);
+      const ground: Rgb =
+        name === "light"
+          ? channels(tint)
+          : [
+              r * share + page[0] * (1 - share),
+              g * share + page[1] * (1 - share),
+              b * share + page[2] * (1 - share),
+            ];
+      expect(contrast(channels(token("foreground")), ground)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 
   it("keeps a mention chip's words at 4.5:1 on its own tint", () => {
     expect(ratio("mention", "background", "mention-chip")).toBeGreaterThanOrEqual(4.5);

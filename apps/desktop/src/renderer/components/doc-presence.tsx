@@ -165,8 +165,8 @@ const faceStyle = (person: DocPresencePerson): CSSProperties & Record<`--${strin
 };
 
 const faceClass =
-  "flex items-center justify-center rounded-full border-2 border-(--presence-strong) bg-(--presence-tint) font-semibold dark:bg-(--presence-dark-tint)";
-const headerFaceClass = "size-7 text-xs text-(--presence-strong) dark:text-foreground";
+  "flex items-center justify-center rounded-full border-2 border-(--presence-strong) bg-(--presence-tint) font-semibold text-foreground dark:bg-(--presence-dark-tint)";
+const headerFaceClass = "size-7 text-xs";
 
 function Face({ person, size }: { person: DocPresencePerson; size: "page" | "header" }) {
   const name = docPresenceName(person.name);
@@ -174,10 +174,7 @@ function Face({ person, size }: { person: DocPresencePerson; size: "page" | "hea
     <li
       title={name}
       style={faceStyle(person)}
-      className={cn(
-        faceClass,
-        size === "page" ? "size-6 text-xs text-foreground" : headerFaceClass,
-      )}
+      className={cn(faceClass, size === "page" ? "size-6 text-xs" : headerFaceClass)}
     >
       {docPresenceInitial(name)}
     </li>

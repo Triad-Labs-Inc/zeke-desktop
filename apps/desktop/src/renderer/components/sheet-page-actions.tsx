@@ -18,7 +18,6 @@ import {
   DropdownMenuShortcut,
 } from "./ui/dropdown-menu.tsx";
 
-/** An outline button in the header's primary slot, where Share sits (D24, A7). */
 /**
  * The right of a workbook's header, after its save word and faces (D23,
  * D24, A7):

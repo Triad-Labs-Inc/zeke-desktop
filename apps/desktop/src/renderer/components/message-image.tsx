@@ -115,10 +115,12 @@ export function MessageImage({
       {/* A plain button: a channel of pictures mounts one per tile. */}
       <PlainButton
         variant="ghost"
+        // No height of its own, which would win over a lone picture's ratio.
+        size="inline"
         aria-label={`Open ${file.name}`}
         title={file.name}
         style={size}
-        className="max-w-full overflow-hidden rounded-t-[calc(var(--radius-lg)-1px)] rounded-b-none bg-secondary p-0 hover:bg-secondary focus-visible:-outline-offset-2"
+        className="max-w-full overflow-hidden rounded-t-[calc(var(--radius-lg)-1px)] rounded-b-none bg-secondary hover:bg-secondary focus-visible:-outline-offset-2"
         onClick={(event) =>
           actions.openLarge({
             place,

@@ -80,7 +80,7 @@ export function columnPresenceStyle(color: {
 
 /** The classes that use {@link columnPresenceStyle}'s colours. */
 export const columnPresenceClassName =
-  "bg-(--presence-tint) text-(--presence-strong) dark:bg-(--presence-dark-tint)";
+  "bg-(--presence-tint) text-foreground dark:bg-(--presence-dark-tint)";
 
 /** "Priya Raman is on this sheet", "Priya Raman and Jonah Okafor are on this sheet", … */
 export const sheetTabPresenceLabel = (people: ReadonlyArray<SheetPresencePerson>): string => {

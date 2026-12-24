@@ -308,7 +308,6 @@ const contactZekeAboutStorage = () => {
   });
 };
 
-/** A notice's action in words, such as Dismiss or Open settings, in the line's size. */
 /**
  * Under the box while an upload was refused because the workspace's file
  * storage is full: "Fernhill has used its file storage. Delete old files
