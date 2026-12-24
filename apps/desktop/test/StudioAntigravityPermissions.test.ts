@@ -6,7 +6,7 @@ import { makeAntigravityAdapter } from "../src/runner/adapters/antigravityAdapte
 import { pickAcpOptionId } from "../src/runner/adapters/antigravityProtocol.ts";
 import {
   handleAcpPermissionRequest,
-  isVerifiedStudioDocumentMcpCall,
+  isVerifiedStudioMcpCall,
 } from "../src/runner/adapters/antigravityPermissions.ts";
 import type {
   AdapterApprovalOutcome,
@@ -946,7 +946,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
 
   it("recognizes Studio's document tools by the titles agy 1.5.8+ sends, and nobody else's", () => {
     const context = {
-      studioDocumentMcpActive: true,
+      studioMcpActive: true,
       registeredMcpServerName: "studio_documents",
     };
     const documentOps: AdapterDocumentOpsBridge = {
@@ -959,7 +959,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       historyRestore: stubDocOpsFail,
     };
     const verified = (title: string, rawInput: Record<string, unknown>, allowFlatName = true) =>
-      isVerifiedStudioDocumentMcpCall(
+      isVerifiedStudioMcpCall(
         { toolCall: { kind: "other", title, rawInput } },
         { documentOps },
         context,
@@ -980,9 +980,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
     // A server named `studio` could spell this title too, so other modes still ask.
     assert.isFalse(verified("Run mcp_studio_documents_studio_document_create?", create, false));
     const flatName = { kind: "other", name: "mcp_studio_documents_studio_document_create" };
-    assert.isFalse(
-      isVerifiedStudioDocumentMcpCall({ toolCall: flatName }, { documentOps }, context),
-    );
+    assert.isFalse(isVerifiedStudioMcpCall({ toolCall: flatName }, { documentOps }, context));
     assert.isFalse(verified("Run mcp_other_studio_document_create?", create));
     assert.isFalse(verified("Run mcp_studio_documents_delete_everything?", {}));
     assert.isFalse(
@@ -1004,7 +1002,7 @@ describe("Antigravity One-Shot Approvals, No Persistent Grants & Protected Roots
       ToolName: "studio_document_guide",
     };
     const live = (over: Record<string, unknown> = {}) =>
-      isVerifiedStudioDocumentMcpCall(
+      isVerifiedStudioMcpCall(
         {
           sessionId: "session-1",
           toolCall: {

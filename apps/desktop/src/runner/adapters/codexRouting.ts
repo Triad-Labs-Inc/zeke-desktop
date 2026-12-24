@@ -11,7 +11,7 @@ import {
   raceWithAbort,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
-import { tryHandleStudioDocumentRpcRequest } from "./documentOpsTools.ts";
+import { tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
   extractCodexFileChangePaths,
   isCodexAuthError,
@@ -105,6 +105,35 @@ export const extractTurnId = (response: unknown): string | undefined => {
     return response.turnId;
   }
   return undefined;
+};
+
+/**
+ * Why a call to a resumed thread's tool address is not from `turnId` of `threadId`, or
+ * `null` when it is. A sub-agent inherits its parent thread's address and may outlive the
+ * turn that started it, so having the address says nothing about whose call it is.
+ *
+ * Codex names the turn since 0.117 and the thread since 0.123. A turn's ID is its own
+ * among all threads, so it decides alone where the thread is not named.
+ */
+export const codexToolCallRefusal = (
+  meta: unknown,
+  threadId: string,
+  turnId: string | undefined,
+): string | null => {
+  const call = isRecord(meta) ? meta : {};
+  const turn = isRecord(call["x-codex-turn-metadata"]) ? call["x-codex-turn-metadata"] : {};
+  if (typeof turn.turn_id !== "string") {
+    return "This version of Codex does not say which turn a tool call is from, so Studio cannot answer it. Tell the person to update Codex.";
+  }
+  const isThisThread = [call.threadId, turn.thread_id].every(
+    (named) => named === undefined || named === threadId,
+  );
+  if (!isThisThread) {
+    return "Only the thread's own agent can use Studio's tools, not a sub-agent. Leave this call to it.";
+  }
+  return turn.turn_id === turnId
+    ? null
+    : "This call is not from the turn Studio is running, so it was not answered.";
 };
 
 const mergeUniquePaths = (
@@ -552,9 +581,9 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
       const params = isRecord(request.params) ? request.params : {};
       const turn = resolveTurn(params);
       if (isTurnActive(turn)) {
-        const docOp = tryHandleStudioDocumentRpcRequest(turn.input, request);
-        if (docOp !== undefined) {
-          return docOp;
+        const toolCall = tryHandleStudioToolRpcRequest(turn.input, request);
+        if (toolCall !== undefined) {
+          return toolCall;
         }
       }
       switch (request.method) {

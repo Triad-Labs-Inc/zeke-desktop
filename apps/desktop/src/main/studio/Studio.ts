@@ -64,6 +64,7 @@ import { makeStudioTurnSnapshots } from "./studioTurnSnapshots.ts";
 import { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
+import { makeStudioZekeTools } from "./studioZekeTools.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
 import {
@@ -743,6 +744,12 @@ const makeStudio = Effect.gen(function* () {
     recordScopeError,
   });
   supervisor.setDocumentOpHandler?.((args) => fileOps.executeDocumentOpForRun(args));
+  supervisor.setZekeToolHandler?.(
+    makeStudioZekeTools({
+      store,
+      isScopeOpen: (scope) => config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
+    }),
+  );
 
   const titleGenerator = makeStudioTitleGenerator({
     store,
@@ -844,6 +851,7 @@ const makeStudio = Effect.gen(function* () {
     Effect.gen(function* () {
       serviceClosed = true;
       supervisor.setDocumentOpHandler?.(undefined);
+      supervisor.setZekeToolHandler?.(undefined);
       unsubscribeSupervisor();
       fileOps.disposeIndexer();
       fileOps.disposeSheetsEngine();

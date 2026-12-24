@@ -5,6 +5,7 @@ import {
   StudioDocumentOpResponseSchema,
   studioDocumentToolNames,
   studioDocumentToolSchemas,
+  zekeToolDefinitions,
 } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { afterEach } from "vitest";
@@ -571,7 +572,9 @@ describe("Studio Shared Document Operations & Chart Data (#385)", () => {
           },
         });
 
-        const expectedTools = studioDocumentToolSchemas.map((s) => s.name);
+        const expectedTools = [...studioDocumentToolSchemas, ...zekeToolDefinitions].map(
+          (tool) => tool.name,
+        );
 
         // 1. claude-code (discovers + invokes tools through real SDK in-process MCP server)
         yield* runWorkflowWithAdapters(
@@ -707,6 +710,7 @@ describe("Studio Shared Document Operations & Chart Data (#385)", () => {
                         {
                           name: studioDocumentToolNames.create,
                           arguments: { kind: "slides", title: "Resumed Codex Deck" },
+                          _meta: { "x-codex-turn-metadata": { turn_id: turnId } },
                         },
                         3,
                       ),
@@ -793,7 +797,7 @@ describe("Studio Shared Document Operations & Chart Data (#385)", () => {
 
         assert.deepStrictEqual(
           resumeDiscoveredTools,
-          studioDocumentToolSchemas.map((s) => s.name),
+          [...studioDocumentToolSchemas, ...zekeToolDefinitions].map((tool) => tool.name),
         );
         assert.strictEqual(resumeDocCreatedTitle, "Resumed Codex Deck");
         assert.isNotNull(resumeMcpUrl);

@@ -37,6 +37,7 @@ import {
 } from "./codexProtocol.ts";
 import {
   type ActiveTurnController,
+  codexToolCallRefusal,
   type CodexTurnRouter,
   createCodexTurnRouter,
   extractTurnId,
@@ -48,9 +49,10 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { getStudioDocumentToolSchemas, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import { hasStudioTools, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   startStudioDocumentMcpHttpServer,
+  type StudioCallRefusal,
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
 import {
@@ -135,6 +137,17 @@ interface PooledCodexServer {
   account: ProviderCliAuthStatus;
   poolEntry: PoolEntry | undefined;
   retirePromise: Promise<void> | undefined;
+  /**
+   * The tools' server for each thread this daemon resumed. Codex reads a thread's
+   * MCP config only as it loads the thread, and keeps it loaded between turns, so
+   * the address must outlive the turn. Unloading it with `thread/unsubscribe`
+   * instead would stop what the thread left running, and older versions refuse to
+   * resume it until that is done, or have no such method. The thread's sub-agents get
+   * the address too, so each call is checked to be from the turn at work
+   * (`codexToolCallRefusal`), and between runs the server answers nobody. An idle
+   * thread's server stays open, for Codex will only ever call this same address.
+   */
+  readonly toolServers: Map<string, StudioDocumentMcpHttpServerHandle>;
 }
 
 interface PoolEntry {
@@ -218,8 +231,34 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       await server.terminate(graceMillis).catch(() => undefined);
       server.router.failAllTurns(reason);
     } finally {
+      for (const toolServer of server.toolServers.values()) {
+        void toolServer.close().catch(() => undefined);
+      }
+      server.toolServers.clear();
       resolveRetire();
     }
+  };
+
+  /** The tools' server for a thread `server` is about to resume, answering for this run. */
+  const serveThreadTools = async (
+    server: PooledCodexServer,
+    threadId: string,
+    input: AdapterRunInput,
+    signal: AbortSignal,
+    refusalFor: StudioCallRefusal,
+  ): Promise<StudioDocumentMcpHttpServerHandle> => {
+    const existing = server.toolServers.get(threadId);
+    if (existing !== undefined) {
+      existing.serveRun(input, signal, refusalFor);
+      return existing;
+    }
+    const started = await startStudioDocumentMcpHttpServer(input, signal, refusalFor);
+    if (server.retirePromise === undefined) {
+      server.toolServers.set(threadId, started);
+    } else {
+      await started.close().catch(() => undefined);
+    }
+    return started;
   };
 
   const getOrCreateServer = (
@@ -278,6 +317,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         account: knownAccount ?? codexDidNotAnswer,
         poolEntry: entryRef,
         retirePromise: undefined,
+        toolServers: new Map(),
       };
       serverInstance = server;
       liveServers.add(server);
@@ -764,6 +804,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       let activeController: ActiveTurnController | undefined;
       let activeTurnFinished: Promise<TurnTerminalResult> | undefined;
       let turnStartGatePromise: Promise<void> | undefined;
+      /** Resolves once this run's turn ID is known, or never will be. */
+      let resolveTurnStartSettled!: () => void;
+      const turnStartSettled = new Promise<void>((resolve) => {
+        resolveTurnStartSettled = resolve;
+      });
       let docMcpServer: StudioDocumentMcpHttpServerHandle | undefined;
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
@@ -787,7 +832,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         if (!cancelController.signal.aborted) {
           cancelController.abort("cancelled");
         }
-        void docMcpServer?.close().catch(() => undefined);
+        docMcpServer?.endRun(input);
         cancelPromise = (async () => {
           // Await any in-flight `turn/start` gate first so either `done` completes the
           // pre-ack interrupt/retire path OR `confirmTurnId` populates `activeController.turnId`
@@ -899,11 +944,18 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           const server = racedServer.value;
           activeServer = server;
 
-          if (input.documentOps !== undefined && input.nativeSessionRef !== null) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(
-              input.documentOps,
-              getStudioDocumentToolSchemas(input),
+          if (hasStudioTools(input) && input.nativeSessionRef !== null) {
+            const threadId = input.nativeSessionRef;
+            docMcpServer = await serveThreadTools(
+              server,
+              threadId,
+              input,
               cancelController.signal,
+              async (meta) => {
+                // Codex can call before its answer to `turn/start` has been read here.
+                await turnStartSettled;
+                return codexToolCallRefusal(meta, threadId, activeController?.turnId);
+              },
             );
           }
           const resumeConfig =
@@ -927,7 +979,12 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             emitTerminalOnce({ status: "cancelled" });
             return;
           }
-          if (opened.fellBackToFreshSession && docMcpServer !== undefined) {
+          if (
+            opened.fellBackToFreshSession &&
+            docMcpServer !== undefined &&
+            input.nativeSessionRef !== null
+          ) {
+            server.toolServers.delete(input.nativeSessionRef);
             await docMcpServer.close().catch(() => undefined);
             docMcpServer = undefined;
           }
@@ -1177,6 +1234,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           } finally {
             turnStartGatePromise = undefined;
             resolveTurnStartGate();
+            resolveTurnStartSettled();
           }
 
           const finalResult = await turnFinished;
@@ -1219,7 +1277,8 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           }
         } finally {
           input.abortSignal.removeEventListener("abort", onOuterAbort);
-          await docMcpServer?.close().catch(() => undefined);
+          docMcpServer?.endRun(input);
+          resolveTurnStartSettled();
         }
       })();
 

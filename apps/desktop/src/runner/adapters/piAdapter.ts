@@ -35,7 +35,7 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { getStudioDocumentToolSchemas } from "./documentOpsTools.ts";
+import { hasStudioTools } from "./documentOpsTools.ts";
 import { createProbeTracker, type ProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import {
@@ -664,12 +664,8 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
           }
 
           materializedExt = await materializeZekePiExtension();
-          if (input.documentOps !== undefined) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(
-              input.documentOps,
-              getStudioDocumentToolSchemas(input),
-              cancelController.signal,
-            );
+          if (hasStudioTools(input)) {
+            docMcpServer = await startStudioDocumentMcpHttpServer(input, cancelController.signal);
           }
 
           const extraEnv: Record<string, string | undefined> = {

@@ -22,6 +22,7 @@ import {
 } from "./DesktopStudio.ts";
 import { StudioDocumentOpResponseSchema } from "./StudioDocuments.ts";
 import { runnerModelOptionLimits } from "./studioState.ts";
+import { zekeMaxToolNameLength, ZekeToolResponse } from "./StudioZekeTools.ts";
 
 /**
  * Bidirectional `UtilityProcess.postMessage` <-> `process.parentPort` wire
@@ -243,6 +244,12 @@ export const DocumentOpResponseCommand = Schema.TaggedStruct("document_op_respon
   response: StudioDocumentOpResponseSchema,
 });
 
+export const ZekeToolResponseCommand = Schema.TaggedStruct("zeke_tool_response", {
+  requestId: StudioNonEmptyId,
+  runId: StudioRunId,
+  response: ZekeToolResponse,
+});
+
 export const MainToRunnerMessage = Schema.Union([
   InitializeCommand,
   AckCommand,
@@ -251,6 +258,7 @@ export const MainToRunnerMessage = Schema.Union([
   CancelRunCommand,
   DecideApprovalCommand,
   DocumentOpResponseCommand,
+  ZekeToolResponseCommand,
   ProbeLivenessCommand,
   ProbeCapabilitiesCommand,
   GenerateTitleCommand,
@@ -402,6 +410,19 @@ export const DocumentOpRequestEvent = Schema.TaggedStruct("document_op_request",
   request: Schema.Record(Schema.String, Schema.Unknown),
 });
 
+export const ZekeToolRequestEvent = Schema.TaggedStruct("zeke_tool_request", {
+  requestId: StudioNonEmptyId,
+  runId: StudioRunId,
+  tool: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(zekeMaxToolNameLength)),
+  /**
+   * Checked by main's tool registry, not here: a frame that fails to decode is
+   * dropped, and the agent would wait for an answer that never comes.
+   */
+  arguments: Schema.Record(Schema.String, Schema.Unknown),
+  /** When the runner stops waiting, in epoch milliseconds on the clock both share. */
+  deadlineAt: StudioNonNegativeInt,
+});
+
 export const RunnerToMainMessage = Schema.Union([
   HelloEvent,
   ReadyEvent,
@@ -415,6 +436,7 @@ export const RunnerToMainMessage = Schema.Union([
   ApprovalSettledEvent,
   ProviderSessionBoundEvent,
   DocumentOpRequestEvent,
+  ZekeToolRequestEvent,
   RunTerminalEvent,
   LivenessReportEvent,
   CapabilitiesReportEvent,

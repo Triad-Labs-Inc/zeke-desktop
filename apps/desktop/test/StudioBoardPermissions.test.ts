@@ -1,4 +1,10 @@
-import { type StudioPermissionMode, type StudioProvider, studioProviders } from "@zeke/shared";
+import {
+  type StudioPermissionMode,
+  type StudioProvider,
+  studioProviders,
+  zekeCurrentThreadTool,
+  zekeToolDefinitions,
+} from "@zeke/shared";
 import { studioDocumentToolNames } from "@zeke/shared/studioDocumentContracts";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
 import path from "node:path";
@@ -20,7 +26,11 @@ import {
   zekeStudioMcpUrlEnv,
 } from "../src/runner/adapters/piExtension.ts";
 import { startStudioDocumentMcpHttpServer } from "../src/runner/adapters/studioDocumentMcpHttp.ts";
-import type { AdapterDocumentOpsBridge, AdapterRunInput } from "../src/runner/HarnessAdapter.ts";
+import type {
+  AdapterDocumentOpsBridge,
+  AdapterRunInput,
+  AdapterZekeToolsBridge,
+} from "../src/runner/HarnessAdapter.ts";
 import { makeAntigravityRunInput } from "./studioAntigravityTestHelpers.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 
@@ -120,24 +130,24 @@ const harnesses: Readonly<Record<StudioProvider, Asks>> & { readonly opencode2: 
           },
         },
       },
-      { studioDocumentMcpActive: true, registeredMcpServerName: studioDocumentMcpServerName },
+      { studioMcpActive: true, registeredMcpServerName: studioDocumentMcpServerName },
     );
     return JSON.stringify(answer).includes('"yes"');
   },
   opencode: async (input, { tool, args }) => {
     const props = { id: "1", sessionID: "s", permission: prefixed(tool), patterns: ["*"] };
     const request = parseOpenCodePermissionRequest({ ...props, metadata: args })!;
-    const options = { input, signal, request, studioDocumentMcpActive: true };
+    const options = { input, signal, request, studioMcpActive: true };
     return (await evaluateOpenCodePermissionRequest(options)) === "once";
   },
   opencode2: async (input, { tool, args }) => {
     const data = { id: "1", sessionID: "s", action: prefixed(tool), resources: ["*"] };
     const request = parseOpenCode2PermissionRequest({ ...data, metadata: args })!;
-    const options = { input, signal, request, studioDocumentMcpActive: true };
+    const options = { input, signal, request, studioMcpActive: true };
     return (await evaluateOpenCodePermissionRequest(options)) === "once";
   },
   pi: async (input, { tool, args }) => {
-    const server = await startStudioDocumentMcpHttpServer(input.documentOps!);
+    const server = await startStudioDocumentMcpHttpServer(input);
     const extension = await materializeZekePiExtension();
     try {
       // Read, and removed again, as the extension loads.
@@ -206,14 +216,17 @@ const inputFor = (provider: StudioProvider, permissionMode: StudioPermissionMode
       return refuse();
     },
   };
-  return { input: { ...input, documentOps }, asked, executed };
+  const zekeTools: AdapterZekeToolsBridge = { definitions: zekeToolDefinitions, execute: refuse };
+  return { input: { ...input, documentOps, zekeTools }, asked, executed };
 };
 
+const everyHarness = [
+  ...studioProviders.map((provider) => [provider, provider] as const),
+  ["opencode2", "opencode"] as const,
+];
+
 describe("an agent's calls about a whiteboard", () => {
-  it.each([
-    ...studioProviders.map((provider) => [provider, provider] as const),
-    ["opencode2", "opencode"] as const,
-  ])(
+  it.each(everyHarness)(
     "go through in %s without asking the person, in each of its permission modes",
     async (harness, provider) => {
       const modes = studioProviderPermissionModes[provider];
@@ -233,4 +246,95 @@ describe("an agent's calls about a whiteboard", () => {
       }
     },
   );
+});
+
+describe("an agent's calls to Zeke's own tools", () => {
+  it.each(everyHarness)(
+    "go through in %s without asking the person, in each of its permission modes",
+    async (harness, provider) => {
+      for (const permissionMode of studioProviderPermissionModes[provider]) {
+        for (const { name } of zekeToolDefinitions) {
+          const { input, asked } = inputFor(provider, permissionMode);
+          const isThrough = await harnesses[harness](input, { tool: name, args: {} });
+          expect({ permissionMode, name, isThrough, asked }).toEqual({
+            permissionMode,
+            name,
+            isThrough: true,
+            asked: [],
+          });
+        }
+      }
+    },
+  );
+
+  it.each(everyHarness)(
+    "are let through in %s only for a tool the run was given",
+    async (harness, provider) => {
+      const { input } = inputFor(provider, "supervised");
+      const madeUp = { tool: "zeke_made_up", args: {} };
+      expect(await harnesses[harness](input, madeUp)).toBe(false);
+      const { zekeTools: _none, ...withoutTools } = input;
+      const real = { tool: zekeToolDefinitions[0]!.name, args: {} };
+      expect(await harnesses[harness](withoutTools, real)).toBe(false);
+    },
+  );
+});
+
+describe("the titles Antigravity gives a call to Zeke's own tool", () => {
+  const { name } = zekeCurrentThreadTool;
+  const flat = `mcp_studio_documents_${name}`;
+  const proxied = { ServerName: "studio_documents", ToolName: name, Arguments: {} };
+  type Asking = "never asks" | "asks outside Full access" | "always asks";
+
+  it.each<readonly [string, Readonly<Record<string, unknown>>, Asking]>([
+    ["mcp(server/tool)", { title: `mcp(studio_documents/${name})` }, "never asks"],
+    ["server/tool", { title: `studio_documents/${name}` }, "never asks"],
+    ["server:tool", { title: `studio_documents:${name}` }, "never asks"],
+    ["server.tool", { title: `studio_documents.${name}` }, "never asks"],
+    ["mcp__server__tool", { title: `mcp__studio_documents__${name}` }, "never asks"],
+    [
+      "MCP Tool, through call_mcp_tool",
+      { title: `MCP Tool ${name}?`, name: "call_mcp_tool", rawInput: proxied, kind: "execute" },
+      "never asks",
+    ],
+    [
+      "the flat name, with the server named beside it",
+      { title: `Run ${flat}?`, _meta: { mcpServer: "studio_documents" } },
+      "never asks",
+    ],
+    // `studio` with a tool `documents_zeke_current_thread` would be titled the same.
+    ["the flat name alone", { title: `Run ${flat}?` }, "asks outside Full access"],
+    ["the flat name, unasked", { title: `Run ${flat}` }, "asks outside Full access"],
+    [
+      "the flat name, with another server named beside it",
+      { title: `Run ${flat}?`, _meta: { mcpServer: "studio" } },
+      "always asks",
+    ],
+    ["another server's tool", { title: `mcp(other/${name})` }, "always asks"],
+  ])("%s", async (_form, toolCall, asking) => {
+    for (const permissionMode of studioProviderPermissionModes.antigravity) {
+      const { input, asked } = inputFor("antigravity", permissionMode);
+      const answer = await handleAcpPermissionRequest(
+        input,
+        signal,
+        {
+          id: 1,
+          method: "session/request_permission",
+          params: {
+            options: [
+              { optionId: "yes", kind: "allow_once" },
+              { optionId: "no", kind: "reject_once" },
+            ],
+            toolCall: { kind: "other", rawInput: {}, ...toolCall },
+          },
+        },
+        { studioMcpActive: true, registeredMcpServerName: studioDocumentMcpServerName },
+      );
+      const asks =
+        asking === "always asks" ||
+        (asking === "asks outside Full access" && permissionMode !== "full_access");
+      expect({ permissionMode, asked: asked.length > 0 }).toEqual({ permissionMode, asked: asks });
+      expect(JSON.stringify(answer).includes('"yes"')).toBe(!asks);
+    }
+  });
 });

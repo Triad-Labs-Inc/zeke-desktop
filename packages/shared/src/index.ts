@@ -1497,7 +1497,27 @@ export {
   studioRunnerProtocolVersion,
   TextDeltaEvent,
   TitleGeneratedEvent,
+  ZekeToolRequestEvent,
+  ZekeToolResponseCommand,
 } from "./StudioRunnerProtocol.ts";
+export {
+  defineZekeTool,
+  zekeCurrentThreadTool,
+  zekeMaxToolArgumentsBytes,
+  zekeMaxToolMessageLength,
+  zekeMaxToolNameLength,
+  zekeMaxToolResultBytes,
+  type ZekeTool,
+  zekeToolArgumentOptions,
+  type ZekeToolDefinition,
+  zekeToolDefinitions,
+  ZekeToolFailure,
+  ZekeToolFailureCode,
+  type ZekeToolName,
+  ZekeToolResponse,
+  zekeTools,
+  zekeToolTimeoutMillis,
+} from "./StudioZekeTools.ts";
 export {
   computeStudioChartLayout,
   escapeSvgText,

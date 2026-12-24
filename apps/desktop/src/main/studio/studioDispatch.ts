@@ -184,8 +184,25 @@ export const studioDocumentWorkflowInstructions = [
   "</studio_instructions>",
 ].join("\n");
 
+/**
+ * One short line for each Zeke tool worth telling an agent about before it needs
+ * it. A tool's description already says how to call it, and every new session
+ * pays for these words, so keep them few.
+ */
+const zekeToolLines: ReadonlyArray<string> = [
+  "- `zeke_current_thread` says which thread this is: its ID, title, project, permission mode and model.",
+];
+
+/** Tells agents the Zeke tools exist; given beside the document guidance. */
+export const zekeToolInstructions = [
+  "<zeke_instructions>",
+  "Tools whose names start with `zeke_` work with Zeke itself. Call them directly. Studio lets them through without asking the person, except that Antigravity may ask.",
+  ...zekeToolLines,
+  "</zeke_instructions>",
+].join("\n");
+
 export const wrapPromptWithStudioInstructions = (prompt: string): string =>
-  `${studioDocumentWorkflowInstructions}\n\n${prompt}`;
+  `${studioDocumentWorkflowInstructions}\n\n${zekeToolInstructions}\n\n${prompt}`;
 
 /**
  * Puts an active project's instructions ahead of the prompt a run sends, so

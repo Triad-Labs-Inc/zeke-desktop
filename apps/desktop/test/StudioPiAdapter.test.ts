@@ -358,7 +358,7 @@ describe("Pi RPC protocol & model helpers", () => {
       ...makeStubDocumentOps(),
       execute: executeSpy,
     };
-    const mcpServer = await startStudioDocumentMcpHttpServer(docOps);
+    const mcpServer = await startStudioDocumentMcpHttpServer({ documentOps: docOps });
     const ext = await materializeZekePiExtension();
     try {
       process.env[zekePiGateNonceEnv] = ext.gateNonce;

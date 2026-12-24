@@ -11,6 +11,7 @@ import {
   type StudioDocumentOpResponse,
   type StudioProvider,
   type StudioScope,
+  type ZekeToolResponse,
 } from "@zeke/shared";
 import type { Effect } from "effect";
 import type {
@@ -32,6 +33,26 @@ export interface ActiveRunTrack {
   readonly chatId: string;
   readonly epoch: number;
 }
+
+/** The run a call came from, as Main's own active-run record has it. */
+export interface VerifiedRunCaller {
+  readonly scope: StudioScope;
+  readonly chatId: string;
+  readonly runId: string;
+  /** Whether the run is still at work; ask again right before changing anything. */
+  readonly isActive: () => boolean;
+}
+
+export interface ZekeToolCaller extends VerifiedRunCaller {
+  /** When the agent stops waiting and is told the outcome is unknown, in epoch milliseconds. */
+  readonly deadlineAt: number;
+}
+
+export type ZekeToolCallHandler = (
+  caller: ZekeToolCaller,
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+) => Effect.Effect<ZekeToolResponse>;
 
 export interface RunnerProcessHandle {
   readonly send: (message: unknown) => void;
@@ -162,6 +183,8 @@ export interface RunnerSupervisorService {
         }) => Effect.Effect<StudioDocumentOpResponse>)
       | undefined,
   ) => void;
+  /** Answers the Zeke tools a run calls; without it every call is refused. */
+  readonly setZekeToolHandler?: (handler: ZekeToolCallHandler | undefined) => void;
   readonly onSuspend: Effect.Effect<void>;
   readonly onResume: Effect.Effect<void>;
   readonly resetCircuitBreaker: Effect.Effect<void>;
@@ -169,13 +192,17 @@ export interface RunnerSupervisorService {
   readonly subscribe: (listener: (event: SupervisedStudioEvent) => void) => () => void;
 }
 
-export interface InFlightDocOpTracker {
+/** Calls from runs that Main is still answering, bounded per run and in all. */
+export interface InFlightRunCallTracker {
   readonly tryTrack: (runId: string, work: () => Promise<void>) => boolean;
   readonly drainRun: (runId: string) => Promise<void>;
   readonly drainAll: () => Promise<void>;
 }
 
-export const makeInFlightDocOpTracker = (maxPerRun = 8, maxGlobal = 16): InFlightDocOpTracker => {
+export const makeInFlightRunCallTracker = (
+  maxPerRun = 8,
+  maxGlobal = 16,
+): InFlightRunCallTracker => {
   const byRun = new Map<string, Set<Promise<void>>>();
   let total = 0;
   return {

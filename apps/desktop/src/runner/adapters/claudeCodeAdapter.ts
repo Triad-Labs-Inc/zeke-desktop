@@ -7,7 +7,6 @@ import {
 import type {
   RunnerModelInfo,
   RunnerProviderCapability,
-  StudioDocumentToolSchema,
   StudioPlanStep,
   StudioReasoningEffort,
 } from "@zeke/shared";
@@ -21,7 +20,6 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import semver from "semver";
 import type {
-  AdapterDocumentOpsBridge,
   AdapterRunHandle,
   AdapterRunInput,
   AdapterTitleInput,
@@ -37,7 +35,7 @@ import {
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
 import {
-  getStudioDocumentToolSchemas,
+  hasStudioTools,
   makeStudioDocumentSdkMcpServer,
   studioDocumentMcpServerName,
 } from "./documentOpsTools.ts";
@@ -100,8 +98,6 @@ export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
 export type ClaudeQueryRunner = (params: {
   readonly prompt: string;
   readonly options: ClaudeSdkOptions;
-  readonly documentOps?: AdapterDocumentOpsBridge;
-  readonly documentToolSchemas?: ReadonlyArray<StudioDocumentToolSchema>;
 }) => AsyncIterable<unknown> & {
   readonly interrupt?: () => Promise<unknown>;
   readonly close?: () => void;
@@ -765,16 +761,11 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                       ? "initialize"
                       : "argv"
                     : undefined;
-                const documentToolSchemas = getStudioDocumentToolSchemas(input);
-                const mcpServers =
-                  input.documentOps !== undefined
-                    ? {
-                        [studioDocumentMcpServerName]: makeStudioDocumentSdkMcpServer(
-                          input.documentOps,
-                          documentToolSchemas,
-                        ),
-                      }
-                    : undefined;
+                const mcpServers = hasStudioTools(input)
+                  ? {
+                      [studioDocumentMcpServerName]: makeStudioDocumentSdkMcpServer(input),
+                    }
+                  : undefined;
                 const sdkOptions: ClaudeSdkOptions = {
                   abortController: sdkAbort,
                   cwd: input.workDir,
@@ -802,8 +793,6 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 const stream = queryRunner({
                   prompt: promptText,
                   options: sdkOptions,
-                  ...(input.documentOps !== undefined ? { documentOps: input.documentOps } : {}),
-                  documentToolSchemas,
                 });
                 activeQuery = stream;
                 return { kind: "ready" as const, stream, gen };

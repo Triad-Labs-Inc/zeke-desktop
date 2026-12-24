@@ -227,10 +227,22 @@
   `shellCommandPolicy.ts` / `shellCommandText.ts` is best effort (it cannot see what a script
   does), and a needless prompt or refusal stalls a run, so check ordinary commands as well as
   evasions.
-- **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that read/write Studio
-  documents over MCP connect to a per-run Streamable HTTP server bound strictly to `127.0.0.1:0`
-  with a fresh 256-bit Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin`
-  rejection, bounded request bodies, and deterministic close on run end or cancel.
+- **Tools main answers:** an agent's document tools and Zeke tools
+  ([StudioZekeTools.ts](../../packages/shared/src/StudioZekeTools.ts)) cross from the runner to main,
+  which takes the caller from its own record of the run, never from the arguments. They pass in every
+  permission mode, so a Zeke tool's handler
+  ([studioZekeTools.ts](../../apps/desktop/src/main/studio/studioZekeTools.ts)) must enforce its own
+  rules, and one that changes something must be safe to call twice.
+- **A resumed Codex thread keeps one address for these tools** while Codex runs, because Codex reads
+  it only when it loads the thread. Its sub-agents get that address too and can outlive the run that
+  started them, so a call counts only when it names the turn at work
+  ([codexRouting.ts](../../apps/desktop/src/runner/adapters/codexRouting.ts)).
+- **Antigravity still asks about these tools outside Full access** when `agy` names one only as
+  `mcp_studio_documents_<tool>`: a server the person added could spell the same.
+- **Ephemeral loopback MCP bridge (`studioDocumentMcpHttp.ts`):** Harnesses that take these tools
+  over MCP connect to a Streamable HTTP server bound strictly to `127.0.0.1:0` with a fresh 256-bit
+  Bearer token (`timingSafeEqual`), exact `Host` enforcement, browser `Origin` rejection, bounded
+  request bodies, and no answers once the run ends or is cancelled.
 - **Isolated IronCalc WASM worker (`studioSheetsEngine.ts`):** Both Studio workbooks and Space
   workbooks evaluate formulas in a stateless worker (`utilityProcess.fork` in Electron,
   `node:worker_threads` in Node) with a 15-second hard timeout that recycles wedged workers, a

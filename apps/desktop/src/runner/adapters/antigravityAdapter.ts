@@ -51,10 +51,7 @@ import {
   type JsonRpcTransport,
 } from "./jsonRpcTransport.ts";
 import { createProbeTracker } from "./modelDiscovery.ts";
-import {
-  getStudioDocumentToolSchemas,
-  tryHandleStudioDocumentRpcRequest,
-} from "./documentOpsTools.ts";
+import { hasStudioTools, tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
   type AcpHttpMcpServerConfig,
   startStudioDocumentMcpHttpServer,
@@ -706,16 +703,15 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
                 }
                 unansweredRequests += 1;
                 return handleAcpPermissionRequest(input, cancelController.signal, request, {
-                  studioDocumentMcpActive:
-                    docMcpServer !== undefined && input.documentOps !== undefined,
+                  studioMcpActive: docMcpServer !== undefined,
                   registeredMcpServerName: docMcpServer?.mcpServerConfig.name ?? null,
                 }).finally(() => {
                   unansweredRequests -= 1;
                 });
               }
               if (isTurnActiveForParams(request.params)) {
-                const docOp = tryHandleStudioDocumentRpcRequest(input, request);
-                if (docOp !== undefined) return docOp;
+                const toolCall = tryHandleStudioToolRpcRequest(input, request);
+                if (toolCall !== undefined) return toolCall;
               }
               // Fail closed with a JSON-RPC error on unadvertised client methods (`fs/*`, `terminal/*`).
               throw new Error(`Unsupported ACP client method: ${request.method}`);
@@ -756,12 +752,8 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             return;
           }
 
-          if (input.documentOps !== undefined && !agentDisallowsHttpMcp(initResp)) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(
-              input.documentOps,
-              getStudioDocumentToolSchemas(input),
-              cancelController.signal,
-            );
+          if (hasStudioTools(input) && !agentDisallowsHttpMcp(initResp)) {
+            docMcpServer = await startStudioDocumentMcpHttpServer(input, cancelController.signal);
           }
           const opened = await openOrResumeAcpSession({
             rpc,
