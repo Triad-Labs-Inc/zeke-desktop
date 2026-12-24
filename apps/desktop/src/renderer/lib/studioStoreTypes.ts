@@ -65,7 +65,11 @@ import type {
 } from "../../studioIpc.ts";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioBoardAskAnswer, StudioBoardAskInput } from "./studioBoardAskActions.ts";
-import { clampPermissionModeForProvider, type StickyModelOptionsMap } from "./studioModels.ts";
+import {
+  clampPermissionModeForProvider,
+  type LastModelByProvider,
+  type StickyModelOptionsMap,
+} from "./studioModels.ts";
 
 /**
  * State, action, and initial-slice definitions for Studio's scoped Zustand store.
@@ -258,6 +262,7 @@ export interface StudioStoreState {
   readonly favorites: ReadonlyArray<string>;
   readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
   readonly stickyModelOptions: StickyModelOptionsMap;
+  readonly lastModels: LastModelByProvider;
   readonly userPickedModel: boolean;
   /** True while the current model/options came from a restored chat's `lastTarget`. */
   readonly selectionFromChatTarget: boolean;
@@ -631,6 +636,7 @@ export const initialScopedFields = (): Omit<
   favorites: [],
   stickyEfforts: {},
   stickyModelOptions: {},
+  lastModels: {},
   userPickedModel: false,
   selectionFromChatTarget: false,
   selectionEpoch: 0,

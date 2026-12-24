@@ -336,7 +336,6 @@ const knownCodexEffortWireValues: ReadonlySet<string> = new Set([
   "extra-high",
   "max",
   "ultra",
-  "persistent",
 ]);
 
 const codexEffortRank = (value: string): number | null => {

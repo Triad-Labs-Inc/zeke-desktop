@@ -10,14 +10,7 @@ import {
   studioProviders,
   studioReasoningEffortFromOptionValue,
 } from "@zeke/shared/studioState";
-import {
-  CheckIcon,
-  ChevronDownIcon,
-  PlusIcon,
-  RefreshCwIcon,
-  StarIcon,
-  ZapIcon,
-} from "lucide-react";
+import { CheckIcon, ChevronDownIcon, PlusIcon, RefreshCwIcon, StarIcon } from "lucide-react";
 import {
   Fragment,
   type KeyboardEvent,
@@ -32,9 +25,11 @@ import { OpenSettingsContext } from "../../lib/openSettings.ts";
 import {
   allStudioModelChoices,
   classifyModelChoiceOptions,
+  type LastModelByProvider,
   modelLabelFor,
   modelsForProvider,
   resolveEffectiveModelOptions,
+  type StickyModelOptionsMap,
   type StudioModelChoice,
   studioModelKey,
   studioProviderConsumerLabels,
@@ -59,7 +54,8 @@ export const studioModelPickerShortcut = "mod+shift+m";
 const railButtonClass = cn(
   "relative flex size-8 shrink-0 items-center justify-center rounded-md border-b-0 p-0 text-muted-foreground transition-colors",
   "hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
-  "data-selected:border-b-0 data-selected:bg-background data-selected:text-foreground data-selected:shadow-xs",
+  "data-selected:border-b-0 data-selected:bg-sidebar-accent data-selected:text-foreground",
+  "data-selected:before:absolute data-selected:before:inset-y-1.5 data-selected:before:-left-1.5 data-selected:before:w-[3px] data-selected:before:rounded-r-full data-selected:before:bg-foreground",
 );
 
 const matchesQuery = (choice: StudioModelChoice, query: string): boolean => {
@@ -97,17 +93,17 @@ const optionValueLabelFor = (
 /**
  * Studio composer's 3-column model picker:
  * - Left icon rail (~44px): Favorites star tab at top, all 5 local harnesses
- *   with readiness dots and tooltips, refresh and Add AI tool (`+`) at bottom.
+ *   with tooltips and a dot on any that needs attention, refresh and Add AI tool (`+`) at bottom.
  * - Middle column (~270px): Auto-focused cross-provider search (`⌘⇧M`),
  *   scrollable model list (`14px`) with favorite stars, `⌘1`–`⌘5` shortcut hints
  *   on the first 5 Favorites, and quiet overflow disclosure. Clicking a model
  *   selects it and keeps the picker open so options can be adjusted in one
  *   gesture; closing happens on click-outside, `Esc`, or `Enter`.
- * - Right column (~200px): Rendered only when the selected model declares a
- *   primary thinking/reasoning option or secondary options; shows every native
- *   advertised value without squashing levels.
- * - Conditional footer bar: `Standard | ⚡ Fast` segmented toggle rendered ONLY
- *   when the selected model declares a fast-mode option.
+ * - Right column (~200px): named after the model whose options it shows, with
+ *   every native advertised value and, when the model declares it, the
+ *   `Standard | Fast` toggle. While browsing another provider it shows that
+ *   provider's model without selecting it; picking an option there does.
+ * The popover keeps one size whatever it shows; only the lists scroll.
  * Permissions live exclusively on the composer bar, never here.
  */
 export function StudioModelPicker({
@@ -116,6 +112,9 @@ export function StudioModelPicker({
   favorites,
   disabled,
   shortcutEnabled = true,
+  stickyOptions,
+  stickyEfforts,
+  lastModels = {},
   onSelectModel,
   onSelectOption,
   onSelectEffort,
@@ -127,6 +126,9 @@ export function StudioModelPicker({
   readonly favorites: ReadonlyArray<string>;
   readonly disabled: boolean;
   readonly shortcutEnabled?: boolean;
+  readonly stickyOptions?: StickyModelOptionsMap | undefined;
+  readonly stickyEfforts?: Readonly<Record<string, StudioReasoningEffort>> | undefined;
+  readonly lastModels?: LastModelByProvider | undefined;
   readonly onSelectModel: (provider: StudioProvider, model: string) => void;
   readonly onSelectOption?: ((optionId: string, valueId: string) => void) | undefined;
   readonly onSelectEffort?: ((effort: StudioReasoningEffort) => void) | undefined;
@@ -138,7 +140,13 @@ export function StudioModelPicker({
   const [tab, setTab] = useState<PickerTab>(() =>
     favorites.length > 0 ? "favorites" : target.provider,
   );
-  const [query, setQuery] = useState("");
+  const [query, setQueryText] = useState("");
+  // A result clicked during the current search; until then the first result is shown.
+  const [searchPickKey, setSearchPickKey] = useState<string | null>(null);
+  const setQuery = (next: string) => {
+    setQueryText(next);
+    setSearchPickKey(null);
+  };
   const [refreshing, setRefreshing] = useState(false);
   const [showOverflowByProvider, setShowOverflowByProvider] = useState<
     Partial<Record<StudioProvider, boolean>>
@@ -289,9 +297,55 @@ export function StudioModelPicker({
     fastModeOption !== null ? resolvedOptions.extra?.[fastModeOption.id] : undefined;
   const fastModeActive = fastModeOption !== null && isFastModeValueId(activeFastModeValue);
 
-  const hasOptionsColumn = classified.thinking !== null || classified.secondary.length > 0;
   const searching = query.trim().length > 0;
   const searchResults = searching ? allModels.filter((choice) => matchesQuery(choice, query)) : [];
+
+  /**
+   * The model whose options the right column shows. It always belongs to the
+   * list beside it: browsing another provider shows the model last used there,
+   * and a search shows the result Enter would pick. Favorites span providers,
+   * so they keep the current model.
+   */
+  const shownModel = ((): { readonly provider: StudioProvider; readonly model: string } | null => {
+    if (searching) {
+      return (
+        searchResults.find((c) => studioModelKey(c.provider, c.model) === searchPickKey) ??
+        searchResults[0] ??
+        null
+      );
+    }
+    if (tab === "favorites" || tab === target.provider) {
+      return target;
+    }
+    const choices = modelsForProvider(tab, capabilities);
+    return (
+      choices.find((c) => c.model === lastModels[tab]) ??
+      choices.find((c) => !c.overflow) ??
+      choices[0] ??
+      null
+    );
+  })();
+  const shownKey =
+    shownModel !== null ? studioModelKey(shownModel.provider, shownModel.model) : null;
+  const shownIsCurrent = shownKey === studioModelKey(target.provider, target.model);
+  const shownChoice =
+    shownModel === null
+      ? undefined
+      : modelsForProvider(shownModel.provider, capabilities).find(
+          (c) => c.model === shownModel.model,
+        );
+  const shownClassified = shownIsCurrent ? classified : classifyModelChoiceOptions(shownChoice);
+  const shownExtra = shownIsCurrent
+    ? resolvedOptions.extra
+    : resolveEffectiveModelOptions({ choice: shownChoice, stickyOptions, stickyEfforts }).extra;
+  const shownFastMode =
+    shownClassified.fastMode !== null && shownClassified.fastMode.values.length >= 2
+      ? shownClassified.fastMode
+      : null;
+  const shownHasOptions =
+    shownClassified.thinking !== null ||
+    shownClassified.secondary.length > 0 ||
+    shownFastMode !== null;
 
   const firstProviderNeedingSetup = studioProviders.find(
     (provider) => capabilities.find((cap) => cap.provider === provider)?.status !== "ready",
@@ -322,18 +376,25 @@ export function StudioModelPicker({
     if (disabled) {
       return;
     }
+    if (searching) {
+      setSearchPickKey(studioModelKey(provider, model));
+    }
     onSelectModel(provider, model);
   };
 
+  /** Sets an option of the shown model, switching to that model first when it is not the current one. */
   const selectOption = (optionId: string, valueId: string) => {
-    if (disabled) {
+    if (disabled || shownModel === null) {
       return;
+    }
+    if (!shownIsCurrent) {
+      selectModel(shownModel.provider, shownModel.model);
     }
     if (onSelectOption !== undefined) {
       onSelectOption(optionId, valueId);
       return;
     }
-    if (classified.thinking?.id === optionId && onSelectEffort !== undefined) {
+    if (shownClassified.thinking?.id === optionId && onSelectEffort !== undefined) {
       const projected = studioReasoningEffortFromOptionValue(valueId);
       if (projected !== undefined) {
         onSelectEffort(projected);
@@ -346,11 +407,8 @@ export function StudioModelPicker({
       return;
     }
     event.preventDefault();
-    if (searching) {
-      const first = searchResults[0];
-      if (first !== undefined) {
-        selectModel(first.provider, first.model);
-      }
+    if (searching && shownModel !== null) {
+      selectModel(shownModel.provider, shownModel.model);
     }
     setOpen(false);
   };
@@ -362,6 +420,7 @@ export function StudioModelPicker({
     <ul className="flex flex-col gap-0.5">
       {models.map((choice, index) => {
         const active = target.provider === choice.provider && target.model === choice.model;
+        const shown = shownKey === studioModelKey(choice.provider, choice.model);
         const isFav = favorites.includes(studioModelKey(choice.provider, choice.model));
         const favHint = options.showFavoriteShortcuts === true ? favHints[index] : undefined;
         const upstream = upstreamProviderOfModel(choice.provider, choice.model);
@@ -370,7 +429,7 @@ export function StudioModelPicker({
             key={studioModelKey(choice.provider, choice.model)}
             className={cn(
               "group/row flex items-center gap-0.5 rounded-sm",
-              active ? "bg-muted" : "hover:bg-muted/60",
+              shown ? "bg-muted" : "hover:bg-muted/60",
             )}
           >
             <button
@@ -391,22 +450,17 @@ export function StudioModelPicker({
               className={cn(
                 "flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm",
                 "focus-visible:outline-2 focus-visible:outline-ring",
-                active ? "font-medium text-foreground" : "text-foreground",
+                shown ? "font-medium text-foreground" : "text-foreground",
               )}
             >
               {options.showProviderIcon ? (
                 <StudioProviderIcon provider={choice.provider} className="size-3.5 shrink-0" />
               ) : null}
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate">{choice.label}</span>
-                {choice.description !== null && choice.description.trim().length > 0 ? (
-                  <span className="truncate text-xs font-normal text-muted-foreground">
-                    {choice.description}
-                  </span>
-                ) : null}
-              </span>
+              <span className="min-w-0 flex-1 truncate">{choice.label}</span>
               {upstream !== null ? (
-                <span className="shrink-0 text-xs text-muted-foreground">{upstream}</span>
+                <span className="shrink-0 text-xs font-normal text-muted-foreground">
+                  {upstream}
+                </span>
               ) : null}
               {favHint !== undefined ? (
                 <kbd
@@ -416,7 +470,12 @@ export function StudioModelPicker({
                   {favHint.text}
                 </kbd>
               ) : null}
-              {active ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+              {active ? (
+                <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+              ) : upstream !== null || favHint !== undefined ? (
+                // Holds the check's place, so the text before it stays put when the row is picked.
+                <span aria-hidden="true" className="size-3.5 shrink-0" />
+              ) : null}
             </button>
             <button
               type="button"
@@ -462,10 +521,8 @@ export function StudioModelPicker({
     if (primary.length === 0 || overflow.length === 0) {
       return renderModelRows(models, { showProviderIcon: false });
     }
-    const activeIsOverflow = overflow.some(
-      (m) => target.provider === m.provider && target.model === m.model,
-    );
-    const expanded = showOverflowByProvider[provider] ?? activeIsOverflow;
+    const shownIsOverflow = overflow.some((m) => studioModelKey(m.provider, m.model) === shownKey);
+    const expanded = showOverflowByProvider[provider] ?? shownIsOverflow;
     return (
       <div className="flex flex-col gap-1">
         {renderModelRows(primary, { showProviderIcon: false })}
@@ -556,7 +613,7 @@ export function StudioModelPicker({
   };
 
   const renderOptionGroup = (descriptor: StudioModelOptionDescriptor) => {
-    const selectedValue = resolvedOptions.extra?.[descriptor.id];
+    const selectedValue = shownExtra?.[descriptor.id];
     const activeIndex = Math.max(
       0,
       descriptor.values.findIndex((entry) => entry.id === selectedValue),
@@ -587,7 +644,7 @@ export function StudioModelPicker({
                 }
                 if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                   event.preventDefault();
-                  if (!checked) {
+                  if (!checked || !shownIsCurrent) {
                     selectOption(descriptor.id, val.id);
                   }
                   setOpen(false);
@@ -613,8 +670,9 @@ export function StudioModelPicker({
     );
   };
 
-  const rightHeaderLabel =
-    classified.thinking?.label ?? classified.secondary[0]?.label ?? "Options";
+  const shownLabel =
+    shownModel !== null ? modelLabelFor(shownModel.provider, shownModel.model, capabilities) : "";
+  const shownFastModeValue = shownFastMode !== null ? shownExtra?.[shownFastMode.id] : undefined;
 
   return (
     <Popover open={open} onOpenChange={changeOpen}>
@@ -639,12 +697,7 @@ export function StudioModelPicker({
         {activeThinkingLabel !== null ? (
           <span className="shrink-0 text-muted-foreground">· {activeThinkingLabel}</span>
         ) : null}
-        {fastModeActive ? (
-          <>
-            <ZapIcon aria-hidden="true" className="size-3 shrink-0 fill-current text-clay" />
-            <span className="sr-only">Fast</span>
-          </>
-        ) : null}
+        {fastModeActive ? <span className="shrink-0 text-muted-foreground">· Fast</span> : null}
         <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       </PopoverTrigger>
 
@@ -655,8 +708,8 @@ export function StudioModelPicker({
         aria-label="Choose model"
         initialFocus={() => searchRef.current}
         className={cn(
-          "flex max-h-(--available-height) max-w-(--available-width) flex-col overflow-hidden p-0 shadow-dialog",
-          hasOptionsColumn ? "w-[min(520px,calc(100vw-2rem))]" : "w-[min(324px,calc(100vw-2rem))]",
+          // One size whatever it shows, so nothing moves when the provider, model or search changes.
+          "flex h-96 max-h-(--available-height) w-[min(520px,calc(100vw-2rem))] max-w-(--available-width) flex-col overflow-hidden p-0 shadow-dialog",
         )}
       >
         <Tabs<PickerTab>
@@ -668,10 +721,10 @@ export function StudioModelPicker({
               setQuery("");
             }
           }}
-          className="flex min-h-0 flex-row gap-0"
+          className="flex min-h-0 flex-1 flex-row gap-0"
         >
           {/* Left icon rail (~44px) */}
-          <div className="flex w-11 shrink-0 flex-col items-center border-r border-border bg-muted/30 py-1.5">
+          <div className="flex w-11 shrink-0 flex-col items-center overflow-y-auto border-r border-border bg-muted/30 py-1.5">
             <TabsList
               aria-label="Model sources"
               className="flex flex-1 flex-col items-center gap-1"
@@ -781,7 +834,7 @@ export function StudioModelPicker({
 
           {/* Middle searchable models column (~270px) */}
           <div className="flex min-w-0 flex-1 flex-col">
-            <div className="flex items-center gap-1.5 border-b border-border p-2">
+            <div className="flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-2">
               <SearchInput
                 ref={searchRef}
                 label="Search models…"
@@ -803,125 +856,112 @@ export function StudioModelPicker({
               <TabsContent
                 key={value}
                 value={value}
-                className="max-h-72 min-h-48 overflow-y-auto rounded-none p-1.5"
+                className="min-h-0 flex-1 overflow-y-auto rounded-none p-1.5 [scrollbar-gutter:stable]"
               >
                 {open && value === tab ? renderPanel(value) : null}
               </TabsContent>
             ))}
           </div>
 
-          {/* Right per-model native options column (~200px; hidden when no thinking or secondary options) */}
-          {hasOptionsColumn ? (
-            <div
-              data-studio-model-options=""
-              className="flex w-[200px] max-w-[44%] shrink-0 flex-col border-l border-border bg-muted/20"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
-                <span className="truncate text-xs font-medium text-foreground">
-                  {rightHeaderLabel}
-                </span>
-                <span
-                  title={currentModelLabel}
-                  className="max-w-[96px] truncate text-xs text-muted-foreground"
-                >
-                  {currentModelLabel}
-                </span>
-              </div>
-
-              <div className="flex max-h-72 flex-1 flex-col overflow-y-auto p-1.5">
-                {classified.thinking !== null ? renderOptionGroup(classified.thinking) : null}
-
-                {classified.secondary.length > 0 ? (
-                  <>
-                    {classified.thinking !== null ? (
-                      <div role="separator" className="my-1.5 h-px bg-border" />
-                    ) : null}
-                    <div className="flex flex-col gap-2">
-                      {classified.secondary.map((option, index) => (
-                        <div key={option.id} className="flex flex-col gap-0.5">
-                          {classified.thinking !== null || index > 0 ? (
-                            <span className="px-2 pt-0.5 pb-1 text-xs font-medium text-muted-foreground">
-                              {option.label}
-                            </span>
-                          ) : null}
-                          {renderOptionGroup(option)}
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-        </Tabs>
-
-        {/* Conditional bottom footer bar: rendered ONLY when the selected model declares fastMode */}
-        {fastModeOption !== null ? (
+          {/* Right per-model native options column (~200px) */}
           <div
-            data-studio-fast-mode-footer=""
-            className="flex items-center justify-between gap-2 border-t border-border bg-muted/30 px-3 py-2"
+            data-studio-model-options=""
+            className="flex w-[200px] max-w-[44%] shrink-0 flex-col border-l border-border bg-muted/20"
           >
-            <span className="text-xs font-medium text-muted-foreground">
-              {fastModeOption.label}
-            </span>
-            <div
-              role="radiogroup"
-              aria-label={fastModeOption.label}
-              className="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5"
-            >
-              {fastModeOption.values.map((val, index) => {
-                const checked = activeFastModeValue === val.id;
-                const activeFastIndex = Math.max(
-                  0,
-                  fastModeOption.values.findIndex((entry) => entry.id === activeFastModeValue),
-                );
-                const isFast = isFastModeValueId(val.id);
-                return (
-                  <button
-                    key={val.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={checked}
-                    tabIndex={index === activeFastIndex ? 0 : -1}
-                    data-option-id={fastModeOption.id}
-                    data-option-value={val.id}
-                    onClick={() => selectOption(fastModeOption.id, val.id)}
-                    onKeyDown={(event) => {
-                      if (handleRadioArrowKey(event, fastModeOption, index)) {
-                        return;
-                      }
-                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                        event.preventDefault();
-                        if (!checked) {
-                          selectOption(fastModeOption.id, val.id);
-                        }
-                        setOpen(false);
-                      }
-                    }}
-                    className={cn(
-                      "inline-flex h-7 items-center gap-1 rounded-sm px-2.5 text-xs font-medium transition-colors",
-                      "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                      checked
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
+            <div className="flex h-12 shrink-0 flex-col justify-center border-b border-border px-3.5">
+              {shownModel !== null ? (
+                <>
+                  <span
+                    title={shownLabel}
+                    className="truncate text-sm font-semibold text-foreground"
                   >
-                    {isFast ? (
-                      <ZapIcon
-                        aria-hidden="true"
-                        className={cn(
-                          "size-3 shrink-0",
-                          checked ? "fill-current text-clay" : "text-muted-foreground",
-                        )}
-                      />
-                    ) : null}
-                    {val.label}
-                  </button>
-                );
-              })}
+                    {shownLabel}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {shownClassified.thinking?.label ?? studioProviderLabels[shownModel.provider]}
+                  </span>
+                </>
+              ) : null}
             </div>
+
+            <div key={shownKey} className="flex min-h-0 flex-1 flex-col overflow-y-auto p-1.5">
+              {shownModel !== null && !shownHasOptions ? (
+                <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                  No options for this model
+                </p>
+              ) : null}
+              {shownClassified.thinking !== null
+                ? renderOptionGroup(shownClassified.thinking)
+                : null}
+              {shownClassified.thinking !== null && shownClassified.secondary.length > 0 ? (
+                <div role="separator" className="my-1.5 h-px shrink-0 bg-border" />
+              ) : null}
+              {shownClassified.secondary.length > 0 ? (
+                <div className="flex flex-col gap-2">
+                  {shownClassified.secondary.map((option) => (
+                    <div key={option.id} className="flex flex-col gap-0.5">
+                      <span className="px-2 pt-0.5 pb-1 text-xs font-medium text-muted-foreground">
+                        {option.label}
+                      </span>
+                      {renderOptionGroup(option)}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            {shownFastMode !== null ? (
+              <div data-studio-fast-mode="" className="shrink-0 border-t border-border p-2">
+                <div
+                  role="radiogroup"
+                  aria-label={shownFastMode.label}
+                  className="flex items-center gap-0.5 rounded-md bg-muted p-0.5"
+                >
+                  {shownFastMode.values.map((val, index) => {
+                    const checked = shownFastModeValue === val.id;
+                    const activeFastIndex = Math.max(
+                      0,
+                      shownFastMode.values.findIndex((entry) => entry.id === shownFastModeValue),
+                    );
+                    return (
+                      <button
+                        key={val.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={checked}
+                        tabIndex={index === activeFastIndex ? 0 : -1}
+                        data-option-id={shownFastMode.id}
+                        data-option-value={val.id}
+                        onClick={() => selectOption(shownFastMode.id, val.id)}
+                        onKeyDown={(event) => {
+                          if (handleRadioArrowKey(event, shownFastMode, index)) {
+                            return;
+                          }
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            if (!checked || !shownIsCurrent) {
+                              selectOption(shownFastMode.id, val.id);
+                            }
+                            setOpen(false);
+                          }
+                        }}
+                        className={cn(
+                          "flex h-7 flex-1 items-center justify-center rounded-sm px-2.5 text-xs font-medium transition-colors",
+                          "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                          checked
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {val.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
           </div>
-        ) : null}
+        </Tabs>
       </PopoverContent>
     </Popover>
   );

@@ -607,6 +607,12 @@ export interface CodexModelCatalog {
   readonly fastServiceTierWireByModel: ReadonlyMap<string, string>;
 }
 
+/**
+ * Codex's open-ended mode, which keeps a turn open and sleeps between checks.
+ * Not offered until Studio can show and steer such a turn (issue #585).
+ */
+const codexPersistentEffort = "persistent";
+
 /** Parses `model/list` JSON-RPC results from `codex app-server`, preserving raw wire effort names and speed tiers. */
 export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog => {
   const list = Array.isArray(rawResult)
@@ -637,7 +643,9 @@ export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog =>
     }
     const label = sanitizeModelText(entry.displayName, 200) ?? id;
     const description = sanitizeModelText(entry.description, 300);
-    const rawEfforts = extractRawEffortStrings(entry.supportedReasoningEfforts);
+    const rawEfforts = extractRawEffortStrings(entry.supportedReasoningEfforts)?.filter(
+      (effort) => effort !== codexPersistentEffort,
+    );
     if (rawEfforts !== undefined && !rawWireEffortsByModel.has(id)) {
       rawWireEffortsByModel.set(id, rawEfforts);
     }

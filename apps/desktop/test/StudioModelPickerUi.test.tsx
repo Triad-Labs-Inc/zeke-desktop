@@ -14,6 +14,7 @@ import { StudioComposer } from "../src/renderer/components/studio/studio-compose
 import { StudioModelPicker } from "../src/renderer/components/studio/studio-model-picker.tsx";
 import {
   buildRunTarget,
+  readLastModels,
   readStickyModelOptions,
   studioModelKey,
 } from "../src/renderer/lib/studioModels.ts";
@@ -255,7 +256,7 @@ const mountComposerWithRichCaps = async (
 };
 
 describe("StudioModelPicker 3-column UI & native options", () => {
-  it("renders native 3-column options (all thinking levels, secondary options), hides right column when none, and shows conditional Fast footer ONLY for eligible models", async () => {
+  it("renders native 3-column options (all thinking levels, secondary options), says so when a model has none, and shows Standard | Fast ONLY for eligible models", async () => {
     const user = userEvent.setup();
     await mountComposerWithRichCaps();
 
@@ -294,11 +295,11 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     ]);
     expect(within(reasoningGroup).getByText("Default")).toBeTruthy();
 
-    // Conditional bottom footer renders Standard | Fast for GPT-5.4.
-    const fastFooter = picker.querySelector<HTMLElement>("[data-studio-fast-mode-footer]");
-    expect(fastFooter).not.toBeNull();
-    expect(within(fastFooter!).getByRole("radio", { name: "Standard" })).toBeTruthy();
-    const fastButton = within(fastFooter!).getByRole("radio", { name: "Fast" });
+    // Standard | Fast sits under the levels for GPT-5.4.
+    const fastMode = picker.querySelector<HTMLElement>("[data-studio-fast-mode]");
+    expect(fastMode).not.toBeNull();
+    expect(within(fastMode!).getByRole("radio", { name: "Standard" })).toBeTruthy();
+    const fastButton = within(fastMode!).getByRole("radio", { name: "Fast" });
     expect(fastButton).toBeTruthy();
 
     // Click Extra High and Fast — picker stays open and trigger updates to show Extra High + Fast.
@@ -313,7 +314,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     await user.click(showMore);
     expect(within(picker).getByRole("button", { name: /^GPT-4\.1 Mini/ })).toBeTruthy();
 
-    // Switch to Pi tab and click Pi Sonnet 4.6 -> picker STAYS OPEN, shows all 6 Thinking Levels + Verbosity secondary option, and NO Fast footer!
+    // Switch to Pi tab and click Pi Sonnet 4.6 -> picker STAYS OPEN, shows all 6 Thinking Levels + Verbosity secondary option, and NO Fast mode!
     await user.click(within(picker).getByRole("tab", { name: /^Pi\b/ }));
     await user.click(within(picker).getByRole("button", { name: /^Pi Sonnet 4\.6/ }));
 
@@ -329,21 +330,23 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       thinking_level: "medium",
       verbosity: "detailed",
     });
-    expect(picker.querySelector("[data-studio-fast-mode-footer]")).toBeNull();
+    expect(picker.querySelector("[data-studio-fast-mode]")).toBeNull();
 
-    // Switch to Antigravity -> Gemini 3.1 Pro (Thinking Level, NO Fast footer).
+    // Switch to Antigravity -> Gemini 3.1 Pro (Thinking Level, NO Fast mode).
     await user.click(within(picker).getByRole("tab", { name: /^Antigravity\b/ }));
     await user.click(within(picker).getByRole("button", { name: /^Gemini 3\.1 Pro/ }));
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(picker.querySelector("[data-studio-model-options]")).not.toBeNull();
-    expect(picker.querySelector("[data-studio-fast-mode-footer]")).toBeNull();
+    expect(picker.querySelector("[data-studio-fast-mode]")).toBeNull();
     expect(trigger.getAttribute("data-fast-mode")).toBe("false");
 
-    // Click Gemini 3 Flash (declares no options at all) -> right column AND footer both hidden cleanly!
+    // Click Gemini 3 Flash (declares no options at all) -> the column stays, and says there are none.
     await user.click(within(picker).getByRole("button", { name: /^Gemini 3 Flash/ }));
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(picker.querySelector("[data-studio-model-options]")).toBeNull();
-    expect(picker.querySelector("[data-studio-fast-mode-footer]")).toBeNull();
+    const emptyOptions = picker.querySelector<HTMLElement>("[data-studio-model-options]");
+    expect(emptyOptions?.textContent).toContain("Gemini 3 Flash");
+    expect(emptyOptions?.textContent).toContain("No options for this model");
+    expect(picker.querySelector("[data-studio-fast-mode]")).toBeNull();
     expect(trigger.textContent).not.toContain("·");
   });
 
@@ -394,6 +397,59 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     await screen.findByRole("dialog");
     await user.click(screen.getByRole("textbox", { name: "Message Studio" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("shows the browsed provider's last-used model without selecting it, and picking an option selects it", async () => {
+    const user = userEvent.setup();
+    await mountComposerWithRichCaps();
+    act(() => {
+      const { actions } = studioStore.getState();
+      actions.setModelSelection("antigravity", "gemini-3-flash");
+      actions.setModelSelection("antigravity", "gemini-3.1-pro");
+      actions.setModelOption("thought_level", "high");
+      actions.setModelSelection("claude-code", "claude-opus-4-6");
+    });
+    expect(readLastModels(scopeA)).toEqual({
+      antigravity: "gemini-3.1-pro",
+      "claude-code": "claude-opus-4-6",
+    });
+    expect(readLastModels(scopeB)).toEqual({});
+
+    await user.click(screen.getByRole("button", { name: /Claude Opus 4\.6/ }));
+    const picker = await screen.findByRole("dialog");
+    const column = picker.querySelector<HTMLElement>("[data-studio-model-options]")!;
+    expect(column.textContent).toContain("Claude Opus 4.6");
+
+    // Browsing changes the column, never the selection.
+    await user.click(within(picker).getByRole("tab", { name: /^Antigravity\b/ }));
+    expect(column.textContent).toContain("Gemini 3.1 Pro");
+    expect(within(column).getByRole("radio", { name: "High" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(studioStore.getState().selectedModel).toBe("claude-opus-4-6");
+
+    // A provider never used shows its first model.
+    await user.click(within(picker).getByRole("tab", { name: /^ChatGPT|^Codex/ }));
+    expect(column.textContent).toContain("GPT-5.4");
+    expect(studioStore.getState().selectedModel).toBe("claude-opus-4-6");
+
+    // Even the level already shown as chosen selects the model.
+    await user.click(within(column).getByRole("radio", { name: /^Medium/ }));
+    expect(studioStore.getState()).toMatchObject({
+      selectedProvider: "codex",
+      selectedModel: "gpt-5.4",
+      selectedModelOptions: { reasoning_effort: "medium", service_tier: "standard" },
+    });
+
+    // A search shows what Enter would pick, then whichever result was clicked.
+    const search = within(picker).getByRole("searchbox", { name: "Search models…" });
+    await user.type(search, "claude");
+    expect(column.textContent).toContain("Claude Opus 4.6");
+    await user.click(within(picker).getByRole("button", { name: /^Claude Haiku 4\.5/ }));
+    expect(column.textContent).toContain("Claude Haiku 4.5");
+    await user.click(search);
+    await user.keyboard("{Enter}");
+    expect(studioStore.getState().selectedModel).toBe("claude-haiku-4-5");
   });
 
   it("restores sticky per-(provider, model) options across switches, sends options.extra, restores chat lastTarget cleanly, and clamps permissions", async () => {
@@ -800,7 +856,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     expect(onSelectOption).toHaveBeenCalledWith("reasoning_effort", "high");
     expect(document.activeElement).toBe(radios[3]);
 
-    // Fast mode footer also supports roving tabIndex + ArrowRight.
+    // Fast mode also supports roving tabIndex + ArrowRight.
     const speedGroup = within(picker).getByRole("radiogroup", { name: "Speed" });
     const speedRadios = within(speedGroup).getAllByRole("radio");
     expect(speedRadios.map((radio) => radio.tabIndex)).toEqual([0, -1]);

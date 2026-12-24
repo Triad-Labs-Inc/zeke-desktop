@@ -262,7 +262,6 @@ describe("5-harness native RunnerModelInfo.options discovery & execution", () =>
           { id: "xhigh", label: "Extra High" },
           { id: "max", label: "Max" },
           { id: "ultra", label: "Ultra" },
-          { id: "persistent", label: "Persistent" },
         ],
         default: "medium",
       },
@@ -290,15 +289,30 @@ describe("5-harness native RunnerModelInfo.options discovery & execution", () =>
     const ultraFast = resolveCodexTurnOptions({
       modelId: "gpt-6.3-astra",
       requestedEffort: "high",
-      requestedExtra: { reasoning_effort: "persistent", service_tier: "fast" },
+      requestedExtra: { reasoning_effort: "ultra", service_tier: "fast" },
       modelInfos: catalog.models,
       rawWireEffortsByModel: catalog.rawWireEffortsByModel,
       fastServiceTierWireByModel: catalog.fastServiceTierWireByModel,
     });
-    assert.strictEqual(ultraFast.wireEffort, "persistent");
+    assert.strictEqual(ultraFast.wireEffort, "ultra");
     assert.strictEqual(ultraFast.hasServiceTierOverride, true);
     assert.strictEqual(ultraFast.serviceTier, "priority");
     assert.deepStrictEqual(ultraFast.notes, []);
+
+    // Codex advertises Persistent, but Studio neither offers nor sends it yet.
+    assert.strictEqual(
+      catalog.rawWireEffortsByModel.get("gpt-6.3-astra")?.includes("persistent"),
+      false,
+    );
+    for (const modelInfos of [catalog.models, undefined]) {
+      const persistent = resolveCodexTurnOptions({
+        modelId: "gpt-6.3-astra",
+        requestedEffort: undefined,
+        requestedExtra: { reasoning_effort: "persistent" },
+        modelInfos,
+      });
+      assert.notStrictEqual(persistent.wireEffort, "persistent");
+    }
 
     const resetStandard = resolveCodexTurnOptions({
       modelId: "gpt-6.3-astra",
