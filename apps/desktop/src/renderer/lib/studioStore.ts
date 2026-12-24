@@ -332,12 +332,11 @@ export const createStudioStore = (
       listFileVersions: fileActions.listFileVersions,
     });
 
-    /** Records a pick, and the model it replaces when that one was in use rather than a default. */
+    /** Records a model the person picked or sent to. Opening a chat to read it does not count. */
     const rememberModel = (provider: StudioProvider, model: string): LastModelByProvider => {
       const state = get();
       const next: LastModelByProvider = {
         ...state.lastModels,
-        ...(state.userPickedModel ? { [state.selectedProvider]: state.selectedModel } : {}),
         [provider]: model,
       };
       if (state.scope !== null) {
@@ -537,6 +536,16 @@ export const createStudioStore = (
 
       setModelSelection: (provider, model) => {
         const state = get();
+        if (
+          state.userPickedModel &&
+          state.selectedProvider === provider &&
+          state.selectedModel === model
+        ) {
+          // Picking the current model again keeps its options, which in a
+          // reopened chat can differ from the sticky ones.
+          set({ lastModels: rememberModel(provider, model) });
+          return;
+        }
         handoffPreviewSeq += 1;
         const key = studioModelKey(provider, model);
         const choice = modelsForProvider(provider, state.capabilities).find(
@@ -1006,9 +1015,11 @@ export const createStudioStore = (
         sendInFlight = true;
         // Optimistically clear ONLY the submitted draft and attachments right away so
         // anything added while `createStudioChat`/`startStudioRun` is pending is kept.
+        const lastModels = rememberModel(target.provider, target.model);
         set((prev) => ({
           sending: true,
           actionError: null,
+          lastModels,
           draftsByChat:
             prev.draftsByChat[sourceDraftKey] === ""
               ? prev.draftsByChat

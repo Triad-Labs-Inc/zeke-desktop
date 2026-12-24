@@ -16,6 +16,7 @@ import {
   type KeyboardEvent,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -153,6 +154,7 @@ export function StudioModelPicker({
   >({});
   const mountedRef = useRef(true);
   const refreshInFlightRef = useRef(false);
+  const optionsHeadingId = useId();
   const searchRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const shortcutHint = useShortcutHint(studioModelPickerShortcut);
@@ -378,6 +380,10 @@ export function StudioModelPicker({
     }
     if (searching) {
       setSearchPickKey(studioModelKey(provider, model));
+    }
+    if (shownChoice?.overflow === true && shownChoice.provider === provider) {
+      // The overflow was open to show this model; picking another must not fold it away.
+      setShowOverflowByProvider((prev) => ({ ...prev, [provider]: prev[provider] ?? true }));
     }
     onSelectModel(provider, model);
   };
@@ -662,7 +668,12 @@ export function StudioModelPicker({
               {isDefault ? (
                 <span className="shrink-0 text-xs font-normal text-muted-foreground">Default</span>
               ) : null}
-              {checked ? <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" /> : null}
+              {checked ? (
+                <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+              ) : isDefault ? (
+                // Keeps "Default" in place when the check comes and goes.
+                <span aria-hidden="true" className="size-3.5 shrink-0" />
+              ) : null}
             </button>
           );
         })}
@@ -866,12 +877,15 @@ export function StudioModelPicker({
           {/* Right per-model native options column (~200px) */}
           <div
             data-studio-model-options=""
+            role="group"
+            aria-labelledby={optionsHeadingId}
             className="flex w-[200px] max-w-[44%] shrink-0 flex-col border-l border-border bg-muted/20"
           >
             <div className="flex h-12 shrink-0 flex-col justify-center border-b border-border px-3.5">
               {shownModel !== null ? (
                 <>
                   <span
+                    id={optionsHeadingId}
                     title={shownLabel}
                     className="truncate text-sm font-semibold text-foreground"
                   >

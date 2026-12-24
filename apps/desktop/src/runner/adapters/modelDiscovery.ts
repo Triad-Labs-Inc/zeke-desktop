@@ -11,6 +11,7 @@ import type {
   StudioReasoningEffort,
 } from "@zeke/shared";
 import {
+  codexPersistentEffort,
   formatStudioModelOptionValueLabel,
   isSafeModelOptionToken,
   runnerModelOptionLimits,
@@ -606,12 +607,6 @@ export interface CodexModelCatalog {
   readonly rawWireEffortsByModel: ReadonlyMap<string, ReadonlyArray<string>>;
   readonly fastServiceTierWireByModel: ReadonlyMap<string, string>;
 }
-
-/**
- * Codex's open-ended mode, which keeps a turn open and sleeps between checks.
- * Not offered until Studio can show and steer such a turn (issue #585).
- */
-const codexPersistentEffort = "persistent";
 
 /** Parses `model/list` JSON-RPC results from `codex app-server`, preserving raw wire effort names and speed tiers. */
 export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog => {

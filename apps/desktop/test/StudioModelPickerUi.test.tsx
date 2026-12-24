@@ -418,6 +418,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     await user.click(screen.getByRole("button", { name: /Claude Opus 4\.6/ }));
     const picker = await screen.findByRole("dialog");
     const column = picker.querySelector<HTMLElement>("[data-studio-model-options]")!;
+    expect(within(picker).getByRole("group", { name: "Claude Opus 4.6" })).toBe(column);
     expect(column.textContent).toContain("Claude Opus 4.6");
 
     // Browsing changes the column, never the selection.
@@ -450,6 +451,73 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     await user.click(search);
     await user.keyboard("{Enter}");
     expect(studioStore.getState().selectedModel).toBe("claude-haiku-4-5");
+  });
+
+  it("remembers models that were picked or sent to, not ones from a chat only opened, and keeps a reopened chat's options when its model is picked again", async () => {
+    const user = userEvent.setup();
+    const chat: StudioChat = {
+      chatId: "chat-old",
+      title: "Old thread",
+      titleSource: "auto",
+      projectId: null,
+      codebaseId: null,
+      executionMode: "project_only",
+      worktreePath: null,
+      worktreeBranch: null,
+      status: "active",
+      workDir: "/tmp/studio/chat-old/work",
+      draftText: "",
+      lastTarget: {
+        providerInstanceId: "codex:default",
+        provider: "codex",
+        model: "gpt-5.4",
+        options: {
+          permissionMode: "supervised",
+          extra: { reasoning_effort: "xhigh", service_tier: "standard" },
+        },
+      },
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+    await mountComposerWithRichCaps([chat], {
+      getStudioChatPage: async () => ({
+        ok: true,
+        data: {
+          scope: scopeA,
+          chatId: chat.chatId,
+          chatRevision: 1,
+          chat,
+          messages: [],
+          runs: [],
+          approvals: [],
+          activities: {},
+          handoffReceipts: {},
+        },
+      }),
+    });
+    const { actions } = studioStore.getState();
+    act(() => actions.setModelSelection("codex", "gpt-4.1-mini"));
+    await act(async () => {
+      await actions.selectChat(chat.chatId);
+    });
+    act(() => actions.setModelSelection("codex", "gpt-5.4"));
+    expect(studioStore.getState().selectedModelOptions).toMatchObject({
+      reasoning_effort: "xhigh",
+    });
+
+    act(() => actions.setModelSelection("codex", "gpt-4.1-mini"));
+    await act(async () => {
+      await actions.selectChat(chat.chatId);
+    });
+    act(() => actions.setModelSelection("claude-code", "claude-haiku-4-5"));
+    expect(readLastModels(scopeA).codex).toBe("gpt-4.1-mini");
+
+    await act(async () => {
+      await actions.selectChat(chat.chatId);
+    });
+    await user.type(screen.getByRole("textbox", { name: "Message Studio" }), "Go{Enter}");
+    await waitFor(() => expect(readLastModels(scopeA).codex).toBe("gpt-5.4"));
   });
 
   it("restores sticky per-(provider, model) options across switches, sends options.extra, restores chat lastTarget cleanly, and clamps permissions", async () => {
