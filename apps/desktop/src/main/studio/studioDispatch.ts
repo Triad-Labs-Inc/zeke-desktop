@@ -31,6 +31,7 @@ import {
   type StudioStoreService,
 } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import type { StudioAutoCodebases } from "./studioAutoCodebases.ts";
 import {
   canonicalizeCodebaseFolder,
   codebaseRunNote,
@@ -38,6 +39,7 @@ import {
 } from "./studioCodebases.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import { makeStudioRunCheckout } from "./studioRunCheckout.ts";
+import { cleanupDisposableRunInputs, stageDisposableRunInputs } from "./studioRunInputs.ts";
 import { makeCheckoutLeases, type StudioCheckoutLeases } from "./studioWorktrees.ts";
 import {
   bindPendingAttachmentsToChat,
@@ -99,6 +101,8 @@ export interface StudioDispatchDeps {
   readonly isProviderDisconnected?: (provider: StudioProvider, scope: StudioScope) => boolean;
   /** Serializes `git worktree add/remove` per repository; shared with chat deletion. */
   readonly checkoutLeases?: StudioCheckoutLeases;
+  /** Auto-managed codebases helper for upfront storage guidance and Turn-2 continuity. */
+  readonly autoCodebases?: StudioAutoCodebases;
   /** Tests pass a fixed `git` (or `null` for none); the app looks one up. */
   readonly gitBinary?: string | null;
   /**
@@ -213,6 +217,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     directories,
     projection,
     leases: deps.checkoutLeases ?? makeCheckoutLeases(),
+    ...(deps.autoCodebases !== undefined ? { autoCodebases: deps.autoCodebases } : {}),
     ...(deps.gitBinary !== undefined ? { gitBinary: deps.gitBinary } : {}),
   });
 
@@ -242,6 +247,22 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   const pendingBackgroundFinalizations = new Set<string>();
   const pendingFallbackReceipts = new Map<string, PendingFallbackReceipt>();
+  const runInputsDirs = new Map<string, string>();
+
+  const cleanupRunInputsDir = (runId: string): void => {
+    const dir = runInputsDirs.get(runId);
+    if (dir !== undefined) {
+      runInputsDirs.delete(runId);
+      cleanupDisposableRunInputs(dir);
+    }
+  };
+
+  const cleanupAllRunInputs = (): void => {
+    for (const [runId, dir] of Array.from(runInputsDirs.entries())) {
+      runInputsDirs.delete(runId);
+      cleanupDisposableRunInputs(dir);
+    }
+  };
 
   const onProviderSessionBound = (
     scope: StudioScope,
@@ -284,6 +305,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   const clearPendingFallbackReceipt = (runId: string): void => {
     pendingFallbackReceipts.delete(runId);
+    cleanupRunInputsDir(runId);
   };
 
   const scheduleBackgroundFinalizeRetry = (
@@ -384,9 +406,9 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       return project === undefined || project.archivedAt !== null ? "" : project.instructions;
     }).pipe(Effect.orElseSucceed(() => ""));
 
-  const codebaseStillAt = (dir: string): boolean => {
+  const codebaseStillAt = (scope: StudioScope, dir: string): boolean => {
     try {
-      return canonicalizeCodebaseFolder(dir, directories) === dir;
+      return canonicalizeCodebaseFolder(dir, directories, { allowManagedScope: scope }) === dir;
     } catch {
       return false;
     }
@@ -472,7 +494,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       if (
         inputsDir !== null &&
         entry.worktreeCodebaseId === undefined &&
-        !codebaseStillAt(entry.workDir)
+        !codebaseStillAt(entry.scope, entry.workDir)
       ) {
         // A queued run checks its folder again: it may have moved or been swapped since it queued.
         if (canFinalizeChat(entry)) {
@@ -485,6 +507,21 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           });
         }
         return;
+      }
+
+      // Wait for any in-flight post-run managed-codebase promotion on this general thread before
+      // preparing checkout so queued/rapid Turn 2 never races promotion and sees newly promoted repos.
+      if (inputsDir === null && entry.worktreeCodebaseId === undefined) {
+        if (deps.autoCodebases !== undefined) {
+          yield* deps.autoCodebases.awaitPendingPromotion(entry.scope, entry.chatId);
+        }
+        if (deps.withChatFileLock !== undefined) {
+          yield* deps.withChatFileLock(entry.scope, entry.chatId, Effect.void);
+        }
+        if (shouldAbortStartup(entry)) {
+          yield* finalizeAbortedStartup(entry);
+          return;
+        }
       }
 
       // Where the run works: a worktree is made (and set up) or verified here,
@@ -632,9 +669,58 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         pendingFallbackReceipts.set(entry.runId, pendingFallbackReceipt);
       }
 
+      const protectedRoots = directories.protectedRootsForScope(entry.scope);
+      const stageInputs =
+        inputsDir === null
+          ? null
+          : stageDisposableRunInputs({
+              managedWorkDir: inputsDir,
+              studioRoot: directories.studioRoot,
+              protectedRoots,
+              workDir: checkout.workDir,
+              ...(entry.stagedAttachmentPaths !== undefined
+                ? { requiredRelPaths: entry.stagedAttachmentPaths }
+                : {}),
+              onClaim: (dir) => {
+                runInputsDirs.set(entry.runId, dir);
+              },
+            });
+      const stagedRunInputs =
+        stageInputs === null
+          ? { ok: true as const, dir: null }
+          : yield* deps.withChatFileLock !== undefined
+              ? deps.withChatFileLock(entry.scope, entry.chatId, stageInputs)
+              : stageInputs;
+      if (!stagedRunInputs.ok) {
+        pendingFallbackReceipts.delete(entry.runId);
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(entry.scope, entry.chatId, {
+            runId: entry.runId,
+            status: "failed",
+            errorCode: "storage_error",
+            errorMessage: stagedRunInputs.message,
+          });
+        }
+        return;
+      }
+      const dispatchedInputsDir = stagedRunInputs.dir;
+
+      if (shouldAbortStartup(entry)) {
+        pendingFallbackReceipts.delete(entry.runId);
+        cleanupRunInputsDir(entry.runId);
+        yield* finalizeAbortedStartup(entry);
+        return;
+      }
+      if (isDisconnectedEntry(entry)) {
+        pendingFallbackReceipts.delete(entry.runId);
+        cleanupRunInputsDir(entry.runId);
+        yield* finalizeDisconnectedStartup(entry);
+        return;
+      }
+
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
       const runNotes = [
-        ...(inputsDir === null ? [] : [codebaseRunNote(inputsDir)]),
+        ...(dispatchedInputsDir === null ? [] : [codebaseRunNote(dispatchedInputsDir)]),
         ...(checkout.contextNote === null ? [] : [checkout.contextNote]),
       ];
       const withRunNote = (prompt: string): string =>
@@ -655,10 +741,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
               ? assemblePrompt(dispatchPrompt, true)
               : null,
         workDir: checkout.workDir,
-        protectedRoots: directories.protectedRootsForScope(entry.scope),
+        protectedRoots,
         extraWritableRoots: checkout.extraWritableRoots,
         readOnlyRoots: checkout.readOnlyRoots,
-        inputsDir,
+        inputsDir: dispatchedInputsDir,
         attachments: entry.attachments,
         target: effectiveTarget,
         providerSessionId: reusable?.providerSessionId ?? null,
@@ -670,6 +756,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       if (shouldAbortStartup(entry)) {
         pendingFallbackReceipts.delete(entry.runId);
+        cleanupRunInputsDir(entry.runId);
         if (didDispatch) {
           yield* supervisor.forgetRun(
             entry.runId,
@@ -684,6 +771,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       if (!didDispatch) {
         pendingFallbackReceipts.delete(entry.runId);
+        cleanupRunInputsDir(entry.runId);
         if (canFinalizeChat(entry)) {
           yield* finalizeWithRetry(entry.scope, entry.chatId, {
             runId: entry.runId,
@@ -716,6 +804,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           if (scheduler.isStarting(entry.runId)) {
             deps.onStartupAborted?.(entry.runId);
             pendingFallbackReceipts.delete(entry.runId);
+            cleanupRunInputsDir(entry.runId);
             scheduler.releaseActive(entry.runId);
             yield* pumpScheduler;
           }
@@ -788,8 +877,11 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           : yield* store
               .getProject(scope, chat.projectId)
               .pipe(Effect.orElseSucceed(() => undefined));
+      const projectAvailable =
+        chat.projectId === null ||
+        (activeProject !== undefined && activeProject.archivedAt === null);
       const codebase =
-        chat.codebaseId === null || activeProject === undefined || activeProject.archivedAt !== null
+        chat.codebaseId === null || !projectAvailable
           ? undefined
           : yield* store
               .getCodebase(scope, chat.codebaseId)
@@ -798,6 +890,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         chat,
         codebase,
         guard: directories,
+        scope,
       }).pipe(
         Effect.map((dir) => ({ ok: true as const, dir })),
         Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
@@ -821,6 +914,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       let validatedAttachments = request.attachments;
+      let stagedAttachmentPaths: ReadonlyArray<string> | undefined;
       if (request.attachments !== undefined && request.attachments.length > 0) {
         const staged = yield* validateAndStageRunAttachments({
           store,
@@ -835,7 +929,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           onStoreError,
         });
         if (!staged.ok) return staged;
-        validatedAttachments = staged.data;
+        validatedAttachments = staged.data.attachments;
+        stagedAttachmentPaths = staged.data.stagedWorkRelPaths;
       }
 
       // Provision private managed working directory automatically — zero folder prompt.
@@ -933,6 +1028,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         target: effectiveTarget,
         requestedPermissionMode,
         attachments: validatedAttachments ?? [],
+        ...(stagedAttachmentPaths !== undefined ? { stagedAttachmentPaths } : {}),
         workDir: execution.dir.kind === "codebase" ? execution.dir.dir : workDir,
         inputsDir: execution.dir.kind === "managed" ? null : workDir,
         ...(execution.dir.kind === "worktree"
@@ -1231,12 +1327,15 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       for (const item of prepared.dispatchedToForget) {
         pendingFallbackReceipts.delete(item.runId);
+        cleanupRunInputsDir(item.runId);
       }
       for (const runId of prepared.dispatchingToAwait) {
         pendingFallbackReceipts.delete(runId);
+        cleanupRunInputsDir(runId);
       }
       for (const item of prepared.toFinalize) {
         pendingFallbackReceipts.delete(item.runId);
+        cleanupRunInputsDir(item.runId);
         yield* finalizeWithRetry(item.scope, item.chatId, {
           runId: item.runId,
           status: "cancelled",
@@ -1272,6 +1371,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     recoverRun,
     onProviderSessionBound,
     clearPendingFallbackReceipt,
+    cleanupAllRunInputs,
     pumpScheduler,
     prepareCancelMatchingRuns,
     completeCancelMatchingRuns,

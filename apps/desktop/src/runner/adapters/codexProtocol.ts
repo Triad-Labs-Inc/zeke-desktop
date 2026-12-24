@@ -24,6 +24,7 @@ import {
   canonicalizePathWithMissingTail,
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
+import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import type { AdapterRunInput, HarnessAdapterDescriptor } from "../HarnessAdapter.ts";
 import {
   appendActivityDetailSuffix,
@@ -145,11 +146,17 @@ export const verifiedCodexExtraWritableRoots = (
  *
  * Security invariants:
  * - Never broadens access beyond what the user chose.
- * - Whenever `protectedRoots` are active, EVEN `full_access` stays inside OS-level
- *   `workspace-write` (never `danger-full-access`) with `writableRoots: [canonicalWork]`
- *   and `sandbox_approval: false` / `request_permissions: false` so commands cannot
- *   overwrite `library/`, `imports/`, `studio.sqlite`, sibling chats, or other accounts.
- * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any protected root
+ * - `full_access` maps to `danger-full-access` when no `readOnlyRoots` require
+ *   an OS sandbox boundary: when `protectedRoots` are active, it pairs
+ *   `danger-full-access` with `approvalPolicy: "untrusted"` +
+ *   `approvalsReviewer: "user"` so every mutating command and file change passes
+ *   through Studio's pre-execution gate (`codexRouting.ts`), which auto-accepts
+ *   safe commands/writes in `full_access` while hard-declining `protectedRoots`.
+ *   When `readOnlyRoots` are active, `full_access` keeps `workspace-write` (or
+ *   `read-only` if nested inside `workDir`) with `sandbox_approval: true` and
+ *   `request_permissions: true` so Codex can ask the user to escalate instead of
+ *   failing silently.
+ * - Excludes `$TMPDIR` or `/tmp` from `workspaceWrite` whenever any guarded root
  *   resides inside them.
  */
 export const mapCodexPermissionPolicy = (
@@ -163,26 +170,26 @@ export const mapCodexPermissionPolicy = (
     canonicalWork,
     ...verifiedCodexExtraWritableRoots(canonicalWork, roots, protectedRoots),
   ];
-  // Read-only roots, like protected ones, keep even `full_access` inside the OS sandbox
-  // and exclude `/tmp` / `$TMPDIR` whenever a guarded root lives inside them.
   const guardedRoots = [...protectedRoots, ...(roots.readOnlyRoots ?? [])];
-  const hasProtectedRoots = guardedRoots.some((root) => root.trim().length > 0);
+  const hasProtectedRoots = protectedRoots.some((root) => root.trim().length > 0);
+  const hasReadOnlyRoots = (roots.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
   // Codex's `workspaceWrite` sandbox grants an entire root without a nested `denyWrite`
-  // carve-out. If a read-only root sits strictly inside any writable root (e.g. a nested
-  // codebase), fail closed to `read-only` + `untrusted` so shell commands never bypass it.
-  const hasNestedReadOnlyRoot = (roots.readOnlyRoots ?? []).some((rawRoot) => {
+  // carve-out. If a read-only or protected root sits strictly inside any writable root
+  // (or cannot be canonicalized), fail closed to `read-only` + `untrusted` so shell
+  // commands never bypass it.
+  const hasNestedGuardedRoot = guardedRoots.some((rawRoot) => {
     const trimmed = rawRoot.trim();
     if (trimmed.length === 0) {
       return false;
     }
-    const canonicalReadOnly = canonicalizePathWithMissingTail(path.resolve(trimmed));
-    if (canonicalReadOnly === null) {
-      return false;
+    const canonicalGuarded = canonicalizePathWithMissingTail(path.resolve(trimmed));
+    if (canonicalGuarded === null) {
+      return true;
     }
     return writableRoots.some(
       (writable) =>
-        isWithinDirectoryCaseInsensitive(writable, canonicalReadOnly) &&
-        !isWithinDirectoryCaseInsensitive(canonicalReadOnly, writable),
+        isWithinDirectoryCaseInsensitive(writable, canonicalGuarded) &&
+        !isWithinDirectoryCaseInsensitive(canonicalGuarded, writable),
     );
   });
   const excludeTmpdirEnvVar =
@@ -190,7 +197,7 @@ export const mapCodexPermissionPolicy = (
     hasProtectedRootInsideDir(tmpdir(), guardedRoots);
   const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", guardedRoots);
 
-  if (hasNestedReadOnlyRoot) {
+  if (hasNestedGuardedRoot) {
     return {
       approvalPolicy: "untrusted",
       approvalsReviewer: "user",
@@ -242,18 +249,17 @@ export const mapCodexPermissionPolicy = (
         },
       };
     case "full_access": {
-      const approvalPolicy: CodexApprovalPolicy = {
-        granular: {
-          sandbox_approval: false,
-          rules: false,
-          skill_approval: false,
-          request_permissions: false,
-          mcp_elicitations: true,
-        },
-      };
-      if (hasProtectedRoots) {
+      if (hasReadOnlyRoots) {
         return {
-          approvalPolicy,
+          approvalPolicy: {
+            granular: {
+              sandbox_approval: true,
+              rules: false,
+              skill_approval: false,
+              request_permissions: true,
+              mcp_elicitations: true,
+            },
+          },
           approvalsReviewer: "user",
           sandbox: "workspace-write",
           sandboxPolicy: {
@@ -265,8 +271,28 @@ export const mapCodexPermissionPolicy = (
           },
         };
       }
+      if (hasProtectedRoots) {
+        // Keep `danger-full-access` so real-world workflows run unsandboxed, while
+        // routing mutating commands and file writes through Studio's pre-execution
+        // approval handler (`codexRouting.ts`), which auto-accepts safe operations
+        // in `full_access` and hard-declines `protectedRoots`.
+        return {
+          approvalPolicy: "untrusted",
+          approvalsReviewer: "user",
+          sandbox: "danger-full-access",
+          sandboxPolicy: { type: "dangerFullAccess" },
+        };
+      }
       return {
-        approvalPolicy,
+        approvalPolicy: {
+          granular: {
+            sandbox_approval: false,
+            rules: false,
+            skill_approval: false,
+            request_permissions: false,
+            mcp_elicitations: true,
+          },
+        },
         approvalsReviewer: "user",
         sandbox: "danger-full-access",
         sandboxPolicy: { type: "dangerFullAccess" },
@@ -808,7 +834,7 @@ export const codexDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "npm install -g @openai/codex",
+  installHint: vendorInstallCommands.codex,
   authHint: "codex login",
   supportedPermissionModes: studioProviderPermissionModes.codex,
 };

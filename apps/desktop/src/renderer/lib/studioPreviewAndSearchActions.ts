@@ -154,6 +154,9 @@ export const createStudioPreviewAndSearchActions = (
     | "createPrivateDoc"
     | "importLibraryFiles"
     | "deleteLibraryFile"
+    | "deleteLibraryFiles"
+    | "openFilesDrawer"
+    | "closeFilesDrawer"
     | "takeTitleFocus"
     | "patchDocument"
     | "exportDocumentToDownloads"
@@ -202,9 +205,10 @@ export const createStudioPreviewAndSearchActions = (
       set((prev) => ({
         previewTarget: { fileId, versionNumber: targetVersion },
         previewState: { status: "loading", fileId, versionNumber: targetVersion },
-        // One pane on the right: a file preview replaces the diff viewer or PR panel.
+        // One pane on the right: a file preview replaces the diff viewer, PR panel, or files drawer.
         diffPane: null,
         prPanelChatId: null,
+        filesDrawerChatId: null,
         ...(prev.previewDisclosure !== null &&
         (prev.previewDisclosure.fileId !== fileId ||
           prev.previewDisclosure.versionNumber !== targetVersion)
@@ -1178,6 +1182,87 @@ export const createStudioPreviewAndSearchActions = (
           }
           return false;
         }
+      },
+
+      deleteLibraryFiles: async (fileIds) => {
+        const uniqueIds = Array.from(new Set(fileIds));
+        const api = getApi();
+        const state = get();
+        if (api === undefined || state.scope === null || uniqueIds.length === 0) {
+          return [];
+        }
+        const gen = state.scopeGeneration;
+        const scope = state.scope;
+        set({ busyAction: true, actionError: null });
+        const deletedIds: Array<string> = [];
+        const deletedSet = new Set<string>();
+        const upserts: Array<StudioLibraryFile> = [];
+        let firstError: string | null = null;
+        try {
+          for (const fileId of uniqueIds) {
+            if (get().scopeGeneration !== gen) {
+              return deletedIds;
+            }
+            try {
+              const answer = await api.deleteStudioLibraryFile({ fileId, expectedScope: scope });
+              if (get().scopeGeneration !== gen) {
+                return deletedIds;
+              }
+              if (answer.ok) {
+                deletedIds.push(fileId);
+                deletedSet.add(fileId);
+                upserts.push(answer.data);
+              } else if (firstError === null) {
+                firstError = answer.message;
+              }
+            } catch {
+              if (firstError === null) {
+                firstError = "Some files could not be deleted. Try again.";
+              }
+            }
+          }
+          if (get().scopeGeneration === gen) {
+            set((prev) => ({
+              busyAction: false,
+              libraryFiles: prev.libraryFiles.filter((entry) => !deletedSet.has(entry.fileId)),
+              ...(firstError !== null ? { actionError: firstError } : {}),
+            }));
+            if (upserts.length > 0) {
+              reconcileLibraryUpserts(upserts);
+            }
+          }
+          return deletedIds;
+        } catch {
+          if (get().scopeGeneration === gen) {
+            set({ busyAction: false, actionError: "Could not delete these files. Try again." });
+          }
+          return deletedIds;
+        }
+      },
+
+      openFilesDrawer: (chatId) => {
+        if (get().previewTarget !== null) {
+          previewRequestSeq += 1;
+          loadingLivePreviewTarget = null;
+          set({
+            previewTarget: null,
+            previewState: { status: "idle" },
+            previewDisclosure: null,
+            diffPane: null,
+            prPanelChatId: null,
+            filesDrawerChatId: chatId,
+          });
+          return;
+        }
+        set({
+          diffPane: null,
+          prPanelChatId: null,
+          filesDrawerChatId: chatId,
+        });
+      },
+
+      closeFilesDrawer: () => {
+        set({ filesDrawerChatId: null });
       },
 
       takeTitleFocus: (fileId) => {

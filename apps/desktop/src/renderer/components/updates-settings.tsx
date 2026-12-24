@@ -15,7 +15,7 @@ import type { ReleaseNotesController } from "../lib/useReleaseNotes.ts";
 import type { UpdatesController } from "../lib/useUpdates.ts";
 import { releaseOf, WhatsNew } from "./release-notes.tsx";
 import { RestartToUpdateButton } from "./restart-to-update.tsx";
-import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
+import { SettingsCard, SettingsRow } from "./settings-rows.tsx";
 import { Button } from "./ui/button.tsx";
 import { Progress } from "./ui/progress.tsx";
 import { StatusDot } from "./ui/status-dot.tsx";
@@ -84,7 +84,7 @@ export function UpdatesSettings({
     <div className="flex flex-col gap-6">
       <div aria-live="polite" className="flex flex-col gap-3">
         {unavailable ? (
-          <SettingsCard className="px-5 py-[18px] text-[13px]/[18px] text-muted-foreground">
+          <SettingsCard className="text-detail text-muted-foreground">
             This copy of Zeke does not update itself.
           </SettingsCard>
         ) : (
@@ -96,52 +96,50 @@ export function UpdatesSettings({
           />
         )}
         {problemLine === null ? null : (
-          <p className="text-[13px]/[18px] text-muted-foreground">{problemLine}</p>
+          <p className="text-detail text-muted-foreground">{problemLine}</p>
         )}
-        {showNotice ? <p className="text-[13px]/[18px] text-muted-foreground">{notice}</p> : null}
+        {showNotice ? <p className="text-detail text-muted-foreground">{notice}</p> : null}
       </div>
 
-      <SettingsGroup>
-        <SettingsCard className="gap-0 divide-y py-0">
-          <SettingsRow
-            title="Check for updates"
-            description={
-              view.lastCheckedAt === null
-                ? "Not checked yet"
-                : `Last checked ${relativeTime(view.lastCheckedAt, now)}`
-            }
+      <SettingsCard className="gap-0 divide-y py-0">
+        <SettingsRow
+          title="Check for updates"
+          description={
+            view.lastCheckedAt === null
+              ? "Not checked yet"
+              : `Last checked ${relativeTime(view.lastCheckedAt, now)}`
+          }
+        >
+          <Button
+            variant="outline"
+            pendingAnnouncement="Checking"
+            disabled={checkStartsNothing.includes(view.status)}
+            onClick={() => updates.act(() => window.zeke.checkForUpdates())}
           >
-            <Button
-              variant="outline"
-              pendingAnnouncement="Checking"
-              disabled={checkStartsNothing.includes(view.status)}
-              onClick={() => updates.act(() => window.zeke.checkForUpdates())}
-            >
-              {view.problem === null ? "Check now" : "Try again"}
-            </Button>
-          </SettingsRow>
-          <SettingsRow
-            titleId={automaticTitleId}
-            title="Download updates automatically"
-            description="Zeke checks every hour while it's open and downloads in the background. It never restarts on its own."
-          >
-            <Switch
-              aria-labelledby={automaticTitleId}
-              checked={view.automaticDownloads}
-              disabled={unavailable}
-              onCheckedChange={(on) => {
-                void updates.act(() => window.zeke.setAutomaticDownloads(on));
-              }}
-            />
-          </SettingsRow>
-          <SettingsRow title={buildNameOf(view)}>
-            <Button ref={releaseNotesButton} variant="outline" onClick={onOpenReleaseNotes}>
-              {settingsSubpageLabels["release-notes"]}
-              <ChevronRightIcon aria-hidden="true" className="-mr-1" />
-            </Button>
-          </SettingsRow>
-        </SettingsCard>
-      </SettingsGroup>
+            {view.problem === null ? "Check now" : "Try again"}
+          </Button>
+        </SettingsRow>
+        <SettingsRow
+          titleId={automaticTitleId}
+          title="Download updates automatically"
+          description="Zeke checks every hour while it's open and downloads in the background. It never restarts on its own."
+        >
+          <Switch
+            aria-labelledby={automaticTitleId}
+            checked={view.automaticDownloads}
+            disabled={unavailable}
+            onCheckedChange={(on) => {
+              void updates.act(() => window.zeke.setAutomaticDownloads(on));
+            }}
+          />
+        </SettingsRow>
+        <SettingsRow title={buildNameOf(view)}>
+          <Button ref={releaseNotesButton} variant="outline" onClick={onOpenReleaseNotes}>
+            {settingsSubpageLabels["release-notes"]}
+            <ChevronRightIcon aria-hidden="true" className="-mr-1" />
+          </Button>
+        </SettingsRow>
+      </SettingsCard>
     </div>
   );
 }
@@ -183,7 +181,7 @@ function StatusCard({
 }) {
   const titleId = useId();
   return (
-    <SettingsCard as="section" aria-labelledby={titleId} className="gap-3.5 px-5 py-[18px]">
+    <SettingsCard as="section" aria-labelledby={titleId}>
       <div className="flex items-start gap-4">
         <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
           <div className="flex items-center gap-2">
@@ -195,19 +193,17 @@ function StatusCard({
             ) : (
               <StatusDot variant={dotVariants[marker]} className="size-2" />
             )}
-            <h2 id={titleId} className="text-[15px]/[18px] font-bold">
+            <h2 id={titleId} className="text-sm font-semibold">
               {title}
             </h2>
           </div>
           <p
             aria-live={quietDetail ? "off" : undefined}
-            className="text-[13px]/[18px] text-muted-foreground"
+            className="text-detail text-muted-foreground"
           >
             {detail}
           </p>
-          {note === undefined ? null : (
-            <p className="text-[13px]/[18px] text-muted-foreground">{note}</p>
-          )}
+          {note === undefined ? null : <p className="text-detail text-muted-foreground">{note}</p>}
         </div>
         {action === undefined ? null : <div className="flex shrink-0 items-center">{action}</div>}
       </div>

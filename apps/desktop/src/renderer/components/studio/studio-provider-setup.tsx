@@ -10,9 +10,13 @@ import {
   RefreshCwIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { hasGuidedSetup } from "../../../studio/providerSetup.ts";
+import { hasGuidedInstall, hasGuidedSignIn } from "../../../studio/providerSetup.ts";
 import type { StudioProviderActionKind, StudioProviderActionResult } from "../../../studioIpc.ts";
-import { studioProviderConsumerLabels, studioProviderLabels } from "../../lib/studioModels.ts";
+import {
+  studioProviderConsumerLabels,
+  studioProviderLabels,
+  studioProviderVendors,
+} from "../../lib/studioModels.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -105,8 +109,8 @@ export const useStudioProviderActionRunner = (
 };
 
 /**
- * One-click setup for a provider Studio can install and sign in with, or `null`
- * when there is nothing to set up or Studio can only hand over a command.
+ * One-click install/update (and Google sign-in for Antigravity) for curl-installable
+ * providers, or `null` when there is nothing to run in-app.
  */
 export const useStudioGuidedSetup = (
   provider: StudioProvider,
@@ -115,24 +119,28 @@ export const useStudioGuidedSetup = (
   const state = useStudioStore((s) => s.providerSetup[provider]);
   const actions = useStudioStore((s) => s.actions);
   const phase = state?.phase ?? null;
-  const applies =
-    status === "not_installed" || status === "unsupported_version" || status === "signed_out";
-  if (!hasGuidedSetup(provider) || (!applies && phase === null)) {
+  const canInstall =
+    (status === "not_installed" || status === "unsupported_version") && hasGuidedInstall(provider);
+  const canSignIn = status === "signed_out" && hasGuidedSignIn(provider);
+  if (!canInstall && !canSignIn && phase === null) {
     return null;
   }
   const name = studioProviderConsumerLabels[provider];
+  const harness = studioProviderLabels[provider];
   return {
     phase,
     error: state?.error ?? null,
     startLabel:
-      status === "signed_out"
+      status === "signed_out" && hasGuidedSignIn(provider)
         ? "Sign in with Google"
         : status === "unsupported_version"
           ? `Update ${name}`
-          : `Set up ${name}`,
+          : hasGuidedSignIn(provider)
+            ? `Set up ${name}`
+            : `Install ${harness}`,
     progressLabel:
       phase === "installing"
-        ? `${status === "unsupported_version" ? "Updating" : "Installing"} the Antigravity CLI. This can take a minute.`
+        ? `${status === "unsupported_version" ? "Updating" : "Installing"} ${harness}. This can take a minute.`
         : phase === "signing_in"
           ? "Finish signing in with Google in your browser."
           : null,
@@ -145,27 +153,44 @@ export const useStudioGuidedSetup = (
 
 const guidedRecoveryCopy = (
   kind: "not_installed" | "unsupported_version" | "signed_out",
+  provider: StudioProvider,
   capability: RunnerProviderCapability | undefined,
 ): { readonly heading: string; readonly body: string } => {
+  const name = studioProviderConsumerLabels[provider];
+  const harness = studioProviderLabels[provider];
+  const vendor = studioProviderVendors[provider];
   switch (kind) {
     case "not_installed":
+      if (hasGuidedSignIn(provider)) {
+        return {
+          heading: `Set up ${name}`,
+          body: `Studio runs ${vendor}'s installer for the ${harness} CLI, which also adds it to your shell profile, then opens Google sign-in in your browser. ${name} keeps your sign-in; Zeke never sees it.`,
+        };
+      }
+      if (isStudioByokProvider(provider)) {
+        return {
+          heading: `Install ${harness}`,
+          body: `Studio runs ${harness}'s official installer, which also adds it to your shell profile. After it installs, add an API key or model in Terminal — Zeke never sees your keys.`,
+        };
+      }
       return {
-        heading: "Set up Antigravity",
-        body: "Studio runs Google's installer for the Antigravity CLI, which also adds it to your shell profile, then opens Google sign-in in your browser. Antigravity keeps your sign-in; Zeke never sees it.",
+        heading: `Install ${harness} to use ${name}`,
+        body: `Studio runs ${vendor}'s official installer for ${harness}, which also adds it to your shell profile. After it installs, sign in with your own ${name} account — Zeke never sees your password or tokens.`,
       };
     case "unsupported_version": {
       const found = capability?.version ?? null;
+      const minimum = capability?.minimumVersion ?? "the latest version";
       return {
-        heading: `Update the Antigravity CLI to ${capability?.minimumVersion ?? "the latest version"} or newer`,
-        body: `${found !== null ? `Found version ${found}. ` : ""}Studio runs the CLI's own update for you.`,
+        heading: `Update ${name} to ${minimum} or newer`,
+        body: `${found !== null ? `Found version ${found}. ` : ""}Studio runs ${harness}'s official update for you.`,
       };
     }
     case "signed_out":
       break;
   }
   return {
-    heading: "Sign in to Antigravity",
-    body: "Google sign-in opens in your browser. Antigravity keeps your sign-in; Zeke never stores your password or tokens.",
+    heading: `Sign in to ${name}`,
+    body: `Google sign-in opens in your browser. ${name} keeps your sign-in; Zeke never stores your password or tokens.`,
   };
 };
 
@@ -252,21 +277,27 @@ export function StudioProviderSetupCard({
   }
 
   const name = studioProviderConsumerLabels[provider];
-  const { heading, body } =
+  const useGuidedCopy =
     guided !== null &&
-    (kind === "not_installed" || kind === "unsupported_version" || kind === "signed_out")
-      ? guidedRecoveryCopy(kind, capability)
-      : recoveryCopy(kind, provider, capability);
+    (kind === "not_installed" ||
+      kind === "unsupported_version" ||
+      (kind === "signed_out" && hasGuidedSignIn(provider)));
+  const { heading, body } = useGuidedCopy
+    ? guidedRecoveryCopy(kind, provider, capability)
+    : recoveryCopy(kind, provider, capability);
   const needsInstall = kind === "not_installed" || kind === "unsupported_version";
-  // Google's installer stops when `agy` exists, so an outdated one gets no install command.
+  // Google's installer stops when `agy` exists, so an outdated Antigravity gets no install command.
   const terminalCommand = needsInstall
-    ? guided !== null && kind === "unsupported_version"
+    ? provider === "antigravity" && kind === "unsupported_version"
       ? null
       : (capability?.installCommand ?? null)
     : kind === "signed_out"
       ? (capability?.authCommand ?? null)
       : null;
   const copyAction: StudioProviderActionKind = needsInstall ? "copy_install" : "copy_login";
+  const showTerminalDisclosure =
+    terminalCommand !== null &&
+    (needsInstall || (kind === "signed_out" && hasGuidedSignIn(provider)));
 
   return (
     <section
@@ -274,7 +305,7 @@ export function StudioProviderSetupCard({
       aria-busy={kind === "probing" || busy || undefined}
       data-recovery-kind={kind}
       className={cn(
-        "mx-auto flex w-full flex-col gap-3 rounded-xl border border-border bg-card text-[13px]/5",
+        "mx-auto flex w-full flex-col gap-3 rounded-xl border border-border bg-card text-detail",
         compact ? "p-3" : "max-w-3xl p-4",
       )}
     >
@@ -301,12 +332,11 @@ export function StudioProviderSetupCard({
           {kind === "disconnected" ? (
             <Button
               type="button"
-              size="md"
+              size="sm"
               disabled={busy}
               onClick={() => {
                 void run("connect");
               }}
-              className="gap-1.5"
             >
               <PlugIcon aria-hidden="true" className="size-3.5" />
               Connect {name}
@@ -314,7 +344,7 @@ export function StudioProviderSetupCard({
           ) : null}
 
           {guided !== null && guided.phase === null ? (
-            <Button type="button" size="md" onClick={guided.start}>
+            <Button type="button" size="sm" onClick={guided.start}>
               {guided.startLabel}
             </Button>
           ) : null}
@@ -325,7 +355,7 @@ export function StudioProviderSetupCard({
                 <Loader2Icon aria-hidden="true" className="size-3.5 animate-spin" />
                 {guided.progressLabel}
               </span>
-              <Button type="button" variant="outline" size="md" onClick={guided.cancel}>
+              <Button type="button" variant="outline" size="sm" onClick={guided.cancel}>
                 Cancel
               </Button>
             </>
@@ -334,11 +364,10 @@ export function StudioProviderSetupCard({
           {needsInstall && guided === null ? (
             <Button
               type="button"
-              size="md"
+              size="sm"
               onClick={() => {
                 void run("open_install_url");
               }}
-              className="gap-1.5"
             >
               <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
               Open download page
@@ -348,11 +377,10 @@ export function StudioProviderSetupCard({
           {kind === "signed_out" && guided === null ? (
             <Button
               type="button"
-              size="md"
+              size="sm"
               onClick={() => {
                 void run("copy_login");
               }}
-              className="gap-1.5"
             >
               {copiedAction === "copy_login" ? (
                 <CheckIcon aria-hidden="true" className="size-3.5" />
@@ -371,12 +399,11 @@ export function StudioProviderSetupCard({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               disabled={busy}
               onClick={() => {
                 void run("recheck");
               }}
-              className="gap-1.5"
             >
               <RefreshCwIcon
                 aria-hidden="true"
@@ -394,23 +421,23 @@ export function StudioProviderSetupCard({
         </p>
       ) : null}
 
-      {(needsInstall || guided !== null) && terminalCommand !== null ? (
+      {showTerminalDisclosure ? (
         <Collapsible>
           <CollapsibleTrigger variant="disclosure">
             <ChevronRightIcon aria-hidden="true" />
             Prefer Terminal?
           </CollapsibleTrigger>
           <CollapsiblePanel>
-            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[12px]/4 text-foreground">
+            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
               <span className="min-w-0 flex-1 truncate">{terminalCommand}</span>
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 onClick={() => {
                   void run(copyAction);
                 }}
-                className="h-6 shrink-0 gap-1 px-2 text-[12px]"
+                className="shrink-0 gap-1"
               >
                 {copiedAction === copyAction ? (
                   <CheckIcon aria-hidden="true" className="size-3" />
@@ -429,7 +456,7 @@ export function StudioProviderSetupCard({
       ) : null}
 
       {kind === "signed_out" && guided === null && terminalCommand !== null ? (
-        <p className="text-[12px]/4 text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {isStudioByokProvider(provider)
             ? "Paste it in Terminal and add a key or model there. Studio notices when you come back."
             : "Paste it in Terminal and finish signing in in your browser. Studio notices when you come back."}

@@ -117,7 +117,7 @@ export function SlideLayoutItems({
 }
 
 /** The menu's look for the layouts, as the design's picker. */
-export const slideLayoutMenuClassName = "w-[452px] rounded-[10px] p-3";
+export const slideLayoutMenuClassName = "w-[452px] rounded-lg p-3";
 
 /**
  * The toolbar's Layout menu: gives the current slide a layout, adding the

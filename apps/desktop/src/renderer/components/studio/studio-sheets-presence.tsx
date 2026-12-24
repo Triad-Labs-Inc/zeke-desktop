@@ -1,4 +1,4 @@
-import { docPresenceDarkTintPercent } from "@zeke/shared/docPresence";
+import { docPresenceDarkTintPercent, docPresenceFlagColor } from "@zeke/shared/docPresence";
 import type { CSSProperties } from "react";
 import type { CellPresenceMark, SheetPresencePerson } from "../../lib/sheetsPresence.ts";
 
@@ -40,8 +40,11 @@ export function SheetCellPresence({ marks }: { marks: ReadonlyArray<CellPresence
         {mark.tag ? (
           <span
             data-testid="sheet-presence-tag"
-            className="pointer-events-none absolute top-0 z-10 rounded-tr-[4px] rounded-b-[4px] px-1.5 py-px text-[11px]/4 font-semibold whitespace-nowrap text-white"
-            style={{ left: `calc(100% - ${frameWidth}px)`, backgroundColor: strong }}
+            className="pointer-events-none absolute top-0 z-10 rounded-tr-[4px] rounded-b-[4px] px-1.5 py-px text-xs font-semibold whitespace-nowrap text-white"
+            style={{
+              left: `calc(100% - ${frameWidth}px)`,
+              backgroundColor: docPresenceFlagColor(mark.collaborator.color),
+            }}
           >
             {mark.typing === null ? mark.collaborator.name : `${mark.collaborator.name} · typing`}
           </span>
@@ -77,7 +80,7 @@ export function columnPresenceStyle(color: {
 
 /** The classes that use {@link columnPresenceStyle}'s colours. */
 export const columnPresenceClassName =
-  "bg-(--presence-tint) text-(--presence-strong) dark:bg-(--presence-dark-tint)";
+  "bg-(--presence-tint) text-foreground dark:bg-(--presence-dark-tint)";
 
 /** "Priya Raman is on this sheet", "Priya Raman and Jonah Okafor are on this sheet", … */
 export const sheetTabPresenceLabel = (people: ReadonlyArray<SheetPresencePerson>): string => {

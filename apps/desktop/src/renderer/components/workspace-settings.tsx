@@ -143,7 +143,7 @@ export function WorkspaceSettings({
         />
       )}
       <SettingsGroup label="Danger zone">
-        <SettingsCard className="mt-2 gap-0 border-destructive/25 py-0">
+        <SettingsCard className="gap-0 border-destructive/25 py-0">
           <SettingsRow
             descriptionId={descriptionId}
             title="Delete workspace"
@@ -288,7 +288,7 @@ function WorkspaceIdentityGroup({
 
   return (
     <SettingsGroup label="Workspace">
-      <SettingsCard className="mt-2 gap-0 divide-y py-0">
+      <SettingsCard className="gap-0 divide-y py-0">
         <SettingsRow
           {...(canRename ? { titleId: nameTitleId, descriptionId: nameDescriptionId } : {})}
           title="Workspace name"
@@ -316,7 +316,7 @@ function WorkspaceIdentityGroup({
           ) : (
             <p
               title={workspace.name}
-              className="max-w-56 truncate text-sm/5 font-medium text-foreground"
+              className="max-w-56 truncate text-sm font-medium text-foreground"
             >
               {workspace.name}
             </p>

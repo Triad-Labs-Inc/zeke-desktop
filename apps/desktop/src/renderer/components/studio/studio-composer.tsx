@@ -29,9 +29,10 @@ const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
  * - Narrow Zustand selectors so streaming text deltas do NOT re-render the
  *   composer.
  * - Split model picker (harness rail, favorites, search, reasoning effort) and a
- *   separate four-tier permission pill whose choice sticks for new chats; zero
- *   billing or local-machine controls, and folder pills only in a project with
- *   folders attached (`studio-codebase-picker.tsx`).
+ *   separate four-tier permission pill (non-Full-access choices stick for new
+ *   threads; Full access applies to the current thread only); zero billing or
+ *   local-machine controls, and folder pills only in a project with folders
+ *   attached (`studio-codebase-picker.tsx`).
  * - 500ms post-stop guard prevents accidental sends immediately after Stop.
  * - While a task runs the box stays open: sending queues the message (Main runs
  *   a thread's messages one at a time, in order), and a "Queued next" strip
@@ -253,7 +254,7 @@ export const StudioComposer = memo(function StudioComposer() {
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-xl border bg-card p-3 transition-colors ${
+        className={`mx-auto flex w-full max-w-[720px] flex-col gap-2 rounded-xl border bg-card p-3 transition-colors ${
           dragActive ? "border-foreground/50" : "border-border"
         }`}
       >
@@ -279,7 +280,7 @@ export const StudioComposer = memo(function StudioComposer() {
           }}
           onKeyDown={handleKeyDown}
           placeholder="Ask Studio to research, draft, or build…"
-          className="max-h-60 min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-[14px]/5 text-foreground field-sizing-content placeholder:text-muted-foreground focus:outline-none"
+          className="max-h-60 min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-reading text-foreground field-sizing-content placeholder:text-muted-foreground focus:outline-none"
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -287,13 +288,13 @@ export const StudioComposer = memo(function StudioComposer() {
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label="Attach files"
               disabled={attachmentsDisabled}
               onClick={() => {
                 void actions.pickAttachments();
               }}
-              className="h-7 gap-1 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+              className="gap-1 text-muted-foreground hover:text-foreground"
             >
               <PaperclipIcon aria-hidden="true" className="size-3.5" />
               Attach
@@ -326,25 +327,24 @@ export const StudioComposer = memo(function StudioComposer() {
               <Button
                 type="button"
                 variant="secondary"
-                size="md"
+                size="sm"
                 aria-label="Stop task"
                 onClick={() => {
                   void handleStop();
                 }}
-                className="h-7 gap-1.5 px-2.5 text-[12px]/4"
               >
                 <SquareIcon aria-hidden="true" className="size-3 fill-current" />
                 Stop
               </Button>
               <Button
                 type="button"
-                size="md"
+                size="sm"
                 aria-label="Queue message"
                 disabled={!canSend}
                 onClick={() => {
                   void submit();
                 }}
-                className="h-7 gap-1 px-2.5 text-[12px]/4"
+                className="gap-1"
               >
                 Queue
                 <ArrowUpIcon aria-hidden="true" className="size-3.5" />
@@ -353,13 +353,13 @@ export const StudioComposer = memo(function StudioComposer() {
           ) : (
             <Button
               type="button"
-              size="md"
+              size="sm"
               aria-label="Send message"
               disabled={!canSend}
               onClick={() => {
                 void submit();
               }}
-              className="h-7 gap-1 px-2.5 text-[12px]/4"
+              className="gap-1"
             >
               <ArrowUpIcon aria-hidden="true" className="size-3.5" />
               Send
@@ -401,24 +401,22 @@ function StudioQueuedNextStrip({
   return (
     <section
       aria-label="Queued next"
-      className="mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1 rounded-xl border border-border bg-muted/40 px-3 py-2"
+      className="mx-auto mb-2 flex w-full max-w-[720px] flex-col gap-1 rounded-xl border border-border bg-muted/40 px-3 py-2"
     >
-      <h2 className="text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
-        Queued next
-      </h2>
+      <h2 className="text-xs font-medium text-muted-foreground">Queued next</h2>
       <ol className="flex flex-col gap-0.5">
         {runs.map((run) => {
           const text = textOf(run);
           return (
             <li key={run.runId} className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-[13px]/5 text-foreground">{text}</span>
+              <span className="min-w-0 flex-1 truncate text-detail text-foreground">{text}</span>
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 aria-label={`Cancel queued message: ${text}`}
                 onClick={() => onCancel(run.runId)}
-                className="h-6 shrink-0 gap-1 px-1.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+                className="shrink-0 gap-1 px-1.5 text-muted-foreground hover:text-foreground"
               >
                 <XIcon aria-hidden="true" className="size-3" />
                 Cancel

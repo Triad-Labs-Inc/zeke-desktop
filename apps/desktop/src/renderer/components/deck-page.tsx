@@ -1064,10 +1064,7 @@ function NewerDeckFormat({ store, spaceDeck }: { store: DocSessionStore; spaceDe
   const newer = useSyncExternalStore(spaceDeck.subscribe, spaceDeck.unsupportedFormat);
   if (!newer || sessionSays === true) return null;
   return (
-    <p
-      role="status"
-      className="rounded-md border border-border bg-muted/50 px-4 py-3 text-[13px]/5"
-    >
+    <p role="status" className="rounded-md border border-border bg-muted/50 px-4 py-3 text-detail">
       {docBannerWords("slides").unsupported}
     </p>
   );
@@ -1089,7 +1086,7 @@ function DeckLoading({ title }: { title: string }) {
           <span className="h-2.5 w-[90px] rounded-[3px] bg-muted" />
           <span className="h-7 w-[420px] max-w-full rounded-[4px] bg-muted" />
         </div>
-        <p className="text-[13px]/[18px] text-muted-foreground">Opening {title}…</p>
+        <p className="text-detail text-muted-foreground">Opening {title}…</p>
       </div>
     </div>
   );
@@ -1155,9 +1152,9 @@ function NoSlides({
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}
-      <p className="text-sm/5 text-muted-foreground">This deck has no slides.</p>
+      <p className="text-sm text-muted-foreground">This deck has no slides.</p>
       {canEdit && narrowReadOnly ? (
-        <p className="text-sm/5 text-muted-foreground">Widen the window to edit this deck.</p>
+        <p className="text-sm text-muted-foreground">Widen the window to edit this deck.</p>
       ) : null}
       {editable ? (
         <div className="flex gap-2">

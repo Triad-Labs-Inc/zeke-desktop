@@ -389,9 +389,23 @@ describe("Main-side clamping and the capability cache", () => {
     });
     expect(unsafeGrant).toEqual({ decision: "decline" });
 
-    // 4. Escalated command / network permission request mediates to user approval.
-    const cmd = await router.handleServerRequest({
+    // 4. Escalated command touching a protected root is hard-declined without prompting.
+    const protectedCmd = await router.handleServerRequest({
       id: 4,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread-auto",
+        turnId: "turn-auto",
+        command: `rm -rf "${path.join(libraryDir, "secret.md")}"`,
+        cwd: workDir,
+      },
+    });
+    expect(protectedCmd).toEqual({ decision: "decline" });
+    expect(prompted).toHaveLength(0);
+
+    // 5. Escalated command / network permission request mediates to user approval.
+    const cmd = await router.handleServerRequest({
+      id: 5,
       method: "item/commandExecution/requestApproval",
       params: {
         threadId: "thread-auto",
@@ -403,6 +417,147 @@ describe("Main-side clamping and the capability cache", () => {
     expect(cmd).toEqual({ decision: "decline" });
     expect(prompted.length).toBeGreaterThanOrEqual(1);
     router.unregisterTurn(controller);
+
+    // 6. Nested readOnlyRoot inside workDir: `handleCommandApproval` still mediates benign `ls` in workDir
+    //    instead of silently declining every command because `workDir` encloses the nested readOnlyRoot.
+    const nestedReadOnly = path.join(workDir, "vendor-ro");
+    mkdirSync(nestedReadOnly, { recursive: true });
+    const nestedPrompted: Array<AdapterApprovalRequest> = [];
+    const nestedController: ActiveTurnController = {
+      input: {
+        ...makeAntigravityRunInput({
+          workDir,
+          protectedRoots,
+          target: targetFor("codex", "full_access"),
+          onApproval: async (req) => {
+            nestedPrompted.push(req);
+            return { decision: "approved", decisionNote: null };
+          },
+        }),
+        readOnlyRoots: [nestedReadOnly],
+      },
+      threadId: "thread-nested",
+      cancelController: new AbortController(),
+      isUserCancelled: () => false,
+      fileChangePathsByItemId: new Map(),
+      streamedAgentMessageIds: new Set(),
+      hasUnkeyedAgentDelta: false,
+      turnId: undefined,
+      settle: () => {},
+      settled: false,
+    };
+    const releaseNested = await router.beginTurnStart(
+      "thread-nested",
+      nestedController,
+      nestedController.cancelController.signal,
+    );
+    router.confirmTurnId("thread-nested", nestedController, "turn-nested");
+    releaseNested?.();
+    const nestedLs = await router.handleServerRequest({
+      id: 6,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread-nested",
+        turnId: "turn-nested",
+        command: "ls",
+        cwd: workDir,
+      },
+    });
+    expect(nestedLs).toEqual({ decision: "accept" });
+    expect(nestedPrompted).toHaveLength(1);
+    router.unregisterTurn(nestedController);
+
+    // 7. Codex `full_access` with `protectedRoots` (no `readOnlyRoots`): pre-execution gate auto-accepts
+    //    safe inspectable commands and non-protected writes, hard-declines protectedRoots, and prompts on evasions.
+    const fullPrompted: Array<AdapterApprovalRequest> = [];
+    const fullController: ActiveTurnController = {
+      input: makeAntigravityRunInput({
+        workDir,
+        protectedRoots,
+        target: targetFor("codex", "full_access"),
+        onApproval: async (req) => {
+          fullPrompted.push(req);
+          return { decision: "denied", decisionNote: null };
+        },
+      }),
+      threadId: "thread-full",
+      cancelController: new AbortController(),
+      isUserCancelled: () => false,
+      fileChangePathsByItemId: new Map(),
+      streamedAgentMessageIds: new Set(),
+      hasUnkeyedAgentDelta: false,
+      turnId: undefined,
+      settle: () => {},
+      settled: false,
+    };
+    const releaseFull = await router.beginTurnStart(
+      "thread-full",
+      fullController,
+      fullController.cancelController.signal,
+    );
+    router.confirmTurnId("thread-full", fullController, "turn-full");
+    releaseFull?.();
+
+    const safeCmd = await router.handleServerRequest({
+      id: 7,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread-full",
+        turnId: "turn-full",
+        command: "git clone https://github.com/org/repo.git",
+        cwd: workDir,
+      },
+    });
+    expect(safeCmd).toEqual({ decision: "accept" });
+
+    const protectedFullCmd = await router.handleServerRequest({
+      id: 8,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread-full",
+        turnId: "turn-full",
+        command: `rm -rf "${path.join(libraryDir, "secret.md")}"`,
+        cwd: workDir,
+      },
+    });
+    expect(protectedFullCmd).toEqual({ decision: "decline" });
+
+    const safeWrite = await router.handleServerRequest({
+      id: 9,
+      method: "item/fileChange/requestApproval",
+      params: {
+        threadId: "thread-full",
+        turnId: "turn-full",
+        changes: [{ path: path.join(makeTempDir("zeke-codex-ext-"), "ok.txt") }],
+      },
+    });
+    expect(safeWrite).toEqual({ decision: "accept" });
+
+    const protectedWrite = await router.handleServerRequest({
+      id: 10,
+      method: "item/fileChange/requestApproval",
+      params: {
+        threadId: "thread-full",
+        turnId: "turn-full",
+        changes: [{ path: path.join(libraryDir, "secret.md") }],
+      },
+    });
+    expect(protectedWrite).toEqual({ decision: "decline" });
+    expect(fullPrompted).toHaveLength(0);
+
+    const evasionCmd = await router.handleServerRequest({
+      id: 11,
+      method: "item/commandExecution/requestApproval",
+      params: {
+        threadId: "thread-full",
+        turnId: "turn-full",
+        command: `rm -rf ${path.dirname(libraryDir)}/libr*`,
+        cwd: workDir,
+      },
+    });
+    expect(evasionCmd).toEqual({ decision: "decline" });
+    expect(fullPrompted).toHaveLength(1);
+    router.unregisterTurn(fullController);
   });
 
   it("Main admission and cross-provider handoff clamp unsupported Auto to Allow edits on Claude Code", async () => {

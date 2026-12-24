@@ -327,7 +327,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
             : (event) => onCellContextMenu(event, sheetRow, col)
         }
         className={cn(
-          "relative overflow-hidden border-r border-b border-border/70 px-1.5 text-[12px]/4 select-none",
+          "relative overflow-hidden border-r border-b border-border/70 px-1.5 text-xs select-none",
           isFrozenRow && isFrozenCol
             ? "sticky z-20 bg-card"
             : isFrozenRow
@@ -375,7 +375,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
             onCompositionEnd={(e) => onCellEditorCompositionEnd(e.currentTarget.value)}
             onKeyDown={onCellEditorKeyDown}
             onBlur={onCellEditorBlur}
-            className="h-full w-full bg-background font-mono text-[12px] text-foreground outline-none"
+            className="h-full w-full bg-background font-mono text-xs text-foreground outline-none"
           />
         ) : typing !== null ? (
           <SheetCellTyping value={typing} />
@@ -416,7 +416,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
           scope="row"
           onClick={(event) => onSelectRow(sheetRow, event.shiftKey)}
           className={cn(
-            "sticky left-0 cursor-pointer border-r border-b border-border bg-muted/80 px-1.5 text-center font-mono text-[11px] font-normal text-muted-foreground select-none hover:bg-muted",
+            "sticky left-0 cursor-pointer border-r border-b border-border bg-muted/80 px-1.5 text-center tabular-nums text-xs font-normal text-muted-foreground select-none hover:bg-muted",
             isFrozenRow ? "z-30" : "z-20",
             rowSelected && "bg-primary/15 text-foreground",
           )}
@@ -467,7 +467,7 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
         data-frozen-col={isFrozenCol ? "true" : undefined}
         onClick={(event) => onSelectColumn(col, event.shiftKey)}
         className={cn(
-          "sticky top-0 cursor-pointer border-r border-b border-border bg-muted/80 px-2 text-center font-mono text-[11px] font-medium text-muted-foreground select-none hover:bg-muted",
+          "sticky top-0 cursor-pointer border-r border-b border-border bg-muted/80 px-2 text-center tabular-nums text-xs font-medium text-muted-foreground select-none hover:bg-muted",
           isFrozenCol ? "z-30" : "z-20",
           colSelected && "bg-primary/15 text-foreground",
           someoneHere !== undefined && columnPresenceClassName,

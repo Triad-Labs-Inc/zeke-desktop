@@ -26,22 +26,22 @@ import {
 
 /**
  * The rows of the Docs sidebar, from the "Docs workspace" boards: 30 high
- * with 1 between them, 14 on 20 at 500, a 12 chevron and a 15 icon 6
+ * with 1 between them, 14 on 20, a 12 chevron and a 15 icon 6
  * apart. A doc row starts 26 in, so its icon lines up under a folder's or
  * a channel's. The board's greys map onto the sidebar's tokens; the open
  * doc takes the sidebar's selection colour, as a channel does in Home.
  */
 const docRowClass = cn(
-  "flex h-[30px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-sm/5 font-medium text-sidebar-foreground",
+  "flex h-[30px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 text-left text-sm font-normal text-sidebar-foreground",
   "hover:not-aria-[current=page]:bg-accent group-hover/row:not-aria-[current=page]:bg-accent",
   "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-  "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold",
+  "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
   "[&_svg]:shrink-0 [&_svg]:text-muted-foreground aria-[current=page]:[&_svg]:text-sidebar-foreground",
 );
 
 /** The row's ⋯, shown on hover or focus, over the row's right end. */
 const rowMenuButtonClass = cn(
-  "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-muted-foreground [&_svg]:size-3.5",
+  "absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground",
   "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100",
 );
 
@@ -77,7 +77,7 @@ export function RowMenu({
           <Button
             ref={afterMenu.trigger}
             variant="ghost"
-            size="icon"
+            size="icon-xs"
             aria-label={label}
             className={className ?? rowMenuButtonClass}
           />
@@ -302,7 +302,7 @@ export function DocRow({
               data-unsent-dot=""
               title="Not synced yet"
               className={cn(
-                "size-1.5 shrink-0 rounded-full bg-muted-foreground/60",
+                "size-1.5 shrink-0 rounded-full bg-muted-foreground",
                 menu !== null && "group-focus-within/row:opacity-0 group-hover/row:opacity-0",
               )}
             />
@@ -364,7 +364,7 @@ export function MoreRow({ count, onShow }: { count: number; onShow: () => void }
         type="button"
         onClick={onShow}
         className={cn(
-          "flex h-7 w-full items-center rounded-sm pr-2 pl-[26px] text-left text-[13px]/5 text-muted-foreground",
+          "flex h-7 w-full items-center rounded-sm pr-2 pl-[26px] text-left text-detail text-muted-foreground",
           "hover:bg-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         )}
       >

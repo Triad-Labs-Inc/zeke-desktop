@@ -5,9 +5,11 @@ import type {
   StudioScope,
 } from "@zeke/shared";
 import { Effect } from "effect";
+import { isWithinDirectoryCaseInsensitive } from "../../studio/pathContainment.ts";
 import type { StudioPatch } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
+import type { StudioAutoCodebases } from "./studioAutoCodebases.ts";
 import { resolveGitBinary } from "./studioCodebases.ts";
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
 import type { QueuedRunEntry } from "./studioScheduler.ts";
@@ -53,9 +55,14 @@ export interface StudioRunCheckoutDeps {
   readonly directories: StudioDirectoriesService;
   readonly projection: StudioProjection;
   readonly leases: StudioCheckoutLeases;
+  /** Auto-managed codebases helper for upfront storage guidance and Turn-2 continuity. */
+  readonly autoCodebases?: StudioAutoCodebases;
   /** Tests pass a fixed `git` (or `null` for none); the app looks one up. */
   readonly gitBinary?: string | null;
 }
+
+const pathsOverlap = (a: string, b: string): boolean =>
+  isWithinDirectoryCaseInsensitive(a, b) || isWithinDirectoryCaseInsensitive(b, a);
 
 type CheckoutFailure = Extract<PreparedRunCheckout, { readonly ok: false }>;
 
@@ -173,7 +180,11 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       yield* projection.emitScopePatches(scope, [patch]);
     });
 
-  /** Codebases of the chat's (active) project, in attach order; `[]` when unreadable. */
+  /**
+   * Codebases of the chat's (active) project, in attach order; `[]` when the
+   * chat is Personal (`projectId === null`) or unreadable so unrelated Personal
+   * threads never receive every Personal repo as context.
+   */
   const projectCodebases = (
     scope: StudioScope,
     chat: StudioChat,
@@ -391,6 +402,27 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       const readable = codebases.filter((codebase) => codebase.codebaseId !== activeId);
 
       if (entry.worktreeCodebaseId === undefined) {
+        if (!worksInCodebase && deps.autoCodebases !== undefined) {
+          const autoPrep = yield* deps.autoCodebases.prepareBeforeRun(entry.scope, chat);
+          const threadOwnedIds = new Set(autoPrep.threadCodebases.map((cb) => cb.codebaseId));
+          const remainingReadable = readable.filter((cb) => !threadOwnedIds.has(cb.codebaseId));
+          const readOnlyRoots = remainingReadable.map((codebase) => codebase.rootPath);
+          const extraWritableRoots = autoPrep.threadCodebases
+            .map((cb) => cb.rootPath)
+            .filter((rootPath) => !readOnlyRoots.some((ro) => pathsOverlap(rootPath, ro)));
+          const projectNote = projectCodebasesNote(remainingReadable);
+          const allNotes = [
+            ...(projectNote === null ? [] : [projectNote]),
+            ...autoPrep.contextNotes,
+          ];
+          return {
+            ok: true as const,
+            workDir: entry.workDir,
+            extraWritableRoots,
+            readOnlyRoots,
+            contextNote: allNotes.length === 0 ? null : allNotes.join("\n\n"),
+          };
+        }
         return {
           ok: true as const,
           workDir: entry.workDir,
@@ -400,11 +432,16 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         };
       }
 
-      const codebase = codebases.find(
-        (candidate) => candidate.codebaseId === entry.worktreeCodebaseId,
-      );
+      const codebase =
+        codebases.find((candidate) => candidate.codebaseId === entry.worktreeCodebaseId) ??
+        (chat.projectId === null
+          ? yield* store
+              .getCodebase(entry.scope, entry.worktreeCodebaseId)
+              .pipe(Effect.orElseSucceed(() => undefined))
+          : undefined);
       if (
         codebase === undefined ||
+        codebase.projectId !== chat.projectId ||
         chat.codebaseId !== codebase.codebaseId ||
         chat.executionMode !== "worktree" ||
         !codebase.isGitRepo

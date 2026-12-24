@@ -117,7 +117,7 @@ function StudioStepList({
     <ul
       id={id}
       data-studio-step-list=""
-      className="flex max-h-56 flex-col gap-1.5 overflow-y-auto py-1 text-[12px]/4"
+      className="flex max-h-56 flex-col gap-1.5 overflow-y-auto py-1 text-xs"
     >
       {items.map((item) => {
         const state = stepStateOf(item, run);
@@ -152,11 +152,11 @@ function StudioStepList({
                 {studioHumanizeActivityTitle(item.title)}
               </span>
               {state === "running" ? (
-                <span className="shrink-0 rounded-xs border border-border px-1 font-mono text-[10px]/4 text-clay">
+                <span className="shrink-0 rounded-xs border border-border px-1 tabular-nums text-xs text-mention">
                   live
                 </span>
               ) : durationMs !== null ? (
-                <span className="shrink-0 font-mono text-[11px]/4 text-muted-foreground/80">
+                <span className="shrink-0 tabular-nums text-xs text-muted-foreground">
                   {formatStudioDuration(durationMs)}
                 </span>
               ) : null}
@@ -164,7 +164,7 @@ function StudioStepList({
             {detail !== null ? (
               <pre
                 data-studio-activity-detail="true"
-                className="max-h-24 overflow-y-auto pl-5 font-mono text-[11px]/4 wrap-anywhere whitespace-pre-wrap text-muted-foreground"
+                className="max-h-24 overflow-y-auto pl-5 font-mono text-xs wrap-anywhere whitespace-pre-wrap text-muted-foreground"
               >
                 {detail}
               </pre>
@@ -194,7 +194,7 @@ function StepsToggle({
       aria-expanded={open}
       aria-controls={open ? controls : undefined}
       onClick={onToggle}
-      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-background px-2 py-0.5 text-[11.5px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border bg-background px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       {stepCountWords(count)}
       <Chevron aria-hidden="true" className="size-3" />
@@ -228,7 +228,7 @@ export function StudioActiveBurstCard({
       data-studio-active-burst=""
       className="flex min-w-0 flex-col gap-1 rounded-xl border border-border bg-sidebar px-3 py-2"
     >
-      <div className="flex min-w-0 items-center gap-2 text-[12.5px]/5">
+      <div className="flex min-w-0 items-center gap-2 text-detail">
         <StudioClayScanner />
         <span
           role="status"
@@ -240,10 +240,7 @@ export function StudioActiveBurstCard({
         <span aria-hidden="true" className="shrink-0 text-muted-foreground">
           ·
         </span>
-        <StudioElapsedTimer
-          sinceMs={sinceMs}
-          className="shrink-0 text-[11.5px] text-muted-foreground"
-        />
+        <StudioElapsedTimer sinceMs={sinceMs} className="shrink-0 text-xs text-muted-foreground" />
         {items.length > 0 ? (
           <span className="ml-auto flex shrink-0 pl-2">
             <StepsToggle
@@ -260,7 +257,7 @@ export function StudioActiveBurstCard({
       ) : liveDetail !== null ? (
         <p
           data-studio-live-activity-detail="true"
-          className="line-clamp-1 truncate font-mono text-[11px]/4 text-muted-foreground"
+          className="line-clamp-1 truncate font-mono text-xs text-muted-foreground"
         >
           {liveDetail}
         </p>
@@ -319,7 +316,7 @@ export function StudioBurstReceipt({
       className={cn(
         "size-3.5 shrink-0",
         ending === "failed" && "text-destructive",
-        ending === "running" && "text-clay",
+        ending === "running" && "text-mention",
       )}
     />
   );
@@ -328,7 +325,7 @@ export function StudioBurstReceipt({
     return (
       <p
         data-studio-burst-receipt=""
-        className="flex min-w-0 items-center gap-1.5 text-[12px]/4 text-muted-foreground"
+        className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
       >
         {icon}
         <span className="min-w-0 truncate">{label}</span>
@@ -344,7 +341,7 @@ export function StudioBurstReceipt({
         aria-expanded={open}
         aria-controls={open ? listId : undefined}
         onClick={() => setOpen((value) => !value)}
-        className="inline-flex max-w-full min-w-0 items-center gap-1.5 self-start rounded-xs text-[12px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        className="inline-flex max-w-full min-w-0 items-center gap-1.5 self-start rounded-xs text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         {icon}
         <span className="min-w-0 truncate">{label}</span>
@@ -389,7 +386,7 @@ export function StudioRunFailure({ run }: { readonly run: StudioRun }) {
   return (
     <div
       role="alert"
-      className="flex items-start gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-[13px]/5 text-foreground"
+      className="flex items-start gap-2 rounded-lg border border-border bg-card px-3.5 py-2.5 text-detail text-foreground"
     >
       <XCircleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-destructive" />
       <p className="min-w-0 flex-1 wrap-anywhere">
@@ -412,11 +409,9 @@ export function StudioPlanCard({ run }: { readonly run: StudioRun }) {
   return (
     <section
       aria-label="Plan"
-      className="rounded-lg border border-border bg-card px-3.5 py-2.5 text-[13px]/5"
+      className="rounded-lg border border-border bg-card px-3.5 py-2.5 text-detail"
     >
-      <h2 className="mb-1.5 text-[11px]/4 font-medium tracking-[0.04em] text-muted-foreground uppercase">
-        Plan
-      </h2>
+      <h2 className="mb-1.5 text-xs font-medium text-muted-foreground">Plan</h2>
       <ul className="flex flex-col gap-1.5">
         {plan.steps.map((step) => {
           const stepStatusLabel =

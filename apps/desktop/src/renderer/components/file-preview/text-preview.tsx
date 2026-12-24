@@ -111,14 +111,14 @@ export function TextPreview({
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-background">
         {csvData.truncated ? (
-          <div className="border-b border-border bg-muted/40 px-3 py-1.5 text-[12px]/4 text-muted-foreground">
+          <div className="border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
             Showing first {maxCsvRows.toLocaleString()} rows. Use Open in app for the complete file.
           </div>
         ) : null}
-        <table className="w-full border-collapse text-left text-[12px]/5">
+        <table className="w-full border-collapse text-left text-xs">
           <thead className="sticky top-0 z-10 bg-muted/70">
             <tr>
-              <th className="w-10 border-r border-b border-border px-2 py-1.5 text-right font-mono text-[11px] font-normal text-muted-foreground">
+              <th className="w-10 border-r border-b border-border px-2 py-1.5 text-right tabular-nums text-xs font-normal text-muted-foreground">
                 #
               </th>
               {Array.from({ length: colCount }, (_unused, idx) => (
@@ -134,7 +134,7 @@ export function TextPreview({
           <tbody>
             {bodyRows.map((row, rowIdx) => (
               <tr key={rowIdx} className="hover:bg-muted/20">
-                <td className="border-r border-b border-border/60 bg-muted/20 px-2 py-1 text-right font-mono text-[11px] text-muted-foreground">
+                <td className="border-r border-b border-border/60 bg-muted/20 px-2 py-1 text-right tabular-nums text-xs text-muted-foreground">
                   {rowIdx + 2}
                 </td>
                 {Array.from({ length: colCount }, (_unused, colIdx) => (
@@ -158,7 +158,7 @@ export function TextPreview({
     return (
       <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
         <article className="mx-auto max-w-2xl">
-          <MarkdownContent text={decoded} className="text-[13.5px]/6" />
+          <MarkdownContent text={decoded} className="text-sm" />
         </article>
       </div>
     );
@@ -166,7 +166,7 @@ export function TextPreview({
 
   return (
     <div className="min-h-0 flex-1 overflow-auto bg-background p-4">
-      <pre className="font-mono text-[12px]/5 whitespace-pre text-foreground">{decoded}</pre>
+      <pre className="font-mono text-xs/5 whitespace-pre text-foreground">{decoded}</pre>
     </div>
   );
 }

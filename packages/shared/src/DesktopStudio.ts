@@ -9,6 +9,7 @@ import {
   studioApprovalStatuses,
   studioChatStatuses,
   studioCodebaseDefaultModes,
+  studioCodebaseOrigins,
   studioCodebaseSetupCommandMaxLength,
   studioExecutionModes,
   studioHandoffReceiptKinds,
@@ -246,6 +247,9 @@ export type StudioExecutionMode = typeof StudioExecutionMode.Type;
 export const StudioCodebaseDefaultMode = Schema.Literals(studioCodebaseDefaultModes);
 export type StudioCodebaseDefaultMode = typeof StudioCodebaseDefaultMode.Type;
 
+export const StudioCodebaseOrigin = Schema.Literals(studioCodebaseOrigins);
+export type StudioCodebaseOrigin = typeof StudioCodebaseOrigin.Type;
+
 export const StudioCodebaseSetupCommand = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(studioCodebaseSetupCommandMaxLength),
@@ -255,20 +259,26 @@ export const StudioCodebaseSetupCommand = Schema.String.check(
 );
 
 /**
- * A folder on this computer attached to a project. Zeke never owns it: it
- * keeps only the path, what Git said about it, and the person's choices.
+ * A folder or Git checkout known to Studio — either attached by the person
+ * (`origin: "attached"`, never touched on disk when detached) or cloned/created
+ * by an agent (`origin: "cloned" | "created"`, removable to OS Trash).
+ * `projectId: null` marks a Personal (unscoped) codebase.
  */
 export const StudioProjectCodebase = Schema.Struct({
   codebaseId: StudioCodebaseId,
-  projectId: StudioProjectId,
+  projectId: Schema.NullOr(StudioProjectId),
   name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255)),
   rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+  origin: Schema.optional(StudioCodebaseOrigin),
   isGitRepo: Schema.Boolean,
+  hasRemote: Schema.optional(Schema.Boolean),
   defaultBranch: Schema.NullOr(Schema.String),
   gitCommonDir: Schema.NullOr(Schema.String),
   defaultMode: StudioCodebaseDefaultMode,
   setupCommand: Schema.NullOr(StudioCodebaseSetupCommand),
   setupApprovedAt: Schema.NullOr(StudioIsoTimestamp),
+  sourceChatId: Schema.optional(Schema.NullOr(StudioChatId)),
+  sourceRunId: Schema.optional(Schema.NullOr(StudioRunId)),
   trustedAt: StudioIsoTimestamp,
   createdAt: StudioIsoTimestamp,
   updatedAt: StudioIsoTimestamp,
@@ -280,6 +290,7 @@ export const StudioPickedCodebaseFolder = Schema.Struct({
   name: Schema.String,
   rootPath: Schema.String,
   isGitRepo: Schema.Boolean,
+  hasRemote: Schema.optional(Schema.Boolean),
   defaultBranch: Schema.NullOr(Schema.String),
   gitCommonDir: Schema.NullOr(Schema.String),
 });
@@ -517,8 +528,24 @@ export const StudioTitleModelSetting = Schema.Union([
 ]);
 export type StudioTitleModelSetting = typeof StudioTitleModelSetting.Type;
 
+export const StudioCodebaseStorageSetting = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("studio") }),
+  Schema.Struct({
+    kind: Schema.Literal("custom"),
+    rootPath: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(4_096),
+      Schema.makeFilter((value) => !value.includes("\0"), { title: "ValidRootPath" }),
+    ),
+  }),
+]);
+export type StudioCodebaseStorageSetting = typeof StudioCodebaseStorageSetting.Type;
+
 /** Studio preferences kept in the scope's own database, on this computer only. */
 export const StudioSettings = Schema.Struct({
   titleModel: StudioTitleModelSetting,
+  codebaseStorage: Schema.optional(StudioCodebaseStorageSetting),
+  autoManageClonedRepos: Schema.optional(Schema.Boolean),
+  autoManageCreatedProjects: Schema.optional(Schema.Boolean),
 });
 export type StudioSettings = typeof StudioSettings.Type;

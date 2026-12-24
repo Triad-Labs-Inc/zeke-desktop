@@ -53,10 +53,8 @@ export function FilePreviewHeader({
     <header className="flex shrink-0 flex-col gap-2 border-b border-border bg-card px-3.5 py-2.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-[13.5px]/5 font-semibold text-foreground">
-            {source.displayName}
-          </h2>
-          <p className="truncate text-[11.5px]/4 text-muted-foreground">
+          <h2 className="truncate text-sm font-semibold text-foreground">{source.displayName}</h2>
+          <p className="truncate text-xs text-muted-foreground">
             <span>{formatFileSize(displaySizeBytes)}</span>
             {shownPath !== undefined ? <span> · {shownPath}</span> : null}
           </p>
@@ -68,10 +66,9 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Close preview"
             onClick={actions.onClose}
-            className="size-7 p-0"
           >
             <XIcon aria-hidden="true" className="size-4" />
           </Button>
@@ -84,25 +81,23 @@ export function FilePreviewHeader({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-xs"
               aria-label="Zoom out"
               disabled={zoom <= minZoom}
               onClick={() => setZoom((z) => clampZoom(z - 0.25))}
-              className="size-5 p-0"
             >
               <MinusIcon aria-hidden="true" className="size-3" />
             </Button>
-            <span className="min-w-9 text-center text-[11px] tabular-nums text-muted-foreground">
+            <span className="min-w-9 text-center text-xs tabular-nums text-muted-foreground">
               {Math.round(zoom * 100)}%
             </span>
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-xs"
               aria-label="Zoom in"
               disabled={zoom >= maxZoom}
               onClick={() => setZoom((z) => clampZoom(z + 0.25))}
-              className="size-5 p-0"
             >
               <PlusIcon aria-hidden="true" className="size-3" />
             </Button>
@@ -113,12 +108,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onOpenExternal?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <ExternalLinkIcon aria-hidden="true" />
             Open in app
@@ -129,12 +124,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onReveal?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <FolderOpenIcon aria-hidden="true" />
             Show in Finder
@@ -145,12 +140,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onSaveCopy?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <DownloadIcon aria-hidden="true" />
             Save copy
@@ -161,12 +156,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onEditAsSheet?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <Table2Icon aria-hidden="true" />
             Edit as Studio Sheet
@@ -177,12 +172,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onStartNewChat?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <MessageSquarePlusIcon aria-hidden="true" />
             New chat
@@ -193,21 +188,19 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             onClick={() => {
               if (source.sourceChat?.status === "active") {
                 actions.onOpenSourceChat?.(source.sourceChat.chatId);
               }
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <MessageSquareIcon aria-hidden="true" />
             Open source chat
           </Button>
         ) : source.sourceChat?.status === "deleted" ? (
-          <span className="px-1.5 text-[11px] text-muted-foreground">
-            Source conversation deleted
-          </span>
+          <span className="px-1.5 text-xs text-muted-foreground">Source conversation deleted</span>
         ) : null}
       </div>
     </header>

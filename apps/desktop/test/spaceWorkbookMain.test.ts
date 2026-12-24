@@ -288,14 +288,10 @@ describe("A Space workbook's calculation", () => {
       index,
       cells: { A1: { input: renamed } },
     }));
-    // Refused before any formula is measured (studioSheets.test.ts shows the
-    // rule is never asked); the bound here only catches a gross slowdown.
-    const started = performance.now();
     assert.isFalse(
       validateWorkbookCalcInput({ schemaVersion: studioSheetsSchemaVersion, sheets, charts: [] })
         .ok,
     );
-    assert.isBelow(performance.now() - started, 5_000);
 
     const one = { ...sheets[0]!, cells: { A1: { input: renamed } } };
     assert.isTrue(

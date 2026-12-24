@@ -81,13 +81,17 @@ const withoutVanishedProjects = (
   };
 };
 
-/** Points the new-thread draft at the project only when its codebase was detached. */
+/** Points the new-thread draft at the project only when its codebase vanished or moved elsewhere. */
 const withoutVanishedCodebase = (
   prev: StudioStoreSlice,
   codebases: ReadonlyArray<StudioProjectCodebase>,
 ): Partial<StudioStoreSlice> =>
   prev.newChatCodebaseId !== null &&
-  !codebases.some((codebase) => codebase.codebaseId === prev.newChatCodebaseId)
+  !codebases.some(
+    (codebase) =>
+      codebase.codebaseId === prev.newChatCodebaseId &&
+      codebase.projectId === prev.newChatProjectId,
+  )
     ? { newChatCodebaseId: null, newChatExecutionMode: "project_only" }
     : {};
 

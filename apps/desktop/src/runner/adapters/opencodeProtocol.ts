@@ -16,10 +16,10 @@ import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
   isProtectedStudioWritePath,
+  isReadableStudioPath,
   rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
-import { isPathWithinRoot } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampActivityDetail,
@@ -30,13 +30,13 @@ import {
   normalizePlanStepStatus,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
-import {
-  doesExecuteCommandTouchProtectedRoot,
-  extractAcpExecuteCommandText,
-} from "./antigravityPermissions.ts";
 import { parseCliVersion } from "./cliDiscovery.ts";
 import { isStudioDocumentToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import { finalizeModels, normalizeDiscoveredEffort, sanitizeModelText } from "./modelDiscovery.ts";
+import {
+  evaluateShellCommandPolicy,
+  isTraversalOrAbsoluteGlobPattern,
+} from "./shellCommandPolicy.ts";
 import type { StudioDocumentMcpHttpServerHandle } from "./studioDocumentMcpHttp.ts";
 
 /**
@@ -796,7 +796,12 @@ const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): Readonly
   if (
     lowerPerm === "edit" ||
     lowerPerm === "write" ||
+    lowerPerm === "multiedit" ||
+    lowerPerm === "apply_patch" ||
     lowerPerm === "read" ||
+    lowerPerm === "glob" ||
+    lowerPerm === "grep" ||
+    lowerPerm === "list" ||
     lowerPerm === "external_directory" ||
     lowerPerm === "patch"
   ) {
@@ -808,21 +813,6 @@ const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): Readonly
     }
   }
   return Array.from(new Set(paths));
-};
-
-const isOpenCodeReadablePath = (
-  input: Pick<AdapterRunInput, "workDir" | "inputsDir" | "readOnlyRoots">,
-  candidate: string,
-): boolean => {
-  if (candidate.includes("\0")) {
-    return false;
-  }
-  const roots = [
-    input.workDir,
-    ...(input.inputsDir !== null ? [input.inputsDir] : []),
-    ...(input.readOnlyRoots ?? []),
-  ];
-  return roots.some((root) => isPathWithinRoot(root, candidate, input.workDir));
 };
 
 const isVerifiedStudioDocPermission = (
@@ -838,10 +828,16 @@ const isVerifiedStudioDocPermission = (
 
 const mapOpenCodeApprovalKind = (permission: string): StudioApprovalKind => {
   const lower = permission.toLowerCase();
-  if (lower === "bash" || lower === "shell") {
+  if (lower === "bash" || lower === "shell" || lower === "powershell") {
     return "command";
   }
-  if (lower === "edit" || lower === "write" || lower === "patch") {
+  if (
+    lower === "edit" ||
+    lower === "write" ||
+    lower === "patch" ||
+    lower === "multiedit" ||
+    lower === "apply_patch"
+  ) {
     return "file_write";
   }
   if (lower === "webfetch" || lower === "websearch") {
@@ -885,27 +881,62 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     lowerPerm === "grep" ||
     lowerPerm === "list"
   ) {
+    const isDirectorySearch = lowerPerm === "glob" || lowerPerm === "grep" || lowerPerm === "list";
+    const hasTraversalPattern =
+      (lowerPerm === "glob" || lowerPerm === "grep") &&
+      request.patterns.some((pattern) => isTraversalOrAbsoluteGlobPattern(pattern));
+    let enclosesProtectedRoot = false;
     for (const candidate of targetPaths) {
-      if (isProtectedStudioWritePath(input.workDir, candidate, input.protectedRoots)) {
-        return "reject";
+      if (!isReadableStudioPath(input, candidate)) {
+        if (
+          isProtectedStudioWritePath(
+            input.workDir,
+            candidate,
+            input.protectedRoots,
+            input.extraWritableRoots,
+            input.readOnlyRoots,
+          )
+        ) {
+          return "reject";
+        }
+        if (
+          isDirectorySearch &&
+          doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
+        ) {
+          enclosesProtectedRoot = true;
+        }
       }
     }
     if (
+      !hasTraversalPattern &&
+      !enclosesProtectedRoot &&
       targetPaths.length > 0 &&
-      targetPaths.every((candidate) => isOpenCodeReadablePath(input, candidate))
+      targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
     ) {
       return "once";
     }
-    if (mode === "full_access") {
+    if (
+      mode === "full_access" &&
+      !hasTraversalPattern &&
+      !enclosesProtectedRoot &&
+      (targetPaths.length > 0 || request.patterns.length === 0)
+    ) {
       return "once";
     }
   }
 
-  // External directory grants: hard-deny enclosing protected/read-only roots unless read-only root itself.
+  // External directory grants: hard-deny protected/enclosing roots while allowing readable roots (e.g. `inputsDir`).
   if (lowerPerm === "external_directory") {
     for (const candidate of targetPaths) {
       if (
-        isProtectedStudioWritePath(input.workDir, candidate, input.protectedRoots) ||
+        (!isReadableStudioPath(input, candidate) &&
+          isProtectedStudioWritePath(
+            input.workDir,
+            candidate,
+            input.protectedRoots,
+            input.extraWritableRoots,
+            input.readOnlyRoots,
+          )) ||
         doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
       ) {
         return "reject";
@@ -913,14 +944,19 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     }
     if (
       targetPaths.length > 0 &&
-      targetPaths.every((candidate) => isOpenCodeReadablePath(input, candidate))
+      targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
     ) {
       return "once";
     }
   }
 
-  // File-write permissions (`edit`, `write`, `patch`):
-  const isFileWrite = lowerPerm === "edit" || lowerPerm === "write" || lowerPerm === "patch";
+  // File-write permissions (`edit`, `write`, `patch`, `multiedit`, `apply_patch`):
+  const isFileWrite =
+    lowerPerm === "edit" ||
+    lowerPerm === "write" ||
+    lowerPerm === "patch" ||
+    lowerPerm === "multiedit" ||
+    lowerPerm === "apply_patch";
   if (isFileWrite && targetPaths.length > 0) {
     let allAllowed = true;
     for (const candidate of targetPaths) {
@@ -951,33 +987,43 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     }
   }
 
-  // Shell commands (`bash`, `shell`):
-  if (lowerPerm === "bash" || lowerPerm === "shell") {
+  // Shell commands (`bash`, `shell`, `powershell`):
+  if (lowerPerm === "bash" || lowerPerm === "shell" || lowerPerm === "powershell") {
+    const { description: _description, ...execMetadata } = request.metadata;
+    const nonWildcardPatterns = request.patterns.filter(
+      (pattern) => pattern.trim() !== "*" && pattern.trim() !== "**",
+    );
+    const patternsCommand = nonWildcardPatterns.join(" ").trim();
     const commandStr =
       typeof request.metadata.command === "string" && request.metadata.command.trim().length > 0
         ? request.metadata.command.trim()
-        : request.patterns.join(" ");
+        : patternsCommand;
     const commandToolCall: Record<string, unknown> = {
       title: request.permission,
       rawInput: {
-        ...request.metadata,
+        ...execMetadata,
         ...(commandStr.length > 0 ? { command: commandStr } : {}),
+        // Preserve any extra non-wildcard `patterns` alongside `metadata.command` so differing
+        // pattern targets cannot bypass shell-command inspection.
+        ...(nonWildcardPatterns.length > 0 && patternsCommand !== commandStr
+          ? { patterns: nonWildcardPatterns }
+          : {}),
       },
     };
-    const combinedProtected = rootsGrantsMustNotEnclose(input);
-    if (
-      doesExecuteCommandTouchProtectedRoot(commandToolCall, {
-        workDir: input.workDir,
-        protectedRoots: combinedProtected,
-      })
-    ) {
+    const shellPolicy = evaluateShellCommandPolicy({
+      toolCall: commandToolCall,
+      mode,
+      workDir: input.workDir,
+      inputsDir: input.inputsDir,
+      ...writeRootsOf(input),
+    });
+    if (shellPolicy.decision === "deny") {
       return "reject";
     }
-    const hasGuardedRoots = combinedProtected.some((root) => root.trim().length > 0);
-    const extractedCommand = extractAcpExecuteCommandText(commandToolCall);
-    if (mode === "full_access" && !hasGuardedRoots && extractedCommand.length > 0) {
+    if (shellPolicy.decision === "allow") {
       return "once";
     }
+    const extractedCommand = shellPolicy.commandText;
     const title = clampStudioTitle(
       extractedCommand.length > 0
         ? `Run ${firstSingleLine(extractedCommand, 100)}`

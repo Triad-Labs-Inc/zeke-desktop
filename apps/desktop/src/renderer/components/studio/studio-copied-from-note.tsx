@@ -48,7 +48,7 @@ export const StudioCopiedFromNote = memo(function StudioCopiedFromNote({
     <p
       role="status"
       data-testid="studio-copied-from-note"
-      className="shrink-0 truncate border-b border-border px-3 py-1.5 text-[12px]/4 text-muted-foreground"
+      className="shrink-0 truncate border-b border-border px-3 py-1.5 text-xs text-muted-foreground"
     >
       {`A private copy of ${from.title === "" ? "a document" : `“${from.title}”`}${where}${when === "" ? "" : `, taken ${when}`}. Changes here stay in Studio.`}
     </p>

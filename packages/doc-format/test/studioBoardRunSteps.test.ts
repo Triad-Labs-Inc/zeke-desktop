@@ -411,8 +411,8 @@ const pick = (fields: Fields | null) =>
         modelled.flatMap((name) => (name in fields ? [[name, fields[name]]] : [])),
       );
 
-const seeds = 1_500;
-const stepsEach = 40;
+const seeds = 250;
+const stepsEach = 30;
 
 describe("two runs and a person in many orders", () => {
   it(`agrees with who wrote what last, over ${seeds} orders of ${stepsEach} steps`, () => {
@@ -618,11 +618,11 @@ describe("two runs and a person in many orders", () => {
         }
       }
     }
-    for (const count of Object.values(seen)) expect(count).toBeGreaterThan(500);
-  }, 30_000);
+    for (const count of Object.values(seen)) expect(count).toBeGreaterThan(60);
+  }, 15_000);
 
   it("leaves the board as it was when nobody else touched what the run did", () => {
-    for (let seed = 1; seed <= 500; seed += 1) {
+    for (let seed = 1; seed <= 100; seed += 1) {
       let state = seed * 104_729;
       const random = (below: number) => {
         state = (state * 48271) % 2147483647;

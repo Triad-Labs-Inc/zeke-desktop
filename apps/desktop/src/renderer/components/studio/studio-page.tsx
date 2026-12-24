@@ -42,15 +42,18 @@ import {
 } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
+import { StudioRunCodebaseReceipts } from "./studio-codebase-receipt.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioClayScanner } from "./studio-clay-scanner.tsx";
-import { StudioChatFilesBar, StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
+import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { studioAskStudioShortcut, studioExpandPreviewShortcut } from "./studio-focus-controls.tsx";
+import { StudioCodebasesView } from "./studio-codebases-view.tsx";
 import { StudioFilesView } from "./studio-files-view.tsx";
 import { StudioHandoffDialog, StudioHandoffReceiptCard } from "./studio-handoff-dialog.tsx";
 import { StudioPageHeading } from "./studio-page-heading.tsx";
 import { StudioThreadCheckoutActions } from "./studio-thread-checkout-actions.tsx";
+import { StudioThreadFilesButton, StudioThreadFilesPane } from "./studio-thread-files-pane.tsx";
 import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioChangesSummaryBar, StudioUndoTurn } from "./studio-changes-chrome.tsx";
 import { StudioDiffPane } from "./studio-diff-pane.tsx";
@@ -188,7 +191,7 @@ function StudioTurn({
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
               after={last ? caret : null}
-              className="text-[14px]/6"
+              className="text-reading"
             />
           );
         }
@@ -239,7 +242,7 @@ function StudioTurn({
       ))}
       {run !== undefined ? <StudioRunFailure run={run} /> : null}
       {run?.status === "cancelled" ? (
-        <p className="text-[12px]/4 text-muted-foreground">Task stopped.</p>
+        <p className="text-xs text-muted-foreground">Task stopped.</p>
       ) : null}
     </>
   );
@@ -276,7 +279,7 @@ function StudioBoardAskLine({
   const picked = job === null ? "" : studioBoardJobWords[job];
   const rest = [about, picked === words ? "" : picked].filter((part) => part !== "");
   return (
-    <p className="mt-0.5 text-[13px]/5 wrap-anywhere text-muted-foreground">
+    <p className="mt-0.5 text-detail wrap-anywhere text-muted-foreground">
       On{" "}
       <button
         type="button"
@@ -305,6 +308,7 @@ function StudioMessageTimeline({
   onRecoverRun,
   onStartNewChatWithFile,
   onPreviewFile,
+  onOpenFilesPanel,
 }: {
   readonly messages: ReadonlyArray<StudioMessage>;
   readonly runs: ReadonlyArray<StudioRun>;
@@ -324,6 +328,7 @@ function StudioMessageTimeline({
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
+  readonly onOpenFilesPanel: () => void;
 }) {
   const runsById = useMemo(() => new Map(runs.map((run) => [run.runId, run])), [runs]);
   const hasActiveRun = useMemo(() => runs.some((run) => !isTerminalRunStatus(run.status)), [runs]);
@@ -399,7 +404,7 @@ function StudioMessageTimeline({
   const latestRun = runs.at(-1);
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4">
       {messages.map((message) => {
         const run = message.runId !== null ? runsById.get(message.runId) : undefined;
         const handoff = switches.handoffByMessageId.get(message.messageId);
@@ -415,7 +420,7 @@ function StudioMessageTimeline({
                 <div
                   role="separator"
                   aria-label={`Switched from ${handoff.fromLabel} to ${handoff.toLabel}`}
-                  className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
+                  className="flex items-center gap-2 text-xs text-muted-foreground"
                 >
                   <span className="h-px flex-1 bg-border" />
                   <span className="min-w-0 truncate">
@@ -424,7 +429,7 @@ function StudioMessageTimeline({
                   <span className="h-px flex-1 bg-border" />
                 </div>
               ) : sameProviderSwitch !== undefined ? (
-                <p className="text-center text-[11px]/4 text-muted-foreground">
+                <p className="text-center text-xs text-muted-foreground">
                   Switched to {sameProviderSwitch}
                 </p>
               ) : null}
@@ -432,7 +437,7 @@ function StudioMessageTimeline({
                 <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
               ) : null}
               <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 text-foreground">
+                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-reading text-foreground">
                   {message.content.trim().length > 0 ? (
                     <MarkdownContent
                       text={message.content}
@@ -440,7 +445,7 @@ function StudioMessageTimeline({
                       surface="muted"
                       onOpenLink={openStudioLink}
                       resolveLocalLink={resolveLocalLink}
-                      className="gap-2 text-[14px]/6"
+                      className="gap-2 text-reading"
                     />
                   ) : null}
                   {message.board === undefined ? null : (
@@ -471,7 +476,12 @@ function StudioMessageTimeline({
                     onDecideApproval={onDecideApproval}
                     resolveLocalLink={resolveLocalLink}
                   />
-                  <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
+                  <StudioRunArtifacts
+                    files={filesByRun?.[run.runId]}
+                    onOpen={onPreviewFile}
+                    onOpenFilesPanel={onOpenFilesPanel}
+                  />
+                  <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
                   <StudioUndoTurn run={run} />
                 </div>
               ) : null}
@@ -500,7 +510,12 @@ function StudioMessageTimeline({
             />
             {run !== undefined ? (
               <>
-                <StudioRunArtifacts files={filesByRun?.[run.runId]} onOpen={onPreviewFile} />
+                <StudioRunArtifacts
+                  files={filesByRun?.[run.runId]}
+                  onOpen={onPreviewFile}
+                  onOpenFilesPanel={onOpenFilesPanel}
+                />
+                <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
                 <StudioUndoTurn run={run} />
               </>
             ) : null}
@@ -512,7 +527,7 @@ function StudioMessageTimeline({
         <div
           role="separator"
           aria-label={`Next message will switch from ${switches.pendingHandoff.fromLabel} to ${switches.pendingHandoff.toLabel}`}
-          className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
         >
           <span className="h-px flex-1 bg-border" />
           <span className="min-w-0 truncate">
@@ -526,13 +541,6 @@ function StudioMessageTimeline({
       {latestRun?.status === "interrupted" ? (
         <StudioInterruptedBanner run={latestRun} busy={busyAction} onRecover={onRecoverRun} />
       ) : null}
-
-      <StudioChatFilesBar
-        files={libraryFiles}
-        disabled={busyAction}
-        onStartNewChatWithFile={onStartNewChatWithFile}
-        onPreviewFile={onPreviewFile}
-      />
     </div>
   );
 }
@@ -556,6 +564,7 @@ function StudioChatViewportInner({
   onRecoverRun,
   onStartNewChatWithFile,
   onPreviewFile,
+  onOpenFilesPanel,
 }: {
   readonly selectedChatId: string | null;
   readonly page: StudioChatPage | undefined;
@@ -574,6 +583,7 @@ function StudioChatViewportInner({
   readonly onRecoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onPreviewFile: (fileId: string) => void;
+  readonly onOpenFilesPanel: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -608,6 +618,18 @@ function StudioChatViewportInner({
   const liveRunActivities =
     liveRun !== undefined ? (page?.activities[liveRun.runId] ?? emptyActivities) : emptyActivities;
 
+  const updateFollowing = useCallback(() => {
+    const el = scrollRef.current;
+    // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
+    if (el === null || el.clientHeight === 0) {
+      return;
+    }
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNearBottom = distanceFromBottom <= autoScrollThresholdPx;
+    pinnedRef.current = isNearBottom;
+    setShowJumpToLatest((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
+  }, []);
+
   const hasMessages = messageCount > 0;
   useEffect(() => {
     const content = contentRef.current;
@@ -627,6 +649,9 @@ function StudioChatViewportInner({
         pinnedRef.current
       ) {
         el.scrollTop = el.scrollHeight;
+      } else if (previousHeight !== null && !pinnedRef.current) {
+        // Closing a file list can bring the end back into view without a scroll event.
+        updateFollowing();
       }
     });
     observer.observe(content);
@@ -634,19 +659,7 @@ function StudioChatViewportInner({
       lastObservedHeightRef.current = null;
       observer.disconnect();
     };
-  }, [hasMessages]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
-    if (el === null || el.clientHeight === 0) {
-      return;
-    }
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNearBottom = distanceFromBottom <= autoScrollThresholdPx;
-    pinnedRef.current = isNearBottom;
-    setShowJumpToLatest((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
-  };
+  }, [hasMessages, updateFollowing]);
 
   const jumpToLatest = () => {
     const el = scrollRef.current;
@@ -662,16 +675,16 @@ function StudioChatViewportInner({
       <div
         ref={scrollRef}
         data-studio-scroll-viewport="true"
-        onScroll={handleScroll}
+        onScroll={updateFollowing}
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6"
       >
         {loadingSnapshot && !snapshotLoaded ? (
-          <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading Studio…
           </div>
         ) : selectedChatId !== null && chatLoading && page === undefined ? (
-          <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading conversation…
           </div>
@@ -694,6 +707,7 @@ function StudioChatViewportInner({
               onRecoverRun={onRecoverRun}
               onStartNewChatWithFile={onStartNewChatWithFile}
               onPreviewFile={onPreviewFile}
+              onOpenFilesPanel={onOpenFilesPanel}
             />
           </div>
         )}
@@ -703,7 +717,7 @@ function StudioChatViewportInner({
         <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center px-4">
           <div
             data-studio-live-pill=""
-            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pr-1 pl-3 text-[12px]/4 shadow-xs"
+            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pr-1 pl-3 text-xs shadow-xs"
           >
             <StudioClayScanner size="sm" />
             <span className="min-w-0 truncate text-foreground/90">
@@ -718,14 +732,14 @@ function StudioChatViewportInner({
             </span>
             <StudioElapsedTimer
               sinceMs={studioRunStartMs(liveRun)}
-              className="shrink-0 text-[11.5px] text-muted-foreground"
+              className="shrink-0 text-xs text-muted-foreground"
             />
             <Button
               type="button"
               variant="secondary"
-              size="md"
+              size="sm"
               onClick={jumpToLatest}
-              className="h-6 shrink-0 gap-1 rounded-full px-2.5 text-[12px]/4"
+              className="shrink-0 gap-1 rounded-full"
             >
               <ArrowDownIcon aria-hidden="true" className="size-3.5" />
               Jump to live
@@ -737,9 +751,9 @@ function StudioChatViewportInner({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             onClick={jumpToLatest}
-            className="pointer-events-auto h-7 gap-1.5 rounded-full border border-border px-3 text-[12px]/4 shadow-xs"
+            className="pointer-events-auto rounded-full border border-border shadow-xs"
           >
             <ArrowDownIcon aria-hidden="true" className="size-3.5" />
             Jump to latest
@@ -803,6 +817,12 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
     [actions],
   );
 
+  const handleOpenFilesPanel = useCallback(() => {
+    if (selectedChatId !== null) {
+      actions.openFilesDrawer(selectedChatId);
+    }
+  }, [actions, selectedChatId]);
+
   return (
     <StudioChatViewportInner
       key={selectedChatId ?? "__new__"}
@@ -819,6 +839,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
       onRecoverRun={actions.recoverRun}
       onStartNewChatWithFile={actions.startNewChatWithFile}
       onPreviewFile={handlePreviewFile}
+      onOpenFilesPanel={handleOpenFilesPanel}
     />
   );
 }
@@ -894,6 +915,9 @@ export function StudioPage({
     if (s.activeView === "files") {
       return "Private files";
     }
+    if (s.activeView === "codebases") {
+      return "Codebases";
+    }
     if (s.activeView === "project") {
       return s.projects.find((p) => p.projectId === s.selectedProjectId)?.name ?? "Studio";
     }
@@ -939,7 +963,7 @@ export function StudioPage({
   const expandKey: object | string | null = previewTarget ?? diffPaneKey;
   const [expandedTarget, setExpandedTarget] = useState<object | string | null>(null);
   const expanded = expandKey !== null && expandedTarget === expandKey;
-  const hasComposer = activeView !== "files";
+  const hasComposer = activeView !== "files" && activeView !== "codebases";
   // Closing or replacing the pane forgets its expansion, so the next one opens beside the chat.
   const [lastExpandKey, setLastExpandKey] = useState(expandKey);
   if (lastExpandKey !== expandKey) {
@@ -971,9 +995,11 @@ export function StudioPage({
       backLabel:
         activeView === "files"
           ? "Back to files"
-          : homeProjectId !== null
-            ? "Back to project"
-            : "Back to chat",
+          : activeView === "codebases"
+            ? "Back to codebases"
+            : homeProjectId !== null
+              ? "Back to project"
+              : "Back to chat",
       onAskStudio: hasComposer ? askStudio : undefined,
     }),
     [expanded, toggleExpanded, activeView, homeProjectId, hasComposer, askStudio],
@@ -986,19 +1012,24 @@ export function StudioPage({
         title={title}
         heading={<StudioPageHeading fallbackTitle={title} />}
         meta={meta}
-        action={<StudioThreadCheckoutActions />}
+        action={
+          <div className="ml-auto flex shrink-0 items-center gap-1">
+            <StudioThreadFilesButton />
+            <StudioThreadCheckoutActions />
+          </div>
+        }
       />
       {notices}
 
       {errorText !== null ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2 text-[13px]/5 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2 text-detail sm:px-6">
           <Notice text={errorText} />
           <div className="flex items-center gap-2">
             {snapshotError !== null ? (
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   void actions.loadSnapshot();
                 }}
@@ -1009,7 +1040,7 @@ export function StudioPage({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   void actions.loadChatPage(selectedChatId);
                 }}
@@ -1018,7 +1049,7 @@ export function StudioPage({
               </Button>
             ) : null}
             {actionError !== null ? (
-              <Button type="button" variant="ghost" size="md" onClick={actions.dismissError}>
+              <Button type="button" variant="ghost" size="sm" onClick={actions.dismissError}>
                 Dismiss
               </Button>
             ) : null}
@@ -1035,6 +1066,8 @@ export function StudioPage({
         >
           {activeView === "files" ? (
             <StudioFilesView />
+          ) : activeView === "codebases" ? (
+            <StudioCodebasesView />
           ) : homeProjectId !== null ? (
             <StudioProjectHome projectId={homeProjectId} />
           ) : (
@@ -1053,6 +1086,7 @@ export function StudioPage({
         <StudioPreviewPane focus={focus} />
         <StudioDiffPane focus={focus} />
         <StudioPrPanel />
+        <StudioThreadFilesPane />
       </div>
 
       <StudioHandoffDialog />

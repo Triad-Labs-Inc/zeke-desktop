@@ -127,7 +127,7 @@ export function MutedPill() {
   return (
     <span
       data-muted-pill=""
-      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border px-1.5 text-[11px]/[14px] font-medium text-muted-foreground [&_svg]:size-3"
+      className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border px-1.5 text-xs font-medium text-muted-foreground [&_svg]:size-3"
     >
       <BellOffIcon aria-hidden="true" />
       Muted

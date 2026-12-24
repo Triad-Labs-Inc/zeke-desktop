@@ -66,7 +66,7 @@ function AlertDialogContent({ className, children, ...props }: AlertDialogConten
       <AlertDialogContentPrimitive
         className={cn(
           noCaptureClass,
-          "window-no-drag fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-background p-6 text-foreground sm:max-w-md",
+          "window-no-drag fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-popover p-6 text-foreground shadow-dialog sm:max-w-md",
           className,
         )}
         {...props}
@@ -103,7 +103,7 @@ function AlertDialogTitle({
 }: Omit<ComponentProps<typeof AlertDialogTitlePrimitive>, "className"> & { className?: string }) {
   return (
     <AlertDialogTitlePrimitive
-      className={cn("font-display text-base/5 font-bold wrap-anywhere", className)}
+      className={cn("text-base font-semibold wrap-anywhere", className)}
       {...props}
     />
   );

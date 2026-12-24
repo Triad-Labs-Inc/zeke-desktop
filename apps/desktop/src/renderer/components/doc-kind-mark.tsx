@@ -97,8 +97,8 @@ const tileSizes: Record<
   { readonly tile: string; readonly icon: string; readonly strokeWidth: number }
 > = {
   row: { tile: "size-6 rounded-sm", icon: "size-3.5", strokeWidth: 2.2 },
-  narrow: { tile: "size-7 rounded-[7px]", icon: "size-[15px]", strokeWidth: 2.2 },
-  header: { tile: "size-7 rounded-[7px]", icon: "size-4", strokeWidth: 2.1 },
+  narrow: { tile: "size-7 rounded-sm", icon: "size-[15px]", strokeWidth: 2.2 },
+  header: { tile: "size-7 rounded-sm", icon: "size-4", strokeWidth: 2.1 },
   card: { tile: "size-8 rounded-md", icon: "size-[18px]", strokeWidth: 2 },
 };
 

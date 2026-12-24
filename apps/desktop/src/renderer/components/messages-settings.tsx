@@ -174,10 +174,7 @@ function HistorySettings({
             </SelectContent>
           </Select>
         </SettingsRow>
-        <p
-          data-on-tint=""
-          className="rounded-md border bg-thread-tint px-3 py-2.5 text-[13px]/[18px] text-foreground"
-        >
+        <p className="rounded-md border bg-thread-tint px-3 py-2.5 text-detail text-foreground">
           A shorter time permanently deletes older messages and their files for everyone. Zeke asks
           before saving it.
         </p>

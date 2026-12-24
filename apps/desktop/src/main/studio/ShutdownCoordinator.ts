@@ -82,25 +82,23 @@ export const makeShutdownCoordinator = (
             .catch(() => undefined),
         );
       }
+      const saveDocs = async () => {
+        try {
+          if (options.needsDocSave()) await options.saveDocSync();
+        } catch {
+          // A doc that cannot be saved never holds the quit.
+        }
+      };
+      // At once, so a page that hangs never costs the edits main already has.
+      steps.push(saveDocs());
       const { saveStudioEditors } = options;
       if (saveStudioEditors !== undefined) {
         steps.push(
           Promise.resolve()
             .then(saveStudioEditors)
-            .catch(() => undefined),
-        );
-      }
-      let needsSave = false;
-      try {
-        needsSave = options.needsDocSave();
-      } catch {
-        needsSave = false;
-      }
-      if (needsSave) {
-        steps.push(
-          Promise.resolve()
-            .then(options.saveDocSync)
-            .catch(() => undefined),
+            .catch(() => undefined)
+            // Again: a Space sheet's cell still being typed in reaches main only now.
+            .then(saveDocs),
         );
       }
       await Promise.all(steps);

@@ -231,7 +231,7 @@ export function XlsxViewer({
 
   if (state.status === "loading") {
     return (
-      <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center p-8 text-detail text-muted-foreground">
         <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
         Loading spreadsheet…
       </div>
@@ -241,14 +241,14 @@ export function XlsxViewer({
   if (state.status === "error" || activeSheet === undefined) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <p className="max-w-sm text-[13px]/5 text-muted-foreground">
+        <p className="max-w-sm text-detail text-muted-foreground">
           {state.status === "error" ? state.message : "No worksheets found."}
         </p>
         {onOpenExternal !== undefined ? (
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             onClick={() => {
               void onOpenExternal();
             }}
@@ -295,7 +295,7 @@ export function XlsxViewer({
         <th
           scope="row"
           className={cn(
-            "sticky left-0 border-r border-b border-border bg-muted/60 px-2 text-right font-mono text-[11px] font-normal text-muted-foreground select-none",
+            "sticky left-0 border-r border-b border-border bg-muted/60 px-2 text-right tabular-nums text-xs font-normal text-muted-foreground select-none",
             isFrozenRow ? "z-30" : "z-10",
           )}
           style={{
@@ -326,7 +326,7 @@ export function XlsxViewer({
               onClick={() => setSelectedCell({ row: rowIdx, col: colIdx })}
               title={cellTitle}
               className={cn(
-                "cursor-default truncate border-r border-b border-border/70 px-2 text-[12px]/5 select-text",
+                "cursor-default truncate border-r border-b border-border/70 px-2 text-xs select-text",
                 cell?.align === "right"
                   ? "text-right tabular-nums"
                   : cell?.align === "center"
@@ -358,7 +358,7 @@ export function XlsxViewer({
               {isUncached ? (
                 <span
                   data-testid="xlsx-uncached-cell"
-                  className="inline-flex items-center gap-1 font-mono text-[11px]"
+                  className="inline-flex items-center gap-1 tabular-nums text-xs"
                 >
                   Uncached
                 </span>
@@ -377,23 +377,23 @@ export function XlsxViewer({
       {/* Read-only formula bar */}
       <div
         aria-label="Formula bar"
-        className="flex items-center gap-2 border-b border-border bg-card px-3 py-1.5 text-[12px]/4"
+        className="flex items-center gap-2 border-b border-border bg-card px-3 py-1.5 text-xs"
       >
-        <span className="min-w-[44px] rounded border border-border bg-muted/40 px-1.5 py-0.5 text-center font-mono text-[11px] font-medium text-foreground">
+        <span className="min-w-[44px] rounded border border-border bg-muted/40 px-1.5 py-0.5 text-center tabular-nums text-xs font-medium text-foreground">
           {activeCellRef}
         </span>
-        <span className="font-mono text-[11px] text-muted-foreground select-none">fx</span>
+        <span className="font-mono text-xs text-muted-foreground select-none">fx</span>
         <input
           type="text"
           readOnly
           aria-label="Selected cell formula or value"
           value={formulaBarValue}
-          className="min-w-0 flex-1 bg-transparent font-mono text-[12px]/4 text-foreground outline-none"
+          className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground outline-none"
         />
         {activeCell?.uncachedFormula === true ? (
           <span
             data-testid="xlsx-selected-uncached-badge"
-            className="shrink-0 rounded-sm bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-800 dark:text-amber-300"
+            className="shrink-0 rounded-sm bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-300"
           >
             Uncached formula
           </span>
@@ -401,14 +401,14 @@ export function XlsxViewer({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           disabled={
             activeCell === undefined ||
             (activeCell.display.length === 0 && (activeCell.formula?.length ?? 0) === 0)
           }
           onClick={copySelectedValue}
           aria-label="Copy cell value"
-          className="h-6 gap-1 px-2 text-[11px]"
+          className="gap-1"
         >
           {copied ? (
             <>
@@ -429,7 +429,7 @@ export function XlsxViewer({
         <div
           role="status"
           data-testid="xlsx-fidelity-banner"
-          className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-amber-500/10 px-3 py-2 text-[12px]/4 text-foreground"
+          className="flex shrink-0 flex-col gap-1.5 border-b border-border bg-amber-500/10 px-3 py-2 text-xs text-foreground"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex min-w-0 items-start gap-2">
@@ -437,7 +437,7 @@ export function XlsxViewer({
                 aria-hidden="true"
                 className="mt-0.5 size-3.5 shrink-0 text-amber-600"
               />
-              <ul className="min-w-0 space-y-0.5 text-[11.5px]/4 text-foreground">
+              <ul className="min-w-0 space-y-0.5 text-xs text-foreground">
                 {state.workbook.warnings.map((warning) => (
                   <li key={warning}>{warning}</li>
                 ))}
@@ -447,12 +447,12 @@ export function XlsxViewer({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={busy}
                 onClick={() => {
                   void onEditAsSheet();
                 }}
-                className="h-6 shrink-0 gap-1 px-2 text-[11px] [&_svg]:size-3"
+                className="shrink-0 gap-1"
               >
                 <Table2Icon aria-hidden="true" />
                 Edit as Studio Sheet
@@ -463,7 +463,7 @@ export function XlsxViewer({
       ) : null}
 
       {state.workbook.truncated || activeSheet.truncated ? (
-        <div className="border-b border-border bg-muted/40 px-3 py-1.5 text-[12px]/4 text-muted-foreground">
+        <div className="border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
           Large workbook truncated for inline preview. Use Open in app to inspect every cell.
         </div>
       ) : null}
@@ -495,7 +495,7 @@ export function XlsxViewer({
                     key={colIdx}
                     scope="col"
                     className={cn(
-                      "sticky top-0 border-r border-b border-border bg-muted/80 px-2 text-center font-mono text-[11px] font-medium text-muted-foreground select-none",
+                      "sticky top-0 border-r border-b border-border bg-muted/80 px-2 text-center tabular-nums text-xs font-medium text-muted-foreground select-none",
                       isFrozenCol ? "z-30" : "z-20",
                     )}
                     style={{
@@ -554,7 +554,7 @@ export function XlsxViewer({
                 }
               }}
               className={cn(
-                "shrink-0 rounded-md px-2.5 py-1 text-[12px]/4 font-medium transition-colors",
+                "shrink-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors",
                 active
                   ? "bg-muted text-foreground"
                   : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",

@@ -4,6 +4,8 @@ import {
   StudioApprovalKind,
   StudioAttachmentRef,
   StudioChatStatus,
+  StudioCodebaseOrigin,
+  StudioCodebaseStorageSetting,
   StudioLibraryFileFilter,
   StudioLibraryFileOrigin,
   StudioPlan,
@@ -49,6 +51,8 @@ export const isStudioProjectName = Schema.is(StudioProjectName);
 export const isStudioProjectInstructions = Schema.is(StudioProjectInstructions);
 export const isStudioProjectTintIndex = Schema.is(StudioProjectTintIndex);
 export const isStudioTitleModelSetting = Schema.is(StudioTitleModelSetting);
+export const isStudioCodebaseOrigin = Schema.is(StudioCodebaseOrigin);
+export const isStudioCodebaseStorageSetting = Schema.is(StudioCodebaseStorageSetting);
 
 export const assertNonEmptyId = (
   entity: StudioInvalidInputEntity,

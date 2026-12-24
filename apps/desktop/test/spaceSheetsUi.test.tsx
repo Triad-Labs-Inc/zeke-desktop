@@ -323,6 +323,38 @@ describe("The Docs sidebar's top rows (A1 to A3)", () => {
 /** The grid's pause before it calculates passes, with fake timers. */
 const pausePasses = () => act(() => vi.advanceTimersByTimeAsync(calcPauseMs));
 
+/** The workbook open, with 800 being typed over B1's 741. */
+const typeInB1 = async ({ strict = false } = {}) => {
+  const zeke = launch({}, { strict });
+  const user = userEvent.setup();
+  await openDocsPlace(user);
+  const home = await openSpace(user, "Q1 planning");
+  await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+  const main = await sheetOpen("FY27 revenue model");
+  fireEvent.pointerDown(cell("B1"), { button: 0 });
+  fireEvent.keyDown(within(main).getByRole("grid", { name: "Spreadsheet Model" }), {
+    key: "8",
+  });
+  const editor = screen.getByTestId("sheet-cell-editor");
+  fireEvent.change(editor, { target: { value: "800" } });
+  expect(zeke.docUpdates).toHaveLength(0);
+  /** B1 as main has it, from the updates the window sent. */
+  const inMain = () => {
+    const sent = new Y.Doc();
+    Y.applyUpdate(sent, fy27Snapshot);
+    for (const { update } of zeke.docUpdates) Y.applyUpdate(sent, update);
+    return sent.getMap("cells:s-model").get("B1.input");
+  };
+  return { zeke, editor, inMain };
+};
+
+// Not `user.click`: it takes the focus from the cell first, which saves it anyway.
+const openAnotherDoc = async () => {
+  fireEvent.click(within(docsNav()).getByRole("button", { name: "Planning offsite notes" }));
+  await screen.findByRole("textbox", { name: "Title" });
+  expect(screen.queryByRole("grid")).toBeNull();
+};
+
 describe("A Space workbook's grid", () => {
   it("writes each edit into the doc as Yjs and shows the calculated values; no row or column inserts", async () => {
     const zeke = launch();
@@ -381,6 +413,39 @@ describe("A Space workbook's grid", () => {
     await waitFor(() => expect(cell("B1").textContent).toBe("741"));
     await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
   }, 20_000);
+
+  describe("a cell still being typed in", () => {
+    it("is sent once before the window closes or the app quits", async () => {
+      const { zeke, inMain } = await typeInB1();
+      await act(async () => {
+        await zeke.askToSaveStudioEdits();
+      });
+      expect(inMain()).toBe("800");
+      await openAnotherDoc();
+      expect(zeke.docUpdates).toHaveLength(1);
+    }, 20_000);
+
+    it.each([false, true])(
+      "is sent before the sheet closes (StrictMode: %s)",
+      async (strict) => {
+        const { zeke, inMain } = await typeInB1({ strict });
+        await openAnotherDoc();
+        expect(inMain()).toBe("800");
+        expect(zeke.docUpdates).toHaveLength(1);
+      },
+      20_000,
+    );
+
+    it("is not sent once Escape gave it up", async () => {
+      const { zeke, editor } = await typeInB1();
+      fireEvent.keyDown(editor, { key: "Escape" });
+      await act(async () => {
+        await zeke.askToSaveStudioEdits();
+      });
+      await openAnotherDoc();
+      expect(zeke.docUpdates).toHaveLength(0);
+    }, 20_000);
+  });
 
   it("calculates one at a time, and after a slow one only the newest edit", async () => {
     const asked: Array<{

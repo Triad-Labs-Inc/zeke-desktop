@@ -35,7 +35,7 @@ function SelectTrigger({ className, size = "default", children, ...props }: Sele
     <SelectTriggerPrimitive
       data-size={size}
       className={cn(
-        "flex w-fit items-center justify-between gap-1.5 rounded-sm border border-input bg-transparent px-2.5 text-[13px]/4 whitespace-nowrap text-foreground dark:bg-input/30",
+        "flex w-fit items-center justify-between gap-1.5 rounded-sm border border-input bg-transparent px-2.5 text-detail whitespace-nowrap text-foreground dark:bg-input/30",
         "hover:bg-accent focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none",
         "data-disabled:pointer-events-none data-disabled:opacity-50 data-placeholder:text-muted-foreground",
         "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground",
@@ -96,7 +96,7 @@ function SelectItem({ className, children, ...props }: SelectItemProps) {
   return (
     <SelectItemPrimitive
       className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-[13px]/4 outline-none select-none",
+        "relative flex cursor-default min-h-8 items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-none select-none",
         "data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         className,
       )}

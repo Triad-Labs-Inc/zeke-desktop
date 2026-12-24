@@ -72,7 +72,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
     >
       <span
         aria-hidden="true"
-        className="min-w-[44px] shrink-0 text-[12px]/4 text-muted-foreground tabular-nums"
+        className="min-w-[44px] shrink-0 text-xs text-muted-foreground tabular-nums"
       >
         {currentIndex + 1} / {slideCount}
       </span>
@@ -127,7 +127,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
                   canEdit={canEdit}
                   open={menuOpen}
                   onOpenChange={(open) => list.setMenuSlideId(open ? slide.id : null)}
-                  triggerClassName="top-0.5 right-0.5 size-5 [&_svg]:size-3"
+                  triggerClassName="top-0.5 right-0.5 size-6 [&_svg]:size-3.5"
                   onAddAfter={onAddAfter}
                   onDuplicate={onDuplicate}
                   onChangeLayout={onChangeLayout}
@@ -152,9 +152,9 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="icon-sm"
                 aria-label="New slide"
-                className="size-7 shrink-0 p-0 text-muted-foreground [&_svg]:size-4"
+                className="shrink-0 text-muted-foreground"
               />
             }
           >
@@ -173,10 +173,10 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
         ref={notesButtonRef}
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         aria-expanded={notesOpen}
         onClick={() => onNotesOpenChange(!notesOpen)}
-        className="h-7 shrink-0 gap-1 px-2 text-[12px]/4 font-normal text-muted-foreground [&_svg]:size-3"
+        className="shrink-0 gap-1 font-normal text-muted-foreground"
       >
         Notes
         {notesOpen ? <ChevronDownIcon aria-hidden="true" /> : <ChevronUpIcon aria-hidden="true" />}

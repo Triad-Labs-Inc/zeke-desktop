@@ -72,7 +72,7 @@ export function InviteLinks({
       className="flex flex-col gap-4 rounded-lg border border-border bg-background p-5"
     >
       <div className="flex flex-col gap-1">
-        <h2 id={titleId} className="font-display text-base/5 font-bold">
+        <h2 id={titleId} className="text-base font-semibold">
           Invite links
         </h2>
         <p className="text-muted-foreground">
@@ -160,7 +160,7 @@ function CreateInviteForm({
       className="flex flex-col gap-4"
     >
       <div className="flex flex-col gap-1.5">
-        <span id={roleLabelId} className="text-[13px]/4 font-medium">
+        <span id={roleLabelId} className="text-detail font-medium">
           Role
         </span>
         <RadioGroup
@@ -176,7 +176,7 @@ function CreateInviteForm({
               <RadioGroupItem value={choice} className="mt-[3px]" />
               <span className="min-w-0">
                 <span className="block">{roleName[choice]}</span>
-                <span className="block text-xs/[18px] text-muted-foreground">
+                <span className="block text-xs text-muted-foreground">
                   {inviteRoleLine[choice]}
                 </span>
               </span>
@@ -258,7 +258,7 @@ export function CreatedInvite({
           {copied ? "Copied" : "Copy link"}
         </Button>
       </div>
-      <p className="text-xs/[18px] text-muted-foreground">{summary.join(" · ")}</p>
+      <p className="text-xs text-muted-foreground">{summary.join(" · ")}</p>
       <p className="font-medium">
         Zeke will not show this link again. Copy it before you close it.
       </p>
@@ -323,7 +323,7 @@ function InviteLinkRow({
             </Badge>
           ) : null}
         </p>
-        <p className="text-xs/[18px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {inviteSummaryLine(invite)}
           {invite.createdByName === null
             ? " · Made by someone no longer here"

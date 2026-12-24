@@ -65,7 +65,7 @@ export function SlackBrowserWait({
   };
   return (
     <div className="flex flex-col gap-3">
-      <span className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas px-2.5 py-1 text-xs/4 font-medium">
+      <span className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas px-2.5 py-1 text-xs font-medium">
         <WorkingSpinner />
         {finishing ? "Finishing" : "Waiting for browser"}
       </span>
@@ -73,9 +73,9 @@ export function SlackBrowserWait({
         {finishing ? "Finishing connecting Slack…" : waitingLine}
       </p>
       <form onSubmit={submit} className="flex flex-col gap-2">
-        <p className="text-[13px]/5 text-muted-foreground">
+        <p className="text-detail text-muted-foreground">
           Didn&rsquo;t open automatically?{" "}
-          <Label htmlFor={codeId} className="inline text-[13px]/5 text-foreground">
+          <Label htmlFor={codeId} className="inline text-detail text-foreground">
             Paste code
           </Label>
         </p>

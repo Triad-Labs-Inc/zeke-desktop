@@ -9,6 +9,7 @@ import {
 import {
   docPresenceColorOf,
   docPresenceDarkTintPercent,
+  docPresenceFlagColor,
   docPresenceName,
 } from "@zeke/shared/docPresence";
 import { docCursorHasPlace, type DocRemoteCursor } from "@zeke/shared/docSyncProtocol";
@@ -180,7 +181,7 @@ const positionOf = (state: EditorState, base64: string): number | null => {
 const colorStyle = (userId: string) => {
   const color = docPresenceColorOf(userId);
   const darkTint = `color-mix(in srgb, ${color.strong} ${docPresenceDarkTintPercent}%, transparent)`;
-  return `--zeke-presence-strong: ${color.strong}; --zeke-presence-tint: ${color.tint}; --zeke-presence-dark-tint: ${darkTint};`;
+  return `--zeke-presence-strong: ${color.strong}; --zeke-presence-tint: ${color.tint}; --zeke-presence-dark-tint: ${darkTint}; --zeke-presence-flag: ${docPresenceFlagColor(color)};`;
 };
 
 /** A caret with its person's name on a flag; the flag hangs left of the caret when `flagEnd`. */

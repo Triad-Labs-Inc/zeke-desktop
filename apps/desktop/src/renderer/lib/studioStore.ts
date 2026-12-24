@@ -11,6 +11,7 @@ import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
+import { hasGuidedInstall, hasGuidedSignIn } from "../../studio/providerSetup.ts";
 import type { StudioAnswer, StudioDeleteChatOptions, StudioZekeApi } from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
@@ -489,12 +490,15 @@ export const createStudioStore = (
                 activePage.activities,
               )
             : null;
-        // A new-chat draft follows the sticky default for the new harness; an open
+        // A new-chat draft follows the sticky default for the new harness unless the
+        // user explicitly opted this draft into thread-scoped Full access; an open
         // chat keeps its mode, capped by a cross-provider baseline and narrowed to
         // what the new harness supports.
         const nextPermissionMode =
           state.selectedChatId === null
-            ? newChatPermissionMode(state, provider)
+            ? state.selectedPermissionMode === "full_access"
+              ? clampPermissionModeForProvider("full_access", provider, state.capabilities)
+              : newChatPermissionMode(state, provider)
             : clampPermissionModeForProvider(
                 baselineRun !== null && baselineRun.target.provider !== provider
                   ? capPermissionMode(
@@ -545,10 +549,15 @@ export const createStudioStore = (
           state.capabilities,
         );
         handoffPreviewSeq += 1;
-        writeDefaultPermissionMode(mode, state.scope);
+        // Switching a thread to Full access in the composer stays scoped to the
+        // current thread; setting Full access as the global default stays deliberate
+        // in Settings › Studio (`setDefaultPermissionMode`).
+        if (mode !== "full_access") {
+          writeDefaultPermissionMode(mode, state.scope);
+        }
         set((prev) => ({
           selectedPermissionMode: mode,
-          defaultPermissionMode: mode,
+          ...(mode !== "full_access" ? { defaultPermissionMode: mode } : {}),
           loadingHandoffPreview: false,
           selectionEpoch: prev.selectionEpoch + 1,
         }));
@@ -708,11 +717,12 @@ export const createStudioStore = (
         const before = statusNow();
         if (
           (before === "not_installed" || before === "unsupported_version") &&
+          hasGuidedInstall(provider) &&
           !(await runStep("install"))
         ) {
           return;
         }
-        if (statusNow() !== "ready" && !(await runStep("sign_in"))) {
+        if (statusNow() !== "ready" && hasGuidedSignIn(provider) && !(await runStep("sign_in"))) {
           return;
         }
         update({ phase: null, error: null });
@@ -796,12 +806,20 @@ export const createStudioStore = (
         try {
           let createdNew = false;
           if (activeChatId === null) {
+            const draftCodebase =
+              state.newChatCodebaseId === null
+                ? undefined
+                : state.codebases.find(
+                    (codebase) =>
+                      codebase.codebaseId === state.newChatCodebaseId &&
+                      codebase.projectId === state.newChatProjectId,
+                  );
             const created = await api.createStudioChat({
               lastTarget: target,
               projectId: state.newChatProjectId,
-              ...(state.newChatProjectId !== null && state.newChatCodebaseId !== null
+              ...(draftCodebase !== undefined
                 ? {
-                    codebaseId: state.newChatCodebaseId,
+                    codebaseId: draftCodebase.codebaseId,
                     executionMode: state.newChatExecutionMode,
                   }
                 : {}),

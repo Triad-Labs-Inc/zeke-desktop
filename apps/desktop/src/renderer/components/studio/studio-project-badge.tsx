@@ -2,8 +2,8 @@ import { studioProjectMonogram, studioProjectTintClass } from "../../lib/studioP
 import { cn } from "../../lib/utils.ts";
 
 const sizeClasses = {
-  sm: "size-[18px] rounded-[5px] text-[9px]",
-  md: "size-6 rounded-md text-[10.5px]",
+  sm: "size-[18px] rounded-sm text-[10px]",
+  md: "size-6 rounded-md text-[11px]",
   lg: "size-10 rounded-lg text-[15px]",
 } as const;
 
@@ -24,7 +24,7 @@ export function StudioProjectBadge({
       aria-hidden="true"
       data-project-badge=""
       className={cn(
-        "flex shrink-0 items-center justify-center font-display leading-none font-extrabold text-foreground",
+        "flex shrink-0 items-center justify-center leading-none font-semibold text-foreground",
         sizeClasses[size],
         studioProjectTintClass(tintIndex),
         className,

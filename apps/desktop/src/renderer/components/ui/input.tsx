@@ -15,7 +15,7 @@ function Input({ className, ...props }: InputProps) {
   return (
     <InputPrimitive
       className={cn(
-        "h-8 w-full min-w-0 rounded-sm border border-input bg-transparent px-2.5 py-1 text-[13px]/4 text-foreground outline-none dark:bg-input/30",
+        "h-8 w-full min-w-0 rounded-sm border border-input bg-transparent px-2.5 py-1 text-detail text-foreground outline-none dark:bg-input/30",
         "placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground",
         "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
         "aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40",

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import { Effect } from "effect";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -370,14 +371,14 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               assert.isNull(file?.projectId);
               assert.strictEqual(yield* studio.countArchivedChats(scope), 1);
               assert.deepStrictEqual(yield* studio.listProjects(scope), []);
-              assert.deepStrictEqual(yield* studio.getSettings(scope), { titleModel: "auto" });
+              assert.deepStrictEqual(yield* studio.getSettings(scope), defaultStudioSettings);
             }),
           );
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 8);
-            assert.strictEqual(studioSchemaVersion, 8);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 9);
+            assert.strictEqual(studioSchemaVersion, 9);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -642,20 +643,25 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
         const root = makeTempRoot();
         yield* withStudioStore(root, (studio) =>
           Effect.gen(function* () {
-            assert.deepStrictEqual(yield* studio.getSettings(scopeA), { titleModel: "auto" });
+            assert.deepStrictEqual(yield* studio.getSettings(scopeA), defaultStudioSettings);
             const chosen = yield* studio.updateSettings(scopeA, {
               titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
+              codebaseStorage: { kind: "custom", rootPath: "/Users/ada/Code" },
+              autoManageClonedRepos: false,
+              autoManageCreatedProjects: false,
             });
-            assert.deepStrictEqual(chosen.titleModel, {
-              provider: "claude-code",
-              model: "claude-haiku-4-5",
+            assert.deepStrictEqual(chosen, {
+              titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
+              codebaseStorage: { kind: "custom", rootPath: "/Users/ada/Code" },
+              autoManageClonedRepos: false,
+              autoManageCreatedProjects: false,
             });
             assert.deepStrictEqual(
               (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
               "off",
             );
             // Another scope keeps its own settings.
-            assert.deepStrictEqual(yield* studio.getSettings(scopeB), { titleModel: "auto" });
+            assert.deepStrictEqual(yield* studio.getSettings(scopeB), defaultStudioSettings);
             // A value this version does not know (a newer Zeke's, say) reads as the default.
             const raw = new DatabaseSync(studioDbPath(root, scopeA));
             try {
@@ -664,10 +670,109 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
                   "UPDATE studio_settings SET value_json = ? WHERE setting_key = 'title_model'",
                 )
                 .run(JSON.stringify("cheapest"));
+              raw
+                .prepare(
+                  "UPDATE studio_settings SET value_json = ? WHERE setting_key = 'codebase_storage'",
+                )
+                .run(JSON.stringify({ kind: "cloud" }));
             } finally {
               raw.close();
             }
-            assert.deepStrictEqual(yield* studio.getSettings(scopeA), { titleModel: "auto" });
+            assert.deepStrictEqual(yield* studio.getSettings(scopeA), {
+              titleModel: "auto",
+              codebaseStorage: { kind: "studio" },
+              autoManageClonedRepos: false,
+              autoManageCreatedProjects: false,
+            });
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "v9 migration preserves existing project_codebases and chat foreign keys, and supports Personal + Managed codebases",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const scope = { accountId: "acct-v8", workspaceId: "ws-v8" };
+        const dbPath = studioDbPath(root, scope);
+        writeLegacyDatabase(dbPath, 1);
+
+        // Apply migrations 2..8 manually to simulate a real v8 database with a bound chat.
+        const seed = new DatabaseSync(dbPath);
+        try {
+          seed.exec("PRAGMA foreign_keys = ON;");
+          for (let v = 1; v < 8; v += 1) {
+            studioMigrations[v]!(seed, dbPath);
+            seed.exec(`PRAGMA user_version = ${v + 1};`);
+          }
+          const ts = "2026-12-20T10:00:00.000Z";
+          seed
+            .prepare(
+              `INSERT INTO projects (project_id, name, tint_index, instructions, created_at, updated_at)
+               VALUES ('proj-1', 'OpenDive', 0, '', ?, ?)`,
+            )
+            .run(ts, ts);
+          seed
+            .prepare(
+              `INSERT INTO project_codebases (
+                 codebase_id, project_id, name, root_path, is_git_repo, default_branch,
+                 git_common_dir, default_mode, setup_command, setup_approved_at,
+                 trusted_at, created_at, updated_at
+               ) VALUES ('cb-1', 'proj-1', 'app', '/tmp/app', 1, 'main', '/tmp/app/.git', 'worktree', NULL, NULL, ?, ?, ?)`,
+            )
+            .run(ts, ts, ts);
+          seed
+            .prepare(
+              `UPDATE chats SET project_id = 'proj-1', codebase_id = 'cb-1', execution_mode = 'worktree'
+               WHERE chat_id = 'legacy-chat'`,
+            )
+            .run();
+        } finally {
+          seed.close();
+        }
+
+        // Opening upgrades v8 -> v9 cleanly while keeping the chat bound to cb-1.
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            yield* studio.openScope(scope);
+            const existing = yield* studio.getCodebase(scope, "cb-1");
+            assert.strictEqual(existing?.origin, "attached");
+            assert.strictEqual(existing?.hasRemote, false);
+            assert.strictEqual(existing?.projectId, "proj-1");
+
+            const boundChat = yield* studio.getChat(scope, "legacy-chat");
+            assert.strictEqual(boundChat?.codebaseId, "cb-1");
+            assert.strictEqual(boundChat?.executionMode, "worktree");
+
+            // Personal (projectId: null) managed codebase works and moves cleanly into a project.
+            const personal = yield* studio.attachCodebase(scope, {
+              projectId: null,
+              name: "freefall",
+              rootPath: "/tmp/freefall",
+              origin: "cloned",
+              isGitRepo: true,
+              hasRemote: true,
+              defaultBranch: "main",
+              gitCommonDir: "/tmp/freefall/.git",
+              defaultMode: "worktree",
+              sourceChatId: "legacy-chat",
+            });
+            assert.isNull(personal.projectId);
+            assert.strictEqual(personal.origin, "cloned");
+            assert.isTrue(personal.hasRemote);
+
+            const listed = yield* studio.listCodebases(scope);
+            assert.deepStrictEqual(
+              listed.map((c) => c.codebaseId),
+              [personal.codebaseId, "cb-1"],
+            );
+
+            const moved = yield* studio.moveCodebaseToProject(scope, {
+              codebaseId: personal.codebaseId,
+              projectId: "proj-1",
+            });
+            assert.strictEqual(moved.codebase.projectId, "proj-1");
           }),
         );
       }),

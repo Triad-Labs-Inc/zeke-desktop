@@ -593,7 +593,7 @@ function NewLine() {
     <div
       role="separator"
       aria-label="New messages"
-      className="flex items-center gap-2 pt-4 text-[11px]/[14px] font-semibold tracking-[0.06em] text-clay"
+      className="flex items-center gap-2 pt-4 text-xs font-semibold tracking-[0.04em] text-mention"
     >
       <span aria-hidden="true" className="h-px flex-1 bg-clay" />
       <span aria-hidden="true">NEW</span>
@@ -604,7 +604,7 @@ function NewLine() {
 /** The day above the first message of a day: "Today", "Monday 23 November". */
 function DayHeading({ label }: { label: string }) {
   return (
-    <h2 className="flex items-center gap-3 pt-6 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase">
+    <h2 className="flex items-center gap-3 pt-6 text-xs font-medium text-muted-foreground">
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
       {label}
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
@@ -984,7 +984,7 @@ const MessageRow = memo(function MessageRow({
             <time
               dateTime={sentAt}
               className={cn(
-                "flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-message-meta",
+                "flex w-8 shrink-0 justify-end text-xs/[22px] whitespace-nowrap text-message-meta",
                 hasBar ? "opacity-100" : "opacity-0",
               )}
             >
@@ -1020,9 +1020,7 @@ const MessageRow = memo(function MessageRow({
                 onOpenThread={onOpenThread}
               />
             ) : null}
-            {alsoSent === null ? null : (
-              <p className="text-xs/[18px] text-message-meta">{alsoSent}</p>
-            )}
+            {alsoSent === null ? null : <p className="text-xs text-message-meta">{alsoSent}</p>}
             {isEditing ? (
               <MessageEditBox
                 messageId={messageId}
@@ -1092,7 +1090,7 @@ const MessageRow = memo(function MessageRow({
               />
             ) : null}
             {onlyInZeke && !deleting ? (
-              <p data-only-in-zeke="" className="mt-0.5 text-xs/[18px] text-muted-foreground">
+              <p data-only-in-zeke="" className="mt-0.5 text-xs text-muted-foreground">
                 Only in Zeke
               </p>
             ) : null}
@@ -1533,7 +1531,7 @@ function PinnedEyebrow({
     <p
       data-pinned-cue=""
       className={cn(
-        "-mx-6 flex items-center gap-1.5 border-t border-border bg-thread-tint pt-1.5 pr-6 pl-[68px] text-xs/4 text-muted-foreground",
+        "-mx-6 flex items-center gap-1.5 border-t border-border bg-thread-tint pt-1.5 pr-6 pl-[68px] text-xs text-muted-foreground",
         startsGroup && "mt-1.5",
       )}
     >
@@ -1614,7 +1612,7 @@ function ThreadLine({
   const repliers = useMemo(() => repliersOf(repliersKey), [repliersKey]);
   const words = threadLineWords({ replyCount, lastReplyAt, hasNew, waiting, notSent });
   if (words === null) {
-    return viewing ? <p className="pt-0.5 text-xs/5 text-message-meta">Viewing thread</p> : null;
+    return viewing ? <p className="pt-0.5 text-xs text-message-meta">Viewing thread</p> : null;
   }
   return (
     // 2 pixels under the message's text. The negative margin offsets the
@@ -1646,30 +1644,28 @@ function ThreadLine({
           </AvatarGroup>
         )}
         {words.replies === null ? null : (
-          <span className="text-[13px]/5 font-medium text-foreground">{words.replies}</span>
+          <span className="text-detail font-medium text-foreground">{words.replies}</span>
         )}
         {words.newMark === null ? null : (
-          <span className="text-xs/5 font-semibold text-clay">{words.newMark}</span>
+          <span className="text-xs font-semibold text-mention">{words.newMark}</span>
         )}
         {words.lastReply === null ? null : (
           <span className="inline-grid items-center">
-            <span className="col-start-1 row-start-1 text-xs/5 text-message-meta group-hover/line:invisible group-focus-visible/line:invisible">
+            <span className="col-start-1 row-start-1 text-xs text-message-meta group-hover/line:invisible group-focus-visible/line:invisible">
               {words.lastReply}
             </span>
-            <span className="invisible col-start-1 row-start-1 text-xs/5 text-muted-foreground group-hover/line:visible group-focus-visible/line:visible">
+            <span className="invisible col-start-1 row-start-1 text-xs text-muted-foreground group-hover/line:visible group-focus-visible/line:visible">
               View thread
             </span>
           </span>
         )}
         {words.waiting === null ? null : (
-          <span className="text-xs/5 text-muted-foreground">{words.waiting}</span>
+          <span className="text-xs text-muted-foreground">{words.waiting}</span>
         )}
         {words.notSent === null ? null : (
-          <span className="text-xs/5 text-destructive">{words.notSent}</span>
+          <span className="text-xs text-destructive">{words.notSent}</span>
         )}
-        {viewing ? (
-          <span className="text-xs/5 font-medium text-message-meta">· Viewing</span>
-        ) : null}
+        {viewing ? <span className="text-xs font-medium text-message-meta">· Viewing</span> : null}
         <ChevronRightIcon
           aria-hidden="true"
           className="ml-auto size-4 shrink-0 text-muted-foreground opacity-0 group-hover/line:opacity-100 group-focus-visible/line:opacity-100"
@@ -1699,8 +1695,9 @@ function ReplyMark({
   return (
     <Button
       variant="link"
+      size="inline"
       title={words}
-      className="h-auto max-w-full justify-start px-0 py-0 text-xs/[18px] font-normal text-muted-foreground"
+      className="max-w-full justify-start text-xs font-normal text-muted-foreground"
       onClick={() => onOpenThread(parentMessageId)}
     >
       <span aria-hidden="true" className="shrink-0 text-message-meta">
@@ -1730,9 +1727,9 @@ const HistoryLine = memo(function HistoryLine({
   return (
     <li className="px-6">
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
-      <p className="pt-5 text-center text-[13px]/5 text-muted-foreground">
+      <p className="pt-5 text-center text-detail text-muted-foreground">
         {text}{" "}
-        <time dateTime={sentAt} className="text-xs/5">
+        <time dateTime={sentAt} className="text-xs">
           {formatTime(sentAt)}
         </time>
       </p>
@@ -1764,7 +1761,7 @@ const SlackLinkedLine = memo(function SlackLinkedLine({
   return (
     <li className="px-6" data-slack-linked-line="">
       {dayLabel === null ? null : <DayHeading label={dayLabel} />}
-      <p className="flex items-center justify-center gap-[7px] pt-5 text-[13px]/5 text-muted-foreground">
+      <p className="flex items-center justify-center gap-[7px] pt-5 text-detail text-muted-foreground">
         <SlackMark className="size-[11px] shrink-0" />
         <span>{slackLinkedWords(slackChannelName, sentAt, automatic)}</span>
       </p>
@@ -1987,13 +1984,14 @@ const UnsentRow = memo(function UnsentRow({
           </div>
           {notSent ? (
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <p id={reasonId} className="text-xs/[18px] text-destructive">
+              <p id={reasonId} className="text-xs text-destructive">
                 {label}. {problem}
               </p>
               {canTryAgain ? (
                 <Button
                   variant="outline"
-                  className="h-6 border-destructive/40 px-2.5 py-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  size="sm"
+                  className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                   aria-describedby={`${reasonId} ${textId}`}
                   pendingAnnouncement="Sending"
                   onClick={() => onRetry(clientMessageId)}
@@ -2003,7 +2001,8 @@ const UnsentRow = memo(function UnsentRow({
               ) : null}
               <Button
                 variant="ghost"
-                className="h-6 px-2.5 py-0 text-muted-foreground"
+                size="sm"
+                className="text-muted-foreground"
                 aria-describedby={`${reasonId} ${textId}`}
                 pendingAnnouncement="Deleting"
                 onClick={() => onDelete(clientMessageId)}
@@ -2013,15 +2012,12 @@ const UnsentRow = memo(function UnsentRow({
             </div>
           ) : canDelete ? (
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              <p
-                id={reasonId}
-                className="flex items-center gap-1 text-xs/[18px] text-muted-foreground"
-              >
+              <p id={reasonId} className="flex items-center gap-1 text-xs text-muted-foreground">
                 {waitingLine}
               </p>
               <Button
                 variant="ghost"
-                className="px-2 py-0.5"
+                size="sm"
                 aria-describedby={`${reasonId} ${textId}`}
                 pendingAnnouncement="Deleting"
                 onClick={() => onDelete(clientMessageId)}
@@ -2030,12 +2026,7 @@ const UnsentRow = memo(function UnsentRow({
               </Button>
             </div>
           ) : (
-            <p
-              className={cn(
-                "flex items-center gap-1 text-xs/[18px] text-muted-foreground",
-                lateLabel,
-              )}
-            >
+            <p className={cn("flex items-center gap-1 text-xs text-muted-foreground", lateLabel)}>
               {waitingLine}
             </p>
           )}

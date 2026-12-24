@@ -27,7 +27,7 @@ import { useNow } from "../lib/useNow.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { Notice } from "./notice.tsx";
 import { ChannelOverrides } from "./notification-overrides.tsx";
-import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
+import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { Button } from "./ui/button.tsx";
 import { RadioGroup, RadioGroupItem } from "./ui/radio-group.tsx";
 import { Switch } from "./ui/switch.tsx";
@@ -97,7 +97,7 @@ export function NotificationSettingsSection({
       )}
       <div className="flex flex-col gap-4">
         <Notice text={controller.notice} />
-        <p className="text-xs/[18px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           These apply to every workspace on this account, on all your computers. A channel or direct
           message can have its own setting, from the Notifications button in its header.
         </p>
@@ -173,27 +173,29 @@ function SettingsForm({
   return (
     <div className="flex flex-col gap-4">
       <SettingsGroup label="Notify me about" headingLevel={3} labelId={notifyLabelId}>
-        <RadioGroup
-          aria-labelledby={notifyLabelId}
-          value={settings.notifyAbout}
-          className="py-4"
-          onValueChange={(value) => {
-            const chosen = notifyAboutValues.find((candidate) => candidate === value);
-            if (chosen !== undefined && chosen !== settings.notifyAbout) {
-              save({ notifyAbout: chosen });
-            }
-          }}
-        >
-          {notifyAboutValues.map((value) => (
-            <label key={value} className="flex items-center gap-2.5 text-sm/5">
-              <RadioGroupItem value={value} />
-              <span>{notifyAboutLabels[value]}</span>
-            </label>
-          ))}
-        </RadioGroup>
+        <SettingsCard className="gap-0 divide-y py-0">
+          <RadioGroup
+            aria-labelledby={notifyLabelId}
+            value={settings.notifyAbout}
+            className="py-4"
+            onValueChange={(value) => {
+              const chosen = notifyAboutValues.find((candidate) => candidate === value);
+              if (chosen !== undefined && chosen !== settings.notifyAbout) {
+                save({ notifyAbout: chosen });
+              }
+            }}
+          >
+            {notifyAboutValues.map((value) => (
+              <label key={value} className="flex items-center gap-2.5 text-sm">
+                <RadioGroupItem value={value} />
+                <span>{notifyAboutLabels[value]}</span>
+              </label>
+            ))}
+          </RadioGroup>
+        </SettingsCard>
       </SettingsGroup>
       <PauseNotifications settings={settings} controller={controller} />
-      <SettingsGroup>
+      <SettingsCard className="gap-0 divide-y py-0">
         <SettingsRow
           titleId={showTitleId}
           descriptionId={showHintId}
@@ -227,7 +229,7 @@ function SettingsForm({
             onCheckedChange={(next) => save({ notifyReactions: next })}
           />
         </SettingsRow>
-      </SettingsGroup>
+      </SettingsCard>
     </div>
   );
 }
@@ -271,52 +273,54 @@ function PauseNotifications({
   }, [paused]);
   return (
     <SettingsGroup label="Pause notifications" headingLevel={3}>
-      {pausedUntil === null ? null : (
-        <div data-paused-status="" className="flex items-center gap-3 py-4">
-          <MoonIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-          <p role="status" className="min-w-0 flex-1 text-sm/5">
-            Paused until {formatUntil(pausedUntil, now)}
-          </p>
-          <Button
-            variant="outline"
-            pendingAnnouncement="Resuming notifications"
-            onClick={() => {
-              resumed.current = true;
-              return saveSettingsChange(controller, settings, { pausedUntil: null });
-            }}
-          >
-            Resume
-          </Button>
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-3 py-4">
-        <p id={hintId} className="min-w-0 flex-1 text-[13px]/[18px] text-muted-foreground">
-          {paused
-            ? "Pause again from now:"
-            : "No notification shows or sounds until then. Unread badges stay."}
-        </p>
-        <div
-          ref={presets}
-          role="group"
-          aria-label="Pause notifications"
-          aria-describedby={hintId}
-          className="flex shrink-0 gap-2"
-        >
-          {pausePresetValues.map((preset) => (
+      <SettingsCard className="gap-0 divide-y py-0">
+        {pausedUntil === null ? null : (
+          <div data-paused-status="" className="flex items-center gap-3 py-4">
+            <MoonIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+            <p role="status" className="min-w-0 flex-1 text-sm">
+              Paused until {formatUntil(pausedUntil, now)}
+            </p>
             <Button
-              key={preset}
               variant="outline"
-              onClick={() =>
-                saveSettingsChange(controller, settings, {
-                  pausedUntil: pausedUntilOf(preset, Date.now()),
-                })
-              }
+              pendingAnnouncement="Resuming notifications"
+              onClick={() => {
+                resumed.current = true;
+                return saveSettingsChange(controller, settings, { pausedUntil: null });
+              }}
             >
-              {pauseButtonLabels[preset]}
+              Resume
             </Button>
-          ))}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-3 py-4">
+          <p id={hintId} className="min-w-0 flex-1 text-detail text-muted-foreground">
+            {paused
+              ? "Pause again from now:"
+              : "No notification shows or sounds until then. Unread badges stay."}
+          </p>
+          <div
+            ref={presets}
+            role="group"
+            aria-label="Pause notifications"
+            aria-describedby={hintId}
+            className="flex shrink-0 gap-2"
+          >
+            {pausePresetValues.map((preset) => (
+              <Button
+                key={preset}
+                variant="outline"
+                onClick={() =>
+                  saveSettingsChange(controller, settings, {
+                    pausedUntil: pausedUntilOf(preset, Date.now()),
+                  })
+                }
+              >
+                {pauseButtonLabels[preset]}
+              </Button>
+            ))}
+          </div>
         </div>
-      </div>
+      </SettingsCard>
     </SettingsGroup>
   );
 }

@@ -35,14 +35,12 @@ export function StudioSettledDrawer({
         <button
           type="button"
           onClick={actions.closeSettled}
-          className="flex h-6 items-center gap-1 self-start rounded-sm px-1 text-[13px]/4 text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex h-6 items-center gap-1 self-start rounded-sm px-1 text-detail text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
           Active
         </button>
-        <h3 className="px-1 font-display text-[14px]/5 font-semibold text-sidebar-foreground">
-          Settled
-        </h3>
+        <h3 className="px-1 text-sm font-semibold text-sidebar-foreground">Settled</h3>
         <SearchInput
           label="Search settled threads"
           value={query}
@@ -51,12 +49,12 @@ export function StudioSettledDrawer({
         />
       </div>
       {settledChats === null && settledLoading ? (
-        <p className="flex items-center gap-2 px-2 py-2 text-[13px]/5 text-muted-foreground">
+        <p className="flex items-center gap-2 px-2 py-2 text-detail text-muted-foreground">
           <Loader2Icon aria-hidden="true" className="size-3.5 animate-spin" />
           Loading…
         </p>
       ) : shown.length === 0 ? (
-        <p className="px-2 py-2 text-[13px]/5 text-muted-foreground">
+        <p className="px-2 py-2 text-detail text-muted-foreground">
           {query.trim().length > 0
             ? "No settled threads match."
             : "Threads you settle rest here, out of the way."}
@@ -70,14 +68,14 @@ export function StudioSettledDrawer({
             const title = studioThreadTitle(chat);
             return (
               <li key={chat.chatId} className="flex items-center gap-1 rounded-sm px-2 py-1">
-                <span className="min-w-0 flex-1 truncate text-[13px]/5 text-sidebar-foreground">
+                <span className="min-w-0 flex-1 truncate text-detail text-sidebar-foreground">
                   {title}
                 </span>
                 <Button
                   type="button"
                   variant="ghost"
-                  size="inline"
-                  className="h-6 px-1.5 text-[12px]/4"
+                  size="sm"
+                  className="px-1.5"
                   disabled={busyAction}
                   aria-label={`Reopen ${title}`}
                   onClick={() => {
@@ -89,10 +87,10 @@ export function StudioSettledDrawer({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="inline"
+                  size="sm"
                   disabled={busyAction}
                   aria-label={`Delete ${title}`}
-                  className="h-6 px-1.5 text-[12px]/4 text-muted-foreground hover:text-destructive"
+                  className="px-1.5 text-muted-foreground hover:text-destructive"
                   onClick={() => onDelete(chat.chatId, title)}
                 >
                   Delete

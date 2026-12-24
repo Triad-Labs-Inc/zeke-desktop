@@ -94,6 +94,12 @@
    */
   --border-strong: #c4c3bf;
   /*
+   * The edge of a checkbox or a radio, and the track of a switch, while it
+   * is off (components/ui): 3:1 or more on the page and the sidebar, where
+   * --input is a hairline too faint to find a control by.
+   */
+  --control-border: #8a8883;
+  /*
    * The logo's clay (zeke-mark.tsx): the dot that says an update is ready
    * or available, and the ready card's icon (update-dot.tsx,
    * updates-settings.tsx). It is also the colour of unread marks: a
@@ -130,14 +136,7 @@
    */
   --comment-draft: #e5b94b;
   /*
-   * The shadow of the small menu of the bar over a message (the More menu,
-   * `size="sm"` in components/ui/dropdown-menu.tsx): the foreground at
-   * 10%. Every other menu keeps --shadow-md.
-   */
-  --shadow-menu-sm: 0px 4px 16px #37352f1a;
-  /*
-   * A dialog's soft shadow (the Studio publish and private copy dialogs,
-   * board E29), and the dark toast at a page's corner (a private copy
+   * A centred dialog's soft shadow (board E29), and the dark toast at a page's corner (a private copy
    * saved, a deck exported) with its text, quieter detail and button edge.
    */
   --shadow-dialog: 0 16px 48px #19181629;
@@ -172,12 +171,11 @@
   --link: #1d5fbf;
   /*
    * The grey of a message's details: its times, "(edited)" and the
-   * thread line's last reply (message-rows.tsx). 5.4:1 on white, 4.8:1 on
-   * the hover tint (--message-hover), where a grouped message's time
-   * shows, and 4.9:1 on the band (--thread-tint). The box's placeholder
-   * and every other muted text keep --muted-foreground.
+   * thread line's last reply (message-rows.tsx). In light the same as
+   * --muted-foreground, 5.5:1 or more on the hover tint (--message-hover)
+   * and the band (--thread-tint); dark has a quieter one.
    */
-  --message-meta: #6b6a67;
+  --message-meta: #62615e;
   /*
    * The background behind the message under the pointer or the keyboard
    * (message-rows.tsx): warm, and a step stronger than --sidebar.
@@ -215,9 +213,10 @@
    */
   --media-played: var(--clay);
   /*
-   * Both clays are the design's own values. White 11px text on them is
-   * below WCAG AA (about 4.2:1 here, 3.1:1 in dark): a known choice, and
-   * every mark also says itself in words to screen readers.
+   * White on the light theme's clay is the design's own choice, about
+   * 4.2:1, just under AA for small text; every count badge also says
+   * itself in words to screen readers. Words in clay on the page use
+   * --mention, which reads at 6:1.
    */
   /*
    * The title bar across the window's top (title-bar.tsx), which holds
@@ -305,9 +304,11 @@
   --avatar-6: #3f625f;
   --thread-tint: #3a3524;
   --border-strong: #4a4744;
+  --control-border: #75716b;
   /* The same hue, lighter, so it stands out on the dark rail and page. */
   --clay: #d9785a;
-  --clay-foreground: #ffffff;
+  /* 5.7:1, where white is 3.1:1: the count badges are small text. */
+  --clay-foreground: #191816;
   --scanner-track: #363330;
   /* The lighter clay of dark: #e08b6b on its 16% tint over #191816 is about 5.3:1. */
   --mention: #e08b6b;
@@ -320,7 +321,6 @@
   --mention-band: #e08b6b12;
   --comment-draft: #c9a043; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
-  --shadow-menu-sm: 0px 4px 16px #00000066;
   --shadow-dialog: 0 16px 48px #00000066;
   /* A step above the dark page (#191816), so the toast still stands out. */
   --toast: #3d3b37;
@@ -369,18 +369,6 @@
   --message-meta: var(--muted-foreground);
 }
 
-/*
- * Muted text on the --thread-tint band outside the message list, such as
- * Settings › Slack's held channels (`data-on-tint`, slack-auto-sync.tsx):
- * in light --muted-foreground is just under 4.5:1 there, so it takes
- * --message-meta (4.9:1). Dark's --muted-foreground already reads there
- * (4.6:1). `@theme inline` writes the variable into each utility, so
- * this local value reaches `text-muted-foreground`.
- */
-:root:not(.dark) [data-on-tint] {
-  --muted-foreground: var(--message-meta);
-}
-
 @theme inline {
   --font-display: var(--font-display);
   --color-online: var(--online);
@@ -418,12 +406,30 @@
   --color-onboarding-surface: var(--onboarding-surface);
   --color-onboarding-border: var(--onboarding-border);
   /*
-   * The size of a message's text, in the message list, the thread panel
-   * and the message box: 15 on 22. The rest of the window keeps the
-   * body's 14 on 22.
+   * The window's type scale is Tailwind's `text-xs` (12/16) and `text-sm`
+   * (14/20), its `text-base` and up for headings, and the sizes below,
+   * which it lacks. Each of these must also be named in lib/utils.ts, or
+   * `cn` takes it for a colour. No other size goes in a class
+   * (test/typeScale.test.ts).
    */
+  /* A count in a badge or a pin, and a place's name in the rail. Nothing else is under 12. */
+  --text-2xs: 11px;
+  --text-2xs--line-height: 14px;
+  /* Secondary text: previews, descriptions, compact buttons and fields. */
+  --text-detail: 13px;
+  --text-detail--line-height: 18px;
+  /* A sidebar's title, and an emoji or a letter drawn as an icon. */
+  --text-heading: 15px;
+  --text-heading--line-height: 20px;
+  /* A message's text, wherever one shows, and a page's line of description. */
   --text-message: 15px;
   --text-message--line-height: 22px;
+  /* Long reading: Studio's answers and its message box, as a doc's body. */
+  --text-reading: 15px;
+  --text-reading--line-height: 25px;
+  /* A doc's title, and a Space's or the Docs home's name. */
+  --text-display: 34px;
+  --text-display--line-height: 42px;
   --color-away: var(--away);
   --color-avatar-1: var(--avatar-1);
   --color-avatar-2: var(--avatar-2);
@@ -433,6 +439,7 @@
   --color-avatar-6: var(--avatar-6);
   --color-thread-tint: var(--thread-tint);
   --color-border-strong: var(--border-strong);
+  --color-control-border: var(--control-border);
   --color-clay: var(--clay);
   --color-clay-foreground: var(--clay-foreground);
   --color-diff-add: var(--diff-add);
@@ -450,7 +457,6 @@
   --color-mention-solid-foreground: var(--mention-solid-foreground);
   --color-mention-band: var(--mention-band);
   --color-comment-draft: var(--comment-draft);
-  --shadow-menu-sm: var(--shadow-menu-sm);
   --shadow-dialog: var(--shadow-dialog);
   --color-toast: var(--toast);
   --color-toast-foreground: var(--toast-foreground);
@@ -569,9 +575,18 @@
   }
 
   body {
-    @apply bg-background font-sans text-foreground antialiased;
+    @apply bg-background font-sans text-foreground;
     font-size: 14px;
     line-height: 22px;
+  }
+
+  /*
+   * macOS draws light text on dark heavier than it is, which grayscale
+   * smoothing corrects; on a light page it would only thin the letters.
+   */
+  .dark body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 }
 

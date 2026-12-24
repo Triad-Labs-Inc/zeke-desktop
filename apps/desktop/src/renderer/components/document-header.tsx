@@ -114,10 +114,10 @@ export function DocumentTitle({
             onChange={(event) => setDraft(event.target.value)}
             onBlur={(event) => onBlur(event.currentTarget.value)}
             onKeyDown={onKeyDown}
-            className="-mx-1 rounded-[4px] bg-transparent px-1 text-[15px]/5 font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="-mx-1 rounded-[4px] bg-transparent px-1 text-heading font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         ) : (
-          <h1 className="flex min-w-0 text-[15px]/5 font-semibold text-foreground">
+          <h1 className="flex min-w-0 text-heading font-semibold text-foreground">
             {canRename ? (
               <button
                 type="button"
@@ -192,7 +192,7 @@ function DocumentStatusLine({
     .join(" · ");
   if (lead === "" && offline === null) return null;
   return (
-    <p className="flex min-w-0 items-center gap-1.5 text-xs/4 text-muted-foreground">
+    <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
       {isPrivate ? (
         <LockIcon aria-hidden="true" strokeWidth={2.2} className="size-[11px] shrink-0" />
       ) : spaceName === null ? null : (
@@ -253,7 +253,7 @@ export function DocumentSyncWord({ store }: { store: DocSessionStore }) {
   return (
     <p
       role="status"
-      className="shrink-0 text-[13px]/5 whitespace-nowrap text-muted-foreground empty:hidden"
+      className="shrink-0 text-detail whitespace-nowrap text-muted-foreground empty:hidden"
     >
       {word}
     </p>
@@ -282,20 +282,18 @@ export function DocumentFailed({
       role="alert"
       className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center"
     >
-      <h2 className="font-display text-lg/6 font-bold text-foreground">
+      <h2 className="text-lg font-semibold text-foreground">
         This {docKindNounOf(kind)} couldn't be opened
       </h2>
-      <p className="max-w-md text-sm/5 text-muted-foreground">
+      <p className="max-w-md text-sm text-muted-foreground">
         {error === null || error === ""
           ? "Zeke couldn't reach the server and there is no copy on this computer yet."
           : error}
       </p>
       <div className="flex gap-2 pt-2">
-        <Button size="lg" onClick={onTryAgain} className="rounded-md font-semibold">
-          Try again
-        </Button>
+        <Button onClick={onTryAgain}>Try again</Button>
         {onBackToSpace === null ? null : (
-          <Button variant="outline" size="lg" onClick={onBackToSpace} className="rounded-md">
+          <Button variant="outline" onClick={onBackToSpace}>
             {spaceName === null ? "Back to the Space" : `Back to ${spaceName}`}
           </Button>
         )}

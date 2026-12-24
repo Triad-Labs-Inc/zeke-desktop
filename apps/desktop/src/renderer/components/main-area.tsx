@@ -448,7 +448,7 @@ function QuietPage({ title, line, notices }: { title: string; line: string; noti
       <PageHeader title={title} />
       <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6">
         {notices}
-        <p className="max-w-sm text-center text-sm/5 text-muted-foreground">{line}</p>
+        <p className="max-w-sm text-center text-sm text-muted-foreground">{line}</p>
       </div>
     </main>
   );

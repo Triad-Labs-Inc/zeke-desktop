@@ -553,7 +553,7 @@ describe("Settings › Emoji", () => {
       `:stone:Also :pebble:Imported from Slack${day}`,
     ]);
     // Framed in a hairline card, its header row on the sidebar tint.
-    expect(table.closest("[data-emoji-list]")?.className).toContain("rounded-[10px]");
+    expect(table.closest("[data-emoji-list]")?.className).toContain("rounded-lg");
     expect(within(table).getAllByRole("columnheader")[0]?.closest("thead")?.className).toContain(
       "bg-sidebar/60",
     );

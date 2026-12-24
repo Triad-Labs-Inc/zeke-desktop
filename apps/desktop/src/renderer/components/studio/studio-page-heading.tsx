@@ -4,7 +4,7 @@ import { useStudioStore } from "../../lib/studioStore.ts";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 
-const headingClass = "flex min-w-0 items-center gap-1.5 font-display text-base/5 font-bold";
+const headingClass = "flex min-w-0 items-center gap-1.5 text-base font-semibold";
 
 /**
  * The Studio page's title. In a project it reads as a breadcrumb, the
@@ -48,9 +48,9 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
   const actions = useStudioStore((s) => s.actions);
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
 
-  if (activeView === "files") {
+  if (activeView === "files" || activeView === "codebases") {
     return (
-      <h1 title={fallbackTitle} className="truncate font-display text-base/5 font-bold">
+      <h1 title={fallbackTitle} className="truncate text-base font-semibold">
         {fallbackTitle}
       </h1>
     );
@@ -104,7 +104,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
         <StudioInlineTitleInput
           initial={chatTitle}
           label={`Rename ${chatTitle}`}
-          className="max-w-96 font-sans text-[14px] font-semibold"
+          className="max-w-96 font-sans text-sm font-semibold"
           onCommit={(next) => actions.renameChat(selectedChatId, next)}
           onDone={() => setRenamingChatId(null)}
         />

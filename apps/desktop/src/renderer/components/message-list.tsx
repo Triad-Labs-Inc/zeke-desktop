@@ -498,7 +498,7 @@ function KeptForLine({ line }: { line: string | null }) {
     return null;
   }
   return (
-    <p className="flex items-center gap-3 px-6 pt-2 pb-1 text-xs/4 text-muted-foreground">
+    <p className="flex items-center gap-3 px-6 pt-2 pb-1 text-xs text-muted-foreground">
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
       {line}
       <span aria-hidden="true" className="h-px flex-1 bg-border" />

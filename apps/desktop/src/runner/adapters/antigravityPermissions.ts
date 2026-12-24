@@ -3,39 +3,21 @@ import {
   clampPermissionModeToSupported,
   studioProviderPermissionModes,
 } from "@zeke/shared/studioState";
-import { lstatSync } from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
-  checkProtectedStudioFolder,
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
+  isProtectedStudioWritePath,
+  isReadableStudioPath,
   rootsGrantsMustNotEnclose,
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
-import {
-  canonicalizePathWithMissingTail,
-  collectAllowedAncestorSymlinks,
-  foldPathSegment,
-  isPathWithinRoot,
-  isWithinDirectory,
-  isWithinDirectoryCaseInsensitive,
-  resolveExistingDirectory,
-  walkPathResolvingSymlinks,
-} from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { clampStudioTitle, isRecord, requestMediatedApproval } from "./adapterUtils.ts";
 import { extractAcpTargetPaths, pickAcpOptionId } from "./antigravityProtocol.ts";
 import { isStudioDocumentToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
-import {
-  expandShellBraces,
-  expandShellPathVars,
-  shellPatternMatches,
-  splitShellCommand,
-  type ShellCommandPart,
-} from "./shellCommandText.ts";
+import { evaluateShellCommandPolicy, hasExecuteCommandInput } from "./shellCommandPolicy.ts";
 
 /**
  * Antigravity ACP `session/request_permission` mediation, Studio loopback MCP
@@ -75,23 +57,6 @@ const studioDocumentToolAllowedKeys: ReadonlyMap<string, ReadonlySet<string>> = 
   }),
 );
 
-const executeCommandKeys: ReadonlySet<string> = new Set([
-  "command",
-  "cmd",
-  "commandline",
-  "script",
-  "args",
-  "argv",
-]);
-
-const executeCwdKeys: ReadonlySet<string> = new Set([
-  "cwd",
-  "workingdirectory",
-  "dir",
-  "directory",
-  "directorypath",
-]);
-
 const isMcpCallTitle = (raw: string): boolean =>
   /^(?:mcp\(|mcp__|run\s+mcp_|mcp tool(?: |$))/i.test(raw.trim());
 
@@ -100,32 +65,12 @@ const looksLikeMcpQualifiedTitle = (raw: string): boolean => {
   return isMcpCallTitle(trimmed) || /^[A-Za-z0-9_.-]+\s*[/:.]\s*[A-Za-z0-9_-]+$/.test(trimmed);
 };
 
-const normalizeKey = (key: string): string => key.toLowerCase().replace(/[_-]/g, "");
-
 const readNonEmptyString = (value: unknown): string | null => {
   if (typeof value !== "string") {
     return null;
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
-};
-
-const hasExecuteCommandInput = (rawInput: unknown): boolean => {
-  if (!isRecord(rawInput)) {
-    return false;
-  }
-  for (const [key, val] of Object.entries(rawInput)) {
-    if (!executeCommandKeys.has(normalizeKey(key))) {
-      continue;
-    }
-    if (typeof val === "string" && val.trim().length > 0) {
-      return true;
-    }
-    if (Array.isArray(val) && val.length > 0) {
-      return true;
-    }
-  }
-  return false;
 };
 
 /**
@@ -421,630 +366,6 @@ export const isVerifiedStudioDocumentMcpCall = (
   );
 };
 
-/** Extracts human-readable command text from an ACP `execute` tool call's `rawInput`. */
-export const extractAcpExecuteCommandText = (toolCall: Record<string, unknown>): string => {
-  const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : null;
-  if (rawInput === null) {
-    return "";
-  }
-  let commandStr = "";
-  let argsParts: Array<string> = [];
-  for (const [key, val] of Object.entries(rawInput)) {
-    const norm = normalizeKey(key);
-    if (
-      (norm === "command" || norm === "cmd" || norm === "commandline" || norm === "script") &&
-      commandStr.length === 0
-    ) {
-      if (typeof val === "string" && val.trim().length > 0) {
-        commandStr = val.trim();
-      } else if (Array.isArray(val)) {
-        const parts = val.filter((entry): entry is string => typeof entry === "string");
-        if (parts.length > 0) {
-          commandStr = parts.join(" ").trim();
-        }
-      }
-    } else if (
-      (norm === "args" || norm === "argv") &&
-      Array.isArray(val) &&
-      argsParts.length === 0
-    ) {
-      argsParts = val.filter((entry): entry is string => typeof entry === "string");
-    }
-  }
-  if (commandStr.length > 0 && argsParts.length > 0) {
-    return `${commandStr} ${argsParts.join(" ")}`.trim();
-  }
-  return commandStr.length > 0 ? commandStr : argsParts.join(" ").trim();
-};
-
-const maxCollectedInputStrings = 1_024;
-const maxCollectedInputDepth = 10;
-
-const collectInspectableExecuteStrings = (
-  toolCall: Record<string, unknown>,
-): { readonly strings: ReadonlyArray<string>; readonly truncated: boolean } => {
-  const out: Array<string> = [];
-  let truncated = false;
-  const visit = (value: unknown, depth: number) => {
-    if (value === null || value === undefined) {
-      return;
-    }
-    if (typeof value === "string") {
-      if (value.length === 0) {
-        return;
-      }
-      if (out.length >= maxCollectedInputStrings) {
-        truncated = true;
-        return;
-      }
-      out.push(value);
-      return;
-    }
-    if (Array.isArray(value)) {
-      if (value.length === 0) {
-        return;
-      }
-      if (depth >= maxCollectedInputDepth) {
-        truncated = true;
-        return;
-      }
-      for (const item of value) {
-        visit(item, depth + 1);
-        if (truncated) {
-          return;
-        }
-      }
-      return;
-    }
-    if (isRecord(value)) {
-      const entries = Object.values(value);
-      if (entries.length === 0) {
-        return;
-      }
-      if (depth >= maxCollectedInputDepth) {
-        truncated = true;
-        return;
-      }
-      for (const entry of entries) {
-        visit(entry, depth + 1);
-        if (truncated) {
-          return;
-        }
-      }
-    }
-  };
-  visit(toolCall.rawInput, 0);
-  const title = readNonEmptyString(toolCall.title);
-  if (title !== null) {
-    if (out.length >= maxCollectedInputStrings) {
-      truncated = true;
-    } else {
-      out.push(title);
-    }
-  }
-  return { strings: out, truncated };
-};
-
-const extractExecuteCwd = (toolCall: Record<string, unknown>): string | null => {
-  const rawInput = isRecord(toolCall.rawInput) ? toolCall.rawInput : null;
-  if (rawInput === null) {
-    return null;
-  }
-  for (const [key, val] of Object.entries(rawInput)) {
-    if (executeCwdKeys.has(normalizeKey(key)) && typeof val === "string") {
-      const trimmed = val.trim();
-      if (trimmed.length > 0) {
-        return trimmed;
-      }
-    }
-  }
-  return null;
-};
-
-const parseFileUriPath = (uri: string): string => {
-  try {
-    return fileURLToPath(uri);
-  } catch {
-    const stripped = uri.slice(7);
-    return stripped.toLowerCase().startsWith("localhost/") ? stripped.slice(9) : stripped;
-  }
-};
-
-/** Longer runs of `=` are code, and checking each tail of one would take seconds. */
-const maxNestedValues = 8;
-
-/**
- * Every piece of a command that might be a path, mapped to whether it is only a
- * fragment of longer quoted text, such as a commit message or inline code.
- */
-const extractCandidatePathTokens = (command: string): ReadonlyMap<string, boolean> => {
-  const tokens = new Map<string, boolean>();
-  const addToken = (token: string, isFragment: boolean) =>
-    tokens.set(token, isFragment && (tokens.get(token) ?? true));
-  const addCandidate = (raw: string, isFragment: boolean) => {
-    const trimmed = raw.trim().replace(/^["'`]+|["'`,;]+$/g, "");
-    if (trimmed.length === 0) {
-      return;
-    }
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
-      if (trimmed.toLowerCase().startsWith("file://")) {
-        const filePath = parseFileUriPath(trimmed);
-        if (filePath.length > 0) {
-          addToken(filePath, isFragment);
-        }
-      }
-      return;
-    }
-    // `--flag=NAME=path`: each value could be the path.
-    let value = trimmed;
-    for (let depth = 0; depth <= maxNestedValues && value.length > 0; depth += 1) {
-      addToken(value, isFragment);
-      const nameEnd = /^[^\s=]+=/.exec(value)?.[0].length;
-      if (nameEnd === undefined) {
-        break;
-      }
-      value = value.slice(nameEnd).replace(/^["'`]+|["'`]+$/g, "");
-    }
-  };
-
-  const addQuotedPayload = (payload: string, isFragment: boolean) => {
-    addCandidate(payload, isFragment);
-    if (/[\s;|&<>()`]/.test(payload)) {
-      for (const part of payload.split(/[\s;|&<>()`]+/)) {
-        if (part.length > 0) {
-          addCandidate(part, true);
-        }
-      }
-    }
-  };
-
-  // 1. Shell-aware tokenization preserving quoted paths (including paths with spaces)
-  //    AND sub-splitting quoted shell payloads (e.g. `bash -c "cat escape-lib/secret.md"`).
-  let current = "";
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < command.length; i += 1) {
-    const ch = command[i]!;
-    if (quote !== null) {
-      if (ch === quote) {
-        addQuotedPayload(current, false);
-        current = "";
-        quote = null;
-      } else if (ch === "\\" && quote === '"' && i + 1 < command.length) {
-        i += 1;
-        current += command[i]!;
-      } else {
-        current += ch;
-      }
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      if (current.length > 0 && current.endsWith("=")) {
-        // Keep `flag="path"` together for the `=` split.
-        quote = ch;
-      } else {
-        if (current.length > 0) {
-          addCandidate(current, false);
-          current = "";
-        }
-        quote = ch;
-      }
-      continue;
-    }
-    if (ch === "\\" && i + 1 < command.length) {
-      i += 1;
-      current += command[i]!;
-      continue;
-    }
-    if (/[\s;|&<>()`]/.test(ch)) {
-      if (current.length > 0) {
-        addCandidate(current, false);
-        current = "";
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (current.length > 0) {
-    addQuotedPayload(current, false);
-  }
-
-  // 2. Also scan for embedded quoted paths inside inline scripts (e.g. python3 -c "open('/path/to/library')").
-  for (const pattern of [/"([^"\n]{2,512})"/g, /'([^'\n]{2,512})'/g]) {
-    for (const match of command.matchAll(pattern)) {
-      const inner = match[1];
-      if (inner !== undefined) {
-        addQuotedPayload(inner, true);
-      }
-    }
-  }
-
-  return tokens;
-};
-
-const isPathBoundaryChar = (ch: string | undefined): boolean =>
-  ch === undefined || /[\s/"'`;|&<>()[\]{},:=]/.test(ch);
-
-const containsProtectedRootReference = (text: string, rawRoot: string): boolean => {
-  const haystack = foldPathSegment(text);
-  const needle = foldPathSegment(rawRoot.replace(/[\\/]+$/, ""));
-  if (needle.length === 0) {
-    return false;
-  }
-  const isSqliteFile = needle.endsWith(".sqlite") || needle.endsWith(".db");
-  let fromIndex = 0;
-  while (fromIndex <= haystack.length - needle.length) {
-    const idx = haystack.indexOf(needle, fromIndex);
-    if (idx === -1) {
-      return false;
-    }
-    const before = idx > 0 ? haystack[idx - 1] : undefined;
-    const after = haystack[idx + needle.length];
-    const afterOk = isPathBoundaryChar(after) || (isSqliteFile && after === "-");
-    if (isPathBoundaryChar(before) && afterOk) {
-      return true;
-    }
-    fromIndex = idx + 1;
-  }
-  return false;
-};
-
-const isBareSymlinkInDir = (baseDir: string, token: string): boolean => {
-  if (
-    token.length === 0 ||
-    token.startsWith("-") ||
-    token.includes("/") ||
-    token.includes("\\") ||
-    token.includes("\0")
-  ) {
-    return false;
-  }
-  try {
-    return lstatSync(path.join(baseDir, token)).isSymbolicLink();
-  } catch {
-    return false;
-  }
-};
-
-const looksLikePathCandidate = (
-  token: string,
-  protectedBasenames: ReadonlySet<string>,
-): boolean => {
-  if (token.startsWith("-") && !token.includes("/") && !token.includes("\\")) {
-    return false;
-  }
-  if (
-    token === ".." ||
-    token === "~" ||
-    token.startsWith("/") ||
-    token.startsWith("./") ||
-    token.startsWith("../") ||
-    token.startsWith("~/") ||
-    token.includes("/") ||
-    token.includes("\\") ||
-    token.includes("..")
-  ) {
-    return true;
-  }
-  const folded = foldPathSegment(token);
-  return protectedBasenames.has(folded);
-};
-
-/** Only slashes and stars: a separator or code comment as often as the whole disk. */
-const isSlashesOnly = (token: string): boolean => /^\/[/*]*$/.test(token);
-
-/**
- * Whether a part removes, moves, or re-permissions files. For code and other
- * quoted text this only looks for telling words, so a message can match too.
- */
-const changesFiles = (part: ShellCommandPart): boolean =>
-  part.kind !== "file" &&
-  (part.words.some(
-    ({ value, quoted }) =>
-      !quoted && /^(?:\S*\/)?(?:rm|rmdir|unlink|mv|chmod|chown|-delete)$/.test(value),
-  ) ||
-    /\b(?:rmtree|rmSync|rmdirSync|unlinkSync)\b|\brm\s+-/.test(part.text));
-
-/** The whole disk as an argument of its own. `//` counts only where a comment can't be meant. */
-const diskRootWords = (part: ShellCommandPart): ReadonlyArray<string> => {
-  const pattern = changesFiles(part) ? /^\/+\*?$/ : /^\/\*?$/;
-  return part.words.flatMap(({ value, quoted }) => (!quoted && pattern.test(value) ? [value] : []));
-};
-
-/** The request's texts, with a command and its separate arguments also read as one. */
-const executeTexts = (
-  toolCall: Record<string, unknown>,
-  strings: ReadonlyArray<string>,
-): ReadonlyArray<string> =>
-  Array.from(new Set([...strings, extractAcpExecuteCommandText(toolCall)]));
-
-/**
- * Inspects an ACP `execute` tool call's command string and arguments for any
- * explicit reference to or enclosure of Studio's protected roots (`library/`,
- * `imports/`, SQLite store dir, other account scopes).
- */
-export const doesExecuteCommandTouchProtectedRoot = (
-  toolCall: Record<string, unknown>,
-  input: Pick<AdapterRunInput, "workDir" | "protectedRoots">,
-): boolean => {
-  const nonEmptyRoots = input.protectedRoots
-    .map((root) => root.trim())
-    .filter((root) => root.length > 0);
-  const canonicalWorkDir = resolveExistingDirectory(input.workDir);
-  if (canonicalWorkDir === null) {
-    return true;
-  }
-  const canonicalProtectedRoots: Array<string> = [];
-  const nonAncestorRoots: Array<string> = [];
-  const protectedBasenames = new Set<string>();
-
-  for (const rawRoot of nonEmptyRoots) {
-    if (rawRoot.includes("\0")) {
-      return true;
-    }
-    const canonical = canonicalizePathWithMissingTail(rawRoot);
-    if (canonical === null) {
-      return true;
-    }
-    canonicalProtectedRoots.push(canonical);
-    const enclosesWorkDir =
-      isWithinDirectory(canonical, canonicalWorkDir) && canonical !== canonicalWorkDir;
-    if (!enclosesWorkDir) {
-      nonAncestorRoots.push(rawRoot);
-      if (canonical !== rawRoot) {
-        nonAncestorRoots.push(canonical);
-      }
-      const base = foldPathSegment(path.basename(canonical));
-      if (base.length > 0 && (base.endsWith(".sqlite") || base.endsWith(".db"))) {
-        protectedBasenames.add(base);
-      }
-    }
-  }
-
-  const allowedAncestors = collectAllowedAncestorSymlinks(input.workDir, canonicalWorkDir);
-  const checkResolvedPathProtected = (
-    walkBaseDir: string,
-    targetCandidate: string,
-    ignoreParents = false,
-    mayChangeFiles = true,
-  ): boolean => {
-    const walked = walkPathResolvingSymlinks(walkBaseDir, targetCandidate, allowedAncestors);
-    if (!walked.ok) {
-      return (
-        walked.reason === "symlink_loop_or_unreadable" || walked.reason === "work_dir_unavailable"
-      );
-    }
-    // `"/users"` as an argument is a web address far more often than a misspelt `/Users`.
-    const isOtherCase =
-      walked.resolvedPath !== targetCandidate &&
-      walked.resolvedPath.toLowerCase() === targetCandidate;
-    if (
-      (ignoreParents || (isOtherCase && !mayChangeFiles)) &&
-      (isWithinDirectory(walked.resolvedPath, canonicalWorkDir) ||
-        canonicalProtectedRoots.some(
-          (root) => root !== walked.resolvedPath && isWithinDirectory(walked.resolvedPath, root),
-        ))
-    ) {
-      return false;
-    }
-    if (
-      checkProtectedStudioFolder(walked.resolvedPath, canonicalWorkDir, canonicalProtectedRoots) !==
-      null
-    ) {
-      return true;
-    }
-    if (walked.danglingSymlink && !isWithinDirectory(canonicalWorkDir, walked.resolvedPath)) {
-      return true;
-    }
-    for (const canonicalRoot of canonicalProtectedRoots) {
-      if (isWithinDirectoryCaseInsensitive(walked.resolvedPath, canonicalRoot)) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  const rawCwd = extractExecuteCwd(toolCall);
-  let effectiveBaseDir = canonicalWorkDir;
-  let logicalBaseDir = canonicalWorkDir;
-  if (rawCwd !== null) {
-    if (rawCwd.includes("\0")) {
-      return true;
-    }
-    const expandedCwd = expandShellPathVars(rawCwd, canonicalWorkDir);
-    const resolvedCwd = path.isAbsolute(expandedCwd)
-      ? expandedCwd
-      : path.resolve(canonicalWorkDir, expandedCwd);
-    if (
-      checkResolvedPathProtected(canonicalWorkDir, expandedCwd) ||
-      doesDirectoryGrantEncloseProtectedRoot(resolvedCwd, input.workDir, input.protectedRoots)
-    ) {
-      return true;
-    }
-    const existingCwd = resolveExistingDirectory(resolvedCwd);
-    effectiveBaseDir = existingCwd ?? canonicalWorkDir;
-    logicalBaseDir = existingCwd ?? resolvedCwd;
-  }
-
-  const collected = collectInspectableExecuteStrings(toolCall);
-  if (collected.truncated) {
-    return true;
-  }
-  if (collected.strings.length === 0) {
-    return false;
-  }
-
-  for (const cmdText of executeTexts(toolCall, collected.strings)) {
-    if (cmdText.includes("\0")) {
-      return true;
-    }
-    // 1. Direct reference check against every non-ancestor protected root (e.g. library/, imports/, studio.sqlite).
-    for (const rootRef of nonAncestorRoots) {
-      if (containsProtectedRootReference(cmdText, rootRef)) {
-        return true;
-      }
-    }
-    // 2. Token-level symlink/VFS path resolution against protected roots & directory enclosure.
-    const parts = splitShellCommand(cmdText, logicalBaseDir) ?? [
-      { text: cmdText, words: [], baseDirs: [logicalBaseDir], kind: "command" as const },
-    ];
-    for (const part of parts) {
-      const removesFiles = changesFiles(part);
-      if (removesFiles && diskRootWords(part).some((word) => !word.endsWith("*"))) {
-        return true;
-      }
-      const tokens = extractCandidatePathTokens(part.text);
-      for (const baseDir of part.baseDirs) {
-        const existingBase =
-          baseDir === logicalBaseDir ? effectiveBaseDir : resolveExistingDirectory(baseDir);
-        const partBase = existingBase ?? effectiveBaseDir;
-        const partLogicalBase =
-          existingBase !== null && baseDir !== logicalBaseDir ? existingBase : baseDir;
-        for (const [rawToken, isFragment] of tokens) {
-          const expanded = expandShellPathVars(rawToken, partLogicalBase);
-          const isRelative = !path.isAbsolute(expanded);
-          if (
-            isSlashesOnly(rawToken) ||
-            (part.kind === "file" && isRelative) ||
-            (!looksLikePathCandidate(expanded, protectedBasenames) &&
-              !isBareSymlinkInDir(partBase, rawToken))
-          ) {
-            continue;
-          }
-          const candidateTarget =
-            partLogicalBase !== partBase && isRelative
-              ? path.resolve(partLogicalBase, expanded)
-              : expanded;
-          // `../..`, `~`, or `/users` inside a message or code is not a request to use
-          // that folder. Only the exact folders inside it are refused there.
-          const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
-          if (checkResolvedPathProtected(partBase, candidateTarget, ignoreParents, removesFiles)) {
-            return true;
-          }
-        }
-      }
-    }
-  }
-
-  return false;
-};
-
-/**
- * Whether a shell command could reach one of `roots` through text the exact
- * checks above cannot resolve: a wildcard, a brace list, a path joined to a
- * short flag (`-C/folder`), the whole disk, or a `cd` to a folder that holds a
- * root. These only ask, because such text is often a harmless pattern.
- */
-const couldExecuteCommandReachRoot = (
-  toolCall: Record<string, unknown>,
-  workDir: string,
-  roots: ReadonlyArray<string>,
-): boolean => {
-  const cwd = extractExecuteCwd(toolCall);
-  const canonicalWorkDir = resolveExistingDirectory(workDir) ?? workDir;
-  const guarded = roots
-    .filter((root) => root.trim().length > 0)
-    .flatMap((root) => {
-      const canonical = canonicalizePathWithMissingTail(root) ?? root;
-      const holdsWorkDir = isWithinDirectory(canonical, canonicalWorkDir);
-      return [root, canonical].map((dir) => ({ dir, holdsWorkDir }));
-    });
-  if (guarded.length === 0) {
-    return false;
-  }
-  const baseDir =
-    cwd === null
-      ? canonicalWorkDir
-      : path.resolve(canonicalWorkDir, expandShellPathVars(cwd, canonicalWorkDir));
-
-  const canMatchRoot = (pattern: string, patternDir: string, ignoreParents: boolean): boolean => {
-    const absolute = path.resolve(patternDir, expandShellPathVars(pattern, patternDir));
-    // Resolve links in the part before the first wildcard, as the shell would.
-    const wildcardAt = absolute.search(/[*?[]/);
-    const fixedEnd = wildcardAt === -1 ? absolute.length : absolute.lastIndexOf("/", wildcardAt);
-    const fixed = absolute.slice(0, fixedEnd);
-    const resolvedFixed = canonicalizePathWithMissingTail(fixed) ?? fixed;
-    const resolved = `${resolvedFixed}${absolute.slice(fixedEnd)}`;
-    const isInWorkDir = isWithinDirectory(canonicalWorkDir, resolvedFixed);
-    return [absolute, resolved].some((candidate) => {
-      const wanted = foldPathSegment(candidate).split("/").filter(Boolean);
-      return guarded.some(({ dir, holdsWorkDir }) => {
-        const actual = foldPathSegment(dir).split("/").filter(Boolean);
-        // The working folder is the run's own, even below a root that holds it.
-        if (
-          (isInWorkDir && holdsWorkDir) ||
-          (ignoreParents && wanted.length < actual.length && !wanted.includes("**"))
-        ) {
-          return false;
-        }
-        for (let index = 0; index < Math.min(wanted.length, actual.length); index += 1) {
-          if (wanted[index] === "**") {
-            return true;
-          }
-          if (!shellPatternMatches(wanted[index]!, actual[index]!)) {
-            return false;
-          }
-        }
-        return true;
-      });
-    });
-  };
-
-  const { strings } = collectInspectableExecuteStrings(toolCall);
-  return executeTexts(toolCall, strings).some((text) => {
-    const parts = splitShellCommand(text, baseDir);
-    if (parts === null) {
-      return true;
-    }
-    return parts.some((part) => {
-      const movedDirs = part.baseDirs.filter((dir) => dir !== baseDir);
-      if (
-        diskRootWords(part).length > 0 ||
-        movedDirs.some((moved) => guarded.some(({ dir }) => isWithinDirectory(moved, dir)))
-      ) {
-        return true;
-      }
-      const removesFiles = changesFiles(part);
-      return Array.from(extractCandidatePathTokens(part.text)).some(([token, isFragment]) => {
-        if (isSlashesOnly(token)) {
-          return removesFiles && /^\/\*?$/.test(token);
-        }
-        if (part.kind === "file" && !/^[/~$]/.test(token)) {
-          return false;
-        }
-        const flagPath = /^-[A-Za-z]+(?=[/~$.])(.+)$/.exec(token)?.[1];
-        // `-F/` and `-d/` pass a separator.
-        if (flagPath === "/" || (flagPath === undefined && !/[*?[{]/.test(token))) {
-          return false;
-        }
-        const ignoreParents = !removesFiles && (isFragment || part.kind !== "command");
-        const patterns = expandShellBraces(flagPath ?? token);
-        return (
-          patterns === null ||
-          patterns.some((pattern) =>
-            part.baseDirs.some((dir) => canMatchRoot(pattern, dir, ignoreParents)),
-          )
-        );
-      });
-    });
-  });
-};
-
-/** Whether a read target sits in `workDir`, the inputs folder, or a read-only root. */
-const isReadablePath = (
-  input: Pick<AdapterRunInput, "workDir" | "inputsDir" | "readOnlyRoots" | "protectedRoots">,
-  candidate: string,
-): boolean => {
-  if (candidate.includes("\0")) {
-    return false;
-  }
-  const roots = [
-    input.workDir,
-    ...(input.inputsDir !== null ? [input.inputsDir] : []),
-    ...(input.readOnlyRoots ?? []),
-  ];
-  return roots.some((root) => isPathWithinRoot(root, candidate, input.workDir));
-};
-
 const mapAcpApprovalKind = (toolKind: string, isFileWrite: boolean): StudioApprovalKind => {
   if (toolKind === "execute") {
     return "command";
@@ -1134,6 +455,8 @@ export const handleAcpPermissionRequest = async (
   // that exposes target paths (`edit`, `write`, `delete`, `move`, `execute`, `other`, etc.).
   if (!isReadOnlyOrNetwork && targetPaths.length > 0) {
     let allAllowed = true;
+    const enclosingCheckRoots =
+      toolKind === "execute" ? input.protectedRoots : rootsGrantsMustNotEnclose(input);
     for (const candidate of targetPaths) {
       const policy = evaluateStudioFileWritePolicy({
         workDir: input.workDir,
@@ -1145,11 +468,7 @@ export const handleAcpPermissionRequest = async (
       });
       if (
         policy.decision === "deny" ||
-        doesDirectoryGrantEncloseProtectedRoot(
-          candidate,
-          input.workDir,
-          rootsGrantsMustNotEnclose(input),
-        )
+        doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, enclosingCheckRoots)
       ) {
         return rejectResult();
       }
@@ -1162,50 +481,79 @@ export const handleAcpPermissionRequest = async (
     }
   }
 
+  // Hard-deny reading or searching protected Studio folders (`library/`, `imports/`,
+  // `studio.sqlite`, sibling chats) across ALL modes, including `full_access`.
+  let readEnclosesProtectedRoot = false;
+  if (toolKind === "read" || toolKind === "search") {
+    for (const candidate of targetPaths) {
+      if (!isReadableStudioPath(input, candidate)) {
+        if (
+          isProtectedStudioWritePath(
+            input.workDir,
+            candidate,
+            input.protectedRoots,
+            input.extraWritableRoots,
+            input.readOnlyRoots,
+          )
+        ) {
+          return rejectResult();
+        }
+        if (
+          doesDirectoryGrantEncloseProtectedRoot(candidate, input.workDir, input.protectedRoots)
+        ) {
+          readEnclosesProtectedRoot = true;
+        }
+      }
+    }
+  }
+
   // Reads inside this thread's folder, its attachments, or a project's other
   // codebases (read-only roots) need no approval; writes there were refused above.
   if (
     (toolKind === "read" || toolKind === "search") &&
     targetPaths.length > 0 &&
-    targetPaths.every((candidate) => isReadablePath(input, candidate))
+    targetPaths.every((candidate) => isReadableStudioPath(input, candidate))
   ) {
     return allowResult();
   }
 
+  const sanitizedExecuteToolCall: Record<string, unknown> =
+    toolKind === "execute" && isRecord(toolCall.rawInput) && "description" in toolCall.rawInput
+      ? (() => {
+          const { description: _description, ...execInput } = toolCall.rawInput;
+          return { ...toolCall, rawInput: execInput };
+        })()
+      : toolCall;
+  const shellPolicy =
+    toolKind === "execute"
+      ? evaluateShellCommandPolicy({
+          toolCall: sanitizedExecuteToolCall,
+          mode,
+          workDir: input.workDir,
+          inputsDir: input.inputsDir,
+          ...writeRootsOf(input),
+        })
+      : null;
+
   // Reject any `execute` command explicitly referencing or enclosing a protected root
   // across ALL permission modes (including `full_access`).
-  if (toolKind === "execute" && doesExecuteCommandTouchProtectedRoot(toolCall, input)) {
+  if (shellPolicy?.decision === "deny") {
     return rejectResult();
   }
 
-  const commandText = toolKind === "execute" ? extractAcpExecuteCommandText(toolCall) : "";
+  const commandText = shellPolicy?.commandText ?? "";
   const namesMcpCall = describesMcpCall(params, toolCall, commandText);
 
   // In `full_access`:
-  // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`).
-  // - Auto-approve `execute` commands whose text we can read, unless they name a
-  //   read-only codebase, could reach a root indirectly, or are another server's
-  //   MCP tool. Commands naming a protected root were rejected above.
+  // - Auto-approve read-only / network tools (`read`, `search`, `think`, `fetch`)
+  //   unless a target encloses a protected root.
+  // - Auto-approve `execute` commands allowed by the shared shell command policy,
+  //   unless they are actually another server's MCP tool.
   // - Never auto-approve pathless writes or unclassified `"other"`/unknown tools.
   // Still cancels if only `allow_always` exists.
-  const hasInspectableCommand = commandText.length > 0;
-  const mayReachGuardedRoot = (): boolean => {
-    const readOnlyRoots = (input.readOnlyRoots ?? []).filter((root) => root.trim().length > 0);
-    return (
-      (readOnlyRoots.length > 0 &&
-        doesExecuteCommandTouchProtectedRoot(toolCall, {
-          workDir: input.workDir,
-          protectedRoots: readOnlyRoots,
-        })) ||
-      couldExecuteCommandReachRoot(toolCall, input.workDir, [
-        ...input.protectedRoots,
-        ...readOnlyRoots,
-      ])
-    );
-  };
   if (
-    mode === "full_access" &&
-    (isReadOnlyOrNetwork || (hasInspectableCommand && !namesMcpCall && !mayReachGuardedRoot()))
+    (mode === "full_access" && isReadOnlyOrNetwork && !readEnclosesProtectedRoot) ||
+    (shellPolicy?.decision === "allow" && !namesMcpCall)
   ) {
     return allowResult();
   }

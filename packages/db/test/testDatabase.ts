@@ -52,7 +52,10 @@ export const withEmptyDatabase = <A, E, R>(
 ) => {
   const name = `${prefix}${crypto.randomUUID().replaceAll("-", "")}`;
   return Effect.acquireUseRelease(
-    runAdminSql(`CREATE DATABASE "${name}"`).pipe(Effect.as(testDatabaseUrlFor(name))),
+    runAdminSql(`CREATE DATABASE "${name}" STRATEGY WAL_LOG`).pipe(
+      Effect.andThen(runAdminSql(`ALTER DATABASE "${name}" SET synchronous_commit = off`)),
+      Effect.as(testDatabaseUrlFor(name)),
+    ),
     use,
     () => runAdminSql(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`),
   );
@@ -85,22 +88,36 @@ export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Ins
   provideSharedLocalDatabase(effect);
 
 /**
- * Runs `effect` on a database of its own: cloned from the pre-migrated
- * {@link planTemplateDatabase} (`STRATEGY FILE_COPY`, ~20ms vs running all
- * Drizzle migrations per test) and dropped afterwards (`with (force)`), also
- * when `effect` fails or an assertion in it throws. A run that was killed
- * leaves its databases behind: the first plan test of each worker drops those
- * over an hour old ({@link dropStalePlanDatabases}).
+ * Runs `effect` on a database dedicated to this Vitest worker: lazily cloned
+ * once per worker from the pre-migrated {@link planTemplateDatabase}
+ * (`STRATEGY WAL_LOG`, avoiding global Postgres checkpoints that stall
+ * concurrent `@zeke/db` and `@zeke/server` suites) and truncated cleanly
+ * before each test. `globalSetup`'s teardown drops every worker plan database
+ * created by the run.
  *
- * For plan tests. On the shared database every other test file inserts and
- * deletes rows while a plan test runs, so its indexes bloat and its
- * statistics lag, and the planner can choose another plan than a fresh
- * database would: the plan tests flaked under `pnpm check`. Here nothing
- * else writes, and a plan test calls {@link analyzePlanDatabase} before it
- * explains.
+ * Tests that mutate DDL (e.g. dropping a constraint) must use
+ * {@link atDisposablePlanDatabase} instead, since `TRUNCATE` resets rows only.
  */
-export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) => {
-  // Its creation time is in its name, for dropStalePlanDatabases.
+export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
+  Effect.gen(function* () {
+    const { database, truncateSql } = yield* getWorkerPlanDatabase();
+    yield* drizzleOf(database).execute(sql.raw(truncateSql));
+    const insertedUsers: Array<string> = [];
+    return yield* effect.pipe(
+      Effect.provideService(InsertedUsers, insertedUsers),
+      Effect.provideService(Database, database),
+    );
+  });
+
+/**
+ * Runs `effect` on a one-off `STRATEGY WAL_LOG` clone of
+ * {@link planTemplateDatabase} that is dropped afterwards. Use this when a
+ * test alters schema/constraints (e.g. `ALTER TABLE ... DROP CONSTRAINT`) so
+ * the worker's reusable plan database keeps the exact migrated schema.
+ */
+export const atDisposablePlanDatabase = <A, E>(
+  effect: Effect.Effect<A, E, Database | InsertedUsers>,
+) => {
   const name = `${planDatabasePrefix}${Date.now()}_${crypto.randomUUID().replaceAll("-", "")}`;
   const url = testDatabaseUrlFor(name);
   return Effect.acquireUseRelease(
@@ -109,9 +126,17 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
       await staleDropped;
       await clonePlanDatabase(name);
     }),
-    // The whole database goes afterwards: no user needs deleting first.
     () => provideDatabase(url, effect, { deleteUsers: false }),
-    () => Effect.promise(() => asAdmin(`drop database if exists "${name}" with (force)`)),
+    () =>
+      Effect.promise(async () => {
+        const client = new Client({ connectionString: testDatabaseUrlFor("postgres") });
+        await client.connect();
+        try {
+          await client.query(`drop database if exists "${name}" with (force)`);
+        } finally {
+          await client.end();
+        }
+      }),
   );
 };
 
@@ -174,11 +199,8 @@ const planDatabasePrefix = "zeke_plan_";
 let staleDropped: Promise<void> | undefined;
 
 /**
- * Drops the plan databases a killed run left: only names of the form
- * `zeke_plan_<milliseconds>_<id>` whose time is over an hour ago, so a run
- * beside this one keeps its own, and nothing else on the server is touched.
- * A drop that fails (another worker dropping the same one) is left to the
- * next run.
+ * Drops stale plan databases left behind by killed runs (older timestamped
+ * `zeke_plan_<ms>_<id>` names over an hour old).
  */
 const dropStalePlanDatabases = async () => {
   const client = new Client({ connectionString: testDatabaseUrl });
@@ -189,7 +211,7 @@ const dropStalePlanDatabases = async () => {
     );
     const anHourAgo = Date.now() - 60 * 60_000;
     for (const { datname } of result.rows) {
-      const made = /^zeke_plan_(\d+)_[0-9a-f]{32}$/.exec(datname)?.[1];
+      const made = /^zeke_plan_(\d+)_[0-9a-f_]+$/.exec(datname)?.[1];
       if (made !== undefined && Number(made) < anHourAgo) {
         await client.query(`drop database if exists "${datname}" with (force)`).catch(() => {});
       }
@@ -202,6 +224,7 @@ const dropStalePlanDatabases = async () => {
 /**
  * Clones {@link planTemplateDatabase} under an advisory lock so parallel
  * Vitest workers never collide with `source database is being accessed`.
+ * Uses `STRATEGY WAL_LOG` to avoid forcing global Postgres checkpoints.
  */
 const clonePlanDatabase = async (name: string) => {
   const client = new Client({ connectionString: testDatabaseUrlFor("postgres") });
@@ -209,23 +232,63 @@ const clonePlanDatabase = async (name: string) => {
   try {
     await client.query("select pg_advisory_lock(hashtext('zeke plan template'))");
     await client.query(
-      `create database "${name}" template "${planTemplateDatabase}" strategy file_copy`,
+      `create database "${name}" template "${planTemplateDatabase}" strategy wal_log`,
     );
+    await client.query(`alter database "${name}" set synchronous_commit = off`);
   } finally {
     await client.end();
   }
 };
 
-/** Runs one statement as the local superuser, on the maintenance database. */
-const asAdmin = async (statement: string) => {
-  const client = new Client({ connectionString: testDatabaseUrlFor("postgres") });
-  await client.connect();
-  try {
-    await client.query(statement);
-  } finally {
-    await client.end();
-  }
-};
+interface WorkerPlanDatabase {
+  readonly scope: Scope.Closeable;
+  readonly name: string;
+  readonly database: Database["Service"];
+  readonly truncateSql: string;
+}
+
+let workerPlan: Promise<WorkerPlanDatabase> | null = null;
+
+const getWorkerPlanDatabase = () =>
+  Effect.suspend(() => {
+    if (workerPlan === null) {
+      workerPlan = (async (): Promise<WorkerPlanDatabase> => {
+        staleDropped ??= dropStalePlanDatabases();
+        await staleDropped;
+        const runId = process.env["ZEKE_PLAN_RUN_ID"] ?? `${Date.now()}`;
+        const name = `${planDatabasePrefix}${runId}_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+        await clonePlanDatabase(name);
+        const url = testDatabaseUrlFor(name);
+        const scope = Scope.makeUnsafe();
+        try {
+          const database = await Effect.runPromise(
+            makeScopedDatabaseForTests(url).pipe(Scope.provide(scope)),
+          );
+          const tablesResult = await Effect.runPromise(
+            drizzleOf(database).execute(
+              sql`select tablename from pg_tables where schemaname = 'public' order by tablename`,
+            ),
+          );
+          const tableNames = tablesResult.rows.flatMap((row) =>
+            typeof row["tablename"] === "string" ? [`"public"."${row["tablename"]}"`] : [],
+          );
+          const truncateSql =
+            tableNames.length === 0
+              ? "select 1"
+              : `truncate table ${tableNames.join(", ")} restart identity cascade`;
+          return { scope, name, database, truncateSql };
+        } catch (error) {
+          await Effect.runPromise(Scope.close(scope, Exit.void)).catch(() => undefined);
+          throw error;
+        }
+      })().catch((error) => {
+        workerPlan = null;
+        throw error;
+      });
+    }
+    const current = workerPlan;
+    return Effect.promise(() => current);
+  });
 
 let sharedLocal: {
   readonly scope: Scope.Closeable;

@@ -301,7 +301,7 @@ describe.skipIf(gitBinary === null)("studioGitDiff: real Git checkouts", () => {
     }),
   );
 
-  it.effect("reports a clean checkout", () =>
+  it.effect("reports a clean checkout and refreshes live hasRemote when remotes change", () =>
     Effect.gen(function* () {
       const repo = makeGitRepo();
       const summary = yield* inspectStudioDiffSummary({
@@ -310,8 +310,17 @@ describe.skipIf(gitBinary === null)("studioGitDiff: real Git checkouts", () => {
         baseBranch: "main",
       });
       assert.isTrue(summary.clean);
+      assert.strictEqual(summary.hasRemote, false);
       assert.deepStrictEqual(summary.files, []);
       assert.strictEqual(summary.totalAdditions, 0);
+
+      git(repo, "remote", "add", "origin", "https://example.com/org/repo.git");
+      const withRemote = yield* inspectStudioDiffSummary({
+        git: gitBinary!,
+        folder: repo,
+        baseBranch: "main",
+      });
+      assert.strictEqual(withRemote.hasRemote, true);
     }),
   );
 });

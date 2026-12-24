@@ -21,6 +21,7 @@ import type {
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
 import { isRecord, resolveEffectivePrompt } from "./adapterUtils.ts";
 import {
@@ -47,6 +48,7 @@ import {
   makeCredentialLock,
 } from "./credentialLock.ts";
 import { type ActiveProbeHandle, createProbeTracker } from "./modelDiscovery.ts";
+import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
 
 /**
  * Claude Code adapter backed by `@anthropic-ai/claude-agent-sdk`.
@@ -78,7 +80,7 @@ export const claudeCodeDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "curl -fsSL https://claude.ai/install.sh | bash",
+  installHint: vendorInstallCommands["claude-code"],
   authHint: "claude auth login",
   supportedPermissionModes: studioProviderPermissionModes["claude-code"],
 };
@@ -141,6 +143,25 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
     descriptor: claudeCodeDescriptor,
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
+
+    runSetupStep: (step, abortSignal) =>
+      step === "install"
+        ? installVendorCli(
+            {
+              provider: "claude-code",
+              cliLabel: "Claude Code",
+              installerLabel: "Anthropic's installer",
+              configDirEnvKey: "CLAUDE_CONFIG_DIR",
+              configDir: configuredDir,
+              probe: (signal) => prober.probeForRun({ bypassCache: true, signal }),
+              tracker: probeTracker,
+              ...(options.discoveryDeps !== undefined
+                ? { discoveryDeps: options.discoveryDeps }
+                : {}),
+            },
+            abortSignal,
+          )
+        : Promise.resolve(unsupportedSignInResult("claude auth login")),
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
@@ -464,10 +485,15 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 };
 
                 const effort = mapReasoningEffort(input.target.options.reasoningEffort);
-                const sandbox = buildClaudeSandboxSettings(input.workDir, input.protectedRoots, {
-                  extraWritableRoots: input.extraWritableRoots ?? [],
-                  readOnlyRoots: input.readOnlyRoots ?? [],
-                });
+                const sandbox = buildClaudeSandboxSettings(
+                  input.target.options.permissionMode,
+                  input.workDir,
+                  input.protectedRoots,
+                  {
+                    extraWritableRoots: input.extraWritableRoots ?? [],
+                    readOnlyRoots: input.readOnlyRoots ?? [],
+                  },
+                );
                 const settingsDelivery: "initialize" | "argv" | undefined =
                   sandbox !== undefined
                     ? capability.version !== null && semver.gte(capability.version, "2.1.327")

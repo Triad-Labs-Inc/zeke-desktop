@@ -404,7 +404,7 @@ function ChoiceSelect<T extends string>({
         if (match !== undefined) onChange(match);
       }}
     >
-      <SelectTrigger size="sm" aria-label={label} className="text-xs/4">
+      <SelectTrigger size="sm" aria-label={label} className="text-xs">
         <span className="text-muted-foreground">{label}:</span>
         <SelectValue>{labels[value]}</SelectValue>
       </SelectTrigger>
@@ -420,7 +420,7 @@ function ChoiceSelect<T extends string>({
 }
 
 const quickClass =
-  "h-6 gap-1 rounded-[5px] border border-dashed border-border bg-background px-2 font-mono text-[11px]/[14px] text-muted-foreground hover:bg-accent hover:text-foreground [&_svg]:size-3";
+  "gap-1 border border-dashed border-border bg-background font-normal text-muted-foreground";
 
 /**
  * The search input and removable filter tokens, owning the uncommitted `draft`
@@ -480,21 +480,21 @@ function SearchQueryBar({
             input.current?.focus();
           }
         }}
-        className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2.5 py-1 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
+        className="flex min-h-9 min-w-0 flex-1 flex-wrap items-center gap-1.5 rounded-md border border-input bg-background px-2.5 py-[3px] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
       >
         <SearchIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
         {tokens.map((token) => (
           <span
             key={token.key}
             data-search-token={token.key}
-            className="flex h-6 max-w-60 items-center gap-1 rounded-[5px] border border-border bg-muted pr-0.5 pl-2 font-mono text-[11px]/[14px] text-foreground"
+            className="flex h-7 max-w-60 items-center gap-1 rounded-sm border border-border bg-muted pr-px pl-2 text-xs text-foreground"
           >
             <span className="truncate">{token.label}</span>
             <button
               type="button"
               aria-label={`Remove ${token.label}`}
               onClick={() => onRemoveFilter(token.key)}
-              className="flex size-5 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="flex size-6 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <XIcon aria-hidden="true" className="size-3" />
             </button>
@@ -511,7 +511,7 @@ function SearchQueryBar({
           autoFocus
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={onKeyDown}
-          className="h-7 min-w-24 flex-1 bg-transparent text-sm/5 outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+          className="h-7 min-w-24 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
         />
       </div>
       <Button
@@ -572,7 +572,7 @@ const QuickFilters = memo(function QuickFilters({
       >
         <DropdownMenuTrigger
           render={
-            <Button variant="ghost" className={quickClass} aria-label="Add in: filter">
+            <Button variant="ghost" size="sm" className={quickClass} aria-label="Add in: filter">
               <PlusIcon aria-hidden="true" />
               in:
             </Button>
@@ -607,7 +607,7 @@ const QuickFilters = memo(function QuickFilters({
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <Button variant="ghost" className={quickClass} aria-label="Add from: filter">
+            <Button variant="ghost" size="sm" className={quickClass} aria-label="Add from: filter">
               <PlusIcon aria-hidden="true" />
               from:
             </Button>
@@ -634,7 +634,7 @@ const QuickFilters = memo(function QuickFilters({
                 >
                   <span className="min-w-0 flex-1 truncate">{person.name}</span>
                   {detail === null ? null : (
-                    <span className="max-w-32 shrink-0 truncate text-xs/4 text-muted-foreground">
+                    <span className="max-w-32 shrink-0 truncate text-xs text-muted-foreground">
                       {detail}
                     </span>
                   )}
@@ -674,6 +674,7 @@ function ToggleFilter({
   return (
     <Button
       variant="ghost"
+      size="sm"
       aria-pressed={on}
       onClick={onToggle}
       className={`${quickClass} aria-pressed:border-solid aria-pressed:bg-muted aria-pressed:text-foreground`}

@@ -23,6 +23,7 @@ import {
   validateCodexNetworkPermissions,
 } from "./codexProtocol.ts";
 import type { JsonRpcNotification, JsonRpcServerRequest } from "./jsonRpcTransport.ts";
+import { evaluateShellCommandPolicy } from "./shellCommandPolicy.ts";
 
 /**
  * Cohesive per-server Codex turn router and approval mediator.
@@ -172,13 +173,37 @@ const handleCommandApproval = async (
       doesDirectoryGrantEncloseProtectedRoot(
         params.cwd,
         turn.input.workDir,
-        rootsGrantsMustNotEnclose(turn.input),
+        turn.input.protectedRoots,
       ))
   ) {
     return { decision: "decline" };
   }
 
+  const hasReadOnlyRoots = (turn.input.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
   const command = readCodexCommandText(params.command);
+  const shellPolicy = evaluateShellCommandPolicy({
+    toolCall: {
+      title: "codex-command",
+      rawInput: {
+        ...(command.length > 0 ? { command } : {}),
+        ...(typeof params.cwd === "string" && params.cwd.trim().length > 0
+          ? { cwd: params.cwd.trim() }
+          : {}),
+      },
+    },
+    mode: turn.input.target.options.permissionMode,
+    workDir: turn.input.workDir,
+    inputsDir: turn.input.inputsDir,
+    ...writeRootsOf(turn.input),
+  });
+  if (shellPolicy.decision === "deny") {
+    return { decision: "decline" };
+  }
+  const hasAdditionalPermissions =
+    params.additionalPermissions !== undefined && params.additionalPermissions !== null;
+  if (shellPolicy.decision === "allow" && !hasReadOnlyRoots && !hasAdditionalPermissions) {
+    return { decision: "accept" };
+  }
   const reason =
     typeof params.reason === "string" && params.reason.trim().length > 0
       ? params.reason.trim()
@@ -229,9 +254,31 @@ const handleFileChangeApproval = async (
     return { decision: "decline" };
   }
 
-  // In `allow_edits` and `auto`, auto-approve file changes strictly verified inside
-  // `workDir` (or the worktree's Git dir) and outside protected and read-only roots;
-  // anything else asks the user.
+  const hasReadOnlyRoots = (turn.input.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
+  const mode = turn.input.target.options.permissionMode;
+  // In `full_access` without `readOnlyRoots`, Codex sends file-change approvals so
+  // Studio can enforce `protectedRoots` pre-execution; auto-accept verified writes
+  // once `grantRoot` and every target path passed the protected/read-only checks above.
+  if (mode === "full_access" && !hasReadOnlyRoots && candidatePaths.length > 0) {
+    const grantRootAllowed =
+      typeof params.grantRoot !== "string" ||
+      params.grantRoot.trim().length === 0 ||
+      evaluateStudioFileWritePolicy({
+        workDir: turn.input.workDir,
+        targetPath: params.grantRoot.trim(),
+        mode: "full_access",
+        ...writeRootsOf(turn.input),
+        allowCreateInSupervised: false,
+        canEnforceNewFileOnly: false,
+      }).decision === "allow";
+    if (grantRootAllowed) {
+      return { decision: "accept" };
+    }
+  }
+
+  // In `allow_edits`, `auto`, and `full_access` (when `readOnlyRoots` keep `workspace-write`),
+  // auto-approve file changes strictly verified inside `workDir` (or the worktree's Git dir)
+  // and outside protected and read-only roots; anything else asks the user.
   const grantRootSafeForAutoApprove =
     typeof params.grantRoot !== "string" ||
     params.grantRoot.trim().length === 0 ||
@@ -244,8 +291,7 @@ const handleFileChangeApproval = async (
       canEnforceNewFileOnly: false,
     }).decision === "allow";
   if (
-    (turn.input.target.options.permissionMode === "allow_edits" ||
-      turn.input.target.options.permissionMode === "auto") &&
+    (mode === "allow_edits" || mode === "auto" || mode === "full_access") &&
     candidatePaths.length > 0 &&
     grantRootSafeForAutoApprove
   ) {

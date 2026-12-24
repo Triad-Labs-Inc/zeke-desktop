@@ -120,7 +120,7 @@ function ChartItems({ onInsert }: { readonly onInsert: (insert: SlideInsert) => 
   ));
 }
 
-const iconClass = "size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4";
+const iconClass = "shrink-0 text-foreground/75";
 
 function InsertIcon({
   label,
@@ -139,7 +139,7 @@ function InsertIcon({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="icon-sm"
           aria-label={label}
           aria-keyshortcuts={shortcut}
           title={label}
@@ -196,7 +196,7 @@ export function StudioSlidesInsertTools({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="icon-sm"
                   aria-label="Shape"
                   title="Shape"
                   className={iconClass}
@@ -223,7 +223,7 @@ export function StudioSlidesInsertTools({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="icon-sm"
                   aria-label="Chart"
                   title="Chart"
                   className={iconClass}
@@ -246,8 +246,8 @@ export function StudioSlidesInsertTools({
             <Button
               type="button"
               variant="ghost"
-              size="md"
-              className="h-[30px] shrink-0 gap-1 px-1.5 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+              size="sm"
+              className="shrink-0 gap-1 px-1.5 font-normal text-muted-foreground [&_svg]:size-2.5"
             />
           }
         >

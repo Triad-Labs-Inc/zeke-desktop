@@ -217,7 +217,9 @@ describe("Studio first-run setup", () => {
     expect(setup.textContent).toContain("never stores your passwords or tokens");
     expect(setup.textContent).toContain("Nothing installs or signs in until you click");
     const needs = within(setup).getByRole("list", { name: "What each AI needs" });
-    expect(needs.textContent).toContain("Claude — Install its app, then sign in");
+    expect(needs.textContent).toContain(
+      "Claude — Studio installs its command-line tool, then you sign in",
+    );
     expect(needs.textContent).toContain("ChatGPT — Sign in, in your browser");
     await user.click(within(setup).getByRole("button", { name: "Continue" }));
 
@@ -375,15 +377,28 @@ describe("Studio recovery cards", () => {
   it("covers all six non-ready states in plain English with only safe, explicit actions", async () => {
     const user = userEvent.setup();
 
-    // 1. Not installed: download page and a Terminal command, never an automatic install.
+    // 1a. Not installed (non-curl provider Pi): download page and a Terminal command, never an automatic install.
     let onAction = renderCard(
+      "pi",
+      capWith("pi", { status: "not_installed", binaryPath: null, version: null }),
+    );
+    let card = screen.getByRole("region", { name: "Pi setup" });
+    expect(card.textContent).toContain("will not install it automatically");
+    await user.click(within(card).getByRole("button", { name: "Open download page" }));
+    expect(onAction).toHaveBeenLastCalledWith("pi", "open_install_url");
+    cleanup();
+
+    // 1b. Not installed (curl-installable provider Claude): one-click Install button + Prefer Terminal? disclosure.
+    onAction = renderCard(
       "claude-code",
       capWith("claude-code", { status: "not_installed", binaryPath: null, version: null }),
     );
-    let card = screen.getByRole("region", { name: "Claude setup" });
-    expect(card.textContent).toContain("will not install it automatically");
-    await user.click(within(card).getByRole("button", { name: "Open download page" }));
-    expect(onAction).toHaveBeenLastCalledWith("claude-code", "open_install_url");
+    card = screen.getByRole("region", { name: "Claude setup" });
+    expect(card.textContent).toContain("Install Claude Code to use Claude");
+    expect(within(card).getByRole("button", { name: "Install Claude Code" })).toBeTruthy();
+    await user.click(within(card).getByRole("button", { name: "Prefer Terminal?" }));
+    await user.click(within(card).getByRole("button", { name: "Copy install command" }));
+    expect(onAction).toHaveBeenLastCalledWith("claude-code", "copy_install");
     cleanup();
 
     // 2. Update required: found vs required version.
@@ -623,6 +638,63 @@ describe("Settings › Studio › AI Accounts", () => {
     await act(async () => finish?.());
     expect(providerActions(zeke).map((a) => a.action)).toEqual(["install", "cancel_setup"]);
     expect(studioStore.getState().providerSetup).toEqual({});
+  });
+
+  it("installs curl-installable CLIs in AI Accounts without calling sign_in", async () => {
+    let caps = [
+      capWith("claude-code", { status: "not_installed", binaryPath: null, version: null }),
+      capWith("codex", { status: "not_installed", binaryPath: null, version: null }),
+      capWith("opencode", { status: "not_installed", binaryPath: null, version: null }),
+      capWith("pi", { status: "not_installed", binaryPath: null, version: null }),
+    ];
+    const zeke = stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        capabilities: caps,
+      },
+      studioHandlers: {
+        triggerStudioProviderAction: async (request) => {
+          if (request.action === "install") {
+            caps = caps.map((c) =>
+              c.provider === request.provider ? capWith(c.provider, { status: "signed_out" }) : c,
+            );
+            return {
+              ok: true,
+              data: {
+                setup: { outcome: "done", message: null },
+                capabilities: caps,
+              },
+            };
+          }
+          return { ok: true, data: { capabilities: caps } };
+        },
+      },
+    });
+
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(<StudioSettings />);
+    const accounts = await screen.findByRole("list", { name: "AI Accounts" });
+    expect(within(accounts).getByRole("button", { name: "Install Claude Code" })).toBeTruthy();
+
+    // Claude Code, Codex, and OpenCode each offer one-click Install; Pi keeps Open download page.
+    expect(within(accounts).getByRole("button", { name: "Install Codex" })).toBeTruthy();
+    expect(within(accounts).getByRole("button", { name: "Install OpenCode" })).toBeTruthy();
+    expect(
+      within(accounts).getByRole("button", { name: "Open download page for Pi" }),
+    ).toBeTruthy();
+
+    await user.click(within(accounts).getByRole("button", { name: "Install OpenCode" }));
+    await within(accounts).findByRole("button", { name: "Copy setup command for OpenCode" });
+
+    // Only `install` ran — never `sign_in`.
+    expect(providerActions(zeke).map((a) => `${a.provider}:${a.action}`)).toEqual([
+      "opencode:install",
+    ]);
   });
 
   it("words OpenCode and Pi around keys and setup, never a sign-in", async () => {

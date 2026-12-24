@@ -29,7 +29,7 @@ const collapsibleTriggerVariants = cva("", {
       // A small muted line of words, such as "Have a code?": put a
       // `ChevronRightIcon` first, which turns down while open.
       disclosure: [
-        "group/disclosure inline-flex items-center gap-1 self-start rounded-xs text-[13px]/[18px] font-medium text-muted-foreground hover:text-foreground",
+        "group/disclosure inline-flex items-center gap-1 self-start rounded-xs text-detail font-medium text-muted-foreground hover:text-foreground",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         "[&>svg]:size-3.5 [&>svg]:transition-transform data-open:[&>svg]:rotate-90",
       ],

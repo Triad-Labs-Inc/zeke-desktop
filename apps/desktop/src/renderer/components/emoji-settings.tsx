@@ -22,9 +22,11 @@ import {
 } from "../lib/emojiSettings.ts";
 import type { CustomEmojiController, CustomEmojiItem } from "../lib/useCustomEmoji.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
+import { cn } from "../lib/utils.ts";
 import { CustomEmojiImage } from "./custom-emoji.tsx";
 import { outsideFileDropProps } from "./file-drop.tsx";
 import { Notice } from "./notice.tsx";
+import { sectionHeadingClass } from "./sidebar.tsx";
 import {
   SlackCard,
   SlackCardHeader,
@@ -107,7 +109,7 @@ export function EmojiSettings({
       ) : null}
       <section aria-labelledby={allId} className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h2 id={allId} className="mr-auto text-sm/5 font-medium">
+          <h2 id={allId} className={cn(sectionHeadingClass, "mr-auto")}>
             All emoji{" "}
             <span className="font-normal text-muted-foreground tabular-nums">
               {workspace.emoji.length} of {workspace.limit.toLocaleString("en")}
@@ -188,7 +190,7 @@ export function EmojiSettings({
             </Table>
           </SlackCard>
         )}
-        <p className="text-[13px]/[18px] text-muted-foreground">
+        <p className="text-detail text-muted-foreground">
           Newest first. Everyone but guests can add emoji; owners and admins can remove any of them,
           and members the ones they added.
         </p>
@@ -227,12 +229,12 @@ function EmojiRow({
         {image === undefined ? null : <CustomEmojiImage emoji={image} still className="size-7" />}
       </TableCell>
       <TableCell className="py-2">
-        <p className="truncate text-sm/5">
+        <p className="truncate text-sm">
           <span className="font-mono">:{emoji.name}:</span>
           {emoji.animated ? <span className="ml-2 text-muted-foreground">Animated</span> : null}
         </p>
         {emoji.aliases.length === 0 ? null : (
-          <p className="truncate text-[13px]/[18px] text-muted-foreground">
+          <p className="truncate text-detail text-muted-foreground">
             Also {emoji.aliases.map((alias) => `:${alias}:`).join(" ")}
           </p>
         )}
@@ -246,7 +248,7 @@ function EmojiRow({
         </Badge>
       </TableCell>
       <TableCell className="py-2">
-        <span className="flex min-w-0 flex-col text-[13px]/[18px]">
+        <span className="flex min-w-0 flex-col text-detail">
           {/* An import's source chip already says who: Slack. */}
           {emoji.source === "slack" ? null : (
             <span className="truncate">{addedByWords(emoji)}</span>
@@ -258,7 +260,7 @@ function EmojiRow({
         {emoji.canRemove ? (
           <Button
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={removing}
             focusableWhenDisabled
             aria-label={`${removing ? "Removing…" : "Remove"} :${emoji.name}:`}
@@ -324,19 +326,19 @@ function SlackImport({
                   : "Import again picks up new ones.";
   const action =
     running || slackImport === null ? null : readiness === "ready" ? (
-      <Button variant="outline" size="md" pendingAnnouncement="Starting" onClick={startImport}>
+      <Button variant="outline" size="sm" pendingAnnouncement="Starting" onClick={startImport}>
         {run === null ? "Import from Slack" : "Import again"}
       </Button>
     ) : readiness === "scope-needed" ? (
-      <Button variant="outline" size="md" onClick={connectOwn}>
+      <Button variant="outline" size="sm" onClick={connectOwn}>
         Connect your Slack account again
       </Button>
     ) : readiness === "account-needed" ? (
-      <Button variant="outline" size="md" onClick={connectOwn}>
+      <Button variant="outline" size="sm" onClick={connectOwn}>
         Connect your Slack account
       </Button>
     ) : readiness === "not-connected" ? (
-      <Button variant="outline" size="md" onClick={() => settings.open("slack")}>
+      <Button variant="outline" size="sm" onClick={() => settings.open("slack")}>
         Open Settings › Slack
       </Button>
     ) : null;
@@ -356,7 +358,7 @@ function SlackImport({
           running || action !== null ? (
             <div className="flex shrink-0 items-center gap-3">
               {percent === null ? null : (
-                <span className="text-[13px]/[18px] font-medium text-muted-foreground tabular-nums">
+                <span className="text-detail font-medium text-muted-foreground tabular-nums">
                   {percent}%
                 </span>
               )}
@@ -366,7 +368,7 @@ function SlackImport({
         }
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h2 id={titleId} className="text-sm/5 font-medium">
+          <h2 id={titleId} className="text-sm font-medium">
             Import from Slack
           </h2>
           {run !== null && (running || done) ? (
@@ -376,16 +378,16 @@ function SlackImport({
             </Badge>
           ) : null}
         </div>
-        <p className="text-[13px]/[18px] text-muted-foreground">{description}</p>
+        <p className="text-detail text-muted-foreground">{description}</p>
       </SlackCardHeader>
       {running ? (
         <Progress tone="clay" aria-label="Importing emoji from Slack" value={percent} />
       ) : null}
       {failure === null ? null : (
-        <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px]/[18px]">
+        <div role="alert" className="flex flex-wrap items-center gap-3 text-detail">
           <p className="min-w-0 flex-1 text-destructive">{failure.sentence}</p>
           {failure.kind === "scope" || failure.kind === "account" ? (
-            <Button variant="outline" size="md" onClick={connectOwn}>
+            <Button variant="outline" size="sm" onClick={connectOwn}>
               {failure.kind === "scope"
                 ? "Connect your Slack account again"
                 : "Connect your Slack account"}
@@ -394,7 +396,7 @@ function SlackImport({
         </div>
       )}
       {run !== null && done ? (
-        <div className="flex flex-col gap-1 text-[13px]/[18px]">
+        <div className="flex flex-col gap-1 text-detail">
           {importResultLines(run).map((line) => (
             <p key={line} className="text-muted-foreground">
               {line}
@@ -535,12 +537,12 @@ function AddEmojiDialog({
                 <img src={preview} alt="The emoji's image" className="size-10 object-contain" />
               )}
             </span>
-            <div className="min-w-0 flex-1 text-[13px]/[18px]">
+            <div className="min-w-0 flex-1 text-detail">
               <p className="truncate">{file === null ? "Drop an image here, or" : file.name}</p>
               <Button
                 type="button"
                 variant="link"
-                className="h-auto p-0"
+                size="inline"
                 onClick={() => chooser.current?.click()}
               >
                 {file === null ? "Choose an image" : "Choose another"}
@@ -564,7 +566,7 @@ function AddEmojiDialog({
             </p>
           )}
           <div className="flex flex-col gap-1.5">
-            <label htmlFor={nameId} className="text-[13px]/4 font-medium">
+            <label htmlFor={nameId} className="text-detail font-medium">
               Name
             </label>
             <div className="flex items-center gap-1 font-mono">
@@ -582,7 +584,7 @@ function AddEmojiDialog({
               />
               <span aria-hidden="true">:</span>
             </div>
-            <p id={nameHintId} className="text-[13px]/[18px] text-muted-foreground">
+            <p id={nameHintId} className="text-detail text-muted-foreground">
               {nameTouched && nameProblem !== undefined
                 ? emojiNameProblemSentence(nameProblem)
                 : "Lowercase letters, numbers, - and _. People write it as :name:."}

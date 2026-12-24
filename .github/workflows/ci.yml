@@ -13,12 +13,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  static:
+    name: Static checks & build
     runs-on: ubuntu-latest
-    # The job takes about 8 minutes (the test step about 6, its packages side
-    # by side). A run near this limit means the tests slowed down: cut their
-    # time, not this limit; see AGENTS.md's Commands and slowness rule.
-    timeout-minutes: 15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads the pnpm version from `packageManager` in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .turbo
+          key: ${{ runner.os }}-turbo-static-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-static-
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      # Builds the desktop app's JavaScript; the Electron binary is not downloaded.
+      - run: pnpm build
+
+  test-backend:
+    name: DB & Server tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     # The same local-only Postgres as docker-compose.yml, for the database
     # tests, which create and migrate their own database on it
     # (packages/db/src/prepareTestDatabase.ts). These credentials are not
@@ -48,7 +77,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # Reads the pnpm version from `packageManager` in package.json.
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -57,25 +85,47 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
-      - run: pnpm format:check
-      - run: pnpm lint
-      - run: pnpm typecheck
+      - run: pnpm turbo run test --filter=@zeke/db --filter=@zeke/server
+
+  test-clients:
+    name: App & Package tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .turbo
+          key: ${{ runner.os }}-turbo-clients-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-clients-
+
+      - run: pnpm install --frozen-lockfile
       # Temporary files on tmpfs: the desktop cache's tests sync their SQLite
       # files to disk on every queue write and checkpoint, as the app must,
       # and a sync to the runner's disk is slow for no gain in a test.
-      - run: pnpm test
+      - run: pnpm turbo run test --filter=!@zeke/db --filter=!@zeke/server --concurrency=2
         env:
           TMPDIR: /dev/shm
-      # Builds the desktop app's JavaScript; the Electron binary is not downloaded.
-      - run: pnpm build
 
   # What the desktop main process relies on from the Node bundled in
-  # Electron, proven inside the real Electron binary (the job above never
-  # downloads it): the local cache's own tests run with vitest under
+  # Electron, proven inside the real Electron binary (the jobs above never
+  # download it): the local cache's own tests run with vitest under
   # Electron's Node, node:sqlite loads in the main process, and the global
   # WebSocket's headers option works in both. See
   # apps/desktop/scripts/electron-check.mjs.
   electron:
+    name: Electron check
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -89,6 +139,20 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .turbo
+          key: ${{ runner.os }}-turbo-electron-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-turbo-electron-
+
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/electron
+          key: ${{ runner.os }}-electron-${{ hashFiles('apps/desktop/package.json', 'pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-
 
       - run: pnpm install --frozen-lockfile
 
@@ -107,6 +171,7 @@ jobs:
       - run: pnpm --filter @zeke/desktop build
       - run: grep -rq 'from "node:sqlite"' apps/desktop/out/main/
 
-      # Downloads the Electron binary, runs the cache and StudioStore tests in it
-      # as Node, then runs the main-process and built-worker checks.
+      # Downloads the Electron binary (or restores from cache), runs the cache
+      # and StudioStore tests in it as Node, then runs the main-process and
+      # built-worker checks.
       - run: xvfb-run -a pnpm --filter @zeke/desktop electron-check -- --require-built

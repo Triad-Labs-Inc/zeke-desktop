@@ -162,10 +162,10 @@ function ExportForm({
         ]}
       />
       {part === null || part.cards.length === 0 ? null : (
-        <p className="text-[13px]/[19px] text-muted-foreground">{cardsLine(part.cards.length)}</p>
+        <p className="text-detail text-muted-foreground">{cardsLine(part.cards.length)}</p>
       )}
       {missing === 0 || isBusy ? null : (
-        <p role="alert" className="text-[13px]/[19px] text-foreground">
+        <p role="alert" className="text-detail text-foreground">
           {missing === 1 ? "1 card" : `${number(missing)} cards`} couldn’t be loaded, and will say
           so in the picture.
         </p>
@@ -173,7 +173,7 @@ function ExportForm({
       <Notice text={problem} />
       {working === null ? null : (
         <div className="grid gap-1.5" role="status">
-          <span className="text-[13px]/[18px] text-muted-foreground">{steps[working.step]}</span>
+          <span className="text-detail text-muted-foreground">{steps[working.step]}</span>
           <Progress
             aria-label="Exporting"
             tone="meter"
@@ -209,7 +209,7 @@ function Choice<Value extends string>({
   const id = useId();
   return (
     <div className="grid gap-2">
-      <span id={id} className="text-[13px]/[18px] font-medium">
+      <span id={id} className="text-detail font-medium">
         {name}
       </span>
       <RadioGroup
@@ -222,7 +222,7 @@ function Choice<Value extends string>({
         }}
       >
         {options.map(([each, label]) => (
-          <label key={each} className="flex items-center gap-2.5 text-sm/5">
+          <label key={each} className="flex items-center gap-2.5 text-sm">
             <RadioGroupItem value={each} />
             {label}
           </label>

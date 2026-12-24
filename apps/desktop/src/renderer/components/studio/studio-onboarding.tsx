@@ -14,7 +14,7 @@ import {
   LockIcon,
 } from "lucide-react";
 import { useId, useState } from "react";
-import { hasGuidedSetup } from "../../../studio/providerSetup.ts";
+import { hasGuidedInstall, hasGuidedSignIn } from "../../../studio/providerSetup.ts";
 import { readyStudioProviders, useStudioFocusRecheck } from "../../lib/studioOnboarding.ts";
 import {
   joinStudioConsumerLabels,
@@ -43,13 +43,19 @@ const needsText = (
     case "signed_out":
       return byok ? "Add an API key or a local model" : "Sign in, in your browser";
     case "not_installed":
+      if (hasGuidedSignIn(provider)) {
+        return "Studio installs its command-line tool, then you sign in with Google";
+      }
+      if (hasGuidedInstall(provider)) {
+        return byok
+          ? "Studio installs its command-line tool, then you add an API key or a local model"
+          : "Studio installs its command-line tool, then you sign in";
+      }
       return byok
         ? "Install its app, then add an API key or a local model"
-        : hasGuidedSetup(provider)
-          ? "Studio installs its command-line tool, then you sign in with Google"
-          : "Install its app, then sign in";
+        : "Install its app, then sign in";
     case "unsupported_version":
-      return hasGuidedSetup(provider)
+      return hasGuidedInstall(provider)
         ? "Studio updates its command-line tool for you"
         : "Update its app";
     case "disconnected":
@@ -71,7 +77,7 @@ const ownAccessText = (selected: ReadonlyArray<StudioProvider>): string => {
 
 function OnlyYouBadge() {
   return (
-    <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-[11px]/4 font-medium text-muted-foreground">
+    <span className="inline-flex items-center gap-1 rounded-full border border-border px-2 py-0.5 text-xs font-medium text-muted-foreground">
       <LockIcon aria-hidden="true" className="size-3" />
       Only you
     </span>
@@ -92,9 +98,8 @@ function LearnMoreButtons({
           key={provider}
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           onClick={() => onOpen(provider)}
-          className="h-7 gap-1.5 px-2.5 text-[12px]/4"
         >
           <ExternalLinkIcon aria-hidden="true" className="size-3" />
           Learn about {studioProviderConsumerLabels[provider]}
@@ -112,7 +117,7 @@ function StartButton({
   readonly onStart: (provider: StudioProvider) => void;
 }) {
   return (
-    <Button type="button" size="md" onClick={() => onStart(provider)} className="gap-1.5">
+    <Button type="button" size="sm" onClick={() => onStart(provider)}>
       Start using Studio with {studioProviderConsumerLabels[provider]}
       <ArrowRightIcon aria-hidden="true" className="size-3.5" />
     </Button>
@@ -173,19 +178,17 @@ export function StudioOnboarding({
     >
       <header className="flex flex-col gap-1.5">
         <div className="flex items-center gap-2">
-          <h2 className="font-display text-[17px]/6 font-semibold text-foreground">
-            Set up Studio
-          </h2>
+          <h2 className="text-lg font-semibold text-foreground">Set up Studio</h2>
           <OnlyYouBadge />
         </div>
-        <p className="text-[13px]/5 text-muted-foreground">
+        <p className="text-detail text-muted-foreground">
           Studio works with the AI you already use. It runs on this Mac, and only you can see your
           threads and files.
         </p>
       </header>
 
       {view === "probing" ? (
-        <p role="status" className="flex items-center gap-2 text-[13px]/5 text-muted-foreground">
+        <p role="status" className="flex items-center gap-2 text-detail text-muted-foreground">
           <Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
           Looking for AI on this Mac…
         </p>
@@ -196,10 +199,10 @@ export function StudioOnboarding({
           <div className="flex items-start gap-2.5">
             <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-online" />
             <div className="flex flex-col gap-1">
-              <h3 className="text-[14px]/5 font-medium text-foreground">
+              <h3 className="text-sm font-medium text-foreground">
                 We found {joinStudioConsumerLabels(ready)} ready on this Mac
               </h3>
-              <p className="text-[13px]/5 text-muted-foreground">
+              <p className="text-detail text-muted-foreground">
                 It's already set up, so there is nothing to install. Studio uses your own account or
                 API keys and never stores them.
               </p>
@@ -210,7 +213,7 @@ export function StudioOnboarding({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               onClick={() => {
                 setSelected([]);
                 setStep("choose");
@@ -224,7 +227,7 @@ export function StudioOnboarding({
 
       {view === "choose" ? (
         <div className="flex flex-col gap-3">
-          <h3 id={chooseHeadingId} className="text-[14px]/5 font-medium text-foreground">
+          <h3 id={chooseHeadingId} className="text-sm font-medium text-foreground">
             Which AI do you already use?
           </h3>
           <div role="group" aria-labelledby={chooseHeadingId} className="grid gap-2 sm:grid-cols-3">
@@ -245,7 +248,7 @@ export function StudioOnboarding({
                   )}
                 >
                   <span className="flex w-full items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5 text-[13px]/5 font-medium text-foreground">
+                    <span className="flex items-center gap-1.5 text-detail font-medium text-foreground">
                       <StudioProviderIcon provider={provider} className="size-3.5" />
                       {studioProviderConsumerLabels[provider]}
                     </span>
@@ -261,7 +264,7 @@ export function StudioOnboarding({
                       {checked ? <CheckIcon className="size-3" /> : null}
                     </span>
                   </span>
-                  <span className="text-[12px]/4 text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     {isReady ? "Ready on this Mac" : `By ${studioProviderVendors[provider]}`}
                   </span>
                 </button>
@@ -275,7 +278,7 @@ export function StudioOnboarding({
               Using OpenCode, Pi, or another developer tool?
             </CollapsibleTrigger>
             <CollapsiblePanel>
-              <div className="flex flex-col gap-3 rounded-lg border border-border p-3 text-[12px]/5 text-muted-foreground">
+              <div className="flex flex-col gap-3 rounded-lg border border-border p-3 text-xs text-muted-foreground">
                 <div className="grid gap-2 sm:grid-cols-2">
                   {studioDeveloperCliProviders.map((provider) => {
                     const checked = selected.includes(provider);
@@ -294,7 +297,7 @@ export function StudioOnboarding({
                         )}
                       >
                         <span className="flex w-full items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 text-[13px]/5 font-medium text-foreground">
+                          <span className="flex items-center gap-1.5 text-detail font-medium text-foreground">
                             <StudioProviderIcon provider={provider} className="size-3.5" />
                             {studioProviderLabels[provider]}
                           </span>
@@ -310,7 +313,7 @@ export function StudioOnboarding({
                             {checked ? <CheckIcon className="size-3" /> : null}
                           </span>
                         </span>
-                        <span className="text-[11.5px]/4 text-muted-foreground">
+                        <span className="text-xs text-muted-foreground">
                           {isReady ? "Ready on this Mac" : studioProviderVendors[provider]}
                         </span>
                       </button>
@@ -331,7 +334,7 @@ export function StudioOnboarding({
                       {capabilityOf(provider)?.authCommand ? (
                         <>
                           {" "}
-                          <code className="font-mono text-[11px]">
+                          <code className="font-mono text-xs">
                             {capabilityOf(provider)?.authCommand}
                           </code>
                         </>
@@ -349,7 +352,7 @@ export function StudioOnboarding({
               Don't have an account yet?
             </CollapsibleTrigger>
             <CollapsiblePanel>
-              <div className="flex flex-col gap-2 rounded-lg border border-border p-3 text-[12px]/5 text-muted-foreground">
+              <div className="flex flex-col gap-2 rounded-lg border border-border p-3 text-xs text-muted-foreground">
                 <p>
                   Studio uses your own account with one of these companies. Pick one on its own
                   site, then come back here.
@@ -370,7 +373,7 @@ export function StudioOnboarding({
               Bring your own API keys or local models
             </CollapsibleTrigger>
             <CollapsiblePanel>
-              <div className="flex flex-col gap-2 rounded-lg border border-border p-3 text-[12px]/5 text-muted-foreground">
+              <div className="flex flex-col gap-2 rounded-lg border border-border p-3 text-xs text-muted-foreground">
                 <p>
                   OpenCode and Pi are open source. Add your own API keys, or point them at models
                   running on this Mac.
@@ -388,10 +391,9 @@ export function StudioOnboarding({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              size="md"
+              size="sm"
               disabled={selected.length === 0}
               onClick={() => setStep("consent")}
-              className="gap-1.5"
             >
               {selected.length === 0
                 ? "Choose at least one"
@@ -399,7 +401,7 @@ export function StudioOnboarding({
               <ArrowRightIcon aria-hidden="true" className="size-3.5" />
             </Button>
             {ready[0] !== undefined && step === "choose" ? (
-              <Button type="button" variant="ghost" size="md" onClick={() => setStep("auto")}>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setStep("auto")}>
                 Back
               </Button>
             ) : null}
@@ -409,8 +411,8 @@ export function StudioOnboarding({
 
       {view === "consent" ? (
         <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-4">
-          <h3 className="text-[14px]/5 font-medium text-foreground">Before we start</h3>
-          <ol className="flex flex-col gap-3 text-[13px]/5">
+          <h3 className="text-sm font-medium text-foreground">Before we start</h3>
+          <ol className="flex flex-col gap-3 text-detail">
             <li className="flex gap-2.5">
               <span className="font-medium text-muted-foreground">1</span>
               <span className="text-foreground">
@@ -442,11 +444,11 @@ export function StudioOnboarding({
             </li>
           </ol>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="md" onClick={() => setStep("setup")} className="gap-1.5">
+            <Button type="button" size="sm" onClick={() => setStep("setup")}>
               Continue
               <ArrowRightIcon aria-hidden="true" className="size-3.5" />
             </Button>
-            <Button type="button" variant="ghost" size="md" onClick={() => setStep("choose")}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setStep("choose")}>
               Back
             </Button>
           </div>
@@ -498,7 +500,7 @@ function StudioOnboardingSetup({
             return (
               <li
                 key={provider}
-                className="flex items-center gap-2.5 rounded-xl border border-border bg-card p-3 text-[13px]/5"
+                className="flex items-center gap-2.5 rounded-xl border border-border bg-card p-3 text-detail"
               >
                 <CheckIcon aria-hidden="true" className="size-4 text-online" />
                 <span className="font-medium text-foreground">
@@ -523,17 +525,17 @@ function StudioOnboardingSetup({
       </ul>
       <div className="flex flex-wrap items-center gap-2">
         {startWith !== undefined ? <StartButton provider={startWith} onStart={onStart} /> : null}
-        <Button type="button" variant="ghost" size="md" onClick={onBack}>
+        <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           Back
         </Button>
       </div>
       {startWith !== undefined && stillSettingUp.length > 0 ? (
-        <p className="text-[12px]/4 text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           You can finish {joinStudioConsumerLabels(stillSettingUp)} later in Settings › Studio.
         </p>
       ) : null}
       {startWith === undefined ? (
-        <p className="text-[12px]/4 text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Studio checks again when you come back to this window.
         </p>
       ) : null}

@@ -664,7 +664,7 @@ export function ChannelPage({
             <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
               <Button
                 variant="outline"
-                size="md"
+                size="sm"
                 data-jump-to-latest=""
                 className="pointer-events-auto rounded-full bg-background shadow-sm"
                 onClick={jumpToLatest}
@@ -760,7 +760,7 @@ export function ChannelPage({
           <h1
             ref={heading}
             tabIndex={-1}
-            className="flex min-w-0 items-center gap-1.5 font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="flex min-w-0 items-center gap-1.5 text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             {channel === undefined ? (
               <span title={entry.workspace.name} className="truncate">
@@ -826,7 +826,7 @@ export function ChannelPage({
               render={
                 <Button
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   data-pinned-button=""
                   aria-label={
                     pinnedCount === 1 ? "1 pinned message" : `${pinnedCount} pinned messages`
@@ -835,7 +835,7 @@ export function ChannelPage({
                   aria-controls={sideDrawer.drawer === null ? undefined : sideDrawerId}
                   onClick={() => toggleDrawer("pins")}
                   className={cn(
-                    "h-7 gap-1 px-2 text-[13px]/4 text-muted-foreground",
+                    "gap-1 text-muted-foreground",
                     sideDrawer.drawer === "pins" && "bg-sidebar-accent font-medium text-foreground",
                   )}
                 />
@@ -853,7 +853,7 @@ export function ChannelPage({
               render={
                 <Button
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   data-search-button=""
                   aria-label={`Search in ${placeName(channel, entry.accountId)}`}
                   aria-keyshortcuts="Meta+F Control+F"
@@ -861,7 +861,7 @@ export function ChannelPage({
                   aria-controls={sideDrawer.drawer === null ? undefined : sideDrawerId}
                   onClick={() => toggleDrawer("search")}
                   className={cn(
-                    "h-7 gap-1 px-2 text-[13px]/4 text-muted-foreground",
+                    "gap-1 text-muted-foreground",
                     sideDrawer.drawer === "search" &&
                       "bg-sidebar-accent font-medium text-foreground",
                   )}

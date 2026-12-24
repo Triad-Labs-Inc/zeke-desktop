@@ -38,7 +38,7 @@ function HunkHeaderRow({ header, colSpan }: { readonly header: string; readonly 
     <tr data-diff-hunk="">
       <td
         colSpan={colSpan}
-        className="border-y border-border/60 bg-muted/50 px-3 py-1 text-[11.5px] text-muted-foreground"
+        className="border-y border-border/60 bg-muted/50 px-3 py-1 text-xs text-muted-foreground"
       >
         {header}
       </td>
@@ -117,7 +117,7 @@ export const StudioDiffTable = memo(function StudioDiffTable({
     <table
       aria-label={label}
       data-diff-mode={mode}
-      className="w-full table-fixed border-collapse font-mono text-[12px]/5 text-foreground"
+      className="w-full table-fixed border-collapse font-mono text-xs/5 text-foreground"
     >
       <colgroup>
         {mode === "unified" ? (

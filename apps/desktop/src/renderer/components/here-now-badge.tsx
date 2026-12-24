@@ -3,7 +3,7 @@ import { cn } from "../lib/utils.ts";
 
 /**
  * A2's "2 here now" after a Space document's title: how many people have
- * it open, in the presence green; nothing while nobody does. The hidden
+ * it open, in green ink, as --online is too light for words; nothing while nobody does. The hidden
  * comma keeps a screen reader from running it into the title.
  */
 export function HereNowBadge({ count, size }: { count: number; size: "home" | "sidebar" }) {
@@ -13,7 +13,10 @@ export function HereNowBadge({ count, size }: { count: number; size: "home" | "s
   return (
     <span
       data-here-now=""
-      className={cn("shrink-0 text-online", size === "home" ? "text-[13px]/5" : "text-xs/4")}
+      className={cn(
+        "shrink-0 text-pill-connected-foreground",
+        size === "home" ? "text-detail" : "text-xs",
+      )}
     >
       <span className="sr-only">,</span> {hereNowLabel(count)}
     </span>

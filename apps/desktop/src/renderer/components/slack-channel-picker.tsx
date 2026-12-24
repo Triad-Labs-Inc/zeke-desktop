@@ -250,7 +250,7 @@ export function SlackChannelPicker({
   return (
     <OnboardingCard labelledBy={titleId}>
       <div data-slack-status="" className="flex flex-wrap items-center gap-1.5">
-        <p className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas px-2.5 py-1 text-xs/4 font-medium">
+        <p className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas px-2.5 py-1 text-xs font-medium">
           <SlackMark className="size-3.5" />
           <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />
           {teamName.trim() === "" ? "Connected to Slack" : `Connected to ${teamName} Slack`}
@@ -258,12 +258,12 @@ export function SlackChannelPicker({
         {importedIcon === undefined ? null : (
           <p
             data-workspace-icon-imported=""
-            className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas py-1 pr-2.5 pl-1.5 text-xs/4 font-medium"
+            className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas py-1 pr-2.5 pl-1.5 text-xs font-medium"
           >
             <WorkspaceAvatar
               name={importedIcon.name}
               src={importedIcon.src}
-              className="size-4 rounded-[4px] text-[10px]/none"
+              className="size-4 rounded-[4px] text-xs/none"
             />
             Workspace icon imported
           </p>
@@ -295,17 +295,17 @@ export function SlackChannelPicker({
                 void slack.act(() => window.zeke.moreSlackChannels(accountId, workspaceId))
               }
             />
-            <p aria-live="polite" className="text-xs/4 text-muted-foreground">
+            <p aria-live="polite" className="text-xs text-muted-foreground">
               {count} selected
             </p>
           </div>
           {dmsOffered ? (
             <div className="flex items-start gap-3 rounded-lg border border-onboarding-border px-3 py-2.5">
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <p id={dmLabelId} className="text-[14px]/5 font-medium">
+                <p id={dmLabelId} className="text-sm font-medium">
                   Sync active direct messages
                 </p>
-                <p id={dmHelpId} className="text-xs/[18px] text-muted-foreground">
+                <p id={dmHelpId} className="text-xs text-muted-foreground">
                   Focuses on DMs active in the last 30 days.
                   {canStartDmsNow(view)
                     ? ""
@@ -324,7 +324,7 @@ export function SlackChannelPicker({
           ) : null}
           <Notice text={problem ?? slack.notice} />
           <Button
-            className="h-10 w-full rounded-md text-[14px]/5"
+            size="onboarding"
             disabled={phase !== "choose" || (count === 0 && !dmsWanted)}
             onClick={submit}
           >
@@ -420,12 +420,12 @@ function ChannelList({
                     className="size-3.5 shrink-0 text-muted-foreground"
                   />
                 )}
-                <span className="min-w-0 flex-1 truncate text-[14px]/5">
+                <span className="min-w-0 flex-1 truncate text-sm">
                   {row.name}
                   {row.isPrivate ? <span className="sr-only">, private</span> : null}
                 </span>
                 {row.isShared ? (
-                  <Badge variant="tag" title="Shared with another company (Slack Connect)">
+                  <Badge variant="external" title="Shared with another company (Slack Connect)">
                     EXT
                   </Badge>
                 ) : null}
@@ -441,7 +441,7 @@ function ChannelList({
       </ul>
       {tab.status === "unreachable" ? (
         <div className="flex items-center justify-between gap-2">
-          <p role="alert" className="text-xs/4 text-muted-foreground">
+          <p role="alert" className="text-xs text-muted-foreground">
             Zeke could not reach the server, so this may be out of date.
           </p>
           <Button variant="ghost" onClick={onTryAgain}>

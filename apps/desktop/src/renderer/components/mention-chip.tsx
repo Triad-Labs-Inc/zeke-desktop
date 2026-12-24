@@ -24,7 +24,7 @@ import { SlackMark } from "./slack-mark.tsx";
  */
 export const mentionChipClass = (chip: MentionChip | "selected", inBox: boolean) =>
   cn(
-    "rounded-[5px] px-1 py-0.5 [box-decoration-break:clone]",
+    "rounded-sm px-1 py-0.5 [box-decoration-break:clone]",
     inBox ? "-mx-1" : chip === "you" ? "font-semibold" : "font-medium",
     chip === "other" && "bg-mention-chip text-mention",
     chip === "you" && "bg-mention-solid text-mention-solid-foreground",

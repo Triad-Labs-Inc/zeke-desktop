@@ -155,10 +155,10 @@ function CardHeader({
       <InitialAvatar userId={account.id} name={account.name} size="lg" />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <p className="min-w-0 truncate text-sm/5 font-semibold">{account.name}</p>
+          <p className="min-w-0 truncate text-sm font-semibold">{account.name}</p>
           {pills}
         </div>
-        <p className="truncate text-[13px]/[18px] text-muted-foreground">
+        <p className="truncate text-detail text-muted-foreground">
           <span>{account.email}</span>
           {workspaceCount === 0 ? null : <span> · {workspacesWords(workspaceCount)}</span>}
         </p>
@@ -211,7 +211,7 @@ function AccountCard({
         </Button>
       </CardHeader>
       {count === 0 ? null : <WorkspaceChips accountWorkspaces={accountWorkspaces} />}
-      <div className="pl-12 text-[13px]/[18px] empty:hidden">
+      <div className="pl-12 text-detail empty:hidden">
         <MessagesNotSentButton
           messages={messages}
           accountId={account.id}
@@ -243,8 +243,9 @@ function WorkspaceChips({
             render={
               <Button
                 variant="outline"
+                size="sm"
                 aria-label={`${rest.length} more ${workspaceNoun(rest.length)}`}
-                className="h-6 gap-1 rounded-md px-2 text-xs/4 font-normal text-muted-foreground"
+                className="gap-1 font-normal text-muted-foreground"
               />
             }
           >
@@ -257,14 +258,14 @@ function WorkspaceChips({
             align="start"
             className="w-64 p-3"
           >
-            <p id={headingId} className="pb-2 text-xs/4 font-medium text-muted-foreground">
+            <p id={headingId} className="pb-2 text-xs font-medium text-muted-foreground">
               More workspaces
             </p>
             <ul className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
               {rest.map((workspace) => (
-                <li key={workspace.id} className="flex items-center gap-2 text-sm/5">
+                <li key={workspace.id} className="flex items-center gap-2 text-sm">
                   <span className="min-w-0 flex-1 truncate">{workspace.name}</span>
-                  <span className="shrink-0 text-xs/4 text-muted-foreground">
+                  <span className="shrink-0 text-xs text-muted-foreground">
                     {roleName[workspace.role]}
                   </span>
                 </li>
@@ -279,7 +280,7 @@ function WorkspaceChips({
 
 function WorkspaceChip({ workspace }: { workspace: ListedWorkspace }) {
   return (
-    <span className="inline-flex h-6 max-w-56 items-center rounded-md border bg-background px-2 text-xs/4">
+    <span className="inline-flex h-6 max-w-56 items-center rounded-md border bg-background px-2 text-xs">
       <span className="truncate font-medium">{workspace.name}</span>
       <span className="shrink-0 whitespace-pre text-muted-foreground">
         {` · ${roleName[workspace.role]}`}
@@ -332,7 +333,7 @@ function SignedOutCard({
           Remove
         </Button>
       </CardHeader>
-      <div className="flex flex-col gap-1 pl-12 text-[13px]/[18px] text-muted-foreground">
+      <div className="flex flex-col gap-1 pl-12 text-detail text-muted-foreground">
         <p>
           This session has ended. Any messages not sent yet stay on this computer until you remove
           this account; sign in again to catch up.
@@ -359,10 +360,10 @@ function SeparateAccountsNote() {
   return (
     <SettingsCard as="section" aria-labelledby={headingId}>
       <div className="flex flex-col gap-1">
-        <h2 id={headingId} className="text-sm/5 font-semibold">
+        <h2 id={headingId} className="text-sm font-semibold">
           Each account stays separate
         </h2>
-        <p className="text-[13px]/[18px] text-muted-foreground">
+        <p className="text-detail text-muted-foreground">
           Each Google account keeps its own encrypted sign-in and its own copy of its messages on
           this computer. Signing out or removing an account deletes only that account&apos;s saved
           messages and files.

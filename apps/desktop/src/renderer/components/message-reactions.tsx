@@ -345,7 +345,7 @@ export function ListReactionPicker({
                   {/* Its footer: where the reactions go, read with the picker. */}
                   <p
                     data-reaction-note=""
-                    className="shrink-0 border-t px-3 py-2 text-xs/[18px] text-muted-foreground"
+                    className="shrink-0 border-t px-3 py-2 text-xs text-muted-foreground"
                   >
                     {note}
                   </p>
@@ -354,7 +354,7 @@ export function ListReactionPicker({
               {refusal === null ? null : (
                 <p
                   role="alert"
-                  className="absolute inset-x-0 bottom-0 border-t bg-popover px-3 py-2 text-xs/[18px] text-muted-foreground"
+                  className="absolute inset-x-0 bottom-0 border-t bg-popover px-3 py-2 text-xs text-muted-foreground"
                 >
                   {refusal}.
                 </p>
@@ -414,7 +414,7 @@ export function ListReactionTooltip({
     <Tooltip controller={tip}>
       <TooltipContent<ReactionTip>
         side="top"
-        className="flex max-w-64 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs/[18px] [overflow-wrap:anywhere]"
+        className="flex max-w-64 items-center gap-2 rounded-md px-2.5 py-1.5 text-xs [overflow-wrap:anywhere]"
       >
         {(state) => {
           const shown = state.payload;
@@ -438,7 +438,7 @@ export function ListReactionTooltip({
           const reaction = reactions.find((one) => one.emoji === shown.emoji);
           return reaction === undefined ? null : (
             <>
-              <span aria-hidden="true" className="text-sm/[18px]">
+              <span aria-hidden="true" className="text-sm">
                 <ReactionFace emoji={reaction.emoji} size="tip" />
               </span>
               <span id={describedId}>
@@ -666,7 +666,7 @@ export function ReactionPills({
             // are, not dimmed: nothing is wrong, they just do not press.
             className={cn(!canReact && "data-disabled:opacity-100")}
           >
-            <span aria-hidden="true" className="text-sm/[18px] font-normal">
+            <span aria-hidden="true" className="text-sm font-normal">
               <ReactionFace emoji={reaction.emoji} />
             </span>
             <span aria-hidden="true">{reaction.count}</span>
@@ -962,7 +962,7 @@ export function ReactionFailureLines({
       messageId={messageId}
       line={
         <>
-          <span className="text-sm/[18px]">
+          <span className="text-sm">
             <ReactionFace emoji={failure.emoji} />
           </span>{" "}
           {reactionProblemLine(failure)}

@@ -10,7 +10,7 @@ import { offTakesPointerClass } from "./off-control.ts";
 
 const toggleVariants = cva(
   [
-    "inline-flex shrink-0 items-center justify-center gap-1.5 text-[13px]/4 font-medium",
+    "inline-flex shrink-0 items-center justify-center gap-1.5 text-detail font-medium",
     "hover:bg-accent hover:text-accent-foreground",
     "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
     "data-pressed:bg-accent data-pressed:text-accent-foreground",
@@ -47,7 +47,7 @@ const toggleVariants = cva(
         // has reacted with it. Off, it still takes the pointer, so its
         // tooltip can say why, but the pointer changes nothing of its look.
         emoji: [
-          "text-[15px]/[18px] font-normal",
+          "text-heading font-normal",
           "data-pressed:bg-clay/10 data-pressed:inset-ring data-pressed:inset-ring-clay",
           offTakesPointerClass,
           "data-disabled:data-pressed:hover:bg-clay/10",
@@ -58,7 +58,7 @@ const toggleVariants = cva(
         // A 28-pixel icon toggle, as in the message box's formatting row.
         icon: "size-7 rounded-sm",
         // A reaction's pill: 26 high, 9 pixels each side, 5 between its parts.
-        pill: "h-6.5 gap-1.25 px-2.25 text-xs/4",
+        pill: "h-6.5 gap-1.25 px-2.25 text-xs",
       },
     },
     defaultVariants: { variant: "default", size: "default" },

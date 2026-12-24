@@ -252,6 +252,14 @@ export const startBoardHost = ({
   send({ type: "ready" });
 
   return {
+    destroy: () => {
+      window.removeEventListener("scroll", holdStill);
+      window.visualViewport?.removeEventListener("resize", holdStill);
+      ydoc?.off("update", onUpdate);
+      flushSync(() => root.unmount());
+      ydoc?.destroy();
+      ydoc = null;
+    },
     receive: (text: string) => {
       const message = readNativeToBoard(text);
       switch (message?.type) {

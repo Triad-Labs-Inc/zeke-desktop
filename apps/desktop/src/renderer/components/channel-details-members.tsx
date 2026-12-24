@@ -76,7 +76,7 @@ export function ChannelDetailsMembers({
 
   if (shown === undefined || (shown.status === "loading" && shown.people.length === 0)) {
     return (
-      <p role="status" className="text-[13px]/5 text-muted-foreground">
+      <p role="status" className="text-detail text-muted-foreground">
         Loading the people in this channel…
       </p>
     );
@@ -101,7 +101,7 @@ export function ChannelDetailsMembers({
       />
       {shown.status === "unreachable" ? (
         <div className="flex flex-wrap items-center gap-3">
-          <p role="alert" className="text-[13px]/5">
+          <p role="alert" className="text-detail">
             Zeke could not load the people in this channel.
           </p>
           <Button
@@ -129,7 +129,7 @@ export function ChannelDetailsMembers({
         />
       ) : null}
       {shown.people.length > 0 && matching.length === 0 ? (
-        <p role="status" className="text-[13px]/5 text-muted-foreground">
+        <p role="status" className="text-detail text-muted-foreground">
           Nobody in this channel matches “{query.trim()}”.
         </p>
       ) : null}
@@ -151,9 +151,9 @@ export function ChannelDetailsMembers({
                 />
                 <div className="min-w-0 flex-1">
                   <p className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate text-[13px]/[18px] font-medium">{person.name}</span>
+                    <span className="truncate text-detail font-medium">{person.name}</span>
                     {person.isYou ? (
-                      <span className="shrink-0 text-xs/[18px] text-muted-foreground">You</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">You</span>
                     ) : null}
                     {person.role === "member" ? null : (
                       <Badge variant="tag" data-role-badge={person.role}>
@@ -166,7 +166,7 @@ export function ChannelDetailsMembers({
                       </Badge>
                     )}
                   </p>
-                  <p className="truncate text-xs/[18px] text-muted-foreground">{person.email}</p>
+                  <p className="truncate text-xs text-muted-foreground">{person.email}</p>
                 </div>
                 {!person.isYou && messageable.has(person.userId) ? (
                   <MessagePersonButton
@@ -288,19 +288,19 @@ function AddPeople({
   let body;
   if (shown === undefined || (shown.status === "loading" && shown.members.length === 0)) {
     body = (
-      <p role="status" className="text-[13px]/5 text-muted-foreground">
+      <p role="status" className="text-detail text-muted-foreground">
         Loading the people in this workspace…
       </p>
     );
   } else if (shown.status === "unreachable" && shown.members.length === 0) {
     body = (
-      <p role="alert" className="text-[13px]/5">
+      <p role="alert" className="text-detail">
         Zeke could not load the people in this workspace, so you cannot add anyone right now.
       </p>
     );
   } else if (candidates.length === 0) {
     body = (
-      <p className="text-[13px]/5 text-muted-foreground">
+      <p className="text-detail text-muted-foreground">
         Everyone you can add is already in this channel.
       </p>
     );
@@ -355,11 +355,11 @@ function AddPeople({
       aria-labelledby={titleId}
       className="flex flex-col gap-2 rounded-lg border border-border p-3"
     >
-      <h3 id={titleId} className="text-[13px]/4 font-medium">
+      <h3 id={titleId} className="text-detail font-medium">
         Add people
       </h3>
       {shown?.status === "unreachable" && shown.members.length > 0 ? (
-        <p className="text-xs/[18px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Zeke could not load the newest list of people in this workspace.
         </p>
       ) : null}

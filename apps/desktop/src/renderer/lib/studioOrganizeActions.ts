@@ -41,6 +41,7 @@ type OrganizeActionKeys =
   | "deleteSettledChat"
   | "moveChatToProject"
   | "moveFileToProject"
+  | "moveFilesToProject"
   | "updateStudioSettings"
   | "setDefaultPermissionMode";
 
@@ -162,6 +163,7 @@ export const createStudioOrganizeActions = (
                 newChatProjectId: null,
                 newChatCodebaseId: null,
                 newChatExecutionMode: "project_only" as const,
+                selectedPermissionMode: newChatPermissionMode(prev),
               }
             : {}),
           ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
@@ -328,6 +330,64 @@ export const createStudioOrganizeActions = (
           set((prev) => ({ libraryFiles: withFileChanged(prev.libraryFiles, file) }));
         },
       });
+    },
+
+    moveFilesToProject: async (fileIds, projectId) => {
+      const uniqueIds = Array.from(new Set(fileIds));
+      const api = getApi();
+      const state = get();
+      if (api === undefined || state.scope === null || uniqueIds.length === 0) {
+        return [];
+      }
+      const gen = state.scopeGeneration;
+      const scope = state.scope;
+      set({ busyAction: true, actionError: null });
+      const movedIds: Array<string> = [];
+      let firstError: string | null = null;
+      try {
+        for (const fileId of uniqueIds) {
+          if (get().scopeGeneration !== gen) {
+            return movedIds;
+          }
+          try {
+            const answer = await api.moveStudioFileToProject({
+              fileId,
+              projectId,
+              expectedScope: scope,
+            });
+            if (get().scopeGeneration !== gen) {
+              return movedIds;
+            }
+            if (answer.ok) {
+              movedIds.push(fileId);
+              // Update only if still live in the store so a concurrent deletion is never resurrected.
+              set((prev) =>
+                prev.libraryFiles.some((entry) => entry.fileId === answer.data.fileId)
+                  ? { libraryFiles: withFileChanged(prev.libraryFiles, answer.data) }
+                  : prev,
+              );
+            } else if (firstError === null) {
+              firstError = answer.message;
+            }
+          } catch {
+            if (firstError === null) {
+              firstError = "Some files could not be moved. Try again.";
+            }
+          }
+        }
+        if (get().scopeGeneration === gen) {
+          set({
+            busyAction: false,
+            ...(firstError !== null ? { actionError: firstError } : {}),
+          });
+        }
+        return movedIds;
+      } catch {
+        if (get().scopeGeneration === gen) {
+          set({ busyAction: false, actionError: "Could not move these files. Try again." });
+        }
+        return movedIds;
+      }
     },
 
     updateStudioSettings: async (patch) => {

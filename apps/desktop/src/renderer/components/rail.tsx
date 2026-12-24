@@ -233,7 +233,7 @@ export function Rail({
 
 const railPlaceClass = (active: boolean) =>
   cn(
-    "relative flex w-[46px] flex-col items-center justify-center gap-[3px] rounded-lg py-[7px] text-[10px]/3",
+    "relative flex w-[52px] flex-col items-center justify-center gap-[3px] rounded-lg py-1.5 text-2xs",
     "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
     active
       ? "bg-sidebar-accent font-semibold text-sidebar-foreground"
@@ -241,7 +241,7 @@ const railPlaceClass = (active: boolean) =>
   );
 
 /**
- * One place of the rail: its icon over its short name, 46 wide, with a
+ * One place of the rail: its icon over its short name, 52 wide, with a
  * count on the icon's corner when `badge` counts above 0 (its words for
  * screen readers in `badge.words`).
  */

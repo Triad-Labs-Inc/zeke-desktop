@@ -57,7 +57,7 @@ export function ZoomGroup({
     <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Zoom">
       <Button
         variant="ghost"
-        size="icon-md"
+        size="icon"
         aria-label="Zoom out"
         aria-keyshortcuts="Meta+-"
         focusableWhenDisabled
@@ -66,12 +66,10 @@ export function ZoomGroup({
       >
         <MinusIcon aria-hidden="true" />
       </Button>
-      <span className="w-[46px] text-center text-[13px]/[18px] tabular-nums">
-        {pdfZoomWords(zoom)}
-      </span>
+      <span className="w-[46px] text-center text-detail tabular-nums">{pdfZoomWords(zoom)}</span>
       <Button
         variant="ghost"
-        size="icon-md"
+        size="icon"
         aria-label="Zoom in"
         aria-keyshortcuts="Meta+="
         focusableWhenDisabled
@@ -121,7 +119,7 @@ export function CopyImageButton({
     <>
       <span
         role="status"
-        className={result === "failed" ? "pr-1 text-xs/4 text-destructive" : "sr-only"}
+        className={result === "failed" ? "pr-1 text-xs text-destructive" : "sr-only"}
       >
         {result === "failed"
           ? "Couldn't copy the image."
@@ -131,7 +129,7 @@ export function CopyImageButton({
       </span>
       <Button
         variant="secondary"
-        size="md"
+        size="sm"
         focusableWhenDisabled
         disabled={image === null || copying}
         onClick={copy}
@@ -161,7 +159,7 @@ export function PictureNotLoaded({ onTryAgain }: { onTryAgain: () => void }) {
       <p role="alert" className="text-muted-foreground">
         {pictureNotLoadedSentence}
       </p>
-      <Button variant="secondary" size="md" onClick={onTryAgain}>
+      <Button variant="secondary" size="sm" onClick={onTryAgain}>
         Try again
       </Button>
     </div>

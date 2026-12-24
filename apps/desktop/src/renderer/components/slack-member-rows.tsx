@@ -25,11 +25,11 @@ function MemberState({ person }: { person: SlackPersonRow }) {
     const matched = `${person.match.name} · ${matchWords[person.match.how]}`;
     return (
       <span className="flex min-w-0 flex-col">
-        <span className="flex items-center gap-1.5 text-[13px]/[18px] font-medium text-pill-connected-foreground">
+        <span className="flex items-center gap-1.5 text-detail font-medium text-pill-connected-foreground">
           <StatusDot variant="connected" />
           In Zeke
         </span>
-        <span className="truncate text-xs/4 text-muted-foreground" title={matched}>
+        <span className="truncate text-xs text-muted-foreground" title={matched}>
           {matched}
         </span>
       </span>
@@ -38,11 +38,11 @@ function MemberState({ person }: { person: SlackPersonRow }) {
   if (person.invited === true) {
     return (
       <span className="flex min-w-0 flex-col">
-        <span className="flex items-center gap-1.5 text-[13px]/[18px]">
+        <span className="flex items-center gap-1.5 text-detail">
           <StatusDot variant="working" />
           Invited
         </span>
-        <span className="text-xs/4 text-muted-foreground">
+        <span className="text-xs text-muted-foreground">
           {person.emailInviteId != null ? "Invite emailed" : "Invite link made"}
         </span>
       </span>
@@ -50,7 +50,7 @@ function MemberState({ person }: { person: SlackPersonRow }) {
   }
   return (
     <span className="flex min-w-0 flex-col">
-      <span className="flex items-center gap-1.5 text-[13px]/[18px] text-muted-foreground">
+      <span className="flex items-center gap-1.5 text-detail text-muted-foreground">
         <span
           aria-hidden="true"
           className="size-[7px] shrink-0 rounded-full border border-border-strong"
@@ -58,7 +58,7 @@ function MemberState({ person }: { person: SlackPersonRow }) {
         Not in Zeke
       </span>
       {person.pinned ? (
-        <span className="text-xs/4 text-muted-foreground">Set by an admin</span>
+        <span className="text-xs text-muted-foreground">Set by an admin</span>
       ) : null}
     </span>
   );
@@ -148,11 +148,11 @@ export const SlackMemberRow = memo(function SlackMemberRow({
               size="row"
               shape={app ? "square" : "circle"}
             />
-            <span className="min-w-0 truncate text-sm/5 font-medium" title={person.name}>
+            <span className="min-w-0 truncate text-sm font-medium" title={person.name}>
               {person.name}
             </span>
             {person.company === null ? null : (
-              <span className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground">
+              <span className="min-w-0 truncate text-detail text-muted-foreground">
                 {person.company}
               </span>
             )}

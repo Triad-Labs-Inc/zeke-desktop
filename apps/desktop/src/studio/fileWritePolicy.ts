@@ -4,6 +4,7 @@ import {
   canonicalizePathWithMissingTail,
   collectAllowedAncestorSymlinks,
   foldPathSegment,
+  isPathWithinRoot,
   isWithinDirectory,
   isWithinDirectoryCaseInsensitive,
   resolveExistingDirectory,
@@ -12,7 +13,8 @@ import {
 
 /**
  * Shared Studio file-write policy evaluator and protected-root guards for
- * Electron main and all runner adapters (`claude-code`, `codex`, `antigravity`).
+ * Electron main and all runner adapters (`claude-code`, `codex`, `antigravity`,
+ * `opencode`, `pi`).
  *
  * Plain Node/TypeScript with zero Electron, Effect, or `node:sqlite` imports.
  */
@@ -138,18 +140,23 @@ export const checkProtectedStudioFolder = (
   resolvedPath: string,
   canonicalWorkDir: string,
   canonicalProtectedRoots: ReadonlyArray<string>,
+  canonicalExtraRoots: ReadonlyArray<string> = [],
 ): ProtectedFolderReason | null => {
+  const insideExtraRoot = canonicalExtraRoots.some((extra) =>
+    isWithinDirectory(extra, resolvedPath),
+  );
   for (const root of canonicalProtectedRoots) {
     if (!isWithinDirectoryCaseInsensitive(root, resolvedPath)) {
       continue;
     }
     // When a protected root encloses `workDir` (e.g. `~/.zeke/studio`), allow
-    // writes strictly inside the active `workDir` while protecting every other
-    // account, workspace, chat, `imports/`, and `library/` under that root.
+    // writes strictly inside the active `workDir` (or a verified sibling extra
+    // writable root such as a managed repo's `.git` common dir) while protecting
+    // every other account, workspace, chat, `imports/`, and `library/` under that root.
     if (
       isWithinDirectory(root, canonicalWorkDir) &&
       root !== canonicalWorkDir &&
-      isWithinDirectory(canonicalWorkDir, resolvedPath)
+      (isWithinDirectory(canonicalWorkDir, resolvedPath) || insideExtraRoot)
     ) {
       continue;
     }
@@ -216,8 +223,9 @@ export const filterVerifiedExtraWritableRoots = (
       isWithinDirectory(canonical, canonicalWorkDir) ||
       canonicalProtected.some(
         (root) =>
-          isWithinDirectoryCaseInsensitive(root, canonical) ||
-          isWithinDirectoryCaseInsensitive(canonical, root),
+          isWithinDirectoryCaseInsensitive(canonical, root) ||
+          (isWithinDirectoryCaseInsensitive(root, canonical) &&
+            !(isWithinDirectory(root, canonicalWorkDir) && root !== canonicalWorkDir)),
       ) ||
       canonicalReadOnly.some((root) => isWithinDirectoryCaseInsensitive(canonical, root))
     ) {
@@ -257,6 +265,7 @@ const inspectWorkDirTarget = (
     walked.resolvedPath,
     canonicalWorkDir,
     canonicalProtectedRoots,
+    canonicalExtraRoots,
   );
   const insideExtraRoot = canonicalExtraRoots.some((root) =>
     isWithinDirectory(root, walked.resolvedPath),
@@ -353,9 +362,13 @@ export const isProtectedStudioWritePath = (
   workDir: string,
   targetPath: string,
   protectedRoots?: ReadonlyArray<string> | null,
+  extraWritableRoots?: ReadonlyArray<string> | null,
+  readOnlyRoots?: ReadonlyArray<string> | null,
 ): boolean => {
   const inspected = inspectWorkDirTarget(workDir, targetPath, {
     protectedRoots: protectedRoots ?? null,
+    extraWritableRoots: extraWritableRoots ?? null,
+    readOnlyRoots: readOnlyRoots ?? null,
   });
   return !inspected.ok || inspected.protectedReason !== null;
 };
@@ -471,6 +484,39 @@ export const isReadOnlyRootWritePath = (
 ): boolean => {
   const inspected = inspectWorkDirTarget(workDir, targetPath, roots);
   return !inspected.ok || inspected.readOnlyDenial !== null;
+};
+
+/**
+ * Whether `candidate` resolves inside a directory this run is always allowed to
+ * read without prompting: `workDir`, `inputsDir`, `readOnlyRoots`, or a verified
+ * `extraWritableRoot` (e.g. a worktree's `.git` common dir).
+ */
+export const isReadableStudioPath = (
+  input: {
+    readonly workDir: string;
+    readonly inputsDir: string | null;
+    readonly protectedRoots: ReadonlyArray<string>;
+    readonly readOnlyRoots?: ReadonlyArray<string>;
+    readonly extraWritableRoots?: ReadonlyArray<string>;
+  },
+  candidate: string,
+  baseCwd: string = input.workDir,
+): boolean => {
+  if (candidate.includes("\0")) {
+    return false;
+  }
+  const canonicalWorkDir = resolveExistingDirectory(input.workDir);
+  const verifiedExtra =
+    canonicalWorkDir === null
+      ? []
+      : filterVerifiedExtraWritableRoots(canonicalWorkDir, writeRootsOf(input));
+  const roots = [
+    input.workDir,
+    ...(input.inputsDir !== null ? [input.inputsDir] : []),
+    ...(input.readOnlyRoots ?? []),
+    ...verifiedExtra,
+  ];
+  return roots.some((root) => isPathWithinRoot(root, candidate, baseCwd));
 };
 
 /** A run's roots in the shape every write check takes, with missing lists as empty ones. */

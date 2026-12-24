@@ -73,7 +73,7 @@ function WhereAndWhen({
 }) {
   const at = Date.parse(hit.createdAt);
   return (
-    <span className="flex min-w-0 items-center gap-1.5 text-[11.5px]/4 text-muted-foreground">
+    <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
       <PlaceLabel place={threadPlaceOf(hit, context.viewerId)} />
       {after}
       {Number.isNaN(at) ? null : (
@@ -109,7 +109,7 @@ function AuthorAvatar({ hit }: { hit: MessageHit | FileHit }) {
 /** "Jump ↗", the arrow for the eye only. */
 function JumpButton({ words, onJump }: { words: string; onJump: () => void }) {
   return (
-    <Button variant="outline" size="md" className="shrink-0 rounded-md text-xs/4" onClick={onJump}>
+    <Button variant="outline" size="sm" className="shrink-0" onClick={onJump}>
       {words}
       <span aria-hidden="true">↗</span>
     </Button>
@@ -135,10 +135,10 @@ export function MessageCard({
           <AuthorAvatar hit={hit} />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-[13px]/[18px] font-medium">
+          <span className="text-detail font-medium">
             {writerOf(hit.author, hit.slackAuthor, context.viewerId)}
           </span>
-          <p className="text-[13px]/[18px] break-words whitespace-pre-wrap">
+          <p className="text-detail break-words whitespace-pre-wrap">
             {hit.excerptCutBefore ? "…" : null}
             <Highlighted
               segments={highlightSegments(excerpt, context.parts)}
@@ -148,7 +148,7 @@ export function MessageCard({
           </p>
         </div>
       </div>
-      <div className="flex items-center gap-3 text-xs/4 text-muted-foreground">
+      <div className="flex items-center gap-3 text-xs text-muted-foreground">
         {isReply ? <span>Thread reply</span> : null}
         {!isReply && hit.replyCount > 0 ? <span>{repliesWords(hit.replyCount)}</span> : null}
         {hit.fileCount > 0 ? <span>{filesWords(hit.fileCount)}</span> : null}
@@ -164,7 +164,7 @@ function FileTypeTile({ name, fileType }: { name: string; fileType: SearchFileTy
   return (
     <span
       aria-hidden="true"
-      className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted font-mono text-[10px]/3 font-semibold text-muted-foreground"
+      className="flex size-9 shrink-0 items-center justify-center rounded-md border border-border bg-muted tabular-nums text-xs font-semibold text-muted-foreground"
     >
       {fileBadgeOf(name, fileType)}
     </span>
@@ -185,13 +185,13 @@ export function FileCard({
       <div className="flex items-center gap-3">
         <FileTypeTile name={hit.name} fileType={hit.fileType} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span title={hit.name} className="truncate text-[13px]/[18px] font-medium">
+          <span title={hit.name} className="truncate text-detail font-medium">
             <Highlighted
               segments={highlightSegments(hit.name, context.parts)}
               markClassName={markClass}
             />
           </span>
-          <span className="truncate text-xs/4 text-muted-foreground">
+          <span className="truncate text-xs text-muted-foreground">
             {formatFileSize(hit.size)} · {writerOf(hit.author, hit.slackAuthor, context.viewerId)}
           </span>
         </div>
@@ -244,7 +244,7 @@ export function DocCard({
           className="size-4 shrink-0 text-muted-foreground"
           strokeWidth={1.9}
         />
-        <span className="min-w-0 flex-1 truncate text-[13px]/[18px] font-medium">
+        <span className="min-w-0 flex-1 truncate text-detail font-medium">
           <span className="sr-only">Doc </span>
           <Highlighted
             segments={highlightSegments(title, context.parts)}
@@ -254,7 +254,7 @@ export function DocCard({
       </span>
       <span
         data-doc-meta=""
-        className="flex min-w-0 items-center gap-1.5 text-[11.5px]/4 text-muted-foreground"
+        className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
       >
         <span className="min-w-0 truncate">
           <span className="sr-only">, </span>
@@ -276,7 +276,7 @@ export function DocCard({
         )}
       </span>
       {hit.excerpt === "" ? null : (
-        <span className="line-clamp-2 text-[13px]/[18px] break-words text-foreground">
+        <span className="line-clamp-2 text-detail break-words text-foreground">
           <span className="sr-only">, </span>
           {hit.excerptCutBefore ? "…" : null}
           <Highlighted
@@ -307,14 +307,14 @@ export function ChannelRow({
       className="flex w-full items-center gap-2 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       <ChannelMark visibility={hit.visibility} className="w-[18px]" />
-      <span className="min-w-0 flex-1 truncate text-[13px]/[18px] font-medium">
+      <span className="min-w-0 flex-1 truncate text-detail font-medium">
         <Highlighted
           segments={highlightSegments(hit.name, context.parts)}
           markClassName={markClass}
         />
         {hit.visibility === "private" ? <span className="sr-only">, private</span> : null}
       </span>
-      <span className="shrink-0 text-xs/4 text-muted-foreground">
+      <span className="shrink-0 text-xs text-muted-foreground">
         <span className="sr-only">, </span>
         {membersWords(hit.memberCount)}
       </span>
@@ -355,7 +355,7 @@ export function PersonRow({
       className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:hover:bg-background"
     >
       <InitialAvatar userId={hit.userId} name={hit.name} size="row" />
-      <span className="min-w-0 flex-1 truncate text-[13px]/[18px] font-medium">
+      <span className="min-w-0 flex-1 truncate text-detail font-medium">
         <Highlighted
           segments={highlightSegments(hit.name, context.parts)}
           markClassName={markClass}

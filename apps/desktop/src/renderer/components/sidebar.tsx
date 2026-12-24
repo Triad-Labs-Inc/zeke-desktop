@@ -117,8 +117,7 @@ export const sidebarBodyClass =
   "flex min-h-0 flex-1 flex-col gap-4 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 
 /** The look of a sidebar section's heading, and of a Settings group's label. */
-export const sectionHeadingClass =
-  "text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase";
+export const sectionHeadingClass = "text-xs font-medium text-muted-foreground";
 
 /** What each section of Home is called. */
 const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
@@ -239,7 +238,7 @@ export function Sidebar({
             ) : (
               <h2
                 title={selected.workspace.name}
-                className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground"
+                className="min-w-0 flex-1 truncate text-heading font-semibold text-sidebar-foreground"
               >
                 {selected.workspace.name}
               </h2>
@@ -455,7 +454,7 @@ function HomeChatsNav({
               viewMenuButton.current?.focus();
             }}
             className={cn(
-              "flex h-6 items-center gap-1 rounded-full border border-clay/40 bg-clay/10 px-2 text-[12px]/4 font-medium text-foreground",
+              "flex h-6 items-center gap-1 rounded-full border border-clay/40 bg-clay/10 px-2 text-xs font-medium text-foreground",
               "hover:bg-clay/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               "[&_svg]:size-3 [&_svg]:shrink-0",
             )}
@@ -464,7 +463,7 @@ function HomeChatsNav({
             Unreads only
             <XIcon aria-hidden="true" />
           </button>
-          <p className="ml-auto font-mono text-[11px]/4 text-muted-foreground">
+          <p className="ml-auto tabular-nums text-xs text-muted-foreground">
             {rowCount === 1 ? "1 chat" : `${rowCount} chats`}
           </p>
         </div>
@@ -517,18 +516,18 @@ function HomeChatsNav({
               {(headingId) => (
                 <>
                   {section.key === "channels" && loading ? (
-                    <p role="status" className="px-2 py-1.5 text-[13px]/4 text-muted-foreground">
+                    <p role="status" className="px-2 py-1.5 text-detail text-muted-foreground">
                       Loading channels…
                     </p>
                   ) : (
                     <SectionRows section={section} headingId={headingId} context={context} />
                   )}
                   {section.key === "channels" && shown?.status === "unreachable" ? (
-                    <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
+                    <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-detail">
                       <p className="text-muted-foreground">Zeke could not load the channels.</p>
                       <Button
                         variant="link"
-                        className="h-auto p-0"
+                        size="inline"
                         pendingAnnouncement="Loading"
                         onClick={() => channels.act(() => window.zeke.refreshChannels())}
                       >
@@ -552,7 +551,7 @@ function HomeChatsNav({
           );
         })}
         {preferences.filter.unreadsOnly && rowCount === 0 && !loading ? (
-          <p role="status" className="px-2 pt-3 text-[13px]/4 text-muted-foreground">
+          <p role="status" className="px-2 pt-3 text-detail text-muted-foreground">
             Nothing unread.
           </p>
         ) : null}
@@ -675,9 +674,9 @@ function SidebarViewMenu({
                 <Button
                   ref={ref}
                   variant="ghost"
-                  size="icon"
+                  size="icon-xs"
                   aria-label={label}
-                  className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                  className="shrink-0 text-muted-foreground"
                 />
               }
             />

@@ -5,6 +5,7 @@ import {
   ChevronDownIcon,
   ChevronRightIcon,
   FileIcon,
+  FolderGit2Icon,
   FolderIcon,
   HomeIcon,
   LayersIcon,
@@ -90,16 +91,14 @@ function StudioProjectSwitcher({
             <LayersIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
           </span>
         )}
-        <span className="min-w-0 flex-1 truncate text-left font-display text-[14px]/5 font-semibold">
-          {label}
-        </span>
+        <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold">{label}</span>
         <ChevronDownIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent aria-label="Projects" align="start" className="w-64 p-1.5">
         <DropdownMenuItem label="All projects" onSelect={() => onSelect(null)}>
           <LayersIcon aria-hidden="true" className="text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">All projects</span>
-          <Badge variant="muted" className="shrink-0 text-[10.5px]/4">
+          <Badge variant="muted" className="shrink-0">
             {threadCount}
           </Badge>
           {selectedProject === undefined ? (
@@ -115,7 +114,7 @@ function StudioProjectSwitcher({
           >
             <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
             <span className="min-w-0 flex-1 truncate">{project.name}</span>
-            <span className="shrink-0 text-[11px]/4 text-muted-foreground">
+            <span className="shrink-0 text-xs text-muted-foreground">
               {fileCountWords(fileCounts.get(project.projectId) ?? 0)}
             </span>
             {selectedProject?.projectId === project.projectId ? (
@@ -247,6 +246,9 @@ export function StudioSidebar({
   const codebasesByProject = useMemo(() => {
     const byProject = new Map<string, Array<StudioProjectCodebase>>();
     for (const codebase of codebases) {
+      if (codebase.projectId === null) {
+        continue;
+      }
       const list = byProject.get(codebase.projectId) ?? [];
       list.push(codebase);
       byProject.set(codebase.projectId, list);
@@ -336,11 +338,11 @@ export function StudioSidebar({
                   pages?.closeSearch();
                   actions.selectProject(project.projectId);
                 }}
-                className={cn(pageButtonClass, "min-w-0 flex-1 px-1 font-medium")}
+                className={cn(pageButtonClass, "min-w-0 flex-1 px-1")}
               >
                 <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
                 <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                <span className="shrink-0 text-[11px]/4 font-normal text-muted-foreground">
+                <span className="shrink-0 text-xs font-normal text-muted-foreground">
                   {codebasesByProject.has(project.projectId)
                     ? studioRepoCountLabel(codebasesByProject.get(project.projectId)?.length ?? 0)
                     : rows.length}
@@ -351,7 +353,7 @@ export function StudioSidebar({
               rows.length > 0 ? (
                 <div className="pl-5">{threadRows(rows, `${project.name} threads`)}</div>
               ) : (
-                <p className="py-0.5 pl-7 text-[12px]/4 text-muted-foreground">No threads yet</p>
+                <p className="py-0.5 pl-7 text-xs text-muted-foreground">No threads yet</p>
               )
             ) : null}
           </div>
@@ -403,7 +405,7 @@ export function StudioSidebar({
           rows.length > 0 ? (
             threadRows(rows, `${project.name} threads`)
           ) : (
-            <p className="px-2 py-1 text-[13px]/5 text-muted-foreground">
+            <p className="px-2 py-1 text-detail text-muted-foreground">
               No threads yet. Start one with New thread.
             </p>
           )
@@ -423,7 +425,7 @@ export function StudioSidebar({
             ))}
           </ul>
         ) : (
-          <p className="px-2 py-1 text-[13px]/5 text-muted-foreground">
+          <p className="px-2 py-1 text-detail text-muted-foreground">
             Files made in this project's threads show here.
           </p>
         )}
@@ -434,9 +436,7 @@ export function StudioSidebar({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex flex-col gap-1.5 px-1">
-        <h2 className="px-1 font-display text-[15px]/5 font-bold text-sidebar-foreground">
-          Studio
-        </h2>
+        <h2 className="px-1 text-heading font-semibold text-sidebar-foreground">Studio</h2>
         <StudioProjectSwitcher
           projects={projects}
           selectedProject={selectedProject}
@@ -458,13 +458,13 @@ export function StudioSidebar({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               disabled={busyAction}
               onClick={() => {
                 pages?.closeSearch();
                 actions.startNewChat();
               }}
-              className="w-full justify-start gap-2 font-medium"
+              className="w-full justify-start gap-2"
             >
               <PlusIcon aria-hidden="true" className="size-4" />
               New thread
@@ -483,23 +483,40 @@ export function StudioSidebar({
                   <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />
                   <span className="min-w-0 flex-1 truncate">All files</span>
                   {allFileCount > 0 ? (
-                    <Badge variant="muted" className="shrink-0 text-[10.5px]/4">
+                    <Badge variant="muted" className="shrink-0">
                       {allFileCount}
                     </Badge>
                   ) : null}
                 </button>
+                {codebases.length > 0 ? (
+                  <button
+                    type="button"
+                    aria-current={studioOnScreen && activeView === "codebases" ? "page" : undefined}
+                    onClick={() => {
+                      pages?.closeSearch();
+                      actions.setActiveView("codebases");
+                    }}
+                    className={pageButtonClass}
+                  >
+                    <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">Codebases</span>
+                    <Badge variant="muted" className="shrink-0">
+                      {codebases.length}
+                    </Badge>
+                  </button>
+                ) : null}
               </nav>
             ) : null}
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 [scrollbar-gutter:stable]">
             {loadingSnapshot && !snapshotLoaded ? (
-              <p className="px-2 py-2 text-[13px]/5 text-muted-foreground">Loading…</p>
+              <p className="px-2 py-2 text-detail text-muted-foreground">Loading…</p>
             ) : selectedProject !== undefined ? (
               projectView(selectedProject)
             ) : chats.length === 0 && projects.length === 0 ? (
               <div className="flex flex-col gap-1">
-                <p className="px-2 py-2 text-[13px]/5 text-muted-foreground">
+                <p className="px-2 py-2 text-detail text-muted-foreground">
                   Start a private thread. Studio manages a private folder automatically.
                 </p>
                 {newProjectButton}
@@ -525,7 +542,7 @@ export function StudioSidebar({
           className={cn(pageButtonClass, archivedChatCount === 0 && "text-muted-foreground")}
         >
           <span className="min-w-0 flex-1 truncate">Settled</span>
-          <span className="shrink-0 text-[11px]/4 text-muted-foreground tabular-nums">
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
             {archivedChatCount}
           </span>
           <ChevronRightIcon aria-hidden="true" className="size-3.5" />

@@ -57,16 +57,14 @@ export function SettingsSidebar({
         <button
           type="button"
           onClick={settings.close}
-          className="flex h-6 max-w-full items-center gap-1 self-start rounded-sm px-2 text-[13px]/4 text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          className="flex h-6 max-w-full items-center gap-1 self-start rounded-sm px-2 text-detail text-muted-foreground hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         >
           <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" />
           <span className="truncate">
             {selected === undefined ? "Back" : `Back to ${selected.workspace.name}`}
           </span>
         </button>
-        <h2 className="px-2 font-display text-[15px]/5 font-bold text-sidebar-foreground">
-          Settings
-        </h2>
+        <h2 className="px-2 text-heading font-semibold text-sidebar-foreground">Settings</h2>
       </div>
       <nav
         aria-label="Settings sections"

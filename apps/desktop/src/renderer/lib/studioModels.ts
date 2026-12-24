@@ -485,8 +485,13 @@ export const buildRunTarget = (
 
 const favoritesStoragePrefix = "zeke.studio.favorites.v1";
 const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
-const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v1";
-const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v1";
+// Versioned separately from `.v1` so legacy composer `full_access` defaults
+// cannot be resurrected by a thread-only confirmation after upgrade.
+const legacyDefaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v1";
+const defaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v2";
+// Versioned separately from `.v1` so workspaces that acknowledged Full access
+// before Claude Code and Codex ran unsandboxed must re-confirm once.
+const fullAccessAcknowledgedStoragePrefix = "zeke.studio.fullAccessAcknowledged.v2";
 const onboardingCompletedStoragePrefix = "zeke.studio.onboardingCompleted.v1";
 
 const scopedStorageKey = (prefix: string, scope: StudioScope | null): string =>
@@ -623,12 +628,25 @@ export const readDefaultPermissionMode = (
     return "supervised";
   }
   try {
-    const raw = storage.getItem(scopedStorageKey(defaultPermissionModeStoragePrefix, scope));
-    if (raw === null) {
+    const rawV2 = storage.getItem(scopedStorageKey(defaultPermissionModeStoragePrefix, scope));
+    if (rawV2 !== null) {
+      const parsedV2: unknown = JSON.parse(rawV2);
+      return isStudioPermissionMode(parsedV2) ? parsedV2 : "supervised";
+    }
+    const rawV1 = storage.getItem(
+      scopedStorageKey(legacyDefaultPermissionModeStoragePrefix, scope),
+    );
+    if (rawV1 === null) {
       return "supervised";
     }
-    const parsed: unknown = JSON.parse(raw);
-    return isStudioPermissionMode(parsed) ? parsed : "supervised";
+    const parsedV1: unknown = JSON.parse(rawV1);
+    if (!isStudioPermissionMode(parsedV1)) {
+      return "supervised";
+    }
+    // Never restore a legacy `.v1` Full access default (written by the old
+    // composer when Claude Code and Codex were still sandboxed). Only an
+    // explicit Settings › Studio selection writes `"full_access"` to `.v2`.
+    return parsedV1 === "full_access" ? "supervised" : parsedV1;
   } catch {
     return "supervised";
   }

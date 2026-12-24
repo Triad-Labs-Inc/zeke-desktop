@@ -125,7 +125,7 @@ export function SettingsPage({
                 type="button"
                 aria-label={`Back to ${label}`}
                 onClick={() => settings.showSubpage(undefined)}
-                className="mb-2 flex h-6 max-w-full items-center gap-1 self-start rounded-sm text-[13px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                className="mb-2 flex h-6 max-w-full items-center gap-1 self-start rounded-sm text-detail text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
                 <ChevronLeftIcon aria-hidden="true" className="size-4 shrink-0" />
                 {label}
@@ -135,7 +135,7 @@ export function SettingsPage({
               ref={title}
               id={titleId}
               tabIndex={-1}
-              className="font-display text-[26px]/8 font-bold outline-none"
+              className="font-display text-2xl font-bold outline-none"
             >
               {subpage === undefined ? label : settingsSubpageLabels[subpage]}
             </h1>

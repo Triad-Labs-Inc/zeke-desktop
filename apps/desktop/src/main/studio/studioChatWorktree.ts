@@ -1,4 +1,5 @@
 import type { StudioChat, StudioProjectCodebase, StudioScope } from "@zeke/shared";
+import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { lstatSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import type { StudioAnswer, StudioChatWorktreeInfo } from "../../studioIpc.ts";
@@ -15,6 +16,7 @@ import {
   type StudioCheckoutLeases,
   verifyOwnedWorktree,
 } from "./studioWorktrees.ts";
+import { hasClonedRepositoryInWorkDir } from "./studioWorkScan.ts";
 
 /**
  * A thread's worktree as the delete dialog and the thread header see it:
@@ -32,6 +34,7 @@ const noWorktree: StudioChatWorktreeInfo = {
   worktreePath: null,
   modifiedCount: 0,
   unpushedCount: 0,
+  hasClonedRepository: false,
 };
 
 const notFound = {
@@ -52,7 +55,8 @@ export interface ChatWorktreeContext {
   readonly scope: StudioScope;
   readonly chat: StudioChat;
   readonly codebase: StudioProjectCodebase | undefined;
-  readonly projectCodebases: ReadonlyArray<StudioProjectCodebase>;
+  /** Every codebase in the scope (including moved/archived ones) so existing worktrees stay discoverable. */
+  readonly scopeCodebases: ReadonlyArray<StudioProjectCodebase>;
 }
 
 /** A coding thread's verified Git checkout, for diff and PR reads. */
@@ -141,13 +145,10 @@ export const makeStudioChatWorktree = (deps: {
         return null;
       }
       const codebase = yield* readCodebase(scope, chat);
-      const projectCodebases =
-        chat.projectId === null
-          ? []
-          : yield* store
-              .listCodebases(scope, { projectId: chat.projectId })
-              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
-      return { scope, chat, codebase, projectCodebases };
+      const scopeCodebases = yield* store
+        .listCodebases(scope, { includeArchived: true })
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
+      return { scope, chat, codebase, scopeCodebases };
     });
 
   /**
@@ -191,7 +192,7 @@ export const makeStudioChatWorktree = (deps: {
       if (ctx.codebase !== undefined) {
         codebasesById.set(ctx.codebase.codebaseId, ctx.codebase);
       }
-      for (const cb of ctx.projectCodebases) {
+      for (const cb of ctx.scopeCodebases) {
         codebasesById.set(cb.codebaseId, cb);
       }
       const results: Array<VerifiedChatWorktree> = [];
@@ -214,9 +215,12 @@ export const makeStudioChatWorktree = (deps: {
       if (ctx === null) {
         return notFound;
       }
+      const hasClonedRepository = yield* Effect.tryPromise(() =>
+        hasClonedRepositoryInWorkDir(directories.chatPaths(ctx.scope, ctx.chat.chatId).workDir),
+      ).pipe(Effect.orElseSucceed(() => false));
       const foundList = yield* allOwnedWorktreesOfContext(ctx);
       if (foundList.length === 0) {
-        return { ok: true as const, data: noWorktree };
+        return { ok: true as const, data: { ...noWorktree, hasClonedRepository } };
       }
       // Inspect every worktree that `removeForDeleteWithContext` would delete so
       // switching codebases never hides uncommitted or unpushed work in an older repo.
@@ -259,6 +263,7 @@ export const makeStudioChatWorktree = (deps: {
           worktreePath: inspectPath,
           modifiedCount,
           unpushedCount,
+          hasClonedRepository,
         },
       };
     });
@@ -330,8 +335,12 @@ export const makeStudioChatWorktree = (deps: {
         if (codebase === undefined) {
           return null;
         }
+        const canonicalizeOptions = isManagedStudioCodebaseOrigin(codebase.origin)
+          ? { allowManagedScope: ctx.scope }
+          : undefined;
         return yield* Effect.try(() =>
-          canonicalizeCodebaseFolder(codebase.rootPath, directories) === codebase.rootPath
+          canonicalizeCodebaseFolder(codebase.rootPath, directories, canonicalizeOptions) ===
+          codebase.rootPath
             ? codebase.rootPath
             : null,
         ).pipe(Effect.orElseSucceed(() => null));
@@ -363,8 +372,12 @@ export const makeStudioChatWorktree = (deps: {
       if (git === null) {
         return null;
       }
+      const canonicalizeOptions = isManagedStudioCodebaseOrigin(codebase.origin)
+        ? { allowManagedScope: ctx.scope }
+        : undefined;
       const folder = yield* Effect.try(() =>
-        canonicalizeCodebaseFolder(codebase.rootPath, directories) === codebase.rootPath
+        canonicalizeCodebaseFolder(codebase.rootPath, directories, canonicalizeOptions) ===
+        codebase.rootPath
           ? codebase.rootPath
           : null,
       ).pipe(Effect.orElseSucceed(() => null));

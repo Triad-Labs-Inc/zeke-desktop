@@ -23,7 +23,7 @@ export function NotRememberedNote({ accounts }: { accounts: AccountsController }
     return null;
   }
   return (
-    <p className="text-xs/[18px] text-muted-foreground">
+    <p className="text-xs text-muted-foreground">
       Zeke cannot keep your sign-ins safely on this computer, so you will need to sign in again each
       time you open Zeke.
     </p>
@@ -44,7 +44,8 @@ export function ContinueWithGoogle({
   const { view } = accounts;
   return (
     <Button
-      className="h-10 w-full gap-2.5 rounded-md text-[14px]/5"
+      size="onboarding"
+      className="gap-2.5"
       disabled={view === undefined || view.server === "none"}
       onClick={() => accounts.act(() => window.zeke.startSignIn())}
     >
@@ -86,7 +87,7 @@ export function SignInPanel({
       <Notice text={accounts.notice} />
       <div className="flex flex-col gap-2">
         <ContinueWithGoogle accounts={accounts} />
-        <p className="text-center text-xs/[18px] text-muted-foreground">
+        <p className="text-center text-xs text-muted-foreground">
           Opens your browser to choose your Google account.
         </p>
       </div>
@@ -154,12 +155,12 @@ export function PendingSignIn({
   return (
     <div className="flex flex-col gap-4">
       {context}
-      <span className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas px-2.5 py-1 text-xs/4 font-medium">
+      <span className="inline-flex w-fit items-center gap-2 rounded-full border border-onboarding-border bg-onboarding-canvas px-2.5 py-1 text-xs font-medium">
         <WorkingSpinner />
         {finishing ? "Finishing sign-in" : "Waiting for browser"}
       </span>
       <div className="flex flex-col gap-1.5">
-        <Title id={titleId} className="font-display text-lg/6 font-bold">
+        <Title id={titleId} className="text-lg font-semibold">
           Finish signing in in your browser
         </Title>
         <p role="status" className="text-muted-foreground">
@@ -171,9 +172,9 @@ export function PendingSignIn({
       <Notice text={accounts.notice} />
       <OnboardingDivider />
       <form onSubmit={submit} className="flex flex-col gap-2">
-        <p className="text-[13px]/5 text-muted-foreground">
+        <p className="text-detail text-muted-foreground">
           Didn&rsquo;t open automatically?{" "}
-          <Label htmlFor={codeId} className="inline text-[13px]/5 text-foreground">
+          <Label htmlFor={codeId} className="inline text-detail text-foreground">
             Paste code
           </Label>
         </p>

@@ -39,6 +39,8 @@ import type {
   StudioChatPage,
   StudioChatSummary,
   StudioChatWorktreeInfo,
+  StudioCodebaseRemovalInfo,
+  StudioCodebaseStorageUsage,
   StudioCommitResult,
   StudioCreatePrResult,
   StudioTurnSnapshotSummary,
@@ -55,6 +57,7 @@ import type {
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
+  StudioRemoveManagedCodebaseResult,
   StudioRestoreLibraryFileVersionResult,
   StudioSavedExport,
   StudioSlidesImageImport,
@@ -114,7 +117,7 @@ export interface StudioDiffPaneTarget {
 }
 
 /** `project` is a project's home page (`studio-project-home.tsx`). */
-export type StudioActiveView = "chats" | "files" | "project";
+export type StudioActiveView = "chats" | "files" | "codebases" | "project";
 
 /** What a single project's sidebar lists: its threads, or its files. */
 export type StudioSidebarPane = "threads" | "files";
@@ -232,6 +235,8 @@ export interface StudioStoreState {
   readonly diffPane: StudioDiffPaneTarget | null;
   /** The thread whose Commit & PR panel is open in the right pane. */
   readonly prPanelChatId: string | null;
+  /** The thread whose Thread files drawer is open in the right pane. */
+  readonly filesDrawerChatId: string | null;
   /** The doc a New doc just made: its title takes the caret when its editor opens. */
   readonly pendingTitleFocusFileId: string | null;
   readonly fileSearchQuery: string;
@@ -243,7 +248,7 @@ export interface StudioStoreState {
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
   readonly selectedPermissionMode: StudioPermissionMode;
-  /** Sticky per-scope mode new chats start in; the composer's permission pill sets it. */
+  /** Sticky per-scope mode new chats start in; non-Full-access composer picks and Settings › Studio update it. */
   readonly defaultPermissionMode: StudioPermissionMode;
   /** Whether the one-time Full access confirmation was accepted in this scope. */
   readonly fullAccessAcknowledged: boolean;
@@ -281,7 +286,7 @@ export interface StudioStoreActions {
   readonly flushDraft: (chatId: string) => Promise<void>;
   readonly setModelSelection: (provider: StudioProvider, model: string) => void;
   readonly setReasoningEffort: (effort: StudioReasoningEffort) => void;
-  /** Sets the current chat's mode and makes it the sticky default for new chats. */
+  /** Sets the current thread's mode; non-Full-access picks also update the sticky default for new threads. */
   readonly setPermissionMode: (mode: StudioPermissionMode) => void;
   readonly acknowledgeFullAccess: () => void;
   /**
@@ -382,6 +387,8 @@ export interface StudioStoreActions {
   readonly importLibraryFiles: (projectId?: string | null) => Promise<number>;
   /** Takes a file out of the private library (its versions stay on disk). */
   readonly deleteLibraryFile: (fileId: string) => Promise<boolean>;
+  /** Takes several files out of the private library; answers the ids that were deleted. */
+  readonly deleteLibraryFiles: (fileIds: ReadonlyArray<string>) => Promise<ReadonlyArray<string>>;
   /**
    * Whether the editor of `fileId` takes the caret into its title: once,
    * for the doc New doc just made.
@@ -444,6 +451,11 @@ export interface StudioStoreActions {
   readonly deleteSettledChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<void>;
   readonly moveChatToProject: (chatId: string, projectId: string | null) => Promise<void>;
   readonly moveFileToProject: (fileId: string, projectId: string | null) => Promise<void>;
+  /** Moves several library files to `projectId` (or no project); answers the ids that moved. */
+  readonly moveFilesToProject: (
+    fileIds: ReadonlyArray<string>,
+    projectId: string | null,
+  ) => Promise<ReadonlyArray<string>>;
   readonly updateStudioSettings: (patch: Partial<StudioSettings>) => Promise<boolean>;
   /** Sets the sticky mode new threads start in, as the composer's pill does. */
   readonly setDefaultPermissionMode: (mode: StudioPermissionMode) => void;
@@ -452,7 +464,7 @@ export interface StudioStoreActions {
     StudioCodebaseResult<StudioPickedCodebaseFolder | null>
   >;
   readonly attachProjectCodebase: (input: {
-    readonly projectId: string;
+    readonly projectId: string | null;
     readonly rootPath: string;
     readonly defaultMode: StudioCodebaseDefaultMode;
     readonly setupCommand: string | null;
@@ -466,8 +478,25 @@ export interface StudioStoreActions {
       readonly setupApproved?: boolean;
     },
   ) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
+  readonly moveCodebaseToProject: (
+    codebaseId: string,
+    projectId: string | null,
+  ) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
   /** Removes the folder from its project; the folder itself is never touched. */
   readonly detachProjectCodebase: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
+  readonly inspectCodebaseRemoval: (
+    codebaseId: string,
+  ) => Promise<StudioCodebaseResult<StudioCodebaseRemovalInfo>>;
+  /** Moves a Studio-managed (cloned or created) codebase folder to Trash and removes it. */
+  readonly removeManagedCodebase: (
+    codebaseId: string,
+  ) => Promise<StudioCodebaseResult<StudioRemoveManagedCodebaseResult>>;
+  readonly revealCodebaseFolder: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
+  readonly openCodebaseInTerminal: (codebaseId: string) => Promise<StudioCodebaseResult<boolean>>;
+  readonly pickCodebaseStorageFolder: () => Promise<
+    StudioCodebaseResult<{ readonly rootPath: string } | null>
+  >;
+  readonly getCodebaseStorageUsage: () => Promise<StudioCodebaseResult<StudioCodebaseStorageUsage>>;
   /** Where the open thread works, or the new-thread draft when none is open. */
   readonly setExecutionTarget: (target: StudioExecutionTarget) => Promise<void>;
   /** What a thread's worktree holds, for the delete dialog; `null` when it can't be read. */
@@ -487,6 +516,9 @@ export interface StudioStoreActions {
   readonly closeDiffPane: () => void;
   readonly openPrPanel: (chatId: string) => void;
   readonly closePrPanel: () => void;
+  /** Opens the right-side Thread files drawer (closing any other right pane). */
+  readonly openFilesDrawer: (chatId: string) => void;
+  readonly closeFilesDrawer: () => void;
   readonly refreshPrStatus: (chatId: string) => Promise<StudioCodebaseResult<StudioChatPrStatus>>;
   readonly commitChatChanges: (
     chatId: string,
@@ -576,6 +608,7 @@ export const initialScopedFields = (): Omit<
   turnSnapshots: {},
   diffPane: null,
   prPanelChatId: null,
+  filesDrawerChatId: null,
   pendingTitleFocusFileId: null,
   fileSearchQuery: "",
   fileSearchFilter: "all",
@@ -625,7 +658,13 @@ export const withSupportedPermissionMode = <P extends Partial<StudioStoreState>>
   const merged = { ...prev, ...patch };
   const mode =
     merged.selectedChatId === null && merged.selectedProvider !== prev.selectedProvider
-      ? newChatPermissionMode(merged)
+      ? merged.selectedPermissionMode === "full_access"
+        ? clampPermissionModeForProvider(
+            "full_access",
+            merged.selectedProvider,
+            merged.capabilities,
+          )
+        : newChatPermissionMode(merged)
       : clampPermissionModeForProvider(
           merged.selectedPermissionMode,
           merged.selectedProvider,

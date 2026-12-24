@@ -160,7 +160,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
       <Button
         type="button"
         variant="outline"
-        size="md"
+        size="sm"
         onClick={() => {
           if (onBeforePublish === undefined) {
             setOpen(true);
@@ -170,7 +170,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
             if (saved) setOpen(true);
           });
         }}
-        className="h-auto shrink-0 rounded-lg px-3 py-[5px] text-sm/5 font-medium"
+        className="shrink-0"
         aria-label={compact ? "Publish to a Space" : undefined}
       >
         {compact ? "Publish" : "Publish to a Space"}
@@ -223,7 +223,7 @@ export const StudioPublishBar = memo(function StudioPublishBar({
       data-testid="studio-publish-bar"
       className="flex shrink-0 items-center gap-2 border-b border-border px-3.5 py-2"
     >
-      <p className="flex min-w-0 flex-1 items-center gap-1.5 text-xs/4 text-muted-foreground">
+      <p className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground">
         <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
         <span className="shrink-0">Studio · Only you</span>
         {status === null ? null : (

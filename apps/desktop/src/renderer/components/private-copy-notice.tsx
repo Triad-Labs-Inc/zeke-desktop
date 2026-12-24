@@ -110,14 +110,12 @@ function PrivateCopyDialog({
       }}
     >
       <DialogContent
-        className="gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[500px]"
+        className="gap-0 rounded-xl p-0 sm:max-w-[500px]"
         initialFocus="[data-private-copy-name]"
       >
         <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-          <DialogTitle className="font-display text-lg/6 font-bold tracking-[-0.01em]">
-            Take a private copy
-          </DialogTitle>
-          <DialogDescription className="text-sm/5">
+          <DialogTitle>Take a private copy</DialogTitle>
+          <DialogDescription className="text-sm">
             {kind?.agentsCanEdit === true
               ? `A copy of “${shown}” goes to your Studio. Only you can open it, and your agents can work on it there.${kind.agentsNote === undefined ? "" : ` ${kind.agentsNote}`}`
               : `A copy of “${shown}” goes to your Studio. Only you can open it there.`}
@@ -131,7 +129,7 @@ function PrivateCopyDialog({
           }}
         >
           <section className="flex flex-col gap-1.5">
-            <label htmlFor={nameId} className="text-[13px]/4 font-medium text-foreground">
+            <label htmlFor={nameId} className="text-detail font-medium text-foreground">
               Name in Studio
             </label>
             <Input
@@ -142,7 +140,7 @@ function PrivateCopyDialog({
               onValueChange={(value) => setName(value)}
             />
           </section>
-          <ul aria-label="What the copy holds" className="flex flex-col gap-1 text-[13px]/5">
+          <ul aria-label="What the copy holds" className="flex flex-col gap-1 text-detail">
             {copied === undefined ? null : <SummaryLine mark="✓" text={copied} />}
             {cards === 0 ? null : <SummaryLine mark="✓" text={cardsCopied(cards)} />}
             {leftOut === 0 ? null : <SummaryLine mark="–" text={leftOutLine(leftOut)} />}
@@ -153,7 +151,7 @@ function PrivateCopyDialog({
             <SummaryLine mark="–" text="The two copies don't sync after this" />
           </ul>
           {cards === 0 ? null : (
-            <p className="rounded-lg bg-muted px-3 py-2.5 text-[13px]/5 text-foreground/80">
+            <p className="rounded-lg bg-muted px-3 py-2.5 text-detail text-foreground/80">
               Cards keep what you can see today. That text stays in your copy, even if the original
               is deleted or you lose access to it.
             </p>
@@ -190,12 +188,9 @@ function PrivateCopyCardsDialog({ copy, cards }: { copy: PrivateCopyController; 
         if (!next) copy.dismiss();
       }}
     >
-      <DialogContent
-        className="gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[500px]"
-        showCloseButton={!isLoading}
-      >
+      <DialogContent className="gap-0 rounded-xl p-0 sm:max-w-[500px]" showCloseButton={!isLoading}>
         <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-          <DialogTitle className="font-display text-lg/6 font-bold tracking-[-0.01em]">
+          <DialogTitle>
             {isLoading
               ? "Copying what the cards show…"
               : `Couldn't load ${cardsWord(status.failed)}`}
@@ -205,7 +200,7 @@ function PrivateCopyCardsDialog({ copy, cards }: { copy: PrivateCopyController; 
               Each card is loaded as you can see it now. Nothing is saved yet.
             </DialogDescription>
           ) : (
-            <DialogDescription role="alert" className="text-sm/5">
+            <DialogDescription role="alert" className="text-sm">
               {`Check your connection and try again. ${
                 none
                   ? "Without them, the cards say they couldn't be loaded."
@@ -223,7 +218,7 @@ function PrivateCopyCardsDialog({ copy, cards }: { copy: PrivateCopyController; 
               aria-label="Copying what the cards show"
               size="lg"
             />
-            <div className="flex items-center justify-between gap-3 text-[13px]/5">
+            <div className="flex items-center justify-between gap-3 text-detail">
               <p role="status" className="min-w-0 truncate text-muted-foreground">
                 {`Loading ${cardsWord(cards)}`}
               </p>
@@ -292,12 +287,12 @@ function PrivateCopyToast({ copy }: { copy: PrivateCopyController }) {
       aria-live="polite"
       data-testid="private-copy-toast"
       // `ph-no-capture`: outside Studio's page and names a file (`lib/noCapture.ts`).
-      className="ph-no-capture absolute bottom-4 left-4 z-30 flex w-[360px] max-w-[calc(100%-2rem)] items-center gap-3 rounded-[10px] bg-toast py-2.5 pr-2 pl-3.5 shadow-lg"
+      className="ph-no-capture absolute bottom-4 left-4 z-30 flex w-[360px] max-w-[calc(100%-2rem)] items-center gap-3 rounded-lg bg-toast py-2.5 pr-2 pl-3.5 shadow-lg"
     >
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <p className="truncate text-[13px]/[18px] font-semibold text-toast-foreground">{heading}</p>
+        <p className="truncate text-detail font-semibold text-toast-foreground">{heading}</p>
         {detail === null ? null : (
-          <p className="truncate text-[12px]/4 text-toast-muted-foreground">{detail}</p>
+          <p className="truncate text-xs text-toast-muted-foreground">{detail}</p>
         )}
       </div>
       {status.step === "saved" && openStudioFile !== null ? (
@@ -325,7 +320,7 @@ function ToastButton({ onClick, children }: { onClick: () => void; children: str
     <button
       type="button"
       onClick={onClick}
-      className="shrink-0 rounded-md border border-toast-border px-2.5 py-1 text-[12px]/4 font-medium text-toast-foreground outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60"
+      className="shrink-0 rounded-md border border-toast-border px-2.5 py-1 text-xs font-medium text-toast-foreground outline-none hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-white/60"
     >
       {children}
     </button>

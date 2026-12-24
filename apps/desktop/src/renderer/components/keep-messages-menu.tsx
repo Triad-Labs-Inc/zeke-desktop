@@ -38,7 +38,7 @@ export function KeepMessagesMenu({
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>
         Keep messages
-        <span className="ml-auto pl-4 text-xs/[18px] text-muted-foreground">
+        <span className="ml-auto pl-4 text-xs text-muted-foreground">
           {retentionChoiceWords(channelKeep(entry, channel))}
         </span>
       </DropdownMenuSubTrigger>
@@ -133,7 +133,7 @@ export function KeepMessagesChoices({
       <DropdownMenuSeparator />
       {/* The footer is no item, so the arrow keys never reach it: the list
           is described by it, which a screen reader reads with the list. */}
-      <p id={footerId} className="px-2 py-1.5 text-xs/4 text-muted-foreground">
+      <p id={footerId} className="px-2 py-1.5 text-xs text-muted-foreground">
         Owners and admins only. Shortening asks first.
       </p>
     </>,

@@ -26,7 +26,7 @@ import {
   useStudioGuidedSetup,
 } from "./studio-provider-setup.tsx";
 
-const rowActionClass = "h-7 gap-1.5 px-2.5 text-[12px]/4";
+const rowActionClass = "h-7 gap-1.5 px-2.5 text-xs";
 
 /**
  * One AI in AI Accounts: its consumer name, the tool Studio drives it with,
@@ -74,19 +74,17 @@ function StudioAiAccountRow({
       <div className="flex min-w-0 items-start gap-2.5">
         <StudioProviderIcon provider={provider} className="mt-0.5 size-4 text-muted-foreground" />
         <div className="flex min-w-0 flex-col">
-          <span id={titleId} className="text-[13px]/5 font-medium text-foreground">
+          <span id={titleId} className="text-detail font-medium text-foreground">
             {name}
             <span className="font-normal text-muted-foreground">
               {" "}
               · {studioProviderVendors[provider]}
             </span>
           </span>
-          <span className="truncate text-[12px]/4 text-muted-foreground">
-            {detailParts.join(" · ")}
-          </span>
+          <span className="truncate text-xs text-muted-foreground">{detailParts.join(" · ")}</span>
           {capability?.providerInstanceId !== undefined ? (
             <span
-              className="truncate text-[11px]/4 text-muted-foreground/80"
+              className="truncate text-xs text-muted-foreground"
               title="The account profile Studio keeps this AI's threads with"
             >
               Profile {capability.providerInstanceId}
@@ -96,7 +94,7 @@ function StudioAiAccountRow({
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-1.5">
-        <span className="mr-1 inline-flex items-center gap-1.5 text-[12px]/4 text-muted-foreground">
+        <span className="mr-1 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
           <span
             aria-hidden="true"
             className={cn(
@@ -112,7 +110,7 @@ function StudioAiAccountRow({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               disabled={busy}
               aria-label={`Disconnect ${name}`}
               title={
@@ -132,7 +130,7 @@ function StudioAiAccountRow({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 aria-label={
                   byok ? `Copy remove-key command for ${name}` : `Sign out CLI for ${name}`
                 }
@@ -166,7 +164,7 @@ function StudioAiAccountRow({
         {status === "disconnected" ? (
           <Button
             type="button"
-            size="md"
+            size="sm"
             disabled={busy}
             aria-label={`Connect ${name}`}
             onClick={() => {
@@ -180,15 +178,36 @@ function StudioAiAccountRow({
         ) : null}
 
         {guided !== null && guided.phase === null ? (
-          <Button type="button" size="md" onClick={guided.start} className={rowActionClass}>
-            {guided.startLabel}
-          </Button>
+          <>
+            <Button type="button" size="sm" onClick={guided.start} className={rowActionClass}>
+              {guided.startLabel}
+            </Button>
+            {needsInstall && !(provider === "antigravity" && status === "unsupported_version") ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Copy install command for ${name}`}
+                onClick={() => {
+                  void run("copy_install");
+                }}
+                className={rowActionClass}
+              >
+                {copiedAction === "copy_install" ? (
+                  <CheckIcon aria-hidden="true" className="size-3" />
+                ) : (
+                  <CopyIcon aria-hidden="true" className="size-3" />
+                )}
+                {copiedAction === "copy_install" ? "Copied" : "Copy install"}
+              </Button>
+            ) : null}
+          </>
         ) : null}
         {guided !== null && guided.phase !== null ? (
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             aria-label={`Cancel ${name} setup`}
             onClick={guided.cancel}
             className={rowActionClass}
@@ -202,7 +221,7 @@ function StudioAiAccountRow({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               aria-label={`Open download page for ${name}`}
               onClick={() => {
                 void run("open_install_url");
@@ -215,7 +234,7 @@ function StudioAiAccountRow({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={`Copy install command for ${name}`}
               onClick={() => {
                 void run("copy_install");
@@ -237,7 +256,7 @@ function StudioAiAccountRow({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={`Copy ${byok ? "setup" : "sign-in"} command for ${name}`}
               onClick={() => {
                 void run("copy_login");
@@ -254,11 +273,14 @@ function StudioAiAccountRow({
           </>
         ) : null}
 
-        {status !== undefined && status !== "ready" && status !== "disconnected" ? (
+        {status !== undefined &&
+        status !== "ready" &&
+        status !== "disconnected" &&
+        (guided === null || guided.phase === null) ? (
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             aria-label={`Check ${name} again`}
             onClick={() => {
@@ -272,12 +294,12 @@ function StudioAiAccountRow({
         ) : null}
       </div>
       {guided?.progressLabel != null ? (
-        <p role="status" className="basis-full text-[12px]/4 text-muted-foreground">
+        <p role="status" className="basis-full text-xs text-muted-foreground">
           {guided.progressLabel}
         </p>
       ) : null}
       {guided?.error != null ? (
-        <p role="alert" className="basis-full text-[12px]/4 text-destructive">
+        <p role="alert" className="basis-full text-xs text-destructive">
           {guided.error}
         </p>
       ) : null}
@@ -331,10 +353,10 @@ export function StudioAiAccounts() {
     >
       <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
         <div className="flex min-w-0 flex-col">
-          <h2 id={headingId} className="text-[13px]/5 font-medium text-foreground">
+          <h2 id={headingId} className="text-detail font-medium text-foreground">
             AI Accounts
           </h2>
-          <p className="text-[12px]/4 text-muted-foreground">
+          <p className="text-xs text-muted-foreground">
             The AI you already use, through the apps on this Mac. Zeke never stores your passwords
             or tokens.
           </p>
@@ -342,13 +364,13 @@ export function StudioAiAccounts() {
         <Button
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           aria-busy={refreshing || undefined}
           disabled={refreshing}
           onClick={() => {
             void refresh();
           }}
-          className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px]/4"
+          className="shrink-0"
         >
           <RefreshCwIcon
             aria-hidden="true"

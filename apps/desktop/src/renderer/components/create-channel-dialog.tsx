@@ -188,8 +188,8 @@ export function CreateChannelDialog({
                   id={descriptionCountId}
                   className={
                     descriptionTooLong
-                      ? "font-mono text-[11px]/4 text-destructive"
-                      : "font-mono text-[11px]/4 text-muted-foreground"
+                      ? "tabular-nums text-xs text-destructive"
+                      : "tabular-nums text-xs text-muted-foreground"
                   }
                 >
                   {descriptionLength}/{channelDescriptionMaxLength}
@@ -202,12 +202,12 @@ export function CreateChannelDialog({
                 placeholder="What is this channel about?"
                 rows={2}
                 autoResize
-                className="max-h-32 min-h-[52px] text-[13px]/5"
+                className="max-h-32 min-h-[52px] text-detail"
                 aria-invalid={descriptionTooLong ? true : undefined}
                 aria-describedby={descriptionCountId}
               />
               {descriptionTooLong ? (
-                <p role="alert" className="text-xs/[18px] text-destructive">
+                <p role="alert" className="text-xs text-destructive">
                   A description can be up to {channelDescriptionMaxLength} characters.
                 </p>
               ) : null}
@@ -226,8 +226,8 @@ export function CreateChannelDialog({
                 className="mt-0.5"
               />
               <span className="min-w-0">
-                <span className="block text-[13px]/4 font-medium">Shared with another company</span>
-                <span className="block text-xs/[18px] text-muted-foreground">
+                <span className="block text-detail font-medium">Shared with another company</span>
+                <span className="block text-xs text-muted-foreground">
                   Creates a Slack Connect channel and invites someone outside your workspace.
                 </span>
               </span>
@@ -248,18 +248,18 @@ export function CreateChannelDialog({
                 aria-invalid={emailInvalid ? true : undefined}
                 aria-describedby={emailInvalid ? `${emailHintId} ${emailProblemId}` : emailHintId}
               />
-              <p id={emailHintId} className="text-xs/[18px] text-muted-foreground">
+              <p id={emailHintId} className="text-xs text-muted-foreground">
                 Slack sends a Slack Connect invite to this address.
               </p>
               {emailInvalid ? (
-                <p id={emailProblemId} role="alert" className="text-xs/[18px] text-destructive">
+                <p id={emailProblemId} role="alert" className="text-xs text-destructive">
                   Enter a valid email address.
                 </p>
               ) : null}
             </div>
           ) : null}
           <div className="flex flex-col gap-1.5">
-            <span id={visibilityLabelId} className="text-[13px]/4 font-medium">
+            <span id={visibilityLabelId} className="text-detail font-medium">
               Who can find it
             </span>
             <SegmentedControl<ChannelVisibility>
@@ -279,12 +279,12 @@ export function CreateChannelDialog({
                 Private
               </SegmentedControlItem>
             </SegmentedControl>
-            <p id={visibilityLineId} className="text-xs/[18px] text-muted-foreground">
+            <p id={visibilityLineId} className="text-xs text-muted-foreground">
               {visibilityLines[visibility]} This cannot be changed later.
             </p>
           </div>
           {slackConnected && !shared ? (
-            <p className="text-xs/[18px] text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {zekeOnlyChannelLine(entry.workspace.role)}
             </p>
           ) : null}

@@ -130,13 +130,13 @@ export function ShapeFormat({
               change({ shape: kind });
             }
           }}
-          className="gap-0 overflow-hidden rounded-[5px] border border-border bg-transparent p-0"
+          className="gap-0 overflow-hidden rounded-sm border border-border bg-transparent p-0"
         >
           {shapeKinds.map((kind) => (
             <SegmentedControlItem
               key={kind.shape}
               value={kind.shape}
-              className="h-[26px] rounded-none text-[12px] font-normal data-checked:bg-accent data-checked:font-medium data-checked:shadow-none"
+              className="h-[26px] rounded-none text-xs font-normal data-checked:bg-accent data-checked:font-medium data-checked:shadow-none"
             >
               {kind.label}
             </SegmentedControlItem>
@@ -192,13 +192,13 @@ export function ShapeFormat({
                 changeLabel({ align });
               }
             }}
-            className="shrink-0 gap-0 rounded-[5px] border border-border bg-transparent p-0"
+            className="shrink-0 gap-0 rounded-sm border border-border bg-transparent p-0"
           >
             {slideTextAligns.map((choice) => (
               <SegmentedControlItem
                 key={choice.align}
                 value={choice.align}
-                className="h-[26px] rounded-none px-2 text-[12px] font-normal data-checked:bg-accent data-checked:shadow-none"
+                className="h-[26px] rounded-none px-2 text-xs font-normal data-checked:bg-accent data-checked:shadow-none"
               >
                 {choice.label}
               </SegmentedControlItem>

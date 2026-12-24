@@ -97,9 +97,14 @@ export const prepareTestDatabase = async () => {
       await admin.query(`drop database "${name}" with (force)`);
       exists = false;
     }
+    if (name !== "zeke_desktop_test") {
+      throw new Error("Refusing to configure a database other than zeke_desktop_test.");
+    }
     if (!exists) {
       await admin.query(`create database "${name}"`);
     }
+    // Disposable test database only: skip per-commit WAL fsyncs that stall local Docker VMs.
+    await admin.query(`alter database "${name}" set synchronous_commit = off`);
     const client = new Client({ connectionString: refuseDevelopmentDatabase(testDatabaseUrl) });
     await client.connect();
     try {
@@ -138,9 +143,13 @@ export const preparePlanTemplateDatabase = async () => {
         applied = [];
       }
     }
+    if (name !== "zeke_plan_template") {
+      throw new Error("Refusing to configure a database other than zeke_plan_template.");
+    }
     if (!exists) {
       await admin.query(`create database "${name}"`);
     }
+    await admin.query(`alter database "${name}" set synchronous_commit = off`);
     if (!exists || applied.length !== local.length) {
       const client = new Client({ connectionString: refuseDevelopmentDatabase(templateUrl) });
       await client.connect();

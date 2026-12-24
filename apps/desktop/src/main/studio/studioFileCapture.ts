@@ -46,7 +46,8 @@ export { selectPrunableVersionIds, studioMaxLibraryVersions, studioMaxScanFiles 
  *
  * Security & durability invariants:
  * - Only regular non-symlink files strictly contained inside `work/` are
- *   captured; symlinks and ignored temp/VCS files are skipped.
+ *   captured; symlinks, ignored temp/VCS files, and repositories cloned into
+ *   `work/` are skipped.
  * - Every promoted copy is serialized per `(scope, fileId)` with SHA-256
  *   read-back verification, exclusive version snapshots, and atomic SQLite
  *   file+version commit before publishing `current/`.
@@ -55,8 +56,8 @@ export { selectPrunableVersionIds, studioMaxLibraryVersions, studioMaxScanFiles 
  *   modified staged attachments create a new version on their stable `fileId`
  *   while keeping protected `imports/<fileId>/` originals completely untouched.
  * - `drainAndVerifyBeforeDelete` awaits any in-flight scan and drains ALL
- *   remaining regular files with strict verification before `deleteChat` removes
- *   `chats/<chatId>/`, failing closed if any regular file cannot be verified.
+ *   remaining capturable files with strict verification before `deleteChat` removes
+ *   `chats/<chatId>/`, failing closed if any of them cannot be verified.
  */
 
 export const studioMaxScanTotalBytes = 512 * 1024 * 1024;
@@ -628,6 +629,8 @@ export interface StudioFileCaptureControllerDeps {
     file: StudioLibraryFile,
     version: StudioLibraryFileVersion,
   ) => void;
+  /** Awaits any in-flight post-run managed-codebase promotion before scanning `work/`. */
+  readonly awaitPendingAutoCodebases?: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
 }
 
 const defaultCaptureMaxRetries = 3;
@@ -735,6 +738,12 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
     const task = trackInflight(
       key,
       Effect.gen(function* () {
+        if (deps.awaitPendingAutoCodebases !== undefined) {
+          yield* deps.awaitPendingAutoCodebases(scope, chatId);
+          if (!isCurrent()) {
+            return;
+          }
+        }
         const scannedInSweep = new Set<string>();
         let retryAttempts = 0;
         for (let pass = 0; pass < maxDrainPasses; pass += 1) {
@@ -835,6 +844,10 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
       const sKey = scopeKeyOf(scope);
       const key = captureChatKey(sKey, chatId);
       activeTokens.delete(key);
+
+      if (deps.awaitPendingAutoCodebases !== undefined) {
+        yield* deps.awaitPendingAutoCodebases(scope, chatId);
+      }
 
       while (true) {
         const pending = inflightByChat.get(key);

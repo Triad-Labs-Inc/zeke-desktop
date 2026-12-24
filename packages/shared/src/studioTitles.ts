@@ -12,11 +12,42 @@ import type { StudioProvider } from "./studioState.ts";
 export type StudioTitleModelSetting =
   "auto" | "off" | { readonly provider: StudioProvider; readonly model: string };
 
+/** Where Studio places newly cloned repositories and agent-scaffolded projects. */
+export type StudioCodebaseStorageSetting =
+  { readonly kind: "studio" } | { readonly kind: "custom"; readonly rootPath: string };
+
 export interface StudioSettingsValue {
   readonly titleModel: StudioTitleModelSetting;
+  readonly codebaseStorage?: StudioCodebaseStorageSetting | undefined;
+  readonly autoManageClonedRepos?: boolean | undefined;
+  readonly autoManageCreatedProjects?: boolean | undefined;
 }
 
-export const defaultStudioSettings: StudioSettingsValue = { titleModel: "auto" };
+export interface ResolvedStudioSettingsValue {
+  readonly titleModel: StudioTitleModelSetting;
+  readonly codebaseStorage: StudioCodebaseStorageSetting;
+  readonly autoManageClonedRepos: boolean;
+  readonly autoManageCreatedProjects: boolean;
+}
+
+export const defaultStudioSettings: ResolvedStudioSettingsValue = {
+  titleModel: "auto",
+  codebaseStorage: { kind: "studio" },
+  autoManageClonedRepos: true,
+  autoManageCreatedProjects: true,
+};
+
+/** Fills in defaults for any optional Studio setting field. */
+export const resolveStudioSettings = (
+  settings: StudioSettingsValue | undefined,
+): ResolvedStudioSettingsValue => ({
+  titleModel: settings?.titleModel ?? defaultStudioSettings.titleModel,
+  codebaseStorage: settings?.codebaseStorage ?? defaultStudioSettings.codebaseStorage,
+  autoManageClonedRepos:
+    settings?.autoManageClonedRepos ?? defaultStudioSettings.autoManageClonedRepos,
+  autoManageCreatedProjects:
+    settings?.autoManageCreatedProjects ?? defaultStudioSettings.autoManageCreatedProjects,
+});
 
 export const studioUntitledChatTitle = "New conversation";
 

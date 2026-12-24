@@ -53,21 +53,21 @@ export function UpdatedNotice({
             Updated to Zeke {view.runningVersion}
           </h3>
           {headline === undefined ? null : (
-            <p className="text-xs/4 text-muted-foreground">{headline}</p>
+            <p className="text-xs text-muted-foreground">{headline}</p>
           )}
         </div>
         <Button
           ref={dismissButton}
           variant="ghost"
-          size="icon"
-          className="-mt-1 -mr-1 size-6"
+          size="icon-xs"
+          className="-mt-1 -mr-1"
           aria-label="Dismiss"
           onClick={dismiss}
         >
           <XIcon aria-hidden="true" />
         </Button>
       </div>
-      <Button variant="outline" className="h-[30px] w-full" onClick={onSeeWhatsNew}>
+      <Button variant="outline" className="w-full" onClick={onSeeWhatsNew}>
         See what's new
       </Button>
     </section>

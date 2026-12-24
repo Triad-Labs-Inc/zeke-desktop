@@ -39,7 +39,7 @@ function TabsTrigger({ className, ...props }: TabsTriggerProps) {
   return (
     <TabsTabPrimitive
       className={cn(
-        "inline-flex h-8 items-center gap-1.5 border-b-2 border-transparent text-sm/[18px] font-medium whitespace-nowrap text-muted-foreground",
+        "inline-flex h-8 items-center gap-1.5 border-b-2 border-transparent text-sm font-medium whitespace-nowrap text-muted-foreground",
         "hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         "data-selected:border-foreground data-selected:font-semibold data-selected:text-foreground",
         "data-disabled:cursor-not-allowed data-disabled:opacity-50",

@@ -60,6 +60,7 @@ import {
 } from "./jsonRpcTransport.ts";
 import { type CodexModelCatalog, createProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
+import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
 
 /**
  * Codex harness adapter backed by user-installed `codex app-server --stdio`.
@@ -77,10 +78,10 @@ import { withParagraphBreaks } from "./paragraphBreaks.ts";
  *   only a fresh process can tell. Turns therefore reuse a `"ready"` answer for its
  *   short cache TTL and then ask a throwaway process. Inside the TTL a turn still
  *   runs as the account that owns its thread, never as another one.
- * - Maps Zeke's 3 permission tiers fail-closed onto Codex v2 `approvalPolicy`
- *   and `sandboxPolicy`; keeps OS-level `workspace-write` (never
- *   `danger-full-access`) whenever `protectedRoots` are active, even in
- *   `full_access` mode.
+ * - Maps Zeke's 4 permission tiers fail-closed onto Codex v2 `approvalPolicy`
+ *   and `sandboxPolicy`: `full_access` runs in `danger-full-access` unless
+ *   `readOnlyRoots` require `workspace-write` (with escalation approvals kept
+ *   enabled via `approvalsReviewer: "user"`).
  * - Holds `CredentialLock` read lock during setup and re-checks generation
  *   before emitting `ProviderSessionBound`.
  */
@@ -564,6 +565,25 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
     descriptor: codexDescriptor,
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
+
+    runSetupStep: (step, abortSignal) =>
+      step === "install"
+        ? installVendorCli(
+            {
+              provider: "codex",
+              cliLabel: "Codex CLI",
+              installerLabel: "OpenAI's installer",
+              configDirEnvKey: "CODEX_HOME",
+              configDir: options.configDir ?? null,
+              probe: (signal) => prober.probeForRun({ bypassCache: true, signal }),
+              tracker: probeTracker,
+              ...(options.discoveryDeps !== undefined
+                ? { discoveryDeps: options.discoveryDeps }
+                : {}),
+            },
+            abortSignal,
+          )
+        : Promise.resolve(unsupportedSignInResult("codex login")),
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(

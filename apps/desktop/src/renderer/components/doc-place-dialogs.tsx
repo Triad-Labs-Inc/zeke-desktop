@@ -189,12 +189,12 @@ function MoveForm({
   return (
     <DialogContent className="gap-0 p-0 sm:max-w-[540px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-        <DialogTitle className="font-display text-xl/7 font-bold tracking-[-0.01em]">
+        <DialogTitle>
           {sourceId === null
             ? `Move “${title}” to a Space`
             : `Move “${title}” to ${chosen === null ? "another Space" : chosen.name}`}
         </DialogTitle>
-        <DialogDescription id={labelId} className="text-sm/5">
+        <DialogDescription id={labelId} className="text-sm">
           Choose the Space. You can only pick Spaces where you can edit.
         </DialogDescription>
       </DialogHeader>
@@ -220,10 +220,10 @@ function MoveForm({
                 space.id === chosenId ? "text-foreground" : "text-muted-foreground",
               )}
             />
-            <span className="min-w-0 flex-1 truncate text-sm/5 font-medium text-foreground">
+            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
               {space.name}
             </span>
-            <span className="text-[13px]/[18px] text-muted-foreground">
+            <span className="text-detail text-muted-foreground">
               {memberCountLabel(space.memberCount)}
             </span>
           </label>
@@ -235,7 +235,7 @@ function MoveForm({
             aria-label="Who can open it after the move"
             className="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/50 px-4 py-3.5"
           >
-            <h3 className="text-sm/5 font-semibold text-foreground">
+            <h3 className="text-sm font-semibold text-foreground">
               Who can open it after the move
             </h3>
             {sourceId === null ? (
@@ -246,7 +246,7 @@ function MoveForm({
           </section>
         </div>
       )}
-      <div className="px-6 pt-2 text-[13px]/5">
+      <div className="px-6 pt-2 text-detail">
         <Notice text={failure} />
       </div>
       <DialogFooter className="px-6 pt-3 pb-5">
@@ -259,7 +259,7 @@ function MoveForm({
   );
 }
 
-const boxText = "text-sm/[21px] text-foreground/85";
+const boxText = "text-sm text-foreground/85";
 
 /** A document from outside a Space (A6a): who has it now and loses it, and the public link. */
 function IntoSpaceBox({
@@ -341,7 +341,7 @@ function LossRow({ loss }: { loss: MoveLoss }) {
     text = "The public link stops working";
   }
   return (
-    <li className="flex items-center gap-2 text-sm/5">
+    <li className="flex items-center gap-2 text-sm">
       {icon}
       <span className="text-foreground/85">{text}</span>
       {note === null ? null : <span className="text-muted-foreground">· {note}</span>}
@@ -388,7 +388,7 @@ function BetweenSpacesBox({
 /** Who loses access could not be read: the change waits until it can. */
 function LossesFailed({ message }: { message: string }) {
   return (
-    <div className="flex flex-col gap-1 text-[13px]/5">
+    <div className="flex flex-col gap-1 text-detail">
       <Notice text={message} />
       <p className="text-muted-foreground">
         Zeke needs to know who loses access first. Close this and try again.
@@ -439,7 +439,7 @@ function MakePrivateDialog({
 function PrivateLosses({ lost: losses }: { lost: Losses<ReadonlyArray<SpaceMember>> }) {
   if (losses.status === "checking") {
     return (
-      <p role="status" className="text-[13px]/5 text-muted-foreground">
+      <p role="status" className="text-detail text-muted-foreground">
         Checking who loses access…
       </p>
     );
@@ -450,13 +450,13 @@ function PrivateLosses({ lost: losses }: { lost: Losses<ReadonlyArray<SpaceMembe
   const lost = losses.value;
   return (
     <div className="flex flex-col gap-2">
-      <h3 className="text-[13px]/[18px] font-semibold text-foreground">
+      <h3 className="text-detail font-semibold text-foreground">
         {lost.length === 0 ? "Nobody else loses access" : peopleLoseAccess(lost.length)}
       </h3>
       {lost.length === 0 ? null : (
         <ul aria-label="Who loses access" className="flex flex-col gap-1.5">
           {lost.map((member) => (
-            <li key={member.userId} className="flex items-center gap-2 text-sm/5">
+            <li key={member.userId} className="flex items-center gap-2 text-sm">
               <span aria-hidden="true" className="contents">
                 <InitialAvatar userId={member.userId} name={member.name} size="xs" />
               </span>
@@ -465,7 +465,7 @@ function PrivateLosses({ lost: losses }: { lost: Losses<ReadonlyArray<SpaceMembe
           ))}
         </ul>
       )}
-      <p className="pt-1 text-[13px]/[19px] text-muted-foreground">
+      <p className="pt-1 text-detail text-muted-foreground">
         Anyone who has it open is told straight away. Comments and version history stay with the
         doc.
       </p>

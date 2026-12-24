@@ -55,6 +55,7 @@ import {
   deleteStudioAccountDataOp,
   hasStudioAccountDataOp,
 } from "./studioAccountCleanup.ts";
+import { makeStudioAutoCodebases } from "./studioAutoCodebases.ts";
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
 import { makeStudioCodebaseService, type StudioCodebaseService } from "./studioCodebases.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
@@ -339,9 +340,20 @@ const makeStudio = Effect.gen(function* () {
     hasActiveRunForChat: (sKey, chatId) =>
       scheduler.activeMatching((entry) => entry.scopeKey === sKey && entry.chatId === chatId)
         .length > 0,
+    awaitPendingAutoCodebases: (scope, chatId) =>
+      autoCodebases.awaitPendingPromotion(scope, chatId),
     onVersionCommitted: (scope, file, version) => {
       fileOps.enqueueIndex(scope, file, version);
     },
+  });
+
+  const autoCodebases = makeStudioAutoCodebases({
+    store,
+    directories,
+    projection,
+    withChatFileLock: fileCapture.withChatFileLock,
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
   });
 
   // One lease per repository for `git worktree add/remove`, shared by runs and deletes.
@@ -364,6 +376,7 @@ const makeStudio = Effect.gen(function* () {
 
   const dispatcher = makeStudioDispatcher({
     checkoutLeases,
+    autoCodebases,
     onCheckoutReady: (entry, workDir, isCancelled) =>
       turnSnapshots.captureTurnStart(entry.scope, entry.chatId, entry.runId, workDir, isCancelled),
     onStartupAborted: (runId) => {
@@ -480,6 +493,7 @@ const makeStudio = Effect.gen(function* () {
       yield* fileOps.cancelScopeIndexAndAwait(sKey);
       yield* titleGenerator.cancelScopeAndAwait(sKey);
       stagedTracker.clearScope(sKey);
+      autoCodebases.clearScopeNotes(sKey);
       knownOpenScopes.delete(sKey);
       scopeNotices.delete(sKey);
       projection.resetScope(scope);
@@ -746,15 +760,6 @@ const makeStudio = Effect.gen(function* () {
     );
   };
 
-  const organize = makeStudioOrganizeOps({
-    store,
-    projection,
-    withActiveScope,
-    runStoreAnswer,
-    fileLock: fileCapture.fileLock,
-    hasActiveRunForChat,
-  });
-
   const codebaseService = makeStudioCodebaseService({
     enabled: config.enabled,
     store,
@@ -764,6 +769,16 @@ const makeStudio = Effect.gen(function* () {
     withActiveScope,
     runStoreAnswer,
     hasActiveRunForChat,
+  });
+
+  const organize = makeStudioOrganizeOps({
+    store,
+    projection,
+    withActiveScope,
+    runStoreAnswer,
+    fileLock: fileCapture.fileLock,
+    hasActiveRunForChat,
+    validatePickedStorageFolder: codebaseService.validatePickedStorageFolder,
   });
 
   const handleSupervisorEvent = makeStudioSupervisorEventHandler({
@@ -779,6 +794,7 @@ const makeStudio = Effect.gen(function* () {
     getVisibleChatId: () => visibleChatId,
     scopeNoticeFor,
     turnSnapshots,
+    autoCodebases,
     forkInBackground: (effect) => Effect.forkIn(effect, serviceScope).pipe(Effect.asVoid),
   });
 
@@ -830,6 +846,7 @@ const makeStudio = Effect.gen(function* () {
       fileOps.disposeSheetsEngine();
       yield* fileOps.closeAllWatchersAndAwait();
       yield* Effect.promise(() => supervisorEventChain);
+      dispatcher.cleanupAllRunInputs();
       yield* titleGenerator.cancelAllAndAwait();
       for (const sKey of Array.from(knownOpenScopes.keys())) {
         yield* fileCapture.cancelScopeAndAwait(sKey);
@@ -1097,6 +1114,7 @@ const makeStudio = Effect.gen(function* () {
                   return deleted;
                 }
                 stagedTracker.clearChat(sKey, chatId);
+                autoCodebases.clearChatNotes(scope, chatId);
                 const trashedFolder = yield* directories
                   .trashChatWorkDir(scope, chatId)
                   .pipe(Effect.orElseSucceed(() => false));

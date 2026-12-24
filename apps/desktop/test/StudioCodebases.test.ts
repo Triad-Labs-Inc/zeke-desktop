@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -138,6 +139,7 @@ describe("studioCodebases: folders and Git discovery", () => {
         name: "notes",
         rootPath: folder,
         isGitRepo: false,
+        hasRemote: false,
         defaultBranch: null,
         gitCommonDir: null,
       });
@@ -262,12 +264,16 @@ describe("studioCodebases: folders and Git discovery", () => {
 });
 
 /** A fake agent that records where it ran and writes one file there. */
-const recordingAdapter = (runs: Array<AdapterRunInput>): HarnessAdapter => {
+const recordingAdapter = (
+  runs: Array<AdapterRunInput>,
+  onRun?: (input: AdapterRunInput) => void,
+): HarnessAdapter => {
   const base = makeFakeAdapter({ provider: "claude-code" });
   return {
     ...base,
     startRun: async (input) => {
       runs.push(input);
+      onRun?.(input);
       writeFileSync(path.join(input.workDir, "agent-output.md"), "# Changes\n");
       return base.startRun(input);
     },
@@ -280,9 +286,21 @@ describe("Studio service: codebases end to end", () => {
     () =>
       Effect.gen(function* () {
         const runs: Array<AdapterRunInput> = [];
+        let observedStagedBriefContent: string | null = null;
+        let observedStagedBriefIno: number | null = null;
         const folder = makeFolder("checkout-api");
         const harness = makeStudioHarness({
-          adapters: () => [recordingAdapter(runs)],
+          adapters: () => [
+            recordingAdapter(runs, (input) => {
+              if (input.inputsDir !== null) {
+                const stagedBrief = path.join(input.inputsDir, "brief.txt");
+                if (existsSync(stagedBrief)) {
+                  observedStagedBriefContent = readFileSync(stagedBrief, "utf8");
+                  observedStagedBriefIno = lstatSync(stagedBrief).ino;
+                }
+              }
+            }),
+          ],
           pickFolder: () => Effect.succeed(folder),
         });
         writeFileSync(path.join(folder, "README.md"), "existing code");
@@ -378,10 +396,23 @@ describe("Studio service: codebases end to end", () => {
           );
 
           const managedWorkDir = realpathSync.native(dirs.chatPaths(scopeA, chatId).workDir);
+          const dispatchedInputsDir = runs[0]!.inputsDir;
           assert.lengthOf(runs, 1);
           assert.strictEqual(runs[0]!.workDir, folder);
-          assert.strictEqual(runs[0]!.inputsDir, managedWorkDir);
-          assert.include(runs[0]!.prompt, managedWorkDir);
+          assert.isNotNull(dispatchedInputsDir);
+          assert.notStrictEqual(dispatchedInputsDir, managedWorkDir);
+          assert.isFalse(dispatchedInputsDir.startsWith(realpathSync.native(harness.studioRoot)));
+          assert.isFalse(dispatchedInputsDir.startsWith(folder));
+          assert.include(runs[0]!.prompt, dispatchedInputsDir);
+          assert.notInclude(runs[0]!.prompt, managedWorkDir);
+          // During the run, the disposable inputs copy held a distinct byte copy of the attachment.
+          assert.strictEqual(observedStagedBriefContent, "Attached brief");
+          assert.notStrictEqual(
+            observedStagedBriefIno,
+            lstatSync(path.join(managedWorkDir, "brief.txt")).ino,
+          );
+          // After the run completes, the disposable temp copy is cleaned up automatically.
+          assert.isFalse(existsSync(dispatchedInputsDir));
           // The attachment's working copy stays in Zeke's folder, never in the codebase.
           assert.isTrue(existsSync(path.join(managedWorkDir, "brief.txt")));
           assert.isFalse(existsSync(path.join(folder, "brief.txt")));
@@ -553,5 +584,570 @@ describe("Studio service: codebases end to end", () => {
         }
       }).pipe(Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect(
+    "separates Detach (attached) from Remove to Trash (managed) and validates custom storage folders",
+    () =>
+      Effect.gen(function* () {
+        const customParent = makeTempDir("zeke-custom-code-");
+        const managedRepo = path.join(customParent, "freefall");
+        const siblingFolder = path.join(customParent, "keep-me");
+        const attachedFolder = makeTempDir("zeke-attached-");
+        mkdirSync(managedRepo, { recursive: true });
+        mkdirSync(siblingFolder, { recursive: true });
+        writeFileSync(path.join(managedRepo, "README.md"), "hello world");
+        writeFileSync(path.join(siblingFolder, "important.txt"), "do not touch");
+
+        const expectedManagedPath = realpathSync.native(managedRepo);
+        let nextPick = customParent;
+        const harness = makeStudioHarness({
+          pickFolder: () => Effect.succeed(nextPick),
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          // Unpicked custom storage path is refused.
+          const refusedStorage = yield* studio.updateSettings({
+            codebaseStorage: { kind: "custom", rootPath: customParent },
+            expectedScope: scopeA,
+          });
+          assert.isFalse(refusedStorage.ok);
+
+          // Picking the folder allows saving it as custom codebase storage.
+          nextPick = customParent;
+          const pickedStorage = yield* studio.pickCodebaseStorageFolder({ expectedScope: scopeA });
+          assert.isTrue(pickedStorage.ok);
+          if (!pickedStorage.ok || pickedStorage.data === null) return;
+
+          const savedStorage = yield* studio.updateSettings({
+            codebaseStorage: { kind: "custom", rootPath: pickedStorage.data.rootPath },
+            autoManageCreatedProjects: false,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(savedStorage.ok);
+          if (!savedStorage.ok) return;
+          assert.deepStrictEqual(savedStorage.data.codebaseStorage, {
+            kind: "custom",
+            rootPath: pickedStorage.data.rootPath,
+          });
+          assert.isFalse(savedStorage.data.autoManageCreatedProjects);
+
+          // Attach a user folder (Personal) and register a Studio-managed repo.
+          nextPick = attachedFolder;
+          const pickedAttached = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          assert.isTrue(pickedAttached.ok);
+          if (!pickedAttached.ok || pickedAttached.data === null) return;
+          const attached = yield* studio.attachProjectCodebase({
+            projectId: null,
+            rootPath: pickedAttached.data.rootPath,
+            defaultMode: "folder",
+            trustConfirmed: true,
+          });
+          assert.isTrue(attached.ok);
+          if (!attached.ok) return;
+
+          const managed = yield* store.attachCodebase(scopeA, {
+            projectId: null,
+            name: "freefall",
+            rootPath: expectedManagedPath,
+            origin: "cloned",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+
+          // Storage usage counts only the managed folder, never the attached folder.
+          const usage = yield* studio.getCodebaseStorageUsage({ expectedScope: scopeA });
+          assert.isTrue(usage.ok);
+          if (!usage.ok) return;
+          assert.strictEqual(usage.data.managedCount, 1);
+          assert.strictEqual(usage.data.totalBytes, 11);
+          assert.strictEqual(usage.data.byCodebaseId[managed.codebaseId], 11);
+
+          // Removing an attached folder via removeManagedCodebase is refused!
+          const refusedRemove = yield* studio.removeManagedCodebase({
+            codebaseId: attached.data.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(refusedRemove.ok);
+          assert.isTrue(existsSync(attachedFolder));
+
+          // Removing the managed repo trashes ONLY that single subfolder, never customParent or siblingFolder!
+          const removed = yield* studio.removeManagedCodebase({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(removed.ok);
+          if (!removed.ok) return;
+          assert.isTrue(removed.data.removed);
+          assert.isTrue(removed.data.trashedFolder);
+          assert.isFalse(existsSync(expectedManagedPath));
+          assert.isTrue(existsSync(siblingFolder));
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "moves codebases across projects while resetting mismatched chats, rejecting overlapping folders, and blocking duplicate Personal paths",
+    () =>
+      Effect.gen(function* () {
+        const folderA = makeFolder("alpha-repo");
+        const folderNested = path.join(folderA, "packages", "web");
+        mkdirSync(folderNested, { recursive: true });
+        let nextPick: string | null = folderA;
+        const harness = makeStudioHarness({
+          pickFolder: () => Effect.succeed(nextPick),
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          const p1 = yield* studio.createProject({ name: "Project A", expectedScope: scopeA });
+          const p2 = yield* studio.createProject({ name: "Project B", expectedScope: scopeA });
+          assert.isTrue(p1.ok && p2.ok);
+          if (!p1.ok || !p2.ok) return;
+
+          // Attach folderA in Personal -> duplicate Personal attach is refused.
+          nextPick = folderA;
+          const pickedA = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          assert.isTrue(pickedA.ok && pickedA.data !== null);
+          if (!pickedA.ok || pickedA.data === null) return;
+
+          const personalA = yield* studio.attachProjectCodebase({
+            projectId: null,
+            rootPath: pickedA.data.rootPath,
+            defaultMode: "folder",
+            trustConfirmed: true,
+          });
+          assert.isTrue(personalA.ok);
+          if (!personalA.ok) return;
+
+          const dupPersonal = yield* studio.attachProjectCodebase({
+            projectId: null,
+            rootPath: pickedA.data.rootPath,
+            defaultMode: "folder",
+            trustConfirmed: true,
+          });
+          assert.isFalse(dupPersonal.ok);
+
+          // Attach nested folder inside Project B, then try moving Personal folderA into Project B -> rejected as overlap!
+          nextPick = folderNested;
+          const pickedNested = yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          assert.isTrue(pickedNested.ok && pickedNested.data !== null);
+          if (!pickedNested.ok || pickedNested.data === null) return;
+          const nestedInB = yield* studio.attachProjectCodebase({
+            projectId: p2.data.projectId,
+            rootPath: pickedNested.data.rootPath,
+            defaultMode: "folder",
+            trustConfirmed: true,
+          });
+          assert.isTrue(nestedInB.ok);
+
+          const overlapMove = yield* studio.moveCodebaseToProject({
+            codebaseId: personalA.data.codebaseId,
+            projectId: p2.data.projectId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(overlapMove.ok);
+
+          // Create a Personal chat bound to personalA, then move personalA into Project A -> chat resets to project_only.
+          const personalChat = yield* studio.createChat({
+            projectId: null,
+            codebaseId: personalA.data.codebaseId,
+            executionMode: "folder",
+            expectedScope: scopeA,
+          });
+          assert.isTrue(personalChat.ok);
+          if (!personalChat.ok) return;
+          assert.strictEqual(personalChat.data.codebaseId, personalA.data.codebaseId);
+
+          const movedToA = yield* studio.moveCodebaseToProject({
+            codebaseId: personalA.data.codebaseId,
+            projectId: p1.data.projectId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(movedToA.ok);
+          if (!movedToA.ok) return;
+          assert.strictEqual(movedToA.data.projectId, p1.data.projectId);
+
+          const reloadedChat = yield* store.getChat(scopeA, personalChat.data.chatId);
+          assert.isDefined(reloadedChat);
+          assert.isNull(reloadedChat?.codebaseId);
+          assert.strictEqual(reloadedChat?.executionMode, "project_only");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "hardens managed removal against archived-project overlap, custom storage root deletion, and allows default-storage managed execution",
+    () =>
+      Effect.gen(function* () {
+        const customRoot = makeFolder("custom-codebases");
+        const repoInCustom = path.join(customRoot, "repo-one");
+        mkdirSync(repoInCustom, { recursive: true });
+        writeFileSync(path.join(repoInCustom, "README.md"), "hello");
+        const canonicalCustomRoot = realpathSync.native(customRoot);
+        const canonicalRepoInCustom = realpathSync.native(repoInCustom);
+
+        let nextPick: string | null = customRoot;
+        const harness = makeStudioHarness({
+          pickFolder: () => Effect.succeed(nextPick),
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const directories = yield* StudioDirectories;
+
+          // Configure custom storage root.
+          const picked = yield* studio.pickCodebaseStorageFolder({ expectedScope: scopeA });
+          assert.isTrue(picked.ok && picked.data !== null);
+          if (!picked.ok || picked.data === null) return;
+          const saved = yield* studio.updateSettings({
+            codebaseStorage: { kind: "custom", rootPath: picked.data.rootPath },
+            expectedScope: scopeA,
+          });
+          assert.isTrue(saved.ok);
+
+          // 1. A managed codebase pointing directly at customStorageRoot itself must NEVER be trashed.
+          const badRootRow = yield* store.attachCodebase(scopeA, {
+            projectId: null,
+            name: "custom-codebases",
+            rootPath: canonicalCustomRoot,
+            origin: "cloned",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+          const refusedCustomRoot = yield* studio.removeManagedCodebase({
+            codebaseId: badRootRow.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(refusedCustomRoot.ok);
+          assert.isTrue(existsSync(canonicalCustomRoot));
+
+          // 2. Archived-project codebase pointing at the same folder blocks trashing the managed repo.
+          const archivedProj = yield* studio.createProject({
+            name: "Old Project",
+            expectedScope: scopeA,
+          });
+          assert.isTrue(archivedProj.ok);
+          if (!archivedProj.ok) return;
+          yield* store.attachCodebase(scopeA, {
+            projectId: archivedProj.data.projectId,
+            name: "repo-one",
+            rootPath: canonicalRepoInCustom,
+            origin: "attached",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+          const archived = yield* studio.archiveProject(archivedProj.data.projectId, scopeA);
+          assert.isTrue(archived.ok);
+
+          const managedPersonal = yield* store.attachCodebase(scopeA, {
+            projectId: null,
+            name: "repo-one",
+            rootPath: canonicalRepoInCustom,
+            origin: "cloned",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+          const refusedArchivedOverlap = yield* studio.removeManagedCodebase({
+            codebaseId: managedPersonal.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(refusedArchivedOverlap.ok);
+          assert.isTrue(existsSync(canonicalRepoInCustom));
+
+          // 3. Default-storage managed repo inside `<scopeDir>/codebases/<repo>` passes managed canonicalization
+          // and resolveExecutionDirectory, while user attach of the same folder is still refused.
+          const defaultCodebasesDir = yield* directories.ensureCodebasesDir(scopeA);
+          const defaultManagedRepo = path.join(defaultCodebasesDir, "studio-app");
+          mkdirSync(defaultManagedRepo, { recursive: true });
+          const canonicalDefaultRepo = realpathSync.native(defaultManagedRepo);
+
+          assert.throws(
+            () => canonicalizeCodebaseFolder(canonicalDefaultRepo, directories),
+            StudioCodebaseError,
+          );
+          assert.strictEqual(
+            canonicalizeCodebaseFolder(canonicalDefaultRepo, directories, {
+              allowManagedScope: scopeA,
+            }),
+            canonicalDefaultRepo,
+          );
+          const managedInDefault = yield* store.attachCodebase(scopeA, {
+            projectId: null,
+            name: "studio-app",
+            rootPath: canonicalDefaultRepo,
+            origin: "created",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+          const resolved = yield* resolveExecutionDirectory({
+            chat: chatIn({
+              projectId: null,
+              codebaseId: managedInDefault.codebaseId,
+              executionMode: "folder",
+            }),
+            codebase: managedInDefault,
+            guard: directories,
+            scope: scopeA,
+          });
+          assert.strictEqual(resolved.kind, "codebase");
+          if (resolved.kind === "codebase") {
+            assert.strictEqual(resolved.dir, canonicalDefaultRepo);
+          }
+
+          // Trash default-storage managed repo removes ONLY that direct child folder.
+          const removedDefault = yield* studio.removeManagedCodebase({
+            codebaseId: managedInDefault.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(removedDefault.ok);
+          assert.isFalse(existsSync(canonicalDefaultRepo));
+          assert.isTrue(existsSync(defaultCodebasesDir));
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "preserves worktree inspection and cleanup across project moves, blocks removing managed repos with linked worktrees, and counts archived managed repos in storage usage",
+    () =>
+      Effect.gen(function* () {
+        if (gitBinary === null) return;
+        const harness = makeStudioHarness({
+          adapters: () => [recordingAdapter([])],
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const directories = yield* StudioDirectories;
+
+          const p1 = yield* studio.createProject({ name: "Alpha", expectedScope: scopeA });
+          const p2 = yield* studio.createProject({ name: "Beta", expectedScope: scopeA });
+          assert.isTrue(p1.ok && p2.ok);
+          if (!p1.ok || !p2.ok) return;
+
+          // Create a real managed Git repo inside default `<scopeDir>/codebases/`.
+          const codebasesDir = yield* directories.ensureCodebasesDir(scopeA);
+          const repoDir = path.join(codebasesDir, "managed-git-app");
+          mkdirSync(repoDir, { recursive: true });
+          git(repoDir, "init", "--quiet", "--initial-branch=main");
+          git(repoDir, "config", "user.name", "Ada");
+          git(repoDir, "config", "user.email", "ada@example.com");
+          writeFileSync(path.join(repoDir, "README.md"), "hello managed repo\n");
+          git(repoDir, "add", "README.md");
+          git(repoDir, "commit", "--quiet", "-m", "initial");
+          const canonicalRepo = realpathSync.native(repoDir);
+          const gitInfo = yield* discoverGitInfo(canonicalRepo, { gitBinary });
+
+          const managed = yield* store.attachCodebase(scopeA, {
+            projectId: p1.data.projectId,
+            name: "managed-git-app",
+            rootPath: canonicalRepo,
+            origin: "cloned",
+            isGitRepo: gitInfo.isGitRepo,
+            hasRemote: gitInfo.hasRemote ?? false,
+            defaultBranch: gitInfo.defaultBranch,
+            gitCommonDir: gitInfo.gitCommonDir,
+            defaultMode: "worktree",
+          });
+
+          // Create a thread in Project Alpha with a real linked worktree on disk.
+          const thread = yield* studio.createChat({
+            projectId: p1.data.projectId,
+            codebaseId: managed.codebaseId,
+            executionMode: "worktree",
+            expectedScope: scopeA,
+          });
+          assert.isTrue(thread.ok);
+          if (!thread.ok) return;
+
+          const worktreeDir = path.join(
+            directories.scopeDir(scopeA),
+            "worktrees",
+            thread.data.chatId,
+            managed.codebaseId,
+          );
+          mkdirSync(path.dirname(worktreeDir), { recursive: true });
+          git(canonicalRepo, "worktree", "add", "--quiet", "-b", "feat/worktree-a", worktreeDir);
+          writeFileSync(path.join(worktreeDir, "uncommitted.txt"), "wip\n");
+          yield* store.setChatWorktree(scopeA, {
+            chatId: thread.data.chatId,
+            codebaseId: managed.codebaseId,
+            worktreePath: realpathSync.native(worktreeDir),
+            worktreeBranch: "feat/worktree-a",
+          });
+
+          // 1. inspectCodebaseRemoval reports the linked worktree AND its uncommitted change,
+          // and removeManagedCodebase refuses to trash while the linked worktree exists.
+          const inspectionWithWt = yield* studio.inspectCodebaseRemoval({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(inspectionWithWt.ok);
+          if (!inspectionWithWt.ok) return;
+          assert.strictEqual(inspectionWithWt.data.linkedWorktreeCount, 1);
+          assert.isAtLeast(inspectionWithWt.data.modifiedCount, 1);
+
+          const blockedRemove = yield* studio.removeManagedCodebase({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(blockedRemove.ok);
+          assert.isTrue(existsSync(canonicalRepo));
+
+          // 2. Moving the codebase from Alpha -> Beta clears the old thread's codebase link,
+          // yet inspectChatWorktree and deleteChat(removeWorktree: true) STILL find and remove it!
+          const moved = yield* studio.moveCodebaseToProject({
+            codebaseId: managed.codebaseId,
+            projectId: p2.data.projectId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(moved.ok);
+
+          const inspectedAfterMove = yield* studio.inspectChatWorktree({
+            chatId: thread.data.chatId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(inspectedAfterMove.ok);
+          if (!inspectedAfterMove.ok) return;
+          assert.isTrue(inspectedAfterMove.data.hasWorktree);
+          assert.strictEqual(inspectedAfterMove.data.worktreeCount, 1);
+          assert.isAtLeast(inspectedAfterMove.data.modifiedCount, 1);
+
+          // 3. Archiving Project Beta keeps its managed repo in disk usage totals!
+          const archivedBeta = yield* studio.archiveProject(p2.data.projectId, scopeA);
+          assert.isTrue(archivedBeta.ok);
+          const usageWithArchived = yield* studio.getCodebaseStorageUsage({
+            expectedScope: scopeA,
+          });
+          assert.isTrue(usageWithArchived.ok);
+          if (!usageWithArchived.ok) return;
+          assert.strictEqual(usageWithArchived.data.managedCount, 1);
+          assert.isAbove(usageWithArchived.data.totalBytes, 0);
+
+          // Deleting the old thread with removeWorktree: true removes the worktree even after move + archive!
+          const deletedThread = yield* studio.deleteChat(thread.data.chatId, scopeA, {
+            removeWorktree: true,
+          });
+          assert.isTrue(deletedThread.ok);
+          assert.isFalse(existsSync(worktreeDir));
+
+          // Now inspectCodebaseRemoval sees 0 linked worktrees and removeManagedCodebase succeeds!
+          const inspectionClean = yield* studio.inspectCodebaseRemoval({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(inspectionClean.ok);
+          if (!inspectionClean.ok) return;
+          assert.strictEqual(inspectionClean.data.linkedWorktreeCount, 0);
+
+          const removedAfterCleanup = yield* studio.removeManagedCodebase({
+            codebaseId: managed.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(removedAfterCleanup.ok);
+          assert.isFalse(existsSync(canonicalRepo));
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "openCodebaseInTerminal opens valid codebase folders and refuses missing or symlinked folders",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        const folder = makeFolder("terminal-target");
+        const movedAside = `${folder}-gone`;
+        const symlinkTarget = makeFolder("real-target");
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+
+          const attached = yield* store.attachCodebase(scopeA, {
+            projectId: null,
+            name: "terminal-target",
+            rootPath: folder,
+            origin: "attached",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+
+          const opened = yield* studio.openCodebaseInTerminal({
+            codebaseId: attached.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isTrue(opened.ok);
+          assert.isTrue(harness.openedPaths.includes(`terminal:${folder}`));
+
+          // Missing folder -> not_found.
+          renameSync(folder, movedAside);
+          const missing = yield* studio.openCodebaseInTerminal({
+            codebaseId: attached.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(missing.ok);
+          if (!missing.ok) {
+            assert.strictEqual(missing.error, "not_found");
+          }
+
+          // Symlinked folder in place of codebase -> invalid_state (refused).
+          symlinkSync(symlinkTarget, folder);
+          const symlinked = yield* studio.openCodebaseInTerminal({
+            codebaseId: attached.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(symlinked.ok);
+          if (!symlinked.ok) {
+            assert.strictEqual(symlinked.error, "invalid_state");
+          }
+
+          // Ancestor directory replaced by a symlink redirecting to another tree -> invalid_state.
+          const nestedParent = makeFolder("ancestor-parent");
+          const nestedChild = path.join(nestedParent, "sub");
+          mkdirSync(nestedChild);
+          const canonicalChild = realpathSync.native(nestedChild);
+          const attachedNested = yield* store.attachCodebase(scopeA, {
+            projectId: null,
+            name: "sub",
+            rootPath: canonicalChild,
+            origin: "attached",
+            isGitRepo: false,
+            defaultBranch: null,
+            gitCommonDir: null,
+            defaultMode: "folder",
+          });
+          const altParent = makeFolder("alt-parent");
+          mkdirSync(path.join(altParent, "sub"));
+          renameSync(nestedParent, `${nestedParent}-moved`);
+          symlinkSync(altParent, nestedParent);
+          const ancestorSymlinked = yield* studio.openCodebaseInTerminal({
+            codebaseId: attachedNested.codebaseId,
+            expectedScope: scopeA,
+          });
+          assert.isFalse(ancestorSymlinked.ok);
+          if (!ancestorSymlinked.ok) {
+            assert.strictEqual(ancestorSymlinked.error, "invalid_state");
+          }
+        }).pipe(Effect.provide(harness.layer));
+      }),
   );
 });

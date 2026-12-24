@@ -147,24 +147,24 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               disabled={!canUndo}
               onClick={onUndo}
               aria-label="Undo"
               title="Undo (Cmd/Ctrl+Z)"
-              className="size-6 p-0 [&_svg]:size-3.5"
+              className="[&_svg]:size-3.5"
             >
               <Undo2Icon aria-hidden="true" />
             </Button>
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               disabled={!canRedo}
               onClick={onRedo}
               aria-label="Redo"
               title="Redo (Cmd/Ctrl+Shift+Z)"
-              className="size-6 p-0 [&_svg]:size-3.5"
+              className="[&_svg]:size-3.5"
             >
               <Redo2Icon aria-hidden="true" />
             </Button>
@@ -178,9 +178,9 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
                 <Button
                   type="button"
                   variant="outline"
-                  size="md"
+                  size="sm"
                   aria-label="Number format"
-                  className="h-6 gap-1 px-2 text-[11px]"
+                  className="gap-1"
                 />
               }
             >
@@ -206,7 +206,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
                     closeOnSelect
                   >
                     <span className="font-medium">{preset.label}</span>
-                    <span className="ml-auto pl-4 font-mono text-[11px] text-muted-foreground">
+                    <span className="ml-auto pl-4 tabular-nums text-xs text-muted-foreground">
                       {preset.example}
                     </span>
                   </DropdownMenuRadioItem>
@@ -224,22 +224,22 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
             <Button
               type="button"
               variant={isBold ? "secondary" : "ghost"}
-              size="md"
+              size="icon-sm"
               aria-label="Bold"
               aria-pressed={isBold}
               onClick={onToggleBold}
-              className="size-6 p-0 [&_svg]:size-3.5"
+              className="[&_svg]:size-3.5"
             >
               <BoldIcon aria-hidden="true" />
             </Button>
             <Button
               type="button"
               variant={isItalic ? "secondary" : "ghost"}
-              size="md"
+              size="icon-sm"
               aria-label="Italic"
               aria-pressed={isItalic}
               onClick={onToggleItalic}
-              className="size-6 p-0 [&_svg]:size-3.5"
+              className="[&_svg]:size-3.5"
             >
               <ItalicIcon aria-hidden="true" />
             </Button>
@@ -260,33 +260,33 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
               <Button
                 type="button"
                 variant={align === "left" ? "secondary" : "ghost"}
-                size="md"
+                size="icon-sm"
                 aria-label="Align left"
                 aria-pressed={align === "left"}
                 onClick={() => onSetAlign("left")}
-                className="size-6 p-0 [&_svg]:size-3.5"
+                className="[&_svg]:size-3.5"
               >
                 <AlignLeftIcon aria-hidden="true" />
               </Button>
               <Button
                 type="button"
                 variant={align === "center" ? "secondary" : "ghost"}
-                size="md"
+                size="icon-sm"
                 aria-label="Align center"
                 aria-pressed={align === "center"}
                 onClick={() => onSetAlign("center")}
-                className="size-6 p-0 [&_svg]:size-3.5"
+                className="[&_svg]:size-3.5"
               >
                 <AlignCenterIcon aria-hidden="true" />
               </Button>
               <Button
                 type="button"
                 variant={align === "right" ? "secondary" : "ghost"}
-                size="md"
+                size="icon-sm"
                 aria-label="Align right"
                 aria-pressed={align === "right"}
                 onClick={() => onSetAlign("right")}
-                className="size-6 p-0 [&_svg]:size-3.5"
+                className="[&_svg]:size-3.5"
               >
                 <AlignRightIcon aria-hidden="true" />
               </Button>
@@ -301,9 +301,9 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
                 <Button
                   type="button"
                   variant={hasFreeze ? "secondary" : "ghost"}
-                  size="md"
+                  size="sm"
                   aria-label="Freeze headers"
-                  className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+                  className="gap-1"
                 />
               }
             >
@@ -345,7 +345,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
       ) : (
         <span
           data-testid="sheets-readonly-badge"
-          className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+          className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-2 py-0.5 text-xs font-medium text-muted-foreground"
         >
           <LockIcon aria-hidden="true" className="size-3" />
           Read-only
@@ -355,11 +355,11 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
       <Button
         type="button"
         variant={filterOpen || filterActive ? "secondary" : "ghost"}
-        size="md"
+        size="sm"
         aria-label="Filter column"
         aria-pressed={filterOpen || filterActive}
         onClick={onToggleFilter}
-        className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+        className="gap-1"
       >
         <FilterIcon aria-hidden="true" />
         <span>{filterActive ? "Filtered" : "Filter"}</span>
@@ -368,11 +368,11 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
       <Button
         type="button"
         variant={chartsOpen ? "secondary" : "ghost"}
-        size="md"
+        size="sm"
         aria-label="Toggle charts panel"
         aria-pressed={chartsOpen}
         onClick={onToggleCharts}
-        className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+        className="gap-1"
       >
         <BarChart3Icon aria-hidden="true" />
         <span>Charts{chartCount > 0 ? ` (${chartCount})` : ""}</span>
@@ -385,11 +385,11 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               disabled={exporting}
               onClick={onExportXlsx}
               aria-label="Export XLSX"
-              className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+              className="gap-1"
             >
               <DownloadIcon aria-hidden="true" />
               <span>Export XLSX</span>
@@ -399,11 +399,11 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               disabled={exporting}
               onClick={onExportCsv}
               aria-label="Export CSV"
-              className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+              className="gap-1"
             >
               <DownloadIcon aria-hidden="true" />
               <span>Export CSV</span>
@@ -412,7 +412,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
         </>
       ) : null}
 
-      <div className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
+      <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
         {formulaErrorCount > 0 ? (
           <span
             data-testid="sheets-formula-error-count"
@@ -424,7 +424,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
         {saving ? (
           <span
             data-testid="sheets-saving-indicator"
-            className={cn("text-[11px] text-muted-foreground")}
+            className={cn("text-xs text-muted-foreground")}
           >
             Saving…
           </span>
@@ -464,9 +464,9 @@ function AlignMenu({
           <Button
             type="button"
             variant={align === undefined ? "ghost" : "secondary"}
-            size="md"
+            size="sm"
             aria-label="Align"
-            className="h-6 gap-0.5 px-1 [&_svg]:size-3.5"
+            className="gap-0.5 px-1"
           />
         }
       >

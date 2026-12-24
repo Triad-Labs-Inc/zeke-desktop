@@ -1,18 +1,35 @@
 import type { StudioProvider } from "@zeke/shared/studioState";
 
 /**
- * Providers Studio can install and sign in with one click. Everyone else
- * copies the vendor's command and runs it in Terminal.
+ * Official non-interactive vendor curl installers Studio can run after an
+ * explicit click. None requires Node or `sudo`; each installs into the user's
+ * home directory and adds that folder to the shell profile.
+ *
+ * Main, Runner, and Renderer all read this single table so what the UI shows
+ * and copies always matches what the runner executes.
  */
-const guidedSetupProviders: ReadonlySet<StudioProvider> = new Set(["antigravity"]);
+export const vendorInstallCommands = {
+  "claude-code": "curl -fsSL https://claude.ai/install.sh | bash",
+  codex: "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
+  antigravity: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  opencode: "curl -fsSL https://opencode.ai/v2/install | bash",
+} as const;
 
-export const hasGuidedSetup = (provider: StudioProvider): boolean =>
-  guidedSetupProviders.has(provider);
+export type GuidedInstallProvider = keyof typeof vendorInstallCommands;
 
-/**
- * Google's own installer, shown to the person before Studio runs it. It checks
- * the download's checksum, installs `~/.local/bin/agy`, and adds that folder to
- * the shell profile.
- */
-export const antigravityInstallCommand =
-  "curl -fsSL https://antigravity.google/cli/install.sh | bash";
+export const antigravityInstallCommand = vendorInstallCommands.antigravity;
+
+/** Providers Studio can install and update with one click (curl-installable CLIs). */
+export const hasGuidedInstall = (provider: StudioProvider): provider is GuidedInstallProvider =>
+  Object.hasOwn(vendorInstallCommands, provider);
+
+/** Providers Studio can also sign in to from the app (via the vendor's own protocol). */
+const guidedSignInProviders: ReadonlySet<StudioProvider> = new Set(["antigravity"]);
+
+export const hasGuidedSignIn = (provider: StudioProvider): boolean =>
+  guidedSignInProviders.has(provider);
+
+export const hasGuidedSetupStep = (
+  provider: StudioProvider,
+  step: "install" | "sign_in",
+): boolean => (step === "install" ? hasGuidedInstall(provider) : hasGuidedSignIn(provider));

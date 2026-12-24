@@ -339,9 +339,9 @@ function OpenDocPage({
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
             {media.notice === null ? null : (
-              <div className="flex items-center gap-3 px-6 pt-2 text-[13px]/5">
+              <div className="flex items-center gap-3 px-6 pt-2 text-detail">
                 <Notice text={media.notice} />
-                <Button variant="ghost" size="md" onClick={media.clearNotice}>
+                <Button variant="ghost" size="sm" onClick={media.clearNotice}>
                   Dismiss
                 </Button>
               </div>
@@ -675,7 +675,7 @@ function useCommentsSide(
 }
 
 const titleClass =
-  "w-full font-display text-[34px]/[42px] font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
+  "w-full font-display text-display font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
 
 /** A title as it is saved: one line, single spaces, trimmed. */
 const normalTitle = (title: string) => title.replace(/\s+/g, " ").trim();
@@ -777,7 +777,7 @@ function DocTitle({
           }
         }}
         onKeyDown={onKeyDown}
-        className={`${titleClass} resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground/50`}
+        className={`${titleClass} resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground`}
       />
     </h1>
   );
@@ -788,7 +788,7 @@ function EditedLine({ editedAt }: { editedAt: string }) {
   const now = useNow(60_000);
   const then = Date.parse(editedAt);
   return (
-    <p className="pt-2.5 pb-[26px] text-[13px]/5 text-muted-foreground">
+    <p className="pt-2.5 pb-[26px] text-detail text-muted-foreground">
       {Number.isNaN(then) ? "Edited" : `Edited ${relativeTime(then, now)}`}
     </p>
   );
@@ -997,7 +997,7 @@ const BlankDocStarterStrip = memo(function BlankDocStarterStrip({
         </button>
       </div>
       {importError === null ? null : (
-        <div className="mb-2.5 text-[13px]/5">
+        <div className="mb-2.5 text-detail">
           <Notice text={importError} />
         </div>
       )}
@@ -1066,18 +1066,18 @@ export function DocsHome({ docs, notices }: { docs: DocsController; notices: Rea
         <div className="mx-auto flex w-full max-w-[760px] flex-col">
           {notices}
           {importNotice === null ? null : (
-            <div className="mb-4 flex items-center gap-3 text-[13px]/5">
+            <div className="mb-4 flex items-center gap-3 text-detail">
               <Notice text={importNotice} />
-              <Button variant="ghost" size="md" onClick={() => setImportNotice(null)}>
+              <Button variant="ghost" size="sm" onClick={() => setImportNotice(null)}>
                 Dismiss
               </Button>
             </div>
           )}
           <div className="flex flex-col gap-2">
-            <h1 className="font-display text-[36px]/[44px] font-bold tracking-[-0.025em] text-foreground">
+            <h1 className="font-display text-display font-bold tracking-[-0.025em] text-foreground">
               {empty ? "No docs yet" : "Docs"}
             </h1>
-            <p className="text-[15px]/[24px] text-muted-foreground">
+            <p className="text-message text-muted-foreground">
               Start from a blank page, pick a template, or import your notes.
             </p>
           </div>
@@ -1095,12 +1095,12 @@ export function DocsHome({ docs, notices }: { docs: DocsController; notices: Rea
                 <FileUpIcon aria-hidden="true" className="text-muted-foreground" />
                 Import file…
               </Button>
-              <span className="text-[13px]/5 text-muted-foreground">.md, .html, .txt</span>
+              <span className="text-detail text-muted-foreground">.md, .html, .txt</span>
             </div>
           </div>
           <hr className="my-8 border-t border-border" />
           <section aria-label="Start from a template" className="flex flex-col gap-4">
-            <h2 className="text-sm/5 font-medium text-muted-foreground">Start from a template</h2>
+            <h2 className="text-sm font-medium text-muted-foreground">Start from a template</h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {docTemplates.map((template) => (
                 <button
@@ -1114,10 +1114,10 @@ export function DocsHome({ docs, notices }: { docs: DocsController; notices: Rea
                     id={template.id}
                     className="mb-1.5 text-muted-foreground transition-colors group-hover:text-foreground"
                   />
-                  <span className="text-[15px]/6 font-semibold text-foreground">
+                  <span className="text-message font-semibold text-foreground">
                     {template.title}
                   </span>
-                  <span className="w-full truncate text-[13px]/5 text-muted-foreground">
+                  <span className="w-full truncate text-detail text-muted-foreground">
                     {template.description}
                   </span>
                 </button>

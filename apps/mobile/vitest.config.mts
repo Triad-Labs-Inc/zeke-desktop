@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import { defineConfig } from "vitest/config";
 
 // The tests import only plain TypeScript (`src/lib`, `src/state`), never
@@ -51,6 +52,7 @@ export default defineConfig({
   // One React and one Yjs, as `editor-web/build.js` bundles its pages.
   resolve: { dedupe: ["react", "react-dom", "yjs"] },
   test: {
+    maxWorkers: Math.min(3, Math.max(2, availableParallelism() - 1)),
     projects: [
       {
         extends: true,
