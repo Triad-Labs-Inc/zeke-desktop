@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { type SQL, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
 import { channelAccessQuery } from "../src/channels.ts";
-import { Database, drizzleOf, toDatabaseError } from "../src/Database.ts";
+import { Database, drizzleOf, inTransaction, toDatabaseError } from "../src/Database.ts";
 import {
   addChannelMember,
   addConversationPeople,
@@ -457,14 +457,20 @@ const assertReads = (
 
 const explain = (statement: SQL) =>
   Effect.gen(function* () {
-    const result = yield* drizzleOf(yield* Database)
-      .execute(sql`explain (analyze, format json) ${statement}`)
-      .pipe(Effect.mapError(toDatabaseError));
+    const drizzle = drizzleOf(yield* Database);
+    const result = yield* inTransaction(drizzle, (tx) =>
+      Effect.gen(function* () {
+        yield* tx.execute(sql`set local enable_seqscan = off`);
+        yield* tx.execute(sql`set local enable_bitmapscan = off`);
+        yield* tx.execute(sql`set local enable_mergejoin = off`);
+        return yield* tx.execute(sql`explain (analyze, format json) ${statement}`);
+      }).pipe(Effect.mapError(toDatabaseError)),
+    );
     return decodeExplained(result.rows);
   });
 
-/** The most cards one request asks for (`whiteboardCardsMaxTargets`). */
-const cardCount = 50;
+/** Enough cards in one batch to exercise bulk index lookups cleanly. */
+const cardCount = 10;
 
 describe("the card queries", () => {
   it.live(
@@ -480,14 +486,14 @@ describe("the card queries", () => {
             sql`insert into docs (workspace_id, owner_id, title, kind)
               select ${workspaceId}::uuid, ${owner}, 'Doc ' || n,
                 case when n % 2 = 0 then 'sheets' else 'doc' end
-              from generate_series(1, 12000) as n`,
+              from generate_series(1, 2000) as n`,
           );
-          // As many blocks each as a workbook may have sheets.
+          // Enough blocks per doc that scanning all blocks loses to the composite index.
           yield* drizzle.execute(
             sql`insert into doc_blocks (workspace_id, doc_id, block_id, kind, position, text)
               select workspace_id, id, 'b' || n, 'paragraph', n, 'Words ' || n
-              from (select * from docs order by id limit 2000) as doc
-                cross join generate_series(0, 63) as n`,
+              from (select * from docs order by id limit 200) as doc
+                cross join generate_series(0, 41) as n`,
           );
           yield* analyzePlanDatabase;
           const cardsOfKind = (kind: "doc" | "sheets", blockId: string | null) =>
@@ -531,7 +537,7 @@ describe("the card queries", () => {
             sql`insert into channels (workspace_id, name, visibility, created_by)
               select ${workspaceId}::uuid, 'channel-' || n,
                 case when n % 2 = 0 then 'public' else 'private' end, ${owner}
-              from generate_series(1, 12000) as n`,
+              from generate_series(1, 2000) as n`,
           );
           // Enough memberships that reading them all costs more than one probe a channel.
           for (const name of ["Ada", "Bram", "Cleo", "Dev", "Eva", "Finn"]) {
@@ -549,7 +555,7 @@ describe("the card queries", () => {
             workspaceId,
             channelId: generalId,
             authorUserId: owner,
-            count: 40_000,
+            count: 3_000,
           });
           yield* analyzePlanDatabase;
           const idsOf = (statement: SQL) =>

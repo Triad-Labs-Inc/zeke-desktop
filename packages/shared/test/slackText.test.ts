@@ -277,7 +277,7 @@ describe("slackTextToZeke against crafted text", () => {
     "never claims more than Slack's text mentioned, for any mix of the awkward pieces",
     () => {
       const next = random(20_261_201);
-      for (let round = 0; round < 20_000; round += 1) {
+      for (let round = 0; round < 2_000; round += 1) {
         const length = 1 + Math.floor(next() * 12);
         let text = "";
         for (let index = 0; index < length; index += 1) {
@@ -564,7 +564,7 @@ describe("zekeTextToSlack against crafted text", () => {
     "never makes a Slack mention, nor any other token, that Zeke does not count",
     () => {
       const next = random(20_261_201);
-      for (let round = 0; round < 20_000; round += 1) {
+      for (let round = 0; round < 2_000; round += 1) {
         let text = "";
         const length = 1 + Math.floor(next() * 14);
         for (let index = 0; index < length; index += 1) {

@@ -17,17 +17,31 @@ const isolatedNodeTests = [
   "test/threadWords.test.ts",
 ];
 
+// Renderer `.test.tsx` files that use `vi.mock`, `vi.stubEnv`, or `TZ` stay
+// isolated; the remaining clean renderer tests share one jsdom + React module
+// graph per worker (`isolate: false`), avoiding ~45 repeated cold imports.
+const isolatedRendererTests = [
+  "test/StudioRendererStore.test.tsx",
+  "test/StudioUi.test.tsx",
+  "test/customEmojiWindow.test.tsx",
+  "test/directMessages.test.tsx",
+  "test/inboxView.test.tsx",
+  "test/linkPreviews.test.tsx",
+  "test/messageDeletes.test.tsx",
+  "test/messageEdits.test.tsx",
+  "test/messageReactions.test.tsx",
+  "test/messages.test.tsx",
+  "test/threadPanel.test.tsx",
+  "test/unreadMarks.test.tsx",
+];
+
 // At least two workers. Vitest's default, one fewer than the CPUs, is one
 // on CI's two-CPU runner, where this package's tests are the longest task
 // of `pnpm test` and the database packages' tests finish well before them:
 // one worker left the second CPU idle for minutes.
-//
-// Renderer `.test.tsx` files stay `isolate: true` because renderer modules
-// keep state across files (formatters built in a stubbed time zone, the
-// message bar's store, recent emoji) and some mock modules.
 export default defineConfig({
   test: {
-    maxWorkers: Math.max(2, availableParallelism() - 1),
+    maxWorkers: Math.min(6, Math.max(2, availableParallelism() - 1)),
     testTimeout: 15_000,
     projects: [
       {
@@ -40,8 +54,18 @@ export default defineConfig({
       },
       {
         test: {
+          name: "renderer",
+          include: ["test/**/*.test.tsx"],
+          exclude: isolatedRendererTests,
+          environment: "jsdom",
+          setupFiles: ["./test/rendererSetup.tsx"],
+          isolate: false,
+        },
+      },
+      {
+        test: {
           name: "isolated",
-          include: ["test/**/*.test.tsx", ...isolatedNodeTests],
+          include: [...isolatedRendererTests, ...isolatedNodeTests],
           isolate: true,
         },
       },

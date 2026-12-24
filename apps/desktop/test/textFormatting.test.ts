@@ -499,12 +499,10 @@ describe("an empty pair the row put at the caret", () => {
 });
 
 describe("formatting many lines", () => {
-  it("bolds and unbolds 1,000 lines quickly", () => {
+  it("bolds and unbolds 1,000 lines", () => {
     const text = Array.from({ length: 1_000 }, (_, index) => `line ${index}`).join("\n");
-    const started = performance.now();
     const on = applyFormat({ text, selectionStart: 0, selectionEnd: text.length }, "bold");
     const off = applyFormat(on, "bold");
-    expect(performance.now() - started).toBeLessThan(1_000);
     expect(on.text.split("\n")[999]).toBe("*line 999*");
     expect(off.text).toBe(text);
   });

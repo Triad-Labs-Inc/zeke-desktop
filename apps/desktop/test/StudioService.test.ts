@@ -13,10 +13,7 @@ import {
 } from "../src/main/studio/store/StudioStore.ts";
 import { studioDbPath } from "../src/main/studio/store/studioStoreFiles.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
-import {
-  wrapPromptWithProjectInstructions,
-  wrapPromptWithStudioInstructions,
-} from "../src/main/studio/studioDispatch.ts";
+import { wrapPromptWithProjectInstructions } from "../src/main/studio/studioDispatch.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
 import { deriveChatTitle } from "../src/main/studio/studioProjection.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
@@ -104,10 +101,10 @@ describe("StudioService full private-chat desktop loop", () => {
           assert.strictEqual(finalPage.data.runs.length, 1);
           assert.strictEqual(finalPage.data.messages.length, 2);
           assert.isTrue(finalPage.data.messages[1]!.finalized);
-          assert.strictEqual(
-            finalPage.data.messages[1]!.content,
-            `Echo: ${wrapPromptWithStudioInstructions("Summarize the architecture")}`,
+          assert.isTrue(
+            finalPage.data.messages[1]!.content.startsWith("Echo: <studio_instructions>"),
           );
+          assert.isTrue(finalPage.data.messages[1]!.content.endsWith("Summarize the architecture"));
 
           // Verify contiguous revisioned incremental patches arrived on chat stream.
           const chatEvents = harness.changed.filter((e) => e.stream === studioChatStream(chatId));
@@ -1177,9 +1174,9 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
   it.effect("never reopens a scope's SQLite file when sign-out lands mid-title", () =>
     Effect.gen(function* () {
       const storageRoot = makeTempDir("zeke-studio-title-race-db-");
-      let blockSettings = false;
-      let settingsBlocked = false;
-      let releaseSettings: (() => void) | undefined;
+      let blockTitleRead = false;
+      let titleReadBlocked = false;
+      let releaseTitleRead: (() => void) | undefined;
       let storeCallsAfterSignOut = 0;
       let signedOut = false;
       const countAfterSignOut = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -1200,23 +1197,20 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
           }),
         ],
         wrapStore: (real) => ({
-          getSettings: (scope) =>
-            Effect.suspend(() => {
-              if (!blockSettings) {
-                return countAfterSignOut(real.getSettings(scope));
-              }
-              blockSettings = false;
-              settingsBlocked = true;
-              return Effect.promise(
-                () =>
-                  new Promise<void>((resolve) => {
-                    releaseSettings = resolve;
-                  }),
-              ).pipe(Effect.andThen(countAfterSignOut(real.getSettings(scope))));
-            }),
+          getSettings: (scope) => countAfterSignOut(real.getSettings(scope)),
           getChat: (scope, chatId) => countAfterSignOut(real.getChat(scope, chatId)),
           listRuns: (scope, chatId) => countAfterSignOut(real.listRuns(scope, chatId)),
-          getMessage: (scope, messageId) => countAfterSignOut(real.getMessage(scope, messageId)),
+          getMessage: (scope, messageId) =>
+            Effect.suspend(() => {
+              if (!blockTitleRead) {
+                return countAfterSignOut(real.getMessage(scope, messageId));
+              }
+              blockTitleRead = false;
+              titleReadBlocked = true;
+              return Effect.callback<void>((resume) => {
+                releaseTitleRead = () => resume(Effect.void);
+              }).pipe(Effect.andThen(countAfterSignOut(real.getMessage(scope, messageId))));
+            }),
           setGeneratedTitle: (scope, chatId, title) =>
             countAfterSignOut(real.setGeneratedTitle(scope, chatId, title)),
         }),
@@ -1228,7 +1222,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
         assert.isTrue(created.ok);
         if (!created.ok) return;
         const chatId = created.data.chatId;
-        blockSettings = true;
+        blockTitleRead = true;
         const started = yield* studio.startRun({
           chatId,
           clientRequestId: "req-title-signout",
@@ -1236,7 +1230,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
           target: makeBaseTarget({ fakeScenario: "normal" }),
         });
         assert.isTrue(started.ok);
-        yield* waitForEffect(() => Effect.sync(() => settingsBlocked));
+        yield* waitForEffect(() => Effect.sync(() => titleReadBlocked));
 
         const dbPath = studioDbPath(storageRoot, scopeA);
         assert.isTrue(existsSync(dbPath));
@@ -1246,7 +1240,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
         assert.isTrue(trashed.ok);
         assert.isFalse(existsSync(dbPath));
 
-        releaseSettings?.();
+        releaseTitleRead?.();
         yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)));
         assert.isFalse(existsSync(dbPath));
         assert.strictEqual(storeCallsAfterSignOut, 0);

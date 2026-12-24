@@ -292,19 +292,38 @@ export const phoneOf = async (role: Role = "edit", server = fakeBoardServer()) =
       if (message !== undefined) said.push(message);
       link.receive(text);
     };
+    let pageAlive = false;
+    const disposePage = () => {
+      pageAlive = false;
+      const current = page;
+      page = null;
+      current?.destroy();
+      document.body.replaceChildren();
+    };
     const load = () => {
+      disposePage();
       const container = document.createElement("div");
       document.body.append(container);
       // As from a WebView, nothing arrives before the page can be answered.
       const early: Array<string> = [];
       let isUp = false;
-      page = startBoardHost({
+      let thisPageAlive = true;
+      pageAlive = true;
+      const started = startBoardHost({
         container,
         post: (text) => {
+          if (!thisPageAlive || !pageAlive) return;
           if (isUp) hear(text);
           else early.push(text);
         },
       });
+      page = {
+        receive: started.receive,
+        destroy: () => {
+          thisPageAlive = false;
+          started.destroy();
+        },
+      };
       isUp = true;
       for (const text of early) hear(text);
     };
@@ -356,8 +375,7 @@ export const phoneOf = async (role: Role = "edit", server = fakeBoardServer()) =
       sendSoon: () => clock.advance(1_000),
       /** The OS ends the page's process: nothing of it runs any more, and it says nothing. */
       endPage: async () => {
-        page = null;
-        document.body.replaceChildren();
+        disposePage();
         link.pageEnded();
         await rendered();
       },
@@ -369,8 +387,7 @@ export const phoneOf = async (role: Role = "edit", server = fakeBoardServer()) =
         if (isStopped) return;
         isStopped = true;
         stop();
-        page = null;
-        document.body.replaceChildren();
+        disposePage();
         await settle();
       },
     };

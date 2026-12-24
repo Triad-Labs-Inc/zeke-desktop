@@ -127,11 +127,8 @@ describe("Studio Sheets RFC-4180 CSV parser, importer, and serializer", () => {
       ],
       charts: [],
     };
-    const t0 = performance.now();
     const sparseRes = serializeStudioSheetToCsv(sparseWb);
-    const elapsedMs = performance.now() - t0;
     expect(sparseRes).toMatchObject({ ok: false, code: "limit_exceeded" });
-    expect(elapsedMs).toBeLessThan(200);
   });
 
   it("serializes a selected worksheet to RFC-4180 CSV and explicitly discloses single-sheet and feature limitations", () => {

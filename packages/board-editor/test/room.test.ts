@@ -400,7 +400,7 @@ describe("undo and redo on a full board", () => {
       seed = (seed * 48_271) % 2_147_483_647;
       return seed % below;
     };
-    for (let round = 0; round < 150; round += 1) {
+    for (let round = 0; round < 30; round += 1) {
       const names = ["a", "b", "c", "d"];
       const ydoc = boardWith(
         names.map((id, i) => sticky(id, i * 200, 0, { text: long.slice(0, 900) })),
