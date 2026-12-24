@@ -200,15 +200,16 @@ describe.each([
   });
 });
 
-describe("the dark theme's surfaces", () => {
-  const hex = (tokens: ReadonlyMap<string, string>, name: string): Rgb => {
-    const value = tokens.get(name);
-    if (value === undefined) {
-      throw new Error(`--${name} has no hex value`);
-    }
-    return channels(value);
-  };
+/** A token's own colour, which must be a solid one. */
+const hex = (tokens: ReadonlyMap<string, string>, name: string): Rgb => {
+  const value = tokens.get(name);
+  if (value === undefined) {
+    throw new Error(`--${name} has no hex value`);
+  }
+  return channels(value);
+};
 
+describe("the dark theme's surfaces", () => {
   it.each([
     ["background", "card"],
     ["background", "sidebar"],
