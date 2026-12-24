@@ -112,6 +112,7 @@ import { makeStudioRunAnalytics } from "./telemetry/studioRunEvents.ts";
 import { quitFlushTimeout, Telemetry } from "./telemetry/Telemetry.ts";
 import { closeActionFor, quitsWhenLastWindowCloses } from "./macOptions/windowClosing.ts";
 import { startSlidesPresenter } from "./slidesPresenter/electronServices.ts";
+import { allowSlowConnections } from "./slowConnections.ts";
 import { electronJoinListener } from "./invites/electronServices.ts";
 import { Join } from "./invites/Join.ts";
 import { type JoinIpcHandlers, makeJoinIpcHandlers } from "./invites/joinIpc.ts";
@@ -1026,6 +1027,7 @@ const runApp = (
 
 const main = Effect.gen(function* () {
   app.setAppUserModelId(appId);
+  allowSlowConnections();
 
   // A development run has its own link scheme, so it never takes sign-in
   // links away from an installed copy of the app on the same computer.
