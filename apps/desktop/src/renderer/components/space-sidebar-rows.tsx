@@ -31,7 +31,7 @@ export function SpaceGroupRow({
     <Collapsible render={<li />} open={open} onOpenChange={onOpenChange} className="gap-0">
       <div
         className={cn(
-          "group/row flex h-[30px] min-w-0 items-center gap-1.5 rounded-sm pl-2 text-sm font-medium text-sidebar-foreground",
+          "group/row flex h-[30px] min-w-0 items-center gap-1.5 rounded-sm pl-2 text-sm font-normal text-sidebar-foreground",
           current ? "bg-sidebar-accent" : "hover:bg-accent",
         )}
       >
@@ -55,7 +55,7 @@ export function SpaceGroupRow({
           className={cn(
             "flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm pr-2 text-left",
             "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-            current && "font-semibold",
+            current && "font-medium",
           )}
         >
           <SpaceIcon

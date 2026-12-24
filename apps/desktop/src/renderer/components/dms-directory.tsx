@@ -257,7 +257,7 @@ function DirectoryRowButton({
               title={fullTitle}
               className={cn(
                 "flex min-w-0 flex-1 items-baseline gap-1 text-sm",
-                bold ? "font-semibold" : "font-medium",
+                bold ? "font-semibold" : current ? "font-medium" : "font-normal",
                 unread.muted && "text-muted-foreground",
               )}
             >

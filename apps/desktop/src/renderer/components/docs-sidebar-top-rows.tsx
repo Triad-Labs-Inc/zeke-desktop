@@ -24,7 +24,7 @@ import {
  */
 
 const topRowClass = cn(
-  "flex h-[30px] w-full min-w-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-medium text-sidebar-foreground",
+  "flex h-[30px] w-full min-w-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-normal text-sidebar-foreground",
   "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
   "aria-expanded:bg-accent",
 );
