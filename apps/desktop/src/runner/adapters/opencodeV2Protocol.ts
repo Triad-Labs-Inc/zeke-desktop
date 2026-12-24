@@ -28,6 +28,7 @@ import {
 } from "./modelDiscovery.ts";
 import {
   buildOpenCodeBasicAuth,
+  buildOpenCodeModelOptions,
   maxOpenCodeSseEventBytes,
   type OpenCodeDiscoveredInventory,
   type OpenCodePermissionRequestPayload,
@@ -416,6 +417,7 @@ export const parseOpenCode2Catalog = (
       variantsByModel.set(slug, rawVariants);
     }
     const efforts = mapV2VariantsToEfforts(rawVariants);
+    const modelOptions = buildOpenCodeModelOptions(rawVariants, entry);
     const label = sanitizeModelText(entry.name, 200) ?? slug.slice(0, 200);
     const providerLabel = providerNames.get(providerId) ?? providerId.slice(0, 120);
 
@@ -424,8 +426,9 @@ export const parseOpenCode2Catalog = (
       label,
       description: providerLabel,
       ...(defaultSlug !== null && slug === defaultSlug ? { isDefault: true } : {}),
-      supportsEffort: efforts.length > 0,
+      supportsEffort: efforts.length > 0 || rawVariants.length > 0,
       ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
+      ...(modelOptions !== undefined ? { options: modelOptions } : {}),
     });
   }
 

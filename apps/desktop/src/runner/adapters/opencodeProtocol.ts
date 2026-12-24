@@ -1,5 +1,6 @@
 import type {
   RunnerModelInfo,
+  RunnerModelOptionDescriptor,
   StudioActivityItem,
   StudioApprovalKind,
   StudioPlan,
@@ -32,7 +33,12 @@ import {
 } from "./adapterUtils.ts";
 import { parseCliVersion } from "./cliDiscovery.ts";
 import { isStudioDocumentToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
-import { finalizeModels, normalizeDiscoveredEffort, sanitizeModelText } from "./modelDiscovery.ts";
+import {
+  buildModelOptionDescriptor,
+  finalizeModels,
+  normalizeDiscoveredEffort,
+  sanitizeModelText,
+} from "./modelDiscovery.ts";
 import {
   evaluateShellCommandPolicy,
   isTraversalOrAbsoluteGlobPattern,
@@ -234,6 +240,37 @@ const mapVariantsToStudioEfforts = (
   return studioReasoningEfforts.filter((effort) => found.has(effort));
 };
 
+/** Builds `RunnerModelInfo.options` for an OpenCode model (`variant` from raw catalog variants). */
+export const buildOpenCodeModelOptions = (
+  rawVariants: ReadonlyArray<string>,
+  entry: Record<string, unknown>,
+): ReadonlyArray<RunnerModelOptionDescriptor> | undefined => {
+  const options: Array<RunnerModelOptionDescriptor> = [];
+  if (rawVariants.length > 0) {
+    const values = rawVariants.map((variant) => ({ id: variant }));
+    const experimentalDefault =
+      isRecord(entry.experimental) && typeof entry.experimental.defaultVariant === "string"
+        ? entry.experimental.defaultVariant.trim()
+        : null;
+    const rawDefault =
+      typeof entry.defaultVariant === "string" ? entry.defaultVariant.trim() : experimentalDefault;
+    const defaultValue =
+      rawDefault !== null && rawVariants.some((v) => v.toLowerCase() === rawDefault.toLowerCase())
+        ? rawDefault
+        : (rawVariants.find((v) => v.toLowerCase() === "medium") ?? rawVariants[0] ?? null);
+    const variantOpt = buildModelOptionDescriptor({
+      id: "variant",
+      label: "Reasoning",
+      values,
+      defaultValue,
+    });
+    if (variantOpt !== null) {
+      options.push(variantOpt);
+    }
+  }
+  return options.length > 0 ? options : undefined;
+};
+
 /** Maps Studio's `reasoningEffort` to the wire variant name advertised by an OpenCode model. */
 export const resolveOpenCodeVariant = (
   effort: StudioReasoningEffort,
@@ -256,6 +293,35 @@ export const resolveOpenCodeVariant = (
     }
   }
   return undefined;
+};
+
+/**
+ * Resolves a turn's OpenCode `variant` from native `extra.variant` (validated
+ * against the model's advertised variants) with fallback to legacy `reasoningEffort`.
+ */
+export const resolveOpenCodeTurnVariant = (options: {
+  readonly requestedExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly advertisedVariants: ReadonlyArray<string> | undefined;
+}): string | undefined => {
+  const { requestedExtra, requestedEffort, advertisedVariants } = options;
+  const rawNative = requestedExtra?.variant;
+  if (typeof rawNative === "string" && rawNative.trim().length > 0) {
+    if (advertisedVariants === undefined || advertisedVariants.length === 0) {
+      return undefined;
+    }
+    const trimmed = rawNative.trim();
+    const byLower = new Map(advertisedVariants.map((v) => [v.toLowerCase(), v] as const));
+    const exact = byLower.get(trimmed.toLowerCase());
+    if (exact !== undefined) {
+      return exact;
+    }
+    const normalized = normalizeDiscoveredEffort(trimmed);
+    return normalized !== null ? resolveOpenCodeVariant(normalized, advertisedVariants) : undefined;
+  }
+  return requestedEffort !== undefined
+    ? resolveOpenCodeVariant(requestedEffort, advertisedVariants)
+    : undefined;
 };
 
 const readExactModelToken = (raw: unknown): string | null => {
@@ -332,6 +398,7 @@ export const parseOpenCodeProvidersResponse = (payload: unknown): OpenCodeDiscov
         variantsByModel.set(slug, rawVariants);
       }
       const efforts = mapVariantsToStudioEfforts(rawVariants);
+      const modelOptions = buildOpenCodeModelOptions(rawVariants, rawModel);
       const isProviderDefault = providerDefaultModel !== null && modelId === providerDefaultModel;
       if (isProviderDefault && primaryDefaultId === null) {
         primaryDefaultId = slug;
@@ -341,8 +408,9 @@ export const parseOpenCodeProvidersResponse = (payload: unknown): OpenCodeDiscov
         label,
         description: providerLabel,
         ...(isProviderDefault && slug === primaryDefaultId ? { isDefault: true } : {}),
-        supportsEffort: efforts.length > 0,
+        supportsEffort: efforts.length > 0 || rawVariants.length > 0,
         ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
+        ...(modelOptions !== undefined ? { options: modelOptions } : {}),
       });
     }
   }

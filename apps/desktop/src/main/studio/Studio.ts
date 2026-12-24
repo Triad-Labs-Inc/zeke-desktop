@@ -394,6 +394,8 @@ const makeStudio = Effect.gen(function* () {
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
     onStoreError: recordScopeError,
     getProviderSessionPolicy: (provider) => capabilities.getPolicy(provider),
+    getProviderCapability: (provider, scope) =>
+      capabilities.cached(scope).find((cap) => cap.provider === provider),
     ensureRunnerCredentialsSynced: (provider) => capabilities.ensureRunnerSynced(provider),
     isProviderDisconnected: (provider, scope) => capabilities.isDisconnected(provider, scope),
     // `fileOps` is made below, before anything can be asked.

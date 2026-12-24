@@ -1,11 +1,13 @@
 import type {
   RunnerModelInfo,
+  RunnerModelOptionDescriptor,
   StudioActivityItem,
   StudioApprovalKind,
   StudioReasoningEffort,
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
+  isSafeModelOptionToken,
   studioProviderPermissionModes,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
@@ -30,6 +32,7 @@ import {
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import {
+  buildModelOptionDescriptor,
   createProbeTracker,
   finalizeModels,
   type ProbeTracker,
@@ -315,6 +318,50 @@ const parsePiModelRecord = (raw: unknown): PiModelRecord | null => {
   };
 };
 
+const piBaseThinkingLevels: ReadonlyArray<string> = ["off", "minimal", "low", "medium", "high"];
+const knownPiThinkingLevels: ReadonlySet<string> = new Set([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+
+/** Returns the exact ordered Pi wire thinking levels supported by `model`. */
+export const thinkingLevelsForPiModel = (
+  model: Pick<PiModelRecord, "reasoning" | "thinkingLevelMap">,
+): ReadonlyArray<string> => {
+  if (!model.reasoning) {
+    return [];
+  }
+  const map = model.thinkingLevelMap;
+  const levels: Array<string> = [];
+  const seen = new Set<string>();
+  for (const base of piBaseThinkingLevels) {
+    if (map !== null && map[base] === null) {
+      continue;
+    }
+    seen.add(base);
+    levels.push(base);
+  }
+  if (map !== null) {
+    for (const [key, val] of Object.entries(map)) {
+      if (val === null || val === undefined) {
+        continue;
+      }
+      const trimmed = key.trim();
+      const lower = trimmed.toLowerCase();
+      if (isSafeModelOptionToken(trimmed) && !seen.has(lower)) {
+        seen.add(lower);
+        levels.push(trimmed);
+      }
+    }
+  }
+  return levels;
+};
+
 /** Maps a Pi model's `reasoning` + `thinkingLevelMap` onto Studio's 4 reasoning effort levels. */
 export const supportedStudioEffortsForPiModel = (
   model: Pick<PiModelRecord, "reasoning" | "thinkingLevelMap">,
@@ -365,6 +412,33 @@ export const resolvePiThinkingLevel = (
     return null;
   }
   return effort;
+};
+
+/**
+ * Resolves a Pi turn's thinking level from native `extra.thinking_level`
+ * (validated against `model`) with seamless fallback to legacy `reasoningEffort`.
+ */
+export const resolvePiTurnThinkingLevel = (options: {
+  readonly requestedExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly model: Pick<PiModelRecord, "reasoning" | "thinkingLevelMap"> | null;
+}): string | null => {
+  const { requestedExtra, requestedEffort, model } = options;
+  if (model !== null && !model.reasoning) {
+    return null;
+  }
+  const rawNative = requestedExtra?.thinking_level;
+  if (typeof rawNative === "string" && rawNative.trim().length > 0) {
+    const trimmed = rawNative.trim();
+    const lower = trimmed.toLowerCase();
+    if (model !== null) {
+      const supported = thinkingLevelsForPiModel(model);
+      const matched = supported.find((level) => level.toLowerCase() === lower);
+      return matched ?? null;
+    }
+    return knownPiThinkingLevels.has(lower) ? lower : null;
+  }
+  return requestedEffort !== undefined ? resolvePiThinkingLevel(requestedEffort, model) : null;
 };
 
 /**
@@ -420,6 +494,10 @@ export const parsePiDiscoveredInventory = (
   const activeModel =
     isRecord(stateData) && isRecord(stateData.model) ? parsePiModelRecord(stateData.model) : null;
   const activeModelSlug = activeModel !== null ? `${activeModel.provider}/${activeModel.id}` : null;
+  const activeThinkingLevel =
+    isRecord(stateData) && typeof stateData.thinkingLevel === "string"
+      ? stateData.thinkingLevel.trim()
+      : null;
 
   const rawModels: Array<PiModelRecord> = [];
   const parsed: Array<RunnerModelInfo> = [];
@@ -434,14 +512,34 @@ export const parsePiDiscoveredInventory = (
       continue;
     }
     const efforts = supportedStudioEffortsForPiModel(model);
-    const supportsEffort = efforts.length > 0;
+    const thinkingLevels = thinkingLevelsForPiModel(model);
+    const supportsEffort = efforts.length > 0 || thinkingLevels.length > 0;
+    const defaultThinkingLevel =
+      activeModelSlug !== null &&
+      id === activeModelSlug &&
+      activeThinkingLevel !== null &&
+      thinkingLevels.some((l) => l.toLowerCase() === activeThinkingLevel.toLowerCase())
+        ? activeThinkingLevel
+        : thinkingLevels.includes("medium")
+          ? "medium"
+          : (thinkingLevels[0] ?? null);
+    const thinkingOption: RunnerModelOptionDescriptor | null =
+      thinkingLevels.length > 0
+        ? buildModelOptionDescriptor({
+            id: "thinking_level",
+            label: "Thinking Level",
+            values: thinkingLevels.map((level) => ({ id: level })),
+            defaultValue: defaultThinkingLevel,
+          })
+        : null;
     parsed.push({
       id,
       label: model.name ?? id.slice(0, 200),
       description: model.provider,
       ...(activeModelSlug !== null && id === activeModelSlug ? { isDefault: true } : {}),
       supportsEffort,
-      ...(supportsEffort ? { supportedEfforts: efforts } : {}),
+      ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
+      ...(thinkingOption !== null ? { options: [thinkingOption] } : {}),
     });
   }
 

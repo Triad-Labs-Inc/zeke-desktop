@@ -9,11 +9,19 @@ import type {
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
+  classifyStudioModelOptions,
+  type ClassifiedStudioModelOptions,
   defaultProviderInstanceId,
+  findOptionValueForLegacyEffort,
+  formatStudioModelOptionValueLabel,
+  isSafeModelOptionToken,
   isStudioPermissionMode,
   isStudioReasoningEffort,
+  sanitizeRunTargetExtraOptions,
+  type StudioModelOptionDescriptor,
   studioProviderPermissionModes,
   studioProviders,
+  studioReasoningEffortFromOptionValue,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
 
@@ -39,6 +47,7 @@ export interface StudioModelChoice {
   readonly overflow: boolean;
   readonly supportsEffort: boolean;
   readonly supportedEfforts: ReadonlyArray<StudioReasoningEffort>;
+  readonly options?: ReadonlyArray<StudioModelOptionDescriptor>;
 }
 
 const allStudioEfforts: ReadonlyArray<StudioReasoningEffort> = [...studioReasoningEfforts];
@@ -297,6 +306,7 @@ const toModelChoice = (cap: RunnerProviderCapability, info: RunnerModelInfo): St
     overflow: info.overflow === true,
     supportsEffort,
     supportedEfforts: supportsEffort ? supportedEfforts : [],
+    ...(info.options !== undefined && info.options.length > 0 ? { options: info.options } : {}),
   };
 };
 
@@ -376,10 +386,207 @@ export const isProviderLiveReady = (
   return cap?.status === "ready" && cap.modelInfos !== undefined && cap.modelInfos.length > 0;
 };
 
+/**
+ * Returns the option descriptors for a model choice, synthesizing a legacy
+ * `reasoningEffort` descriptor when only `supportedEfforts` is present (e.g.
+ * static fallback catalog or older disk cache).
+ */
+export const modelOptionsForChoice = (
+  choice: StudioModelChoice | undefined,
+): ReadonlyArray<StudioModelOptionDescriptor> => {
+  if (choice === undefined) {
+    return [];
+  }
+  if (choice.options !== undefined && choice.options.length > 0) {
+    return choice.options;
+  }
+  if (!choice.supportsEffort || choice.supportedEfforts.length === 0) {
+    return [];
+  }
+  return [
+    {
+      id: "reasoningEffort",
+      label: "Reasoning",
+      values: choice.supportedEfforts.map((effort) => ({
+        id: effort,
+        label: formatStudioModelOptionValueLabel(effort),
+      })),
+      default: choice.supportedEfforts.includes("medium")
+        ? "medium"
+        : (choice.supportedEfforts[0] ?? null),
+    },
+  ];
+};
+
+/** Classifies a model choice's options into primary thinking, conditional fast-mode, and secondary knobs. */
+export const classifyModelChoiceOptions = (
+  choice: StudioModelChoice | undefined,
+): ClassifiedStudioModelOptions => classifyStudioModelOptions(modelOptionsForChoice(choice));
+
+/** Per-`(provider, model)` sticky option selections (`modelKey -> { optionId: valueId }`). */
+export type StickyModelOptionsMap = Readonly<Record<string, Readonly<Record<string, string>>>>;
+
+export interface ResolvedModelOptions {
+  readonly extra: Readonly<Record<string, string>> | undefined;
+  readonly reasoningEffort: StudioReasoningEffort | undefined;
+}
+
+const clampEffortDownToSupported = (
+  requested: StudioReasoningEffort,
+  supported: ReadonlyArray<StudioReasoningEffort>,
+): StudioReasoningEffort | undefined => {
+  if (supported.length === 0) {
+    return undefined;
+  }
+  if (supported.includes(requested)) {
+    return requested;
+  }
+  const reqIdx = studioReasoningEfforts.indexOf(requested);
+  let bestLower: StudioReasoningEffort | undefined;
+  for (const level of studioReasoningEfforts) {
+    if (supported.includes(level) && studioReasoningEfforts.indexOf(level) <= reqIdx) {
+      bestLower = level;
+    }
+  }
+  return bestLower ?? supported[0];
+};
+
+const matchDeclaredOptionValue = (
+  descriptor: StudioModelOptionDescriptor,
+  candidate: unknown,
+): string | undefined => {
+  if (typeof candidate !== "string") {
+    return undefined;
+  }
+  const trimmed = candidate.trim();
+  if (trimmed.length === 0) {
+    return undefined;
+  }
+  return (
+    descriptor.values.find((v) => v.id === trimmed)?.id ??
+    descriptor.values.find((v) => v.id.toLowerCase() === trimmed.toLowerCase())?.id
+  );
+};
+
+/**
+ * Resolves the effective `RunTarget.options.extra` and legacy synced
+ * `reasoningEffort` for a model choice from explicit overrides, sticky
+ * per-`(provider, model)` options, legacy sticky efforts, and option defaults.
+ *
+ * Strictly filters against the model's declared option descriptors so options
+ * like `service_tier: "fast"` never bleed from one model onto another that does
+ * not advertise them.
+ */
+export const resolveEffectiveModelOptions = (args: {
+  readonly choice: StudioModelChoice | undefined;
+  readonly stickyOptions?: StickyModelOptionsMap | undefined;
+  readonly stickyEfforts?: Readonly<Record<string, StudioReasoningEffort>> | undefined;
+  readonly explicitExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly explicitReasoningEffort?: StudioReasoningEffort | undefined;
+}): ResolvedModelOptions => {
+  const { choice, stickyOptions, stickyEfforts, explicitExtra, explicitReasoningEffort } = args;
+  if (choice === undefined) {
+    return { extra: undefined, reasoningEffort: undefined };
+  }
+  const descriptors = modelOptionsForChoice(choice);
+  if (descriptors.length === 0) {
+    return { extra: undefined, reasoningEffort: undefined };
+  }
+  const classified = classifyStudioModelOptions(descriptors);
+  const key = studioModelKey(choice.provider, choice.model);
+  const saved = stickyOptions?.[key];
+  const legacyStickyEffort = stickyEfforts?.[key];
+
+  const resolvedExtra: Record<string, string> = {};
+  for (const descriptor of descriptors) {
+    const isThinking = classified.thinking?.id === descriptor.id;
+    let picked = matchDeclaredOptionValue(descriptor, explicitExtra?.[descriptor.id]);
+    if (picked === undefined && isThinking) {
+      const explicitFallback = explicitExtra?.reasoningEffort;
+      if (isStudioReasoningEffort(explicitFallback)) {
+        picked = findOptionValueForLegacyEffort(descriptor, explicitFallback);
+      }
+    }
+    if (picked === undefined && isThinking && explicitReasoningEffort !== undefined) {
+      picked = findOptionValueForLegacyEffort(descriptor, explicitReasoningEffort);
+    }
+    if (picked === undefined) {
+      picked = matchDeclaredOptionValue(descriptor, saved?.[descriptor.id]);
+    }
+    if (picked === undefined && isThinking) {
+      const savedFallback = saved?.reasoningEffort;
+      if (isStudioReasoningEffort(savedFallback)) {
+        picked = findOptionValueForLegacyEffort(descriptor, savedFallback);
+      }
+    }
+    if (picked === undefined && isThinking && legacyStickyEffort !== undefined) {
+      picked = findOptionValueForLegacyEffort(descriptor, legacyStickyEffort);
+    }
+    if (picked === undefined) {
+      picked =
+        matchDeclaredOptionValue(descriptor, descriptor.default) ??
+        descriptor.values[0]?.id ??
+        undefined;
+    }
+    if (picked !== undefined) {
+      resolvedExtra[descriptor.id] = picked;
+    }
+  }
+
+  let reasoningEffort: StudioReasoningEffort | undefined;
+  if (classified.thinking !== null) {
+    const thinkingVal = resolvedExtra[classified.thinking.id];
+    if (thinkingVal !== undefined) {
+      const projected = studioReasoningEffortFromOptionValue(thinkingVal);
+      if (projected !== undefined) {
+        reasoningEffort =
+          choice.supportsEffort && choice.supportedEfforts.length > 0
+            ? clampEffortDownToSupported(projected, choice.supportedEfforts)
+            : projected;
+      }
+    }
+  } else {
+    reasoningEffort = resolveEffortForModel(choice, explicitReasoningEffort ?? legacyStickyEffort);
+  }
+
+  return {
+    extra: Object.keys(resolvedExtra).length > 0 ? resolvedExtra : undefined,
+    reasoningEffort,
+  };
+};
+
+/** Pure immutable update of one sticky option value for `(provider, model)`. */
+export const updateStickyModelOption = (
+  current: StickyModelOptionsMap,
+  provider: StudioProvider,
+  model: string,
+  optionId: string,
+  valueId: string,
+): StickyModelOptionsMap => {
+  if (
+    model.trim().length === 0 ||
+    !isSafeModelOptionToken(optionId) ||
+    !isSafeModelOptionToken(valueId)
+  ) {
+    return current;
+  }
+  const key = studioModelKey(provider, model);
+  const existing = current[key] ?? {};
+  const nextEntry = sanitizeRunTargetExtraOptions({ ...existing, [optionId]: valueId });
+  if (nextEntry === undefined) {
+    return current;
+  }
+  return {
+    ...current,
+    [key]: nextEntry,
+  };
+};
+
 export interface StudioModelSelection {
   readonly provider: StudioProvider;
   readonly model: string;
   readonly reasoningEffort: StudioReasoningEffort | undefined;
+  readonly extra?: Readonly<Record<string, string>> | undefined;
 }
 
 /**
@@ -395,11 +602,40 @@ export const reconcileModelSelection = (args: {
   readonly userPickedModel: boolean;
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly stickyEfforts?: Readonly<Record<string, StudioReasoningEffort>>;
+  readonly stickyOptions?: StickyModelOptionsMap;
 }): StudioModelSelection => {
-  const { current, userPickedModel, capabilities, stickyEfforts } = args;
+  const { current, userPickedModel, capabilities, stickyEfforts, stickyOptions } = args;
   if (capabilities.length === 0) {
     return current;
   }
+
+  const shouldResolveExtra = current.extra !== undefined || stickyOptions !== undefined;
+  const finish = (
+    choice: StudioModelChoice,
+    preferredEffort: StudioReasoningEffort | undefined,
+    explicitExtra: Readonly<Record<string, string>> | undefined,
+  ): StudioModelSelection => {
+    if (!shouldResolveExtra) {
+      return {
+        provider: choice.provider,
+        model: choice.model,
+        reasoningEffort: resolveEffortForModel(choice, preferredEffort),
+      };
+    }
+    const resolved = resolveEffectiveModelOptions({
+      choice,
+      stickyOptions,
+      stickyEfforts,
+      explicitExtra,
+      explicitReasoningEffort: preferredEffort,
+    });
+    return {
+      provider: choice.provider,
+      model: choice.model,
+      reasoningEffort: resolved.reasoningEffort,
+      ...(resolved.extra !== undefined ? { extra: resolved.extra } : {}),
+    };
+  };
 
   const currentCap = capabilities.find((c) => c.provider === current.provider);
   const currentChoices = modelsForProvider(current.provider, capabilities);
@@ -407,11 +643,7 @@ export const reconcileModelSelection = (args: {
 
   if (userPickedModel) {
     if (currentChoice !== undefined) {
-      return {
-        provider: current.provider,
-        model: currentChoice.model,
-        reasoningEffort: resolveEffortForModel(currentChoice, current.reasoningEffort),
-      };
+      return finish(currentChoice, current.reasoningEffort, current.extra);
     }
     if (currentCap?.status === "ready") {
       const chosen = pickDefaultModelChoice(currentChoices);
@@ -420,11 +652,7 @@ export const reconcileModelSelection = (args: {
           stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
           current.reasoningEffort ??
           "medium";
-        return {
-          provider: current.provider,
-          model: chosen.model,
-          reasoningEffort: resolveEffortForModel(chosen, preferred),
-        };
+        return finish(chosen, preferred, undefined);
       }
     }
     return current;
@@ -438,11 +666,7 @@ export const reconcileModelSelection = (args: {
         stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
         current.reasoningEffort ??
         "medium";
-      return {
-        provider: current.provider,
-        model: chosen.model,
-        reasoningEffort: resolveEffortForModel(chosen, preferred),
-      };
+      return finish(chosen, preferred, chosen.model === current.model ? current.extra : undefined);
     }
   }
 
@@ -456,11 +680,7 @@ export const reconcileModelSelection = (args: {
         stickyEfforts?.[studioModelKey(readyCap.provider, chosen.model)] ??
         current.reasoningEffort ??
         "medium";
-      return {
-        provider: readyCap.provider,
-        model: chosen.model,
-        reasoningEffort: resolveEffortForModel(chosen, preferred),
-      };
+      return finish(chosen, preferred, undefined);
     }
   }
 
@@ -471,20 +691,26 @@ export const buildRunTarget = (
   selection: StudioModelSelection,
   permissionMode: StudioPermissionMode,
   capabilities: ReadonlyArray<RunnerProviderCapability> = [],
-): RunTarget => ({
-  providerInstanceId: providerInstanceIdFor(selection.provider, capabilities),
-  provider: selection.provider,
-  model: selection.model,
-  options: {
-    permissionMode,
-    ...(selection.reasoningEffort !== undefined
-      ? { reasoningEffort: selection.reasoningEffort }
-      : {}),
-  },
-});
+): RunTarget => {
+  const safeExtra = sanitizeRunTargetExtraOptions(selection.extra);
+  return {
+    providerInstanceId: providerInstanceIdFor(selection.provider, capabilities),
+    provider: selection.provider,
+    model: selection.model,
+    options: {
+      permissionMode,
+      ...(selection.reasoningEffort !== undefined
+        ? { reasoningEffort: selection.reasoningEffort }
+        : {}),
+      ...(safeExtra !== undefined ? { extra: safeExtra } : {}),
+    },
+  };
+};
 
 const favoritesStoragePrefix = "zeke.studio.favorites.v1";
 const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
+const stickyModelOptionsStoragePrefix = "zeke.studio.stickyModelOptions.v1";
+const maxStickyModelOptionEntries = 256;
 // Versioned separately from `.v1` so legacy composer `full_access` defaults
 // cannot be resurrected by a thread-only confirmation after upgrade.
 const legacyDefaultPermissionModeStoragePrefix = "zeke.studio.defaultPermissionMode.v1";
@@ -615,6 +841,74 @@ export const writeStickyEfforts = (
       }
     }
     storage.setItem(scopedStorageKey(stickyEffortStoragePrefix, scope), JSON.stringify(sanitized));
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+};
+
+export const readStickyModelOptions = (scope: StudioScope | null = null): StickyModelOptionsMap => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return {};
+  }
+  try {
+    const raw = storage.getItem(scopedStorageKey(stickyModelOptionsStoragePrefix, scope));
+    if (raw === null) {
+      return {};
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, Readonly<Record<string, string>>> = {};
+    let count = 0;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (count >= maxStickyModelOptionEntries) {
+        break;
+      }
+      if (parseStudioModelValue(key) === null) {
+        continue;
+      }
+      const safe = sanitizeRunTargetExtraOptions(value);
+      if (safe !== undefined) {
+        result[key] = safe;
+        count += 1;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+};
+
+export const writeStickyModelOptions = (
+  optionsByModel: StickyModelOptionsMap,
+  scope: StudioScope | null = null,
+): void => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return;
+  }
+  try {
+    const sanitized: Record<string, Readonly<Record<string, string>>> = {};
+    let count = 0;
+    for (const [key, value] of Object.entries(optionsByModel)) {
+      if (count >= maxStickyModelOptionEntries) {
+        break;
+      }
+      if (parseStudioModelValue(key) === null) {
+        continue;
+      }
+      const safe = sanitizeRunTargetExtraOptions(value);
+      if (safe !== undefined) {
+        sanitized[key] = safe;
+        count += 1;
+      }
+    }
+    storage.setItem(
+      scopedStorageKey(stickyModelOptionsStoragePrefix, scope),
+      JSON.stringify(sanitized),
+    );
   } catch {
     // Ignore storage quota errors in restricted environments.
   }

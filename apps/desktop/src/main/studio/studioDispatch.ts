@@ -1,5 +1,6 @@
 import {
   isTerminalRunStatus,
+  type RunnerProviderCapability,
   sameStudioScope,
   type StudioApproval,
   type StudioBoardAsk,
@@ -32,6 +33,7 @@ import {
 } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import type { StudioAutoCodebases } from "./studioAutoCodebases.ts";
+import { canAllowFakeAdapterInProcess, sanitizeRunTarget } from "./studioCapabilitySanitize.ts";
 import {
   canonicalizeCodebaseFolder,
   codebaseRunNote,
@@ -97,6 +99,10 @@ export interface StudioDispatchDeps {
     effect: Effect.Effect<A, E>,
   ) => Effect.Effect<A, E>;
   readonly getProviderSessionPolicy?: (provider: StudioProvider) => ProviderSessionPolicy;
+  readonly getProviderCapability?: (
+    provider: StudioProvider,
+    scope: StudioScope,
+  ) => RunnerProviderCapability | undefined;
   readonly ensureRunnerCredentialsSynced?: (provider: StudioProvider) => Effect.Effect<void>;
   readonly isProviderDisconnected?: (provider: StudioProvider, scope: StudioScope) => boolean;
   /** Serializes `git worktree add/remove` per repository; shared with chat deletion. */
@@ -957,14 +963,35 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           .pipe(Effect.orElseSucceed(() => undefined));
       }
 
-      // Never widen permissions during a cross-provider handoff (authoritative Main enforcement).
-      const requestedPermissionMode = request.target.options.permissionMode;
-      const effectiveTarget = yield* computeAdmissionEffectiveTarget({
+      // Sanitize caller-supplied `options.extra` before idempotency hashing and dispatch,
+      // and never widen permissions during a cross-provider handoff (authoritative Main enforcement).
+      const providerCap = deps.getProviderCapability?.(request.target.provider, scope);
+      const isFakeTestDriver =
+        canAllowFakeAdapterInProcess() &&
+        (providerCap?.driverKind === "fake" ||
+          (providerCap === undefined &&
+            typeof request.target.options.extra?.fakeScenario === "string"));
+      const sanitizedRequestTarget = sanitizeRunTarget(request.target, {
+        preserveFakeAdapterTestKeys: isFakeTestDriver,
+      });
+      const requestedPermissionMode = sanitizedRequestTarget.options.permissionMode;
+      const admittedTarget = yield* computeAdmissionEffectiveTarget({
         store,
         scope,
         chatId: request.chatId,
         clientRequestId: request.clientRequestId,
-        target: request.target,
+        target: sanitizedRequestTarget,
+      });
+      // Enforce per-model option allowlist in Main once a live probe (`detail !== null`)
+      // has verified this runner's descriptors; disk-seeded caches still undergo structural
+      // sanitization here and live option validation in the runner adapter.
+      const modelInfo =
+        providerCap?.detail !== null
+          ? providerCap?.modelInfos?.find((entry) => entry.id === admittedTarget.model)
+          : undefined;
+      const effectiveTarget = sanitizeRunTarget(admittedTarget, {
+        ...(modelInfo !== undefined ? { modelInfo } : {}),
+        preserveFakeAdapterTestKeys: isFakeTestDriver,
       });
 
       const startedAnswer = yield* runStoreAnswer(
@@ -975,7 +1002,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           ...(validatedAttachments !== undefined ? { attachments: validatedAttachments } : {}),
           ...(board !== undefined ? { board } : {}),
           target: effectiveTarget,
-          requestTarget: request.target,
+          requestTarget: sanitizedRequestTarget,
           origin: extra?.origin ?? "studio",
           ...(extra?.recoveryOfRunId !== undefined
             ? { recoveryOfRunId: extra.recoveryOfRunId }

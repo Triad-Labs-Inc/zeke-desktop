@@ -4,8 +4,19 @@ import {
   query as defaultClaudeQuery,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { RunnerModelInfo, StudioReasoningEffort } from "@zeke/shared";
-import { isStudioReasoningEffort, studioReasoningEfforts } from "@zeke/shared/studioState";
+import type {
+  RunnerModelInfo,
+  RunnerModelOptionDescriptor,
+  RunnerModelOptionValue,
+  StudioReasoningEffort,
+} from "@zeke/shared";
+import {
+  formatStudioModelOptionValueLabel,
+  isSafeModelOptionToken,
+  runnerModelOptionLimits,
+  studioReasoningEffortFromOptionValue,
+  studioReasoningEfforts,
+} from "@zeke/shared/studioState";
 import { type ChildProcessByStdio, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import type { Readable, Writable } from "node:stream";
@@ -264,16 +275,8 @@ export const sanitizeModelText = (raw: unknown, maxLength: number): string | nul
 
 export const maxEffortWireAliases: ReadonlyArray<string> = ["xhigh", "extra_high", "extra-high"];
 
-export const normalizeDiscoveredEffort = (raw: string): StudioReasoningEffort | null => {
-  const normalized = raw.trim().toLowerCase();
-  if (isStudioReasoningEffort(normalized)) {
-    return normalized;
-  }
-  if (maxEffortWireAliases.includes(normalized)) {
-    return "max";
-  }
-  return null;
-};
+export const normalizeDiscoveredEffort = (raw: string): StudioReasoningEffort | null =>
+  studioReasoningEffortFromOptionValue(raw) ?? null;
 
 const extractRawEffortStrings = (raw: unknown): ReadonlyArray<string> | undefined => {
   if (!Array.isArray(raw)) {
@@ -342,6 +345,167 @@ export const finalizeModels = (
   return deduped;
 };
 
+/**
+ * Builds a bounded `RunnerModelOptionDescriptor` from raw wire value items
+ * (preserving exact order and wire IDs, with human-formatted labels).
+ */
+export const buildModelOptionDescriptor = (input: {
+  readonly id: string;
+  readonly label: string;
+  readonly values: ReadonlyArray<{ readonly id: string; readonly label?: string | null }>;
+  readonly defaultValue?: string | null;
+}): RunnerModelOptionDescriptor | null => {
+  const safeId = sanitizeModelText(input.id, runnerModelOptionLimits.maxIdLength);
+  if (safeId === null || !isSafeModelOptionToken(safeId)) {
+    return null;
+  }
+  const safeLabel =
+    sanitizeModelText(input.label, runnerModelOptionLimits.maxLabelLength) ??
+    formatStudioModelOptionValueLabel(safeId);
+  const values: Array<RunnerModelOptionValue> = [];
+  const seen = new Set<string>();
+  for (const raw of input.values) {
+    if (values.length >= runnerModelOptionLimits.maxValuesPerOption) {
+      break;
+    }
+    const valueId = sanitizeModelText(raw.id, runnerModelOptionLimits.maxIdLength);
+    if (valueId === null || !isSafeModelOptionToken(valueId) || seen.has(valueId)) {
+      continue;
+    }
+    seen.add(valueId);
+    const label =
+      sanitizeModelText(raw.label, runnerModelOptionLimits.maxLabelLength) ??
+      formatStudioModelOptionValueLabel(valueId);
+    values.push({ id: valueId, label });
+  }
+  if (values.length === 0) {
+    return null;
+  }
+  const rawDefault =
+    typeof input.defaultValue === "string"
+      ? sanitizeModelText(input.defaultValue, runnerModelOptionLimits.maxIdLength)
+      : null;
+  const matchedDefault =
+    rawDefault !== null
+      ? (values.find((v) => v.id === rawDefault)?.id ??
+        values.find((v) => v.id.toLowerCase() === rawDefault.toLowerCase())?.id ??
+        null)
+      : null;
+  return {
+    id: safeId,
+    label: safeLabel,
+    values,
+    default: matchedDefault,
+  };
+};
+
+/**
+ * Appends any additional harness-declared option descriptors (e.g. from future
+ * CLI/SDK metadata) without duplicating already-emitted IDs or exceeding caps.
+ */
+export const appendDeclaredModelOptions = (
+  target: Array<RunnerModelOptionDescriptor>,
+  rawOptions: unknown,
+): void => {
+  if (!Array.isArray(rawOptions)) {
+    return;
+  }
+  const seen = new Set(target.map((opt) => opt.id));
+  for (const raw of rawOptions) {
+    if (target.length >= runnerModelOptionLimits.maxOptionsPerModel) {
+      break;
+    }
+    if (!isRecord(raw) || typeof raw.id !== "string" || !Array.isArray(raw.values)) {
+      continue;
+    }
+    const rawValues: Array<{ readonly id: string; readonly label?: string | null }> = [];
+    for (const val of raw.values) {
+      if (typeof val === "string") {
+        rawValues.push({ id: val });
+      } else if (isRecord(val)) {
+        const valId =
+          typeof val.id === "string" ? val.id : typeof val.value === "string" ? val.value : null;
+        if (valId !== null) {
+          const valLabel =
+            typeof val.label === "string"
+              ? val.label
+              : typeof val.name === "string"
+                ? val.name
+                : null;
+          rawValues.push({ id: valId, label: valLabel });
+        }
+      }
+    }
+    const descriptor = buildModelOptionDescriptor({
+      id: raw.id,
+      label: typeof raw.label === "string" ? raw.label : raw.id,
+      values: rawValues,
+      defaultValue: typeof raw.default === "string" ? raw.default : null,
+    });
+    if (descriptor !== null && !seen.has(descriptor.id)) {
+      seen.add(descriptor.id);
+      target.push(descriptor);
+    }
+  }
+};
+
+const fastTierValueDescriptor = (
+  id: "service_tier" | "fast_mode",
+  defaultFast: boolean,
+): RunnerModelOptionDescriptor => ({
+  id,
+  label: "Speed",
+  values: [
+    { id: "standard", label: "Standard" },
+    { id: "fast", label: "Fast" },
+  ],
+  default: defaultFast ? "fast" : "standard",
+});
+
+const defaultEffortIdFromValues = (
+  rawDefault: unknown,
+  values: ReadonlyArray<{ readonly id: string }>,
+): string | null => {
+  if (typeof rawDefault === "string") {
+    const cleaned = rawDefault.trim().toLowerCase();
+    const matched = values.find((v) => v.id.toLowerCase() === cleaned);
+    if (matched !== undefined) {
+      return matched.id;
+    }
+  }
+  const medium = values.find((v) => v.id.toLowerCase() === "medium");
+  return medium?.id ?? values[0]?.id ?? null;
+};
+
+/** Extracts Codex's fast-tier wire ID (`"priority"` or `"fast"`) only when the model advertises one. */
+const extractCodexFastServiceTierWire = (entry: Record<string, unknown>): string | null => {
+  if (Array.isArray(entry.serviceTiers)) {
+    for (const tier of entry.serviceTiers) {
+      if (!isRecord(tier) || typeof tier.id !== "string") {
+        continue;
+      }
+      const trimmed = tier.id.trim();
+      const lower = trimmed.toLowerCase();
+      if ((lower === "priority" || lower === "fast") && isSafeModelOptionToken(trimmed)) {
+        return trimmed;
+      }
+    }
+  }
+  if (Array.isArray(entry.additionalSpeedTiers)) {
+    for (const tier of entry.additionalSpeedTiers) {
+      if (typeof tier !== "string") {
+        continue;
+      }
+      const trimmed = tier.trim();
+      const lower = trimmed.toLowerCase();
+      if ((lower === "fast" || lower === "priority") && isSafeModelOptionToken(trimmed)) {
+        return trimmed;
+      }
+    }
+  }
+  return null;
+};
+
 /** Parses the `models` of the Claude Agent SDK's `initializationResult()`. */
 export const parseClaudeInitModels = (raw: unknown): ReadonlyArray<RunnerModelInfo> => {
   const list = Array.isArray(raw)
@@ -389,15 +553,39 @@ export const parseClaudeInitModels = (raw: unknown): ReadonlyArray<RunnerModelIn
     }
     const label = sanitizeModelText(entry.displayName, 200) ?? id;
     const description = sanitizeModelText(entry.description, 300);
-    const efforts = parseSupportedEfforts(entry.supportedEffortLevels);
+    const rawEfforts = extractRawEffortStrings(entry.supportedEffortLevels);
+    const efforts = normalizeRawEffortStrings(rawEfforts);
     const supportsEffort =
       typeof entry.supportsEffort === "boolean"
-        ? entry.supportsEffort && (efforts === undefined || efforts.length > 0)
-        : efforts !== undefined
-          ? efforts.length > 0
-          : false;
+        ? entry.supportsEffort &&
+          ((efforts === undefined && rawEfforts === undefined) ||
+            (efforts !== undefined && efforts.length > 0) ||
+            (rawEfforts !== undefined && rawEfforts.length > 0))
+        : (efforts !== undefined && efforts.length > 0) ||
+          (rawEfforts !== undefined && rawEfforts.length > 0);
     const isDefault =
       (defaultResolvedId !== null && id === defaultResolvedId) || value === "default";
+
+    const options: Array<RunnerModelOptionDescriptor> = [];
+    if (supportsEffort && rawEfforts !== undefined && rawEfforts.length > 0) {
+      const effortValues = rawEfforts.map((level) => ({ id: level }));
+      const effortOption = buildModelOptionDescriptor({
+        id: "effort",
+        label: "Effort",
+        values: effortValues,
+        defaultValue: defaultEffortIdFromValues(
+          entry.defaultEffortLevel ?? entry.defaultEffort,
+          effortValues,
+        ),
+      });
+      if (effortOption !== null) {
+        options.push(effortOption);
+      }
+    }
+    if (entry.supportsFastMode === true) {
+      options.push(fastTierValueDescriptor("fast_mode", false));
+    }
+    appendDeclaredModelOptions(options, entry.options);
 
     parsed.push({
       id,
@@ -407,6 +595,7 @@ export const parseClaudeInitModels = (raw: unknown): ReadonlyArray<RunnerModelIn
       ...(entry.overflow === true ? { overflow: true } : {}),
       supportsEffort,
       ...(supportsEffort && efforts !== undefined ? { supportedEfforts: efforts } : {}),
+      ...(options.length > 0 ? { options } : {}),
     });
   }
 
@@ -416,9 +605,10 @@ export const parseClaudeInitModels = (raw: unknown): ReadonlyArray<RunnerModelIn
 export interface CodexModelCatalog {
   readonly models: ReadonlyArray<RunnerModelInfo>;
   readonly rawWireEffortsByModel: ReadonlyMap<string, ReadonlyArray<string>>;
+  readonly fastServiceTierWireByModel: ReadonlyMap<string, string>;
 }
 
-/** Parses `model/list` JSON-RPC results from `codex app-server`, preserving raw wire effort names. */
+/** Parses `model/list` JSON-RPC results from `codex app-server`, preserving raw wire effort names and speed tiers. */
 export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog => {
   const list = Array.isArray(rawResult)
     ? rawResult
@@ -428,11 +618,16 @@ export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog =>
         ? rawResult.models
         : null;
   if (list === null) {
-    return { models: [], rawWireEffortsByModel: new Map() };
+    return {
+      models: [],
+      rawWireEffortsByModel: new Map(),
+      fastServiceTierWireByModel: new Map(),
+    };
   }
 
   const parsed: Array<RunnerModelInfo> = [];
   const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+  const fastServiceTierWireByModel = new Map<string, string>();
   for (const entry of list) {
     if (!isRecord(entry) || entry.hidden === true) {
       continue;
@@ -448,7 +643,44 @@ export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog =>
       rawWireEffortsByModel.set(id, rawEfforts);
     }
     const efforts = normalizeRawEffortStrings(rawEfforts);
-    const supportsEffort = efforts !== undefined ? efforts.length > 0 : true;
+    const supportsEffort =
+      rawEfforts !== undefined
+        ? rawEfforts.length > 0
+        : efforts !== undefined
+          ? efforts.length > 0
+          : true;
+
+    const options: Array<RunnerModelOptionDescriptor> = [];
+    if (rawEfforts !== undefined && rawEfforts.length > 0) {
+      const effortValues = rawEfforts.map((level) => ({ id: level }));
+      const reasoningOption = buildModelOptionDescriptor({
+        id: "reasoning_effort",
+        label: "Reasoning",
+        values: effortValues,
+        defaultValue: defaultEffortIdFromValues(entry.defaultReasoningEffort, effortValues),
+      });
+      if (reasoningOption !== null) {
+        options.push(reasoningOption);
+      }
+    }
+
+    const fastTierWire = extractCodexFastServiceTierWire(entry);
+    if (fastTierWire !== null) {
+      if (!fastServiceTierWireByModel.has(id)) {
+        fastServiceTierWireByModel.set(id, fastTierWire);
+      }
+      const rawDefaultTier =
+        typeof entry.defaultServiceTier === "string"
+          ? entry.defaultServiceTier.trim().toLowerCase()
+          : "";
+      const defaultFast =
+        rawDefaultTier === "fast" ||
+        rawDefaultTier === "priority" ||
+        rawDefaultTier === fastTierWire.toLowerCase();
+      options.push(fastTierValueDescriptor("service_tier", defaultFast));
+    }
+    appendDeclaredModelOptions(options, entry.options);
+
     parsed.push({
       id,
       label,
@@ -456,12 +688,14 @@ export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog =>
       ...(entry.isDefault === true ? { isDefault: true } : {}),
       supportsEffort,
       ...(supportsEffort && efforts !== undefined ? { supportedEfforts: efforts } : {}),
+      ...(options.length > 0 ? { options } : {}),
     });
   }
 
   return {
     models: finalizeModels(parsed),
     rawWireEffortsByModel,
+    fastServiceTierWireByModel,
   };
 };
 
@@ -628,6 +862,7 @@ export const readCodexModelCatalog = async (
 ): Promise<CodexModelCatalog | null> => {
   const allModels: Array<RunnerModelInfo> = [];
   const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+  const fastServiceTierWireByModel = new Map<string, string>();
   let cursor: string | undefined;
 
   for (let page = 0; page < maxCodexModelListPages; page += 1) {
@@ -643,6 +878,11 @@ export const readCodexModelCatalog = async (
         rawWireEffortsByModel.set(modelId, efforts);
       }
     }
+    for (const [modelId, tier] of catalog.fastServiceTierWireByModel) {
+      if (!fastServiceTierWireByModel.has(modelId)) {
+        fastServiceTierWireByModel.set(modelId, tier);
+      }
+    }
     const nextCursor =
       isRecord(listResp) &&
       typeof listResp.nextCursor === "string" &&
@@ -656,5 +896,7 @@ export const readCodexModelCatalog = async (
   }
 
   const finalized = finalizeModels(allModels);
-  return finalized.length > 0 ? { models: finalized, rawWireEffortsByModel } : null;
+  return finalized.length > 0
+    ? { models: finalized, rawWireEffortsByModel, fastServiceTierWireByModel }
+    : null;
 };

@@ -1350,6 +1350,17 @@ export {
   studioCodebaseSetupCommandMaxLength,
   transitionRunStatus,
   upsertStudioActivity,
+  type StudioModelOptionValue,
+  type StudioModelOptionDescriptor,
+  type ClassifiedStudioModelOptions,
+  studioPrimaryThinkingOptionIds,
+  studioFastModeOptionIds,
+  isSafeModelOptionToken,
+  sanitizeRunTargetExtraOptions,
+  formatStudioModelOptionValueLabel,
+  classifyStudioModelOptions,
+  studioReasoningEffortFromOptionValue,
+  findOptionValueForLegacyEffort,
 } from "./studioState.ts";
 export {
   RunTarget,

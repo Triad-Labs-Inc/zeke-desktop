@@ -1,5 +1,7 @@
 import {
   AccountId,
+  isSafeModelOptionToken,
+  runnerModelOptionLimits,
   type RunnerProviderCapability,
   RunTarget,
   type StudioApproval,
@@ -87,6 +89,7 @@ import {
 } from "../../studioIpc.ts";
 import { Studio } from "./Studio.ts";
 import { ExpectedScope, SafeStudioFileId } from "./studioCallParts.ts";
+import { isFakeAdapterTestExtraKey } from "./studioCapabilitySanitize.ts";
 import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 
 /**
@@ -134,10 +137,32 @@ const SafeStudioCodebaseId = StudioCodebaseId.pipe(
   ),
 );
 
+const isSafeRunTargetExtra = (extra: Readonly<Record<string, unknown>>): boolean => {
+  const entries = Object.entries(extra);
+  if (entries.length > runnerModelOptionLimits.maxOptionsPerModel) {
+    return false;
+  }
+  return entries.every(
+    ([key, value]) =>
+      !isFakeAdapterTestExtraKey(key) &&
+      isSafeModelOptionToken(key) &&
+      isSafeModelOptionToken(value),
+  );
+};
+
+const SafeRunTarget = RunTarget.pipe(
+  Schema.check(
+    Schema.makeFilter(
+      (target) => target.options.extra === undefined || isSafeRunTargetExtra(target.options.extra),
+      { title: "SafeRunTarget" },
+    ),
+  ),
+);
+
 const decodeCreateChat = Schema.decodeUnknownOption(
   Schema.Struct({
     title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
-    lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
+    lastTarget: Schema.optionalKey(Schema.NullOr(SafeRunTarget)),
     projectId: Schema.optionalKey(Schema.NullOr(SafeStudioProjectId)),
     codebaseId: Schema.optionalKey(Schema.NullOr(SafeStudioCodebaseId)),
     executionMode: Schema.optionalKey(StudioExecutionMode),
@@ -273,7 +298,7 @@ const decodeUpdateDraft = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
     draftText: Schema.String.check(Schema.isMaxLength(100_000)),
-    lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
+    lastTarget: Schema.optionalKey(Schema.NullOr(SafeRunTarget)),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -310,7 +335,7 @@ const SafeStudioAttachmentRef = StudioAttachmentRef.pipe(
 const decodePreviewHandoff = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
-    target: RunTarget,
+    target: SafeRunTarget,
     prompt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(100_000))),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
@@ -321,7 +346,7 @@ const decodeStartRun = Schema.decodeUnknownOption(
     chatId: SafeStudioChatId,
     clientRequestId: StudioClientRequestId,
     prompt: NonBlankPrompt,
-    target: RunTarget,
+    target: SafeRunTarget,
     attachments: Schema.optionalKey(
       Schema.Array(SafeStudioAttachmentRef).check(Schema.isMaxLength(32)),
     ),
@@ -444,7 +469,7 @@ const decodeStartNewChatWithFile = Schema.decodeUnknownOption(
   Schema.Struct({
     fileId: SafeStudioFileId,
     title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
-    lastTarget: Schema.optionalKey(Schema.NullOr(RunTarget)),
+    lastTarget: Schema.optionalKey(Schema.NullOr(SafeRunTarget)),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );

@@ -959,14 +959,15 @@ export const createCapabilityProber = (options: {
 
   return {
     currentEpoch: (): number => invalidationEpoch,
-    probeFresh: async (): Promise<RunnerProviderCapability> => {
+    probeFresh: async (signal?: AbortSignal): Promise<RunnerProviderCapability> => {
       const startEpoch = invalidationEpoch;
       const capability = await probeProviderCapability(options.spec, {
         configDir: options.configDir ?? null,
         includeModels: true,
+        ...(signal !== undefined ? { signal } : {}),
         ...(options.deps !== undefined ? { deps: options.deps } : {}),
       });
-      return commitProbeResult(startEpoch, capability);
+      return signal?.aborted === true ? capability : commitProbeResult(startEpoch, capability);
     },
     probeForRun: async (probeOptions?: {
       readonly bypassCache?: boolean;

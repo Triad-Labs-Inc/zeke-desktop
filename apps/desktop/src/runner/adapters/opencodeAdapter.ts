@@ -45,7 +45,7 @@ import {
   parseOpenCodeModelSlug,
   parseOpenCodePermissionRequest,
   parseOpenCodeProvidersResponse,
-  resolveOpenCodeVariant,
+  resolveOpenCodeTurnVariant,
 } from "./opencodeProtocol.ts";
 import {
   attachOpenCode2DocumentMcp,
@@ -1099,13 +1099,23 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           }
 
           const parsedModel = parseOpenCodeModelSlug(input.target.model);
-          const requestedEffort = input.target.options.reasoningEffort;
+          const modelSlug =
+            parsedModel !== null ? `${parsedModel.providerID}/${parsedModel.modelID}` : null;
+          const advertisedVariants =
+            modelSlug !== null
+              ? (variantsByModel.get(modelSlug) ??
+                capability.modelInfos
+                  ?.find((m) => m.id === modelSlug)
+                  ?.options?.find((o) => o.id === "variant")
+                  ?.values.map((v) => v.id))
+              : undefined;
           const resolvedVariant =
-            parsedModel !== null && requestedEffort !== undefined
-              ? resolveOpenCodeVariant(
-                  requestedEffort,
-                  variantsByModel.get(`${parsedModel.providerID}/${parsedModel.modelID}`),
-                )
+            modelSlug !== null
+              ? resolveOpenCodeTurnVariant({
+                  requestedExtra: input.target.options.extra,
+                  requestedEffort: input.target.options.reasoningEffort,
+                  advertisedVariants,
+                })
               : undefined;
 
           if (runGeneration === "v2") {

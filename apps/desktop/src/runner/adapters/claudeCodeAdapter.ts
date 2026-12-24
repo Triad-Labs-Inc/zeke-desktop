@@ -5,11 +5,18 @@ import {
   type Query,
 } from "@anthropic-ai/claude-agent-sdk";
 import type {
+  RunnerModelInfo,
   RunnerProviderCapability,
   StudioDocumentToolSchema,
   StudioPlanStep,
+  StudioReasoningEffort,
 } from "@zeke/shared";
-import { isStudioReasoningEffort, studioProviderPermissionModes } from "@zeke/shared/studioState";
+import {
+  findOptionValueForLegacyEffort,
+  isSafeModelOptionToken,
+  isStudioReasoningEffort,
+  studioProviderPermissionModes,
+} from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import semver from "semver";
@@ -23,7 +30,12 @@ import type {
 } from "../HarnessAdapter.ts";
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
-import { isRecord, resolveEffectivePrompt } from "./adapterUtils.ts";
+import {
+  clampStudioId,
+  clampStudioTitle,
+  isRecord,
+  resolveEffectivePrompt,
+} from "./adapterUtils.ts";
 import {
   getStudioDocumentToolSchemas,
   makeStudioDocumentSdkMcpServer,
@@ -105,10 +117,217 @@ export interface ClaudeCodeAdapterOptions {
   readonly configDir?: string | null;
 }
 
-const mapReasoningEffort = (
-  effort: AdapterRunInput["target"]["options"]["reasoningEffort"],
-): "low" | "medium" | "high" | "max" | undefined =>
-  isStudioReasoningEffort(effort) ? effort : undefined;
+const isClaudeSdkEffortLevel = (value: string): value is NonNullable<ClaudeSdkOptions["effort"]> =>
+  value === "low" || value === "medium" || value === "high" || value === "xhigh" || value === "max";
+
+const claudeEffortRank = (value: string): number | null => {
+  switch (value.trim().toLowerCase()) {
+    case "low":
+      return 1;
+    case "medium":
+      return 2;
+    case "high":
+      return 3;
+    case "xhigh":
+    case "extra_high":
+    case "extra-high":
+      return 4;
+    case "max":
+      return 5;
+    case "ultrathink":
+      return 6;
+    default:
+      return null;
+  }
+};
+
+const clampClaudeEffortToSupported = (
+  requested: string,
+  supported: ReadonlyArray<string>,
+): string | undefined => {
+  const reqRank = claudeEffortRank(requested);
+  if (reqRank === null) {
+    return undefined;
+  }
+  let bestLower: { readonly id: string; readonly rank: number } | null = null;
+  let lowest: { readonly id: string; readonly rank: number } | null = null;
+  for (const candidate of supported) {
+    const rank = claudeEffortRank(candidate);
+    if (rank === null) {
+      continue;
+    }
+    if (rank <= reqRank && (bestLower === null || rank > bestLower.rank)) {
+      bestLower = { id: candidate, rank };
+    }
+    if (lowest === null || rank < lowest.rank) {
+      lowest = { id: candidate, rank };
+    }
+  }
+  return bestLower?.id ?? lowest?.id;
+};
+
+export interface ClaudeResolvedTurnOptions {
+  readonly effort: ClaudeSdkOptions["effort"] | undefined;
+  readonly fastMode: boolean;
+  readonly notes: ReadonlyArray<{ readonly title: string; readonly detail: string }>;
+}
+
+/**
+ * Resolves a Claude Code turn's `effort` and `fastMode` overlay from native
+ * `RunTarget.options.extra`, falling back seamlessly to legacy `reasoningEffort`
+ * while guarding ineligible fast mode and unsupported effort values.
+ */
+export const resolveClaudeTurnOptions = (options: {
+  readonly modelId: string;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly requestedExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | undefined;
+}): ClaudeResolvedTurnOptions => {
+  const { modelId, requestedEffort, requestedExtra, modelInfos } = options;
+  const modelInfo = modelInfos?.find((entry) => entry.id === modelId);
+  const effortOption = modelInfo?.options?.find((opt) => opt.id === "effort");
+  const advertisedEfforts =
+    effortOption?.values.map((v) => v.id) ??
+    (modelInfo?.supportedEfforts !== undefined ? [...modelInfo.supportedEfforts] : undefined);
+  const notes: Array<{ readonly title: string; readonly detail: string }> = [];
+
+  let resolvedEffort: string | undefined;
+  const rawNativeEffort =
+    typeof requestedExtra?.effort === "string"
+      ? requestedExtra.effort.trim()
+      : typeof requestedExtra?.reasoningEffort === "string"
+        ? requestedExtra.reasoningEffort.trim()
+        : undefined;
+
+  if (rawNativeEffort !== undefined && rawNativeEffort.length > 0) {
+    if (
+      modelInfo?.supportsEffort === false &&
+      (advertisedEfforts === undefined || advertisedEfforts.length === 0)
+    ) {
+      notes.push({
+        title: "Effort not supported",
+        detail: `${modelId} does not support effort levels; using the model default instead of "${rawNativeEffort}".`,
+      });
+    } else if (advertisedEfforts !== undefined && advertisedEfforts.length > 0) {
+      const exact = advertisedEfforts.find(
+        (candidate) => candidate.toLowerCase() === rawNativeEffort.toLowerCase(),
+      );
+      if (exact !== undefined) {
+        resolvedEffort = exact;
+      } else {
+        const lowerNative = rawNativeEffort.toLowerCase();
+        const clamped =
+          clampClaudeEffortToSupported(rawNativeEffort, advertisedEfforts) ??
+          (isStudioReasoningEffort(lowerNative) && effortOption !== undefined
+            ? findOptionValueForLegacyEffort(effortOption, lowerNative)
+            : undefined);
+        if (clamped !== undefined) {
+          resolvedEffort = clamped;
+          notes.push({
+            title: `Effort adjusted to ${clamped}`,
+            detail: `${modelId} does not support "${rawNativeEffort}" effort; using "${clamped}" instead.`,
+          });
+        } else {
+          notes.push({
+            title: "Effort not supported",
+            detail: `${modelId} does not support "${rawNativeEffort}" effort; using the model default.`,
+          });
+        }
+      }
+    } else if (
+      isSafeModelOptionToken(rawNativeEffort) &&
+      isClaudeSdkEffortLevel(rawNativeEffort.toLowerCase())
+    ) {
+      resolvedEffort = rawNativeEffort.toLowerCase();
+    }
+  } else if (requestedEffort !== undefined && isStudioReasoningEffort(requestedEffort)) {
+    if (
+      modelInfo?.supportsEffort === false &&
+      (advertisedEfforts === undefined || advertisedEfforts.length === 0)
+    ) {
+      notes.push({
+        title: "Effort not supported",
+        detail: `${modelId} does not support effort levels; using the model default instead of "${requestedEffort}".`,
+      });
+    } else if (advertisedEfforts !== undefined && advertisedEfforts.length > 0) {
+      const exact = advertisedEfforts.find(
+        (candidate) => candidate.toLowerCase() === requestedEffort,
+      );
+      if (exact !== undefined) {
+        resolvedEffort = exact;
+      } else if (effortOption !== undefined) {
+        const mapped = findOptionValueForLegacyEffort(effortOption, requestedEffort);
+        if (mapped !== undefined) {
+          resolvedEffort = mapped;
+          if (requestedEffort !== "max" || (mapped !== "xhigh" && mapped !== "max")) {
+            notes.push({
+              title: `Effort adjusted to ${mapped}`,
+              detail: `${modelId} does not support "${requestedEffort}" effort; using "${mapped}" instead.`,
+            });
+          }
+        }
+      } else {
+        const clamped = clampClaudeEffortToSupported(requestedEffort, advertisedEfforts);
+        if (clamped !== undefined) {
+          resolvedEffort = clamped;
+          notes.push({
+            title: `Effort adjusted to ${clamped}`,
+            detail: `${modelId} does not support "${requestedEffort}" effort; using "${clamped}" instead.`,
+          });
+        }
+      }
+    } else {
+      resolvedEffort = requestedEffort;
+    }
+  }
+
+  let fastMode = false;
+  const rawFastMode =
+    typeof requestedExtra?.fast_mode === "string"
+      ? requestedExtra.fast_mode.trim().toLowerCase()
+      : undefined;
+  const supportsFastMode =
+    modelInfo?.options?.some(
+      (opt) => opt.id === "fast_mode" && opt.values.some((v) => v.id === "fast"),
+    ) ?? false;
+  if (rawFastMode === "fast") {
+    if (supportsFastMode) {
+      fastMode = true;
+    } else {
+      notes.push({
+        title: "Fast mode not supported",
+        detail: `${modelId} does not support fast mode; using standard speed.`,
+      });
+    }
+  }
+
+  let sdkEffort: ClaudeSdkOptions["effort"] | undefined;
+  if (resolvedEffort !== undefined) {
+    const lowerResolved = resolvedEffort.toLowerCase();
+    if (isClaudeSdkEffortLevel(lowerResolved)) {
+      sdkEffort = lowerResolved;
+    } else if (advertisedEfforts !== undefined) {
+      const sdkSupported = advertisedEfforts.filter((level) =>
+        isClaudeSdkEffortLevel(level.toLowerCase()),
+      );
+      const clamped = clampClaudeEffortToSupported(resolvedEffort, sdkSupported);
+      const clampedLower = clamped?.toLowerCase();
+      if (clampedLower !== undefined && isClaudeSdkEffortLevel(clampedLower)) {
+        sdkEffort = clampedLower;
+        notes.push({
+          title: `Effort adjusted to ${clampedLower}`,
+          detail: `${modelId} effort "${resolvedEffort}" is not supported by this SDK version; using "${clampedLower}" instead.`,
+        });
+      }
+    }
+  }
+
+  return {
+    effort: sdkEffort,
+    fastMode,
+    notes,
+  };
+};
 
 const isClaudeResumeSessionMissingError = (message: string): boolean => {
   if (
@@ -318,13 +537,34 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         configDir: initialConfigDir,
       });
 
-      const capability = await prober.probeForRun({
+      let capability = await prober.probeForRun({
         bypassCache: true,
         signal: input.abortSignal,
       });
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      // If a cold runner has not discovered models yet and this turn requests fast mode,
+      // refresh models once so fast-mode eligibility is verified against the live catalog.
+      const rawFastMode =
+        typeof input.target.options.extra?.fast_mode === "string"
+          ? input.target.options.extra.fast_mode.trim().toLowerCase()
+          : undefined;
+      if (
+        capability.status === "ready" &&
+        capability.modelInfos === undefined &&
+        rawFastMode === "fast"
+      ) {
+        const fresh = await prober.probeFresh(input.abortSignal);
+        if (input.abortSignal.aborted) {
+          input.emitter.emitTerminal({ status: "cancelled" });
+          return { cancel: async () => {}, done: Promise.resolve() };
+        }
+        if (fresh.status === "ready") {
+          capability = fresh;
+        }
       }
 
       if (capability.status !== "ready" || capability.binaryPath === null) {
@@ -484,7 +724,28 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   );
                 };
 
-                const effort = mapReasoningEffort(input.target.options.reasoningEffort);
+                const resolvedOptions = resolveClaudeTurnOptions({
+                  modelId: input.target.model,
+                  requestedEffort: input.target.options.reasoningEffort,
+                  requestedExtra: input.target.options.extra,
+                  modelInfos: capability.modelInfos,
+                });
+                for (let noteIndex = 0; noteIndex < resolvedOptions.notes.length; noteIndex += 1) {
+                  const note = resolvedOptions.notes[noteIndex];
+                  if (note === undefined) {
+                    continue;
+                  }
+                  const now = new Date().toISOString();
+                  input.emitter.emitActivity({
+                    id: clampStudioId(`claude-option-${input.runId}-${noteIndex}`),
+                    kind: "note",
+                    title: clampStudioTitle(note.title, "Option adjusted"),
+                    detail: note.detail,
+                    status: "completed",
+                    startedAt: now,
+                    finishedAt: now,
+                  });
+                }
                 const sandbox = buildClaudeSandboxSettings(
                   input.target.options.permissionMode,
                   input.workDir,
@@ -494,8 +755,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     readOnlyRoots: input.readOnlyRoots ?? [],
                   },
                 );
+                const settings = resolvedOptions.fastMode ? { fastMode: true } : undefined;
                 const settingsDelivery: "initialize" | "argv" | undefined =
-                  sandbox !== undefined
+                  sandbox !== undefined || settings !== undefined
                     ? capability.version !== null && semver.gte(capability.version, "2.1.327")
                       ? "initialize"
                       : "argv"
@@ -526,8 +788,11 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     createTrackedSdkProcessProxy(input, spawnOpts, configDir),
                   ...(mcpServers !== undefined ? { mcpServers } : {}),
                   ...(sandbox !== undefined ? { sandbox } : {}),
+                  ...(settings !== undefined ? { settings } : {}),
                   ...(settingsDelivery !== undefined ? { settingsDelivery } : {}),
-                  ...(effort !== undefined ? { effort } : {}),
+                  ...(resolvedOptions.effort !== undefined
+                    ? { effort: resolvedOptions.effort }
+                    : {}),
                   ...(resumeSessionRef !== null ? { resume: resumeSessionRef } : {}),
                 };
 
