@@ -426,7 +426,7 @@ export function StudioFilesView({
               placeholder="Search files by name or content…"
               value={fileSearchQuery}
               onChange={(event) => actions.setFileSearchQuery(event.target.value)}
-              className="h-9 w-full rounded-lg border border-border bg-background pr-8 pl-9 text-detail text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+              className="h-8 w-full rounded-md border border-border bg-background pr-8 pl-9 text-detail text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
             />
             {fileSearchLoading ? (
               <LoaderCircleIcon
@@ -451,7 +451,7 @@ export function StudioFilesView({
             onClick={() => {
               void actions.importLibraryFiles(importInto);
             }}
-            className="h-9 shrink-0 [&_svg]:size-4"
+            className="shrink-0"
           >
             <UploadIcon aria-hidden="true" />
             Import
@@ -465,7 +465,7 @@ export function StudioFilesView({
               onClick={() => {
                 void actions.createPrivateDoc("doc");
               }}
-              className="h-9 rounded-l-lg rounded-r-none border-r-0 [&_svg]:size-4"
+              className="rounded-r-none border-r-0"
             >
               <PlusIcon aria-hidden="true" />
               New doc
@@ -476,9 +476,10 @@ export function StudioFilesView({
                   <Button
                     type="button"
                     variant="outline"
+                    size="icon"
                     disabled={busyAction}
                     aria-label="More new files"
-                    className="h-9 w-8 rounded-l-none rounded-r-lg p-0 [&_svg]:size-3.5"
+                    className="rounded-l-none [&_svg]:size-3.5"
                   />
                 }
               >

@@ -401,7 +401,7 @@ export function DocsSidebar({
 
 /**
  * A section's heading, 28 high: its icon and name, which open the
- * section's newest doc; bold and dark while the open doc is in it.
+ * section's newest doc; darker while the open doc is in it.
  */
 function SectionHeading({
   id,

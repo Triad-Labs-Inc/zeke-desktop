@@ -55,7 +55,7 @@ function AppearanceTiles({ appearance }: { appearance: AppearanceController }) {
     }
   };
   return (
-    <section aria-labelledby={titleId} className="flex flex-col gap-3">
+    <section aria-labelledby={titleId} className="flex flex-col gap-2">
       <h2 id={titleId} className={sectionHeadingClass}>
         Appearance
       </h2>
@@ -82,7 +82,7 @@ function AppearanceTiles({ appearance }: { appearance: AppearanceController }) {
             <span className="flex min-w-0 items-center justify-between gap-2">
               <span className="truncate text-detail font-semibold">{themeLabels[theme]}</span>
               {theme === chosen ? (
-                <Badge aria-hidden="true" className="px-[7px] py-px text-xs font-semibold">
+                <Badge aria-hidden="true" className="px-[7px] py-px font-semibold">
                   Active
                 </Badge>
               ) : (

@@ -74,8 +74,8 @@ export function StudioSettledDrawer({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="inline"
-                  className="h-6 px-1.5 text-xs"
+                  size="sm"
+                  className="px-1.5"
                   disabled={busyAction}
                   aria-label={`Reopen ${title}`}
                   onClick={() => {
@@ -87,10 +87,10 @@ export function StudioSettledDrawer({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="inline"
+                  size="sm"
                   disabled={busyAction}
                   aria-label={`Delete ${title}`}
-                  className="h-6 px-1.5 text-xs text-muted-foreground hover:text-destructive"
+                  className="px-1.5 text-muted-foreground hover:text-destructive"
                   onClick={() => onDelete(chat.chatId, title)}
                 >
                   Delete

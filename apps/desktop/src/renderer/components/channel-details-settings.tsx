@@ -261,7 +261,7 @@ function NotifySection({
         <Button
           variant="link"
           size="inline"
-          className="self-start text-detail"
+          className="self-start"
           onClick={onOpenNotificationSettings}
         >
           Notification preferences in Settings

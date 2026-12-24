@@ -200,7 +200,7 @@ export function DirectoryCardTop({
       ) : null}
       <PlaceLabel place={place} />
       {tag === null ? null : (
-        <Badge variant="tag" className="h-4 px-1.5 text-xs">
+        <Badge variant="tag" className="h-4 px-1.5">
           <span className="sr-only">, </span>
           {tag}
         </Badge>

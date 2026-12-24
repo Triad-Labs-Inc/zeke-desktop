@@ -136,8 +136,7 @@
    */
   --comment-draft: #e5b94b;
   /*
-   * A dialog's soft shadow (the Studio publish and private copy dialogs,
-   * board E29), and the dark toast at a page's corner (a private copy
+   * A centred dialog's soft shadow (board E29), and the dark toast at a page's corner (a private copy
    * saved, a deck exported) with its text, quieter detail and button edge.
    */
   --shadow-dialog: 0 16px 48px #19181629;
@@ -413,16 +412,16 @@
    * `cn` takes it for a colour. No other size goes in a class
    * (test/typeScale.test.ts).
    */
-  /* A count in a badge, and a place's name in the rail. Nothing else is under 12. */
+  /* A count in a badge or a pin, and a place's name in the rail. Nothing else is under 12. */
   --text-2xs: 11px;
   --text-2xs--line-height: 14px;
   /* Secondary text: previews, descriptions, compact buttons and fields. */
   --text-detail: 13px;
   --text-detail--line-height: 18px;
-  /* A panel's or a sidebar's title. */
+  /* A sidebar's title, and an emoji or a letter drawn as an icon. */
   --text-heading: 15px;
   --text-heading--line-height: 20px;
-  /* A message's text, in the message list, the thread panel and the message box. */
+  /* A message's text, wherever one shows, and a page's line of description. */
   --text-message: 15px;
   --text-message--line-height: 22px;
   /* Long reading: Studio's answers and its message box, as a doc's body. */

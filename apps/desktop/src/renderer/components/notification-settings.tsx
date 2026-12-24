@@ -195,43 +195,41 @@ function SettingsForm({
         </SettingsCard>
       </SettingsGroup>
       <PauseNotifications settings={settings} controller={controller} />
-      <SettingsGroup>
-        <SettingsCard className="gap-0 divide-y py-0">
-          <SettingsRow
-            titleId={showTitleId}
-            descriptionId={showHintId}
-            title="Show the message in each notification"
-            description="Off: only who wrote and where."
-          >
-            <Switch
-              aria-labelledby={showTitleId}
-              aria-describedby={showHintId}
-              checked={settings.showMessage}
-              onCheckedChange={(next) => save({ showMessage: next })}
-            />
-          </SettingsRow>
-          <SettingsRow titleId={soundTitleId} title="Play a sound">
-            <Switch
-              aria-labelledby={soundTitleId}
-              checked={settings.playSound}
-              onCheckedChange={(next) => save({ playSound: next })}
-            />
-          </SettingsRow>
-          <SettingsRow
-            titleId={reactionsTitleId}
-            descriptionId={reactionsHintId}
-            title="Reactions to my messages"
-            description="A notification when someone reacts to a message you wrote."
-          >
-            <Switch
-              aria-labelledby={reactionsTitleId}
-              aria-describedby={reactionsHintId}
-              checked={settings.notifyReactions}
-              onCheckedChange={(next) => save({ notifyReactions: next })}
-            />
-          </SettingsRow>
-        </SettingsCard>
-      </SettingsGroup>
+      <SettingsCard className="gap-0 divide-y py-0">
+        <SettingsRow
+          titleId={showTitleId}
+          descriptionId={showHintId}
+          title="Show the message in each notification"
+          description="Off: only who wrote and where."
+        >
+          <Switch
+            aria-labelledby={showTitleId}
+            aria-describedby={showHintId}
+            checked={settings.showMessage}
+            onCheckedChange={(next) => save({ showMessage: next })}
+          />
+        </SettingsRow>
+        <SettingsRow titleId={soundTitleId} title="Play a sound">
+          <Switch
+            aria-labelledby={soundTitleId}
+            checked={settings.playSound}
+            onCheckedChange={(next) => save({ playSound: next })}
+          />
+        </SettingsRow>
+        <SettingsRow
+          titleId={reactionsTitleId}
+          descriptionId={reactionsHintId}
+          title="Reactions to my messages"
+          description="A notification when someone reacts to a message you wrote."
+        >
+          <Switch
+            aria-labelledby={reactionsTitleId}
+            aria-describedby={reactionsHintId}
+            checked={settings.notifyReactions}
+            onCheckedChange={(next) => save({ notifyReactions: next })}
+          />
+        </SettingsRow>
+      </SettingsCard>
     </div>
   );
 }

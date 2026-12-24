@@ -38,7 +38,7 @@ export const StudioPendingAttachmentChips = memo(function StudioPendingAttachmen
             disabled={disabled}
             aria-label={`Remove ${studioDisplayTitle(att.name)}`}
             onClick={() => onRemove(att.relativePath)}
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="-my-1 -mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
           >
             <XIcon aria-hidden="true" className="size-3" />
           </button>

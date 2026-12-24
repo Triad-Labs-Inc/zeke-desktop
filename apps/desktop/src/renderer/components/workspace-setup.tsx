@@ -253,7 +253,7 @@ function NameStep({
         </div>
         {reason === null ? null : <p className="text-muted-foreground">{reason}</p>}
         {submitted ? <Notice text={workspaces.notice} /> : null}
-        <Button type="submit" className="h-10 w-full" disabled={!canSubmit || pending}>
+        <Button type="submit" size="onboarding" disabled={!canSubmit || pending}>
           Create workspace
         </Button>
       </form>
@@ -355,7 +355,7 @@ function ConnectSlackStep({
         />
       ) : (
         <Button
-          className="h-10 w-full"
+          size="onboarding"
           disabled={view.connecting === "opening"}
           onClick={() => connect(view.accountId, view.workspaceId)}
         >

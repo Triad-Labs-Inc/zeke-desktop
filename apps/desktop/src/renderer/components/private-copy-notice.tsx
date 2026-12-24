@@ -110,11 +110,11 @@ function PrivateCopyDialog({
       }}
     >
       <DialogContent
-        className="gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[500px]"
+        className="gap-0 rounded-xl p-0 sm:max-w-[500px]"
         initialFocus="[data-private-copy-name]"
       >
         <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-          <DialogTitle className="text-lg font-semibold">Take a private copy</DialogTitle>
+          <DialogTitle>Take a private copy</DialogTitle>
           <DialogDescription className="text-sm">
             {kind?.agentsCanEdit === true
               ? `A copy of “${shown}” goes to your Studio. Only you can open it, and your agents can work on it there.${kind.agentsNote === undefined ? "" : ` ${kind.agentsNote}`}`
@@ -188,12 +188,9 @@ function PrivateCopyCardsDialog({ copy, cards }: { copy: PrivateCopyController; 
         if (!next) copy.dismiss();
       }}
     >
-      <DialogContent
-        className="gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[500px]"
-        showCloseButton={!isLoading}
-      >
+      <DialogContent className="gap-0 rounded-xl p-0 sm:max-w-[500px]" showCloseButton={!isLoading}>
         <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-          <DialogTitle className="text-lg font-semibold">
+          <DialogTitle>
             {isLoading
               ? "Copying what the cards show…"
               : `Couldn't load ${cardsWord(status.failed)}`}

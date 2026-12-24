@@ -19,6 +19,7 @@ import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { PlaceLabel } from "./paged-directory.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { RemindButton } from "./remind-me.tsx";
+import { sectionHeadingClass } from "./sidebar.tsx";
 import { Button } from "./ui/button.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
@@ -164,7 +165,7 @@ function LaterGroup({ title, children }: { title: string; children: ReactNode[] 
   }
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-1">
-      <h3 id={headingId} className="px-2.5 pt-2 text-xs font-medium text-muted-foreground">
+      <h3 id={headingId} className={cn(sectionHeadingClass, "px-2.5 pt-2")}>
         {title}
       </h3>
       <ul className="flex flex-col gap-1">{children}</ul>

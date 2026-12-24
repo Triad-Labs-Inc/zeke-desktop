@@ -96,9 +96,9 @@ type DropdownMenuItemProps = Omit<
  * `data-highlighted`, and a destructive one with `data-destructive`.
  *
  * With a `description`, the item is a column (`data-described`) that grows
- * to hold it, at least 32 high: the label, then the description. The label names the item (`aria-labelledby`), the
- * description describes it (`aria-describedby`), and typeahead matches the
- * label alone (ui-sdk's `label`: the one passed, else the children when
+ * to hold it, at least 32 high: the label, then the description. The label
+ * names the item (`aria-labelledby`), the description describes it
+ * (`aria-describedby`), and typeahead matches the label alone (ui-sdk's `label`: the one passed, else the children when
  * they are text alone; children that also hold a `DropdownMenuShortcut`
  * need `label` passed, or typeahead reads the shortcut too). A
  * disabled item fades its label only; the description stays at the full

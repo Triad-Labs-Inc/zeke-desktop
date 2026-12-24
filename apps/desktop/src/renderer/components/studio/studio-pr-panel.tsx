@@ -533,7 +533,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
   return (
     <StudioSidePane label="Commit and PR" defaultWidthPx={400} onClose={actions.closePrPanel}>
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-        <h2 className="text-detail font-medium text-foreground">Commit & PR</h2>
+        <h2 className="text-sm font-semibold text-foreground">Commit & PR</h2>
         {status?.branch !== null && status?.branch !== undefined ? (
           <span className="truncate font-mono text-xs text-muted-foreground">{status.branch}</span>
         ) : null}
@@ -545,7 +545,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             aria-label="Refresh"
             disabled={loading}
             onClick={() => refresh()}
-            className="text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground"
           >
             <RefreshCwIcon
               aria-hidden="true"
@@ -558,7 +558,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             size="icon-sm"
             aria-label="Close Commit & PR"
             onClick={actions.closePrPanel}
-            className="text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground"
           >
             <XIcon aria-hidden="true" />
           </Button>

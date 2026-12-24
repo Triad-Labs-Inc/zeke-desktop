@@ -91,7 +91,8 @@ describe.each([
     expect(ratio(onBand, "thread-tint")).toBeGreaterThanOrEqual(4.5);
   });
 
-  // Where the window puts them: a page, a side panel, a dialog or a menu.
+  // A row's hover or selection tint under one takes it a little below, to
+  // 2.5:1 at the least.
   it.each(["background", "sidebar", "popover"])(
     "keeps the edge of an off control at 3:1 on --%s",
     (surface) => {

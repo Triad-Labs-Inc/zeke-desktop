@@ -189,7 +189,7 @@ function MoveForm({
   return (
     <DialogContent className="gap-0 p-0 sm:max-w-[540px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-        <DialogTitle className="font-display text-xl font-bold tracking-[-0.01em]">
+        <DialogTitle>
           {sourceId === null
             ? `Move “${title}” to a Space`
             : `Move “${title}” to ${chosen === null ? "another Space" : chosen.name}`}

@@ -57,7 +57,7 @@ export function MemberPicker({
         {picked.map((person) => (
           <span
             key={person.userId}
-            className="flex items-center gap-1.5 rounded-full bg-muted py-0.5 pr-1 pl-0.5 text-detail text-foreground"
+            className="flex items-center gap-1.5 rounded-full bg-muted py-0.5 pr-0.5 pl-0.5 text-detail text-foreground"
           >
             <InitialAvatar userId={person.userId} name={person.name} size="xs" />
             {person.name}
@@ -65,7 +65,7 @@ export function MemberPicker({
               type="button"
               aria-label={`Remove ${person.name}`}
               onClick={() => onUnpick(person.userId)}
-              className="flex size-4 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="-my-0.5 flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <XIcon aria-hidden="true" className="size-3" />
             </button>

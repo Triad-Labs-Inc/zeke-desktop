@@ -192,7 +192,7 @@ export function WorkspaceMenu({
           </DropdownMenuSubTrigger>
           <DropdownMenuSubContent aria-label="Workspaces" className="w-68 p-1.5">
             <DropdownMenuGroup>
-              <DropdownMenuLabel className="truncate tabular-nums text-xs">
+              <DropdownMenuLabel className="truncate">
                 {email === undefined ? "Workspaces" : `Workspaces · ${email}`}
               </DropdownMenuLabel>
               {entries.map((entry) => {

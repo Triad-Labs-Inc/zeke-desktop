@@ -496,7 +496,7 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
     <StudioSidePane label="Thread files" defaultWidthPx={360} onClose={actions.closeFilesDrawer}>
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <h2 className="truncate text-detail font-semibold text-foreground">Thread files</h2>
+          <h2 className="truncate text-sm font-semibold text-foreground">Thread files</h2>
           {total > 0 ? (
             <span className="tabular-nums text-xs text-muted-foreground">{total}</span>
           ) : null}

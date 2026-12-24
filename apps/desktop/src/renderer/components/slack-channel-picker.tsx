@@ -324,7 +324,7 @@ export function SlackChannelPicker({
           ) : null}
           <Notice text={problem ?? slack.notice} />
           <Button
-            className="h-10 w-full"
+            size="onboarding"
             disabled={phase !== "choose" || (count === 0 && !dmsWanted)}
             onClick={submit}
           >
@@ -425,7 +425,7 @@ function ChannelList({
                   {row.isPrivate ? <span className="sr-only">, private</span> : null}
                 </span>
                 {row.isShared ? (
-                  <Badge variant="tag" title="Shared with another company (Slack Connect)">
+                  <Badge variant="external" title="Shared with another company (Slack Connect)">
                     EXT
                   </Badge>
                 ) : null}

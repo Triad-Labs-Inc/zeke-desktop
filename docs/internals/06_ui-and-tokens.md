@@ -22,8 +22,8 @@ Zeke Desktop aims for a calm, plain-language interface:
   shares the hash through `@zeke/shared/avatarTints`, so a teammate has one colour on both.
 - **Type scale:** 12px is the floor. `text-xs` and `text-sm` are Tailwind's; `styles.css` adds only the
   sizes it lacks (`--text-*`). A new one must also go in `customTextSizes` in `lib/utils.ts`, or `cn`
-  takes it for a colour and drops the real one. 11px (`text-2xs`) is for count badges and the rail's
-  names alone. `test/typeScale.test.ts` fails on any `text-[13px]`; its short allowlist is for text
+  takes it for a colour and drops the real one. 11px (`text-2xs`) is for count and pin numbers
+  and the rail's names alone. `test/typeScale.test.ts` fails on any `text-[13px]`; its short allowlist is for text
   drawn to fit a shape (initials, pictures of slides).
 - **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
@@ -35,8 +35,9 @@ Zeke Desktop aims for a calm, plain-language interface:
   be found by, so it gets the darker token; darkening `--input` would outline every field.
 - **Smooth text in dark only:** `antialiased` thins Geist on a light page on macOS, so the window,
   `packages/doc-editor` and `packages/board-editor` each set it under their dark theme alone.
-- **Two button heights:** 28px (`sm`) and 32px (`default`), each with its own text size. A menu row is
-  always 32px. A call site adds neither a height nor a text size.
+- **Two button heights:** 28px (`sm`) and 32px (`default`), each with its own text size, so a call
+  site adds neither. The exceptions are `inline`, which takes the size of the line it sits in, and
+  `onboarding`, the 40px action across an onboarding card. A row of a menu or a select is at least 32px.
 - **UI SDK (`@ui-sdk/react`):** Owned component wrappers live in
   `apps/desktop/src/renderer/components/ui/`. Never import `@ui-sdk/*` outside `components/ui`, and
   never add Radix, Base UI, React Aria, or shadcn CLI primitives. `packages/doc-editor` draws its

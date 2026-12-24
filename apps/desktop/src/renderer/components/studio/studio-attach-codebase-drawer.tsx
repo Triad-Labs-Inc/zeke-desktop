@@ -135,9 +135,7 @@ export function StudioAttachCodebaseDrawer({
       {/* `ph-no-capture`: folder paths never reach session replay (`lib/analytics.ts`). */}
       <DialogContent layout="sheet" className="ph-no-capture gap-0 p-0">
         <div className="flex flex-col gap-0.5 px-6 pt-6 pb-4">
-          <DialogTitle className="text-lg">
-            {editing === null ? "Attach codebase" : editing.name}
-          </DialogTitle>
+          <DialogTitle>{editing === null ? "Attach codebase" : editing.name}</DialogTitle>
           <DialogDescription className="text-xs">
             {editing === null
               ? `One-time trust and setup for ${projectName}`

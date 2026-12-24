@@ -65,8 +65,7 @@ export function StudioPublishDialog(props: StudioPublishDialogProps) {
 
 /** The dialog's frame (board E29): 520 wide, radius 12, a soft shadow. */
 // `ph-no-capture`: titles and links never reach session replay (`lib/analytics.ts`).
-const contentClass = "ph-no-capture gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[520px]";
-const titleClass = "text-lg font-semibold";
+const contentClass = "ph-no-capture gap-0 rounded-xl p-0 sm:max-w-[520px]";
 
 const peopleOf = (count: number) => `${count} ${count === 1 ? "person" : "people"}`;
 
@@ -98,7 +97,7 @@ function PublishForm({
     return (
       <DialogContent className={contentClass} showCloseButton={false}>
         <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-          <DialogTitle className={titleClass}>Publishing to {spaceName}…</DialogTitle>
+          <DialogTitle>Publishing to {spaceName}…</DialogTitle>
           <DialogDescription className="sr-only">
             {`Sending a copy of this ${kind.noun}. It appears in the Space when it's done.`}
           </DialogDescription>
@@ -136,7 +135,7 @@ function PublishForm({
             >
               <CheckIcon className="size-3.5" strokeWidth={2.5} />
             </span>
-            <DialogTitle className={titleClass}>Published to {where}</DialogTitle>
+            <DialogTitle>Published to {where}</DialogTitle>
           </div>
           <DialogDescription className="text-sm">
             {`“${copy.title === "" ? "Untitled" : copy.title}” is in the Space. Changes you make here won't reach it, and theirs won't reach you.`}
@@ -167,7 +166,7 @@ function PublishForm({
     return (
       <DialogContent className={contentClass}>
         <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-          <DialogTitle className={titleClass}>Couldn't publish to {spaceName}</DialogTitle>
+          <DialogTitle>Couldn't publish to {spaceName}</DialogTitle>
           <DialogDescription role="alert" className="text-sm">
             {step.message}
           </DialogDescription>
@@ -246,7 +245,7 @@ function ChooseForm({
   return (
     <DialogContent className={contentClass}>
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-        <DialogTitle className={titleClass}>
+        <DialogTitle>
           {`Publish a copy of “${defaultTitle === "" ? "Untitled" : defaultTitle}”`}
         </DialogTitle>
         <DialogDescription className="text-sm">

@@ -87,9 +87,7 @@ function PickForm({
   return (
     <DialogContent className="gap-0 p-0 sm:max-w-[480px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-        <DialogTitle className="font-display text-xl font-bold tracking-[-0.01em]">
-          Move a document here
-        </DialogTitle>
+        <DialogTitle>Move a document here</DialogTitle>
         <DialogDescription id={labelId} className="text-sm">
           {candidates.length === 0
             ? "You have no documents of your own outside this Space."

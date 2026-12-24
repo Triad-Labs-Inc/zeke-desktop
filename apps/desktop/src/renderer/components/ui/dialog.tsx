@@ -44,10 +44,11 @@ function DialogOverlay({
 
 /**
  * `centered` (the default): a box in the middle of the window over a dim
- * backdrop, on the popover colour, which in dark lifts it off the page. `window`: the content covers the whole window itself, with no
- * box, border or padding of its own and no backdrop (a picture opened
- * large). `sheet`: a panel the window's full height along its right edge,
- * over a dim backdrop (a settings drawer).
+ * backdrop, on the popover colour, which in dark lifts it off the page.
+ * `window`: the content covers the whole window itself, with no box,
+ * border or padding of its own and no backdrop (a picture opened large).
+ * `sheet`: a panel the window's full height along its right edge, over a
+ * dim backdrop (a settings drawer).
  */
 const dialogContentVariants = cva("window-no-drag fixed z-50 text-foreground", {
   variants: {

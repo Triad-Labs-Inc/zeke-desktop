@@ -83,7 +83,6 @@ import { useComposerTriggers } from "../lib/useComposerTriggers.ts";
 /** Shared empty set so non-Slack composers do not allocate a Set per mount. */
 const noSlackChipIds: ReadonlySet<string> = new Set();
 
-/** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
 /**
  * The box as an edit box, in place of a saved message's text (`edit` on
  * {@link MessageComposer}; the row that shows it is in `message-rows.tsx`).

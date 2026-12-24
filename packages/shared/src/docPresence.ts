@@ -5,9 +5,9 @@
  * without bundling Effect.
  *
  * Each pair is a strong colour (a face's ring, a caret, and, a step
- * darker, a name flag with white text on it) and a light tint (a face's fill, a selection). In the
- * dark theme a tint would glare, so the window draws the strong colour
- * at low opacity instead (`docPresenceDarkTintPercent`).
+ * darker, a name flag with white text on it) and a light tint (a face's
+ * fill, a selection). In the dark theme a tint would glare, so the window
+ * draws the strong colour at low opacity instead (`docPresenceDarkTintPercent`).
  */
 
 export interface DocPresenceColor {

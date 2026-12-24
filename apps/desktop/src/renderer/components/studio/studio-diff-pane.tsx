@@ -331,7 +331,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
       }
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <h2 className="text-detail font-medium text-foreground">Changed files</h2>
+        <h2 className="text-sm font-semibold text-foreground">Changed files</h2>
         {summary !== undefined && summary.hasGitRepo && files.length > 0 ? (
           <>
             <span className="text-xs text-muted-foreground">{changedFilesLabel(summary)}</span>
@@ -366,7 +366,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
             size="icon-sm"
             aria-label="Close changed files"
             onClick={actions.closeDiffPane}
-            className="text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground"
           >
             <XIcon aria-hidden="true" />
           </Button>

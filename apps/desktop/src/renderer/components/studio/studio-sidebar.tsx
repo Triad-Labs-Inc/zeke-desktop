@@ -98,7 +98,7 @@ function StudioProjectSwitcher({
         <DropdownMenuItem label="All projects" onSelect={() => onSelect(null)}>
           <LayersIcon aria-hidden="true" className="text-muted-foreground" />
           <span className="min-w-0 flex-1 truncate">All projects</span>
-          <Badge variant="muted" className="shrink-0 text-xs">
+          <Badge variant="muted" className="shrink-0">
             {threadCount}
           </Badge>
           {selectedProject === undefined ? (
@@ -338,7 +338,7 @@ export function StudioSidebar({
                   pages?.closeSearch();
                   actions.selectProject(project.projectId);
                 }}
-                className={cn(pageButtonClass, "min-w-0 flex-1 px-1 font-medium")}
+                className={cn(pageButtonClass, "min-w-0 flex-1 px-1")}
               >
                 <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
                 <span className="min-w-0 flex-1 truncate">{project.name}</span>
@@ -483,7 +483,7 @@ export function StudioSidebar({
                   <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />
                   <span className="min-w-0 flex-1 truncate">All files</span>
                   {allFileCount > 0 ? (
-                    <Badge variant="muted" className="shrink-0 text-xs">
+                    <Badge variant="muted" className="shrink-0">
                       {allFileCount}
                     </Badge>
                   ) : null}
@@ -500,7 +500,7 @@ export function StudioSidebar({
                   >
                     <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
                     <span className="min-w-0 flex-1 truncate">Codebases</span>
-                    <Badge variant="muted" className="shrink-0 text-xs">
+                    <Badge variant="muted" className="shrink-0">
                       {codebases.length}
                     </Badge>
                   </button>

@@ -110,9 +110,7 @@ function CreateSpaceForm({
     <DialogContent className="gap-0 p-0 sm:max-w-[520px]">
       <form onSubmit={(event) => void submit(event)} className="flex flex-col">
         <DialogHeader className="gap-1 px-6 pt-5 pb-1">
-          <DialogTitle className="font-display text-xl font-bold tracking-[-0.01em]">
-            Create a Space
-          </DialogTitle>
+          <DialogTitle>Create a Space</DialogTitle>
           <DialogDescription className="text-sm">
             A shared place for docs, slides and sheets. Everyone you add gets one role for
             everything in it.

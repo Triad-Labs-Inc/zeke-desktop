@@ -226,7 +226,7 @@ export function SpaceHome({
       {loadError === null ? null : (
         <div className="flex flex-wrap items-center gap-x-2 pb-3 text-detail">
           <p className="text-muted-foreground">{loadError}</p>
-          <Button variant="link" size="inline" className="text-detail" onClick={tryAgain}>
+          <Button variant="link" size="inline" onClick={tryAgain}>
             Try again
           </Button>
         </div>

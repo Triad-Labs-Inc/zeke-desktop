@@ -2,14 +2,9 @@ import { type ComponentProps, type ReactNode, type Ref, useId } from "react";
 import { cn } from "../lib/utils.ts";
 import { sectionHeadingClass } from "./sidebar.tsx";
 
-/** The rows of a Settings group: a 1px line between each two. */
-const rowsClass = "flex flex-col divide-y";
-
 /**
- * A group of Settings rows, under an optional label (such as
- * "Appearance"), which names the group for screen readers too. With
- * `listLabel`, the rows are a list of that name (such as the accounts),
- * and each row is an `li` (`<SettingsRow element="li">`).
+ * A labelled group in Settings (such as "Privacy"): its label, which names
+ * the group for screen readers too, over its {@link SettingsCard}.
  *
  * `headingLevel` makes the label an `h3`, for a group inside a part of a
  * page that has its own `h2` (an account's notifications). With
@@ -21,14 +16,12 @@ const rowsClass = "flex flex-col divide-y";
  */
 export function SettingsGroup({
   label,
-  listLabel,
   headingLevel = 2,
   labelId: givenLabelId,
   headingRef,
   children,
 }: {
-  label?: string;
-  listLabel?: string;
+  label: string;
   headingLevel?: 2 | 3;
   labelId?: string;
   headingRef?: Ref<HTMLHeadingElement>;
@@ -40,29 +33,21 @@ export function SettingsGroup({
   const Wrapper = givenLabelId === undefined ? "section" : "div";
   return (
     <Wrapper
-      aria-labelledby={label === undefined || givenLabelId !== undefined ? undefined : labelId}
+      aria-labelledby={givenLabelId === undefined ? labelId : undefined}
       className="flex flex-col gap-2"
     >
-      {label === undefined ? null : (
-        <Heading
-          ref={headingRef}
-          id={labelId}
-          tabIndex={headingRef === undefined ? undefined : -1}
-          className={cn(
-            sectionHeadingClass,
-            "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-          )}
-        >
-          {label}
-        </Heading>
-      )}
-      {listLabel === undefined ? (
-        <div className={rowsClass}>{children}</div>
-      ) : (
-        <ul aria-label={listLabel} className={rowsClass}>
-          {children}
-        </ul>
-      )}
+      <Heading
+        ref={headingRef}
+        id={labelId}
+        tabIndex={headingRef === undefined ? undefined : -1}
+        className={cn(
+          sectionHeadingClass,
+          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+        )}
+      >
+        {label}
+      </Heading>
+      {children}
     </Wrapper>
   );
 }
@@ -71,26 +56,23 @@ export function SettingsGroup({
  * One Settings row: its title, with a quieter line under it, on the left,
  * and its control (`children`) on the right. `titleId` lets the control
  * name itself after the title (`aria-labelledby`), and `descriptionId`
- * describe itself with the line under it (`aria-describedby`). A row of
- * a list, such as an account, is an `li`.
+ * describe itself with the line under it (`aria-describedby`).
  */
 export function SettingsRow({
   titleId,
   descriptionId,
   title,
   description,
-  element: Element = "div",
   children,
 }: {
   titleId?: string;
   descriptionId?: string;
   title: ReactNode;
   description?: ReactNode;
-  element?: "div" | "li";
   children?: ReactNode;
 }) {
   return (
-    <Element className="flex items-center gap-4 py-4">
+    <div className="flex items-center gap-4 py-4">
       <div className="min-w-0 flex-1">
         <p id={titleId} className="truncate text-sm font-medium">
           {title}
@@ -104,7 +86,7 @@ export function SettingsRow({
       {children === undefined ? null : (
         <div className="flex shrink-0 items-center gap-3">{children}</div>
       )}
-    </Element>
+    </div>
   );
 }
 

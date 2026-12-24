@@ -168,9 +168,7 @@ function MembersContent({
   return (
     <DialogContent className="gap-0 p-0 sm:max-w-[560px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-        <DialogTitle className="font-display text-xl font-bold tracking-[-0.01em]">
-          Members of {name}
-        </DialogTitle>
+        <DialogTitle>Members of {name}</DialogTitle>
         <DialogDescription className="text-sm">
           A role applies to every document in this Space.
         </DialogDescription>

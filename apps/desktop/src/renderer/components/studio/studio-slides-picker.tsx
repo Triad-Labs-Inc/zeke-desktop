@@ -29,7 +29,7 @@ export function SlidePickerTrigger({ children }: { readonly children: ReactNode 
   );
 }
 
-/** A picker's heading, in sentence case where the menu's labels are capitals. */
+/** A picker's heading, lined up with its tiles. */
 export function SlidePickerHeading({ children }: { readonly children: ReactNode }) {
   return <DropdownMenuLabel className="px-0 pt-0 pb-2.5">{children}</DropdownMenuLabel>;
 }

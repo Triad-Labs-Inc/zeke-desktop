@@ -75,11 +75,13 @@ const buttonVariants = cva(
         ],
       },
       size: {
-        // The two heights of a button with words: 32 pixels with 14px text,
+        // The two heights of a button with words in the app: 32 pixels with 14px text,
         // and 28 pixels with 13px text where room is short (a header, a
         // toolbar, a row). A call site adds neither a height nor a text size.
         default: "h-8 px-3 text-sm",
         sm: "h-7 px-2.5 [&_svg]:size-3.5",
+        // The one action of an onboarding card, across its width.
+        onboarding: "h-10 w-full px-3 text-sm",
         // The same two heights, square, for an icon alone.
         icon: "size-8",
         // An icon button in a 28-pixel row, such as the message box's.

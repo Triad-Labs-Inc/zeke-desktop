@@ -130,7 +130,7 @@ function InboxContextBar({
         <Button
           variant="link"
           size="inline"
-          className="text-detail text-muted-foreground"
+          className="text-muted-foreground"
           onClick={() =>
             pane.onOpenIn({ channelId: channel.id, messageId, isConversation: conversation })
           }

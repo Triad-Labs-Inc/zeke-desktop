@@ -61,11 +61,7 @@ export function UpdateReady({
           Restarting…
         </p>
       ) : (
-        <RestartToUpdateButton
-          updates={updates}
-          hasDrafts={hasDrafts}
-          className="h-[30px] w-full"
-        />
+        <RestartToUpdateButton updates={updates} hasDrafts={hasDrafts} className="w-full" />
       )}
     </section>
   );

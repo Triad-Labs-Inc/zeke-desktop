@@ -240,9 +240,9 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
       className="flex shrink-0 flex-col gap-2 border-b border-border bg-muted/20 px-3 py-2.5"
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">
+        <h2 className="text-sm font-semibold text-foreground">
           Bound charts ({resolvedCharts.length})
-        </span>
+        </h2>
         <div className="flex items-center gap-1">
           {!readOnly ? (
             <Button
@@ -262,7 +262,6 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
             size="icon-sm"
             aria-label="Close charts panel"
             onClick={onClose}
-            className="[&_svg]:size-3.5"
           >
             <XIcon aria-hidden="true" />
           </Button>

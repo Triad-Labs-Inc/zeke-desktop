@@ -44,7 +44,8 @@ export function ContinueWithGoogle({
   const { view } = accounts;
   return (
     <Button
-      className="h-10 w-full gap-2.5"
+      size="onboarding"
+      className="gap-2.5"
       disabled={view === undefined || view.server === "none"}
       onClick={() => accounts.act(() => window.zeke.startSignIn())}
     >

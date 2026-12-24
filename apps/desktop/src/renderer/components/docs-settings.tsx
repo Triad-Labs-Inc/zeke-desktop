@@ -7,7 +7,7 @@ import type { DocsController } from "../lib/useDocs.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
-import { SettingsCard, SettingsRow } from "./settings-rows.tsx";
+import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { sectionHeadingClass } from "./sidebar.tsx";
 import {
   AlertDialog,
@@ -97,7 +97,6 @@ function PublicLinksSettings({
 }) {
   const switchTitleId = useId();
   const switchDescriptionId = useId();
-  const sharingHeadingId = useId();
   const listHeadingId = useId();
   const [links, setLinks] = useState<PublicLinks | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -231,10 +230,7 @@ function PublicLinksSettings({
   };
   return (
     <div className="flex flex-col gap-8">
-      <section aria-labelledby={sharingHeadingId} className="flex flex-col gap-2">
-        <h2 id={sharingHeadingId} className={sectionHeadingClass}>
-          Sharing
-        </h2>
+      <SettingsGroup label="Sharing">
         <SettingsCard className="gap-0 py-0">
           <SettingsRow
             titleId={switchTitleId}
@@ -251,7 +247,7 @@ function PublicLinksSettings({
             />
           </SettingsRow>
         </SettingsCard>
-      </section>
+      </SettingsGroup>
       <section aria-labelledby={listHeadingId} className="flex flex-col gap-2">
         <div className="flex items-baseline justify-between gap-4">
           <h2 id={listHeadingId} className={sectionHeadingClass}>

@@ -96,7 +96,7 @@ function SelectItem({ className, children, ...props }: SelectItemProps) {
   return (
     <SelectItemPrimitive
       className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-detail outline-none select-none",
+        "relative flex cursor-default min-h-8 items-center gap-2 rounded-sm py-1.5 pr-8 pl-2 text-sm outline-none select-none",
         "data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         className,
       )}

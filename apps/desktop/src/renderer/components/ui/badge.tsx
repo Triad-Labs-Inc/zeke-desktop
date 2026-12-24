@@ -31,8 +31,9 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
       tag: "h-5 rounded-full bg-muted px-[7px] text-xs font-medium text-muted-foreground",
       // The clay pill of unread messages beside a direct message in the
       // sidebar, 18 pixels high and at least as wide, 11/14 semibold: a
-      // count is one of the two places under 12px (`--text-2xs`). Its number is decoration: say the count in words to
-      // screen readers next to it (`unreadCountLabel` writes "99+" past 99).
+      // count may be under 12px (`--text-2xs`). Its number is decoration:
+      // say the count in words to screen readers next to it
+      // (`unreadCountLabel` writes "99+" past 99).
       count:
         "h-[18px] min-w-[18px] justify-center rounded-full bg-clay px-[5px] font-sans text-2xs font-semibold tabular-nums text-clay-foreground",
     },

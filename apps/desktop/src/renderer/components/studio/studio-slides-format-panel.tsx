@@ -589,7 +589,7 @@ export function SlidesCommentsPanel({
   return (
     <SidePanelFrame label="Comments" drawer={drawer}>
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
-        <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-detail font-semibold text-foreground">
+        <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-sm font-semibold text-foreground">
           {commentsTabLabel(openCount)}
         </h2>
         <DrawerCloseButton drawer={drawer} label="Close comments" />

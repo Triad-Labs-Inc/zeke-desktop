@@ -22,9 +22,11 @@ import {
 } from "../lib/emojiSettings.ts";
 import type { CustomEmojiController, CustomEmojiItem } from "../lib/useCustomEmoji.ts";
 import type { SettingsController } from "../lib/useSettings.ts";
+import { cn } from "../lib/utils.ts";
 import { CustomEmojiImage } from "./custom-emoji.tsx";
 import { outsideFileDropProps } from "./file-drop.tsx";
 import { Notice } from "./notice.tsx";
+import { sectionHeadingClass } from "./sidebar.tsx";
 import {
   SlackCard,
   SlackCardHeader,
@@ -107,7 +109,7 @@ export function EmojiSettings({
       ) : null}
       <section aria-labelledby={allId} className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <h2 id={allId} className="mr-auto text-sm font-medium">
+          <h2 id={allId} className={cn(sectionHeadingClass, "mr-auto")}>
             All emoji{" "}
             <span className="font-normal text-muted-foreground tabular-nums">
               {workspace.emoji.length} of {workspace.limit.toLocaleString("en")}
