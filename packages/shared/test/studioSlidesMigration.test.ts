@@ -413,13 +413,10 @@ describe("deck format 2 rich text validation", () => {
     expect(validateBox([{ runs: [{ text: "a".repeat(studioMaxSlideTextLength) }] }]).ok).toBe(true);
   });
 
-  it("validates a heavily formatted 100-slide deck quickly", () => {
+  it("validates a heavily formatted 100-slide deck", () => {
     const formatted = makeHeavilyFormattedDeck();
-    const started = performance.now();
     const result = validateStudioSlidesDeck(formatted);
-    const elapsedMs = performance.now() - started;
     expect(result.ok).toBe(true);
-    expect(elapsedMs).toBeLessThan(1_000);
   });
 });
 

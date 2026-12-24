@@ -4,4 +4,4 @@ import { defineConfig } from "vitest/config";
 // each file no longer imports its modules afresh. It holds because no test
 // here mocks a module or stubs a global or an environment variable; see
 // AGENTS.md's Commands.
-export default defineConfig({ test: { isolate: false } });
+export default defineConfig({ test: { isolate: false, maxWorkers: 2 } });

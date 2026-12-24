@@ -209,6 +209,28 @@ const isOpaqueCapturedStrip = (image: Electron.NativeImage): boolean => {
 };
 
 /**
+ * Distinguishes a genuinely painted slide strip from Chromium's blank
+ * navigation-clear frame (solid white `[255,255,255,255]` on offscreen Linux
+ * software compositors before the SVG document has rasterized).
+ */
+const hasNonUniformStripPixels = (image: Electron.NativeImage): boolean => {
+  const bmp = image.toBitmap();
+  if (bmp.length < 8) {
+    return false;
+  }
+  const b0 = bmp[0];
+  const g0 = bmp[1];
+  const r0 = bmp[2];
+  // Stride by 16 pixels (64 bytes) for a fast scan across the whole strip.
+  for (let i = 4; i < bmp.length; i += 64) {
+    if (bmp[i] !== b0 || bmp[i + 1] !== g0 || bmp[i + 2] !== r0) {
+      return true;
+    }
+  }
+  return false;
+};
+
+/**
  * Production Electron offscreen `BrowserWindow` preview renderer using
  * `webContents.capturePage()` at exact 16:9 preview resolution (`960x540`).
  */
@@ -368,25 +390,38 @@ export const createElectronSlidesPreviewRenderer = (options?: {
       // there are zero cross-document white navigation-clear frames between slides.
       const rendered = await withHardTimeout(
         (async (): Promise<Array<StudioSlidesPreviewRenderedSlide>> => {
-          let opaqueStrip: Electron.NativeImage | null = null;
+          let loadFinished = false;
+          let renderedStrip: Electron.NativeImage | null = null;
+          let uniformFallbackStrip: Electron.NativeImage | null = null;
           let resolveStrip: ((image: Electron.NativeImage) => void) | null = null;
           const onPaint = (
             _event: Electron.Event,
             _dirty: Electron.Rectangle,
             image: Electron.NativeImage,
           ) => {
-            if (!isOpaqueCapturedStrip(image)) {
+            if (!loadFinished || !isOpaqueCapturedStrip(image)) {
               return;
             }
-            opaqueStrip = image;
-            resolveStrip?.(image);
+            if (hasNonUniformStripPixels(image)) {
+              renderedStrip = image;
+              resolveStrip?.(image);
+              return;
+            }
+            uniformFallbackStrip = image;
           };
+          const onDidFinishLoad = () => {
+            loadFinished = true;
+          };
+          activeWin.webContents.on("did-finish-load", onDidFinishLoad);
           activeWin.webContents.on("paint", onPaint);
           let painted: Electron.NativeImage | null = null;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          let repainter: ReturnType<typeof setInterval> | undefined;
           try {
             await activeWin.loadURL(stripUrl);
-            if (opaqueStrip !== null) {
-              painted = opaqueStrip;
+            loadFinished = true;
+            if (renderedStrip !== null) {
+              painted = renderedStrip;
             } else {
               painted = await new Promise<Electron.NativeImage | null>((resolve) => {
                 let settled = false;
@@ -394,15 +429,24 @@ export const createElectronSlidesPreviewRenderer = (options?: {
                   if (settled) return;
                   settled = true;
                   clearTimeout(timer);
+                  clearInterval(repainter);
                   resolveStrip = null;
                   resolve(img);
                 };
                 resolveStrip = (img) => finish(img);
-                const timer = setTimeout(() => finish(opaqueStrip), 3_000);
+                repainter = setInterval(() => {
+                  if (!activeWin.isDestroyed()) {
+                    activeWin.webContents.invalidate();
+                  }
+                }, 100);
+                timer = setTimeout(() => finish(renderedStrip ?? uniformFallbackStrip), 3_000);
                 activeWin.webContents.invalidate();
               });
             }
           } finally {
+            clearTimeout(timer);
+            clearInterval(repainter);
+            activeWin.webContents.removeListener("did-finish-load", onDidFinishLoad);
             activeWin.webContents.removeListener("paint", onPaint);
           }
 

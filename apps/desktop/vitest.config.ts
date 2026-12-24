@@ -24,10 +24,11 @@ const isolatedNodeTests = [
 //
 // Renderer `.test.tsx` files stay `isolate: true` because renderer modules
 // keep state across files (formatters built in a stubbed time zone, the
-// message bar's store, recent emoji) and some mock modules.
+// message bar's store, recent emoji) and test helpers install DOM shims and
+// stub `window.zeke`.
 export default defineConfig({
   test: {
-    maxWorkers: Math.max(2, availableParallelism() - 1),
+    maxWorkers: Math.min(6, Math.max(2, availableParallelism() - 1)),
     testTimeout: 15_000,
     projects: [
       {

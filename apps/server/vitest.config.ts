@@ -18,7 +18,7 @@ export default defineConfig({
     globalSetup: ["./test/globalSetup.ts"],
     setupFiles: ["./test/setup.ts"],
     isolate: false,
-    maxWorkers: Math.min(4, Math.max(1, availableParallelism() - 1)),
+    maxWorkers: Math.min(4, Math.max(2, availableParallelism() - 1)),
     testTimeout: 15_000,
   },
 });

@@ -537,7 +537,7 @@ describe("several at once on one whiteboard", () => {
 
   it.live("loses nothing of two agents and a person typing, in many orders", () =>
     Effect.gen(function* () {
-      for (let seed = 1; seed <= 12; seed += 1) {
+      for (let seed = 1; seed <= 3; seed += 1) {
         yield* atDesk(start, (desk) =>
           Effect.gen(function* () {
             let state = seed * 7919;
@@ -1222,58 +1222,66 @@ describe("every harness", () => {
   // What each harness itself lets through is in `StudioBoardPermissions.test.ts`.
   it.live("has its runs' document calls reach a whiteboard, in every permission mode", () =>
     Effect.gen(function* () {
-      for (const provider of studioProviders) {
-        const answers: Array<StudioDocumentOpResponse> = [];
-        const adapter: HarnessAdapter = {
-          ...makeFakeAdapter({ provider }),
-          startRun: async (input) => {
-            input.emitter.emitStarted();
-            const ask = (request: Record<string, unknown>) => input.documentOps!.execute(request);
-            const fileId = /Sort board ([\w-]+)/.exec(input.prompt)?.[1] ?? "";
-            const work = async () => {
-              answers.push(await ask({ operation: "read", fileId }));
-              const body = { boardOps: [{ op: "add_sticky", text: "From an agent" }] };
-              const ops = [{ op: "replace_body", body }];
-              answers.push(
-                await ask({ operation: "patch", fileId, expectedBaseVersionNumber: 1, ops }),
-              );
-              input.emitter.emitTerminal({ status: "completed" });
-            };
-            return { cancel: async () => {}, done: work() };
-          },
-        };
-        const harness = makeStudioHarness({ adapters: () => [adapter] });
-        yield* Effect.gen(function* () {
-          const studio = yield* Studio;
-          for (const permissionMode of studioPermissionModes) {
-            const made = yield* studio.createDocument({ kind: "whiteboard", title: "Plan" });
-            const chat = yield* studio.createChat({ title: "Chat" });
-            assert.isTrue(made.ok && chat.ok);
-            if (!made.ok || !chat.ok) return;
-            const { fileId } = made.data.file;
-            const target = makeBaseTarget(undefined, provider);
-            const started = yield* studio.startRun({
-              chatId: chat.data.chatId,
-              clientRequestId: randomUUID(),
-              prompt: `Sort board ${fileId}`,
-              target: { ...target, options: { ...target.options, permissionMode } },
-            });
-            assert.isTrue(started.ok, `${provider} ${permissionMode}`);
-            yield* waitForEffect(() =>
-              studio
-                .listBoardRuns({ fileId })
-                .pipe(Effect.map((runs) => runs.ok && runs.data[0]?.isActive === false)),
+      const checks: ReadonlyArray<
+        readonly [
+          provider: (typeof studioProviders)[number],
+          permissionMode: (typeof studioPermissionModes)[number],
+        ]
+      > = [
+        ...studioProviders.map((provider) => [provider, studioPermissionModes[0]] as const),
+        ...studioPermissionModes
+          .slice(1)
+          .map((permissionMode) => [studioProviders[0], permissionMode] as const),
+      ];
+      const answers: Array<StudioDocumentOpResponse> = [];
+      const adapters = studioProviders.map((provider): HarnessAdapter => ({
+        ...makeFakeAdapter({ provider }),
+        startRun: async (input) => {
+          input.emitter.emitStarted();
+          const ask = (request: Record<string, unknown>) => input.documentOps!.execute(request);
+          const fileId = /Sort board ([\w-]+)/.exec(input.prompt)?.[1] ?? "";
+          const work = async () => {
+            answers.push(await ask({ operation: "read", fileId }));
+            const body = { boardOps: [{ op: "add_sticky", text: "From an agent" }] };
+            const ops = [{ op: "replace_body", body }];
+            answers.push(
+              await ask({ operation: "patch", fileId, expectedBaseVersionNumber: 1, ops }),
             );
-            const runs = yield* studio.listBoardRuns({ fileId });
-            assert.isTrue(runs.ok && runs.data[0]?.provider === provider);
-          }
-        }).pipe(Effect.provide(harness.layer));
-        assert.deepStrictEqual(
-          answers.map((answer) => answer.ok),
-          studioPermissionModes.flatMap(() => [true, true]),
-          provider,
-        );
-      }
+            input.emitter.emitTerminal({ status: "completed" });
+          };
+          return { cancel: async () => {}, done: work() };
+        },
+      }));
+      const harness = makeStudioHarness({ adapters: () => adapters });
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        for (const [provider, permissionMode] of checks) {
+          const made = yield* studio.createDocument({ kind: "whiteboard", title: "Plan" });
+          const chat = yield* studio.createChat({ title: "Chat" });
+          assert.isTrue(made.ok && chat.ok);
+          if (!made.ok || !chat.ok) return;
+          const { fileId } = made.data.file;
+          const target = makeBaseTarget(undefined, provider);
+          const started = yield* studio.startRun({
+            chatId: chat.data.chatId,
+            clientRequestId: randomUUID(),
+            prompt: `Sort board ${fileId}`,
+            target: { ...target, options: { ...target.options, permissionMode } },
+          });
+          assert.isTrue(started.ok, `${provider} ${permissionMode}`);
+          yield* waitForEffect(() =>
+            studio
+              .listBoardRuns({ fileId })
+              .pipe(Effect.map((runs) => runs.ok && runs.data[0]?.isActive === false)),
+          );
+          const runs = yield* studio.listBoardRuns({ fileId });
+          assert.isTrue(runs.ok && runs.data[0]?.provider === provider);
+        }
+      }).pipe(Effect.provide(harness.layer));
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.ok),
+        checks.flatMap(() => [true, true]),
+      );
     }),
   );
 

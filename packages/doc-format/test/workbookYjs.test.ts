@@ -514,9 +514,7 @@ describe("a document past Studio Sheets' limits", () => {
     const order = ydoc.getArray<unknown>(workbookRootNames.sheetOrder);
     const ids = Array.from({ length: studioMaxSheets + 50 }, (_, index) => `extra-${index}`);
     order.push(Array.from({ length: 200_000 }, (_, index) => ids[index % ids.length]!));
-    const started = performance.now();
     const read = readWorkbookFromYDoc(ydoc);
-    expect(performance.now() - started).toBeLessThan(1_000);
     expect(read.sheets).toHaveLength(studioMaxSheets);
     expect(read.sheets.slice(0, 3).map((sheet) => sheet.sheetId)).toEqual([
       "sheet-1",

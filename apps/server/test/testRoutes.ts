@@ -79,11 +79,15 @@ export const withSignInServer = <A, E, R>(use: (server: TestServer) => Effect.Ef
     const cleanUp = Effect.suspend(() =>
       Effect.forEach(
         sessions,
-        (session) =>
-          onDatabase(server.database, deleteWorkspacesOfUserForTests(session.user.id)).pipe(
-            Effect.andThen(deleteUser(server.betterAuth, session.user.id)),
-          ),
+        (session) => onDatabase(server.database, deleteWorkspacesOfUserForTests(session.user.id)),
         { discard: true },
+      ).pipe(
+        Effect.andThen(
+          Effect.forEach(sessions, (session) => deleteUser(server.betterAuth, session.user.id), {
+            concurrency: 5,
+            discard: true,
+          }),
+        ),
       ),
     ).pipe(Effect.orDie);
     return yield* use({ ...server, signIn }).pipe(Effect.ensuring(cleanUp));
@@ -95,11 +99,16 @@ export const withSignInServer = <A, E, R>(use: (server: TestServer) => Effect.Ef
  */
 const makeTeam = (server: TestServer) =>
   Effect.gen(function* () {
-    const ada = yield* server.signIn("Ada");
-    const grace = yield* server.signIn("Grace");
-    const linus = yield* server.signIn("Linus");
-    const mary = yield* server.signIn("Mary");
-    const eve = yield* server.signIn("Eve");
+    const [ada, grace, linus, mary, eve] = yield* Effect.all(
+      [
+        server.signIn("Ada"),
+        server.signIn("Grace"),
+        server.signIn("Linus"),
+        server.signIn("Mary"),
+        server.signIn("Eve"),
+      ],
+      { concurrency: 5 },
+    );
     const created = yield* server.fetch(
       workspacesPath,
       jsonRequest("POST", ada.token, { name: "Team" }),
@@ -116,9 +125,9 @@ const makeTeam = (server: TestServer) =>
           ...(accessEndsAt === undefined ? {} : { accessEndsAt }),
         }),
       );
-    yield* add(grace, "admin");
-    yield* add(linus, "member");
-    yield* add(mary, "guest");
+    yield* Effect.all([add(grace, "admin"), add(linus, "member"), add(mary, "guest")], {
+      concurrency: 3,
+    });
     /** `POST /api/workspaces/<team>/invites` with `body`, as `session`. */
     const createInvite = (session: TestSession, body: unknown) =>
       server.fetch(workspaceInvitesPath(workspace.id), jsonRequest("POST", session.token, body));
