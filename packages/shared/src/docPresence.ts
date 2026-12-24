@@ -4,8 +4,8 @@
  * screen. Imports nothing, so the window and the editor can use it
  * without bundling Effect.
  *
- * Each pair is a strong colour (a face's ring, a caret, a name flag, with
- * white text on it) and a light tint (a face's fill, a selection). In the
+ * Each pair is a strong colour (a face's ring, a caret, and, a step
+ * darker, a name flag with white text on it) and a light tint (a face's fill, a selection). In the
  * dark theme a tint would glare, so the window draws the strong colour
  * at low opacity instead (`docPresenceDarkTintPercent`).
  */
@@ -31,6 +31,13 @@ export const docPresenceColors: ReadonlyArray<DocPresenceColor> = [
 
 /** How much of the strong colour a dark-theme tint is, in percent. */
 export const docPresenceDarkTintPercent = 30;
+
+/** How much of the strong colour a name flag keeps, the rest black: enough for white text at 4.5:1. */
+export const docPresenceFlagPercent = 88;
+
+/** The background of a name flag, as CSS, with white text on it. */
+export const docPresenceFlagColor = (color: DocPresenceColor): string =>
+  `color-mix(in srgb, ${color.strong} ${docPresenceFlagPercent}%, #000000)`;
 
 /**
  * The colour of the person with id `userId`: FNV-1a (32 bits) over the

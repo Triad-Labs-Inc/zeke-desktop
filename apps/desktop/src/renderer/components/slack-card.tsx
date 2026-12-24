@@ -125,8 +125,6 @@ export function SlackRecoveryCard({
       role="group"
       aria-labelledby={titleId}
       data-recovery={tone}
-      // Muted text reads at AA on the light thread tint (styles.css).
-      {...(tone === "warning" ? { "data-on-tint": "" } : {})}
       className={cn(
         "flex flex-col gap-3 rounded-[10px] border p-4",
         recoveryToneClass[tone],

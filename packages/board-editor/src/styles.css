@@ -10,9 +10,9 @@
 
 .zeke-board {
   --board-text: var(--foreground, #37352f);
-  --board-muted-text: var(--muted-foreground, #72716e);
+  --board-muted-text: var(--muted-foreground, #62615e);
   --board-surface: var(--popover, #ffffff);
-  --board-hover: var(--accent, #f1f0ed);
+  --board-hover: var(--accent, #eceae5);
   --board-chosen: #e9e9e7;
   --board-border: var(--border, #e9e9e7);
   --board-canvas: #fdfdfc;
@@ -21,6 +21,7 @@
   --board-on-accent: #ffffff;
   --board-shadow: 0px 10px 28px -10px #37352f40;
   --board-pin: var(--clay, #c2603f);
+  --board-on-pin: var(--clay-foreground, #ffffff);
   --board-pin-shadow: 0px 2px 5px #37352f40;
 
   container: zeke-board / inline-size;
@@ -33,8 +34,6 @@
   font-family: var(--font-sans, "Geist Variable", "Geist", system-ui, sans-serif);
   font-size: 14px;
   line-height: 20px;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
   user-select: none;
   -webkit-user-select: none;
 }
@@ -43,7 +42,7 @@
   --board-text: #f2f1ef;
   --board-muted-text: #a39f9a;
   --board-surface: #22211f;
-  --board-hover: #2a2927;
+  --board-hover: #302e2b;
   --board-chosen: #34312f;
   --board-border: #34312f;
   --board-canvas: #191816;
@@ -52,7 +51,11 @@
   --board-on-accent: #191816;
   --board-shadow: 0px 10px 28px -10px #000000a6;
   --board-pin: var(--clay, #d9785a);
+  --board-on-pin: var(--clay-foreground, #191816);
   --board-pin-shadow: 0px 2px 5px #00000080;
+  /* Light text on dark alone: it thins text on a light page. */
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 /* A new comment's box is the host's, with buttons of its own. */
@@ -165,7 +168,7 @@
   border-radius: 12px 12px 12px 3px;
   background: var(--board-pin);
   box-shadow: var(--board-pin-shadow);
-  color: #ffffff;
+  color: var(--board-on-pin);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;

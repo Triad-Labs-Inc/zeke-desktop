@@ -23,8 +23,8 @@
   --secondary: #f1f1ef;
   --secondary-foreground: #37352f;
   --muted: #f1f1ef;
-  --muted-foreground: #72716e;
-  --accent: #f1f0ed;
+  --muted-foreground: #62615e; /* 6.2:1 on the page, 4.8:1 on a selected row */
+  --accent: #eceae5; /* a hover that shows on the page, the sidebar and --muted alike */
   --accent-foreground: #37352f;
   --destructive: #b4412f;
   --destructive-foreground: #ffffff; /* derived */
@@ -61,7 +61,7 @@
   --foreground: #f2f1ef;
   --card: #191816;
   --card-foreground: #f2f1ef;
-  --popover: #191816;
+  --popover: #22211f; /* derived: a step above the page, so menus and dialogs lift off it */
   --popover-foreground: #f2f1ef;
   --primary: #f2f1ef;
   --primary-foreground: #191816;
@@ -69,7 +69,7 @@
   --secondary-foreground: #f2f1ef;
   --muted: #2a2927;
   --muted-foreground: #a39f9a;
-  --accent: #2a2927;
+  --accent: #302e2b; /* derived: a step above --muted, so a muted control still answers the pointer */
   --accent-foreground: #f2f1ef;
   --destructive: #f0705c;
   --destructive-foreground: #191816; /* derived */

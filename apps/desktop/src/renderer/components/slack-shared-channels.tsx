@@ -225,8 +225,6 @@ export function SlackSharedInviteBanner({
       <div
         role="status"
         data-shared-invite="pending"
-        // Muted text reads at AA on the light tint (styles.css).
-        data-on-tint=""
         className="flex shrink-0 items-center gap-2 border-b bg-thread-tint px-6 py-2.5 text-[13px]/[18px] text-muted-foreground"
       >
         <StatusDot variant="working" />

@@ -180,7 +180,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
       <>
         {orphanLines}
         {unseen === null ? null : (
-          <SlackCard data-on-tint="" className="bg-thread-tint py-3">
+          <SlackCard className="bg-thread-tint py-3">
             {unseen}
           </SlackCard>
         )}
@@ -205,9 +205,8 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
     ((failure.action.kind === "create" && creating?.id === failure.slackChannelId) ||
       (failure.action.kind === "link" && confirming?.id === failure.slackChannelId));
   return (
-    // A calm tinted band with a 1px hairline all round (never a stripe):
-    // `data-on-tint` gives its muted text a grey that reads on the tint.
-    <SlackCard aria-labelledby={headingId} data-on-tint="" className="bg-thread-tint">
+    // A calm tinted band with a 1px hairline all round (never a stripe).
+    <SlackCard aria-labelledby={headingId} className="bg-thread-tint">
       <div className="flex flex-col gap-0.5">
         <h2 id={headingId} className="text-sm/5 font-medium">
           {heldHeading(list.held)}

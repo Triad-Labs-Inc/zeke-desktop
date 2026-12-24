@@ -16,10 +16,10 @@
 
 .zeke-doc-editor {
   --doc-text: var(--foreground, #37352f);
-  --doc-muted-text: var(--muted-foreground, #72716e);
+  --doc-muted-text: var(--muted-foreground, #62615e);
   --doc-surface: var(--background, #ffffff);
   --doc-muted: var(--muted, #f1f1ef);
-  --doc-hover: var(--accent, #f1f0ed);
+  --doc-hover: var(--accent, #eceae5);
   --doc-border: var(--border, #e9e9e7);
   --doc-border-strong: var(--border-strong, #c4c3bf);
   --doc-ring: var(--ring, #787774);
@@ -40,13 +40,16 @@
   font-size: 15px;
   line-height: 25px;
   overflow-wrap: anywhere;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
 }
 
-/* The Paper file's dark comment tint (--color-dark-thread-tint). */
+/*
+ * The Paper file's dark comment tint (--color-dark-thread-tint). Grayscale
+ * smoothing is for light text on dark alone: it thins text on a light page.
+ */
 .dark .zeke-doc-editor {
   --doc-comment-highlight: #3a3524;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 .zeke-doc-editor .ProseMirror {
@@ -579,12 +582,12 @@
   height: 16px;
   padding-inline: 5px;
   border-radius: 3px 3px 3px 0;
-  background: var(--zeke-presence-strong);
+  background: var(--zeke-presence-flag);
   color: #ffffff;
   font-family: var(--doc-font);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  line-height: 14px;
+  line-height: 16px;
   white-space: pre;
 }
 
