@@ -168,6 +168,55 @@ describe("The sidebar's channels", () => {
     expect(await within(await findSidebar()).findByText("Loading channels…")).toBeTruthy();
     expect(within(sidebar()).queryByRole("button", { name: "design" })).toBeNull();
   });
+
+  it("shows an EXT badge with an External channel tooltip on shared channels and selects on click", async () => {
+    const shared = channel("c-shared", "acme-design", {
+      slack: { channelName: "acme-design", shared: true },
+    });
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs("member"),
+      channels: channelsView(general, { channels: [general, shared] }),
+      answerChannels: {
+        selectChannel: channelsView(shared, { channels: [general, shared] }),
+      },
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const sharedList = await waitFor(() =>
+      within(sidebar()).getByRole("list", { name: "Shared channels" }),
+    );
+    const row = within(sharedList).getByRole("button", {
+      name: "acme-design, shared with another company, synced with Slack",
+    });
+    const chip = row.querySelector<HTMLElement>("[data-ext-chip]");
+    expect(chip).not.toBeNull();
+    expect(chip?.tagName).toBe("SPAN");
+    expect(chip?.textContent).toBe("EXT");
+    expect(chip?.getAttribute("type")).toBeNull();
+    expect(chip?.getAttribute("tabindex")).toBeNull();
+    expect(chip?.getAttribute("aria-hidden")).toBe("true");
+    expect(chip?.className).toContain("h-4");
+    expect(chip?.className).toContain("rounded-[4px]");
+    expect(chip?.className).toContain("text-2xs");
+    expect(chip?.className).toContain("leading-none");
+    expect(chip?.className).toContain("text-pill-external-foreground");
+    // No nested <button> inside the channel row button.
+    expect(row.querySelector("button")).toBeNull();
+
+    // Hovering the EXT chip shows the External channel tooltip.
+    expect(screen.queryByRole("tooltip", { name: "External channel" })).toBeNull();
+    await user.hover(chip!);
+    const tooltip = await screen.findByRole("tooltip", { name: "External channel" });
+    expect(tooltip.textContent).toBe("External channel");
+
+    // Clicking the EXT chip still selects the channel cleanly.
+    await user.click(chip!);
+    expect(zeke.channelCalls).toEqual([
+      { name: "selectChannel", arguments: [adaAccount.id, engineId, shared.id] },
+    ]);
+    expect(await screen.findByRole("heading", { level: 1, name: "acme-design" })).toBeTruthy();
+  });
 });
 
 describe("The channel page", () => {

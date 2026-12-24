@@ -125,9 +125,16 @@ export function ChannelLabel({
       </span>
       {!inHeading && channel.slack?.shared === true ? (
         <>
-          <Badge variant="external" aria-hidden="true" data-ext-chip="">
-            EXT
-          </Badge>
+          <Tooltip>
+            <TooltipTrigger
+              render={({ type: _type, ...triggerProps }) => (
+                <Badge {...triggerProps} variant="external" aria-hidden="true" data-ext-chip="">
+                  EXT
+                </Badge>
+              )}
+            />
+            <TooltipContent side="top">External channel</TooltipContent>
+          </Tooltip>
           <span className="sr-only">, shared with another company</span>
         </>
       ) : null}
