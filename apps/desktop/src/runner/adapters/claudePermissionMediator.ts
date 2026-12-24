@@ -736,11 +736,20 @@ export const evaluateClaudeToolPermission = async (
       title: toolName,
       rawInput: execInput,
     };
+    const wantsUnsandboxed = toolInput.dangerouslyDisableSandbox === true;
+    const sandboxEnforcesReadOnlyInputs =
+      mode !== "full_access" &&
+      !wantsUnsandboxed &&
+      buildClaudeSandboxSettings(mode, input.workDir, input.protectedRoots, {
+        extraWritableRoots: input.extraWritableRoots ?? [],
+        readOnlyRoots: input.readOnlyRoots ?? [],
+      }) !== undefined;
     const shellPolicy = evaluateShellCommandPolicy({
       toolCall: commandToolCall,
       mode,
       workDir: input.workDir,
       inputsDir: input.inputsDir,
+      sandboxEnforcesReadOnlyInputs,
       ...writeRootsOf(input),
     });
     if (shellPolicy.decision === "deny") {
@@ -753,7 +762,6 @@ export const evaluateClaudeToolPermission = async (
       return { behavior: "allow", updatedInput: toolInput };
     }
 
-    const wantsUnsandboxed = toolInput.dangerouslyDisableSandbox === true;
     if (mode !== "full_access" && wantsUnsandboxed) {
       if (
         shellPolicy.reason === "read_only_root" ||

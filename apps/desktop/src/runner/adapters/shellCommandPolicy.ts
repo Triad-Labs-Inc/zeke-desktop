@@ -586,7 +586,9 @@ const writesToToken = (part: ShellCommandPart, rawToken: string): boolean => {
 const doesExecuteCommandTouchRoots = (
   toolCall: Record<string, unknown>,
   input: Pick<AdapterRunInput, "workDir" | "protectedRoots"> &
-    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots" | "inputsDir">>,
+    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots" | "inputsDir">> & {
+      readonly sandboxEnforcesReadOnlyInputs?: boolean;
+    },
   rootsToCheck: ReadonlyArray<string>,
   checkKind: "protected" | "readOnly",
 ): boolean => {
@@ -615,10 +617,14 @@ const doesExecuteCommandTouchRoots = (
   }
 
   // On attached-codebase / worktree threads, `inputsDir` holds this chat's staged
-  // attachments inside `<studioRoot>`. Never exempt `inputsDir` if it matches a
-  // disk root or directly equals a protected root.
+  // attachments inside `<studioRoot>`. Only exempt non-mutating reads there when
+  // the execution environment independently enforces OS-level read-only access to
+  // `inputsDir` (never on unsandboxed runs where an unrecognized command could mutate it).
   const rawCanonicalInputsDir =
-    checkKind === "protected" && input.inputsDir !== undefined && input.inputsDir !== null
+    checkKind === "protected" &&
+    input.sandboxEnforcesReadOnlyInputs === true &&
+    input.inputsDir !== undefined &&
+    input.inputsDir !== null
       ? resolveExistingDirectory(input.inputsDir)
       : null;
   const safeInputsDir =
@@ -828,7 +834,9 @@ const doesExecuteCommandTouchRoots = (
 export const doesExecuteCommandTouchProtectedRoot = (
   toolCall: Record<string, unknown>,
   input: Pick<AdapterRunInput, "workDir" | "protectedRoots"> &
-    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots" | "inputsDir">>,
+    Partial<Pick<AdapterRunInput, "extraWritableRoots" | "readOnlyRoots" | "inputsDir">> & {
+      readonly sandboxEnforcesReadOnlyInputs?: boolean;
+    },
 ): boolean => doesExecuteCommandTouchRoots(toolCall, input, input.protectedRoots, "protected");
 
 /**
@@ -951,6 +959,12 @@ export interface EvaluateShellCommandPolicyOptions {
   readonly mode: StudioPermissionMode;
   readonly workDir: string;
   readonly inputsDir?: string | null;
+  /**
+   * True ONLY when the caller's execution environment independently enforces
+   * OS-level read-only access to `inputsDir` (e.g. Claude Code's sandbox in
+   * `supervised` / `allow_edits` when `dangerouslyDisableSandbox` is not set).
+   */
+  readonly sandboxEnforcesReadOnlyInputs?: boolean;
   readonly protectedRoots: ReadonlyArray<string>;
   readonly readOnlyRoots?: ReadonlyArray<string>;
   readonly extraWritableRoots?: ReadonlyArray<string>;
@@ -995,6 +1009,9 @@ export const evaluateShellCommandPolicy = (
       workDir: options.workDir,
       protectedRoots: options.protectedRoots,
       ...(options.inputsDir !== undefined ? { inputsDir: options.inputsDir } : {}),
+      ...(options.sandboxEnforcesReadOnlyInputs === true
+        ? { sandboxEnforcesReadOnlyInputs: true }
+        : {}),
       ...(options.extraWritableRoots !== undefined
         ? { extraWritableRoots: options.extraWritableRoots }
         : {}),

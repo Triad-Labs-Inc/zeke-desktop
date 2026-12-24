@@ -1142,6 +1142,19 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
       expect(store.getState().defaultPermissionMode).toBe("supervised");
       expect(store.getState().selectedPermissionMode).toBe("supervised");
 
+      // Confirming Full access for ONE thread in the composer writes `.v2` acknowledgment
+      // ONLY — it must NEVER resurrect the legacy `.v1` `"full_access"` default on reload!
+      store.getState().actions.acknowledgeFullAccess();
+      store.getState().actions.setPermissionMode("full_access");
+      expect(store.getState().selectedPermissionMode).toBe("full_access");
+      expect(store.getState().defaultPermissionMode).toBe("supervised");
+
+      const afterThreadOnlyReload = createStudioStore(() => fake.api);
+      afterThreadOnlyReload.getState().actions.setScope(scopeA);
+      expect(afterThreadOnlyReload.getState().fullAccessAcknowledged).toBe(true);
+      expect(afterThreadOnlyReload.getState().defaultPermissionMode).toBe("supervised");
+      expect(afterThreadOnlyReload.getState().selectedPermissionMode).toBe("supervised");
+
       // Non-Full-access legacy defaults (`allow_edits`) still restore without requiring `.v2` consent.
       backing.set(
         `zeke.studio.defaultPermissionMode.v1:${scopeKey}`,

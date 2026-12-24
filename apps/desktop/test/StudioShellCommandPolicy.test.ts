@@ -201,7 +201,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     expect(dotdotEscape.decision).toBe("prompt");
   });
 
-  it("allows reading staged attachments in inputsDir on attached-codebase threads while still denying writes and sibling chats", () => {
+  it("allows reading staged attachments in inputsDir ONLY when the OS sandbox enforces read-only inputsDir, and fails closed when unsandboxed", () => {
     const ws = makeWorkspace();
     const externalCheckout = makeTempDir("zeke-shell-checkout-");
     const inputsDir = ws.workDir; // `<studioRoot>/.../chats/chat-1/work`
@@ -209,7 +209,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
     mkdirSync(siblingChat, { recursive: true });
     writeFileSync(path.join(inputsDir, "report.pdf"), "%PDF");
 
-    // Non-mutating reads of staged inputs prompt as `read_only_root` (never hard-denied before approval).
+    // Sandboxed run (`sandboxEnforcesReadOnlyInputs: true`): non-mutating reads prompt as `read_only_root`.
     for (const readCmd of [
       `pdftotext "${path.join(inputsDir, "report.pdf")}" -`,
       `pdftotext "${path.join(inputsDir, "report.pdf")}" - > summary.txt`,
@@ -220,6 +220,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
         mode: "supervised",
         workDir: externalCheckout,
         inputsDir,
+        sandboxEnforcesReadOnlyInputs: true,
         protectedRoots: ws.protectedRoots,
         readOnlyRoots: ws.readOnlyRoots,
       });
@@ -230,7 +231,27 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
       });
     }
 
-    // Mutating commands targeting `inputsDir`, sibling chats, or `library/` stay hard-denied.
+    // Unsandboxed run (`sandboxEnforcesReadOnlyInputs` false/omitted): fails closed to `deny`
+    // so unrecognized commands (e.g. `python3 -c ...`) can never mutate staged inputs.
+    for (const unsandboxedCmd of [
+      `pdftotext "${path.join(inputsDir, "report.pdf")}" -`,
+      `python3 -c 'open("${path.join(inputsDir, "report.pdf")}", "w").write("x")'`,
+    ]) {
+      const result = evaluateShellCommandPolicy({
+        toolCall: { title: "bash", rawInput: { command: unsandboxedCmd } },
+        mode: "supervised",
+        workDir: externalCheckout,
+        inputsDir,
+        protectedRoots: ws.protectedRoots,
+        readOnlyRoots: ws.readOnlyRoots,
+      });
+      expect({ unsandboxedCmd, decision: result.decision }).toEqual({
+        unsandboxedCmd,
+        decision: "deny",
+      });
+    }
+
+    // Even when sandboxed, mutating commands targeting `inputsDir`, sibling chats, or `library/` stay hard-denied.
     for (const deniedCmd of [
       `rm -rf "${path.join(inputsDir, "report.pdf")}"`,
       `echo pwn > "${path.join(inputsDir, "pwn.txt")}"`,
@@ -243,6 +264,7 @@ describe("evaluateShellCommandPolicy (shared across Claude Code, Antigravity, Op
         mode: "supervised",
         workDir: externalCheckout,
         inputsDir,
+        sandboxEnforcesReadOnlyInputs: true,
         protectedRoots: ws.protectedRoots,
         readOnlyRoots: ws.readOnlyRoots,
       });
