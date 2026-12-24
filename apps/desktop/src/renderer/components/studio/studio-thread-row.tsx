@@ -132,7 +132,7 @@ export function StudioThreadRow({
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate">{title}</span>
             <span className="flex min-w-0 items-center gap-2">
-              <span className="truncate tabular-nums text-xs font-normal text-muted-foreground">
+              <span className="truncate font-mono text-xs font-normal text-muted-foreground">
                 {caption}
               </span>
               <StudioThreadDiffCounts chatId={chat.chatId} />

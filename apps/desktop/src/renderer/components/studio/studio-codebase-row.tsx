@@ -71,7 +71,7 @@ export function StudioCodebaseRow({
             </span>
           ) : null}
           {codebase.isGitRepo ? (
-            <span className="rounded-sm bg-pill-connected px-1.5 tabular-nums text-xs text-pill-connected-foreground">
+            <span className="rounded-sm bg-pill-connected px-1.5 font-mono text-xs text-pill-connected-foreground">
               Git{codebase.defaultBranch !== null ? ` · ${codebase.defaultBranch}` : ""}
             </span>
           ) : null}
