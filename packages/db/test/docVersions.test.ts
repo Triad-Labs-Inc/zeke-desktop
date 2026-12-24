@@ -76,7 +76,8 @@ const block = (blockId: string, text: string): DocBlockInput => ({
 
 const bytes = (...values: ReadonlyArray<number>) => new Uint8Array(values);
 
-const at = (minutes: number) => new Date(Date.UTC(2030, 0, 1, 0, minutes));
+const baseMs = Date.now() + 24 * 60 * 60 * 1000;
+const at = (minutes: number) => new Date(baseMs + minutes * 60_000);
 
 const versionNumbersOf = (rows: ReadonlyArray<{ readonly versionNumber: number }>) =>
   rows.map((row) => row.versionNumber);
