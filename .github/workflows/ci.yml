@@ -84,13 +84,6 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .turbo
-          key: ${{ runner.os }}-turbo-backend-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-turbo-backend-
-
       - run: pnpm install --frozen-lockfile
       - run: pnpm turbo run test --filter=@zeke/db --filter=@zeke/server
 

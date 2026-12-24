@@ -1,10 +1,12 @@
 import { cleanup } from "@testing-library/react";
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 
-// Shared jsdom renderer tests (`isolate: false`) reset DOM and storage cleanly
-// between tests so live-region elements (e.g. role="status") never leak across files.
+// Shared jsdom renderer tests (`isolate: false`) reset DOM, storage, spies, and
+// per-test `window.zeke` stubs cleanly between tests so nothing leaks across files.
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
   localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });

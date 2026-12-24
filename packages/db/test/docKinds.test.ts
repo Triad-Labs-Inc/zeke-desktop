@@ -24,7 +24,12 @@ import {
 } from "../src/index.ts";
 import { sessions } from "../src/schema.ts";
 import { makeSpaceTeam } from "./spaceFixtures.ts";
-import { atLocalDatabase, atPlanDatabase, planTestTimeout, timeout } from "./testDatabase.ts";
+import {
+  atDisposablePlanDatabase,
+  atLocalDatabase,
+  planTestTimeout,
+  timeout,
+} from "./testDatabase.ts";
 
 /**
  * Decks and workbooks (`docs.kind` `slides`, `sheets`) against the real
@@ -272,8 +277,8 @@ describe("a doc of a kind only a newer server knows", () => {
   it.live(
     "is in no list, search or Inbox, even for a client that opens every kind this one knows",
     () =>
-      // A database of its own: no row of the shared one may hold another kind.
-      atPlanDatabase(
+      // Disposable clone: this test drops `docs_kind_check`, so it must not reuse the worker DB.
+      atDisposablePlanDatabase(
         Effect.gen(function* () {
           const { team, edda, cora, prose, book } = yield* spaceWithBoth;
           const own = yield* createDoc(yield* team.memberOf(edda), { title: "Budget draft" });

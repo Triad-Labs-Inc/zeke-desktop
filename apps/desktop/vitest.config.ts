@@ -17,11 +17,17 @@ const isolatedNodeTests = [
   "test/threadWords.test.ts",
 ];
 
-// Renderer `.test.tsx` files that use `vi.mock`, `vi.stubEnv`, or `TZ` stay
-// isolated; the remaining clean renderer tests share one jsdom + React module
-// graph per worker (`isolate: false`), avoiding ~45 repeated cold imports.
+// Renderer `.test.tsx` files that use `vi.mock`, `vi.stubGlobal`, `vi.stubEnv`,
+// `TZ`, `Object.defineProperty` on DOM/global prototypes, or mutate shared
+// module stores stay isolated; the remaining clean renderer tests share one
+// jsdom + React module graph per worker (`isolate: false`).
 const isolatedRendererTests = [
+  "test/StudioBoardUi.test.tsx",
+  "test/StudioFilesAndPreviewUi.test.tsx",
+  "test/StudioPrivateDocUi.test.tsx",
   "test/StudioRendererStore.test.tsx",
+  "test/StudioSheetsGridUi.test.tsx",
+  "test/StudioSlidesEditorUi.test.tsx",
   "test/StudioUi.test.tsx",
   "test/customEmojiWindow.test.tsx",
   "test/directMessages.test.tsx",
@@ -29,8 +35,11 @@ const isolatedRendererTests = [
   "test/linkPreviews.test.tsx",
   "test/messageDeletes.test.tsx",
   "test/messageEdits.test.tsx",
+  "test/messageFilesWindow.test.tsx",
   "test/messageReactions.test.tsx",
   "test/messages.test.tsx",
+  "test/quickSwitcherModal.test.tsx",
+  "test/spaceBoardUi.test.tsx",
   "test/threadPanel.test.tsx",
   "test/unreadMarks.test.tsx",
 ];

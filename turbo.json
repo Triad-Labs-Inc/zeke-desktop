@@ -8,10 +8,16 @@
     "typecheck": {
       "dependsOn": ["^typecheck"]
     },
-    // No `^test`: tests import their dependencies' source, not their test
-    // results, and waiting made the database and server tests a chain that
-    // ran minutes past the desktop tests on CI.
-    "test": {},
+    // Transit node: no package defines a `transit` script, so `test` tasks still
+    // run in parallel without waiting on upstream `test` runs, while Turbo
+    // includes every transitive workspace dependency's source hash in each
+    // package's `test` cache key.
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
+    "test": {
+      "dependsOn": ["transit"]
+    },
     // These packages test against the real local Postgres. A cache hit would
     // replay a pass without asking the database, so their tests always run.
     "@zeke/db#test": {

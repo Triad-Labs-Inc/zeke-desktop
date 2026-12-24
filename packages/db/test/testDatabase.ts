@@ -95,13 +95,8 @@ export const atLocalDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Ins
  * before each test. `globalSetup`'s teardown drops every worker plan database
  * created by the run.
  *
- * For plan tests. On the shared database every other test file inserts and
- * deletes rows while a plan test runs, so its indexes bloat and its
- * statistics lag, and the planner can choose another plan than a fresh
- * database would: the plan tests flaked under `pnpm check`. Here nothing
- * else writes, `TRUNCATE ... CASCADE` resets every table and index to zero
- * pages before the test seeds, and the test calls {@link analyzePlanDatabase}
- * before it explains.
+ * Tests that mutate DDL (e.g. dropping a constraint) must use
+ * {@link atDisposablePlanDatabase} instead, since `TRUNCATE` resets rows only.
  */
 export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | InsertedUsers>) =>
   Effect.gen(function* () {
@@ -113,6 +108,37 @@ export const atPlanDatabase = <A, E>(effect: Effect.Effect<A, E, Database | Inse
       Effect.provideService(Database, database),
     );
   });
+
+/**
+ * Runs `effect` on a one-off `STRATEGY WAL_LOG` clone of
+ * {@link planTemplateDatabase} that is dropped afterwards. Use this when a
+ * test alters schema/constraints (e.g. `ALTER TABLE ... DROP CONSTRAINT`) so
+ * the worker's reusable plan database keeps the exact migrated schema.
+ */
+export const atDisposablePlanDatabase = <A, E>(
+  effect: Effect.Effect<A, E, Database | InsertedUsers>,
+) => {
+  const name = `${planDatabasePrefix}${Date.now()}_${crypto.randomUUID().replaceAll("-", "")}`;
+  const url = testDatabaseUrlFor(name);
+  return Effect.acquireUseRelease(
+    Effect.promise(async () => {
+      staleDropped ??= dropStalePlanDatabases();
+      await staleDropped;
+      await clonePlanDatabase(name);
+    }),
+    () => provideDatabase(url, effect, { deleteUsers: false }),
+    () =>
+      Effect.promise(async () => {
+        const client = new Client({ connectionString: testDatabaseUrlFor("postgres") });
+        await client.connect();
+        try {
+          await client.query(`drop database if exists "${name}" with (force)`);
+        } finally {
+          await client.end();
+        }
+      }),
+  );
+};
 
 /**
  * `vacuum (analyze)` of the whole plan database: fresh statistics of every

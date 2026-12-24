@@ -5,7 +5,8 @@
 - Standard tests run against `zeke_desktop_test` on the local Postgres 18 container
   (`127.0.0.1:54320`), created and migrated automatically by
   `packages/db/src/prepareTestDatabase.ts` with `synchronous_commit = off` (query-plan `EXPLAIN`
-  tests reuse one migrated per-worker database via `atPlanDatabase`, truncated between tests).
+  tests reuse one migrated per-worker database via `atPlanDatabase`, truncated between tests; tests
+  that mutate schema/constraints use `atDisposablePlanDatabase`).
 - Tests **never** touch the development database `zeke_desktop` (`refuseDevelopmentDatabase` in
   `@zeke/db/testing` enforces this).
 - Every git worktree on a machine shares `zeke_desktop_test`. If two worktrees run `pnpm check`
