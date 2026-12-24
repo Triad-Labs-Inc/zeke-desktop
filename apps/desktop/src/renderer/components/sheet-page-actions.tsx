@@ -77,7 +77,7 @@ export function SheetHeaderActions({
   return (
     <>
       {doc !== undefined && spaceId === null ? (
-        <p className="hidden shrink-0 text-xs/4 text-muted-foreground lg:block">
+        <p className="hidden shrink-0 text-xs text-muted-foreground lg:block">
           Decks and sheets are shared by putting them in a Space.
         </p>
       ) : null}
@@ -87,7 +87,7 @@ export function SheetHeaderActions({
           aria-pressed={historyOpen}
           onClick={onHistory}
           className={cn(
-            "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[13px]/5 font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+            "flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-detail font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
             historyOpen && "bg-muted text-foreground",
           )}
         >
@@ -180,9 +180,7 @@ export function SheetMenuItems({
         </>
       ) : null}
       <DropdownMenuGroup>
-        <DropdownMenuLabel className="text-[11px]/4 font-semibold tracking-normal normal-case">
-          Export
-        </DropdownMenuLabel>
+        <DropdownMenuLabel>Export</DropdownMenuLabel>
         <DropdownMenuItem aria-label="Export a copy to XLSX" onSelect={() => onExport("xlsx")}>
           XLSX
           <DropdownMenuShortcut>.xlsx</DropdownMenuShortcut>

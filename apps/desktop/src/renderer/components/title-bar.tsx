@@ -230,7 +230,7 @@ function WorkspaceTitleBar({
                       variant="ghost"
                       size="icon-xs"
                       aria-label="Recents"
-                      className="rounded-[5px] text-muted-foreground"
+                      className="text-muted-foreground"
                     />
                   }
                 />
@@ -266,13 +266,13 @@ function WorkspaceTitleBar({
         type="button"
         aria-keyshortcuts={searchHint.ariaKeyshortcuts}
         onClick={openSearch}
-        className="flex h-[26px] min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted px-2.5 text-xs/4 text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+        className="flex h-7 min-w-0 items-center justify-between gap-2 rounded-md border border-border bg-muted px-2.5 text-detail text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
       >
         <span className="flex min-w-0 items-center gap-2">
-          <SearchIcon aria-hidden="true" className="size-[13px] shrink-0" />
+          <SearchIcon aria-hidden="true" className="size-3.5 shrink-0" />
           <span className="truncate">Search {selected.workspace.name}</span>
         </span>
-        <span aria-hidden="true" className="shrink-0 font-mono text-[11px]/[14px] font-medium">
+        <span aria-hidden="true" className="shrink-0 text-xs font-medium">
           {searchHint.text}
         </span>
       </button>
@@ -388,7 +388,7 @@ function HistoryButton({
             onClick={() => {
               if (!disabled) onClick();
             }}
-            className="rounded-[5px] aria-disabled:opacity-40"
+            className="aria-disabled:opacity-40"
           />
         }
       >

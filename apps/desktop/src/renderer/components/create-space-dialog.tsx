@@ -110,17 +110,17 @@ function CreateSpaceForm({
     <DialogContent className="gap-0 p-0 sm:max-w-[520px]">
       <form onSubmit={(event) => void submit(event)} className="flex flex-col">
         <DialogHeader className="gap-1 px-6 pt-5 pb-1">
-          <DialogTitle className="font-display text-xl/7 font-bold tracking-[-0.01em]">
+          <DialogTitle className="font-display text-xl font-bold tracking-[-0.01em]">
             Create a Space
           </DialogTitle>
-          <DialogDescription className="text-sm/5">
+          <DialogDescription className="text-sm">
             A shared place for docs, slides and sheets. Everyone you add gets one role for
             everything in it.
           </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-4 px-6 py-4">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor={nameId} className="text-[13px]/[18px] font-semibold">
+            <Label htmlFor={nameId} className="text-detail font-semibold">
               Name
             </Label>
             <Input
@@ -132,7 +132,7 @@ function CreateSpaceForm({
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor={descriptionId} className="text-[13px]/[18px] font-semibold">
+            <Label htmlFor={descriptionId} className="text-detail font-semibold">
               Description <span className="font-normal text-muted-foreground">optional</span>
             </Label>
             <Input
@@ -144,7 +144,7 @@ function CreateSpaceForm({
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor={membersId} className="text-[13px]/[18px] font-semibold">
+            <Label htmlFor={membersId} className="text-detail font-semibold">
               Members
             </Label>
             <div className="flex gap-2">
@@ -164,7 +164,7 @@ function CreateSpaceForm({
               />
               <RoleSelect role={role} onRole={setRole} />
             </div>
-            <p className="text-[13px]/[18px] text-muted-foreground">
+            <p className="text-detail text-muted-foreground">
               Only people in {workspaceName}. You can change roles later in Members.
             </p>
           </div>

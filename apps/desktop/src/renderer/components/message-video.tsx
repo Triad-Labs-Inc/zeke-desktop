@@ -114,10 +114,10 @@ export function MessageVideo({
       <div
         style={{ width: box.width, aspectRatio: `${box.width} / ${box.height}` }}
         data-video-tile=""
-        className="group/tile relative max-w-full overflow-hidden rounded-[10px] border border-border bg-reader-stage"
+        className="group/tile relative max-w-full overflow-hidden rounded-lg border border-border bg-reader-stage"
       >
         {state.unavailable ? (
-          <div className="absolute inset-0 flex items-center justify-center px-3 text-center text-xs/4 text-white/70">
+          <div className="absolute inset-0 flex items-center justify-center px-3 text-center text-xs text-white/70">
             {fileGoneSentence}
           </div>
         ) : started ? (
@@ -135,7 +135,7 @@ export function MessageVideo({
             size="inline"
             aria-label={`Play ${file.name}`}
             title={file.name}
-            className="absolute inset-0 size-full rounded-[9px] hover:bg-transparent focus-visible:-outline-offset-2"
+            className="absolute inset-0 size-full rounded-[calc(var(--radius-lg)-1px)] hover:bg-transparent focus-visible:-outline-offset-2"
             onClick={() => {
               attempt.current += 1;
               setNotPlayed(false);
@@ -167,7 +167,7 @@ export function MessageVideo({
             {claimedLength === null ? null : (
               <span
                 aria-hidden="true"
-                className="absolute right-2.5 bottom-2.5 rounded-[5px] bg-video-scrim px-1.5 py-0.5 text-xs/4 font-medium text-white tabular-nums"
+                className="absolute right-2.5 bottom-2.5 rounded-sm bg-video-scrim px-1.5 py-0.5 text-xs font-medium text-white tabular-nums"
               >
                 {formatPlaybackTime(claimedLength)}
               </span>
@@ -180,7 +180,7 @@ export function MessageVideo({
           <span
             aria-hidden="true"
             data-video-badge=""
-            className="pointer-events-none absolute top-2 left-2 max-w-[calc(100%-3.25rem)] truncate rounded-[5px] bg-video-scrim px-1.5 py-0.5 text-[11px]/4 font-medium text-white tabular-nums"
+            className="pointer-events-none absolute top-2 left-2 max-w-[calc(100%-3.25rem)] truncate rounded-sm bg-video-scrim px-1.5 py-0.5 text-xs font-medium text-white tabular-nums"
           >
             {fileTypeWord(file.name)} · {formatFileSize(file.size)}
           </span>
@@ -190,7 +190,7 @@ export function MessageVideo({
         )}
       </div>
       <figcaption
-        className="truncate text-xs/4 text-muted-foreground"
+        className="truncate text-xs text-muted-foreground"
         style={{ height: videoCaptionLineHeight }}
         title={file.name}
       >
@@ -345,7 +345,7 @@ function VideoPlayer({
         >
           {playing ? <PauseIcon className="fill-current" /> : <PlayIcon className="fill-current" />}
         </ControlButton>
-        <span className="shrink-0 text-xs/4 tabular-nums @max-[16rem]:hidden">
+        <span className="shrink-0 text-xs tabular-nums @max-[16rem]:hidden">
           {playbackLine(current, length)}
         </span>
         <SeekBar

@@ -127,7 +127,7 @@ export function InboxDirectory({
               <SegmentedControlItem
                 key={value}
                 value={value}
-                className="min-w-0 flex-auto truncate px-1 text-[11.5px]"
+                className="min-w-0 flex-auto truncate px-1 text-xs"
               >
                 {inboxFilterLabels[value]}
               </SegmentedControlItem>
@@ -197,13 +197,13 @@ function PausedLine({
     <div
       role="status"
       data-paused-line=""
-      className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-[12px]/4 text-muted-foreground"
+      className="flex items-center gap-2 rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-xs text-muted-foreground"
     >
       <p className="min-w-0 flex-1">Notifications paused until {formatUntil(pausedUntil, now)}</p>
       <Button
         variant="link"
         size="inline"
-        className="shrink-0 text-[12px]/4"
+        className="shrink-0 text-xs"
         disabled={settings.saving}
         pendingAnnouncement="Resuming notifications"
         onClick={resume}
@@ -226,8 +226,8 @@ function EmptyInbox({
 }) {
   return (
     <div role="status" className="flex flex-col items-start gap-1 px-2.5 py-3">
-      <p className="text-[13px]/4 font-medium text-sidebar-foreground">{words.title}</p>
-      <p className="text-[12.5px]/4 text-muted-foreground">{words.line}</p>
+      <p className="text-detail font-medium text-sidebar-foreground">{words.title}</p>
+      <p className="text-detail text-muted-foreground">{words.line}</p>
       {unreadsOnly ? (
         <Button variant="link" size="inline" className="mt-1" onClick={onShowRead}>
           Show read activity

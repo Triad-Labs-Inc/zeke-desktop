@@ -160,7 +160,7 @@ export function ConnectedRows({
                 id={headingId}
                 ref={headingRef}
                 tabIndex={-1}
-                className="min-w-0 truncate text-sm/5 font-medium outline-none"
+                className="min-w-0 truncate text-sm font-medium outline-none"
               >
                 {workspace.teamName} on Slack
               </h2>
@@ -169,14 +169,14 @@ export function ConnectedRows({
                 Connected
               </Badge>
             </div>
-            <p className="text-[13px]/[18px] text-muted-foreground">
+            <p className="text-detail text-muted-foreground">
               {workspace.connectedByName === null
                 ? `Connected on ${day}.`
                 : `Connected on ${day} by ${workspace.connectedByName}.`}
             </p>
           </SlackCardHeader>
           {summary.length === 0 ? null : (
-            <p className="pl-12 text-xs/4 text-muted-foreground">{summary.join(" · ")}</p>
+            <p className="pl-12 text-xs text-muted-foreground">{summary.join(" · ")}</p>
           )}
           {view.refreshFailure === null ? null : (
             <FailureLine
@@ -274,14 +274,12 @@ function ApproveBotCard({ view, slack }: { view: SlackWorkspace; slack: SlackCon
           </div>
         }
       >
-        <h2 className="text-sm/5 font-medium">Zeke Sync</h2>
-        <p className="text-[13px]/[18px] text-muted-foreground">
+        <h2 className="text-sm font-medium">Zeke Sync</h2>
+        <p className="text-detail text-muted-foreground">
           {approveBotLines[state]}
           {approvedBy}
         </p>
-        {approved ? (
-          <p className="text-[13px]/[18px] text-muted-foreground">{approveAgainLine}</p>
-        ) : null}
+        {approved ? <p className="text-detail text-muted-foreground">{approveAgainLine}</p> : null}
       </SlackCardHeader>
       {waiting ? <WaitingForBrowser view={view} slack={slack} purpose="workspace" /> : null}
     </SlackCard>

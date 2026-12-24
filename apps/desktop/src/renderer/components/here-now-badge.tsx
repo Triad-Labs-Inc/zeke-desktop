@@ -13,7 +13,7 @@ export function HereNowBadge({ count, size }: { count: number; size: "home" | "s
   return (
     <span
       data-here-now=""
-      className={cn("shrink-0 text-online", size === "home" ? "text-[13px]/5" : "text-xs/4")}
+      className={cn("shrink-0 text-online", size === "home" ? "text-detail" : "text-xs")}
     >
       <span className="sr-only">,</span> {hereNowLabel(count)}
     </span>

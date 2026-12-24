@@ -36,7 +36,7 @@ function TooltipContent<Payload = unknown>({
       sideOffset={sideOffset}
       className={cn(
         noCaptureClass,
-        "window-no-drag z-50 w-fit rounded-sm bg-foreground px-2 py-1 text-xs/4 text-background",
+        "window-no-drag z-50 w-fit rounded-sm bg-foreground px-2 py-1 text-xs text-background",
         className,
       )}
       {...props}

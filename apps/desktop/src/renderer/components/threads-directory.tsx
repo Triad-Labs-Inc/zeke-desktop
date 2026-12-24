@@ -134,10 +134,10 @@ function EmptyThreads({
 }) {
   return (
     <div role="status" className="flex flex-col items-start gap-1 px-2.5 py-3">
-      <p className="text-[13px]/4 font-medium text-sidebar-foreground">
+      <p className="text-detail font-medium text-sidebar-foreground">
         {unreadsOnly ? "All caught up" : "No threads yet"}
       </p>
-      <p className="text-[12.5px]/4 text-muted-foreground">
+      <p className="text-detail text-muted-foreground">
         {unreadsOnly
           ? "No unread threads right now."
           : "Threads you start, reply to, or follow will appear here."}
@@ -181,7 +181,7 @@ function ThreadCard({
         timestamp={thread.lastReplyAt}
         now={now}
       />
-      <span className="line-clamp-2 text-[13px]/[18px] break-words">
+      <span className="line-clamp-2 text-detail break-words">
         <span className={thread.hasNew ? "font-semibold" : "font-medium"}>{parent.writer}</span>
         <span className="sr-only">:</span>{" "}
         <span className={parent.quiet ? "text-muted-foreground" : undefined}>{parent.text}</span>
@@ -189,7 +189,7 @@ function ThreadCard({
       {latest === null ? null : (
         <span
           data-latest-reply=""
-          className="line-clamp-2 text-[12px]/4 break-words text-muted-foreground"
+          className="line-clamp-2 text-xs break-words text-muted-foreground"
         >
           <span className="sr-only">Latest reply, </span>
           <span className="font-medium text-sidebar-foreground">{latest.writer}:</span>{" "}
@@ -204,7 +204,7 @@ function ThreadCard({
             ))}
           </AvatarGroup>
         )}
-        <span className="text-[12px]/4 font-medium text-muted-foreground">
+        <span className="text-xs font-medium text-muted-foreground">
           <span className="sr-only">, </span>
           {repliesCount(thread.replyCount)}
         </span>

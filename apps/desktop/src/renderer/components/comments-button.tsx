@@ -34,7 +34,7 @@ export function CommentsButton({
     >
       <CommentBubbleIcon strokeWidth={1.9} className="size-[18px] shrink-0" />
       {openCount > 0 ? (
-        <span aria-hidden="true" className="text-[13px] leading-[18px]">
+        <span aria-hidden="true" className="text-detail">
           {openCount}
         </span>
       ) : null}

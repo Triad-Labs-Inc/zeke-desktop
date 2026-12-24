@@ -24,7 +24,7 @@ function TabCount({ count }: { count: number | null }) {
     <>
       <span
         aria-hidden="true"
-        className="text-[13px]/[18px] font-normal text-muted-foreground tabular-nums"
+        className="text-detail font-normal text-muted-foreground tabular-nums"
       >
         {count}
       </span>

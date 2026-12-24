@@ -69,7 +69,7 @@ export function DeckHeaderActions({
   return (
     <>
       {isPrivate ? (
-        <p className="hidden min-w-0 truncate text-xs/4 text-muted-foreground xl:block">
+        <p className="hidden min-w-0 truncate text-xs text-muted-foreground xl:block">
           Decks and sheets are shared by putting them in a Space.
         </p>
       ) : null}
@@ -79,7 +79,7 @@ export function DeckHeaderActions({
           aria-pressed={historyOpen}
           onClick={onHistory}
           className={cn(
-            "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[13px]/5 font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+            "flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-detail font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
             historyOpen && "bg-muted text-foreground",
           )}
         >

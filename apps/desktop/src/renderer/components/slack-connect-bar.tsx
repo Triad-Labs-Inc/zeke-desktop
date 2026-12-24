@@ -137,13 +137,13 @@ export function SlackConnectBar({ slack, view }: { slack: SlackController; view:
       <div className="flex min-h-20 items-center gap-3.5 rounded-lg border bg-sidebar px-4 py-3.5">
         <SlackMark className="size-4 shrink-0" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-sm/5 font-medium">
+          <p className="text-sm font-medium">
             {again ? "Your Slack connection stopped working" : slackLockedReason}
           </p>
-          <p className="text-[13px]/[18px] text-muted-foreground">
+          <p className="text-detail text-muted-foreground">
             You can read everything here. What you write is posted to Slack as you.
           </p>
-          <p role="status" className="text-[13px]/[18px] text-destructive empty:hidden">
+          <p role="status" className="text-detail text-destructive empty:hidden">
             {slack.notice ?? ""}
           </p>
         </div>
@@ -171,20 +171,20 @@ export function SlackBotHint({ slack, view }: { slack: SlackController; view: Sl
     void slack.act(() => window.zeke.connectOwnSlack(view.accountId, view.workspaceId));
   return (
     <div className="flex min-w-0 flex-col" data-slack-bot-hint="">
-      <p className="flex min-w-0 items-center gap-1 text-xs/[18px] text-muted-foreground">
+      <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
         <span className="min-w-0 truncate">You post as Zeke Sync until you connect your Slack</span>
         <span aria-hidden="true">·</span>
         <Button
           variant="link"
           size="inline"
-          className="text-xs/[18px]"
+          className="text-xs"
           disabled={waiting}
           onClick={connect}
         >
           {waiting ? "Waiting for Slack…" : "Connect"}
         </Button>
       </p>
-      <p role="status" className="text-xs/[18px] text-destructive empty:hidden">
+      <p role="status" className="text-xs text-destructive empty:hidden">
         {slack.notice ?? ""}
       </p>
     </div>

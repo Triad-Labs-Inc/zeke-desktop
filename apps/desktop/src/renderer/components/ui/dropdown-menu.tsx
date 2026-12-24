@@ -146,7 +146,7 @@ function DropdownMenuItem({
           </span>
           <span
             id={descriptionId}
-            className="text-xs/4 whitespace-normal text-muted-foreground [overflow-wrap:anywhere]"
+            className="text-xs whitespace-normal text-muted-foreground [overflow-wrap:anywhere]"
           >
             {description}
           </span>
@@ -274,7 +274,7 @@ function DropdownMenuShortcut({ className, ...props }: ComponentProps<"span">) {
     <span
       data-slot="dropdown-menu-shortcut"
       aria-hidden="true"
-      className={cn("ml-auto pl-4 text-xs/[18px] text-muted-foreground", className)}
+      className={cn("ml-auto pl-4 text-xs text-muted-foreground", className)}
       {...props}
     />
   );

@@ -56,15 +56,12 @@ function FileFace({
         <Icon />
       </span>
       <span className="flex min-w-0 flex-col">
-        <span
-          title={nameTitle ? name : undefined}
-          className="truncate text-[13px]/[18px] font-medium"
-        >
+        <span title={nameTitle ? name : undefined} className="truncate text-detail font-medium">
           {middleCut(name, nameLength)}
         </span>
         <span
           id={detailId}
-          className={cn("text-xs/4", problem ? "text-destructive" : "text-muted-foreground")}
+          className={cn("text-xs", problem ? "text-destructive" : "text-muted-foreground")}
         >
           {detail}
         </span>

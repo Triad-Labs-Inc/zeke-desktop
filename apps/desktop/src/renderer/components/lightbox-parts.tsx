@@ -66,9 +66,7 @@ export function ZoomGroup({
       >
         <MinusIcon aria-hidden="true" />
       </Button>
-      <span className="w-[46px] text-center text-[13px]/[18px] tabular-nums">
-        {pdfZoomWords(zoom)}
-      </span>
+      <span className="w-[46px] text-center text-detail tabular-nums">{pdfZoomWords(zoom)}</span>
       <Button
         variant="ghost"
         size="icon"
@@ -121,7 +119,7 @@ export function CopyImageButton({
     <>
       <span
         role="status"
-        className={result === "failed" ? "pr-1 text-xs/4 text-destructive" : "sr-only"}
+        className={result === "failed" ? "pr-1 text-xs text-destructive" : "sr-only"}
       >
         {result === "failed"
           ? "Couldn't copy the image."

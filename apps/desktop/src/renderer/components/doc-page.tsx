@@ -289,7 +289,7 @@ function OpenDocPage({
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
             {media.notice === null ? null : (
-              <div className="flex items-center gap-3 px-6 pt-2 text-[13px]/5">
+              <div className="flex items-center gap-3 px-6 pt-2 text-detail">
                 <Notice text={media.notice} />
                 <Button variant="ghost" size="sm" onClick={media.clearNotice}>
                   Dismiss
@@ -606,7 +606,7 @@ function useCommentsSide(
 }
 
 const titleClass =
-  "w-full font-display text-[34px]/[42px] font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
+  "w-full font-display text-display font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
 
 /** A title as it is saved: one line, single spaces, trimmed. */
 const normalTitle = (title: string) => title.replace(/\s+/g, " ").trim();
@@ -708,7 +708,7 @@ function DocTitle({
           }
         }}
         onKeyDown={onKeyDown}
-        className={`${titleClass} resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground/50`}
+        className={`${titleClass} resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground`}
       />
     </h1>
   );
@@ -719,7 +719,7 @@ function EditedLine({ editedAt }: { editedAt: string }) {
   const now = useNow(60_000);
   const then = Date.parse(editedAt);
   return (
-    <p className="pt-2.5 pb-[26px] text-[13px]/5 text-muted-foreground">
+    <p className="pt-2.5 pb-[26px] text-detail text-muted-foreground">
       {Number.isNaN(then) ? "Edited" : `Edited ${relativeTime(then, now)}`}
     </p>
   );
@@ -813,10 +813,8 @@ export function DocsHome({ docs, notices }: { docs: DocsController; notices: Rea
       <DocsSidebarToggleBar />
       <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-6 text-center">
         {notices}
-        <h1 className="font-display text-lg/6 font-bold text-foreground">
-          {empty ? "No docs yet" : "Docs"}
-        </h1>
-        <p className="max-w-sm text-sm/5 text-muted-foreground">
+        <h1 className="text-lg font-semibold text-foreground">{empty ? "No docs yet" : "Docs"}</h1>
+        <p className="max-w-sm text-sm text-muted-foreground">
           {empty
             ? "Write something down. A new doc is private until you share it."
             : "Pick a doc in the sidebar, or start a new one."}

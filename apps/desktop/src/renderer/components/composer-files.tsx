@@ -156,7 +156,7 @@ export function AttachmentTray({
   return (
     <>
       {status}
-      <p data-file-count="" className="px-3.5 pt-2 text-xs/4 text-muted-foreground">
+      <p data-file-count="" className="px-3.5 pt-2 text-xs text-muted-foreground">
         {attachmentCountLine(attachments.length, unfinished)}
       </p>
       <ul aria-label="Files to send" className="flex flex-wrap gap-2.5 px-3.5 pt-2 pb-1.5">
@@ -328,7 +328,7 @@ export function StorageFullLine({
   const parts = storagePoolFullParts(workspaceName);
   return (
     <div className="flex flex-wrap items-baseline gap-x-2">
-      <p role="alert" className="text-[13px]/5 text-destructive">
+      <p role="alert" className="text-detail text-destructive">
         {parts.before}
         <button
           type="button"
@@ -369,7 +369,7 @@ function InlineNotice({
   return (
     <div
       className={cn(
-        "flex items-start gap-2 rounded-lg border px-3 py-2 text-[13px]/5",
+        "flex items-start gap-2 rounded-lg border px-3 py-2 text-detail",
         tone === "problem" ? "border-destructive/35 bg-destructive/5" : "border-border bg-card",
       )}
     >
@@ -500,7 +500,7 @@ export function FileLines({
         <WorkspaceStorageNotice entry={entry} openSettings={openSettings} />
       ) : null}
       {files.notice === null ? null : (
-        <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
+        <p className="flex flex-wrap items-baseline gap-x-2 text-detail">
           <span role="alert" className="text-destructive">
             {files.notice}
           </span>
@@ -510,7 +510,7 @@ export function FileLines({
         </p>
       )}
       {files.notSent ? (
-        <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
+        <p className="flex flex-wrap items-baseline gap-x-2 text-detail">
           <span role="alert" className="text-destructive">
             {notSentLine}
             {files.attachments.length > 0 ? <span> {filesStillHereSentence}</span> : null}
@@ -521,12 +521,12 @@ export function FileLines({
         </p>
       ) : null}
       {files.offline ? (
-        <p role="status" className="text-[13px]/5 text-muted-foreground">
+        <p role="status" className="text-detail text-muted-foreground">
           {offlineFilesLine}
         </p>
       ) : null}
       {files.waitingText === null ? null : (
-        <p role="status" className="text-[13px]/5 text-muted-foreground">
+        <p role="status" className="text-detail text-muted-foreground">
           Sending when the files are ready…
         </p>
       )}

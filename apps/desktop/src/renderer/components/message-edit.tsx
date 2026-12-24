@@ -369,11 +369,7 @@ export function FailedChangeLine({
   };
   return (
     <div ref={wrapper} className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p
-        id={reasonId}
-        role={announce ? "alert" : undefined}
-        className="text-xs/[18px] text-destructive"
-      >
+      <p id={reasonId} role={announce ? "alert" : undefined} className="text-xs text-destructive">
         {line}
       </p>
       {onRetry === undefined ? null : (
@@ -428,11 +424,7 @@ export function DraftNotSavedLine({
   const reasonId = useId();
   return (
     <div className="flex flex-wrap items-center gap-2 pt-0.5">
-      <p
-        id={reasonId}
-        role={announce ? "alert" : undefined}
-        className="text-xs/[18px] text-destructive"
-      >
+      <p id={reasonId} role={announce ? "alert" : undefined} className="text-xs text-destructive">
         {draftNotSavedLine}
       </p>
       <Button

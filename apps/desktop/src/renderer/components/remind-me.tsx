@@ -124,7 +124,7 @@ export function CustomReminderDialog({
           }}
         >
           <div className="flex gap-3">
-            <label htmlFor={dayId} className="flex flex-1 flex-col gap-1 text-[13px]/4">
+            <label htmlFor={dayId} className="flex flex-1 flex-col gap-1 text-detail">
               Date
               <input
                 id={dayId}
@@ -135,7 +135,7 @@ export function CustomReminderDialog({
                 className="h-8 rounded-md border border-input bg-background px-2 text-sm"
               />
             </label>
-            <label htmlFor={timeId} className="flex w-28 flex-col gap-1 text-[13px]/4">
+            <label htmlFor={timeId} className="flex w-28 flex-col gap-1 text-detail">
               Time
               <input
                 id={timeId}
@@ -147,7 +147,7 @@ export function CustomReminderDialog({
             </label>
           </div>
           {problem === null ? null : (
-            <p role="status" className="text-xs/4 text-muted-foreground">
+            <p role="status" className="text-xs text-muted-foreground">
               {problem}
             </p>
           )}

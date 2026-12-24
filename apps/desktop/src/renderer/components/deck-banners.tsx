@@ -70,7 +70,7 @@ export function SavedCopyNotice({ docId }: { docId: string }) {
       role="status"
       className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-thread-tint px-4 py-2.5"
     >
-      <p className="min-w-0 text-[13px]/[19px] text-foreground/85">{notice}</p>
+      <p className="min-w-0 text-detail text-foreground/85">{notice}</p>
       <Button
         variant="ghost"
         size="sm"
@@ -90,10 +90,8 @@ export function SavedCopyNotice({ docId }: { docId: string }) {
 export function DeckGone({ status }: { status: "access-ended" | "deleted" }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center">
-      <h1 className="font-display text-lg/6 font-bold text-foreground">
-        {slidesWords.goneTitle[status]}
-      </h1>
-      <p className="max-w-sm text-sm/5 text-muted-foreground">
+      <h1 className="text-lg font-semibold text-foreground">{slidesWords.goneTitle[status]}</h1>
+      <p className="max-w-sm text-sm text-muted-foreground">
         Pick another document in the sidebar, or start a new one.
       </p>
     </div>

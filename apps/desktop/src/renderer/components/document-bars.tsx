@@ -79,8 +79,8 @@ export function DocumentBar({
         className="flex shrink-0 items-center justify-between gap-4 border-b border-border bg-sidebar px-4 py-3"
       >
         <div className="flex min-w-0 flex-col gap-0.5">
-          <p className="text-sm/5 font-semibold text-foreground">{common.rescue[bar.why]}</p>
-          <p className="text-[13px]/[19px] text-foreground/85">{rescueKept}</p>
+          <p className="text-sm font-semibold text-foreground">{common.rescue[bar.why]}</p>
+          <p className="text-detail text-foreground/85">{rescueKept}</p>
         </div>
         <div className="flex shrink-0 gap-2">
           <Button disabled={pending} onClick={() => run(onSaveCopy)}>
@@ -99,8 +99,8 @@ export function DocumentBar({
         role="alert"
         className="flex shrink-0 flex-col gap-0.5 border-b border-border bg-sidebar px-4 py-3"
       >
-        <p className="text-sm/5 font-semibold text-foreground">{words.sizeReached}</p>
-        <p className="text-[13px]/[19px] text-foreground/85">{words.sizeReachedStill}</p>
+        <p className="text-sm font-semibold text-foreground">{words.sizeReached}</p>
+        <p className="text-detail text-foreground/85">{words.sizeReachedStill}</p>
       </div>
     );
   }
@@ -118,7 +118,7 @@ export function DocumentBar({
         >
           <span className="h-1.5 w-4/5 rounded-full bg-clay" />
         </span>
-        <p className="min-w-0 text-[13px]/[19px] text-foreground/85">
+        <p className="min-w-0 text-detail text-foreground/85">
           <span className="font-semibold text-foreground">{words.sizeNear}</span>{" "}
           {words.sizeNearAdvice}
         </p>

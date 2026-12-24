@@ -56,7 +56,7 @@ function EmojiPickerSearch({ className, ...props }: EmojiPickerSearchProps) {
       <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
       <EmojiPickerPrimitive.Search
         className={cn(
-          "h-9 w-full bg-transparent text-[13px] outline-hidden placeholder:text-muted-foreground",
+          "h-9 w-full bg-transparent text-detail outline-hidden placeholder:text-muted-foreground",
           className,
         )}
         {...props}
@@ -93,7 +93,7 @@ function EmojiPickerCategoryHeader({ category, ...props }: EmojiPickerListCatego
   return (
     <div
       {...props}
-      className="bg-popover px-3 pt-2.5 pb-1.5 text-xs/4 font-medium text-muted-foreground"
+      className="bg-popover px-3 pt-2.5 pb-1.5 text-xs font-medium text-muted-foreground"
     >
       {category.label}
     </div>
@@ -115,10 +115,10 @@ function EmojiPickerContent({ className, ...props }: EmojiPickerContentProps) {
       className={cn("relative flex-1 outline-hidden", className)}
       {...props}
     >
-      <EmojiPickerPrimitive.Loading className="absolute inset-0 flex items-center justify-center text-[13px] text-muted-foreground">
+      <EmojiPickerPrimitive.Loading className="absolute inset-0 flex items-center justify-center text-detail text-muted-foreground">
         Loading…
       </EmojiPickerPrimitive.Loading>
-      <EmojiPickerPrimitive.Empty className="absolute inset-0 flex items-center justify-center text-[13px] text-muted-foreground">
+      <EmojiPickerPrimitive.Empty className="absolute inset-0 flex items-center justify-center text-detail text-muted-foreground">
         No emoji found.
       </EmojiPickerPrimitive.Empty>
       <EmojiPickerPrimitive.List
@@ -152,7 +152,7 @@ function EmojiPickerRecent({
     <div data-slot="emoji-picker-recent" className="border-b px-1 pb-1">
       <p
         aria-hidden="true"
-        className="px-2 pt-2.5 pb-1.5 text-xs/4 font-medium text-muted-foreground"
+        className="px-2 pt-2.5 pb-1.5 text-xs font-medium text-muted-foreground"
       >
         {label}
       </p>
@@ -184,7 +184,7 @@ function EmojiPickerFooter({
     <div
       data-slot="emoji-picker-footer"
       className={cn(
-        "flex h-9 w-full min-w-0 items-center gap-1.5 border-t px-3 text-[13px]",
+        "flex h-9 w-full min-w-0 items-center gap-1.5 border-t px-3 text-detail",
         className,
       )}
       {...props}

@@ -110,9 +110,9 @@ export function SlackSwitchRow({
           </>
         }
       >
-        <h2 className="text-sm/5 font-medium">{title}</h2>
+        <h2 className="text-sm font-medium">{title}</h2>
         {status}
-        <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+        <p id={lineId} className="text-detail text-muted-foreground">
           {description}
         </p>
         {action}
@@ -174,10 +174,8 @@ export function DmPolicySwitchRow({
 export function JustForYouHeader() {
   return (
     <div className="flex items-baseline justify-between gap-4 border-t pt-5 pb-2">
-      <p className="text-[11px]/4 font-medium tracking-[0.06em] text-muted-foreground uppercase">
-        Just for you
-      </p>
-      <p className="text-xs/4 text-muted-foreground">Nobody else can see or change these.</p>
+      <p className="text-xs font-medium text-muted-foreground">Just for you</p>
+      <p className="text-xs text-muted-foreground">Nobody else can see or change these.</p>
     </div>
   );
 }
@@ -339,7 +337,7 @@ export function PersonalDmSyncRow({
       <SlackCardHeader
         leading={
           <SlackCardIconTile
-            className={adminDisabled ? "text-muted-foreground/50" : "text-foreground"}
+            className={adminDisabled ? "text-muted-foreground" : "text-foreground"}
           >
             <LockIcon aria-hidden="true" className="size-[17px]" />
           </SlackCardIconTile>
@@ -380,7 +378,7 @@ export function PersonalDmSyncRow({
         }
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <h2 className={`text-sm/5 font-medium ${adminDisabled ? "text-muted-foreground" : ""}`}>
+          <h2 className={`text-sm font-medium ${adminDisabled ? "text-muted-foreground" : ""}`}>
             Your direct messages
           </h2>
           {mode.kind === "active" ? (
@@ -434,18 +432,18 @@ function PersonalDmModeBody({
   switch (mode.kind) {
     case "admin-disabled":
       return (
-        <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+        <p id={lineId} className="text-detail text-muted-foreground">
           Turned off for {workspaceName} by an admin.
         </p>
       );
     case "revoked-account":
       return (
         <>
-          <p className="flex items-center gap-[7px] text-[13px]/[18px] font-medium text-destructive">
+          <p className="flex items-center gap-[7px] text-detail font-medium text-destructive">
             <StatusDot variant="attention" />
             Slack disconnected your account
           </p>
-          <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+          <p id={lineId} className="text-detail text-muted-foreground">
             Nothing new comes in until you connect again. What is here stays.
           </p>
         </>
@@ -453,27 +451,24 @@ function PersonalDmModeBody({
     case "revoked-permission":
       return (
         <>
-          <p className="flex items-center gap-[7px] text-[13px]/[18px] font-medium text-destructive">
+          <p className="flex items-center gap-[7px] text-detail font-medium text-destructive">
             <StatusDot variant="attention" />
             Slack took back the permission
           </p>
-          <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+          <p id={lineId} className="text-detail text-muted-foreground">
             Your channels still sync. Reconnect to bring direct messages again.
           </p>
         </>
       );
     case "account-not-connected":
       return (
-        <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+        <p id={lineId} className="text-detail text-muted-foreground">
           Connect your Slack account first.
         </p>
       );
     case "removing":
       return (
-        <p
-          id={lineId}
-          className="flex items-center gap-[7px] text-[13px]/[18px] text-muted-foreground"
-        >
+        <p id={lineId} className="flex items-center gap-[7px] text-detail text-muted-foreground">
           <StatusDot variant="working" />
           {mode.removingConversations > 0
             ? `Removing your copies from Zeke (${conversationCountWords(mode.removingConversations)} left)…`
@@ -483,7 +478,7 @@ function PersonalDmModeBody({
     case "backfilling":
       return (
         <div className="flex flex-col gap-1.5">
-          <p className="flex items-center gap-[7px] text-[13px]/[18px] font-medium">
+          <p className="flex items-center gap-[7px] text-detail font-medium">
             <StatusDot variant="working" />
             {mode.dmSync.totalConversations > 0
               ? `Bringing them in · ${mode.dmSync.syncedConversations} of ${mode.dmSync.totalConversations} conversations`
@@ -494,7 +489,7 @@ function PersonalDmModeBody({
             value={mode.percent}
             aria-label="Direct messages brought in so far"
           />
-          <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+          <p id={lineId} className="text-detail text-muted-foreground">
             New messages already arrive. Older ones fill in over the next day.
           </p>
         </div>
@@ -502,23 +497,23 @@ function PersonalDmModeBody({
     case "active":
       return (
         <>
-          <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+          <p id={lineId} className="text-detail text-muted-foreground">
             {mode.totalConversations > 0
               ? `On. ${conversationCountWords(mode.totalConversations)} from Slack, only visible to the people in them.`
               : "On. Direct messages from Slack come in here, only visible to the people in them."}
           </p>
-          <p className="text-xs/[18px] text-muted-foreground">{personalDmPrivacyLine}</p>
+          <p className="text-xs text-muted-foreground">{personalDmPrivacyLine}</p>
         </>
       );
     case "permission-prompt":
       return (
-        <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+        <p id={lineId} className="text-detail text-muted-foreground">
           Zeke needs one more permission from Slack to read your direct messages.
         </p>
       );
     case "off":
       return (
-        <p id={lineId} className="text-[13px]/[18px] text-muted-foreground">
+        <p id={lineId} className="text-detail text-muted-foreground">
           Bring your Slack direct messages into Zeke. Only the people in each conversation can see
           them.
         </p>
@@ -587,7 +582,7 @@ function StartDmSyncDialog({
           <DialogTitle>Bring your direct messages into Zeke?</DialogTitle>
           <DialogDescription>From your own Slack account, for you alone.</DialogDescription>
         </DialogHeader>
-        <ul className="flex flex-col gap-2 text-sm/5">
+        <ul className="flex flex-col gap-2 text-sm">
           {bullets.map((line) => (
             <li key={line} className="flex gap-2.5">
               <span aria-hidden="true" className="w-2.5 shrink-0 text-muted-foreground">
@@ -597,7 +592,7 @@ function StartDmSyncDialog({
             </li>
           ))}
         </ul>
-        <p className="border-t pt-3.5 text-[13px]/[19px] text-muted-foreground">
+        <p className="border-t pt-3.5 text-detail text-muted-foreground">
           People from other companies come in with their company after their name; they are shown,
           never invited. Messages with Slack apps stay in Slack.
         </p>

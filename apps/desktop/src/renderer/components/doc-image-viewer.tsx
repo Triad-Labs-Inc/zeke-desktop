@@ -146,13 +146,10 @@ export function DocImageViewer({
           className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b pr-4 pl-5"
         >
           <div className="flex min-w-0 flex-1 basis-0 flex-col">
-            <DialogTitle
-              title={title}
-              className="truncate font-sans text-[13px]/[18px] font-semibold"
-            >
+            <DialogTitle title={title} className="truncate font-sans text-detail font-semibold">
               {title}
             </DialogTitle>
-            <DialogDescription className="truncate text-xs/4">
+            <DialogDescription className="truncate text-xs">
               {width !== null && height !== null ? `${width} × ${height}` : "Image in this doc"}
             </DialogDescription>
           </div>
@@ -162,7 +159,7 @@ export function DocImageViewer({
             <span
               role="status"
               className={
-                saveStatus?.kind === "failed" ? "pr-1 text-xs/4 text-destructive" : "sr-only"
+                saveStatus?.kind === "failed" ? "pr-1 text-xs text-destructive" : "sr-only"
               }
             >
               {saveStatus === null
@@ -211,7 +208,7 @@ export function DocImageViewer({
             data-lightbox-chrome=""
             className="flex shrink-0 justify-center border-t px-5 pt-3 pb-4"
           >
-            <p className="max-w-[680px] text-center text-[13px]/5 whitespace-pre-wrap text-muted-foreground">
+            <p className="max-w-[680px] text-center text-detail whitespace-pre-wrap text-muted-foreground">
               {image.caption}
             </p>
           </footer>

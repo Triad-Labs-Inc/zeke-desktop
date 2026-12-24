@@ -50,8 +50,8 @@ export function RemoveCopiesCheckbox({
         className="mt-0.5"
       />
       <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-sm/5 font-medium">Also remove the copies from Zeke</span>
-        <span id={helpId} className="text-xs/[18px] text-muted-foreground">
+        <span className="text-sm font-medium">Also remove the copies from Zeke</span>
+        <span id={helpId} className="text-xs text-muted-foreground">
           Only from conversations nobody else in them brought in. Your messages stay in Slack.
         </span>
       </span>

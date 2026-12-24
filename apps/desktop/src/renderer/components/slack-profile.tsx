@@ -275,10 +275,10 @@ export function SlackProfileCard({
       <div className="flex items-center gap-3">
         <SlackAvatar author={author} size="profile" />
         <div className="flex min-w-0 flex-col">
-          <p id={nameId} className="truncate font-display text-base/[22px] font-bold">
+          <p id={nameId} className="truncate text-base font-semibold">
             {author.name}
           </p>
-          <p className="flex items-center gap-[5px] text-[13px]/[18px] text-muted-foreground">
+          <p className="flex items-center gap-[5px] text-detail text-muted-foreground">
             {isPerson ? <SlackMark className="size-2.5" /> : null}
             <span className="truncate">
               {isPerson ? "Only in Slack" : "Slack app"}
@@ -287,7 +287,7 @@ export function SlackProfileCard({
           </p>
         </div>
       </div>
-      <p className="text-[13px]/[19px] text-muted-foreground">
+      <p className="text-detail text-muted-foreground">
         {isPerson
           ? `${firstNameOf(author.name)} writes from Slack and sees your replies there. No direct messages from Zeke yet.`
           : "An app in Slack. Its buttons and menus work only in Slack."}
@@ -385,7 +385,7 @@ export function OpenInSlack({
     <PlainButton
       variant="inline"
       size="inline"
-      className="self-start text-[13px]/5 text-muted-foreground underline decoration-1 [text-underline-position:from-font]"
+      className="self-start text-detail text-muted-foreground underline decoration-1 [text-underline-position:from-font]"
       onClick={() => onOpenInSlack(messageId)}
     >
       Open in Slack

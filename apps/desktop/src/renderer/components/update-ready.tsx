@@ -12,7 +12,7 @@ export const sidebarCardClass =
   "flex flex-col gap-2 rounded-md border border-sidebar-border bg-background px-3 py-2.5 shadow-xs";
 
 /** The heading of a card at the sidebar's foot. */
-export const sidebarCardHeadingClass = "text-[13px]/[18px] font-semibold text-sidebar-foreground";
+export const sidebarCardHeadingClass = "text-detail font-semibold text-sidebar-foreground";
 
 /**
  * "Update ready" and Restart to update, at the foot of the sidebar on every
@@ -35,7 +35,7 @@ export function UpdateReady({
 
   if (view?.status !== "ready" && view?.status !== "restarting") {
     return notice === null ? null : (
-      <p role="status" className="px-2 text-[13px]/4 text-muted-foreground">
+      <p role="status" className="px-2 text-detail text-muted-foreground">
         {notice}
       </p>
     );
@@ -49,17 +49,15 @@ export function UpdateReady({
             Update ready
           </h3>
         </div>
-        <p className="text-xs/4 text-muted-foreground">
-          Zeke {view.newVersion} is ready to install.
-        </p>
+        <p className="text-xs text-muted-foreground">Zeke {view.newVersion} is ready to install.</p>
       </div>
       {notice === null ? null : (
-        <p role="status" className="text-xs/4 text-muted-foreground">
+        <p role="status" className="text-xs text-muted-foreground">
           {notice}
         </p>
       )}
       {view.status === "restarting" ? (
-        <p role="status" className="text-xs/4 text-muted-foreground">
+        <p role="status" className="text-xs text-muted-foreground">
           Restarting…
         </p>
       ) : (

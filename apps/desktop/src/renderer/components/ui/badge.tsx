@@ -6,7 +6,7 @@ import { cn } from "../../lib/utils.ts";
 // span in shadcn's shape (its name, `data-slot`, `cva` variants).
 
 /** The pill every variant but `count` shares. */
-const pill = "rounded-full px-2 py-0.5 text-xs/4 font-medium";
+const pill = "rounded-full px-2 py-0.5 text-xs font-medium";
 
 const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap", {
   variants: {

@@ -40,7 +40,7 @@ function CommandInput({
         autoComplete="off"
         spellCheck={false}
         className={cn(
-          "h-8 w-full min-w-0 rounded-md border border-input bg-transparent pr-3 pl-8 text-sm/5 outline-none placeholder:text-muted-foreground",
+          "h-8 w-full min-w-0 rounded-md border border-input bg-transparent pr-3 pl-8 text-sm outline-none placeholder:text-muted-foreground",
           "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
           className,
         )}
@@ -66,7 +66,7 @@ function CommandItem({
   return (
     <CommandItemPrimitive
       className={cn(
-        "flex h-8 cursor-default items-center rounded-sm px-2 text-sm/5 outline-hidden select-none",
+        "flex h-8 cursor-default items-center rounded-sm px-2 text-sm outline-hidden select-none",
         "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         "data-disabled:pointer-events-none data-disabled:opacity-50",
         className,
@@ -91,7 +91,7 @@ function CommandGroupLabel({
 }: Classed<ComponentProps<typeof CommandGroupLabelPrimitive>>) {
   return (
     <CommandGroupLabelPrimitive
-      className={cn("px-2 pt-2 pb-1 text-xs/4 font-medium text-muted-foreground", className)}
+      className={cn("px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground", className)}
       {...props}
     />
   );
@@ -104,7 +104,7 @@ function CommandEmpty({
 }: Classed<ComponentProps<typeof CommandEmptyPrimitive>>) {
   return (
     <CommandEmptyPrimitive
-      className={cn("px-2 py-1.5 text-[13px]/4 text-muted-foreground", className)}
+      className={cn("px-2 py-1.5 text-detail text-muted-foreground", className)}
       {...props}
     />
   );

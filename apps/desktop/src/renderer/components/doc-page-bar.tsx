@@ -123,15 +123,15 @@ export function DocPageBar({
           className="size-[15px] shrink-0 text-muted-foreground"
           strokeWidth={2}
         />
-        <span className="max-w-48 shrink-0 truncate text-sm/5 text-muted-foreground">
+        <span className="max-w-48 shrink-0 truncate text-sm text-muted-foreground">
           {sectionName}
         </span>
         <ChevronRightIcon
           aria-hidden="true"
           strokeWidth={2.4}
-          className="size-3 shrink-0 text-muted-foreground/50"
+          className="size-3 shrink-0 text-muted-foreground"
         />
-        <span aria-current="page" className="truncate text-sm/5 font-semibold text-foreground">
+        <span aria-current="page" className="truncate text-sm font-semibold text-foreground">
           {docTitleOf(doc?.title ?? "")}
         </span>
       </nav>
@@ -142,7 +142,7 @@ export function DocPageBar({
         {canShare && doc !== undefined ? (
           <>
             {audience === null ? null : (
-              <p className="min-w-0 truncate text-[13px]/5 text-muted-foreground">{audience}</p>
+              <p className="min-w-0 truncate text-detail text-muted-foreground">{audience}</p>
             )}
             <DocShareButton
               entry={entry}
@@ -230,7 +230,7 @@ function CommentsButton({
       aria-pressed={open}
       onClick={onToggle}
       className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[13px]/5 font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        "flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-detail font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
         open && "bg-muted text-foreground",
       )}
     >
@@ -253,7 +253,7 @@ export function RoleChip({
   }
   const Icon = chip === "view" ? EyeIcon : MessageSquareIcon;
   return (
-    <p className="flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] bg-muted px-2.5 text-[13px]/5 font-medium whitespace-nowrap text-foreground">
+    <p className="flex h-7 shrink-0 items-center gap-1.5 rounded-sm bg-muted px-2.5 text-detail font-medium whitespace-nowrap text-foreground">
       <Icon aria-hidden="true" className="size-[15px] shrink-0 text-muted-foreground" />
       {chip === "view" ? "You can view" : commentWords}
     </p>

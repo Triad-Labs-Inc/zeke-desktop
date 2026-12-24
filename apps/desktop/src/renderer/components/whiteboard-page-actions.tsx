@@ -77,7 +77,7 @@ export function WhiteboardHeaderActions({
           aria-pressed={isHistoryOpen}
           onClick={onHistory}
           className={cn(
-            "flex h-7 shrink-0 items-center gap-1.5 rounded-[7px] px-2 text-[13px]/5 font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+            "flex h-7 shrink-0 items-center gap-1.5 rounded-sm px-2 text-detail font-medium text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
             isHistoryOpen && "bg-muted text-foreground",
           )}
         >
@@ -208,12 +208,12 @@ export function BoardLookSwitch({
       }}
       className="shrink-0"
     >
-      <SegmentedControlItem value="clean" className="px-2.5 text-sm/5">
+      <SegmentedControlItem value="clean" className="px-2.5 text-sm">
         Clean
       </SegmentedControlItem>
       <SegmentedControlItem
         value="sketchy"
-        className="px-2.5 font-[Shantell_Sans_Variable,var(--font-sans)] text-sm/5"
+        className="px-2.5 font-[Shantell_Sans_Variable,var(--font-sans)] text-sm"
       >
         Sketchy
       </SegmentedControlItem>

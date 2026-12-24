@@ -28,7 +28,7 @@ export function DocCard({
   onOpen: (() => void) | null;
 }) {
   return (
-    <div className="flex max-w-[440px] items-center gap-3 rounded-[10px] border border-border bg-muted/40 px-3 py-2.5">
+    <div className="flex max-w-[440px] items-center gap-3 rounded-lg border border-border bg-muted/40 px-3 py-2.5">
       <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background">
         <FileTextIcon
           aria-hidden="true"
@@ -37,10 +37,8 @@ export function DocCard({
         />
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <p className="truncate text-[13.5px]/[18px] font-semibold text-foreground">
-          {docTitleOf(title)}
-        </p>
-        <p className="text-xs/4 text-muted-foreground">Doc · {roleWords[role]}</p>
+        <p className="truncate text-sm font-semibold text-foreground">{docTitleOf(title)}</p>
+        <p className="text-xs text-muted-foreground">Doc · {roleWords[role]}</p>
       </div>
       <Button
         variant="outline"
@@ -105,7 +103,7 @@ export const DocCardRow = memo(function DocCardRow({
           // Shows on hover or keyboard focus, as a grouped message's time does.
           <time
             dateTime={sentAt}
-            className="flex w-8 shrink-0 justify-end text-[11px]/[22px] whitespace-nowrap text-message-meta opacity-0 group-focus-within/line:opacity-100 group-hover/line:opacity-100"
+            className="flex w-8 shrink-0 justify-end text-xs/[22px] whitespace-nowrap text-message-meta opacity-0 group-focus-within/line:opacity-100 group-hover/line:opacity-100"
           >
             {formatTime(sentAt)}
           </time>

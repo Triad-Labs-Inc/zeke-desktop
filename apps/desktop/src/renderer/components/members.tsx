@@ -181,7 +181,7 @@ function MembersDirectory({
       <CandidatesProblem entry={entry} channels={channels} />
       {shown.members.length > 0 && matching.length === 0 ? (
         <div className="flex flex-col items-center gap-3 rounded-md border border-border px-6 py-8">
-          <p role="status" className="text-center text-sm/5 text-muted-foreground">
+          <p role="status" className="text-center text-sm text-muted-foreground">
             {query.trim() === ""
               ? `No ${roleFilterPlurals[filter]} in this workspace.`
               : `Nobody matches “${query.trim()}”.`}
@@ -299,11 +299,11 @@ function MemberRow({
             </Badge>
           )}
         </p>
-        <p className="truncate text-xs/[18px] text-muted-foreground">{member.email}</p>
+        <p className="truncate text-xs text-muted-foreground">{member.email}</p>
         {access === null ? null : (
           <p
             className={cn(
-              "text-xs/[18px]",
+              "text-xs",
               member.accessEnded ? "text-destructive" : "text-muted-foreground",
             )}
           >
@@ -344,7 +344,7 @@ function MemberRow({
                 Owner
               </Badge>
             ) : (
-              <span className="text-[13px]/4 text-muted-foreground">{roleName[member.role]}</span>
+              <span className="text-detail text-muted-foreground">{roleName[member.role]}</span>
             )}
           </span>
         )}

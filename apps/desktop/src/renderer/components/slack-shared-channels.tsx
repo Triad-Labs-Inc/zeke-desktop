@@ -97,7 +97,7 @@ export function SharedChannelsSwitchRow({
               >
                 Approve in Slack
               </Button>
-              <span className="text-xs/4 text-muted-foreground">Requires a paid Slack plan</span>
+              <span className="text-xs text-muted-foreground">Requires a paid Slack plan</span>
             </>
           }
         >
@@ -143,7 +143,7 @@ function SharedChannelsOAuthProgress({
   return (
     <>
       {openingOAuth ? (
-        <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+        <p role="status" className="text-detail text-muted-foreground">
           Opening Slack in your browser…
         </p>
       ) : null}
@@ -197,7 +197,7 @@ export function SharedChannelMark({
       <span
         data-shared-partners=""
         title={label}
-        className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground"
+        className="min-w-0 truncate text-detail text-muted-foreground"
       >
         {label}
       </span>
@@ -225,7 +225,7 @@ export function SlackSharedInviteBanner({
       <div
         role="status"
         data-shared-invite="pending"
-        className="flex shrink-0 items-center gap-2 border-b bg-thread-tint px-6 py-2.5 text-[13px]/[18px] text-muted-foreground"
+        className="flex shrink-0 items-center gap-2 border-b bg-thread-tint px-6 py-2.5 text-detail text-muted-foreground"
       >
         <StatusDot variant="working" />
         <p className="min-w-0 wrap-anywhere">
@@ -240,7 +240,7 @@ export function SlackSharedInviteBanner({
     <div
       role="status"
       data-shared-invite="declined"
-      className="flex shrink-0 items-center gap-2 border-b bg-pill-danger px-6 py-2.5 text-[13px]/[18px] text-foreground"
+      className="flex shrink-0 items-center gap-2 border-b bg-pill-danger px-6 py-2.5 text-detail text-foreground"
     >
       <StatusDot variant="attention" />
       <p className="min-w-0 wrap-anywhere">

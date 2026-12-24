@@ -78,7 +78,7 @@ export function MessageImage({
       <ImageCard file={file} width={box.width}>
         <div
           style={size}
-          className="flex max-w-full items-center justify-center bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
+          className="flex max-w-full items-center justify-center bg-secondary px-3 text-center text-xs text-muted-foreground"
         >
           {fileGoneSentence}
         </div>
@@ -90,13 +90,13 @@ export function MessageImage({
       <ImageCard file={file} width={box.width}>
         <div
           style={size}
-          className="flex max-w-full flex-col items-center justify-center gap-0.5 bg-secondary px-3 text-center text-xs/4 text-muted-foreground"
+          className="flex max-w-full flex-col items-center justify-center gap-0.5 bg-secondary px-3 text-center text-xs text-muted-foreground"
         >
           <span>{tileNotLoadedSentence}</span>
           <Button
             variant="inline"
             size="inline"
-            className="text-xs/4 font-medium text-foreground underline decoration-1"
+            className="text-xs font-medium text-foreground underline decoration-1"
             aria-label={`Try again: ${file.name}`}
             onClick={() => {
               tries.tryAgain();
@@ -118,7 +118,7 @@ export function MessageImage({
         aria-label={`Open ${file.name}`}
         title={file.name}
         style={size}
-        className="max-w-full overflow-hidden rounded-t-[7px] rounded-b-none bg-secondary p-0 hover:bg-secondary focus-visible:-outline-offset-2"
+        className="max-w-full overflow-hidden rounded-t-[calc(var(--radius-lg)-1px)] rounded-b-none bg-secondary p-0 hover:bg-secondary focus-visible:-outline-offset-2"
         onClick={(event) =>
           actions.openLarge({
             place,
@@ -179,7 +179,7 @@ function ImageCard({
       <figcaption
         style={{ height: imageCaptionHeight }}
         title={`${file.name} · ${size}`}
-        className="flex min-w-0 shrink-0 items-center gap-1 border-t border-border px-2 text-xs/4 text-muted-foreground"
+        className="flex min-w-0 shrink-0 items-center gap-1 border-t border-border px-2 text-xs text-muted-foreground"
       >
         <span className="min-w-0 truncate">{file.name}</span>
         <span aria-hidden="true" className="shrink-0">

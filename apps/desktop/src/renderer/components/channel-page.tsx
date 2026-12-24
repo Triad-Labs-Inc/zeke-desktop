@@ -760,7 +760,7 @@ export function ChannelPage({
           <h1
             ref={heading}
             tabIndex={-1}
-            className="flex min-w-0 items-center gap-1.5 font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="flex min-w-0 items-center gap-1.5 text-base font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             {channel === undefined ? (
               <span title={entry.workspace.name} className="truncate">

@@ -112,7 +112,7 @@ export function OwnAccountRow({
             id={headingId}
             ref={headingRef}
             tabIndex={-1}
-            className="text-sm/5 font-medium outline-none"
+            className="text-sm font-medium outline-none"
           >
             Your Slack account
           </h2>
@@ -128,15 +128,13 @@ export function OwnAccountRow({
             </Badge>
           ) : null}
         </div>
-        {revoked ? null : <p className="text-[13px]/[18px] text-muted-foreground">{line}</p>}
+        {revoked ? null : <p className="text-detail text-muted-foreground">{line}</p>}
       </SlackCardHeader>
       {account?.status === "connected" && account.readMarks !== undefined ? (
-        <p className="text-xs/[18px] text-muted-foreground">{readMarkLines[account.readMarks]}</p>
+        <p className="text-xs text-muted-foreground">{readMarkLines[account.readMarks]}</p>
       ) : null}
       {notFound ? (
-        <p className="text-xs/[18px] text-muted-foreground">
-          Zeke found no one in Slack with your email.
-        </p>
+        <p className="text-xs text-muted-foreground">Zeke found no one in Slack with your email.</p>
       ) : null}
       {revoked ? (
         <SlackRecoveryCard

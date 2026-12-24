@@ -92,7 +92,7 @@ function TriggerMenuItem({ className, ...props }: TriggerMenuItemProps) {
   return (
     <TriggerMenuItemPrimitive
       className={cn(
-        "flex h-8 shrink-0 cursor-default items-center gap-2 rounded-sm px-2 text-[13px]/4 outline-hidden select-none",
+        "flex h-8 shrink-0 cursor-default items-center gap-2 rounded-sm px-2 text-detail outline-hidden select-none",
         "data-highlighted:bg-pressed data-highlighted:text-foreground",
         "data-disabled:pointer-events-none data-disabled:opacity-50",
         className,

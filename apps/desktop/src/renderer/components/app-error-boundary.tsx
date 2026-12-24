@@ -63,7 +63,7 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
             </p>
           </div>
           {showDetails ? (
-            <pre className="max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs/4 whitespace-pre-wrap">
+            <pre className="max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs whitespace-pre-wrap">
               {error instanceof Error ? (error.stack ?? error.message) : String(error)}
             </pre>
           ) : null}

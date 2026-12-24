@@ -206,11 +206,11 @@ export function ImageViewer({
             <div className="flex min-w-0 flex-col">
               <DialogTitle
                 title={file.name}
-                className="truncate font-sans text-[13px]/[18px] font-semibold"
+                className="truncate font-sans text-detail font-semibold"
               >
                 {file.name}
               </DialogTitle>
-              <DialogDescription className="truncate text-xs/4">
+              <DialogDescription className="truncate text-xs">
                 {largeViewLine({
                   authorName: request.authorName ?? deletedAccountName,
                   placeName: request.place.placeName,
@@ -273,7 +273,7 @@ export function ImageViewer({
             data-lightbox-chrome=""
             className="flex shrink-0 flex-col items-center gap-2 border-t px-5 pt-3 pb-4"
           >
-            <p className="text-xs/4 text-muted-foreground tabular-nums">
+            <p className="text-xs text-muted-foreground tabular-nums">
               {largeViewCountWords(index, count)}
             </p>
             <ul
@@ -389,7 +389,7 @@ export function ViewerDownload({
   return (
     <>
       {download?.status === "failed" ? (
-        <p role="status" className="pr-1 text-xs/4 text-destructive">
+        <p role="status" className="pr-1 text-xs text-destructive">
           Save failed.
         </p>
       ) : null}

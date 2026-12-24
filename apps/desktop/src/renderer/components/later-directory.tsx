@@ -48,7 +48,7 @@ export function ReminderPill({
     <span
       data-reminder-pill={item.isDue ? "due" : "upcoming"}
       className={cn(
-        "flex h-5 shrink-0 items-center gap-1 rounded-full px-1.5 text-[11px]/4 font-medium [&_svg]:size-3",
+        "flex h-5 shrink-0 items-center gap-1 rounded-full px-1.5 text-xs font-medium [&_svg]:size-3",
         item.isDue ? "bg-destructive/10 text-destructive" : "bg-clay/12 text-foreground",
       )}
     >
@@ -88,12 +88,12 @@ function LaterCard({
         aria-current={current ? "page" : undefined}
         onClick={onOpen}
         className={cn(
-          "flex w-full flex-col gap-1 rounded-[9px] border border-transparent p-2.5 pr-16 text-left text-sidebar-foreground",
+          "flex w-full flex-col gap-1 rounded-md border border-transparent p-2.5 pr-16 text-left text-sidebar-foreground",
           "hover:not-aria-[current=page]:bg-accent aria-[current=page]:border-border aria-[current=page]:bg-sidebar-accent",
           "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         )}
       >
-        <span className="flex min-w-0 items-center gap-1.5 text-[11.5px]/4 text-muted-foreground">
+        <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
           <PlaceLabel place={threadPlaceOf(item, viewerId)} />
           <span className="shrink-0">· {shortWhen(item.messageCreatedAt, now)}</span>
         </span>
@@ -105,16 +105,14 @@ function LaterCard({
         <span className="flex min-w-0 items-start gap-2">
           <InitialAvatar userId={item.author?.userId ?? null} name={name} size="2xs" />
           <span className="flex min-w-0 flex-col">
-            <span className="truncate text-[13px]/[18px] font-semibold">{name}</span>
+            <span className="truncate text-detail font-semibold">{name}</span>
             {words === "" ? null : (
-              <span className="line-clamp-2 text-[13px]/[18px] text-sidebar-foreground/90">
-                {words}
-              </span>
+              <span className="line-clamp-2 text-detail text-sidebar-foreground/90">{words}</span>
             )}
           </span>
         </span>
         {item.fileCount > 0 || item.replyCount > 0 ? (
-          <span className="flex items-center gap-2 text-[11.5px]/4 text-muted-foreground">
+          <span className="flex items-center gap-2 text-xs text-muted-foreground">
             {item.fileCount > 0 ? (
               <span className="flex items-center gap-1">
                 <PaperclipIcon aria-hidden="true" className="size-3" />
@@ -166,10 +164,7 @@ function LaterGroup({ title, children }: { title: string; children: ReactNode[] 
   }
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-1">
-      <h3
-        id={headingId}
-        className="px-2.5 pt-2 text-[11px]/[14px] font-medium tracking-[0.06em] text-muted-foreground uppercase"
-      >
+      <h3 id={headingId} className="px-2.5 pt-2 text-xs font-medium text-muted-foreground">
         {title}
       </h3>
       <ul className="flex flex-col gap-1">{children}</ul>
@@ -226,7 +221,7 @@ export function LaterDirectory({
         <div className="flex items-center gap-2">
           <h2
             id={headingId}
-            className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold tracking-[-0.01em] text-sidebar-foreground"
+            className="min-w-0 flex-1 truncate text-heading font-semibold text-sidebar-foreground"
           >
             Later
           </h2>
@@ -262,7 +257,7 @@ export function LaterDirectory({
             <SegmentedControlItem
               key={value}
               value={value}
-              className="min-w-0 flex-auto truncate px-1 text-[11.5px]"
+              className="min-w-0 flex-auto truncate px-1 text-xs"
             >
               {savedItemStatusLabels[value]}
               {value === "in_progress" && (shown?.counts.inProgress ?? 0) > 0 ? (
@@ -279,12 +274,12 @@ export function LaterDirectory({
         className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3 [scrollbar-gutter:stable]"
       >
         {actionError !== null ? (
-          <p role="alert" className="mb-2 px-2.5 text-[13px]/4 text-muted-foreground">
+          <p role="alert" className="mb-2 px-2.5 text-detail text-muted-foreground">
             {actionError}
           </p>
         ) : null}
         {shown?.loadStatus === "error" && items.length === 0 ? (
-          <div className="flex flex-wrap items-center gap-x-2 px-2.5 py-1.5 text-[13px]/4">
+          <div className="flex flex-wrap items-center gap-x-2 px-2.5 py-1.5 text-detail">
             <p className="text-muted-foreground">{shown.error}</p>
             <Button
               variant="link"
@@ -296,16 +291,16 @@ export function LaterDirectory({
             </Button>
           </div>
         ) : loading ? (
-          <p role="status" className="px-2.5 py-1.5 text-[13px]/4 text-muted-foreground">
+          <p role="status" className="px-2.5 py-1.5 text-detail text-muted-foreground">
             Loading your saved messages…
           </p>
         ) : items.length === 0 ? (
           <div data-later-empty="" className="flex flex-col gap-1 px-2.5 py-6 text-center">
-            <p className="text-[13px]/5 font-medium text-sidebar-foreground">
+            <p className="text-detail font-medium text-sidebar-foreground">
               {remindersOnly && status === "in_progress" ? "No reminders set" : emptyWords[status]}
             </p>
             {status === "in_progress" ? (
-              <p className="text-[12px]/4 text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Save a message from its bar to come back to it here.
               </p>
             ) : null}
@@ -323,7 +318,7 @@ export function LaterDirectory({
           <ul className="flex flex-col gap-1">{items.map(card)}</ul>
         )}
         {shown !== undefined && shown.error !== null && items.length > 0 ? (
-          <p role="alert" className="mt-2 px-2.5 text-[13px]/4 text-muted-foreground">
+          <p role="alert" className="mt-2 px-2.5 text-detail text-muted-foreground">
             {shown.error}
           </p>
         ) : null}

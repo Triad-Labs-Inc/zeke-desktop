@@ -195,7 +195,7 @@ export function PdfPreview({
 
   if (state.status === "loading") {
     return (
-      <div className="flex flex-1 items-center justify-center bg-pdf-stage p-8 text-[13px]/5 text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center bg-pdf-stage p-8 text-detail text-muted-foreground">
         <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
         Rendering PDF…
       </div>
@@ -205,7 +205,7 @@ export function PdfPreview({
   if (state.status === "error") {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-pdf-stage p-8 text-center">
-        <p className="max-w-sm text-[13px]/5 text-muted-foreground">{state.message}</p>
+        <p className="max-w-sm text-detail text-muted-foreground">{state.message}</p>
         {onOpenExternal !== undefined ? (
           <Button
             type="button"
@@ -228,7 +228,7 @@ export function PdfPreview({
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-pdf-stage">
       {state.pageCount > 1 ? (
-        <div className="flex items-center justify-center gap-2 border-b border-border bg-card px-3 py-1.5 text-[12px]/4">
+        <div className="flex items-center justify-center gap-2 border-b border-border bg-card px-3 py-1.5 text-xs">
           <Button
             type="button"
             variant="ghost"

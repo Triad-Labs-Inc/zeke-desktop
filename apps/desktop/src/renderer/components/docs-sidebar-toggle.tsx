@@ -100,7 +100,7 @@ export function DocsSidebarToggle() {
       aria-label={overlay.open ? "Hide Docs sidebar" : "Show Docs sidebar"}
       aria-expanded={overlay.open}
       onClick={overlay.toggle}
-      className="flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
     >
       <PanelLeftIcon aria-hidden="true" className="size-4" strokeWidth={2} />
     </button>

@@ -46,7 +46,7 @@ export function ConversationTabs({
         aria-controls={selected ? panelId : undefined}
         onClick={() => tabs.select(value)}
         className={cn(
-          "flex items-center gap-1.5 border-b-2 text-[13px]/[18px] focus-visible:outline-2 focus-visible:outline-ring",
+          "flex items-center gap-1.5 border-b-2 text-detail focus-visible:outline-2 focus-visible:outline-ring",
           selected
             ? "border-foreground font-semibold text-foreground"
             : "border-transparent font-medium text-muted-foreground hover:text-foreground",
@@ -54,7 +54,7 @@ export function ConversationTabs({
       >
         {label}
         {count !== undefined && count > 0 ? (
-          <span className="rounded-full bg-muted px-1.5 py-px text-[11px]/3.5 font-medium text-muted-foreground">
+          <span className="rounded-full bg-muted px-1.5 py-px text-xs font-medium text-muted-foreground">
             {count}
           </span>
         ) : null}
@@ -101,7 +101,7 @@ export function ConversationDocsPanel({
   );
   const createNotice =
     createError === null ? null : (
-      <div className="pb-3 text-[13px]/4">
+      <div className="pb-3 text-detail">
         <Notice text={createError} />
       </div>
     );
@@ -116,13 +116,13 @@ export function ConversationDocsPanel({
       {createNotice}
       {docs.kind === "notes" && docs.count === 0 ? (
         <div className="flex flex-col items-start gap-3">
-          <p className="text-[12.5px]/[18px] text-muted-foreground">No docs yet.</p>
+          <p className="text-detail text-muted-foreground">No docs yet.</p>
           {newDoc}
         </div>
       ) : (
         <>
           <div className="flex items-center justify-between pb-3">
-            <p className="text-[12.5px]/[18px] text-muted-foreground">{docsTabHeading(docs)}</p>
+            <p className="text-detail text-muted-foreground">{docsTabHeading(docs)}</p>
             {docs.kind === "notes" ? (
               newDoc
             ) : docs.shareable.length > 0 ? (
@@ -181,7 +181,7 @@ function SectionLabel({
   return (
     <h2
       className={cn(
-        "flex items-center gap-1.5 pb-2 text-xs/4 font-semibold text-muted-foreground [&_svg]:stroke-2",
+        "flex items-center gap-1.5 pb-2 text-xs font-semibold text-muted-foreground [&_svg]:stroke-2",
         divided ? "border-t border-border pt-6" : "pt-1",
       )}
     >
@@ -222,16 +222,16 @@ function DocRows({
                 <FileTextIcon aria-hidden="true" className="size-4" strokeWidth={1.75} />
               </span>
               <span className="flex min-w-0 flex-1 flex-col gap-px">
-                <span className="truncate text-[13.5px]/[18px] font-semibold text-foreground">
+                <span className="truncate text-sm font-semibold text-foreground">
                   {docTitleOf(doc.title)}
                 </span>
-                <span className="truncate text-xs/4 text-muted-foreground">
+                <span className="truncate text-xs text-muted-foreground">
                   {showOwner ? `Shared by ${doc.ownerName} · ${changed}` : changed}
                 </span>
               </span>
               <span
                 className={cn(
-                  "shrink-0 truncate text-right text-[12.5px]/4 text-muted-foreground",
+                  "shrink-0 truncate text-right text-detail text-muted-foreground",
                   wide ? "w-60" : "w-40",
                 )}
               >
@@ -330,7 +330,7 @@ function ShareADoc({
         className="flex w-80 flex-col gap-2 rounded-xl p-2 shadow-lg"
       >
         <div className="flex items-center justify-between gap-2 pl-2">
-          <p id={headingId} className="truncate text-sm/5 font-semibold text-foreground">
+          <p id={headingId} className="truncate text-sm font-semibold text-foreground">
             Share with {placeName}
           </p>
           <RoleSelect role={role} onRole={setRole} />
@@ -342,7 +342,7 @@ function ShareADoc({
                 type="button"
                 disabled={busy}
                 onClick={() => void share(doc.id)}
-                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px]/5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+                className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-detail hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
               >
                 <FileTextIcon
                   aria-hidden="true"
@@ -355,7 +355,7 @@ function ShareADoc({
           ))}
         </ul>
         {problem === null ? null : (
-          <p role="alert" className="px-2 text-xs/4 text-destructive">
+          <p role="alert" className="px-2 text-xs text-destructive">
             {problem}
           </p>
         )}

@@ -53,7 +53,7 @@ export function UpdatedNotice({
             Updated to Zeke {view.runningVersion}
           </h3>
           {headline === undefined ? null : (
-            <p className="text-xs/4 text-muted-foreground">{headline}</p>
+            <p className="text-xs text-muted-foreground">{headline}</p>
           )}
         </div>
         <Button

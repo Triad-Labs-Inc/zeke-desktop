@@ -986,14 +986,14 @@ function ComposerBox({
           <QuietLine queueLine={queueLine} typing={typing} messages={messages} />
         </>
       ) : edit.notSaved ? (
-        <p className="text-xs/4 text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           <span role="alert" className="text-destructive">
             {editNotSavedLine}
           </span>{" "}
           {editHintOf(edit.savesEmpty)}
         </p>
       ) : (
-        <p className="text-xs/4 text-muted-foreground">{editHintOf(edit.savesEmpty)}</p>
+        <p className="text-xs text-muted-foreground">{editHintOf(edit.savesEmpty)}</p>
       )}
     </div>
   );

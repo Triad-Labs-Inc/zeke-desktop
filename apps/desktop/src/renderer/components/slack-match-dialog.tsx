@@ -151,7 +151,7 @@ function MatchForm({
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={save} className="flex flex-col gap-4">
-        <p id={nowId} className="text-[13px]/[18px] text-muted-foreground">
+        <p id={nowId} className="text-detail text-muted-foreground">
           {currentWordsOf(person)}
         </p>
         <span id={labelId} className="sr-only">

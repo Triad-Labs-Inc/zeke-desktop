@@ -19,7 +19,7 @@ export function SlackInviteOutcomeSummary({ outcome }: { outcome: SlackInvitesOu
   return (
     <div
       role="status"
-      className="flex flex-col gap-1 rounded-md border bg-muted/40 px-3.5 py-2.5 text-xs/[18px]"
+      className="flex flex-col gap-1 rounded-md border bg-muted/40 px-3.5 py-2.5 text-xs"
     >
       {sentCount > 0 ? (
         <p className="text-foreground">

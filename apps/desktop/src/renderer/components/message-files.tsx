@@ -763,9 +763,7 @@ export function FilesNotCarriedOver({ count }: { count: number }) {
   if (count <= 0) {
     return null;
   }
-  return (
-    <p className="pt-0.5 text-xs/[18px] text-muted-foreground">{filesNotCarriedOverWords(count)}</p>
-  );
+  return <p className="pt-0.5 text-xs text-muted-foreground">{filesNotCarriedOverWords(count)}</p>;
 }
 
 /**

@@ -139,7 +139,7 @@ function zekeGeneralOf(
 function SetupProgress({ step, label }: { step: 1 | 2; label: string }) {
   return (
     <div className="flex flex-col gap-2">
-      <p className="font-mono text-[11px]/4 font-medium tracking-[0.08em] text-muted-foreground uppercase">
+      <p className="text-xs font-medium text-muted-foreground">
         Step {step} of 2 · {label}
       </p>
       <div aria-hidden="true" data-setup-progress={step} className="flex gap-1.5">
@@ -232,7 +232,7 @@ function NameStep({
               aria-hidden="true"
               data-workspace-tile=""
               className={cn(
-                "pointer-events-none absolute top-1/2 left-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-[5px] font-display text-[13px]/4 font-bold",
+                "pointer-events-none absolute top-1/2 left-1.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-detail font-semibold",
                 trimmed === ""
                   ? "border border-dashed border-border-strong text-muted-foreground"
                   : "bg-sidebar-accent text-sidebar-accent-foreground",
@@ -247,7 +247,7 @@ function NameStep({
               maxLength={workspaceNameMaxLength}
               autoComplete="off"
               placeholder="Acme Research"
-              className="h-9 pl-9 text-[14px]/5"
+              className="h-9 pl-9 text-sm"
             />
           </div>
         </div>
@@ -313,17 +313,17 @@ function ConnectSlackStep({
       <div className="flex items-center justify-center gap-3 py-1">
         <ZekeMark className="size-11" />
         <ArrowLeftRightIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-        <span className="flex size-11 items-center justify-center rounded-[10px] border border-onboarding-border bg-onboarding-surface">
+        <span className="flex size-11 items-center justify-center rounded-lg border border-onboarding-border bg-onboarding-surface">
           <SlackMark className="size-6" />
         </span>
       </div>
       <div className="flex flex-col gap-1.5">
-        <p className="text-xs/4 font-medium text-muted-foreground">Optional</p>
+        <p className="text-xs font-medium text-muted-foreground">Optional</p>
         <OnboardingTitle id={titleId}>Bring your Slack channels into Zeke</OnboardingTitle>
       </div>
       <ul className="flex flex-col gap-2">
         {trustLines.map((line) => (
-          <li key={line} className="flex items-start gap-2.5 text-[14px]/5">
+          <li key={line} className="flex items-start gap-2.5 text-sm">
             <CheckIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-online" />
             <span>{line}</span>
           </li>

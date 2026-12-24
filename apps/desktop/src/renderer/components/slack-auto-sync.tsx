@@ -170,7 +170,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
   ));
   const unseen =
     list.heldPrivateUnseen > 0 ? (
-      <p data-held-private-unseen="" className="text-[13px]/[18px] text-muted-foreground">
+      <p data-held-private-unseen="" className="text-detail text-muted-foreground">
         {heldPrivateUnseenLine(list.heldPrivateUnseen)}
       </p>
     ) : null;
@@ -204,10 +204,10 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
     // A calm tinted band with a 1px hairline all round (never a stripe).
     <SlackCard aria-labelledby={headingId} className="bg-thread-tint">
       <div className="flex flex-col gap-0.5">
-        <h2 id={headingId} className="text-sm/5 font-medium">
+        <h2 id={headingId} className="text-sm font-medium">
           {heldHeading(list.held)}
         </h2>
-        <p className="text-[13px]/[18px] text-muted-foreground">{heldLine(list.held)}</p>
+        <p className="text-detail text-muted-foreground">{heldLine(list.held)}</p>
       </div>
       {orphanLines}
       {unseen}
@@ -308,18 +308,18 @@ function HeldRow({
           <div className="flex min-w-0 flex-col gap-0.5 py-1">
             <span className="flex min-w-0 items-center gap-2">
               <ChannelMark visibility={row.isPrivate ? "private" : "public"} />
-              <span title={row.name} className="min-w-0 truncate text-sm/5 font-medium">
+              <span title={row.name} className="min-w-0 truncate text-sm font-medium">
                 {row.name}
               </span>
               <span className="sr-only">{row.isPrivate ? ", private" : ", public"}</span>
             </span>
-            <span className="text-xs/4 text-muted-foreground">
+            <span className="text-xs text-muted-foreground">
               {held === undefined
                 ? slackAutoSyncHeldLineOf({ reason: "name-taken", name: takenName }, row.name)
                 : slackAutoSyncHeldLineOf(held, row.name)}
             </span>
             {!showReason ? null : (
-              <span id={reasonId} className="text-xs/4 text-muted-foreground">
+              <span id={reasonId} className="text-xs text-muted-foreground">
                 {`It can't be linked to ${spacedChannelName(takenName)}: that channel is linked already, isn't yours to see, or isn't ${row.isPrivate ? "private" : "public"}.`}
               </span>
             )}
@@ -601,7 +601,7 @@ function LinkConfirmForm({
       {seeing === undefined || seeing.names.length === 0 ? null : (
         <ul
           aria-label="People who will see its Slack history"
-          className="flex flex-col gap-1 text-sm/5"
+          className="flex flex-col gap-1 text-sm"
         >
           {seeing.names.map((name, index) => (
             // Two people can share a name: the place keeps them apart.

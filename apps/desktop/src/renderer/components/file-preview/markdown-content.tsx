@@ -103,8 +103,8 @@ export type MarkdownSurface = "default" | "muted";
 
 const inlineCodeClassFor = (surface: MarkdownSurface): string =>
   surface === "muted"
-    ? "rounded border border-border/70 bg-background/75 px-1.5 py-0.5 font-mono text-[12.5px]/5 text-foreground"
-    : "rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-[12.5px]/5 text-foreground";
+    ? "rounded border border-border/70 bg-background/75 px-1.5 py-0.5 font-mono text-detail text-foreground"
+    : "rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-detail text-foreground";
 
 export interface MarkdownLocalLinkResolution {
   readonly label?: string;
@@ -1014,11 +1014,11 @@ const renderParagraphLines = (
 
 const codeBlockClassFor = (surface: MarkdownSurface): string =>
   surface === "muted"
-    ? "overflow-x-auto rounded-lg border border-border bg-background/80 p-3 font-mono text-[12px]/5 whitespace-pre text-foreground"
-    : "overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-[12px]/5 whitespace-pre text-foreground";
+    ? "overflow-x-auto rounded-lg border border-border bg-background/80 p-3 font-mono text-xs/5 whitespace-pre text-foreground"
+    : "overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs/5 whitespace-pre text-foreground";
 
 const codeCopyButtonClass =
-  "h-[22px] rounded-[5px] border border-border bg-background px-2 font-sans text-[11px]/[14px] font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none";
+  "h-[22px] rounded-sm border border-border bg-background px-2 font-sans text-xs font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none";
 
 function CopyableMarkdownCodeBlock({
   code,
@@ -1040,7 +1040,7 @@ function CopyableMarkdownCodeBlock({
         )}
       >
         <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3 py-1.5">
-          <span className="truncate font-mono text-[11px]/4 text-muted-foreground select-none">
+          <span className="truncate font-mono text-xs text-muted-foreground select-none">
             {language}
           </span>
           <button
@@ -1053,7 +1053,7 @@ function CopyableMarkdownCodeBlock({
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
-        <pre className="overflow-x-auto p-3 font-mono text-[12px]/5 whitespace-pre text-foreground">
+        <pre className="overflow-x-auto p-3 font-mono text-xs/5 whitespace-pre text-foreground">
           <code>{code}</code>
         </pre>
       </div>
@@ -1088,35 +1088,35 @@ const renderMarkdownHeading = (
   switch (level) {
     case 1:
       return (
-        <h2 key={key} className="mt-2 text-[19px]/7 font-semibold">
+        <h2 key={key} className="mt-2 text-xl font-semibold">
           {content}
           {trailing}
         </h2>
       );
     case 2:
       return (
-        <h3 key={key} className="mt-2 text-[16px]/6 font-semibold">
+        <h3 key={key} className="mt-2 text-lg font-semibold">
           {content}
           {trailing}
         </h3>
       );
     case 3:
       return (
-        <h4 key={key} className="mt-1 text-[14.5px]/5 font-semibold">
+        <h4 key={key} className="mt-1 text-base font-semibold">
           {content}
           {trailing}
         </h4>
       );
     case 4:
       return (
-        <h5 key={key} className="mt-1 text-[13.5px]/5 font-semibold">
+        <h5 key={key} className="mt-1 text-reading font-semibold">
           {content}
           {trailing}
         </h5>
       );
     default:
       return (
-        <h6 key={key} className="mt-1 text-[13px]/5 font-semibold text-muted-foreground">
+        <h6 key={key} className="mt-1 text-reading font-semibold text-muted-foreground">
           {content}
           {trailing}
         </h6>
@@ -1229,7 +1229,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                 surface === "muted" ? "bg-background/70" : "bg-background",
               )}
             >
-              <table className="w-full border-collapse text-[13px]/5">
+              <table className="w-full border-collapse text-detail">
                 <thead>
                   <tr className="border-b border-border bg-muted/40">
                     {block.headers.map((header, colIdx) => (
@@ -1298,7 +1298,7 @@ export const MarkdownContent = memo(function MarkdownContent({
                       <span
                         aria-hidden="true"
                         className={cn(
-                          "inline-flex size-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border text-[10px]/none",
+                          "inline-flex size-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border text-xs/none",
                           item.checked
                             ? "border-foreground/70 bg-foreground text-background"
                             : "border-border-strong bg-background text-transparent",

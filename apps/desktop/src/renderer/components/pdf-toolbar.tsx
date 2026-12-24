@@ -49,18 +49,15 @@ export function PdfToolbar({
       <div className="flex min-w-0 flex-1 basis-0 items-center gap-2.5">
         <span
           aria-hidden="true"
-          className="shrink-0 rounded-sm border border-border bg-secondary px-1.5 text-[10.5px]/4 font-semibold tracking-wide text-muted-foreground"
+          className="shrink-0 rounded-sm border border-border bg-secondary px-1.5 text-xs font-semibold tracking-wide text-muted-foreground"
         >
           PDF
         </span>
         <div className="flex min-w-0 flex-col">
-          <DialogTitle
-            title={file.name}
-            className="truncate font-sans text-[13px]/[18px] font-semibold"
-          >
+          <DialogTitle title={file.name} className="truncate font-sans text-detail font-semibold">
             {file.name}
           </DialogTitle>
-          <DialogDescription className="truncate text-xs/4">
+          <DialogDescription className="truncate text-xs">
             {`${fileOriginLine({
               authorName: request.authorName ?? deletedAccountName,
               placeName: place.placeName,
@@ -86,7 +83,7 @@ export function PdfToolbar({
             </Button>
             <span
               role="status"
-              className="min-w-[52px] px-1 text-center text-[13px]/[18px] font-medium whitespace-nowrap tabular-nums"
+              className="min-w-[52px] px-1 text-center text-detail font-medium whitespace-nowrap tabular-nums"
             >
               <span className="sr-only">{pdfPageWords(open.page, open.count)}</span>
               <span aria-hidden="true">{pdfPageReadout(open.page, open.count)}</span>
@@ -115,7 +112,7 @@ export function PdfToolbar({
             >
               <MinusIcon aria-hidden="true" />
             </Button>
-            <span className="w-[46px] text-center text-[13px]/[18px] tabular-nums">
+            <span className="w-[46px] text-center text-detail tabular-nums">
               {pdfZoomWords(open.zoom)}
             </span>
             <Button

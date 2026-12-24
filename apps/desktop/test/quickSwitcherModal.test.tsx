@@ -200,7 +200,7 @@ const optionNames = (element: HTMLElement) =>
       if (!(words instanceof HTMLElement)) {
         return null;
       }
-      for (const hidden of words.querySelectorAll('[aria-hidden="true"], .sr-only, .font-mono')) {
+      for (const hidden of words.querySelectorAll('[aria-hidden="true"], .sr-only, [data-keys]')) {
         hidden.remove();
       }
       return words.textContent;

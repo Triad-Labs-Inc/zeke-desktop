@@ -104,7 +104,7 @@ export function ChannelsBody({
 
   if (tab === null || (tab.status === "loading" && tab.channels.length === 0)) {
     return (
-      <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+      <p role="status" className="text-detail text-muted-foreground">
         Loading channels…
       </p>
     );
@@ -122,7 +122,7 @@ export function ChannelsBody({
   }
   if (tab.channels.length === 0) {
     return (
-      <p className="text-[13px]/[18px] text-muted-foreground">
+      <p className="text-detail text-muted-foreground">
         {query.trim() === ""
           ? "Zeke has not found any channels in Slack yet."
           : "No channel in Slack matches that."}
@@ -137,7 +137,7 @@ export function ChannelsBody({
   return (
     <div className="flex flex-col gap-3">
       {canManage ? null : (
-        <p id={managedId} className="text-[13px]/[18px] text-muted-foreground">
+        <p id={managedId} className="text-detail text-muted-foreground">
           Linked channels are managed by admins.
         </p>
       )}
@@ -208,7 +208,7 @@ export function ChannelsBody({
             Show more
           </Button>
           {tab.loadingMore ? (
-            <p role="status" className="text-[13px]/[18px] text-muted-foreground">
+            <p role="status" className="text-detail text-muted-foreground">
               Loading more channels…
             </p>
           ) : null}
@@ -275,7 +275,7 @@ function ChannelRows({
         <TableCell>
           <div className="flex min-w-0 items-center gap-2">
             <ChannelMark visibility={row.isPrivate ? "private" : "public"} />
-            <span title={row.name} className="min-w-0 truncate text-sm/5 font-medium">
+            <span title={row.name} className="min-w-0 truncate text-sm font-medium">
               {row.name}
             </span>
             {row.isPrivate ? <span className="sr-only">, private</span> : null}
@@ -290,17 +290,17 @@ function ChannelRows({
         </TableCell>
         <TableCell>
           {link === null ? (
-            <span className="text-sm/5 text-muted-foreground">
+            <span className="text-sm text-muted-foreground">
               <span aria-hidden="true">—</span>
               <span className="sr-only">Not in Zeke</span>
             </span>
           ) : link.channel === null ? (
             // A private channel the person is not in: not even that it is private.
-            <span className="text-sm/5 text-muted-foreground">Linked</span>
+            <span className="text-sm text-muted-foreground">Linked</span>
           ) : (
             <span className="flex min-w-0 items-center gap-2">
               <ChannelMark visibility={link.channel.visibility} />
-              <span title={link.channel.name} className="min-w-0 truncate text-sm/5">
+              <span title={link.channel.name} className="min-w-0 truncate text-sm">
                 {link.channel.name}
               </span>
             </span>
@@ -314,11 +314,11 @@ function ChannelRows({
             unlinkedReason={canManage ? row.unlinkedReason : null}
           />
           {link?.sharedInvite?.status === "pending" ? (
-            <div className="pl-3.5 text-xs/4 text-muted-foreground wrap-anywhere">
+            <div className="pl-3.5 text-xs text-muted-foreground wrap-anywhere">
               Waiting for {link.sharedInvite.recipientEmail} to accept
             </div>
           ) : link?.sharedInvite?.status === "declined" ? (
-            <div className="pl-3.5 text-xs/4 text-destructive wrap-anywhere">
+            <div className="pl-3.5 text-xs text-destructive wrap-anywhere">
               Invite to {link.sharedInvite.recipientEmail} declined
             </div>
           ) : null}
@@ -435,14 +435,13 @@ function BotStatus({
 }) {
   return (
     <div className="flex flex-col items-start pl-3.5" data-slack-bot={state}>
-      <span className="text-xs/4 text-muted-foreground">
-        {slackBotStateLine(state, channelName)}
-      </span>
+      <span className="text-xs text-muted-foreground">{slackBotStateLine(state, channelName)}</span>
       {canAdd ? (
         <Button
           variant="link"
           size="inline"
-          className="text-xs/4"
+          // A line of text to look at, 24 pixels to press.
+          className="min-h-6 text-xs"
           disabled={saving}
           onClick={onAdd}
         >
@@ -483,12 +482,12 @@ function LinkStatus({
 }) {
   if (link === null) {
     if (unlinkedReason === null) {
-      return <span className="text-[13px]/[18px] text-muted-foreground">Not linked</span>;
+      return <span className="text-detail text-muted-foreground">Not linked</span>;
     }
     return (
       <div className="flex flex-col">
-        <span className="text-[13px]/[18px] text-muted-foreground">Not linked</span>
-        <span className="text-xs/4 text-muted-foreground">
+        <span className="text-detail text-muted-foreground">Not linked</span>
+        <span className="text-xs text-muted-foreground">
           {slackUnlinkReasonLines[unlinkedReason]}
         </span>
       </div>
@@ -503,7 +502,7 @@ function LinkStatus({
             Needs attention
           </Badge>
         </span>
-        <span className="pl-3.5 text-xs/4 text-muted-foreground">
+        <span className="pl-3.5 text-xs text-muted-foreground">
           {slackLinkAttentionLines[link.attention]}
         </span>
       </div>
@@ -512,7 +511,7 @@ function LinkStatus({
   if (history?.state === "copying") {
     return (
       <div className="flex flex-col">
-        <span className="flex items-center gap-[7px] text-[13px]/[18px] tabular-nums">
+        <span className="flex items-center gap-[7px] text-detail tabular-nums">
           <StatusDot variant="working" />
           {copyingHistoryLabel(history.percent)}
         </span>
@@ -526,7 +525,7 @@ function LinkStatus({
           />
         </div>
         {history.waiting === undefined ? null : (
-          <span className="pl-3.5 text-xs/4 text-muted-foreground">
+          <span className="pl-3.5 text-xs text-muted-foreground">
             {waitingHistoryLine(history.waiting)}
           </span>
         )}
@@ -536,18 +535,18 @@ function LinkStatus({
   if (history?.state === "failed") {
     return (
       <div className="flex flex-col">
-        <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+        <span className="flex items-center gap-[7px] text-detail">
           <StatusDot variant="connected" />
           Linked
         </span>
-        <span className="pl-3.5 text-xs/4 text-muted-foreground">
+        <span className="pl-3.5 text-xs text-muted-foreground">
           {stoppedHistoryLine(history.failure)}
         </span>
       </div>
     );
   }
   return (
-    <span className="flex items-center gap-[7px] text-[13px]/[18px]">
+    <span className="flex items-center gap-[7px] text-detail">
       <StatusDot variant="connected" />
       Linked
     </span>

@@ -68,7 +68,7 @@ export function ComposerProblemLine({
   }
   if (counted >= Math.min(showCountFrom, maxLength - 1000)) {
     return (
-      <p className="text-xs/[18px] text-muted-foreground">
+      <p className="text-xs text-muted-foreground">
         {formatCharacterCount(counted)} of {formatCharacterCount(maxLength)} characters
       </p>
     );
@@ -105,7 +105,7 @@ export function QuietLine({
   }
   return (
     <div className="flex h-[18px] min-w-0 items-center gap-2">
-      <p title={queueLine?.text} className="min-w-0 truncate text-xs/[18px] text-muted-foreground">
+      <p title={queueLine?.text} className="min-w-0 truncate text-xs text-muted-foreground">
         {queueLine?.text ?? typing}
       </p>
       {/* Announced apart, so a new count alone does not interrupt the person. */}
@@ -116,14 +116,14 @@ export function QuietLine({
         <Button
           variant="link"
           size="inline"
-          className="shrink-0 text-xs/[18px]"
+          className="shrink-0 text-xs"
           pendingAnnouncement="Trying again"
           onClick={() => messages.act(() => window.zeke.refreshMessages())}
         >
           Try again
         </Button>
       ) : null}
-      <p className="ml-auto shrink-0 text-[11px]/[18px] whitespace-nowrap text-muted-foreground">
+      <p className="ml-auto shrink-0 text-xs whitespace-nowrap text-muted-foreground">
         {sendKeysHint}
       </p>
     </div>

@@ -36,7 +36,7 @@ export function SendingPausedNotice({
       aria-label="Sending paused"
       className="flex shrink-0 flex-wrap items-center gap-2 px-6 pb-2"
     >
-      <p id={textId} className="text-xs/[18px] text-muted-foreground">
+      <p id={textId} className="text-xs text-muted-foreground">
         {sendingPausedText}
       </p>
       <PlainButton

@@ -50,7 +50,7 @@ export function SyncWord({
   return (
     <p
       role="status"
-      className="shrink-0 text-[13px]/5 whitespace-nowrap text-muted-foreground empty:hidden"
+      className="shrink-0 text-detail whitespace-nowrap text-muted-foreground empty:hidden"
     >
       {word}
     </p>

@@ -39,7 +39,7 @@ export function DocPresence({ store, userId }: { store: DocSessionStore; userId:
   return (
     <div className="flex min-w-0 items-center gap-3">
       <PresenceFaces people={others} size="page" />
-      <p className="truncate text-[13px]/5 text-muted-foreground">{label}</p>
+      <p className="truncate text-detail text-muted-foreground">{label}</p>
     </div>
   );
 }
@@ -108,7 +108,7 @@ export function EditorPresence({
             />
           </li>
         )}
-        <li title={restNames} className="text-xs/4 font-semibold text-muted-foreground">
+        <li title={restNames} className="text-xs font-semibold text-muted-foreground">
           <span aria-hidden="true">+{rest.length}</span>
           <span className="sr-only">Also here: {restNames}</span>
         </li>
@@ -166,7 +166,7 @@ const faceStyle = (person: DocPresencePerson): CSSProperties & Record<`--${strin
 
 const faceClass =
   "flex items-center justify-center rounded-full border-2 border-(--presence-strong) bg-(--presence-tint) font-semibold dark:bg-(--presence-dark-tint)";
-const headerFaceClass = "size-7 text-xs/4 text-(--presence-strong) dark:text-foreground";
+const headerFaceClass = "size-7 text-xs text-(--presence-strong) dark:text-foreground";
 
 function Face({ person, size }: { person: DocPresencePerson; size: "page" | "header" }) {
   const name = docPresenceName(person.name);
@@ -176,7 +176,7 @@ function Face({ person, size }: { person: DocPresencePerson; size: "page" | "hea
       style={faceStyle(person)}
       className={cn(
         faceClass,
-        size === "page" ? "size-6 text-[10px]/3 text-foreground" : headerFaceClass,
+        size === "page" ? "size-6 text-xs text-foreground" : headerFaceClass,
       )}
     >
       {docPresenceInitial(name)}
@@ -197,7 +197,7 @@ function PickableFace({
 }) {
   const name = docPresenceName(person.name);
   const onClick = pick?.of(person.userId);
-  const className = cn(faceClass, headerFaceClass, small && "size-[22px] text-[10px]/3");
+  const className = cn(faceClass, headerFaceClass, small && "size-[22px] text-xs");
   if (pick === undefined || onClick === undefined) {
     return (
       <span

@@ -140,7 +140,7 @@ function ImportFromSlack({ children }: { children: ReactNode }) {
       className="flex flex-col gap-3 rounded-lg border border-border bg-background p-5"
     >
       <div className="flex flex-col gap-1">
-        <h2 id={titleId} className="flex items-center gap-2 font-display text-base/5 font-bold">
+        <h2 id={titleId} className="flex items-center gap-2 text-base font-semibold">
           <SlackMark aria-hidden="true" className="size-4 shrink-0" />
           Import from Slack
         </h2>

@@ -206,7 +206,7 @@ export function AccountMenu({
               >
                 <UpdateDot />
                 <span className="min-w-0 flex-1 truncate">{updateTitle}</span>
-                <span className="rounded-sm border border-border px-1.5 text-xs/[18px] font-medium">
+                <span className="rounded-sm border border-border px-1.5 text-xs font-medium">
                   {updates.view?.status === "ready" ? "Restart" : "View"}
                 </span>
               </DropdownMenuItem>
@@ -219,11 +219,11 @@ export function AccountMenu({
               <div className="flex items-center gap-2.5 px-2 pt-1.5 pb-2">
                 <InitialAvatar userId={shown.id} name={shown.name} size="sm" />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm/5 font-semibold">{shown.name}</p>
+                  <p className="truncate text-sm font-semibold">{shown.name}</p>
                   {workspace === undefined ? (
-                    <p className="truncate text-xs/4 text-muted-foreground">{shown.email}</p>
+                    <p className="truncate text-xs text-muted-foreground">{shown.email}</p>
                   ) : (
-                    <p className="truncate text-xs/4 text-muted-foreground">
+                    <p className="truncate text-xs text-muted-foreground">
                       {workspace.name} · {roleName[workspace.role]}
                     </p>
                   )}
@@ -249,7 +249,7 @@ export function AccountMenu({
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>
               Appearance
-              <span className="ml-auto pl-4 text-xs/[18px] text-muted-foreground">
+              <span className="ml-auto pl-4 text-xs text-muted-foreground">
                 {themeLabels[theme]}
               </span>
             </DropdownMenuSubTrigger>
@@ -291,7 +291,7 @@ export function AccountMenu({
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
                 Switch account
-                <span className="ml-auto pl-4 text-xs/[18px] text-muted-foreground">
+                <span className="ml-auto pl-4 text-xs text-muted-foreground">
                   {switchable.length}
                 </span>
               </DropdownMenuSubTrigger>
@@ -317,7 +317,7 @@ export function AccountMenu({
                         <InitialAvatar userId={account.id} name={account.name} size="sm" />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-medium">{account.email}</span>
-                          <span className="block truncate text-xs/4 text-muted-foreground">
+                          <span className="block truncate text-xs text-muted-foreground">
                             {signedOut ? "Signed out" : account.name}
                           </span>
                         </span>

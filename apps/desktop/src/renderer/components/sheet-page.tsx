@@ -196,7 +196,7 @@ function OpenSheetPage({
           <>
             {notices}
             {exporting.said === null ? null : (
-              <div className="flex items-center gap-3 text-[13px]/5">
+              <div className="flex items-center gap-3 text-detail">
                 {exporting.said.kind === "problem" ? (
                   <Notice text={exporting.said.text} />
                 ) : (
@@ -501,11 +501,11 @@ function SheetHeader({
       <DocsSidebarToggle />
       <KindTile kind="sheets" size="header" />
       <div className="flex min-w-0 flex-1 flex-col">
-        <h1 className="truncate text-[15px]/5 font-semibold text-foreground">
+        <h1 className="truncate text-heading font-semibold text-foreground">
           {docTitleOf(doc?.title ?? "")}
         </h1>
         {line === "" && waiting === null ? null : (
-          <p className="flex min-w-0 items-center gap-1 text-xs/4 text-muted-foreground">
+          <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
             {isPrivate ? <LockIcon aria-hidden="true" className="size-[11px] shrink-0" /> : null}
             <span className="truncate">
               {line}
@@ -542,7 +542,7 @@ function SheetLoading({ title }: { title: string }) {
           <span className="h-2.5 w-[90px] rounded-[3px] bg-muted" />
           <span className="h-7 w-[420px] max-w-full rounded-[4px] bg-muted" />
         </div>
-        <p className="text-[13px]/[18px] text-muted-foreground">Opening {title}…</p>
+        <p className="text-detail text-muted-foreground">Opening {title}…</p>
       </div>
     </div>
   );
@@ -563,10 +563,8 @@ function SheetFailed({
       role="alert"
       className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center"
     >
-      <h2 className="font-display text-lg/6 font-bold text-foreground">
-        This sheet couldn't be opened
-      </h2>
-      <p className="max-w-md text-sm/5 text-muted-foreground">
+      <h2 className="text-lg font-semibold text-foreground">This sheet couldn't be opened</h2>
+      <p className="max-w-md text-sm text-muted-foreground">
         Zeke couldn't reach the server and there is no copy on this computer yet.
       </p>
       <div className="flex gap-2 pt-2">
@@ -684,7 +682,7 @@ function SheetWorkbook({
     <SheetCommentsBeside panel={gridComments.panel}>
       <div className="flex shrink-0 flex-col empty:hidden">{frame.banners}</div>
       {calcProblem === null ? null : (
-        <p role="status" className="px-4 pt-2 text-[13px]/5 text-muted-foreground">
+        <p role="status" className="px-4 pt-2 text-detail text-muted-foreground">
           {calcProblem}
         </p>
       )}
@@ -740,10 +738,10 @@ function NoSheets({
   return (
     <div className="flex flex-1 flex-col items-start gap-3 px-6 pt-6">
       {banners}
-      <p className="text-sm/5 text-muted-foreground">This sheet has nothing in it.</p>
+      <p className="text-sm text-muted-foreground">This sheet has nothing in it.</p>
       {canEdit ? <Button onClick={addSheet}>Add sheet</Button> : null}
       {refused ? (
-        <p className="text-[13px]/5 text-muted-foreground">{spaceSheetEditRefused}</p>
+        <p className="text-detail text-muted-foreground">{spaceSheetEditRefused}</p>
       ) : null}
     </div>
   );

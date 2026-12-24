@@ -25,7 +25,7 @@ export function releaseOf(view: ReleaseNotesViewEncoded | undefined, version: st
 /** A list of bullets, each one line of text. */
 function Bullets({ items, className }: { items: ReadonlyArray<string>; className?: string }) {
   return (
-    <ul className={cn("flex list-disc flex-col gap-1 pl-5 text-sm/[22px]", className)}>
+    <ul className={cn("flex list-disc flex-col gap-1 pl-5 text-sm", className)}>
       {items.map((item, index) => (
         // The same text can come twice, and the list never reorders: the place is the key.
         <li key={index}>{item}</li>
@@ -43,13 +43,10 @@ export function WhatsNew({ release }: { release: Release }) {
   const labelId = useId();
   return (
     <section aria-labelledby={labelId} className="flex flex-col gap-1.5 border-t pt-3">
-      <h3
-        id={labelId}
-        className="text-[11px]/[14px] font-semibold tracking-[0.04em] text-muted-foreground uppercase"
-      >
+      <h3 id={labelId} className="text-xs font-medium text-muted-foreground">
         What's new in {release.version}
       </h3>
-      <Bullets items={release.changes.slice(0, 3)} className="gap-0.5 text-[13px]/5" />
+      <Bullets items={release.changes.slice(0, 3)} className="gap-0.5 text-detail" />
     </section>
   );
 }
@@ -75,24 +72,21 @@ function ReleaseEntry({
     <li className="py-6 first:pt-0 last:pb-0">
       <article aria-labelledby={titleId} className="flex flex-col gap-2">
         <div className="flex items-center gap-2">
-          <h2 id={titleId} className="font-display text-[18px]/6 font-bold">
+          <h2 id={titleId} className="text-lg font-semibold">
             Zeke {release.version}
           </h2>
           {pill}
           {release.date === null ? null : (
-            <time
-              dateTime={release.date}
-              className="ml-auto text-[13px]/[18px] text-muted-foreground"
-            >
+            <time dateTime={release.date} className="ml-auto text-detail text-muted-foreground">
               {formatCalendarDay(release.date)}
             </time>
           )}
         </div>
-        <p className="text-sm/[22px] font-medium">{release.headline}</p>
+        <p className="text-sm font-medium">{release.headline}</p>
         <Bullets items={release.changes} />
         {release.fixed.length === 0 ? null : (
           <>
-            <h3 className="text-[13px]/[18px] font-medium text-muted-foreground">Fixed</h3>
+            <h3 className="text-detail font-medium text-muted-foreground">Fixed</h3>
             <Bullets items={release.fixed} />
           </>
         )}
@@ -142,13 +136,13 @@ export function ReleaseNotesList({
       {/* Stays mounted, with no height while it has nothing to say. */}
       <div aria-live="polite">
         {missing && view.published === "loading" ? (
-          <p className="pb-8 text-[13px]/[18px] text-muted-foreground">
+          <p className="pb-8 text-detail text-muted-foreground">
             Loading the notes for Zeke {announced}…
           </p>
         ) : null}
         {missing && view.published === "failed" ? (
           <div className="flex items-center gap-3 pb-8">
-            <p className="min-w-0 flex-1 text-[13px]/[18px] text-muted-foreground">
+            <p className="min-w-0 flex-1 text-detail text-muted-foreground">
               Zeke could not load the notes for Zeke {announced}. Check your connection.
             </p>
             <Button variant="outline" onClick={() => act(() => window.zeke.refreshReleaseNotes())}>

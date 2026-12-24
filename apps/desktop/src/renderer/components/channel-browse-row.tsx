@@ -77,7 +77,7 @@ export function ChannelBrowseRow({
           "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         )}
       >
-        <span className="flex w-full min-w-0 items-center gap-2 text-[14px]/5 font-medium">
+        <span className="flex w-full min-w-0 items-center gap-2 text-sm font-medium">
           <ChannelLabel channel={channel} />
           {archived ? (
             <Badge variant="tag" className="ml-1">
@@ -85,7 +85,7 @@ export function ChannelBrowseRow({
             </Badge>
           ) : null}
         </span>
-        <span className="flex w-full min-w-0 items-center gap-1.5 pl-5 text-xs/[18px] text-muted-foreground">
+        <span className="flex w-full min-w-0 items-center gap-1.5 pl-5 text-xs text-muted-foreground">
           <span className="shrink-0">{peopleCount(channel.memberCount)}</span>
           {channel.description === undefined || channel.description === null ? null : (
             <>
