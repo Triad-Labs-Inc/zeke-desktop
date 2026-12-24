@@ -27,7 +27,11 @@ import {
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
-import type { AdapterRunInput, HarnessAdapterDescriptor } from "../HarnessAdapter.ts";
+import type {
+  AdapterRunInput,
+  AdapterToolCall,
+  HarnessAdapterDescriptor,
+} from "../HarnessAdapter.ts";
 import {
   appendActivityDetailSuffix,
   canonicalizeFsPath,
@@ -44,7 +48,11 @@ import {
 } from "./adapterUtils.ts";
 import { extractThreadId } from "./codexRouting.ts";
 import { canonicalizeConfigDir } from "./credentialLock.ts";
-import { buildCodexDynamicTools, hasStudioTools } from "./documentOpsTools.ts";
+import {
+  buildCodexDynamicTools,
+  hasStudioTools,
+  studioDocumentMcpServerName,
+} from "./documentOpsTools.ts";
 import { isJsonRpcTransportFailure, type JsonRpcTransport } from "./jsonRpcTransport.ts";
 import { maxEffortWireAliases } from "./modelDiscovery.ts";
 
@@ -1007,6 +1015,14 @@ export const mapCodexItemActivity = (
     finishedAt: resolvedStatus !== "running" ? now : null,
   };
 };
+
+/** The call a step stands for, when it is one to a tool Studio gave this thread, either way it does. */
+export const codexToolCallOf = (item: Record<string, unknown>): AdapterToolCall | undefined =>
+  typeof item.tool === "string" &&
+  (item.type === "dynamicToolCall" ||
+    (item.type === "mcpToolCall" && item.server === studioDocumentMcpServerName))
+    ? { name: item.tool, input: item.arguments }
+    : undefined;
 
 const authErrorPattern =
   /unauthorized|not logged in|login required|authentication[_\s-]?failed|auth(?:entication)?\s+(?:expired|invalid|required)|token\s+expired|signed\s*out|re-?authenticate|invalid\s+api\s+key|\b401\b/i;

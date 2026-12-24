@@ -89,6 +89,7 @@
     "./studioSheetsCsv": "./src/studioSheetsCsv.ts",
     "./studioSheetsPatch": "./src/studioSheetsPatch.ts",
     "./StudioSheetsProtocol": "./src/StudioSheetsProtocol.ts",
+    "./studioLinks": "./src/studioLinks.ts",
     "./studioPrLoop": "./src/studioPrLoop.ts",
     "./studioPrivateFiles": "./src/studioPrivateFiles.ts",
     "./studioRasterDimensions": "./src/studioRasterDimensions.ts",

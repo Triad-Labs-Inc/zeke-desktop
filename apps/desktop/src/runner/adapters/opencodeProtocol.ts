@@ -772,15 +772,18 @@ export const handleOpenCodeSseEvent = (
       const status: StudioActivityItem["status"] =
         rawStatus === "completed" ? "completed" : rawStatus === "error" ? "failed" : "running";
       state.trackedTools.set(id, { kind, title, detail, startedAt });
-      emitter.emitActivity({
-        id,
-        kind,
-        title,
-        detail,
-        status,
-        startedAt,
-        finishedAt: isDone ? new Date().toISOString() : null,
-      });
+      emitter.emitActivity(
+        {
+          id,
+          kind,
+          title,
+          detail,
+          status,
+          startedAt,
+          finishedAt: isDone ? new Date().toISOString() : null,
+        },
+        { name: toolName, input: toolState.input },
+      );
     }
     return { turnEnded: false };
   }

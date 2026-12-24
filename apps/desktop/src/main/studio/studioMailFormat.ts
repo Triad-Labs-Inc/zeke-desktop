@@ -1,6 +1,7 @@
 import type { StudioThreadMessage, StudioThreadMessageKind } from "@zeke/shared";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import type { ClaimThreadMessagesLimit } from "./store/StudioStore.ts";
+import { cleanAgentText } from "./studioAgentText.ts";
 import { quoteSlashCommands, sanitizeInlineLabel } from "./studioHandoffFormat.ts";
 
 /**
@@ -17,17 +18,21 @@ export const studioMailLimit: ClaimThreadMessagesLimit = {
 };
 
 const maxQuestionExcerptChars = 600;
+/** How many IDs of messages that were left out are worth their words. */
+const maxIdsNamed = 20;
 
-/** The tags Studio writes around parts of a prompt; no message may open or close one. */
-const studioTagNames = [
-  "thread_messages?",
-  "from_person",
-  "project_instructions",
-  "studio_instructions",
-  "zeke_instructions",
-  "whiteboard_\\w+",
-].join("|");
-const studioTag = new RegExp(`<(?=[\\s/]*(?:${studioTagNames})\\b)`, "giu");
+/** How an agent can read messages in full, added wherever one was cut or left out. */
+const readInFull = (messages: ReadonlyArray<StudioThreadMessage>): string => {
+  const newest = messages.at(-1);
+  if (newest === undefined || newest.toChatId === null) return "";
+  const call = `zeke_read_thread ${JSON.stringify({ thread: newest.toChatId, message: newest.id })}`;
+  return messages.length === 1
+    ? ` Read all of it with ${call}.`
+    : ` Read one with ${call}. Their IDs, newest last: ${messages
+        .slice(-maxIdsNamed)
+        .map(({ id }) => id)
+        .join(", ")}.`;
+};
 
 const kindWords: Readonly<Record<StudioThreadMessageKind, string>> = {
   brief: "brief",
@@ -37,20 +42,11 @@ const kindWords: Readonly<Record<StudioThreadMessageKind, string>> = {
   answer: "answer",
 };
 
-/**
- * A body that is safe between Studio's tags. Invisible characters beside
- * ASCII go first, or one inside a tag's name would hide the tag from us and
- * not from a model; those that shape other scripts and emoji stay.
- */
+/** A body that is safe between Studio's tags. */
 export const sanitizeMailBody = (raw: string): string =>
   quoteSlashCommands(
-    raw
-      .replace(/\r\n?/g, "\n")
-      .replace(/[\p{Cc}\u2028\u2029]/gu, (ch) => (ch === "\n" || ch === "\t" ? ch : ""))
-      .replace(/[\u{E0000}-\u{E007F}]/gu, "")
-      .replace(/(?<=[\x20-\x7e\n]|^)\p{Cf}+|\p{Cf}+(?=[\x20-\x7e\n]|$)/gu, "")
+    cleanAgentText(raw)
       .replace(/---\s*(BEGIN|END)\s+CONVERSATION\s+HISTORY\s*---/gi, "[history-marker]")
-      .replace(studioTag, "<\u2060")
       .trim(),
   );
 
@@ -78,7 +74,7 @@ const formatItem = ({ message, question }: StudioMailItem): string => {
   const body = cut(
     sanitizeMailBody(message.body),
     studioMailLimit.maxCharsEach,
-    (left) => `[${left} more characters are not shown.]`,
+    (left) => `[${left} more characters are not shown.${readInFull([message])}]`,
   );
   return [
     `<${tag}${attributes({
@@ -117,10 +113,13 @@ export interface StudioMailPromptInput {
 const sizeOf = (body: string): number =>
   Math.min(Array.from(body).length, studioMailLimit.maxCharsEach);
 
-/** The newest that fit in what one run may take, and how many are left out. */
+/** The newest that fit in what one run may take, and which are left out. */
 const withinReminder = (
   items: ReadonlyArray<StudioMailItem>,
-): { readonly shown: ReadonlyArray<StudioMailItem>; readonly leftOut: number } => {
+): {
+  readonly shown: ReadonlyArray<StudioMailItem>;
+  readonly leftOut: ReadonlyArray<StudioThreadMessage>;
+} => {
   let start = items.length;
   let chars = 0;
   while (start > 0) {
@@ -131,7 +130,10 @@ const withinReminder = (
     chars += size;
     start -= 1;
   }
-  return { shown: items.slice(start), leftOut: start };
+  return {
+    shown: items.slice(start),
+    leftOut: items.slice(0, start).map(({ message }) => message),
+  };
 };
 
 const agentRules =
@@ -153,7 +155,9 @@ export const formatMailPrompt = (input: StudioMailPromptInput): string => {
       ? []
       : [
           "An earlier run of this thread ended early with these, so you may have read them already:",
-          ...(leftOut === 0 ? [] : [`[${leftOut} older ones are not shown.]`]),
+          ...(leftOut.length === 0
+            ? []
+            : [`[${leftOut.length} older ones are not shown.${readInFull(leftOut)}]`]),
           ...givenBefore.map(formatItem),
           ...(input.items.length === 0 ? [] : ["These are new:"]),
         ]),

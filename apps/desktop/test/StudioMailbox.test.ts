@@ -1157,7 +1157,10 @@ describe("StudioMailbox", () => {
           yield* waitForPrompts(agent, 5);
           assert.notInclude(agent.prompts()[4], "MSG-0-");
           assert.include(agent.prompts()[4], "MSG-1-");
-          assert.include(agent.prompts()[4], "[1 older ones are not shown.]");
+          assert.include(
+            agent.prompts()[4],
+            "[1 older ones are not shown. Read all of it with zeke_read_thread",
+          );
         }),
       { mailboxDelays: { ...delays, wakeMillis: 500 } },
     );

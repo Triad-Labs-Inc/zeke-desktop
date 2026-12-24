@@ -22,6 +22,7 @@ import {
   requireRow,
   stripSearchSentinels,
 } from "./studioRows.ts";
+import { quoteFtsQuery } from "./studioFtsQuery.ts";
 import { StudioNotFoundError } from "./studioStoreErrors.ts";
 import {
   assertBoundedString,
@@ -159,8 +160,6 @@ export interface SearchLibraryFilesOptions {
   readonly projectId?: string | null;
 }
 
-const maxFtsQueryTokens = 16;
-
 const validateUpsertFileInput = (input: UpsertLibraryFileInput): void => {
   assertOptionalId("library_file", "fileId", input.fileId);
   assertNullableId("library_file", "sourceChatId", input.sourceChatId);
@@ -179,22 +178,6 @@ const validateUpsertFileInput = (input: UpsertLibraryFileInput): void => {
   assertBoundedString("library_file", "mimeType", input.mimeType, 1, 255);
   assertNonNegativeInt("library_file", "sizeBytes", input.sizeBytes);
   assertOptionalIsoTimestamp("library_file", "at", input.at);
-};
-
-/**
- * Turns arbitrary user search text into safe quoted FTS5 literal phrase tokens
- * so punctuation (`.`, `-`, `/`, `"`, `:`, `(`, `*`), NUL bytes, or bare
- * boolean operators can never trigger FTS5 syntax errors or column injection.
- */
-const sanitizeFtsQuery = (raw: string): string | undefined => {
-  const tokens = raw
-    .replaceAll("\0", " ")
-    .trim()
-    .split(/\s+/)
-    .filter((token) => /[\p{L}\p{N}]/u.test(token))
-    .slice(0, maxFtsQueryTokens)
-    .map((token) => `"${token.replaceAll('"', '""')}"*`);
-  return tokens.length === 0 ? undefined : tokens.join(" ");
 };
 
 const sqlExtMatch = (alias: string, exts: ReadonlyArray<string>): string =>
@@ -1018,7 +1001,7 @@ export const makeLibraryOps = (args: {
       options?: SearchLibraryFilesOptions,
     ): ReadonlyArray<StudioLibrarySearchMatch> =>
       runOp("search_library_files", () => {
-        const sanitized = sanitizeFtsQuery(query);
+        const sanitized = quoteFtsQuery(query);
         const safeLimit = clampSqlLimit(options?.limit ?? 50, 50, 500);
         if (sanitized === undefined || safeLimit === 0) {
           return [];

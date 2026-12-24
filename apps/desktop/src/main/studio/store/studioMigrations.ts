@@ -514,6 +514,48 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       ) STRICT;
     `);
   },
+  // 12: What changed since the search index over threads last looked, so it never holds up or
+  // breaks a write here. The index itself is another file (`studioThreadSearchIndex.ts`), made
+  // from these tables whenever it is missing. Triggers write the log, in the transaction of
+  // whatever changed a title or a message; a migration that rebuilds `chats` or `messages` under
+  // a new name loses them and must make them again. `AUTOINCREMENT` never gives an ID twice,
+  // which is how the index knows it missed nothing.
+  (database) => {
+    database.exec(`
+      CREATE TABLE thread_search_changes (
+        change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id TEXT NOT NULL,
+        message_id TEXT
+      ) STRICT;
+
+      CREATE TRIGGER thread_search_chat_added AFTER INSERT ON chats BEGIN
+        INSERT INTO thread_search_changes (chat_id) VALUES (new.chat_id);
+      END;
+      CREATE TRIGGER thread_search_chat_renamed AFTER UPDATE OF title ON chats
+      WHEN new.title <> old.title BEGIN
+        INSERT INTO thread_search_changes (chat_id) VALUES (new.chat_id);
+      END;
+      CREATE TRIGGER thread_search_chat_deleted AFTER DELETE ON chats BEGIN
+        INSERT INTO thread_search_changes (chat_id) VALUES (old.chat_id);
+      END;
+
+      CREATE TRIGGER thread_search_message_added AFTER INSERT ON messages
+      WHEN new.finalized = 1 BEGIN
+        INSERT INTO thread_search_changes (chat_id, message_id)
+          VALUES (new.chat_id, new.message_id);
+      END;
+      CREATE TRIGGER thread_search_message_changed
+      AFTER UPDATE OF content, finalized, role ON messages
+      WHEN new.finalized = 1 AND (new.content <> old.content OR old.finalized = 0) BEGIN
+        INSERT INTO thread_search_changes (chat_id, message_id)
+          VALUES (new.chat_id, new.message_id);
+      END;
+      CREATE TRIGGER thread_search_message_deleted AFTER DELETE ON messages BEGIN
+        INSERT INTO thread_search_changes (chat_id, message_id)
+          VALUES (old.chat_id, old.message_id);
+      END;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -730,6 +772,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "delivered_at",
   ],
   chat_private_files: ["chat_id", "codebase_id", "path", "blob_id", "size_bytes", "start_commit"],
+  thread_search_changes: ["change_id", "chat_id", "message_id"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -747,6 +790,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   board_run_changes: 7,
   thread_messages: 10,
   chat_private_files: 11,
+  thread_search_changes: 12,
 };
 
 /**

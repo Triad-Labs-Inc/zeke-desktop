@@ -14,6 +14,7 @@ import {
 import path from "node:path";
 import { afterEach } from "vitest";
 import { resolveGitBinary } from "../src/main/studio/studioCodebases.ts";
+import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
 import { runStudioGitCommand } from "../src/main/studio/studioGitCommand.ts";
 import { StudioGitError } from "../src/main/studio/studioGitDiff.ts";
@@ -26,9 +27,15 @@ import {
   pushStudioBranch,
 } from "../src/main/studio/studioPullRequests.ts";
 import { foldsNames } from "../src/main/studio/studioPrivatePaths.ts";
+import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import { StudioIpcChannel } from "../src/studioIpc.ts";
-import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
-import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
+import {
+  cleanupTempDirs,
+  makeBaseTarget,
+  makeTempDir,
+  waitFor,
+} from "./studioRunnerTestHelpers.ts";
+import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -1708,6 +1715,68 @@ describe("Studio IPC: merge needs an explicit confirmation", () => {
         });
         assert.isFalse(badSha.ok);
       }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+});
+
+describe("a pull request an agent reads about", () => {
+  it.effect("is the one of the thread's own branch, or said to be unknown", () =>
+    Effect.gen(function* () {
+      const { repo } = makeRepoWithRemote();
+      const gh = makeFakeGh();
+      const answers: Array<string> = [];
+      const harness = makeStudioHarness({
+        ghBinary: gh.gh,
+        pickFolder: () => Effect.succeed(repo),
+        adapters: () => [
+          {
+            ...makeFakeAdapter({ provider: "claude-code" }),
+            startRun: async (input) => {
+              input.emitter.emitStarted();
+              const work = async () => {
+                gh.setPr(samplePr("abc1234", git(input.workDir, "branch", "--show-current")));
+                const here = await input.zekeTools!.execute("zeke_current_thread", {});
+                const thread: unknown = here.ok ? Reflect.get(Object(here.data), "threadId") : "";
+                const read = () => input.zekeTools!.execute("zeke_read_thread", { thread });
+                answers.push(JSON.stringify(await read()));
+                gh.signOut();
+                answers.push(JSON.stringify(await read()));
+                input.emitter.emitTerminal({ status: "completed" });
+              };
+              return { cancel: async () => {}, done: work() };
+            },
+          },
+        ],
+      });
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const project = yield* studio.createProject({ name: "Shop" });
+        assert.isTrue(project.ok);
+        if (!project.ok) return;
+        const { projectId } = project.data;
+        yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+        const codebase = yield* studio.attachProjectCodebase({
+          projectId,
+          rootPath: repo,
+          trustConfirmed: true,
+        });
+        assert.isTrue(codebase.ok);
+        if (!codebase.ok) return;
+        const { codebaseId } = codebase.data;
+        const chat = yield* studio.createChat({ projectId, codebaseId });
+        assert.isTrue(chat.ok);
+        if (!chat.ok) return;
+        yield* studio.startRun({
+          chatId: chat.data.chatId,
+          clientRequestId: "request",
+          prompt: "Fix the scroll jump",
+          target: makeBaseTarget(),
+        });
+        yield* Effect.promise(() => waitFor(() => answers.length === 2));
+      }).pipe(Effect.provide(harness.layer));
+      assert.include(answers[0], '"url":"https://github.com/example/repo/pull/7"');
+      assert.notInclude(answers[0], repo);
+      assert.include(answers[1], "could not ask GitHub");
     }),
   );
 });

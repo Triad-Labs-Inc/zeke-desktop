@@ -15,6 +15,7 @@ import { tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
   extractCodexFileChangePaths,
   isCodexAuthError,
+  codexToolCallOf,
   mapCodexItemActivity,
   mapCodexPlan,
   readCodexCommandText,
@@ -688,7 +689,7 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
           notification.method === "item/started" ? "running" : "completed",
         );
         if (activity !== null) {
-          turn.input.emitter.emitActivity(activity);
+          turn.input.emitter.emitActivity(activity, codexToolCallOf(item));
         }
         return;
       }

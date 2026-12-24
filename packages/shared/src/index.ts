@@ -1374,6 +1374,9 @@ export {
   classifyStudioModelOptions,
   studioReasoningEffortFromOptionValue,
   findOptionValueForLegacyEffort,
+  type StudioThreadSituation,
+  type StudioThreadStatus,
+  studioThreadStatuses,
 } from "./studioState.ts";
 export {
   RunTarget,
@@ -1505,10 +1508,17 @@ export {
 export {
   defineZekeTool,
   zekeCurrentThreadTool,
+  zekeListProjectsTool,
+  zekeListThreadsTool,
   zekeMaxToolArgumentsBytes,
   zekeMaxToolMessageLength,
   zekeMaxToolNameLength,
   zekeMaxToolResultBytes,
+  zekeReadThreadTool,
+  zekeReadThreadViews,
+  zekeSearchPageSize,
+  zekeSearchThreadsTool,
+  zekeThreadPageSize,
   type ZekeTool,
   zekeToolArgumentOptions,
   type ZekeToolDefinition,

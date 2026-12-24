@@ -118,17 +118,19 @@ describe("what an agent is told about messages from other threads", () => {
       givenBefore: [old("old-1"), old("old-2"), old("old-3")],
       request: null,
     });
-    expect(prompt).toContain("[1 older ones are not shown.]");
+    expect(prompt).toContain(
+      '[1 older ones are not shown. Read all of it with zeke_read_thread {"thread":"chat","message":"old-1"}.]',
+    );
     expect(prompt.indexOf("old-3 zzz")).toBeLessThan(prompt.indexOf("Fresh"));
     expect(prompt.length).toBeLessThan(studioMailLimit.maxChars + 2_000);
   });
 
-  it("cuts a very long message and names it", () => {
+  it("cuts a very long message and says how to read all of it", () => {
     const prompt = promptOf(mail({ body: "y".repeat(studioMailLimit.maxCharsEach * 3) }));
     expect(prompt.length).toBeLessThan(studioMailLimit.maxCharsEach + 2_000);
-    expect(prompt).toContain("more characters are not shown.]");
-    // No tool reads one yet, so none is promised.
-    expect(prompt).not.toContain("Message ID");
+    expect(prompt).toContain(
+      'more characters are not shown. Read all of it with zeke_read_thread {"thread":"chat","message":"mail-1"}.]',
+    );
   });
 });
 

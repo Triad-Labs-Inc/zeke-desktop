@@ -1085,15 +1085,18 @@ export const handleOpenCode2SseEvent = (
     const title = formatV2ToolTitle(name, data.input);
     const startedAt = existing?.startedAt ?? new Date().toISOString();
     state.trackedTools.set(id, { name, kind, title, detail, startedAt });
-    emitter.emitActivity({
-      id,
-      kind,
-      title,
-      detail,
-      status: "running",
-      startedAt,
-      finishedAt: null,
-    });
+    emitter.emitActivity(
+      {
+        id,
+        kind,
+        title,
+        detail,
+        status: "running",
+        startedAt,
+        finishedAt: null,
+      },
+      { name, input: data.input },
+    );
     return { turnEnded: false };
   }
 
