@@ -180,6 +180,12 @@ export const classifyStudioModelOptions = (
 };
 
 /**
+ * Codex's open-ended mode, which keeps a turn open and sleeps between checks.
+ * Not offered until Studio can show and steer such a turn (issue #585).
+ */
+export const codexPersistentEffort = "persistent";
+
+/**
  * Wire effort aliases that project onto legacy `StudioReasoningEffort: "max"`
  * (shared in both discovery and turn-execution resolution so legacy `max`
  * never emits an unadvertised wire string).

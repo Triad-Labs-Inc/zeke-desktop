@@ -11,6 +11,7 @@ import type {
   StudioReasoningEffort,
 } from "@zeke/shared";
 import {
+  codexPersistentEffort,
   formatStudioModelOptionValueLabel,
   isSafeModelOptionToken,
   runnerModelOptionLimits,
@@ -637,7 +638,9 @@ export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog =>
     }
     const label = sanitizeModelText(entry.displayName, 200) ?? id;
     const description = sanitizeModelText(entry.description, 300);
-    const rawEfforts = extractRawEffortStrings(entry.supportedReasoningEfforts);
+    const rawEfforts = extractRawEffortStrings(entry.supportedReasoningEfforts)?.filter(
+      (effort) => effort !== codexPersistentEffort,
+    );
     if (rawEfforts !== undefined && !rawWireEffortsByModel.has(id)) {
       rawWireEffortsByModel.set(id, rawEfforts);
     }

@@ -75,6 +75,9 @@ export const StudioComposer = memo(function StudioComposer() {
   );
   const activeRunId = chatRuns[0]?.runId ?? null;
   const queuedRuns = useMemo(() => chatRuns.slice(1), [chatRuns]);
+  const stickyModelOptions = useStudioStore((s) => s.stickyModelOptions);
+  const stickyEfforts = useStudioStore((s) => s.stickyEfforts);
+  const lastModels = useStudioStore((s) => s.lastModels);
   const actions = useStudioStore((s) => s.actions);
 
   const [stopGuardActive, setStopGuardActive] = useState(false);
@@ -306,6 +309,9 @@ export const StudioComposer = memo(function StudioComposer() {
               target={currentTarget}
               capabilities={capabilities}
               favorites={favorites}
+              stickyOptions={stickyModelOptions}
+              stickyEfforts={stickyEfforts}
+              lastModels={lastModels}
               disabled={activeRunId !== null}
               shortcutEnabled={studioVisible}
               onSelectModel={actions.setModelSelection}

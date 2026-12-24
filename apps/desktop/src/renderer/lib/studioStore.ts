@@ -32,6 +32,8 @@ import {
   readFullAccessAcknowledged,
   readOnboardingCompleted,
   readStickyEfforts,
+  type LastModelByProvider,
+  readLastModels,
   readStickyModelOptions,
   readStudioFavorites,
   reconcileModelSelection,
@@ -43,6 +45,7 @@ import {
   writeFullAccessAcknowledged,
   writeOnboardingCompleted,
   writeStickyEfforts,
+  writeLastModels,
   writeStickyModelOptions,
   writeStudioFavorites,
 } from "./studioModels.ts";
@@ -329,6 +332,19 @@ export const createStudioStore = (
       listFileVersions: fileActions.listFileVersions,
     });
 
+    /** Records a model the person picked or sent to. Opening a chat to read it does not count. */
+    const rememberModel = (provider: StudioProvider, model: string): LastModelByProvider => {
+      const state = get();
+      const next: LastModelByProvider = {
+        ...state.lastModels,
+        [provider]: model,
+      };
+      if (state.scope !== null) {
+        writeLastModels(next, state.scope);
+      }
+      return next;
+    };
+
     const actions: StudioStoreActions = {
       setScope: (nextScope) => {
         const prev = get();
@@ -340,6 +356,7 @@ export const createStudioStore = (
         const favorites = nextScope !== null ? readStudioFavorites(nextScope) : [];
         const stickyEfforts = nextScope !== null ? readStickyEfforts(nextScope) : {};
         const stickyModelOptions = nextScope !== null ? readStickyModelOptions(nextScope) : {};
+        const lastModels = nextScope !== null ? readLastModels(nextScope) : {};
         const defaultPermissionMode =
           nextScope !== null ? readDefaultPermissionMode(nextScope) : "supervised";
         const fullAccessAcknowledged =
@@ -369,6 +386,7 @@ export const createStudioStore = (
           favorites,
           stickyEfforts,
           stickyModelOptions,
+          lastModels,
           defaultPermissionMode,
           fullAccessAcknowledged,
           onboardingCompleted,
@@ -518,6 +536,22 @@ export const createStudioStore = (
 
       setModelSelection: (provider, model) => {
         const state = get();
+        if (
+          state.userPickedModel &&
+          state.selectedProvider === provider &&
+          state.selectedModel === model
+        ) {
+          // Picking the current model again keeps its options, which in a
+          // reopened chat can differ from the sticky ones. It is still a pick, so
+          // a chat page or handoff preview in flight must not replace it.
+          handoffPreviewSeq += 1;
+          set({
+            lastModels: rememberModel(provider, model),
+            loadingHandoffPreview: false,
+            selectionEpoch: state.selectionEpoch + 1,
+          });
+          return;
+        }
         handoffPreviewSeq += 1;
         const key = studioModelKey(provider, model);
         const choice = modelsForProvider(provider, state.capabilities).find(
@@ -576,6 +610,7 @@ export const createStudioStore = (
           selectedModel: model,
           selectedReasoningEffort: resolved.reasoningEffort,
           selectedModelOptions: nextModelOptions,
+          lastModels: rememberModel(provider, model),
           selectedPermissionMode: nextPermissionMode,
           userPickedModel: true,
           selectionFromChatTarget: false,
@@ -813,6 +848,7 @@ export const createStudioStore = (
           ),
           stickyEfforts: nextStickyEfforts,
           stickyModelOptions: nextStickyModelOptions,
+          lastModels: rememberModel(target.provider, target.model),
           userPickedModel: true,
           selectionFromChatTarget: false,
           loadingHandoffPreview: false,
@@ -985,9 +1021,11 @@ export const createStudioStore = (
         sendInFlight = true;
         // Optimistically clear ONLY the submitted draft and attachments right away so
         // anything added while `createStudioChat`/`startStudioRun` is pending is kept.
+        const lastModels = rememberModel(target.provider, target.model);
         set((prev) => ({
           sending: true,
           actionError: null,
+          lastModels,
           draftsByChat:
             prev.draftsByChat[sourceDraftKey] === ""
               ? prev.draftsByChat

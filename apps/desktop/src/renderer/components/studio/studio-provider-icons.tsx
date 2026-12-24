@@ -327,6 +327,7 @@ const statusScreenReaderLabel: Readonly<Record<StudioProviderHealthStatus, strin
   unsupported_version: " (update required)",
 };
 
+/** Marks a provider that needs attention; a ready one is only named to screen readers. */
 export function StudioProviderStatusDot({
   provider,
   status,
@@ -339,13 +340,9 @@ export function StudioProviderStatusDot({
   }
   return (
     <>
-      <span
-        aria-hidden="true"
-        className={cn(
-          "size-1.5 shrink-0 rounded-full",
-          status === "ready" ? "bg-online" : "bg-muted-foreground/50",
-        )}
-      />
+      {status !== "ready" ? (
+        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-away" />
+      ) : null}
       <span className="sr-only">
         {status === "signed_out" && isStudioByokProvider(provider)
           ? " (not configured)"

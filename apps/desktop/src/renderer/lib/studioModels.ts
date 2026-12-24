@@ -753,6 +753,7 @@ export const buildRunTarget = (
 const favoritesStoragePrefix = "zeke.studio.favorites.v1";
 const stickyEffortStoragePrefix = "zeke.studio.stickyEfforts.v1";
 const stickyModelOptionsStoragePrefix = "zeke.studio.stickyModelOptions.v1";
+const lastModelsStoragePrefix = "zeke.studio.lastModels.v1";
 const maxStickyModelOptionEntries = 256;
 // Versioned separately from `.v1` so legacy composer `full_access` defaults
 // cannot be resurrected by a thread-only confirmation after upgrade.
@@ -951,6 +952,48 @@ export const writeStickyModelOptions = (
     storage.setItem(
       scopedStorageKey(stickyModelOptionsStoragePrefix, scope),
       JSON.stringify(sanitized),
+    );
+  } catch {
+    // Ignore storage quota errors in restricted environments.
+  }
+};
+
+/** The model last used with each provider, which the model picker shows when browsing back to it. */
+export type LastModelByProvider = Readonly<Partial<Record<StudioProvider, string>>>;
+
+export const readLastModels = (scope: StudioScope | null = null): LastModelByProvider => {
+  const storage = getSafeStorage();
+  if (storage === null) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(
+      storage.getItem(scopedStorageKey(lastModelsStoragePrefix, scope)) ?? "{}",
+    );
+    if (typeof parsed !== "object" || parsed === null) {
+      return {};
+    }
+    const result: Partial<Record<StudioProvider, string>> = {};
+    for (const provider of studioProviders) {
+      const model: unknown = Reflect.get(parsed, provider);
+      if (typeof model === "string" && model.length > 0) {
+        result[provider] = model;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+};
+
+export const writeLastModels = (
+  lastModels: LastModelByProvider,
+  scope: StudioScope | null = null,
+): void => {
+  try {
+    getSafeStorage()?.setItem(
+      scopedStorageKey(lastModelsStoragePrefix, scope),
+      JSON.stringify(lastModels),
     );
   } catch {
     // Ignore storage quota errors in restricted environments.
