@@ -1,4 +1,5 @@
 {
+  "includeAuthors": ["ferran9908"],
   "disabledLabels": ["release", "skip-review"],
   "ignoreKeywords": "release(desktop):\n[skip-review]"
 }

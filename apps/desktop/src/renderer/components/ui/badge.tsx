@@ -21,11 +21,11 @@ const badgeVariants = cva("inline-flex shrink-0 items-center whitespace-nowrap",
       // that works ("Connected"), and something that needs the person.
       connected: `${pill} gap-1.5 bg-pill-connected text-pill-connected-foreground`,
       danger: `${pill} gap-1.5 bg-pill-danger text-pill-danger-foreground`,
-      // "EXT" beside a Slack channel shared with another company: the
-      // tag's size in amber. Say "Shared with another company" in words
-      // to screen readers inside it; the three letters are for the eye.
+      // "EXT" beside a Slack channel shared with another company: a compact
+      // 16px neutral chip with calm blue ink. Say "Shared with another
+      // company" in words to screen readers; the three letters are for the eye.
       external:
-        "h-5 rounded-full bg-pill-external px-[7px] text-xs font-semibold tracking-[0.04em] text-pill-external-foreground",
+        "h-4 rounded-[4px] bg-pill-external px-[5px] text-2xs leading-none font-semibold tracking-[0.04em] text-pill-external-foreground",
       // A small tag beside a name, such as "Slack app" in Settings › Slack
       // › People: a round pill 20 pixels high.
       tag: "h-5 rounded-full bg-muted px-[7px] text-xs font-medium text-muted-foreground",

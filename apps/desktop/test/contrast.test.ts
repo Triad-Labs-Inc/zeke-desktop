@@ -140,6 +140,15 @@ describe.each([
     },
   );
 
+  it.each(["background", "sidebar", "accent", "sidebar-accent"])(
+    "keeps the external badge at 4.5:1 on --%s",
+    (surface) => {
+      expect(ratio("pill-external-foreground", surface, "pill-external")).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    },
+  );
+
   it("keeps a face's initial and a column's letter at 4.5:1 on each person's tint", () => {
     const page = channels(token("background"));
     for (const { strong, tint } of docPresenceColors) {
