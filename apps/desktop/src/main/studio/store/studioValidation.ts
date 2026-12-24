@@ -1,4 +1,6 @@
 import {
+  isSafeModelOptionToken,
+  runnerModelOptionLimits,
   RunTarget,
   StudioApprovalDecision,
   StudioApprovalKind,
@@ -34,7 +36,50 @@ const invalid = (entity: StudioInvalidInputEntity, field: string, reason: string
   throw new StudioInvalidInputError({ entity, field, reason });
 };
 
-export const isRunTarget = Schema.is(RunTarget);
+const decodeIsRunTarget = Schema.is(RunTarget);
+const fakeAdapterStoreExtraKeys: ReadonlySet<string> = new Set([
+  "fakeScenario",
+  "fakeApprovalId",
+  "documentOpsSteps",
+]);
+const forbiddenExtraKeys: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+const maxRunTargetExtraJsonBytes = 64 * 1024;
+
+export const isRunTarget = (value: unknown): value is RunTarget => {
+  if (!decodeIsRunTarget(value)) {
+    return false;
+  }
+  const extra = value.options.extra;
+  if (extra === undefined) {
+    return true;
+  }
+  let optionCount = 0;
+  for (const [key, entryValue] of Object.entries(extra)) {
+    if (forbiddenExtraKeys.has(key)) {
+      return false;
+    }
+    if (
+      fakeAdapterStoreExtraKeys.has(key) &&
+      process.env.NODE_ENV === "test" &&
+      process.env.ZEKE_APP_IS_PACKAGED !== "1"
+    ) {
+      continue;
+    }
+    if (
+      !isSafeModelOptionToken(key) ||
+      !isSafeModelOptionToken(entryValue) ||
+      optionCount >= runnerModelOptionLimits.maxOptionsPerModel
+    ) {
+      return false;
+    }
+    optionCount += 1;
+  }
+  try {
+    return Buffer.byteLength(JSON.stringify(extra), "utf8") <= maxRunTargetExtraJsonBytes;
+  } catch {
+    return false;
+  }
+};
 export const isStudioPlan = Schema.is(StudioPlan);
 export const isStudioAttachmentRef = Schema.is(StudioAttachmentRef);
 export const isStudioChatStatus = Schema.is(StudioChatStatus);

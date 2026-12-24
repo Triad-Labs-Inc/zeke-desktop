@@ -1,11 +1,17 @@
 import type {
   RunnerModelInfo,
+  RunnerModelOptionDescriptor,
   StudioActivityItem,
   StudioPlan,
   StudioPlanStep,
   StudioReasoningEffort,
 } from "@zeke/shared";
-import { studioReasoningEfforts } from "@zeke/shared/studioState";
+import {
+  formatStudioModelOptionValueLabel,
+  isSafeModelOptionToken,
+  runnerModelOptionLimits,
+  studioReasoningEfforts,
+} from "@zeke/shared/studioState";
 import { tmpdir } from "node:os";
 import { extractValidatedGoogleAuthUrl } from "../../studio/googleAuthUrl.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
@@ -20,6 +26,7 @@ import {
 import type { CliExecResult, ProviderCliAuthStatus } from "./cliDiscovery.ts";
 import type { JsonRpcNotification } from "./jsonRpcTransport.ts";
 import {
+  buildModelOptionDescriptor,
   finalizeModels,
   maxEffortWireAliases,
   normalizeDiscoveredEffort,
@@ -107,7 +114,20 @@ const flattenAcpSelectOptions = (rawOptions: unknown): ReadonlyArray<Record<stri
   return flat;
 };
 
-type AcpConfigOptionKind = "model" | "thought_level";
+type AcpConfigOptionKind = "model" | "mode" | "thought_level" | "other";
+
+const acpRestrictedPermissionOptionTokens: ReadonlySet<string> = new Set([
+  "mode",
+  "permission",
+  "permissions",
+  "permission_mode",
+  "approval",
+  "approval_mode",
+  "approval_policy",
+  "sandbox",
+  "sandbox_mode",
+  "sandbox_policy",
+]);
 
 /**
  * Shared ACP `configOptions` classifier used by model discovery and
@@ -132,6 +152,12 @@ const classifyAcpConfigOption = (
     return { kind: "model", id };
   }
   if (
+    acpRestrictedPermissionOptionTokens.has(category) ||
+    acpRestrictedPermissionOptionTokens.has(lowerId)
+  ) {
+    return { kind: "mode", id };
+  }
+  if (
     category === "thought_level" ||
     lowerId === "thought_level" ||
     lowerId === "reasoning_effort" ||
@@ -139,14 +165,67 @@ const classifyAcpConfigOption = (
   ) {
     return { kind: "thought_level", id };
   }
-  return null;
+  return { kind: "other", id };
+};
+
+const extractAcpSelectValues = (
+  rawOptions: unknown,
+): ReadonlyArray<{ readonly id: string; readonly label: string | null }> => {
+  const flat = flattenAcpSelectOptions(rawOptions);
+  const out: Array<{ readonly id: string; readonly label: string | null }> = [];
+  for (const entry of flat) {
+    const id =
+      typeof entry.value === "string"
+        ? entry.value.trim()
+        : typeof entry.id === "string"
+          ? entry.id.trim()
+          : "";
+    if (id.length === 0) {
+      continue;
+    }
+    const label =
+      typeof entry.name === "string"
+        ? entry.name
+        : typeof entry.label === "string"
+          ? entry.label
+          : typeof entry.displayName === "string"
+            ? entry.displayName
+            : null;
+    out.push({ id, label });
+  }
+  return out;
+};
+
+const buildAcpConfigOptionDescriptor = (
+  opt: Record<string, unknown>,
+  descriptorId: string,
+  fallbackLabel: string,
+): RunnerModelOptionDescriptor | null => {
+  const rawLabel =
+    typeof opt.name === "string"
+      ? opt.name
+      : typeof opt.label === "string"
+        ? opt.label
+        : fallbackLabel;
+  const values = extractAcpSelectValues(opt.options);
+  return buildModelOptionDescriptor({
+    id: descriptorId,
+    label: rawLabel,
+    values,
+    defaultValue: typeof opt.currentValue === "string" ? opt.currentValue : null,
+  });
 };
 
 const extractVariantEffortsByBaseModel = (
   availableModels: ReadonlyArray<Record<string, unknown>>,
   baseModelIds: ReadonlySet<string>,
-): ReadonlyMap<string, ReadonlyArray<StudioReasoningEffort>> => {
+  knownThoughtValues: ReadonlySet<string>,
+): {
+  readonly effortsByModel: ReadonlyMap<string, ReadonlyArray<StudioReasoningEffort>>;
+  readonly rawSuffixesByModel: ReadonlyMap<string, ReadonlyArray<string>>;
+} => {
   const byBase = new Map<string, Set<StudioReasoningEffort>>();
+  const rawByBase = new Map<string, Array<string>>();
   for (const entry of availableModels) {
     const modelId = sanitizeModelText(entry.modelId, 200) ?? sanitizeModelText(entry.id, 200);
     if (modelId === null || baseModelIds.has(modelId)) {
@@ -160,16 +239,31 @@ const extractVariantEffortsByBaseModel = (
     if (!baseModelIds.has(base)) {
       continue;
     }
-    const suffix = normalizeDiscoveredEffort(modelId.slice(dashIndex + 1));
-    if (suffix === null) {
+    const rawSuffix = modelId.slice(dashIndex + 1).trim();
+    const lowerSuffix = rawSuffix.toLowerCase();
+    const normalizedEffort = normalizeDiscoveredEffort(rawSuffix);
+    const isKnownThoughtValue = knownThoughtValues.has(lowerSuffix);
+    if (normalizedEffort === null && !isKnownThoughtValue) {
       continue;
     }
-    let set = byBase.get(base);
-    if (set === undefined) {
-      set = new Set<StudioReasoningEffort>();
-      byBase.set(base, set);
+    if (isSafeModelOptionToken(rawSuffix)) {
+      let rawList = rawByBase.get(base);
+      if (rawList === undefined) {
+        rawList = [];
+        rawByBase.set(base, rawList);
+      }
+      if (!rawList.some((existing) => existing.toLowerCase() === lowerSuffix)) {
+        rawList.push(rawSuffix);
+      }
     }
-    set.add(suffix);
+    if (normalizedEffort !== null) {
+      let set = byBase.get(base);
+      if (set === undefined) {
+        set = new Set<StudioReasoningEffort>();
+        byBase.set(base, set);
+      }
+      set.add(normalizedEffort);
+    }
   }
   const normalized = new Map<string, ReadonlyArray<StudioReasoningEffort>>();
   for (const [base, set] of byBase) {
@@ -178,7 +272,7 @@ const extractVariantEffortsByBaseModel = (
       studioReasoningEfforts.filter((effort) => set.has(effort)),
     );
   }
-  return normalized;
+  return { effortsByModel: normalized, rawSuffixesByModel: rawByBase };
 };
 
 const extractAcpModelId = (entry: Record<string, unknown>): string | null =>
@@ -192,18 +286,27 @@ const extractAcpModelEntries = (
   readonly currentModelId: string | null;
   readonly entries: ReadonlyArray<Record<string, unknown>>;
   readonly efforts: ReadonlyArray<StudioReasoningEffort> | undefined;
+  readonly thoughtLevelOption: RunnerModelOptionDescriptor | null;
+  readonly otherOptions: ReadonlyArray<RunnerModelOptionDescriptor>;
   readonly variantEffortsByModel: ReadonlyMap<string, ReadonlyArray<StudioReasoningEffort>> | null;
+  readonly variantRawSuffixesByModel: ReadonlyMap<string, ReadonlyArray<string>> | null;
 } => {
   if (!isRecord(payload)) {
     return {
       currentModelId: null,
       entries: [],
       efforts: undefined,
+      thoughtLevelOption: null,
+      otherOptions: [],
       variantEffortsByModel: null,
+      variantRawSuffixesByModel: null,
     };
   }
 
   let efforts: ReadonlyArray<StudioReasoningEffort> | undefined;
+  let thoughtLevelOption: RunnerModelOptionDescriptor | null = null;
+  const otherOptions: Array<RunnerModelOptionDescriptor> = [];
+  const seenOtherIds = new Set<string>(["thought_level"]);
   let configModelId: string | null = null;
   let configEntries: ReadonlyArray<Record<string, unknown>> = [];
 
@@ -216,8 +319,22 @@ const extractAcpModelEntries = (
       if (classified.kind === "model" && configEntries.length === 0) {
         configModelId = sanitizeModelText(opt.currentValue, 200);
         configEntries = flattenAcpSelectOptions(opt.options);
-      } else if (classified.kind === "thought_level" && efforts === undefined) {
+      } else if (classified.kind === "thought_level" && thoughtLevelOption === null) {
         efforts = parseSupportedEfforts(flattenAcpSelectOptions(opt.options));
+        thoughtLevelOption = buildAcpConfigOptionDescriptor(opt, "thought_level", "Thinking Level");
+      } else if (
+        classified.kind === "other" &&
+        otherOptions.length < runnerModelOptionLimits.maxOptionsPerModel - 1
+      ) {
+        const descriptor = buildAcpConfigOptionDescriptor(
+          opt,
+          classified.id,
+          formatStudioModelOptionValueLabel(classified.id),
+        );
+        if (descriptor !== null && !seenOtherIds.has(descriptor.id)) {
+          seenOtherIds.add(descriptor.id);
+          otherOptions.push(descriptor);
+        }
       }
     }
   }
@@ -240,15 +357,21 @@ const extractAcpModelEntries = (
         baseModelIds.add(id);
       }
     }
-    const variantEffortsByModel =
+    const knownThoughtValues = new Set(
+      (thoughtLevelOption?.values ?? []).map((v) => v.id.toLowerCase()),
+    );
+    const variants =
       availableModels !== null && availableModels.length > 0
-        ? extractVariantEffortsByBaseModel(availableModels, baseModelIds)
+        ? extractVariantEffortsByBaseModel(availableModels, baseModelIds, knownThoughtValues)
         : null;
     return {
       currentModelId: configModelId,
       entries: configEntries,
       efforts,
-      variantEffortsByModel,
+      thoughtLevelOption,
+      otherOptions,
+      variantEffortsByModel: variants?.effortsByModel ?? null,
+      variantRawSuffixesByModel: variants?.rawSuffixesByModel ?? null,
     };
   }
 
@@ -260,7 +383,10 @@ const extractAcpModelEntries = (
       currentModelId,
       entries: availableModels,
       efforts,
+      thoughtLevelOption,
+      otherOptions,
       variantEffortsByModel: null,
+      variantRawSuffixesByModel: null,
     };
   }
   if (Array.isArray(payload.models)) {
@@ -268,15 +394,74 @@ const extractAcpModelEntries = (
       currentModelId: sanitizeModelText(payload.currentModelId, 200),
       entries: payload.models.filter(isRecord),
       efforts,
+      thoughtLevelOption,
+      otherOptions,
       variantEffortsByModel: null,
+      variantRawSuffixesByModel: null,
     };
   }
   return {
     currentModelId: configModelId,
     entries: configEntries,
     efforts,
+    thoughtLevelOption,
+    otherOptions,
     variantEffortsByModel: null,
+    variantRawSuffixesByModel: null,
   };
+};
+
+const filterThoughtOptionForVariants = (
+  option: RunnerModelOptionDescriptor,
+  variantSuffixes: ReadonlyArray<string>,
+): RunnerModelOptionDescriptor | null => {
+  if (variantSuffixes.length === 0) {
+    return null;
+  }
+  const suffixSet = new Set(variantSuffixes.map((s) => s.toLowerCase()));
+  const matchedValues = option.values.filter((v) => suffixSet.has(v.id.toLowerCase()));
+  const finalValues =
+    matchedValues.length > 0
+      ? matchedValues
+      : variantSuffixes.slice(0, runnerModelOptionLimits.maxValuesPerOption).map((suffix) => ({
+          id: suffix,
+          label: formatStudioModelOptionValueLabel(suffix),
+        }));
+  if (finalValues.length === 0) {
+    return null;
+  }
+  const defaultVal =
+    option.default !== null && finalValues.some((v) => v.id === option.default)
+      ? option.default
+      : null;
+  return {
+    ...option,
+    values: finalValues,
+    default: defaultVal,
+  };
+};
+
+const extractExplicitEntryRawEfforts = (raw: unknown): ReadonlyArray<string> | undefined => {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: Array<string> = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const token =
+      typeof item === "string"
+        ? item.trim()
+        : isRecord(item) && typeof item.value === "string"
+          ? item.value.trim()
+          : isRecord(item) && typeof item.id === "string"
+            ? item.id.trim()
+            : "";
+    if (token.length > 0 && isSafeModelOptionToken(token) && !seen.has(token.toLowerCase())) {
+      seen.add(token.toLowerCase());
+      out.push(token);
+    }
+  }
+  return out;
 };
 
 /** Parses ACP `initialize` / `session/new` model advertisements from `agy acp`. */
@@ -288,6 +473,9 @@ export const parseAcpModelDiscovery = (
   const fromInit = extractAcpModelEntries(initResult);
   const chosen = fromSession.entries.length > 0 ? fromSession : fromInit;
   const efforts = fromSession.efforts ?? fromInit.efforts;
+  const thoughtLevelOption = fromSession.thoughtLevelOption ?? fromInit.thoughtLevelOption;
+  const otherOptions =
+    fromSession.otherOptions.length > 0 ? fromSession.otherOptions : fromInit.otherOptions;
 
   const parsed: Array<RunnerModelInfo> = [];
   for (const entry of chosen.entries) {
@@ -303,25 +491,66 @@ export const parseAcpModelDiscovery = (
     const description = sanitizeModelText(entry.description, 300);
     const isDefault =
       (chosen.currentModelId !== null && id === chosen.currentModelId) || entry.isDefault === true;
+    const explicitEntryRawEfforts = extractExplicitEntryRawEfforts(entry.supportedEfforts);
     const explicitEntryEfforts = parseSupportedEfforts(entry.supportedEfforts);
-    const hasThoughtLevelOption = efforts !== undefined && efforts.length > 0;
+    const hasThoughtLevelOption =
+      thoughtLevelOption !== null || (efforts !== undefined && efforts.length > 0);
     const variantEfforts = chosen.variantEffortsByModel?.get(id);
+    const variantRawSuffixes = chosen.variantRawSuffixesByModel?.get(id);
+    const hasAnyVariantMap =
+      (chosen.variantRawSuffixesByModel !== null && chosen.variantRawSuffixesByModel.size > 0) ||
+      (chosen.variantEffortsByModel !== null && chosen.variantEffortsByModel.size > 0);
+
+    let modelThoughtOption: RunnerModelOptionDescriptor | null = null;
+    if (explicitEntryRawEfforts !== undefined) {
+      modelThoughtOption =
+        explicitEntryRawEfforts.length > 0
+          ? buildModelOptionDescriptor({
+              id: "thought_level",
+              label: thoughtLevelOption?.label ?? "Thinking Level",
+              values: explicitEntryRawEfforts.map((level) => ({ id: level })),
+              defaultValue: thoughtLevelOption?.default ?? null,
+            })
+          : null;
+    } else if (thoughtLevelOption !== null) {
+      modelThoughtOption = hasAnyVariantMap
+        ? variantRawSuffixes !== undefined
+          ? filterThoughtOptionForVariants(thoughtLevelOption, variantRawSuffixes)
+          : null
+        : thoughtLevelOption;
+    }
+
     const entryEfforts =
       explicitEntryEfforts !== undefined
         ? explicitEntryEfforts
         : !hasThoughtLevelOption
           ? undefined
-          : chosen.variantEffortsByModel !== null && chosen.variantEffortsByModel.size > 0
+          : hasAnyVariantMap
             ? (variantEfforts ?? [])
             : efforts;
     const supportsEffort = entryEfforts !== undefined && entryEfforts.length > 0;
+
+    const options: Array<RunnerModelOptionDescriptor> = [];
+    if (modelThoughtOption !== null) {
+      options.push(modelThoughtOption);
+    }
+    for (const extraOpt of otherOptions) {
+      if (options.length >= runnerModelOptionLimits.maxOptionsPerModel) {
+        break;
+      }
+      options.push(extraOpt);
+    }
+
     parsed.push({
       id,
       label,
       description,
       ...(isDefault ? { isDefault: true } : {}),
       supportsEffort,
-      ...(supportsEffort && entryEfforts !== undefined ? { supportedEfforts: entryEfforts } : {}),
+      ...(supportsEffort && entryEfforts !== undefined && entryEfforts.length > 0
+        ? { supportedEfforts: entryEfforts }
+        : {}),
+      ...(options.length > 0 ? { options } : {}),
     });
   }
 
@@ -481,42 +710,95 @@ export const resolveAcpEffortValue = (
   return effort;
 };
 
+/**
+ * Resolves a requested native `thought_level` value (or legacy `reasoningEffort`)
+ * against the exact values advertised by the ACP `thought_level` config option.
+ */
+export const resolveAcpThoughtLevelValue = (
+  requestedNative: string | undefined,
+  legacyEffort: StudioReasoningEffort | undefined,
+  advertisedValues: ReadonlyArray<string>,
+): string | null => {
+  if (typeof requestedNative === "string" && requestedNative.trim().length > 0) {
+    const trimmed = requestedNative.trim();
+    if (advertisedValues.length === 0) {
+      return isSafeModelOptionToken(trimmed) ? trimmed : null;
+    }
+    const byLower = new Map(advertisedValues.map((value) => [value.toLowerCase(), value] as const));
+    const exact = byLower.get(trimmed.toLowerCase());
+    if (exact !== undefined) {
+      return exact;
+    }
+    const normalized = normalizeDiscoveredEffort(trimmed);
+    if (normalized !== null) {
+      const fallback = resolveAcpEffortValue(normalized, advertisedValues);
+      if (byLower.has(fallback.toLowerCase())) {
+        return byLower.get(fallback.toLowerCase()) ?? null;
+      }
+    }
+    return null;
+  }
+  if (legacyEffort !== undefined) {
+    const resolved = resolveAcpEffortValue(legacyEffort, advertisedValues);
+    if (advertisedValues.length === 0) {
+      return resolved;
+    }
+    const byLower = new Map(advertisedValues.map((value) => [value.toLowerCase(), value] as const));
+    return byLower.get(resolved.toLowerCase()) ?? resolved;
+  }
+  return null;
+};
+
+export interface AcpOtherConfigOption {
+  readonly id: string;
+  readonly values: ReadonlyArray<string>;
+}
+
 export interface AcpSessionConfigInfo {
   readonly modelConfigId: string | null;
   readonly thoughtLevelConfigId: string | null;
   readonly thoughtLevelValues: ReadonlyArray<string>;
+  readonly otherConfigOptions: ReadonlyArray<AcpOtherConfigOption>;
 }
 
 export const extractAcpConfigInfo = (payload: unknown): AcpSessionConfigInfo => {
   if (!isRecord(payload) || !Array.isArray(payload.configOptions)) {
-    return { modelConfigId: null, thoughtLevelConfigId: null, thoughtLevelValues: [] };
+    return {
+      modelConfigId: null,
+      thoughtLevelConfigId: null,
+      thoughtLevelValues: [],
+      otherConfigOptions: [],
+    };
   }
   let modelConfigId: string | null = null;
   let thoughtLevelConfigId: string | null = null;
   let thoughtLevelValues: ReadonlyArray<string> = [];
+  const otherConfigOptions: Array<AcpOtherConfigOption> = [];
+  const seenOther = new Set<string>();
   for (const opt of payload.configOptions) {
     const classified = classifyAcpConfigOption(opt);
-    if (classified === null) {
+    if (classified === null || !isRecord(opt)) {
       continue;
     }
     if (classified.kind === "model" && modelConfigId === null) {
       modelConfigId = classified.id;
     } else if (classified.kind === "thought_level" && thoughtLevelConfigId === null) {
       thoughtLevelConfigId = classified.id;
-      if (isRecord(opt)) {
-        thoughtLevelValues = flattenAcpSelectOptions(opt.options)
-          .map((entry) =>
-            typeof entry.value === "string"
-              ? entry.value.trim()
-              : typeof entry.id === "string"
-                ? entry.id.trim()
-                : "",
-          )
-          .filter((value) => value.length > 0);
+      thoughtLevelValues = extractAcpSelectValues(opt.options).map((entry) => entry.id);
+    } else if (
+      classified.kind === "other" &&
+      otherConfigOptions.length < runnerModelOptionLimits.maxOptionsPerModel - 1 &&
+      isSafeModelOptionToken(classified.id) &&
+      !seenOther.has(classified.id)
+    ) {
+      const values = extractAcpSelectValues(opt.options).map((entry) => entry.id);
+      if (values.length > 0) {
+        seenOther.add(classified.id);
+        otherConfigOptions.push({ id: classified.id, values });
       }
     }
   }
-  return { modelConfigId, thoughtLevelConfigId, thoughtLevelValues };
+  return { modelConfigId, thoughtLevelConfigId, thoughtLevelValues, otherConfigOptions };
 };
 
 /**

@@ -35,6 +35,262 @@ export const runnerModelOptionLimits = {
   maxLabelLength: 80,
 } as const;
 
+export interface StudioModelOptionValue {
+  readonly id: string;
+  readonly label: string;
+}
+
+/** Effect-free structural mirror of `RunnerModelOptionDescriptor`. */
+export interface StudioModelOptionDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly values: ReadonlyArray<StudioModelOptionValue>;
+  readonly default: string | null;
+}
+
+/** Primary thinking/reasoning option IDs emitted by Studio harnesses (plus legacy fallback). */
+export const studioPrimaryThinkingOptionIds = [
+  "reasoning_effort",
+  "effort",
+  "thought_level",
+  "variant",
+  "thinking_level",
+  "reasoningEffort",
+] as const;
+
+/** Conditional fast-mode / speed option IDs emitted only for eligible models. */
+export const studioFastModeOptionIds = ["service_tier", "fast_mode"] as const;
+
+export interface ClassifiedStudioModelOptions {
+  readonly thinking: StudioModelOptionDescriptor | null;
+  readonly fastMode: StudioModelOptionDescriptor | null;
+  readonly secondary: ReadonlyArray<StudioModelOptionDescriptor>;
+}
+
+const safeModelOptionTokenPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const forbiddenOptionObjectKeys: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+/** Validates an option ID or option value ID against Studio's wire bounds and safe token charset. */
+export const isSafeModelOptionToken = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length >= 1 &&
+  value.length <= runnerModelOptionLimits.maxIdLength &&
+  !forbiddenOptionObjectKeys.has(value) &&
+  safeModelOptionTokenPattern.test(value);
+
+/**
+ * Sanitizes a caller-supplied `RunTarget.options.extra` map into bounded,
+ * safe `optionId -> valueId` string pairs. Returns `undefined` when empty.
+ */
+export const sanitizeRunTargetExtraOptions = (
+  extra: unknown,
+): Readonly<Record<string, string>> | undefined => {
+  if (typeof extra !== "object" || extra === null || Array.isArray(extra)) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(extra)) {
+    if (count >= runnerModelOptionLimits.maxOptionsPerModel) {
+      break;
+    }
+    if (!isSafeModelOptionToken(key) || !isSafeModelOptionToken(value)) {
+      continue;
+    }
+    out[key] = value;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+};
+
+const knownOptionValueLabels: Readonly<Record<string, string>> = {
+  off: "Off",
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  med: "Medium",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  extra_high: "Extra High",
+  "extra-high": "Extra High",
+  extrahigh: "Extra High",
+  extra: "Extra",
+  max: "Max",
+  ultra: "Ultra",
+  ultrathink: "Ultrathink",
+  persistent: "Persistent",
+  standard: "Standard",
+  default: "Default",
+  fast: "Fast",
+  priority: "Fast",
+  flex: "Flex",
+  auto: "Auto",
+};
+
+/** Formats a raw wire option value ID (`xhigh`, `ultra`, `persistent`, etc.) for human display. */
+export const formatStudioModelOptionValueLabel = (rawId: string): string => {
+  const trimmed = rawId.trim();
+  const known = knownOptionValueLabels[trimmed.toLowerCase()];
+  if (known !== undefined) {
+    return known;
+  }
+  const formatted = trimmed
+    .split(/[_-]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
+    .join(" ")
+    .slice(0, runnerModelOptionLimits.maxLabelLength)
+    .trim();
+  return formatted.length > 0
+    ? formatted
+    : trimmed.slice(0, runnerModelOptionLimits.maxLabelLength);
+};
+
+const primaryThinkingOptionIdSet: ReadonlySet<string> = new Set(studioPrimaryThinkingOptionIds);
+const fastModeOptionIdSet: ReadonlySet<string> = new Set(studioFastModeOptionIds);
+
+/**
+ * Classifies a model's option descriptors into primary thinking/reasoning,
+ * conditional fast-mode/speed, and any secondary harness options.
+ */
+export const classifyStudioModelOptions = (
+  options: ReadonlyArray<StudioModelOptionDescriptor> | undefined,
+): ClassifiedStudioModelOptions => {
+  if (options === undefined || options.length === 0) {
+    return { thinking: null, fastMode: null, secondary: [] };
+  }
+  let thinking: StudioModelOptionDescriptor | null = null;
+  let fastMode: StudioModelOptionDescriptor | null = null;
+  const secondary: Array<StudioModelOptionDescriptor> = [];
+  for (const option of options) {
+    if (thinking === null && primaryThinkingOptionIdSet.has(option.id)) {
+      thinking = option;
+    } else if (fastMode === null && fastModeOptionIdSet.has(option.id)) {
+      fastMode = option;
+    } else {
+      secondary.push(option);
+    }
+  }
+  return { thinking, fastMode, secondary };
+};
+
+/**
+ * Wire effort aliases that project onto legacy `StudioReasoningEffort: "max"`
+ * (shared in both discovery and turn-execution resolution so legacy `max`
+ * never emits an unadvertised wire string).
+ */
+export const studioMaxEffortWireAliases: ReadonlyArray<string> = [
+  "xhigh",
+  "extra_high",
+  "extra-high",
+  "extrahigh",
+  "extra",
+  "ultra",
+  "ultrathink",
+  "persistent",
+];
+
+const maxEffortOptionAliases: ReadonlySet<string> = new Set(["max", ...studioMaxEffortWireAliases]);
+
+/** Projects a native thinking option value back onto Studio's legacy 4-level effort scale. */
+export const studioReasoningEffortFromOptionValue = (
+  valueId: string,
+): StudioReasoningEffort | undefined => {
+  const lower = valueId.trim().toLowerCase();
+  if (isStudioReasoningEffort(lower)) {
+    return lower;
+  }
+  if (maxEffortOptionAliases.has(lower)) {
+    return "max";
+  }
+  return undefined;
+};
+
+const effortRankOfOptionValue = (valueId: string): number | null => {
+  const lower = valueId.trim().toLowerCase();
+  switch (lower) {
+    case "off":
+    case "none":
+      return 0;
+    case "minimal":
+      return 1;
+    case "low":
+      return 2;
+    case "med":
+    case "medium":
+      return 3;
+    case "high":
+      return 4;
+    case "xhigh":
+    case "extra_high":
+    case "extra-high":
+    case "extrahigh":
+    case "extra":
+      return 5;
+    case "max":
+      return 6;
+    case "ultra":
+    case "ultrathink":
+      return 7;
+    case "persistent":
+      return 8;
+    default:
+      return null;
+  }
+};
+
+const maxLegacyAliasesOrdered: ReadonlyArray<string> = ["max", ...studioMaxEffortWireAliases];
+
+/**
+ * Resolves a legacy 4-level `StudioReasoningEffort` against a native thinking
+ * option descriptor, matching exact IDs, then `max` aliases, then clamping down.
+ */
+export const findOptionValueForLegacyEffort = (
+  option: StudioModelOptionDescriptor,
+  effort: StudioReasoningEffort,
+): string | undefined => {
+  if (option.values.length === 0) {
+    return undefined;
+  }
+  const byLower = new Map(option.values.map((v) => [v.id.toLowerCase(), v.id] as const));
+  const exact = byLower.get(effort);
+  if (exact !== undefined) {
+    return exact;
+  }
+  if (effort === "max") {
+    for (const alias of maxLegacyAliasesOrdered) {
+      const matched = byLower.get(alias);
+      if (matched !== undefined) {
+        return matched;
+      }
+    }
+  }
+  const targetRank = effortRankOfOptionValue(effort);
+  if (targetRank === null) {
+    return undefined;
+  }
+  let bestLower: { readonly id: string; readonly rank: number } | null = null;
+  let lowest: { readonly id: string; readonly rank: number } | null = null;
+  for (const val of option.values) {
+    const rank = effortRankOfOptionValue(val.id);
+    if (rank === null) {
+      continue;
+    }
+    if (rank <= targetRank && (bestLower === null || rank > bestLower.rank)) {
+      bestLower = { id: val.id, rank };
+    }
+    if (lowest === null || rank < lowest.rank) {
+      lowest = { id: val.id, rank };
+    }
+  }
+  return bestLower?.id ?? lowest?.id;
+};
+
 export const studioPermissionModes = ["supervised", "allow_edits", "auto", "full_access"] as const;
 export type StudioPermissionMode = (typeof studioPermissionModes)[number];
 

@@ -27,7 +27,7 @@ import {
   isAntigravityAuthError,
   isAntigravityNonRetryableResumeError,
   parseAcpModelDiscovery,
-  resolveAcpEffortValue,
+  resolveAcpThoughtLevelValue,
   resolveLoadedAcpSessionId,
   type TrackedAcpToolCall,
   validateGoogleAuthUrl,
@@ -263,7 +263,7 @@ const configureAcpSession = async (params: {
   }
 
   // Best-effort ACP config option selection when advertised by `session/new` or `session/load`.
-  let { modelConfigId, thoughtLevelConfigId, thoughtLevelValues } =
+  let { modelConfigId, thoughtLevelConfigId, thoughtLevelValues, otherConfigOptions } =
     extractAcpConfigInfo(sessionMeta);
   if (modelConfigId !== null && input.target.model.length > 0 && !signal.aborted) {
     try {
@@ -282,6 +282,7 @@ const configureAcpSession = async (params: {
         const refreshed = extractAcpConfigInfo(racedModel.value);
         thoughtLevelConfigId = refreshed.thoughtLevelConfigId;
         thoughtLevelValues = refreshed.thoughtLevelValues;
+        otherConfigOptions = refreshed.otherConfigOptions;
       }
     } catch (modelError) {
       if (signal.aborted || isJsonRpcTransportFailure(rpc, modelError)) {
@@ -291,8 +292,19 @@ const configureAcpSession = async (params: {
     }
   }
 
-  const effort = input.target.options.reasoningEffort;
-  if (thoughtLevelConfigId !== null && effort !== undefined && !signal.aborted) {
+  const extra = input.target.options.extra;
+  const rawThoughtLevel =
+    typeof extra?.thought_level === "string"
+      ? extra.thought_level
+      : typeof extra?.reasoningEffort === "string"
+        ? extra.reasoningEffort
+        : undefined;
+  const resolvedThoughtLevel = resolveAcpThoughtLevelValue(
+    rawThoughtLevel,
+    input.target.options.reasoningEffort,
+    thoughtLevelValues,
+  );
+  if (thoughtLevelConfigId !== null && resolvedThoughtLevel !== null && !signal.aborted) {
     try {
       const racedEffort = await raceWithAbort(
         rpc.request(
@@ -300,7 +312,7 @@ const configureAcpSession = async (params: {
           {
             sessionId,
             configId: thoughtLevelConfigId,
-            value: resolveAcpEffortValue(effort, thoughtLevelValues),
+            value: resolvedThoughtLevel,
           },
           rpcTimeoutMillis,
         ),
@@ -314,6 +326,42 @@ const configureAcpSession = async (params: {
         throw effortError;
       }
       // Orchestrator models or older ACP builds ignore thought_level.
+    }
+  }
+
+  // Apply any other advertised ACP select config options explicitly selected in `extra`.
+  if (extra !== undefined && otherConfigOptions.length > 0 && !signal.aborted) {
+    for (const opt of otherConfigOptions) {
+      if (signal.aborted) {
+        break;
+      }
+      const requested = extra[opt.id];
+      if (typeof requested !== "string" || requested.trim().length === 0) {
+        continue;
+      }
+      const matchedValue = opt.values.find(
+        (candidate) => candidate.toLowerCase() === requested.trim().toLowerCase(),
+      );
+      if (matchedValue === undefined) {
+        continue;
+      }
+      try {
+        const racedOpt = await raceWithAbort(
+          rpc.request(
+            "session/set_config_option",
+            { sessionId, configId: opt.id, value: matchedValue },
+            rpcTimeoutMillis,
+          ),
+          signal,
+        );
+        if (racedOpt.aborted) {
+          throw new Error("run_aborted");
+        }
+      } catch (optError) {
+        if (signal.aborted || isJsonRpcTransportFailure(rpc, optError)) {
+          throw optError;
+        }
+      }
     }
   }
 };

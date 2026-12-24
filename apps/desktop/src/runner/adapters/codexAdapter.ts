@@ -33,7 +33,7 @@ import {
   isCodexAuthError,
   mapCodexPermissionPolicy,
   openOrResumeCodexThread,
-  resolveCodexTurnEffort,
+  resolveCodexTurnOptions,
 } from "./codexProtocol.ts";
 import {
   type ActiveTurnController,
@@ -155,6 +155,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
   const spawnServer = options.spawnServer ?? defaultSpawnCodexServer;
   const probeTracker = createProbeTracker();
   const rawWireEffortsByModel = new Map<string, ReadonlyArray<string>>();
+  const fastServiceTierWireByModel = new Map<string, string>();
   const accountTracker = makeAccountSessionTracker();
   const pool = new Map<string, PoolEntry>();
   const liveServers = new Set<PooledCodexServer>();
@@ -173,6 +174,10 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       rawWireEffortsByModel.clear();
       for (const [modelId, efforts] of catalog.rawWireEffortsByModel) {
         rawWireEffortsByModel.set(modelId, efforts);
+      }
+      fastServiceTierWireByModel.clear();
+      for (const [modelId, tier] of catalog.fastServiceTierWireByModel) {
+        fastServiceTierWireByModel.set(modelId, tier);
       }
     };
   };
@@ -592,6 +597,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           catalogEpoch += 1;
           prober.invalidate();
           rawWireEffortsByModel.clear();
+          fastServiceTierWireByModel.clear();
           const targetCanonical = canonicalizeConfigDir(configDir);
           accountTracker.markRetired(targetCanonical, nextGeneration);
           await retireMatchingServers(targetCanonical, nextGeneration, "sessions_retired");
@@ -606,6 +612,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       probeTracker.terminateAll();
       prober.invalidate();
       rawWireEffortsByModel.clear();
+      fastServiceTierWireByModel.clear();
       const serversToRetire = Array.from(liveServers);
       pool.clear();
       for (const server of serversToRetire) {
@@ -628,7 +635,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       });
       const startDisposeEpoch = disposeEpoch;
 
-      const capability = await prober.probeForRun({
+      let capability = await prober.probeForRun({
         signal: input.abortSignal,
         ...(injectedProbeAuth === undefined
           ? {
@@ -644,6 +651,34 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
+      }
+
+      // If a cold runner has not discovered models yet and this turn carries native
+      // option overrides (`reasoning_effort`, `service_tier`), refresh models once so
+      // effort clamping/support and fast-mode eligibility resolve against the live catalog.
+      const extra = input.target.options.extra;
+      const rawServiceTier =
+        typeof extra?.service_tier === "string"
+          ? extra.service_tier.trim().toLowerCase()
+          : undefined;
+      const hasNativeEffort =
+        (typeof extra?.reasoning_effort === "string" && extra.reasoning_effort.trim().length > 0) ||
+        (typeof extra?.reasoningEffort === "string" && extra.reasoningEffort.trim().length > 0);
+      if (
+        capability.status === "ready" &&
+        capability.modelInfos === undefined &&
+        (hasNativeEffort ||
+          rawServiceTier === "fast" ||
+          (rawServiceTier === "standard" && input.nativeSessionRef !== null))
+      ) {
+        const fresh = await prober.probeFresh(input.abortSignal);
+        if (input.abortSignal.aborted) {
+          input.emitter.emitTerminal({ status: "cancelled" });
+          return { cancel: async () => {}, done: Promise.resolve() };
+        }
+        if (fresh.status === "ready") {
+          capability = fresh;
+        }
       }
 
       if (startDisposeEpoch !== disposeEpoch) {
@@ -704,6 +739,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         onAccountSwitch: async (nextGeneration) => {
           catalogEpoch += 1;
           rawWireEffortsByModel.clear();
+          fastServiceTierWireByModel.clear();
           await retireMatchingServers(
             canonicalCodexHome,
             nextGeneration,
@@ -923,19 +959,29 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           }
 
           const effectivePrompt = resolveEffectivePrompt(input, opened.fellBackToFreshSession);
-          const resolvedEffort = resolveCodexTurnEffort({
+          const resolvedOptions = resolveCodexTurnOptions({
             modelId: input.target.model,
             requestedEffort: input.target.options.reasoningEffort,
+            requestedExtra: input.target.options.extra,
             modelInfos: capability.modelInfos,
             rawWireEffortsByModel,
+            fastServiceTierWireByModel,
           });
-          if (resolvedEffort.note !== null) {
+          for (let noteIndex = 0; noteIndex < resolvedOptions.notes.length; noteIndex += 1) {
+            const note = resolvedOptions.notes[noteIndex];
+            if (note === undefined) {
+              continue;
+            }
             const now = new Date().toISOString();
             input.emitter.emitActivity({
-              id: clampStudioId(`codex-effort-${input.runId}`),
+              id: clampStudioId(
+                noteIndex === 0
+                  ? `codex-effort-${input.runId}`
+                  : `codex-option-${input.runId}-${noteIndex}`,
+              ),
               kind: "note",
-              title: clampStudioTitle(resolvedEffort.note.title, "Reasoning effort adjusted"),
-              detail: resolvedEffort.note.detail,
+              title: clampStudioTitle(note.title, "Option adjusted"),
+              detail: note.detail,
               status: "completed",
               startedAt: now,
               finishedAt: now,
@@ -998,8 +1044,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
               approvalPolicy: policy.approvalPolicy,
               approvalsReviewer: policy.approvalsReviewer,
               sandboxPolicy: policy.sandboxPolicy,
-              ...(resolvedEffort.wireEffort !== undefined
-                ? { effort: resolvedEffort.wireEffort }
+              ...(resolvedOptions.wireEffort !== undefined
+                ? { effort: resolvedOptions.wireEffort }
+                : {}),
+              ...(resolvedOptions.hasServiceTierOverride
+                ? { serviceTier: resolvedOptions.serviceTier }
                 : {}),
             },
             rpcTimeoutMillis,

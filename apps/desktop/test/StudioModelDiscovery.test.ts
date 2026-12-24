@@ -175,6 +175,18 @@ describe("Studio Model Discovery", () => {
         description: "Fast & capable",
         supportsEffort: true,
         supportedEfforts: ["low", "medium", "high"],
+        options: [
+          {
+            id: "effort",
+            label: "Effort",
+            values: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium" },
+              { id: "high", label: "High" },
+            ],
+            default: "medium",
+          },
+        ],
       },
     ]);
     const seen = decodeSeen(readFileSync(seenFile, "utf8"));

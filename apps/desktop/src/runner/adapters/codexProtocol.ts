@@ -7,6 +7,8 @@ import type {
   StudioReasoningEffort,
 } from "@zeke/shared";
 import {
+  findOptionValueForLegacyEffort,
+  isSafeModelOptionToken,
   isStudioReasoningEffort,
   studioProviderPermissionModes,
   studioReasoningEfforts,
@@ -305,27 +307,111 @@ export const mapCodexPermissionPolicy = (
   }
 };
 
+export interface CodexOptionNote {
+  readonly title: string;
+  readonly detail: string;
+}
+
 export interface CodexResolvedEffort {
   readonly wireEffort: string | undefined;
   readonly effectiveEffort: StudioReasoningEffort | undefined;
-  readonly note: { readonly title: string; readonly detail: string } | null;
+  readonly note: CodexOptionNote | null;
 }
+
+export interface CodexResolvedTurnOptions {
+  readonly wireEffort: string | undefined;
+  readonly hasServiceTierOverride: boolean;
+  readonly serviceTier: string | null | undefined;
+  readonly notes: ReadonlyArray<CodexOptionNote>;
+}
+
+const knownCodexEffortWireValues: ReadonlySet<string> = new Set([
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "extra_high",
+  "extra-high",
+  "max",
+  "ultra",
+  "persistent",
+]);
+
+const codexEffortRank = (value: string): number | null => {
+  switch (value.trim().toLowerCase()) {
+    case "none":
+      return 0;
+    case "minimal":
+      return 1;
+    case "low":
+      return 2;
+    case "medium":
+      return 3;
+    case "high":
+      return 4;
+    case "xhigh":
+    case "extra_high":
+    case "extra-high":
+      return 5;
+    case "max":
+      return 6;
+    case "ultra":
+      return 7;
+    case "persistent":
+      return 8;
+    default:
+      return null;
+  }
+};
+
+const clampWireEffortToSupported = (
+  requested: string,
+  supportedWire: ReadonlyArray<string>,
+): string | undefined => {
+  if (supportedWire.length === 0) {
+    return undefined;
+  }
+  const reqRank = codexEffortRank(requested);
+  if (reqRank === null) {
+    return undefined;
+  }
+  let bestLower: { readonly id: string; readonly rank: number } | null = null;
+  let lowest: { readonly id: string; readonly rank: number } | null = null;
+  for (const candidate of supportedWire) {
+    const rank = codexEffortRank(candidate);
+    if (rank === null) {
+      continue;
+    }
+    if (rank <= reqRank && (bestLower === null || rank > bestLower.rank)) {
+      bestLower = { id: candidate, rank };
+    }
+    if (lowest === null || rank < lowest.rank) {
+      lowest = { id: candidate, rank };
+    }
+  }
+  return bestLower?.id ?? lowest?.id;
+};
 
 const pickWireEffortString = (
   effort: StudioReasoningEffort,
   rawWireEfforts: ReadonlyArray<string> | undefined,
-): string => {
+): string | undefined => {
   if (rawWireEfforts !== undefined && rawWireEfforts.length > 0) {
-    if (rawWireEfforts.includes(effort)) {
-      return effort;
+    const exact = rawWireEfforts.find((candidate) => candidate.toLowerCase() === effort);
+    if (exact !== undefined) {
+      return exact;
     }
     if (effort === "max") {
-      const alias = maxEffortWireAliases.find((candidate) => rawWireEfforts.includes(candidate));
-      if (alias !== undefined) {
-        return alias;
+      for (const alias of maxEffortWireAliases) {
+        const matched = rawWireEfforts.find((candidate) => candidate.toLowerCase() === alias);
+        if (matched !== undefined) {
+          return matched;
+        }
       }
     }
-    return effort;
+    return clampWireEffortToSupported(effort, rawWireEfforts);
   }
   // Traditional Codex app-server wire alias when raw catalog metadata wasn't captured.
   return effort === "max" ? "xhigh" : effort;
@@ -369,7 +455,9 @@ export const resolveCodexTurnEffort = (options: {
   }
 
   const modelInfo = modelInfos?.find((entry) => entry.id === modelId);
-  const rawWireEfforts = rawWireEffortsByModel?.get(modelId);
+  const rawWireEfforts =
+    rawWireEffortsByModel?.get(modelId) ??
+    modelInfo?.options?.find((opt) => opt.id === "reasoning_effort")?.values.map((v) => v.id);
 
   if (
     modelInfo?.supportsEffort === false ||
@@ -415,6 +503,127 @@ export const resolveCodexTurnEffort = (options: {
     effectiveEffort: requestedEffort,
     note: null,
   };
+};
+
+/**
+ * Resolves a Codex turn's `effort` and `serviceTier` from native
+ * `RunTarget.options.extra` (validated against the model's advertised options),
+ * falling back seamlessly to legacy `RunTarget.options.reasoningEffort`.
+ */
+export const resolveCodexTurnOptions = (options: {
+  readonly modelId: string;
+  readonly requestedEffort: StudioReasoningEffort | undefined;
+  readonly requestedExtra?: Readonly<Record<string, unknown>> | undefined;
+  readonly modelInfos?: ReadonlyArray<RunnerModelInfo> | undefined;
+  readonly rawWireEffortsByModel?: ReadonlyMap<string, ReadonlyArray<string>> | undefined;
+  readonly fastServiceTierWireByModel?: ReadonlyMap<string, string> | undefined;
+}): CodexResolvedTurnOptions => {
+  const {
+    modelId,
+    requestedEffort,
+    requestedExtra,
+    modelInfos,
+    rawWireEffortsByModel,
+    fastServiceTierWireByModel,
+  } = options;
+  const modelInfo = modelInfos?.find((entry) => entry.id === modelId);
+  const effortOption = modelInfo?.options?.find((opt) => opt.id === "reasoning_effort");
+  const advertisedWireEfforts =
+    rawWireEffortsByModel?.get(modelId) ?? effortOption?.values.map((v) => v.id);
+  const notes: Array<CodexOptionNote> = [];
+
+  let wireEffort: string | undefined;
+  const rawNativeEffort =
+    typeof requestedExtra?.reasoning_effort === "string"
+      ? requestedExtra.reasoning_effort.trim()
+      : typeof requestedExtra?.reasoningEffort === "string"
+        ? requestedExtra.reasoningEffort.trim()
+        : undefined;
+
+  if (rawNativeEffort !== undefined && rawNativeEffort.length > 0) {
+    if (
+      modelInfo?.supportsEffort === false &&
+      (advertisedWireEfforts === undefined || advertisedWireEfforts.length === 0)
+    ) {
+      notes.push({
+        title: "Reasoning effort not supported",
+        detail: `${modelId} does not support reasoning effort; using the model default instead of "${rawNativeEffort}".`,
+      });
+    } else if (advertisedWireEfforts !== undefined && advertisedWireEfforts.length > 0) {
+      const exact = advertisedWireEfforts.find(
+        (candidate) => candidate.toLowerCase() === rawNativeEffort.toLowerCase(),
+      );
+      if (exact !== undefined) {
+        wireEffort = exact;
+      } else {
+        const lowerNative = rawNativeEffort.toLowerCase();
+        const clamped =
+          clampWireEffortToSupported(rawNativeEffort, advertisedWireEfforts) ??
+          (isStudioReasoningEffort(lowerNative) && effortOption !== undefined
+            ? findOptionValueForLegacyEffort(effortOption, lowerNative)
+            : undefined);
+        if (clamped !== undefined) {
+          wireEffort = clamped;
+          notes.push({
+            title: `Reasoning effort adjusted to ${clamped}`,
+            detail: `${modelId} does not support "${rawNativeEffort}" reasoning effort; using "${clamped}" instead.`,
+          });
+        } else {
+          notes.push({
+            title: "Reasoning effort not supported",
+            detail: `${modelId} does not support "${rawNativeEffort}" reasoning effort; using the model default.`,
+          });
+        }
+      }
+    } else if (
+      isSafeModelOptionToken(rawNativeEffort) &&
+      knownCodexEffortWireValues.has(rawNativeEffort.toLowerCase())
+    ) {
+      wireEffort = rawNativeEffort.toLowerCase();
+    }
+  } else {
+    const legacy = resolveCodexTurnEffort({
+      modelId,
+      requestedEffort,
+      modelInfos,
+      rawWireEffortsByModel,
+    });
+    wireEffort = legacy.wireEffort;
+    if (legacy.note !== null) {
+      notes.push(legacy.note);
+    }
+  }
+
+  let hasServiceTierOverride = false;
+  let serviceTier: string | null | undefined;
+  const rawTier =
+    typeof requestedExtra?.service_tier === "string"
+      ? requestedExtra.service_tier.trim().toLowerCase()
+      : undefined;
+  const serviceTierOption = modelInfo?.options?.find((opt) => opt.id === "service_tier");
+  const fastWireTier = fastServiceTierWireByModel?.get(modelId);
+  const supportsFastTier =
+    fastWireTier !== undefined || (serviceTierOption?.values.some((v) => v.id === "fast") ?? false);
+
+  if (rawTier === "fast") {
+    if (supportsFastTier) {
+      hasServiceTierOverride = true;
+      // Prefer the live catalog's exact fast tier id (`"priority"` on Codex 0.180+,
+      // `"fast"` on older builds), falling back to `"fast"` which both accept.
+      serviceTier = fastWireTier ?? "fast";
+    } else {
+      notes.push({
+        title: "Fast mode not supported",
+        detail: `${modelId} does not support fast mode; using standard speed.`,
+      });
+    }
+  } else if (rawTier === "standard" && supportsFastTier) {
+    // Explicitly send `null` so a resumed thread previously using fast mode resets to standard.
+    hasServiceTierOverride = true;
+    serviceTier = null;
+  }
+
+  return { wireEffort, hasServiceTierOverride, serviceTier, notes };
 };
 
 export const mapCodexPlan = (params: Record<string, unknown>): StudioPlan | null => {

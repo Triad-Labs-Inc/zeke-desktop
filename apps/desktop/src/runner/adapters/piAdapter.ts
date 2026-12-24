@@ -60,7 +60,7 @@ import {
   type PiRpcTransport,
   probePiInventory,
   resolvePiModelSlug,
-  resolvePiThinkingLevel,
+  resolvePiTurnThinkingLevel,
 } from "./piProtocol.ts";
 import {
   startStudioDocumentMcpHttpServer,
@@ -888,8 +888,16 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
           }
 
           const requestedEffort = input.target.options.reasoningEffort;
-          if (requestedEffort !== undefined && !cancelController.signal.aborted) {
-            const level = resolvePiThinkingLevel(requestedEffort, selectedModelRecord);
+          const requestedExtra = input.target.options.extra;
+          if (
+            (requestedEffort !== undefined || requestedExtra?.thinking_level !== undefined) &&
+            !cancelController.signal.aborted
+          ) {
+            const level = resolvePiTurnThinkingLevel({
+              requestedExtra,
+              requestedEffort,
+              model: selectedModelRecord,
+            });
             if (level !== null) {
               try {
                 const racedThinking = await raceWithAbort(
