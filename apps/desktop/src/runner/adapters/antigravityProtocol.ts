@@ -528,8 +528,7 @@ export const parseAcpModelDiscovery = (
           : hasAnyVariantMap
             ? (variantEfforts ?? [])
             : efforts;
-    const supportsEffort =
-      (entryEfforts !== undefined && entryEfforts.length > 0) || modelThoughtOption !== null;
+    const supportsEffort = entryEfforts !== undefined && entryEfforts.length > 0;
 
     const options: Array<RunnerModelOptionDescriptor> = [];
     if (modelThoughtOption !== null) {

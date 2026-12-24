@@ -546,16 +546,19 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
-      // If a cold runner has not discovered models yet and this turn requests fast mode,
-      // refresh models once so fast-mode eligibility is verified against the live catalog.
+      // If a cold runner has not discovered models yet and this turn carries native
+      // option overrides (`effort`, `fast_mode`), refresh models once so effort support
+      // and fast-mode eligibility resolve against the live catalog.
+      const extra = input.target.options.extra;
       const rawFastMode =
-        typeof input.target.options.extra?.fast_mode === "string"
-          ? input.target.options.extra.fast_mode.trim().toLowerCase()
-          : undefined;
+        typeof extra?.fast_mode === "string" ? extra.fast_mode.trim().toLowerCase() : undefined;
+      const hasNativeEffort =
+        (typeof extra?.effort === "string" && extra.effort.trim().length > 0) ||
+        (typeof extra?.reasoningEffort === "string" && extra.reasoningEffort.trim().length > 0);
       if (
         capability.status === "ready" &&
         capability.modelInfos === undefined &&
-        rawFastMode === "fast"
+        (hasNativeEffort || rawFastMode === "fast")
       ) {
         const fresh = await prober.probeFresh(input.abortSignal);
         if (input.abortSignal.aborted) {

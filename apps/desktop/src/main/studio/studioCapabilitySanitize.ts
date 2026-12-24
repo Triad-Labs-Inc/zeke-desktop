@@ -10,6 +10,7 @@ import {
   defaultProviderInstanceId,
   isSafeModelOptionToken,
   runnerModelOptionLimits,
+  studioPrimaryThinkingOptionIds,
 } from "@zeke/shared/studioState";
 
 /**
@@ -164,13 +165,17 @@ export const normalizeCapabilityIdentity = (
     : {}),
 });
 
+const primaryThinkingOptionIdSet: ReadonlySet<string> = new Set(studioPrimaryThinkingOptionIds);
+
 /**
  * Sanitizes `RunTarget.options.extra` in Main before storage or runner dispatch:
  * - Enforces `runnerModelOptionLimits.maxOptionsPerModel` and safe token IDs/values.
  * - Rejects prototype-polluting keys and arbitrary/oversized values.
  * - When `modelInfo` declares `options` (or `supportsEffort === false` with no
- *   options), strips keys/values not advertised by that model so unsupported
- *   knobs like fast mode never leak across models.
+ *   options), strips undeclared option IDs (e.g. fast mode on an ineligible model)
+ *   and invalid non-thinking values; validly shaped values on a declared primary
+ *   thinking option are preserved so the harness adapter can clamp them downward
+ *   and emit its visible adjustment note instead of silently reverting to default.
  * - Preserves internal test-only `FakeAdapter` scenario keys ONLY when the caller
  *   explicitly opts in for a non-IPC fake-driver test harness.
  */
@@ -220,10 +225,14 @@ export const sanitizeRunTargetExtra = (
       const matched = descriptor.values.find(
         (candidate) => candidate.id === value || candidate.id.toLowerCase() === value.toLowerCase(),
       );
-      if (matched === undefined) {
+      if (matched !== undefined) {
+        out[key] = matched.id;
+      } else if (primaryThinkingOptionIdSet.has(key)) {
+        // Let the runner's effort resolver clamp and emit a visible adjustment note.
+        out[key] = value;
+      } else {
         continue;
       }
-      out[key] = matched.id;
     } else {
       out[key] = value;
     }

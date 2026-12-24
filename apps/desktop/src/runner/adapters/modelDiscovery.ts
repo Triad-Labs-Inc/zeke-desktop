@@ -14,6 +14,7 @@ import {
   formatStudioModelOptionValueLabel,
   isSafeModelOptionToken,
   runnerModelOptionLimits,
+  studioMaxEffortWireAliases,
   studioReasoningEffortFromOptionValue,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
@@ -273,7 +274,7 @@ export const sanitizeModelText = (raw: unknown, maxLength: number): string | nul
   return cleaned.slice(0, maxLength);
 };
 
-export const maxEffortWireAliases: ReadonlyArray<string> = ["xhigh", "extra_high", "extra-high"];
+export const maxEffortWireAliases: ReadonlyArray<string> = studioMaxEffortWireAliases;
 
 export const normalizeDiscoveredEffort = (raw: string): StudioReasoningEffort | null =>
   studioReasoningEffortFromOptionValue(raw) ?? null;
@@ -557,17 +558,15 @@ export const parseClaudeInitModels = (raw: unknown): ReadonlyArray<RunnerModelIn
     const efforts = normalizeRawEffortStrings(rawEfforts);
     const supportsEffort =
       typeof entry.supportsEffort === "boolean"
-        ? entry.supportsEffort &&
-          ((efforts === undefined && rawEfforts === undefined) ||
-            (efforts !== undefined && efforts.length > 0) ||
-            (rawEfforts !== undefined && rawEfforts.length > 0))
-        : (efforts !== undefined && efforts.length > 0) ||
-          (rawEfforts !== undefined && rawEfforts.length > 0);
+        ? entry.supportsEffort && (efforts === undefined || efforts.length > 0)
+        : efforts !== undefined && efforts.length > 0;
+    const hasNativeEfforts =
+      entry.supportsEffort !== false && rawEfforts !== undefined && rawEfforts.length > 0;
     const isDefault =
       (defaultResolvedId !== null && id === defaultResolvedId) || value === "default";
 
     const options: Array<RunnerModelOptionDescriptor> = [];
-    if (supportsEffort && rawEfforts !== undefined && rawEfforts.length > 0) {
+    if (hasNativeEfforts) {
       const effortValues = rawEfforts.map((level) => ({ id: level }));
       const effortOption = buildModelOptionDescriptor({
         id: "effort",
@@ -643,12 +642,7 @@ export const parseCodexModelCatalog = (rawResult: unknown): CodexModelCatalog =>
       rawWireEffortsByModel.set(id, rawEfforts);
     }
     const efforts = normalizeRawEffortStrings(rawEfforts);
-    const supportsEffort =
-      rawEfforts !== undefined
-        ? rawEfforts.length > 0
-        : efforts !== undefined
-          ? efforts.length > 0
-          : true;
+    const supportsEffort = efforts !== undefined ? efforts.length > 0 : true;
 
     const options: Array<RunnerModelOptionDescriptor> = [];
     if (rawEfforts !== undefined && rawEfforts.length > 0) {

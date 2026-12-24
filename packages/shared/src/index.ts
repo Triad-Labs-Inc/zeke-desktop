@@ -1355,6 +1355,7 @@ export {
   type ClassifiedStudioModelOptions,
   studioPrimaryThinkingOptionIds,
   studioFastModeOptionIds,
+  studioMaxEffortWireAliases,
   isSafeModelOptionToken,
   sanitizeRunTargetExtraOptions,
   formatStudioModelOptionValueLabel,

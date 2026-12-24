@@ -179,8 +179,12 @@ export const classifyStudioModelOptions = (
   return { thinking, fastMode, secondary };
 };
 
-const maxEffortOptionAliases: ReadonlySet<string> = new Set([
-  "max",
+/**
+ * Wire effort aliases that project onto legacy `StudioReasoningEffort: "max"`
+ * (shared in both discovery and turn-execution resolution so legacy `max`
+ * never emits an unadvertised wire string).
+ */
+export const studioMaxEffortWireAliases: ReadonlyArray<string> = [
   "xhigh",
   "extra_high",
   "extra-high",
@@ -189,7 +193,9 @@ const maxEffortOptionAliases: ReadonlySet<string> = new Set([
   "ultra",
   "ultrathink",
   "persistent",
-]);
+];
+
+const maxEffortOptionAliases: ReadonlySet<string> = new Set(["max", ...studioMaxEffortWireAliases]);
 
 /** Projects a native thinking option value back onto Studio's legacy 4-level effort scale. */
 export const studioReasoningEffortFromOptionValue = (
@@ -238,17 +244,7 @@ const effortRankOfOptionValue = (valueId: string): number | null => {
   }
 };
 
-const maxLegacyAliasesOrdered: ReadonlyArray<string> = [
-  "max",
-  "xhigh",
-  "extra_high",
-  "extra-high",
-  "extrahigh",
-  "extra",
-  "ultra",
-  "ultrathink",
-  "persistent",
-];
+const maxLegacyAliasesOrdered: ReadonlyArray<string> = ["max", ...studioMaxEffortWireAliases];
 
 /**
  * Resolves a legacy 4-level `StudioReasoningEffort` against a native thinking

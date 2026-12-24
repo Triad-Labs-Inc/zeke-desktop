@@ -334,7 +334,55 @@ describe("5-harness native RunnerModelInfo.options discovery & execution", () =>
     assert.strictEqual(ineligible.hasServiceTierOverride, false);
     assert.strictEqual(ineligible.notes.length, 2);
 
-    // End-to-end turn/start RPC check via makeCodexAdapter.
+    // Legacy `max` maps to `ultra` when the catalog advertises `["high", "ultra"]` (never unadvertised `"max"`).
+    const ultraOnlyCatalog = parseCodexModelCatalog({
+      data: [
+        {
+          id: "gpt-ultra-only",
+          displayName: "GPT Ultra Only",
+          defaultReasoningEffort: "high",
+          supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "ultra" }],
+        },
+      ],
+    });
+    const legacyMaxToUltra = resolveCodexTurnOptions({
+      modelId: "gpt-ultra-only",
+      requestedEffort: "max",
+      modelInfos: ultraOnlyCatalog.models,
+      rawWireEffortsByModel: ultraOnlyCatalog.rawWireEffortsByModel,
+    });
+    assert.strictEqual(legacyMaxToUltra.wireEffort, "ultra");
+    assert.deepStrictEqual(legacyMaxToUltra.notes, []);
+
+    // End-to-end turn/start RPC check via makeCodexAdapter (including cold-runner refresh for effort-only native requests).
+    const customEffortCatalog = parseCodexModelCatalog({
+      data: [
+        {
+          id: "gpt-6.3-astra",
+          displayName: "GPT-6.3-Astra",
+          defaultReasoningEffort: "medium",
+          isDefault: true,
+          hidden: false,
+          supportedReasoningEfforts: [
+            { reasoningEffort: "low" },
+            { reasoningEffort: "medium" },
+            { reasoningEffort: "high" },
+            { reasoningEffort: "ultra" },
+            { reasoningEffort: "deep_think" },
+          ],
+          serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed" }],
+        },
+        {
+          id: "gpt-standard-only",
+          displayName: "GPT Standard Only",
+          defaultReasoningEffort: "low",
+          hidden: false,
+          supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+          serviceTiers: [],
+          additionalSpeedTiers: [],
+        },
+      ],
+    });
     const capturedTurnStarts: Array<Record<string, unknown>> = [];
     let turnSeq = 0;
     const workDir = makeTempDir("zeke-codex-opts-");
@@ -349,7 +397,7 @@ describe("5-harness native RunnerModelInfo.options discovery & execution", () =>
           timedOut: false,
         }),
         probeAuth: async () => ({ signedIn: true, detail: "Signed in to Codex." }),
-        discoverModels: async () => catalog.models,
+        discoverModels: async () => customEffortCatalog.models,
       },
       spawnServer: async () =>
         makeMockJsonRpcServer((msg, send) => {
@@ -373,6 +421,29 @@ describe("5-harness native RunnerModelInfo.options discovery & execution", () =>
         }),
     });
     try {
+      // Cold-runner effort-only request with a newly advertised wire ID (`deep_think`) refreshes the catalog.
+      const activities0: Array<StudioActivityItem> = [];
+      const handle0 = await adapter.startRun(
+        makeBaseAdapterInput(
+          "codex",
+          {
+            providerInstanceId: "codex:default",
+            provider: "codex",
+            model: "gpt-6.3-astra",
+            options: {
+              permissionMode: "supervised",
+              extra: { reasoning_effort: "deep_think" },
+            },
+          },
+          workDir,
+          activities0,
+        ),
+      );
+      await handle0.done;
+      assert.strictEqual(capturedTurnStarts[0]?.effort, "deep_think");
+      assert.strictEqual("serviceTier" in (capturedTurnStarts[0] ?? {}), false);
+      assert.strictEqual(activities0.length, 0);
+
       const activities: Array<StudioActivityItem> = [];
       const handle1 = await adapter.startRun(
         makeBaseAdapterInput(
@@ -391,8 +462,8 @@ describe("5-harness native RunnerModelInfo.options discovery & execution", () =>
         ),
       );
       await handle1.done;
-      assert.strictEqual(capturedTurnStarts[0]?.effort, "ultra");
-      assert.strictEqual(capturedTurnStarts[0]?.serviceTier, "fast");
+      assert.strictEqual(capturedTurnStarts[1]?.effort, "ultra");
+      assert.strictEqual(capturedTurnStarts[1]?.serviceTier, "fast");
       assert.strictEqual(activities.length, 0);
 
       const activities2: Array<StudioActivityItem> = [];
@@ -413,8 +484,8 @@ describe("5-harness native RunnerModelInfo.options discovery & execution", () =>
         ),
       );
       await handle2.done;
-      assert.strictEqual(capturedTurnStarts[1]?.effort, "high");
-      assert.strictEqual("serviceTier" in (capturedTurnStarts[1] ?? {}), false);
+      assert.strictEqual(capturedTurnStarts[2]?.effort, "high");
+      assert.strictEqual("serviceTier" in (capturedTurnStarts[2] ?? {}), false);
       assert.ok(activities2.some((a) => a.title.includes("Fast mode not supported")));
     } finally {
       adapter.dispose?.();
@@ -832,6 +903,40 @@ describe("5-harness native RunnerModelInfo.options discovery & execution", () =>
     assert.deepStrictEqual(
       v2.models[1]?.options?.map((o) => o.id),
       ["variant"],
+    );
+
+    // Native-only variants (no legacy low/medium/high/max) keep `supportsEffort: false`
+    // so the legacy picker does not synthesize 4 nonfunctional levels, while exposing `options`.
+    const nativeOnlyV1 = parseOpenCodeProvidersResponse({
+      connected: ["custom"],
+      all: [
+        {
+          id: "custom",
+          name: "Custom",
+          models: {
+            "mini-model": {
+              id: "mini-model",
+              name: "Mini",
+              variants: { minimal: {}, concise: {} },
+            },
+          },
+        },
+      ],
+    });
+    assert.strictEqual(nativeOnlyV1.models[0]?.supportsEffort, false);
+    assert.strictEqual(nativeOnlyV1.models[0]?.supportedEfforts, undefined);
+    assert.deepStrictEqual(
+      nativeOnlyV1.models[0]?.options?.[0]?.values.map((v) => v.id),
+      ["minimal", "concise"],
+    );
+    const nativeOnlyV2 = parseOpenCode2Catalog({
+      data: [{ providerID: "custom", id: "mini-model", name: "Mini", variants: ["minimal"] }],
+    });
+    assert.strictEqual(nativeOnlyV2.models[0]?.supportsEffort, false);
+    assert.strictEqual(nativeOnlyV2.models[0]?.supportedEfforts, undefined);
+    assert.strictEqual(
+      modelsForProvider("opencode", [makeCap("opencode", nativeOnlyV2.models)])[0]?.supportsEffort,
+      false,
     );
 
     const advertised = ["minimal", "low", "medium", "high", "xhigh"];
@@ -1298,6 +1403,128 @@ describe("Main sanitization, cache persistence, dispatch filtering & Store valid
             yield* Effect.promise(() => new Promise((r) => setTimeout(r, 10)));
           }
           assert.deepStrictEqual(seenTargets[0]?.options.extra, { thought_level: "extra" });
+
+          // Validly shaped unsupported effort on a declared thinking option is preserved for runner clamping,
+          // while undeclared options (like `service_tier`) are still stripped.
+          const clampedRun = yield* studio.startRun({
+            chatId: chat.data.chatId,
+            clientRequestId: "req-extra-filter-2",
+            prompt: "Check effort pass-through for clamping",
+            target: {
+              providerInstanceId: "antigravity:default",
+              provider: "antigravity",
+              model: "gemini-3.1-pro",
+              options: {
+                permissionMode: "supervised",
+                extra: {
+                  thought_level: "ultra",
+                  service_tier: "fast",
+                },
+              },
+            },
+            expectedScope: scopeA,
+          });
+          assert.strictEqual(clampedRun.ok, true);
+          if (!clampedRun.ok) {
+            return;
+          }
+          const savedClampedRun = yield* store.getRun(scopeA, clampedRun.data.run.runId);
+          assert.deepStrictEqual(savedClampedRun?.target.options.extra, { thought_level: "ultra" });
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "does not treat a disk-seeded catalog merged into a model-less ready probe as live for Main stripping",
+    () =>
+      Effect.gen(function* () {
+        const dir = makeLocalTempDir("zeke-disk-seed-stale-");
+        const cache = makeFileStudioModelCache(path.join(dir, "cache.json"));
+        // Seed disk cache with an older model descriptor that lacks `service_tier`.
+        const seededModel: RunnerModelInfo = {
+          id: "gpt-6.3-astra",
+          label: "GPT-6.3-Astra",
+          description: null,
+          supportsEffort: true,
+          supportedEfforts: ["low", "high"],
+          options: [
+            {
+              id: "reasoningEffort",
+              label: "Reasoning effort",
+              values: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+              default: "low",
+            },
+          ],
+        };
+        yield* cache.save(() => ({
+          capabilities: [makeCap("codex", [seededModel])],
+          disconnectedByScope: {},
+        }));
+
+        const seenTargets: Array<RunTarget> = [];
+        const fake = makeFakeAdapter({
+          provider: "codex",
+          descriptorOverrides: { driverKind: "codex" },
+        });
+        const harness = makeStudioHarness({
+          modelCache: cache,
+          adapters: () => [
+            {
+              ...fake,
+              // Ready probe succeeded on auth (`detail: "Ready."`), but model discovery returned no `modelInfos`.
+              probeCapability: async () => ({
+                provider: "codex",
+                status: "ready",
+                binaryPath: "/usr/local/bin/codex",
+                version: "2.2.0",
+                minimumVersion: "1.0.0",
+                configDir: null,
+                models: ["gpt-6.3-astra"],
+                authCommand: fallbackAuthCommands.codex,
+                installCommand: fallbackInstallCommands.codex,
+                detail: "Ready.",
+              }),
+              startRun: async (input) => {
+                seenTargets.push(input.target);
+                return fake.startRun(input);
+              },
+            },
+          ],
+        });
+
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          yield* studio.getCapabilities(true);
+          const chat = yield* studio.createChat({ title: "Stale disk cache check" });
+          assert.strictEqual(chat.ok, true);
+          const started = yield* studio.startRun({
+            chatId: chat.data.chatId,
+            clientRequestId: "req-stale-disk-1",
+            prompt: "Run with native options",
+            target: {
+              providerInstanceId: "codex:default",
+              provider: "codex",
+              model: "gpt-6.3-astra",
+              options: {
+                permissionMode: "supervised",
+                extra: { reasoning_effort: "ultra", service_tier: "fast" },
+              },
+            },
+            expectedScope: scopeA,
+          });
+          assert.strictEqual(started.ok, true);
+          for (let i = 0; i < 50 && seenTargets.length === 0; i += 1) {
+            yield* Effect.promise(() => new Promise((r) => setTimeout(r, 10)));
+          }
+          // Because the live probe did NOT return fresh `modelInfos`, Main must not strip
+          // valid native options using the stale disk-seeded descriptor.
+          assert.deepStrictEqual(seenTargets[0]?.options.extra, {
+            reasoning_effort: "ultra",
+            service_tier: "fast",
+          });
         }).pipe(Effect.provide(harness.layer));
       }),
   );

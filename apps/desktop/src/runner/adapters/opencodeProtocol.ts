@@ -9,6 +9,7 @@ import type {
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
+  studioMaxEffortWireAliases,
   studioProviderPermissionModes,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
@@ -285,7 +286,7 @@ export const resolveOpenCodeVariant = (
     return exact;
   }
   if (effort === "max") {
-    for (const alias of ["xhigh", "extra_high", "extra-high", "high"]) {
+    for (const alias of [...studioMaxEffortWireAliases, "high"]) {
       const matched = byLower.get(alias);
       if (matched !== undefined) {
         return matched;
@@ -408,7 +409,7 @@ export const parseOpenCodeProvidersResponse = (payload: unknown): OpenCodeDiscov
         label,
         description: providerLabel,
         ...(isProviderDefault && slug === primaryDefaultId ? { isDefault: true } : {}),
-        supportsEffort: efforts.length > 0 || rawVariants.length > 0,
+        supportsEffort: efforts.length > 0,
         ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
         ...(modelOptions !== undefined ? { options: modelOptions } : {}),
       });

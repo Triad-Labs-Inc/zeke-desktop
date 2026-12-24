@@ -397,18 +397,21 @@ const clampWireEffortToSupported = (
 const pickWireEffortString = (
   effort: StudioReasoningEffort,
   rawWireEfforts: ReadonlyArray<string> | undefined,
-): string => {
+): string | undefined => {
   if (rawWireEfforts !== undefined && rawWireEfforts.length > 0) {
-    if (rawWireEfforts.includes(effort)) {
-      return effort;
+    const exact = rawWireEfforts.find((candidate) => candidate.toLowerCase() === effort);
+    if (exact !== undefined) {
+      return exact;
     }
     if (effort === "max") {
-      const alias = maxEffortWireAliases.find((candidate) => rawWireEfforts.includes(candidate));
-      if (alias !== undefined) {
-        return alias;
+      for (const alias of maxEffortWireAliases) {
+        const matched = rawWireEfforts.find((candidate) => candidate.toLowerCase() === alias);
+        if (matched !== undefined) {
+          return matched;
+        }
       }
     }
-    return effort;
+    return clampWireEffortToSupported(effort, rawWireEfforts);
   }
   // Traditional Codex app-server wire alias when raw catalog metadata wasn't captured.
   return effort === "max" ? "xhigh" : effort;

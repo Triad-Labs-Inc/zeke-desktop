@@ -8,6 +8,7 @@ import type {
 import {
   clampPermissionModeToSupported,
   isSafeModelOptionToken,
+  studioMaxEffortWireAliases,
   studioProviderPermissionModes,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
@@ -403,8 +404,12 @@ export const resolvePiThinkingLevel = (
     if (map !== null && map.max !== undefined && map.max !== null) {
       return "max";
     }
-    if (map !== null && map.xhigh !== undefined && map.xhigh !== null) {
-      return "xhigh";
+    if (map !== null) {
+      for (const alias of studioMaxEffortWireAliases) {
+        if (map[alias] !== undefined && map[alias] !== null) {
+          return alias;
+        }
+      }
     }
     return "high";
   }
@@ -513,7 +518,7 @@ export const parsePiDiscoveredInventory = (
     }
     const efforts = supportedStudioEffortsForPiModel(model);
     const thinkingLevels = thinkingLevelsForPiModel(model);
-    const supportsEffort = efforts.length > 0 || thinkingLevels.length > 0;
+    const supportsEffort = efforts.length > 0;
     const defaultThinkingLevel =
       activeModelSlug !== null &&
       id === activeModelSlug &&

@@ -103,6 +103,7 @@ export interface StudioDispatchDeps {
     provider: StudioProvider,
     scope: StudioScope,
   ) => RunnerProviderCapability | undefined;
+  readonly hasLiveModels?: (provider: StudioProvider) => boolean;
   readonly ensureRunnerCredentialsSynced?: (provider: StudioProvider) => Effect.Effect<void>;
   readonly isProviderDisconnected?: (provider: StudioProvider, scope: StudioScope) => boolean;
   /** Serializes `git worktree add/remove` per repository; shared with chat deletion. */
@@ -982,13 +983,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         clientRequestId: request.clientRequestId,
         target: sanitizedRequestTarget,
       });
-      // Enforce per-model option allowlist in Main once a live probe (`detail !== null`)
-      // has verified this runner's descriptors; disk-seeded caches still undergo structural
-      // sanitization here and live option validation in the runner adapter.
-      const modelInfo =
-        providerCap?.detail !== null
-          ? providerCap?.modelInfos?.find((entry) => entry.id === admittedTarget.model)
-          : undefined;
+      // Enforce per-model option allowlist in Main only when the provider's model
+      // catalog itself was freshly discovered by a live probe in this process (never
+      // disk-seeded or stale fallback entries); disk-seeded entries still undergo
+      // structural sanitization here and live option validation in the runner adapter.
+      const hasFreshModels = deps.hasLiveModels?.(admittedTarget.provider) === true;
+      const modelInfo = hasFreshModels
+        ? providerCap?.modelInfos?.find((entry) => entry.id === admittedTarget.model)
+        : undefined;
       const effectiveTarget = sanitizeRunTarget(admittedTarget, {
         ...(modelInfo !== undefined ? { modelInfo } : {}),
         preserveFakeAdapterTestKeys: isFakeTestDriver,

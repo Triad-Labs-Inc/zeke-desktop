@@ -653,17 +653,22 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
-      // If a cold runner has not discovered models yet and this turn requests fast mode
-      // (or resets to standard on a resumed thread), refresh models once so service-tier
-      // eligibility is verified against the live catalog.
+      // If a cold runner has not discovered models yet and this turn carries native
+      // option overrides (`reasoning_effort`, `service_tier`), refresh models once so
+      // effort clamping/support and fast-mode eligibility resolve against the live catalog.
+      const extra = input.target.options.extra;
       const rawServiceTier =
-        typeof input.target.options.extra?.service_tier === "string"
-          ? input.target.options.extra.service_tier.trim().toLowerCase()
+        typeof extra?.service_tier === "string"
+          ? extra.service_tier.trim().toLowerCase()
           : undefined;
+      const hasNativeEffort =
+        (typeof extra?.reasoning_effort === "string" && extra.reasoning_effort.trim().length > 0) ||
+        (typeof extra?.reasoningEffort === "string" && extra.reasoningEffort.trim().length > 0);
       if (
         capability.status === "ready" &&
         capability.modelInfos === undefined &&
-        (rawServiceTier === "fast" ||
+        (hasNativeEffort ||
+          rawServiceTier === "fast" ||
           (rawServiceTier === "standard" && input.nativeSessionRef !== null))
       ) {
         const fresh = await prober.probeFresh(input.abortSignal);

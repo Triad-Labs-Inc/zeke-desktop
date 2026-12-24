@@ -426,7 +426,7 @@ export const parseOpenCode2Catalog = (
       label,
       description: providerLabel,
       ...(defaultSlug !== null && slug === defaultSlug ? { isDefault: true } : {}),
-      supportsEffort: efforts.length > 0 || rawVariants.length > 0,
+      supportsEffort: efforts.length > 0,
       ...(efforts.length > 0 ? { supportedEfforts: efforts } : {}),
       ...(modelOptions !== undefined ? { options: modelOptions } : {}),
     });

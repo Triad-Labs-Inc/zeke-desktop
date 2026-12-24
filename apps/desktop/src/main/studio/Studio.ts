@@ -396,6 +396,7 @@ const makeStudio = Effect.gen(function* () {
     getProviderSessionPolicy: (provider) => capabilities.getPolicy(provider),
     getProviderCapability: (provider, scope) =>
       capabilities.cached(scope).find((cap) => cap.provider === provider),
+    hasLiveModels: (provider) => capabilities.hasLiveModels(provider),
     ensureRunnerCredentialsSynced: (provider) => capabilities.ensureRunnerSynced(provider),
     isProviderDisconnected: (provider, scope) => capabilities.isDisconnected(provider, scope),
     // `fileOps` is made below, before anything can be asked.
