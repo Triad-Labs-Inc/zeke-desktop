@@ -152,11 +152,15 @@
   ([studioWorktrees.ts](../../apps/desktop/src/main/studio/studioWorktrees.ts)). It starts from the
   remote's latest default branch, or from the best local copy when that can't be fetched in time
   ([studioWorktreeBase.ts](../../apps/desktop/src/main/studio/studioWorktreeBase.ts)). The remote is
-  asked which branch that is, and the codebase's saved one follows it, so PRs and counts agree. The
-  fetch runs before the repository's checkout lease is taken, so a remote that hangs never holds up
-  a commit or undo. It writes only that remote-tracking ref, never a local branch, so the two can
-  differ: count a thread's commits against both, never the local default branch alone. The new
-  branch has no upstream until it is pushed. Zeke uses or
+  asked which branch that is, and the codebase's saved one follows it once there is a copy of it, so
+  PRs and counts agree. The remote it was learned from is saved with it: after a rename nothing in
+  Git's config says which one that was, and a fork would fall back to its own `origin`. The
+  folder is checked against the trusted root and Git common dir before the first network command,
+  since the repository's config decides which server that reaches, and how. The fetch runs before
+  the repository's checkout lease is taken, so a remote that hangs never holds up a commit or undo.
+  It writes only that remote-tracking ref, never a local branch, so the two can differ: count a
+  thread's commits against both, never the local default branch alone. The new branch has no
+  upstream until it is pushed. Zeke uses or
   removes a folder there only after `git worktree list` proves it is this thread's worktree of
   the thread's own repository; a saved worktree that went missing fails the run rather than
   falling back to the main checkout. A codebase's setup command runs only once its exact text

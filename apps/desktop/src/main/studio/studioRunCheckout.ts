@@ -11,7 +11,11 @@ import type { StudioPatch } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import type { StudioAutoCodebases } from "./studioAutoCodebases.ts";
-import { resolveGitBinary } from "./studioCodebases.ts";
+import {
+  requireTrustedRepository,
+  resolveGitBinary,
+  type StudioCodebaseError,
+} from "./studioCodebases.ts";
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
 import type { QueuedRunEntry } from "./studioScheduler.ts";
 import { makeStudioWorktreeBases, type WorktreeBase } from "./studioWorktreeBase.ts";
@@ -271,19 +275,31 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
     entry: QueuedRunEntry,
     codebase: StudioProjectCodebase,
     git: string,
-  ): Effect.Effect<WorktreeBase> =>
+  ): Effect.Effect<WorktreeBase, StudioCodebaseError> =>
     Effect.gen(function* () {
-      const { base, remoteDefaultBranch } = yield* worktreeBases.resolve({
+      // A queued run may start long after its folder was last checked.
+      yield* requireTrustedRepository({ git, codebase, guard: directories, scope: entry.scope });
+      const savedRemote = yield* store
+        .getCodebaseDefaultRemote(entry.scope, codebase.codebaseId)
+        .pipe(Effect.orElseSucceed(() => null));
+      const { base, remoteDefault } = yield* worktreeBases.resolve({
         git,
         repoRoot: codebase.rootPath,
         repoKey: checkoutLeaseKey(codebase),
         savedDefaultBranch: codebase.defaultBranch,
+        savedRemote,
       });
-      if (remoteDefaultBranch !== null && remoteDefaultBranch !== codebase.defaultBranch) {
+      if (
+        remoteDefault !== null &&
+        (remoteDefault.branch !== codebase.defaultBranch ||
+          // Kept even when only config says so: deleting the local branch deletes that config.
+          remoteDefault.remote !== (savedRemote ?? "origin"))
+      ) {
         yield* store
           .setCodebaseDefaultBranch(entry.scope, {
             codebaseId: codebase.codebaseId,
-            defaultBranch: remoteDefaultBranch,
+            defaultBranch: remoteDefault.branch,
+            defaultRemote: remoteDefault.remote,
           })
           .pipe(
             Effect.flatMap((saved) =>
@@ -349,8 +365,15 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       const provisioned = yield* Effect.raceFirst(
         provision.pipe(
           Effect.map((worktree) => ({ ok: true as const, worktree })),
-          Effect.catch((error: StudioWorktreeError) =>
-            Effect.succeed(failed(`worktree_${error.code}`, error.message)),
+          Effect.catch((error: StudioWorktreeError | StudioCodebaseError) =>
+            Effect.succeed(
+              failed(
+                error instanceof StudioWorktreeError
+                  ? `worktree_${error.code}`
+                  : "codebase_changed",
+                error.message,
+              ),
+            ),
           ),
         ),
         waitForCancel(isCancelled),

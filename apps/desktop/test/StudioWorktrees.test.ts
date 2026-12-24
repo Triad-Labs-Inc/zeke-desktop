@@ -613,6 +613,94 @@ describe("Studio service: worktree threads end to end", () => {
     30_000,
   );
 
+  it.effect.skipIf(gitBinary === null)(
+    "never contacts the remote of a repository put in the trusted one's place, and keeps a renamed fork's upstream",
+    () =>
+      Effect.gen(function* () {
+        const runs: Array<AdapterRunInput> = [];
+        const repo = makeGitRepo();
+        addRemoteAhead(repo, "origin");
+        const upstream = addRemoteAhead(repo, "upstream");
+        git(repo, "config", "branch.main.remote", "upstream");
+        git(upstream.bare, "branch", "-m", "main", "trunk");
+        git(upstream.bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
+        const harness = makeStudioHarness({
+          adapters: () => [recordingAdapter(runs)],
+          pickFolder: () => Effect.succeed(repo),
+        });
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          yield* studio.pickCodebaseFolder({ expectedScope: scopeA });
+          const attached = yield* studio.attachProjectCodebase({
+            projectId: null,
+            rootPath: repo,
+            trustConfirmed: true,
+          });
+          assert.isTrue(attached.ok);
+          if (!attached.ok) return;
+          const { codebaseId } = attached.data;
+          const runNewThread = (clientRequestId: string) =>
+            Effect.gen(function* () {
+              const chat = yield* studio.createChat({ codebaseId });
+              if (!chat.ok) return yield* Effect.die(chat.message);
+              const { chatId } = chat.data;
+              yield* studio.startRun({
+                chatId,
+                clientRequestId,
+                prompt: "Tidy the docs",
+                target: makeBaseTarget({ fakeScenario: "normal" }),
+              });
+              const lastRun = studio
+                .getChatPage(chatId)
+                .pipe(Effect.map((page) => (page.ok ? page.data.runs.at(-1) : undefined)));
+              yield* waitForEffect(
+                () =>
+                  lastRun.pipe(
+                    Effect.map((run) => run?.status === "completed" || run?.status === "failed"),
+                  ),
+                15_000,
+              );
+              return { chatId, run: yield* lastRun };
+            });
+
+          for (const requestId of ["req-1", "req-2"]) {
+            const { chatId, run } = yield* runNewThread(requestId);
+            assert.strictEqual(run?.status, "completed");
+            assert.strictEqual(git(runs.at(-1)!.workDir, "rev-parse", "HEAD"), upstream.latest);
+            const pr = yield* studio.getChatPrStatus({ chatId });
+            assert.isTrue(pr.ok);
+            if (pr.ok) {
+              assert.deepStrictEqual(
+                [pr.data.baseBranch, pr.data.aheadCount, pr.data.behindCount],
+                ["trunk", 0, 0],
+              );
+            }
+          }
+          assert.strictEqual(
+            (yield* store.getCodebase(scopeA, codebaseId))?.defaultBranch,
+            "trunk",
+          );
+          assert.strictEqual(yield* store.getCodebaseDefaultRemote(scopeA, codebaseId), "upstream");
+
+          // The same path now leads to another repository's Git folder.
+          const stranger = makeGitRepo("stranger");
+          const remote = makeRemoteHang(stranger, { add: true });
+          renameSync(path.join(repo, ".git"), path.join(repo, ".git-before"));
+          writeFileSync(path.join(repo, ".git"), `gitdir: ${path.join(stranger, ".git")}\n`);
+          const { run } = yield* runNewThread("req-3");
+          assert.strictEqual(run?.errorCode, "codebase_changed");
+          assert.include(run?.errorMessage ?? "", "moved since it was attached");
+          assert.lengthOf(remote.calls(), 0);
+          assert.lengthOf(runs, 2);
+
+          yield* studio.detachProjectCodebase({ codebaseId });
+          assert.isNull(yield* store.getCodebaseDefaultRemote(scopeA, codebaseId));
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    45_000,
+  );
+
   it.live.skipIf(gitBinary === null)(
     "stops promptly while fetching without holding up another thread, then saves the remote's renamed default branch",
     () =>

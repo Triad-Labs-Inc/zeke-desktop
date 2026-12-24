@@ -1,11 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
+import { isGitRefName } from "../src/main/studio/studioGitRemotes.ts";
 import { inspectStudioPrStatus, pushStudioBranch } from "../src/main/studio/studioPullRequests.ts";
 import {
   makeStudioWorktreeBases,
+  type SavedDefault,
   type StudioWorktreeBases,
 } from "../src/main/studio/studioWorktreeBase.ts";
 import {
@@ -30,13 +32,25 @@ const resolveBase = (
   repo: string,
   savedDefaultBranch: string | null = "main",
   bases: StudioWorktreeBases = makeStudioWorktreeBases(),
-) => bases.resolve({ git: gitBinary!, repoRoot: repo, repoKey: repo, savedDefaultBranch });
+  savedRemote: string | null = null,
+) =>
+  bases.resolve({
+    git: gitBinary!,
+    repoRoot: repo,
+    repoKey: repo,
+    savedDefaultBranch,
+    savedRemote,
+  });
+
+/** What the next thread resolves, once what an earlier one learned was saved. */
+const resolveNext = (repo: string, saved: SavedDefault | null) =>
+  resolveBase(repo, saved?.branch, undefined, saved?.remote);
 
 /** A thread's worktree made from what `resolveBase` answers, and its counts. */
 const startThread = (repo: string, savedDefaultBranch: string | null = "main") =>
   Effect.gen(function* () {
-    const { base, remoteDefaultBranch } = yield* resolveBase(repo, savedDefaultBranch);
-    const defaultBranch = remoteDefaultBranch ?? savedDefaultBranch;
+    const { base, remoteDefault } = yield* resolveBase(repo, savedDefaultBranch);
+    const defaultBranch = remoteDefault?.branch ?? savedDefaultBranch;
     const worktree = yield* provisionChatWorktree({
       git: gitBinary!,
       codebase: codebaseFor(repo),
@@ -57,6 +71,7 @@ const startThread = (repo: string, savedDefaultBranch: string | null = "main") =
         gh: null,
         folder: worktree.path,
         baseBranch: defaultBranch,
+        baseRemote: remoteDefault?.remote ?? null,
       }),
     });
     return { base, worktree, inspect };
@@ -146,7 +161,7 @@ describe.skipIf(gitBinary === null)("studioWorktreeBase: what a new worktree sta
       git(repo, "push", "--quiet", "origin", "my-work");
       for (const saved of ["my-work", null]) {
         const found = yield* resolveBase(repo, saved);
-        assert.strictEqual(found.remoteDefaultBranch, "main");
+        assert.strictEqual(found.remoteDefault?.branch, "main");
         assert.strictEqual(found.base.label, "the latest origin/main");
         assert.strictEqual(git(repo, "rev-parse", found.base.ref), latest);
       }
@@ -154,16 +169,160 @@ describe.skipIf(gitBinary === null)("studioWorktreeBase: what a new worktree sta
       git(bare, "branch", "-m", "main", "trunk");
       git(bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
       const renamed = yield* resolveBase(repo);
-      assert.strictEqual(renamed.remoteDefaultBranch, "trunk");
+      assert.strictEqual(renamed.remoteDefault?.branch, "trunk");
       assert.strictEqual(renamed.base.label, "the latest origin/trunk");
 
       // The remote names a branch it doesn't have, so only the saved one is left to try.
       git(bare, "symbolic-ref", "HEAD", "refs/heads/nowhere");
       const saved = yield* resolveBase(repo, "trunk");
-      assert.isNull(saved.remoteDefaultBranch);
+      assert.isNull(saved.remoteDefault);
       assert.strictEqual(saved.base.label, "the latest origin/trunk");
       const missing = yield* resolveBase(repo, "main");
       assert.strictEqual(missing.base.label, "local main, because fetching from origin failed");
+    }),
+  );
+
+  it.effect("stays on the remote that renamed its default branch, for every thread after", () =>
+    Effect.gen(function* () {
+      const repo = makeGitRepo();
+      const fork = addRemoteAhead(repo, "origin");
+      const upstream = addRemoteAhead(repo, "upstream");
+      git(repo, "config", "branch.main.remote", "upstream");
+      git(upstream.bare, "branch", "-m", "main", "trunk");
+      git(upstream.bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
+      // The fork has a `trunk` of its own, already fetched, so refs alone can't tell them apart.
+      git(repo, "push", "--quiet", "origin", "main:refs/heads/trunk");
+      git(repo, "fetch", "--quiet", "origin");
+
+      const { base, worktree, inspect } = yield* startThread(repo);
+      assert.strictEqual(base.label, "the latest upstream/trunk");
+      assert.strictEqual(git(worktree.path, "rev-parse", "HEAD"), upstream.latest);
+      const { pr } = yield* inspect;
+      assert.deepStrictEqual([pr.baseBranch, pr.aheadCount, pr.behindCount], ["trunk", 0, 0]);
+
+      const first = yield* resolveBase(repo);
+      assert.deepStrictEqual(first.remoteDefault, { branch: "trunk", remote: "upstream" });
+      const second = yield* resolveNext(repo, first.remoteDefault);
+      assert.strictEqual(second.base.label, "the latest upstream/trunk");
+      git(repo, "remote", "set-url", "upstream", `${upstream.bare}-gone`);
+      const offline = yield* resolveNext(repo, second.remoteDefault ?? first.remoteDefault);
+      assert.strictEqual(
+        offline.base.label,
+        "the last known upstream/trunk, because fetching from upstream failed",
+      );
+
+      // Config that names the new branch does move it, and so does removing the saved remote.
+      git(fork.bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
+      git(repo, "config", "branch.trunk.remote", "origin");
+      const moved = yield* resolveNext(repo, first.remoteDefault);
+      assert.strictEqual(moved.remoteDefault?.remote, "origin");
+      git(repo, "config", "--unset", "branch.trunk.remote");
+      git(repo, "remote", "remove", "upstream");
+      const removed = yield* resolveNext(repo, first.remoteDefault);
+      assert.strictEqual(removed.base.label, "the latest origin/trunk");
+    }),
+  );
+
+  it.effect("learns a new default branch only once there is a copy of it to start from", () =>
+    Effect.gen(function* () {
+      const repo = makeGitRepo();
+      const { bare, latest } = addRemoteAhead(repo);
+      git(repo, "fetch", "--quiet", "origin");
+      git(repo, "checkout", "--quiet", "-b", "my-work");
+      commitFile(repo, "mine.md", "Unrelated work");
+      git(repo, "branch", "-D", "main");
+      git(bare, "branch", "-m", "main", "trunk");
+      git(bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
+      // The remote still answers, but the branch can't be written here.
+      const blocker = path.join(repo, ".git", "refs", "remotes", "origin", "trunk.lock");
+      writeFileSync(blocker, "");
+      const failed = yield* resolveBase(repo);
+      assert.isNull(failed.remoteDefault);
+      const lastKnown = "the last known origin/main, because fetching from origin failed";
+      assert.strictEqual(failed.base.label, lastKnown);
+
+      git(repo, "remote", "set-url", "origin", `${bare}-gone`);
+      assert.strictEqual((yield* resolveNext(repo, failed.remoteDefault)).base.label, lastKnown);
+
+      rmSync(blocker);
+      git(repo, "remote", "set-url", "origin", bare);
+      const online = yield* resolveNext(repo, failed.remoteDefault);
+      assert.deepStrictEqual(online.remoteDefault, { branch: "trunk", remote: "origin" });
+      assert.strictEqual(git(repo, "rev-parse", online.base.ref), latest);
+    }),
+  );
+
+  it.effect(
+    "takes a default branch named in any alphabet, and never passes an old one off as it",
+    () =>
+      Effect.gen(function* () {
+        const repo = makeGitRepo();
+        const { bare, latest } = addRemoteAhead(repo);
+        const name = "développement/été#1";
+        git(bare, "branch", "-m", "main", name);
+        git(bare, "branch", "main", `${latest}~1`);
+        git(bare, "symbolic-ref", "HEAD", `refs/heads/${name}`);
+
+        const { base, worktree, inspect } = yield* startThread(repo);
+        assert.strictEqual(base.label, `the latest origin/${name}`);
+        assert.strictEqual(git(worktree.path, "rev-parse", "HEAD"), latest);
+        commitFile(worktree.path, "notes.md", "Add notes");
+        const { changes, pr } = yield* inspect;
+        assert.strictEqual(changes.unpushedCount, 1);
+        assert.deepStrictEqual([pr.baseBranch, pr.aheadCount, pr.behindCount], [name, 1, 0]);
+
+        git(bare, "update-ref", "refs/heads/-flag", latest);
+        git(bare, "symbolic-ref", "HEAD", "refs/heads/-flag");
+        const unusable = yield* resolveBase(repo);
+        assert.isNull(unusable.remoteDefault);
+        assert.strictEqual(unusable.base.label, "local main, because fetching from origin failed");
+      }),
+  );
+
+  it.effect("agrees with Git on which names are allowed", () =>
+    Effect.sync(() => {
+      const repo = makeGitRepo();
+      const names = [
+        "main",
+        "développement",
+        "feature/日本語",
+        "a#b",
+        "release/1.2",
+        "a{b}",
+        "a@b",
+        "été(1)",
+        "a\u00a0b",
+        "a..b",
+        "a b",
+        "a~b",
+        "a^b",
+        "a:b",
+        "a?b",
+        "a*b",
+        "a[b",
+        "a\\b",
+        "a@{b",
+        "a.",
+        "a.lock",
+        "a.lock/b",
+        "a/.b",
+        "/a",
+        "a/",
+        "a//b",
+        "a\u0001b",
+        "a\u007fb",
+        "-a",
+        "HEAD",
+      ];
+      const allowedByGit = (name: string): boolean => {
+        try {
+          git(repo, "check-ref-format", "--branch", name);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      assert.deepStrictEqual(names.filter(isGitRefName), names.filter(allowedByGit));
     }),
   );
 

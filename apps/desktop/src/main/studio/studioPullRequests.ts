@@ -14,7 +14,7 @@ import path from "node:path";
 import { resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
 import { readCurrentBranch, StudioGitError } from "./studioGitDiff.ts";
-import { defaultBranchRemote, isSafeRefName, listRemotes } from "./studioGitRemotes.ts";
+import { defaultBranchRemote, isGitRefName, listRemotes } from "./studioGitRemotes.ts";
 
 /**
  * The minimum GitHub loop for a coding thread (`Effect 4`): commit, push, open
@@ -108,7 +108,7 @@ const resolveDefaultBranch = (
   recorded: string | null,
 ): Effect.Effect<string> =>
   Effect.gen(function* () {
-    if (recorded !== null && isSafeRefName(recorded)) {
+    if (recorded !== null && isGitRefName(recorded)) {
       return recorded;
     }
     const remoteHead = yield* gitRead(git, folder, [
@@ -118,7 +118,7 @@ const resolveDefaultBranch = (
       "refs/remotes/origin/HEAD",
     ]);
     const named = firstOutputLine(remoteHead).replace(/^origin\//u, "");
-    return remoteHead.ok && isSafeRefName(named) ? named : "main";
+    return remoteHead.ok && isGitRefName(named) ? named : "main";
   });
 
 const readUpstream = (git: string, folder: string): Effect.Effect<string | null> =>
@@ -366,6 +366,8 @@ export interface PrStatusArgs {
   readonly gh: string | null;
   readonly folder: string;
   readonly baseBranch: string | null;
+  /** The remote saved with `baseBranch`, if any. */
+  readonly baseRemote?: string | null;
 }
 
 export const inspectStudioPrStatus = (
@@ -381,8 +383,13 @@ export const inspectStudioPrStatus = (
     let counts = { ahead: 0, behind: 0 };
     if (upstream !== null) {
       counts = yield* aheadBehind(git, folder, "@{upstream}");
-    } else if (isSafeRefName(baseBranch)) {
-      const remote = yield* defaultBranchRemote(git, folder, baseBranch);
+    } else if (isGitRefName(baseBranch)) {
+      const remote = yield* defaultBranchRemote({
+        git,
+        folder,
+        defaultBranch: baseBranch,
+        savedRemote: args.baseRemote ?? null,
+      });
       const remoteBase = remote !== null ? `refs/remotes/${remote}/${baseBranch}` : null;
       const compareRef =
         remoteBase !== null && (yield* refExists(git, folder, remoteBase))
@@ -421,7 +428,7 @@ export const inspectStudioPrStatus = (
       return unavailable("not_authenticated");
     }
     // A branch name that could read as a flag is never handed to `gh`.
-    const pr = isSafeRefName(branch) ? yield* viewBranchPr(gh, folder, branch) : null;
+    const pr = isGitRefName(branch) ? yield* viewBranchPr(gh, folder, branch) : null;
     return { available: true, unavailableReason: null, ...base, pr };
   });
 
@@ -439,7 +446,7 @@ const requireFeatureBranch = (
         message: "This checkout isn't on a branch. Switch to a branch, then try again.",
       });
     }
-    if (isDefaultBranchName(branch, baseBranch) || !isSafeRefName(branch)) {
+    if (isDefaultBranchName(branch, baseBranch) || !isGitRefName(branch)) {
       return yield* new StudioGitError({
         code: "default_branch",
         message: `This thread works on ${branch}. Studio only pushes and opens PRs from a feature branch, so start a worktree thread for this change.`,
@@ -620,7 +627,7 @@ export const createStudioPr = (
     }
     const baseBranch =
       args.baseBranch ?? (yield* resolveDefaultBranch(args.git, args.folder, args.defaultBranch));
-    if (!isSafeRefName(baseBranch)) {
+    if (!isGitRefName(baseBranch)) {
       return yield* new StudioGitError({
         code: "pr_failed",
         message: "That base branch name isn't one Git allows.",

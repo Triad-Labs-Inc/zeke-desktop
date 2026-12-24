@@ -339,6 +339,43 @@ describe("StudioStore schema v4: project codebases", () => {
     }),
   );
 
+  it.effect(
+    "saves a changed default branch with the remote it came from, however long its name",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const longName = `développement/${"é".repeat(600)}`;
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const project = yield* studio.createProject(scopeA, { name: "Payments" });
+            const { codebaseId } = yield* attachGit(studio, project.projectId);
+            assert.isNull(yield* studio.getCodebaseDefaultRemote(scopeA, codebaseId));
+            const saved = yield* studio.setCodebaseDefaultBranch(scopeA, {
+              codebaseId,
+              defaultBranch: longName,
+              defaultRemote: "upstream",
+            });
+            assert.strictEqual(saved.defaultBranch, longName);
+          }),
+        );
+        // Read again after a restart, and gone with the codebase.
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            yield* studio.openScope(scopeA);
+            const [codebase] = yield* studio.listCodebases(scopeA);
+            const { codebaseId } = codebase!;
+            assert.strictEqual(codebase?.defaultBranch, longName);
+            assert.strictEqual(
+              yield* studio.getCodebaseDefaultRemote(scopeA, codebaseId),
+              "upstream",
+            );
+            yield* studio.detachCodebase(scopeA, codebaseId);
+            assert.isNull(yield* studio.getCodebaseDefaultRemote(scopeA, codebaseId));
+          }),
+        );
+      }),
+  );
+
   it.effect("keeps a thread in the worktree it has, and lets one without gain a codebase", () =>
     Effect.gen(function* () {
       const root = makeTempRoot();

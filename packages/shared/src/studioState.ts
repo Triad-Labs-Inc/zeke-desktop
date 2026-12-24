@@ -515,6 +515,9 @@ export const isManagedStudioCodebaseOrigin = (
   origin: StudioCodebaseOrigin | undefined,
 ): origin is "cloned" | "created" => origin === "cloned" || origin === "created";
 
+/** Longest Git branch name Studio works with; Git itself sets no limit. */
+export const studioBranchNameMaxLength = 1_024;
+
 /** Longest worktree setup command a codebase may keep. */
 export const studioCodebaseSetupCommandMaxLength = 1_000;
 

@@ -57,6 +57,8 @@ export interface ChatWorktreeContext {
   readonly scope: StudioScope;
   readonly chat: StudioChat;
   readonly codebase: StudioProjectCodebase | undefined;
+  /** The remote the codebase's default branch was learned from, once it changed. */
+  readonly defaultRemote: string | null;
   /** Every codebase in the scope (including moved/archived ones) so existing worktrees stay discoverable. */
   readonly scopeCodebases: ReadonlyArray<StudioProjectCodebase>;
 }
@@ -150,7 +152,13 @@ export const makeStudioChatWorktree = (deps: {
       const scopeCodebases = yield* store
         .listCodebases(scope, { includeArchived: true })
         .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
-      return { scope, chat, codebase, scopeCodebases };
+      const defaultRemote =
+        codebase === undefined
+          ? null
+          : yield* store
+              .getCodebaseDefaultRemote(scope, codebase.codebaseId)
+              .pipe(Effect.orElseSucceed(() => null));
+      return { scope, chat, codebase, defaultRemote, scopeCodebases };
     });
 
   /**

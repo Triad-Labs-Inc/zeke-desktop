@@ -1,6 +1,11 @@
 import { Deferred, Effect, Fiber } from "effect";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
-import { defaultBranchRemote, isSafeRefName } from "./studioGitRemotes.ts";
+import {
+  configuredBranchRemote,
+  defaultBranchRemote,
+  isGitRefName,
+  listRemotes,
+} from "./studioGitRemotes.ts";
 
 /**
  * What a new worktree starts from (`Effect 4`): the remote's latest default
@@ -18,8 +23,17 @@ export interface WorktreeBase {
 
 export interface ResolvedWorktreeBase {
   readonly base: WorktreeBase;
-  /** The remote's own default branch; `null` when it wasn't reached or didn't say. */
-  readonly remoteDefaultBranch: string | null;
+  /**
+   * The remote's own default branch, once this repository has a copy of it to
+   * start from. `null` when the remote wasn't reached or didn't say.
+   */
+  readonly remoteDefault: SavedDefault | null;
+}
+
+/** A default branch and the remote it was learned from. */
+export interface SavedDefault {
+  readonly branch: string;
+  readonly remote: string;
 }
 
 /** A new thread waits this long for the remote, over every command together. */
@@ -29,6 +43,8 @@ const localReadTimeoutMillis = 10_000;
 interface RemoteDefault {
   /** `null` when the repository has no remote to ask. */
   readonly remote: string | null;
+  /** The remote the saved default branch belongs to; another than `remote` when the new one follows that. */
+  readonly savedBranchRemote: string | null;
   readonly remoteDefaultBranch: string | null;
   readonly fetchedBranch: string | null;
   readonly timedOut: boolean;
@@ -45,14 +61,27 @@ const fetchRemoteDefault = (args: {
   readonly git: string;
   readonly repoRoot: string;
   readonly savedDefaultBranch: string | null;
+  readonly savedRemote: string | null;
   readonly timeoutMillis: number;
 }): Effect.Effect<RemoteDefault> =>
   Effect.gen(function* () {
     const { git, repoRoot, savedDefaultBranch } = args;
-    let remote = yield* defaultBranchRemote(git, repoRoot, savedDefaultBranch);
-    if (remote === null) {
-      return { remote, remoteDefaultBranch: null, fetchedBranch: null, timedOut: false };
+    const savedBranchRemote = yield* defaultBranchRemote({
+      git,
+      folder: repoRoot,
+      defaultBranch: savedDefaultBranch,
+      savedRemote: args.savedRemote,
+    });
+    if (savedBranchRemote === null) {
+      return {
+        remote: null,
+        savedBranchRemote,
+        remoteDefaultBranch: null,
+        fetchedBranch: null,
+        timedOut: false,
+      };
     }
+    let remote = savedBranchRemote;
     const deadline = Date.now() + args.timeoutMillis;
     const askRemote = (command: ReadonlyArray<string>) =>
       runStudioGitCommand(
@@ -74,28 +103,42 @@ const fetchRemoteDefault = (args: {
     const askDefaultBranch = (from: string) =>
       askRemote(["ls-remote", "--symref", "--", from, "HEAD"]).pipe(
         Effect.map((answer) => {
-          const named = /^ref: refs\/heads\/(\S+)\s+HEAD$/u.exec(firstOutputLine(answer))?.[1];
+          const named = /^ref: refs\/heads\/(.+)\tHEAD$/u.exec(firstOutputLine(answer))?.[1];
+          const isUsable = named === undefined || isGitRefName(named);
           return {
-            ok: answer.ok,
+            // A default branch it names but Zeke can't use never passes the saved one off as the latest.
+            ok: answer.ok && isUsable,
             timedOut: answer.timedOut,
-            branch: named !== undefined && isSafeRefName(named) ? named : null,
+            branch: named !== undefined && isUsable ? named : null,
           };
         }),
       );
 
     let asked = yield* askDefaultBranch(remote);
-    if (asked.branch !== null && asked.branch !== savedDefaultBranch) {
-      // The remote was chosen by an out-of-date name; the real default branch may follow another.
-      const followed = yield* defaultBranchRemote(git, repoRoot, asked.branch);
+    let remoteDefaultBranch = asked.branch;
+    if (remoteDefaultBranch !== null && remoteDefaultBranch !== savedDefaultBranch) {
+      // Only config that names the new branch moves to another remote: a renamed one has none yet.
+      const followed = yield* configuredBranchRemote(
+        git,
+        repoRoot,
+        remoteDefaultBranch,
+        yield* listRemotes(git, repoRoot),
+      );
       if (followed !== null && followed !== remote) {
         remote = followed;
         asked = yield* askDefaultBranch(remote);
+        remoteDefaultBranch = asked.branch ?? remoteDefaultBranch;
       }
     }
-    const remoteDefaultBranch = asked.branch;
     const branch = remoteDefaultBranch ?? savedDefaultBranch;
     if (!asked.ok || branch === null) {
-      return { remote, remoteDefaultBranch, fetchedBranch: null, timedOut: asked.timedOut };
+      return {
+        remote,
+        savedBranchRemote,
+        remoteDefaultBranch,
+        fetchedBranch: null,
+        timedOut: asked.timedOut,
+      };
     }
     const fetched = yield* askRemote([
       "fetch",
@@ -112,6 +155,7 @@ const fetchRemoteDefault = (args: {
     ]);
     return {
       remote,
+      savedBranchRemote,
       remoteDefaultBranch,
       fetchedBranch: fetched.ok ? branch : null,
       timedOut: fetched.timedOut,
@@ -129,11 +173,13 @@ const refExists = (git: string, repoRoot: string, ref: string): Effect.Effect<bo
 const resolveKnownBase = (
   git: string,
   repoRoot: string,
-  remote: string | null,
-  branches: ReadonlyArray<string>,
+  candidates: ReadonlyArray<{ readonly branch: string | null; readonly remote: string | null }>,
 ): Effect.Effect<WorktreeBase> =>
   Effect.gen(function* () {
-    for (const branch of branches) {
+    for (const { branch, remote } of candidates) {
+      if (branch === null) {
+        continue;
+      }
       if (yield* refExists(git, repoRoot, `refs/heads/${branch}`)) {
         return { ref: `refs/heads/${branch}`, label: `local ${branch}` };
       }
@@ -199,33 +245,47 @@ export const makeStudioWorktreeBases = (options?: { readonly timeoutMillis?: num
     /** Names the repository, however many codebases it is attached as. */
     readonly repoKey: string;
     readonly savedDefaultBranch: string | null;
+    /** The remote saved with that name, if any. */
+    readonly savedRemote: string | null;
   }): Effect.Effect<ResolvedWorktreeBase> =>
     Effect.gen(function* () {
       const { git, repoRoot, savedDefaultBranch } = args;
-      const { remote, remoteDefaultBranch, fetchedBranch, timedOut } = yield* sharedFetch(
-        args.repoKey,
-        fetchRemoteDefault({
-          git,
-          repoRoot,
-          savedDefaultBranch,
-          timeoutMillis: options?.timeoutMillis ?? remoteTimeoutMillis,
-        }),
-      );
+      const { remote, savedBranchRemote, remoteDefaultBranch, fetchedBranch, timedOut } =
+        yield* sharedFetch(
+          args.repoKey,
+          fetchRemoteDefault({
+            git,
+            repoRoot,
+            savedDefaultBranch,
+            savedRemote: args.savedRemote,
+            timeoutMillis: options?.timeoutMillis ?? remoteTimeoutMillis,
+          }),
+        );
+      const learned =
+        remote === null || remoteDefaultBranch === null
+          ? null
+          : { branch: remoteDefaultBranch, remote };
+      // Saved before there is a copy of it, the new name would leave the next thread nothing to start from.
+      const remoteDefault =
+        learned !== null &&
+        (fetchedBranch === learned.branch ||
+          (yield* refExists(git, repoRoot, `refs/heads/${learned.branch}`)) ||
+          (yield* refExists(git, repoRoot, `refs/remotes/${learned.remote}/${learned.branch}`)))
+          ? learned
+          : null;
       if (remote !== null && fetchedBranch !== null) {
         return {
           base: {
             ref: `refs/remotes/${remote}/${fetchedBranch}`,
             label: `the latest ${remote}/${fetchedBranch}`,
           },
-          remoteDefaultBranch,
+          remoteDefault,
         };
       }
-      const known = yield* resolveKnownBase(
-        git,
-        repoRoot,
-        remote,
-        [remoteDefaultBranch, savedDefaultBranch].filter((branch) => branch !== null),
-      );
+      const known = yield* resolveKnownBase(git, repoRoot, [
+        { branch: remoteDefaultBranch, remote },
+        { branch: savedDefaultBranch, remote: savedBranchRemote },
+      ]);
       return {
         base:
           remote === null
@@ -234,7 +294,7 @@ export const makeStudioWorktreeBases = (options?: { readonly timeoutMillis?: num
                 ...known,
                 label: `${known.label}, because fetching from ${remote} ${timedOut ? "took too long" : "failed"}`,
               },
-        remoteDefaultBranch,
+        remoteDefault,
       };
     });
 

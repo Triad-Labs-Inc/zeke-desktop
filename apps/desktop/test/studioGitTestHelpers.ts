@@ -56,7 +56,7 @@ export const addRemoteAhead = (repo: string, remote = "origin") => {
 };
 
 /** Points `origin` at a server that never answers, noting each process that waits for it. */
-export const makeRemoteHang = (repo: string) => {
+export const makeRemoteHang = (repo: string, options?: { readonly add: boolean }) => {
   const parent = path.dirname(repo);
   const script = path.join(parent, "hang.sh");
   const log = path.join(parent, "hang.log");
@@ -66,7 +66,13 @@ export const makeRemoteHang = (repo: string) => {
   );
   chmodSync(script, 0o755);
   git(repo, "config", "core.sshCommand", script);
-  git(repo, "remote", "set-url", "origin", "ssh://git.example.invalid/repo.git");
+  git(
+    repo,
+    "remote",
+    options?.add === true ? "add" : "set-url",
+    "origin",
+    "ssh://git.example.invalid/repo.git",
+  );
   return {
     calls: () =>
       existsSync(log)
