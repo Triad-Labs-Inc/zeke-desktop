@@ -980,7 +980,15 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       service_tier: "fast",
     });
 
-    // Live Codex capabilities arrive later: Fast mode must remain intact.
+    // Editing Reasoning in the fallback picker before live Codex descriptors arrive must keep
+    // `service_tier: "fast"` intact AND apply the new Reasoning level once live descriptors arrive.
+    store1.getState().actions.setModelOption("reasoningEffort", "low");
+    expect(store1.getState().selectedModelOptions).toEqual({
+      service_tier: "fast",
+      reasoningEffort: "low",
+    });
+
+    // Live Codex capabilities arrive later: new Low reasoning AND preserved Fast mode both survive!
     store1.getState().actions.applyChangedEvent({
       accountId: scopeA.accountId,
       workspaceId: scopeA.workspaceId,
@@ -990,9 +998,10 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       patches: [{ kind: "capabilities_updated", capabilities: codexLiveCap }],
     });
     expect(store1.getState().selectedModelOptions).toEqual({
-      reasoning_effort: "high",
+      reasoning_effort: "low",
       service_tier: "fast",
     });
+    expect(store1.getState().selectedReasoningEffort).toBe("low");
 
     // 2. Save global sticky Fast mode for GPT-5.4 in localStorage, then open a legacy chat (no Fast)
     // while capabilities are still empty. When live Codex capabilities arrive, global Fast MUST NOT spill in.

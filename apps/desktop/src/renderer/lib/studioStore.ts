@@ -10,6 +10,7 @@ import {
   capPermissionMode,
   findOptionValueForLegacyEffort,
   sanitizeRunTargetExtraOptions,
+  studioPrimaryThinkingOptionIds,
 } from "@zeke/shared/studioState";
 import { useEffect } from "react";
 import { useStore } from "zustand";
@@ -603,22 +604,60 @@ export const createStudioStore = (
         if (matchedValue === undefined) {
           return;
         }
+        const isStaticFallbackThinkingEdit =
+          choice.driverKind === undefined && descriptor.id === "reasoningEffort";
+        const withoutStaleNativeThinking = (
+          entries: Readonly<Record<string, string>> | undefined,
+        ): Record<string, string> => {
+          const out: Record<string, string> = {};
+          if (entries === undefined) {
+            return out;
+          }
+          for (const [k, v] of Object.entries(entries)) {
+            if (
+              isStaticFallbackThinkingEdit &&
+              (studioPrimaryThinkingOptionIds as ReadonlyArray<string>).includes(k)
+            ) {
+              continue;
+            }
+            out[k] = v;
+          }
+          return out;
+        };
+        const modelKey = studioModelKey(state.selectedProvider, state.selectedModel);
+        const baseStickyModelOptions = isStaticFallbackThinkingEdit
+          ? {
+              ...state.stickyModelOptions,
+              [modelKey]: withoutStaleNativeThinking(state.stickyModelOptions[modelKey]),
+            }
+          : state.stickyModelOptions;
         const nextStickyModelOptions = updateStickyModelOption(
-          state.stickyModelOptions,
+          baseStickyModelOptions,
           state.selectedProvider,
           state.selectedModel,
           descriptor.id,
           matchedValue,
         );
+        const preservedBeforeEdit = withoutStaleNativeThinking(state.selectedModelOptions);
         const resolved = resolveEffectiveModelOptions({
           choice,
           stickyOptions: nextStickyModelOptions,
           stickyEfforts: state.stickyEfforts,
           explicitExtra: {
-            ...state.selectedModelOptions,
+            ...preservedBeforeEdit,
             [descriptor.id]: matchedValue,
           },
         });
+        // While using static fallback metadata (`driverKind === undefined`), keep
+        // untouched native fields (e.g. `service_tier: "fast"`) alongside the new
+        // edit so live capability discovery can validate them instead of resetting them.
+        const nextSelectedModelOptions =
+          choice.driverKind === undefined
+            ? (sanitizeRunTargetExtraOptions({
+                ...preservedBeforeEdit,
+                ...(resolved.extra ?? { [descriptor.id]: matchedValue }),
+              }) ?? {})
+            : (resolved.extra ?? {});
         handoffPreviewSeq += 1;
         if (state.scope !== null) {
           writeStickyModelOptions(nextStickyModelOptions, state.scope);
@@ -626,16 +665,15 @@ export const createStudioStore = (
         const classified = classifyModelChoiceOptions(choice);
         let nextStickyEfforts = state.stickyEfforts;
         if (classified.thinking?.id === descriptor.id && resolved.reasoningEffort !== undefined) {
-          const key = studioModelKey(state.selectedProvider, state.selectedModel);
-          if (state.stickyEfforts[key] !== resolved.reasoningEffort) {
-            nextStickyEfforts = { ...state.stickyEfforts, [key]: resolved.reasoningEffort };
+          if (state.stickyEfforts[modelKey] !== resolved.reasoningEffort) {
+            nextStickyEfforts = { ...state.stickyEfforts, [modelKey]: resolved.reasoningEffort };
             if (state.scope !== null) {
               writeStickyEfforts(nextStickyEfforts, state.scope);
             }
           }
         }
         set({
-          selectedModelOptions: resolved.extra ?? {},
+          selectedModelOptions: nextSelectedModelOptions,
           selectedReasoningEffort: resolved.reasoningEffort,
           stickyModelOptions: nextStickyModelOptions,
           stickyEfforts: nextStickyEfforts,
