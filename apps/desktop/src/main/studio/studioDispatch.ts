@@ -670,26 +670,27 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       const protectedRoots = directories.protectedRootsForScope(entry.scope);
-      const stagedRunInputs =
+      const stageInputs =
         inputsDir === null
+          ? null
+          : stageDisposableRunInputs({
+              managedWorkDir: inputsDir,
+              studioRoot: directories.studioRoot,
+              protectedRoots,
+              workDir: checkout.workDir,
+              ...(entry.stagedAttachmentPaths !== undefined
+                ? { requiredRelPaths: entry.stagedAttachmentPaths }
+                : {}),
+              onClaim: (dir) => {
+                runInputsDirs.set(entry.runId, dir);
+              },
+            });
+      const stagedRunInputs =
+        stageInputs === null
           ? { ok: true as const, dir: null }
           : yield* deps.withChatFileLock !== undefined
-              ? deps.withChatFileLock(
-                  entry.scope,
-                  entry.chatId,
-                  stageDisposableRunInputs({
-                    managedWorkDir: inputsDir,
-                    studioRoot: directories.studioRoot,
-                    protectedRoots,
-                    workDir: checkout.workDir,
-                  }),
-                )
-              : stageDisposableRunInputs({
-                  managedWorkDir: inputsDir,
-                  studioRoot: directories.studioRoot,
-                  protectedRoots,
-                  workDir: checkout.workDir,
-                });
+              ? deps.withChatFileLock(entry.scope, entry.chatId, stageInputs)
+              : stageInputs;
       if (!stagedRunInputs.ok) {
         pendingFallbackReceipts.delete(entry.runId);
         if (canFinalizeChat(entry)) {
@@ -703,9 +704,6 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return;
       }
       const dispatchedInputsDir = stagedRunInputs.dir;
-      if (dispatchedInputsDir !== null) {
-        runInputsDirs.set(entry.runId, dispatchedInputsDir);
-      }
 
       if (shouldAbortStartup(entry)) {
         pendingFallbackReceipts.delete(entry.runId);
@@ -916,6 +914,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       let validatedAttachments = request.attachments;
+      let stagedAttachmentPaths: ReadonlyArray<string> | undefined;
       if (request.attachments !== undefined && request.attachments.length > 0) {
         const staged = yield* validateAndStageRunAttachments({
           store,
@@ -930,7 +929,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           onStoreError,
         });
         if (!staged.ok) return staged;
-        validatedAttachments = staged.data;
+        validatedAttachments = staged.data.attachments;
+        stagedAttachmentPaths = staged.data.stagedWorkRelPaths;
       }
 
       // Provision private managed working directory automatically — zero folder prompt.
@@ -1028,6 +1028,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         target: effectiveTarget,
         requestedPermissionMode,
         attachments: validatedAttachments ?? [],
+        ...(stagedAttachmentPaths !== undefined ? { stagedAttachmentPaths } : {}),
         workDir: execution.dir.kind === "codebase" ? execution.dir.dir : workDir,
         inputsDir: execution.dir.kind === "managed" ? null : workDir,
         ...(execution.dir.kind === "worktree"

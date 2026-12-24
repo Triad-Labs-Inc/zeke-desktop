@@ -490,6 +490,11 @@ export const importAttachmentsToLibrary = (args: {
  * are strictly rejected so deleted files or raw historical snapshots cannot be
  * attached, and metadata is derived authoritatively from disk.
  */
+export interface ValidatedRunAttachments {
+  readonly attachments: ReadonlyArray<StudioAttachmentRef>;
+  readonly stagedWorkRelPaths: ReadonlyArray<string>;
+}
+
 export const validateAndStageRunAttachments = (args: {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
@@ -503,14 +508,15 @@ export const validateAndStageRunAttachments = (args: {
     effect: Effect.Effect<A, E>,
   ) => Effect.Effect<A, E>;
   readonly onStoreError?: (scope: StudioScope, error: StudioStoreError) => void;
-}): Effect.Effect<StudioAnswer<ReadonlyArray<StudioAttachmentRef>>> => {
+}): Effect.Effect<StudioAnswer<ValidatedRunAttachments>> => {
   const work = Effect.gen(function* () {
     const { store, directories, scope, chatId, attachments } = args;
     if (attachments.length === 0) {
-      return { ok: true as const, data: [] };
+      return { ok: true as const, data: { attachments: [], stagedWorkRelPaths: [] } };
     }
 
     const resolvedRefs: Array<StudioAttachmentRef> = [];
+    const stagedWorkRelPaths: Array<string> = [];
     for (const att of attachments) {
       const verifiedPath = yield* directories
         .validateAttachmentRelativePath(scope, att.relativePath)
@@ -568,7 +574,7 @@ export const validateAndStageRunAttachments = (args: {
           preferredName: file.displayName,
           ...(args.stagedTracker !== undefined ? { stagedTracker: args.stagedTracker } : {}),
         }).pipe(
-          Effect.as({ ok: true as const }),
+          Effect.map((data) => ({ ok: true as const, data })),
           Effect.catch((error) =>
             Effect.succeed({
               ok: false as const,
@@ -581,6 +587,7 @@ export const validateAndStageRunAttachments = (args: {
           return staged;
         }
 
+        stagedWorkRelPaths.push(staged.data.stagedWorkRelPath);
         resolvedRefs.push({
           fileId: file.fileId,
           name: file.displayName,
@@ -631,7 +638,7 @@ export const validateAndStageRunAttachments = (args: {
           preferredName: authoritativeName,
           ...(args.stagedTracker !== undefined ? { stagedTracker: args.stagedTracker } : {}),
         }).pipe(
-          Effect.as({ ok: true as const }),
+          Effect.map((data) => ({ ok: true as const, data })),
           Effect.catch((error) =>
             Effect.succeed({
               ok: false as const,
@@ -643,6 +650,7 @@ export const validateAndStageRunAttachments = (args: {
         if (!staged.ok) {
           return staged;
         }
+        stagedWorkRelPaths.push(staged.data.stagedWorkRelPath);
         resolvedRefs.push({
           name: authoritativeName,
           relativePath: att.relativePath,
@@ -652,7 +660,7 @@ export const validateAndStageRunAttachments = (args: {
       }
     }
 
-    return { ok: true as const, data: resolvedRefs };
+    return { ok: true as const, data: { attachments: resolvedRefs, stagedWorkRelPaths } };
   });
 
   return args.withChatFileLock !== undefined

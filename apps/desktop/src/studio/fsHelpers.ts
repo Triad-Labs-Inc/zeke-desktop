@@ -323,6 +323,8 @@ export interface CopyFileSafeAsyncOptions {
   readonly preferCoW?: boolean;
   /** Optional containment root that `dstDir` and published paths must remain inside (rejecting symlinks). */
   readonly destinationContainmentRoot?: string;
+  /** Optional abort signal checked before and during streaming copy chunks. */
+  readonly signal?: AbortSignal;
   /** Optional clone override used by tests to exercise CoW fallback deterministically. */
   readonly cowCloneFn?: (src: string, dst: string, flags: number) => Promise<void>;
 }
@@ -459,6 +461,12 @@ const stageVerifiedCopyAsync = async (
 }> => {
   const mode = options?.mode ?? 0o600;
   const maxBytes = options?.maxBytes ?? studioMaxFileBytes;
+  const throwIfAborted = (): void => {
+    if (options?.signal?.aborted) {
+      throw new Error("Copy aborted.");
+    }
+  };
+  throwIfAborted();
 
   const src = await openFileNoFollowAsync(srcPath, {
     ...(options?.sourceContainmentRoot !== undefined
@@ -524,10 +532,12 @@ const stageVerifiedCopyAsync = async (
     const buffer = Buffer.allocUnsafe(Math.min(copyChunkBytes, Math.max(1, maxBytes)));
     let totalBytes = 0;
     while (true) {
+      throwIfAborted();
       const { bytesRead } = await src.handle.read(buffer, 0, buffer.length, null);
       if (bytesRead === 0) {
         break;
       }
+      throwIfAborted();
       totalBytes += bytesRead;
       if (totalBytes > maxBytes) {
         throw new StudioFileTooLargeError({ sizeBytes: totalBytes, maxBytes });
@@ -535,6 +545,7 @@ const stageVerifiedCopyAsync = async (
       hash.update(buffer.subarray(0, bytesRead));
       await writeAllBytes(dstHandle, buffer, bytesRead);
     }
+    throwIfAborted();
 
     const sha256 = hash.digest("hex");
     if (options?.expectedSha256 !== undefined && sha256 !== options.expectedSha256) {
