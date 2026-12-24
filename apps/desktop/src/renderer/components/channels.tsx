@@ -125,13 +125,9 @@ export function ChannelLabel({
       </span>
       {!inHeading && channel.slack?.shared === true ? (
         <>
-          <span
-            aria-hidden="true"
-            data-ext-chip=""
-            className="shrink-0 rounded-[4px] border border-border bg-muted px-1 font-mono text-[9px]/[12px] font-semibold tracking-[0.04em] text-message-meta"
-          >
+          <Badge variant="external" aria-hidden="true" data-ext-chip="">
             EXT
-          </span>
+          </Badge>
           <span className="sr-only">, shared with another company</span>
         </>
       ) : null}
@@ -173,7 +169,9 @@ export function SlackSyncedMark({ slackName }: { slackName: string }) {
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<PlainButton variant="ghost" aria-label={label} className="size-5 shrink-0 p-0" />}
+        render={
+          <PlainButton variant="ghost" size="icon-xs" aria-label={label} className="shrink-0" />
+        }
       >
         <SlackMark className="size-[13px]" />
       </TooltipTrigger>
@@ -244,11 +242,11 @@ export function ChannelNameField({
           aria-describedby={invalid ? `${hintId} ${problemId}` : hintId}
         />
       </div>
-      <p id={hintId} className="text-xs/[18px] text-muted-foreground">
+      <p id={hintId} className="text-xs text-muted-foreground">
         {nameHint}
       </p>
       {invalid ? (
-        <p id={problemId} role="alert" className="text-xs/[18px] text-destructive">
+        <p id={problemId} role="alert" className="text-xs text-destructive">
           {channelNameRule}
         </p>
       ) : null}
@@ -266,8 +264,8 @@ export function HeadingIconTrigger({ label, children }: { label: string; childre
             render={
               <Button
                 variant="ghost"
-                size="icon"
-                className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                size="icon-xs"
+                className="shrink-0 text-muted-foreground"
                 aria-label={label}
               />
             }

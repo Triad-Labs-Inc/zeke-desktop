@@ -226,7 +226,7 @@ export function DocBanners({
     return (
       <div
         role="alert"
-        className="mb-6 flex flex-col gap-3 rounded-md border border-border bg-muted/50 px-4 py-3 text-[13px]/5"
+        className="mb-6 flex flex-col gap-3 rounded-md border border-border bg-muted/50 px-4 py-3 text-detail"
       >
         <p>
           {words.rescue[notice.why]} {words.rescueKept}
@@ -249,7 +249,7 @@ export function DocBanners({
     return (
       <div
         role="status"
-        className="mb-6 flex items-center gap-3 rounded-md border border-border bg-muted/50 px-4 py-3 text-[13px]/5"
+        className="mb-6 flex items-center gap-3 rounded-md border border-border bg-muted/50 px-4 py-3 text-detail"
       >
         <p className="min-w-0 flex-1">{words.sizeNear}</p>
         <Button variant="outline" onClick={() => sizeWarningDismissals.dismiss(docId)}>
@@ -265,7 +265,7 @@ export function DocBanners({
   return (
     <p
       role={notice.kind === "error" || notice.kind === "size-reached" ? "alert" : "status"}
-      className="mb-6 rounded-md border border-border bg-muted/50 px-4 py-3 text-[13px]/5"
+      className="mb-6 rounded-md border border-border bg-muted/50 px-4 py-3 text-detail"
     >
       {text}
     </p>
@@ -300,8 +300,8 @@ function SheetBanner({
         className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2 border-b border-border bg-background px-4 py-3"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-sm/5 font-semibold text-foreground">{words.rescue[notice.why]}</p>
-          <p className="text-[13px]/5 text-foreground/80">{sheetBannerWords.rescueKept}</p>
+          <p className="text-sm font-semibold text-foreground">{words.rescue[notice.why]}</p>
+          <p className="text-detail text-foreground/80">{sheetBannerWords.rescueKept}</p>
         </div>
         <div className="flex shrink-0 gap-2">
           <Button disabled={pending} onClick={onSaveCopy}>
@@ -321,9 +321,9 @@ function SheetBanner({
     return (
       <div
         role="status"
-        className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-thread-tint px-4 text-[13px]/5"
+        className="flex h-11 shrink-0 items-center gap-3 border-b border-border bg-thread-tint px-4 text-detail"
       >
-        <span className="shrink-0 rounded-full bg-mention-chip px-2 py-0.5 text-xs/4 font-semibold text-mention">
+        <span className="shrink-0 rounded-full bg-mention-chip px-2 py-0.5 text-xs font-semibold text-mention">
           {sheetBannerWords.sizeNearChip}
         </span>
         <p className="min-w-0 flex-1 truncate text-foreground/80">
@@ -333,7 +333,7 @@ function SheetBanner({
         <button
           type="button"
           onClick={onDismissSizeWarning}
-          className="shrink-0 rounded-sm text-[13px]/5 font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="shrink-0 rounded-sm text-detail font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           Dismiss
         </button>
@@ -344,7 +344,7 @@ function SheetBanner({
     return (
       <div
         role="alert"
-        className="flex shrink-0 flex-col justify-center gap-0.5 border-b border-border bg-thread-tint px-4 py-2.5 text-[13px]/5"
+        className="flex shrink-0 flex-col justify-center gap-0.5 border-b border-border bg-thread-tint px-4 py-2.5 text-detail"
       >
         <p className="font-semibold text-foreground">{words.sizeReached}</p>
         <p className="text-foreground/80">{sheetBannerWords.sizeReachedAfter}</p>
@@ -358,7 +358,7 @@ function SheetBanner({
   return (
     <p
       role={notice.kind === "error" ? "alert" : "status"}
-      className="shrink-0 border-b border-border px-4 py-2.5 text-[13px]/5 text-foreground"
+      className="shrink-0 border-b border-border px-4 py-2.5 text-detail text-foreground"
     >
       {text}
     </p>
@@ -376,10 +376,8 @@ export function DocGone({
   const words = docBannerWords(docKind);
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 py-16 text-center">
-      <h1 className="font-display text-lg/6 font-bold text-foreground">
-        {words.goneTitle[status]}
-      </h1>
-      <p className="max-w-sm text-sm/5 text-muted-foreground">{words.goneHint}</p>
+      <h1 className="text-lg font-semibold text-foreground">{words.goneTitle[status]}</h1>
+      <p className="max-w-sm text-sm text-muted-foreground">{words.goneHint}</p>
     </div>
   );
 }

@@ -229,7 +229,7 @@ export function PdfReader({
         ) : loaded.status === "failed" ? (
           <ReaderLine
             action={
-              <Button variant="secondary" size="md" onClick={tryAgain}>
+              <Button variant="secondary" size="sm" onClick={tryAgain}>
                 Try again
               </Button>
             }

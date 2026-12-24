@@ -77,8 +77,8 @@ export function SlackPeopleEmptyState({
 }) {
   const announceUnreachable = useAnnouncedLine(people?.status === "unreachable");
   const textClass = padded
-    ? "py-4 text-[13px]/[18px] text-muted-foreground"
-    : "text-[13px]/[18px] text-muted-foreground";
+    ? "py-4 text-detail text-muted-foreground"
+    : "text-detail text-muted-foreground";
 
   if (people === null || (people.status === "loading" && people.people.length === 0)) {
     return (

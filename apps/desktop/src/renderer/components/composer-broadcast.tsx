@@ -33,8 +33,8 @@ export function BroadcastNotice({
     return null;
   }
   return (
-    <div className="mx-3 mb-1.5 flex min-w-0 items-center justify-between gap-2.5 rounded-[7px] border border-mention/20 bg-thread-tint px-2.5 py-1.5">
-      <p className="min-w-0 text-xs/[18px] text-mention">
+    <div className="mx-3 mb-1.5 flex min-w-0 items-center justify-between gap-2.5 rounded-sm border border-mention/20 bg-thread-tint px-2.5 py-1.5">
+      <p className="min-w-0 text-xs text-mention">
         @channel will notify all {peopleInChannel} people in {spacedChannelName(channelName)}.
       </p>
       {canWriteHere ? (
@@ -46,7 +46,7 @@ export function BroadcastNotice({
           onClick={onUseHere}
           // Underlined on hover rather than tinted: the tint would lower the
           // text's contrast on the band in the dark theme.
-          className="h-[22px] shrink-0 rounded-[5px] px-1.5 text-[11.5px]/[14px] font-semibold text-mention underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-mention/50 focus-visible:outline-none disabled:opacity-50 disabled:hover:no-underline"
+          className="h-[22px] shrink-0 rounded-sm px-1.5 text-xs font-semibold text-mention underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-mention/50 focus-visible:outline-none disabled:opacity-50 disabled:hover:no-underline"
         >
           Use @here
         </button>

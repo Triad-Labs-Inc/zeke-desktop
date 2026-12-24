@@ -65,7 +65,7 @@ export function StudioApprovalCard({
   return (
     <section
       aria-label={`Approval: ${approval.title}`}
-      className="flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-xl border border-border bg-card p-4 text-[13px]/5"
+      className="flex min-w-0 flex-col gap-2.5 overflow-hidden rounded-xl border border-border bg-card p-4 text-detail"
     >
       <div className="flex min-w-0 items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
@@ -77,7 +77,7 @@ export function StudioApprovalCard({
             <h2 className="font-medium wrap-anywhere text-foreground">{approval.title}</h2>
             <p className="wrap-anywhere text-muted-foreground">{approval.plainSummary}</p>
             {approval.targetPath !== null ? (
-              <p className="font-mono text-[12px]/4 break-all text-muted-foreground">
+              <p className="font-mono text-xs break-all text-muted-foreground">
                 {approval.targetPath}
               </p>
             ) : null}
@@ -85,7 +85,7 @@ export function StudioApprovalCard({
         </div>
 
         {!isPending ? (
-          <span className="shrink-0 rounded-md border border-border px-2 py-0.5 text-[11px]/4 font-medium text-muted-foreground">
+          <span className="shrink-0 rounded-md border border-border px-2 py-0.5 text-xs font-medium text-muted-foreground">
             {approvalOutcomeLabel(approval)}
           </span>
         ) : null}
@@ -95,7 +95,7 @@ export function StudioApprovalCard({
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           <Button
             type="button"
-            size="md"
+            size="sm"
             disabled={submitting}
             onClick={() => {
               void decide("approved");
@@ -106,7 +106,7 @@ export function StudioApprovalCard({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={submitting}
             onClick={() => {
               void decide("denied");
@@ -119,7 +119,7 @@ export function StudioApprovalCard({
 
       {hasTechnicalDetails ? (
         <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen}>
-          <CollapsibleTrigger className="inline-flex items-center gap-1 self-start rounded-xs text-[12px]/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <CollapsibleTrigger className="inline-flex items-center gap-1 self-start rounded-xs text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
             <ChevronRightIcon
               aria-hidden="true"
               className={cn("size-3 transition-transform", detailsOpen && "rotate-90")}
@@ -127,7 +127,7 @@ export function StudioApprovalCard({
             Technical details
           </CollapsibleTrigger>
           <CollapsiblePanel>
-            <pre className="max-h-48 overflow-auto rounded-md border border-border bg-muted/40 p-2.5 font-mono text-[11px]/4 text-muted-foreground">
+            <pre className="max-h-48 overflow-auto rounded-md border border-border bg-muted/40 p-2.5 font-mono text-xs text-muted-foreground">
               {JSON.stringify(approval.technicalDetails, null, 2)}
             </pre>
           </CollapsiblePanel>
@@ -153,7 +153,7 @@ export function StudioInterruptedBanner({
   return (
     <section
       aria-label="Interrupted task recovery"
-      className="flex min-w-0 flex-wrap items-center justify-between gap-3 overflow-hidden rounded-xl border border-border bg-card px-4 py-3 text-[13px]/5"
+      className="flex min-w-0 flex-wrap items-center justify-between gap-3 overflow-hidden rounded-xl border border-border bg-card px-4 py-3 text-detail"
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5">
         <RotateCcwIcon
@@ -164,7 +164,7 @@ export function StudioInterruptedBanner({
           <p className="font-medium text-foreground">
             This task was interrupted before it finished.
           </p>
-          <p className="text-[12px]/4 wrap-anywhere text-muted-foreground">
+          <p className="text-xs wrap-anywhere text-muted-foreground">
             {run.errorMessage ??
               "Choose whether to continue from the saved session or retry the prompt."}
             {run.target.options.permissionMode !== "supervised"
@@ -177,7 +177,7 @@ export function StudioInterruptedBanner({
       <div className="flex shrink-0 items-center gap-2">
         <Button
           type="button"
-          size="md"
+          size="sm"
           disabled={busy}
           onClick={() => {
             void onRecover(run.chatId, run.runId, "continue");
@@ -188,7 +188,7 @@ export function StudioInterruptedBanner({
         <Button
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           disabled={busy}
           onClick={() => {
             void onRecover(run.chatId, run.runId, "retry");

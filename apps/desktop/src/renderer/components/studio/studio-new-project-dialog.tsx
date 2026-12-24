@@ -100,7 +100,7 @@ export function StudioNewProjectDialog({
             </div>
           </div>
           <div className="flex flex-col gap-1.5">
-            <span id={tintLabelId} className="text-[13px]/4 font-medium">
+            <span id={tintLabelId} className="text-detail font-medium">
               Colour
             </span>
             <div role="radiogroup" aria-labelledby={tintLabelId} className="flex gap-1.5">

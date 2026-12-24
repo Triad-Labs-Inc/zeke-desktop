@@ -75,7 +75,7 @@ export function OnboardingCard({
 /** A card's heading, in the display face. */
 export function OnboardingTitle({ id, children }: { id: string; children: ReactNode }) {
   return (
-    <h1 id={id} className="font-display text-xl/7 font-bold wrap-anywhere">
+    <h1 id={id} className="font-display text-xl font-bold wrap-anywhere">
       {children}
     </h1>
   );

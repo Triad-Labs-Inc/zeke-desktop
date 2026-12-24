@@ -195,7 +195,7 @@ export function ConversationLabel({
           )}
         </span>
         {more > 0 ? (
-          <span aria-hidden="true" className="shrink-0 text-xs/4 text-muted-foreground">
+          <span aria-hidden="true" className="shrink-0 text-xs text-muted-foreground">
             +{more}
           </span>
         ) : null}
@@ -308,7 +308,7 @@ export function ConversationHeading({
         {title}
       </span>
       {company === null ? null : (
-        <span className="shrink-0 truncate text-sm/5 font-normal text-muted-foreground">
+        <span className="shrink-0 truncate text-sm font-normal text-muted-foreground">
           · {company}
         </span>
       )}
@@ -344,7 +344,7 @@ export function ConversationPeopleCount({
     return (
       <span
         title={namesInWords(allNames)}
-        className="flex shrink-0 items-center gap-1.5 px-2 text-[13px]/4 text-muted-foreground [&_svg]:size-4"
+        className="flex shrink-0 items-center gap-1.5 px-2 text-detail text-muted-foreground [&_svg]:size-4"
       >
         <UsersRoundIcon aria-hidden="true" />
         {peopleCount(conversation.memberCount)}
@@ -357,8 +357,9 @@ export function ConversationPeopleCount({
         render={
           <Button
             variant="ghost"
+            size="sm"
             title={namesInWords(allNames)}
-            className="h-7 shrink-0 gap-1.5 px-2 text-[13px]/4 font-normal text-muted-foreground [&_svg]:size-4"
+            className="shrink-0 font-normal text-muted-foreground [&_svg]:size-4"
           />
         }
       >
@@ -371,26 +372,26 @@ export function ConversationPeopleCount({
         align="end"
         className="w-[280px] rounded-xl p-3"
       >
-        <p id={headingId} className="pb-2 text-xs/4 font-medium text-muted-foreground">
+        <p id={headingId} className="pb-2 text-xs font-medium text-muted-foreground">
           People in this conversation
         </p>
         <ul className="flex max-h-64 flex-col gap-1.5 overflow-y-auto">
           {conversation.conversation.people.map((person) => (
-            <li key={person.userId} className="flex items-center gap-2.5 text-sm/5">
+            <li key={person.userId} className="flex items-center gap-2.5 text-sm">
               <InitialAvatar userId={person.userId} name={person.name} size="xs" />
               <span className="min-w-0 flex-1 truncate">
                 {person.name}
                 {person.isYou ? <span className="text-muted-foreground"> (you)</span> : null}
               </span>
               {!person.isInWorkspace ? (
-                <span className="shrink-0 text-xs/4 text-muted-foreground">Left</span>
+                <span className="shrink-0 text-xs text-muted-foreground">Left</span>
               ) : null}
             </li>
           ))}
           {slackPeople.map((person) => {
             const personCompany = conversationCompanyOf([person]);
             return (
-              <li key={person.id} className="flex items-center gap-2.5 text-sm/5">
+              <li key={person.id} className="flex items-center gap-2.5 text-sm">
                 <InitialAvatar userId={person.id} name={person.name} size="xs" />
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="flex items-center gap-1.5">
@@ -398,9 +399,7 @@ export function ConversationPeopleCount({
                     <SlackTag kind="person" />
                   </span>
                   {personCompany === null ? null : (
-                    <span className="truncate text-xs/4 text-muted-foreground">
-                      {personCompany}
-                    </span>
+                    <span className="truncate text-xs text-muted-foreground">{personCompany}</span>
                   )}
                 </span>
               </li>
@@ -513,7 +512,7 @@ function PeoplePicker({
                   />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate">{person.name}</span>
-                    <span className="block truncate text-xs/[18px] text-muted-foreground">
+                    <span className="block truncate text-xs text-muted-foreground">
                       {person.email}
                     </span>
                   </span>
@@ -524,12 +523,12 @@ function PeoplePicker({
         </ul>
       )}
       {chosenNames.length === 0 ? null : (
-        <p className="text-xs/[18px] text-muted-foreground wrap-anywhere">
+        <p className="text-xs text-muted-foreground wrap-anywhere">
           Chosen: {namesInWords(chosenNames)}
         </p>
       )}
       {atLimit ? (
-        <p id={limitId} role="status" className="text-xs/[18px] text-muted-foreground">
+        <p id={limitId} role="status" className="text-xs text-muted-foreground">
           A conversation holds at most {conversationPeopleLimit} people, you included.
         </p>
       ) : null}
@@ -752,7 +751,7 @@ export function AddConversationPeopleButton({
           />
         ) : (
           <div className="flex flex-col gap-1.5">
-            <span id={historyLabelId} className="text-[13px]/4 font-medium">
+            <span id={historyLabelId} className="text-detail font-medium">
               Should they see the messages so far?
             </span>
             <RadioGroup
@@ -803,7 +802,7 @@ function HistoryOption({
       <RadioGroupItem value={value} className="mt-0.5" />
       <span className="min-w-0">
         <span className="block">{label}</span>
-        <span className="block text-xs/[18px] text-muted-foreground">{children}</span>
+        <span className="block text-xs text-muted-foreground">{children}</span>
       </span>
     </label>
   );
@@ -911,7 +910,7 @@ export function HideConversationRowButton({
               next?.focus();
             }}
             className={cn(
-              "absolute top-1/2 right-1 flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground",
+              "absolute top-1/2 right-0.5 flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground",
               "invisible group-focus-within/row:visible group-hover/row:visible",
               "bg-(--row-bg) hover:text-foreground",
               "before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-3 before:bg-linear-to-l before:from-(--row-bg) before:to-transparent",
@@ -995,13 +994,13 @@ export function CandidatesProblem({
     return null;
   }
   return (
-    <div className="flex flex-wrap items-center gap-x-2 text-[13px]/4">
+    <div className="flex flex-wrap items-center gap-x-2 text-detail">
       <p className="text-muted-foreground">
         Zeke could not load who you can message, so Message may be missing.
       </p>
       <Button
         variant="link"
-        className="h-auto p-0"
+        size="inline"
         pendingAnnouncement="Loading"
         onClick={() => loadCandidates(channels, entry)}
       >

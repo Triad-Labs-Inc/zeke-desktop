@@ -148,7 +148,7 @@ export function SpaceHome({
       <HomeFrame name={name} docs={docs}>
         {notices}
         <div className="flex flex-col items-start gap-3 py-10">
-          <p className="text-sm/5 text-muted-foreground">This Space is not available any more.</p>
+          <p className="text-sm text-muted-foreground">This Space is not available any more.</p>
           <Button variant="outline" onClick={() => docs.showSpaces({ kind: "overview" })}>
             Back to Spaces
           </Button>
@@ -172,11 +172,7 @@ export function SpaceHome({
             >
               <Faces members={home.details.members} count={home.details.memberCount} />
             </button>
-            <Button
-              variant="outline"
-              className="h-[30px] rounded-md px-3 text-sm/5 font-medium"
-              onClick={() => docs.showSpaceMembers(spaceId)}
-            >
+            <Button variant="outline" onClick={() => docs.showSpaceMembers(spaceId)}>
               Members
             </Button>
             <SpaceMenu
@@ -195,22 +191,22 @@ export function SpaceHome({
     >
       {notices}
       <header className="flex flex-col gap-2.5 pb-6 @max-[760px]:gap-1.5 group-data-[narrow]/space:gap-1.5 @max-[760px]:pb-[18px] group-data-[narrow]/space:pb-[18px]">
-        <span className="flex size-[52px] items-center justify-center rounded-[12px] bg-muted text-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+        <span className="flex size-[52px] items-center justify-center rounded-lg bg-muted text-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
         </span>
         <h1
           tabIndex={-1}
-          className="font-display text-[36px]/[44px] font-bold tracking-[-0.02em] text-foreground outline-hidden @max-[760px]:text-[30px]/[38px] group-data-[narrow]/space:text-[30px]/[38px]"
+          className="font-display text-display font-bold tracking-[-0.02em] text-foreground outline-hidden @max-[760px]:text-3xl group-data-[narrow]/space:text-3xl"
         >
           {name}
         </h1>
         {space?.description === null || space?.description === undefined ? null : (
-          <p className="text-[15px]/[22px] text-muted-foreground @max-[760px]:text-sm/[21px] group-data-[narrow]/space:text-sm/[21px]">
+          <p className="text-message text-muted-foreground @max-[760px]:text-sm group-data-[narrow]/space:text-sm">
             {space.description}
           </p>
         )}
         {space === undefined ? null : (
-          <p className="flex items-center gap-2 pt-0.5 text-[13px]/5 text-muted-foreground">
+          <p className="flex items-center gap-2 pt-0.5 text-detail text-muted-foreground">
             <RoleIcon role={space.role} />
             <span>
               {roleLine(space.role)}
@@ -223,20 +219,20 @@ export function SpaceHome({
         )}
       </header>
       {notice === null ? null : (
-        <p role="alert" className="pb-3 text-[13px]/5 text-destructive">
+        <p role="alert" className="pb-3 text-detail text-destructive">
           {notice}
         </p>
       )}
       {loadError === null ? null : (
-        <div className="flex flex-wrap items-center gap-x-2 pb-3 text-[13px]/5">
+        <div className="flex flex-wrap items-center gap-x-2 pb-3 text-detail">
           <p className="text-muted-foreground">{loadError}</p>
-          <Button variant="link" className="h-auto p-0 text-[13px]/5" onClick={tryAgain}>
+          <Button variant="link" size="inline" onClick={tryAgain}>
             Try again
           </Button>
         </div>
       )}
       {view.kind === "loading" ? (
-        <p role="status" className="border-t border-border py-6 text-sm/5 text-muted-foreground">
+        <p role="status" className="border-t border-border py-6 text-sm text-muted-foreground">
           Loading this Space…
         </p>
       ) : view.kind === "failed" ? null : view.kind === "empty" ? (
@@ -347,7 +343,7 @@ function HomeFrame({
       className="group/space @container flex min-w-0 flex-1 flex-col overflow-y-auto bg-background"
     >
       <div className="flex h-11 shrink-0 items-center justify-between gap-3 px-4 @max-[760px]:px-3.5 group-data-[narrow]/space:px-3.5">
-        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm/5">
+        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
           <DocsSidebarToggle />
           <button
             type="button"
@@ -360,7 +356,7 @@ function HomeFrame({
           <ChevronRightIcon
             aria-hidden="true"
             strokeWidth={2.4}
-            className="size-3 shrink-0 text-muted-foreground/70"
+            className="size-3 shrink-0 text-muted-foreground"
           />
           <span aria-current="page" className="truncate font-semibold text-foreground">
             {name}
@@ -396,7 +392,7 @@ function Faces({
           </span>
         ))}
       </span>
-      <span className="text-[13px]/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+      <span className="text-detail text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
         {memberCountLabel(count)}
       </span>
       <span
@@ -408,7 +404,7 @@ function Faces({
             <InitialAvatar userId={first.userId} name={first.name} size="xs" />
           </span>
         )}
-        <span className="text-xs/4 font-semibold text-muted-foreground">
+        <span className="text-xs font-semibold text-muted-foreground">
           {count}
           <span className="sr-only"> {count === 1 ? "member" : "members"}</span>
         </span>
@@ -431,7 +427,7 @@ function SortMenu({ sort, onSort }: { sort: SpaceSort; onSort: (sort: SpaceSort)
         render={
           <button
             type="button"
-            className="rounded-sm text-sm/5 whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="rounded-sm text-sm whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           />
         }
       >
@@ -466,14 +462,7 @@ function NewMenu({
 }: Creation) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            disabled={creating}
-            className="gap-1.5 rounded-md py-[5px] pr-2.5 pl-3 text-sm/5 font-semibold"
-          />
-        }
-      >
+      <DropdownMenuTrigger render={<Button disabled={creating} />}>
         New
         <ChevronDownIcon aria-hidden="true" strokeWidth={2.6} className="size-3!" />
       </DropdownMenuTrigger>
@@ -481,29 +470,29 @@ function NewMenu({
         <DropdownMenuItem label="Doc" onSelect={onNewDoc} className="gap-2.5 p-2">
           <KindTile kind="doc" />
           <span className="flex flex-col">
-            <span className="text-sm/5 font-medium text-foreground">Doc</span>
-            <span className="text-xs/4 text-muted-foreground">Writing, notes, plans</span>
+            <span className="text-sm font-medium text-foreground">Doc</span>
+            <span className="text-xs text-muted-foreground">Writing, notes, plans</span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem label="Slides" onSelect={onNewSlides} className="gap-2.5 p-2">
           <KindTile kind="slides" />
           <span className="flex flex-col">
-            <span className="text-sm/5 font-medium text-foreground">Slides</span>
-            <span className="text-xs/4 text-muted-foreground">A deck to present</span>
+            <span className="text-sm font-medium text-foreground">Slides</span>
+            <span className="text-xs text-muted-foreground">A deck to present</span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem label="Sheet" onSelect={onNewSheet} className="gap-2.5 p-2">
           <KindTile kind="sheets" />
           <span className="flex flex-col">
-            <span className="text-sm/5 font-medium text-foreground">Sheet</span>
-            <span className="text-xs/4 text-muted-foreground">Numbers, tables, charts</span>
+            <span className="text-sm font-medium text-foreground">Sheet</span>
+            <span className="text-xs text-muted-foreground">Numbers, tables, charts</span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem label="Whiteboard" onSelect={onNewWhiteboard} className="gap-2.5 p-2">
           <KindTile kind="whiteboard" />
           <span className="flex flex-col">
-            <span className="text-sm/5 font-medium text-foreground">Whiteboard</span>
-            <span className="text-xs/4 text-muted-foreground">Loose ideas, sketches</span>
+            <span className="text-sm font-medium text-foreground">Whiteboard</span>
+            <span className="text-xs text-muted-foreground">Loose ideas, sketches</span>
           </span>
         </DropdownMenuItem>
         <DropdownMenuSeparator className="my-1" />
@@ -519,7 +508,7 @@ function NewMenu({
               className="size-3.5 text-muted-foreground"
             />
           </span>
-          <span className="text-sm/5 font-medium text-foreground">Move a document here…</span>
+          <span className="text-sm font-medium text-foreground">Move a document here…</span>
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
@@ -541,7 +530,7 @@ function EmptySpace({
 }: Creation & { canCreate: boolean }) {
   return (
     <div className="flex flex-col gap-4 border-t border-border pt-8">
-      <h2 className="text-[15px]/[22px] font-medium text-foreground">
+      <h2 className="text-message font-medium text-foreground">
         {canCreate ? "Nothing here yet. Start with one of these." : "Nothing here yet."}
       </h2>
       {canCreate ? (
@@ -553,8 +542,8 @@ function EmptySpace({
             className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
             <KindTile kind="doc" size="card" />
-            <span className="text-sm/5 font-semibold text-foreground">New doc</span>
-            <span className="text-[13px]/[19px] text-muted-foreground">
+            <span className="text-sm font-semibold text-foreground">New doc</span>
+            <span className="text-detail text-muted-foreground">
               Write notes or a plan together.
             </span>
           </button>
@@ -565,10 +554,8 @@ function EmptySpace({
             className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
             <KindTile kind="slides" size="card" />
-            <span className="text-sm/5 font-semibold text-foreground">New slides</span>
-            <span className="text-[13px]/[19px] text-muted-foreground">
-              Build a deck to present.
-            </span>
+            <span className="text-sm font-semibold text-foreground">New slides</span>
+            <span className="text-detail text-muted-foreground">Build a deck to present.</span>
           </button>
           <button
             type="button"
@@ -577,8 +564,8 @@ function EmptySpace({
             className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
             <KindTile kind="sheets" size="card" />
-            <span className="text-sm/5 font-semibold text-foreground">New sheet</span>
-            <span className="text-[13px]/[19px] text-muted-foreground">
+            <span className="text-sm font-semibold text-foreground">New sheet</span>
+            <span className="text-detail text-muted-foreground">
               Track numbers and make charts.
             </span>
           </button>
@@ -589,10 +576,8 @@ function EmptySpace({
             className="flex flex-col items-start gap-2.5 rounded-lg border border-border p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
           >
             <KindTile kind="whiteboard" size="card" />
-            <span className="text-sm/5 font-semibold text-foreground">New whiteboard</span>
-            <span className="text-[13px]/[19px] text-muted-foreground">
-              Think out loud together.
-            </span>
+            <span className="text-sm font-semibold text-foreground">New whiteboard</span>
+            <span className="text-detail text-muted-foreground">Think out loud together.</span>
           </button>
         </div>
       ) : null}
@@ -600,7 +585,7 @@ function EmptySpace({
         <button
           type="button"
           onClick={onMoveHere}
-          className="flex items-center gap-1.5 self-start rounded-sm text-sm/5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex items-center gap-1.5 self-start rounded-sm text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ArrowRightIcon aria-hidden="true" strokeWidth={2.2} className="size-3.5" />
           Or move a document you already have into this Space
@@ -645,7 +630,7 @@ function DocRows({
     <div className="flex flex-col">
       <div
         aria-hidden="true"
-        className="flex h-9 items-center border-b border-border text-[13px]/[18px] text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden"
+        className="flex h-9 items-center border-b border-border text-detail text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden"
       >
         <span className="flex-1 pl-2">Name</span>
         <span className="w-[110px] shrink-0">Kind</span>
@@ -653,7 +638,7 @@ function DocRows({
         <span className="w-[110px] shrink-0">Edited</span>
       </div>
       {rows.length === 0 ? (
-        <p className="py-6 text-sm/5 text-muted-foreground">{emptyLine}</p>
+        <p className="py-6 text-sm text-muted-foreground">{emptyLine}</p>
       ) : (
         <ul ref={list} aria-label="Documents" onKeyDown={onKeyDown} className="flex flex-col">
           {rows.map((doc) => (
@@ -715,12 +700,12 @@ function DocListRow({
       >
         <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
           <KindTile kind={kind} />
-          <span className="truncate text-sm/5 font-medium text-foreground">
+          <span className="truncate text-sm font-medium text-foreground">
             {docTitleOf(doc.title)}
           </span>
           <HereNowBadge count={hereNow} size="home" />
         </span>
-        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+        <span className="w-[110px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           {kindLabel(kind)}
         </span>
         <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
@@ -729,11 +714,11 @@ function DocListRow({
               <span aria-hidden="true" className="contents">
                 <InitialAvatar userId={editor.userId} name={editor.name} size="xs" />
               </span>
-              <span className="truncate text-sm/5 text-foreground">{editorName}</span>
+              <span className="truncate text-sm text-foreground">{editorName}</span>
             </>
           )}
         </span>
-        <span className="w-[110px] shrink-0 text-sm/5 text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
+        <span className="w-[110px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           {when}
         </span>
         {/* The narrow window's two lines (F31b): the kind tile keeps its icon at full size. */}
@@ -744,12 +729,12 @@ function DocListRow({
           <KindTile kind={kind} size="narrow" />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="flex min-w-0 items-center gap-2.5">
-              <span className="truncate text-sm/5 font-medium text-foreground">
+              <span className="truncate text-sm font-medium text-foreground">
                 {docTitleOf(doc.title)}
               </span>
               <HereNowBadge count={hereNow} size="home" />
             </span>
-            <span className="truncate text-xs/4 text-muted-foreground">
+            <span className="truncate text-xs text-muted-foreground">
               {[kindLabel(kind), editorName, when]
                 .filter((part) => part !== null && part !== "")
                 .join(" · ")}

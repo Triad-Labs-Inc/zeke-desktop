@@ -209,15 +209,15 @@ function OpenWhiteboardPage({
       <div className="px-4 pt-2 empty:hidden">
         {notices}
         {pictureProblem === null ? null : (
-          <div className="flex items-center gap-3 pb-2 text-[13px]/5">
+          <div className="flex items-center gap-3 pb-2 text-detail">
             <Notice text={pictureProblem} />
-            <Button variant="ghost" size="md" onClick={() => setPictureProblem(null)}>
+            <Button variant="ghost" size="sm" onClick={() => setPictureProblem(null)}>
               Dismiss
             </Button>
           </div>
         )}
         {said === null ? null : (
-          <div className="flex items-center gap-3 pb-2 text-[13px]/5">
+          <div className="flex items-center gap-3 pb-2 text-detail">
             {said.kind === "problem" ? (
               <Notice text={said.text} />
             ) : (
@@ -226,7 +226,7 @@ function OpenWhiteboardPage({
               </p>
             )}
             {said.kind === "working" ? null : (
-              <Button variant="ghost" size="md" onClick={() => setSaid(null)}>
+              <Button variant="ghost" size="sm" onClick={() => setSaid(null)}>
                 Dismiss
               </Button>
             )}
@@ -534,7 +534,7 @@ function WhiteboardLoading({ title }: { title: string }) {
       aria-label={`Opening ${title}…`}
       className="flex min-h-0 flex-1 items-center justify-center"
     >
-      <p className="text-[13px]/[18px] text-muted-foreground">Opening {title}…</p>
+      <p className="text-detail text-muted-foreground">Opening {title}…</p>
     </div>
   );
 }

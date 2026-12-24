@@ -22,7 +22,7 @@ export function FailureLine({
 }) {
   return (
     <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1", className)}>
-      <p role={announce ? "alert" : undefined} className="text-[13px]/[18px] text-destructive">
+      <p role={announce ? "alert" : undefined} className="text-detail text-destructive">
         {text}
       </p>
       {onTryAgain === undefined ? null : (

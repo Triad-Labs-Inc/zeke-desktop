@@ -54,7 +54,7 @@ export function SlackSyncLine({
         ref={doneRef}
         role="status"
         tabIndex={-1}
-        className="pt-0.5 text-xs/[18px] text-muted-foreground outline-none"
+        className="pt-0.5 text-xs text-muted-foreground outline-none"
       >
         {doneText}
       </p>
@@ -67,10 +67,10 @@ export function SlackSyncLine({
     <div className="pt-0.5">
       <div
         data-slack-line={state.kind}
-        className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-[7px] border border-destructive/20 bg-pill-danger px-2.5 py-1"
+        className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-sm border border-destructive/20 bg-pill-danger px-2.5 py-1"
       >
         <StatusDot variant="attention" />
-        <p id={reasonId} className="min-w-0 text-xs/[18px] text-pill-danger-foreground">
+        <p id={reasonId} className="min-w-0 text-xs text-pill-danger-foreground">
           <span className="font-semibold">{lead}</span>
           {retrying && state.reason === null ? null : ` ${slackNotSentSentence(state.reason)}`}
         </p>
@@ -79,7 +79,7 @@ export function SlackSyncLine({
           // (`aria-disabled`), so the focus is never dropped on the page.
           <PlainButton
             variant="outline"
-            className="px-2 py-0.5"
+            size="sm"
             aria-describedby={reasonId}
             disabled={retrying}
             onFocus={() => setFocusWasOnRetry(true)}

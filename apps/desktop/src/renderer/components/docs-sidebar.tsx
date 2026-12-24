@@ -198,7 +198,7 @@ export function DocsSidebar({
       >
         <ul aria-label={space.name} className="flex flex-col gap-px pt-px">
           {inSpace.length === 0 ? (
-            <li className="flex h-7 items-center pr-2 pl-[26px] text-[13px]/5 text-muted-foreground">
+            <li className="flex h-7 items-center pr-2 pl-[26px] text-detail text-muted-foreground">
               No documents yet
             </li>
           ) : (
@@ -212,12 +212,12 @@ export function DocsSidebar({
   return (
     <>
       <div className="flex items-center gap-1 px-2">
-        <h2 className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold text-sidebar-foreground">
+        <h2 className="min-w-0 flex-1 truncate text-heading font-semibold text-sidebar-foreground">
           Docs
         </h2>
       </div>
       {docs.notice === null ? null : (
-        <div className="-mt-2 px-2 text-[13px]/4">
+        <div className="-mt-2 px-2 text-detail">
           <Notice text={docs.notice} />
         </div>
       )}
@@ -232,11 +232,11 @@ export function DocsSidebar({
           onOpenDoc={openDoc}
         />
         {failed ? (
-          <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-[13px]/4">
+          <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-detail">
             <p className="text-muted-foreground">
               {workspace.error ?? "Zeke could not load your docs."}
             </p>
-            <Button variant="link" className="h-auto p-0" onClick={docs.reload}>
+            <Button variant="link" size="inline" onClick={docs.reload}>
               Try again
             </Button>
           </div>
@@ -306,9 +306,9 @@ export function DocsSidebar({
             actions={
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-xs"
                 aria-label="Create a Space"
-                className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                className="shrink-0 text-muted-foreground"
                 onClick={() => {
                   leaveSearch();
                   docs.setCreateSpaceOpen(true);
@@ -319,9 +319,9 @@ export function DocsSidebar({
             }
           />
           {spacesFailed ? (
-            <div className="flex flex-wrap items-center gap-x-2 py-1.5 pr-2 pl-[26px] text-[13px]/4">
+            <div className="flex flex-wrap items-center gap-x-2 py-1.5 pr-2 pl-[26px] text-detail">
               <p className="text-muted-foreground">{spaceList?.error}</p>
-              <Button variant="link" className="h-auto p-0" onClick={docs.spaces.reload}>
+              <Button variant="link" size="inline" onClick={docs.spaces.reload}>
                 Try again
               </Button>
             </div>
@@ -376,7 +376,7 @@ export function DocsSidebar({
           <section aria-labelledby={unsentHeading} className="flex flex-col pt-3">
             <h3
               id={unsentHeading}
-              className="flex h-7 items-center gap-1.5 px-2.5 text-xs/4 font-semibold text-muted-foreground [&_svg]:shrink-0"
+              className="flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium text-muted-foreground [&_svg]:shrink-0"
             >
               <CloudOffIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />
               <span className="truncate">Not synced</span>
@@ -401,7 +401,7 @@ export function DocsSidebar({
 
 /**
  * A section's heading, 28 high: its icon and name, which open the
- * section's newest doc; bold and dark while the open doc is in it.
+ * section's newest doc; darker while the open doc is in it.
  */
 function SectionHeading({
   id,
@@ -434,7 +434,7 @@ function SectionHeading({
           onClick={onOpen}
           aria-current={selected ? "page" : undefined}
           className={cn(
-            "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2.5 text-left text-xs/4 font-semibold",
+            "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2.5 text-left text-xs font-medium",
             "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
             "[&_svg]:shrink-0",
             active ? "text-sidebar-foreground" : "text-muted-foreground",
@@ -462,9 +462,9 @@ function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }
         aria-current={current ? "page" : undefined}
         onClick={onOpen}
         className={cn(
-          "flex h-[30px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 pl-[26px] text-left text-sm/5 font-medium text-sidebar-foreground",
+          "flex h-[30px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 pl-[26px] text-left text-sm font-normal text-sidebar-foreground",
           "hover:not-aria-[current=page]:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-          "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold",
+          "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
           "[&_svg]:shrink-0 [&_svg]:text-muted-foreground aria-[current=page]:[&_svg]:text-sidebar-foreground",
         )}
       >
@@ -487,7 +487,7 @@ function NewDocButton({ pending, onCreate }: { pending: boolean; onCreate: () =>
       disabled={pending}
       onClick={onCreate}
       className={cn(
-        "flex h-8 w-full shrink-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm/5 font-medium text-sidebar-foreground",
+        "flex h-8 w-full shrink-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-normal text-sidebar-foreground",
         "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
       )}
     >
@@ -505,7 +505,7 @@ function QuietLine({ status = false, children }: { status?: boolean; children: R
   return (
     <p
       role={status ? "status" : undefined}
-      className="py-1.5 pr-2 pl-[26px] text-[13px]/5 text-muted-foreground"
+      className="py-1.5 pr-2 pl-[26px] text-detail text-muted-foreground"
     >
       {children}
     </p>

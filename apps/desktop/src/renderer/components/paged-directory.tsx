@@ -76,11 +76,11 @@ export function PagedDirectory({
         <div className="flex items-center gap-2">
           <h2
             id={headingId}
-            className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold tracking-[-0.01em] text-sidebar-foreground"
+            className="min-w-0 flex-1 truncate text-heading font-semibold text-sidebar-foreground"
           >
             {title}
           </h2>
-          <label className="flex shrink-0 items-center gap-1.5 text-[11.5px]/4 font-medium text-muted-foreground">
+          <label className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
             Unreads
             <Switch checked={unreadsOnly} onCheckedChange={(on) => void onUnreadsOnly(on)} />
           </label>
@@ -96,19 +96,14 @@ export function PagedDirectory({
         )}
       >
         {list?.status === "error" && itemCount === 0 ? (
-          <div className="flex flex-wrap items-center gap-x-2 px-2.5 py-1.5 text-[13px]/4">
+          <div className="flex flex-wrap items-center gap-x-2 px-2.5 py-1.5 text-detail">
             <p className="text-muted-foreground">{list.error}</p>
-            <Button
-              variant="link"
-              className="h-auto p-0"
-              pendingAnnouncement="Loading"
-              onClick={onRetry}
-            >
+            <Button variant="link" size="inline" pendingAnnouncement="Loading" onClick={onRetry}>
               Try again
             </Button>
           </div>
         ) : loading ? (
-          <p role="status" className="px-2.5 py-1.5 text-[13px]/4 text-muted-foreground">
+          <p role="status" className="px-2.5 py-1.5 text-detail text-muted-foreground">
             {loadingWords}
           </p>
         ) : itemCount === 0 ? (
@@ -119,7 +114,7 @@ export function PagedDirectory({
               {children}
             </ul>
             {list.error === null ? null : (
-              <p role="alert" className="mt-2 px-2.5 text-[13px]/4 text-muted-foreground">
+              <p role="alert" className="mt-2 px-2.5 text-detail text-muted-foreground">
                 {list.error}
               </p>
             )}
@@ -164,7 +159,7 @@ export function DirectoryCard({
         aria-current={current ? "page" : undefined}
         onClick={onOpen}
         className={cn(
-          "flex w-full flex-col gap-1 rounded-[9px] border border-transparent p-2.5 text-left text-sidebar-foreground",
+          "flex w-full flex-col gap-1 rounded-md border border-transparent p-2.5 text-left text-sidebar-foreground",
           "hover:not-aria-[current=page]:bg-accent aria-[current=page]:border-border aria-[current=page]:bg-sidebar-accent",
           "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         )}
@@ -192,7 +187,7 @@ export function DirectoryCardTop({
 }) {
   const at = Date.parse(timestamp);
   return (
-    <span className="flex items-center gap-1.5 text-[11.5px]/4 text-muted-foreground">
+    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
       {unread ? (
         <>
           <span
@@ -205,7 +200,7 @@ export function DirectoryCardTop({
       ) : null}
       <PlaceLabel place={place} />
       {tag === null ? null : (
-        <Badge variant="tag" className="h-4 px-1.5 text-[10.5px]/[14px]">
+        <Badge variant="tag" className="h-4 px-1.5">
           <span className="sr-only">, </span>
           {tag}
         </Badge>

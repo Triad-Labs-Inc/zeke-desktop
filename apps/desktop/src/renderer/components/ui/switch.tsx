@@ -29,7 +29,7 @@ function Switch({ className, unavailable = false, onCheckedChange, ...props }: S
       className={cn(
         "inline-flex h-[18px] w-8 shrink-0 items-center rounded-full border border-transparent transition-colors",
         "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-        "data-checked:bg-primary data-unchecked:bg-input",
+        "data-checked:bg-primary data-unchecked:bg-control-border",
         "data-disabled:cursor-not-allowed data-disabled:opacity-50",
         "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
         className,

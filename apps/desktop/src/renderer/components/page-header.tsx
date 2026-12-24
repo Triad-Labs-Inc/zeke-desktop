@@ -18,12 +18,12 @@ export function PageHeader({
   return (
     <header className="flex h-12 shrink-0 items-center gap-3 border-b px-6">
       {heading ?? (
-        <h1 title={title} className="truncate font-display text-base/5 font-bold">
+        <h1 title={title} className="truncate text-base font-semibold">
           {title}
         </h1>
       )}
       {meta === undefined ? null : (
-        <p className="min-w-0 truncate font-mono text-[11px]/4 text-muted-foreground">{meta}</p>
+        <p className="min-w-0 truncate tabular-nums text-xs text-muted-foreground">{meta}</p>
       )}
       {action}
     </header>

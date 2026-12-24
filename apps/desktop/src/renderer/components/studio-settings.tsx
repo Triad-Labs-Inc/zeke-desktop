@@ -193,7 +193,7 @@ export function StudioSettings() {
                 <Button
                   type="button"
                   variant="outline"
-                  size="md"
+                  size="sm"
                   aria-labelledby={titlesTitleId}
                   aria-describedby={titlesDescriptionId}
                   className="max-w-64 justify-between gap-2"
@@ -219,7 +219,7 @@ export function StudioSettings() {
                   <span className="min-w-0 flex-1 truncate">
                     {modelLabelOf(choice, capabilities)}
                   </span>
-                  <span className="shrink-0 text-[11px]/4 text-muted-foreground">
+                  <span className="shrink-0 text-xs text-muted-foreground">
                     {studioProviderLabels[choice.provider]}
                   </span>
                   {sameChoice(chosen, choice) ? (
@@ -228,7 +228,7 @@ export function StudioSettings() {
                 </DropdownMenuItem>
               ))}
               {choices.length === 0 ? (
-                <p className="px-2 py-1.5 text-[12px]/4 text-muted-foreground">
+                <p className="px-2 py-1.5 text-xs text-muted-foreground">
                   Connect Claude in AI Accounts to title its threads with a model.
                 </p>
               ) : null}
@@ -271,12 +271,12 @@ export function StudioSettings() {
         aria-label="Codebases and storage"
         className="ph-no-capture gap-0 divide-y py-0"
       >
-        <div className="flex flex-col gap-3 px-4 py-3.5">
+        <div className="flex flex-col gap-3 py-4">
           <div className="flex flex-col gap-0.5">
-            <h3 id={storageTitleId} className="text-[13px]/5 font-semibold text-foreground">
+            <h3 id={storageTitleId} className="text-sm font-medium">
               Codebases &amp; storage
             </h3>
-            <p id={storageDescriptionId} className="text-[12px]/4 text-muted-foreground">
+            <p id={storageDescriptionId} className="text-detail text-muted-foreground">
               Where Studio puts newly cloned repositories and agent-created projects. Changing this
               applies to new clones and projects only; existing codebases stay where they are.
             </p>
@@ -288,23 +288,23 @@ export function StudioSettings() {
             onValueChange={handleStorageModeChange}
             className="flex flex-col gap-2"
           >
-            <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-[13px]/5">
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-detail">
               <RadioGroupItem value="studio" className="mt-0.5" />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="font-medium text-foreground">Inside Studio (default)</span>
-                <span className="text-[12px]/4 text-muted-foreground">
+                <span className="text-xs text-muted-foreground">
                   Keeps cloned and created projects tucked inside Studio&rsquo;s own managed folder.
                 </span>
               </span>
             </label>
-            <div className="flex items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-[13px]/5">
+            <div className="flex items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-detail">
               <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
                 <RadioGroupItem value="custom" className="mt-0.5" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="font-medium text-foreground">Custom folder</span>
                   <span
                     title={customRootPath ?? undefined}
-                    className="truncate font-mono text-[11.5px]/4 text-muted-foreground"
+                    className="truncate font-mono text-xs text-muted-foreground"
                   >
                     {customRootPath ?? "Choose a folder on this computer for new repos"}
                   </span>
@@ -313,12 +313,12 @@ export function StudioSettings() {
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={busyAction || pickingFolder}
                 onClick={() => {
                   void chooseCustomFolder();
                 }}
-                className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px]/4"
+                className="shrink-0"
               >
                 <FolderIcon aria-hidden="true" className="size-3.5" />
                 {customRootPath !== null ? "Change…" : "Choose folder…"}
@@ -326,7 +326,7 @@ export function StudioSettings() {
             </div>
           </RadioGroup>
           {storageError !== null ? (
-            <p role="alert" className="text-[12px]/4 text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {storageError}
             </p>
           ) : null}
@@ -376,7 +376,7 @@ export function StudioSettings() {
             aria-labelledby={usageTitleId}
             aria-describedby={usageDescriptionId}
             data-managed-storage-summary=""
-            className="text-[12.5px]/5 text-muted-foreground"
+            className="text-detail text-muted-foreground"
           >
             {managedSummary}
           </span>

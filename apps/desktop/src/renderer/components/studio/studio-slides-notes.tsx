@@ -69,17 +69,17 @@ export const StudioSlidesNotes = memo(function StudioSlidesNotes({
         />
       ) : null}
       <div className="flex items-center justify-between">
-        <span id={labelId} className="text-[12px]/4 font-semibold text-muted-foreground">
+        <span id={labelId} className="text-xs font-semibold text-muted-foreground">
           Speaker notes · slide {slideNumber}
         </span>
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="icon-sm"
           aria-expanded={open}
           aria-label={open ? "Hide speaker notes" : "Show speaker notes"}
           onClick={() => (onFold === undefined ? setOpen((prev) => !prev) : onFold())}
-          className="size-6 p-0 text-muted-foreground [&_svg]:size-3"
+          className="text-muted-foreground [&_svg]:size-3"
         >
           {open ? <ChevronDownIcon aria-hidden="true" /> : <ChevronUpIcon aria-hidden="true" />}
         </Button>
@@ -93,7 +93,7 @@ export const StudioSlidesNotes = memo(function StudioSlidesNotes({
           placeholder={canEdit ? "Add speaker notes" : "No speaker notes for this slide."}
           onChange={(event) => onChange(event.target.value)}
           className={cn(
-            "min-h-0 flex-1 resize-none bg-transparent text-[14px]/[21px] text-foreground/85 outline-none placeholder:text-muted-foreground",
+            "min-h-0 flex-1 resize-none bg-transparent text-sm text-foreground/85 outline-none placeholder:text-muted-foreground",
           )}
         />
       ) : null}

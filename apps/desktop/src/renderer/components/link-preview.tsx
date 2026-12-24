@@ -182,17 +182,17 @@ function LoadingCard() {
       aria-hidden="true"
       className={cn(
         cardWidthClass,
-        "flex flex-col gap-2.5 rounded-[10px] border bg-sidebar px-3.5 pt-3.5 pb-4",
+        "flex flex-col gap-2.5 rounded-lg border bg-sidebar px-3.5 pt-3.5 pb-4",
       )}
     >
       <div className="flex items-center gap-2">
         <span className="size-4 rounded-[4px] bg-muted" />
-        <span className="h-2.5 w-21 rounded-[5px] bg-muted" />
+        <span className="h-2.5 w-21 rounded-sm bg-muted" />
       </div>
-      <span className="h-3 w-full max-w-60 rounded-[6px] bg-border" />
+      <span className="h-3 w-full max-w-60 rounded-sm bg-border" />
       <div className="flex flex-col gap-2">
-        <span className="h-2.5 w-full max-w-98 rounded-[5px] bg-muted" />
-        <span className="h-2.5 w-full max-w-75 rounded-[5px] bg-muted" />
+        <span className="h-2.5 w-full max-w-98 rounded-sm bg-muted" />
+        <span className="h-2.5 w-full max-w-75 rounded-sm bg-muted" />
       </div>
     </div>
   );
@@ -268,7 +268,7 @@ function PreviewCard({
   };
   const slackFooter =
     preview.source === "slack" ? (
-      <p className="flex items-center gap-1.5 pt-1 text-xs/4 text-muted-foreground">
+      <p className="flex items-center gap-1.5 pt-1 text-xs text-muted-foreground">
         <SlackMark className="size-[13px]" />
         Preview from Slack
       </p>
@@ -279,7 +279,7 @@ function PreviewCard({
       {preview.title === undefined ? null : (
         <p
           aria-hidden="true"
-          className="line-clamp-2 text-[15px]/[22px] font-semibold wrap-anywhere text-foreground decoration-1 group-hover/card:underline group-has-[[data-card-open]:focus-visible]/card:underline"
+          className="line-clamp-2 text-message font-semibold wrap-anywhere text-foreground decoration-1 group-hover/card:underline group-has-[[data-card-open]:focus-visible]/card:underline"
         >
           {preview.title}
         </p>
@@ -289,7 +289,7 @@ function PreviewCard({
         <p
           id={descriptionId}
           aria-hidden="true"
-          className="line-clamp-2 text-sm/5 wrap-anywhere text-muted-foreground"
+          className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground"
         >
           {preview.description}
         </p>
@@ -303,7 +303,7 @@ function PreviewCard({
       data-layout={image ? layout : "compact"}
       className={cn(
         cardWidthClass,
-        "group/card relative isolate rounded-[10px] border bg-sidebar",
+        "group/card relative isolate rounded-lg border bg-sidebar",
         "hover:border-border-strong hover:bg-background motion-safe:transition-colors",
         "has-[[data-card-open]:focus-visible]:border-border-strong has-[[data-card-open]:focus-visible]:bg-background has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-ring",
         thumbnail ? "py-3 pr-3 pl-3.5" : "px-3.5 pt-3 pb-3.5",
@@ -315,7 +315,7 @@ function PreviewCard({
         aria-label={previewCardName(preview)}
         aria-describedby={preview.description === undefined ? undefined : descriptionId}
         onClick={() => onOpenLink(preview.url)}
-        className="absolute inset-0 z-0 rounded-[10px] outline-none"
+        className="absolute inset-0 z-0 rounded-lg outline-none"
       />
       {/* Above the button for the eye, not for the pointer: a press anywhere opens the link. */}
       <div
@@ -351,7 +351,7 @@ function PreviewCard({
           <XIcon aria-hidden="true" className="size-3" strokeWidth={2.5} />
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute right-0 bottom-full mb-1.5 hidden w-max rounded-sm bg-foreground px-2 py-1 text-xs/4 text-background group-hover/remove:block group-focus-visible/remove:block"
+            className="pointer-events-none absolute right-0 bottom-full mb-1.5 hidden w-max rounded-sm bg-foreground px-2 py-1 text-xs text-background group-hover/remove:block group-focus-visible/remove:block"
           >
             Remove preview
           </span>
@@ -385,7 +385,7 @@ function SiteRow({
         <span
           data-site-initial=""
           className={cn(
-            "flex size-4 shrink-0 items-center justify-center rounded-[4px] font-display text-[10px] leading-none font-extrabold text-foreground",
+            "flex size-4 shrink-0 items-center justify-center rounded-[4px] text-xs leading-none font-semibold text-foreground",
             avatarTint(host),
           )}
         >
@@ -408,7 +408,7 @@ function SiteRow({
           host is cut at its start, by characters (`hostCut`) and, in a
           card narrower still, by the CSS ellipsis on its left (`rtl`
           around an LTR `<bdi>`), so its end is never covered or cut. */}
-      <span data-site-label="" className="flex min-w-0 items-baseline gap-1 text-[13px]/[18px]">
+      <span data-site-label="" className="flex min-w-0 items-baseline gap-1 text-detail">
         {name === undefined ? null : (
           <>
             <span
@@ -417,7 +417,7 @@ function SiteRow({
             >
               {name}
             </span>
-            <span aria-hidden="true" className="shrink-0 text-muted-foreground/60">
+            <span aria-hidden="true" className="shrink-0 text-muted-foreground">
               ·
             </span>
           </>
@@ -426,7 +426,7 @@ function SiteRow({
           data-site-host=""
           className={cn(
             "min-w-0 overflow-hidden text-left text-ellipsis whitespace-nowrap [direction:rtl]",
-            name === undefined ? "font-medium text-muted-foreground" : "text-muted-foreground/80",
+            name === undefined ? "font-medium text-muted-foreground" : "text-muted-foreground",
           )}
         >
           <bdi dir="ltr">{hostCut(host)}</bdi>
@@ -472,7 +472,7 @@ function PreviewImage({
       )}
     >
       {failed || base === null ? (
-        <div className="flex size-full flex-col items-center justify-center gap-2 px-2 text-[13px]/[18px] text-muted-foreground">
+        <div className="flex size-full flex-col items-center justify-center gap-2 px-2 text-detail text-muted-foreground">
           <ImageOffIcon aria-hidden="true" className={cn(thumbnail ? "hidden" : "size-5")} />
           {thumbnail ? (
             <button

@@ -54,16 +54,16 @@ export function SlackMembersBulkBar({
     <div
       role="region"
       aria-label="Selected Slack members"
-      className="flex flex-col gap-2.5 rounded-[10px] border bg-sidebar/60 px-4 py-3"
+      className="flex flex-col gap-2.5 rounded-lg border bg-sidebar/60 px-4 py-3"
     >
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-end gap-x-3 gap-y-2">
-          <span className="self-center text-[13px]/[18px] font-medium tabular-nums">
+          <span className="self-center text-detail font-medium tabular-nums">
             {selectedWords(selectedCount)}
             {selectedCount >= maxEmailInvitesPerBatch ? ` (max ${maxEmailInvitesPerBatch})` : ""}
           </span>
           <div className="flex flex-col gap-1">
-            <Label htmlFor={roleId} className="text-xs/4">
+            <Label htmlFor={roleId} className="text-xs">
               Role
             </Label>
             <Select
@@ -76,9 +76,8 @@ export function SlackMembersBulkBar({
             >
               <SelectTrigger
                 id={roleId}
-                size="sm"
                 aria-label="Role for selected Slack members"
-                className="h-8 w-fit min-w-[104px] bg-background"
+                className="min-w-[104px] bg-background"
               >
                 <SelectValue placeholder="Mixed" />
               </SelectTrigger>
@@ -110,7 +109,7 @@ export function SlackMembersBulkBar({
         </div>
       </div>
       {validationError === null ? null : (
-        <p role="alert" className="text-xs/[18px] text-destructive">
+        <p role="alert" className="text-xs text-destructive">
           {validationError}
         </p>
       )}

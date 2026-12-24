@@ -121,7 +121,7 @@ export function SearchResultsBody({
             ? "No channel or conversation you can read has that name."
             : "Nobody in this workspace has that name."}
         </p>
-        <Button variant="outline" size="md" onClick={() => onRemoveFilter(plan.filter)}>
+        <Button variant="outline" size="sm" onClick={() => onRemoveFilter(plan.filter)}>
           Remove {plan.label} filter
         </Button>
       </Calm>
@@ -132,10 +132,10 @@ export function SearchResultsBody({
       <Calm title="Search did not start">
         <p role="alert">Zeke could not load the public channels to find {plan.label}.</p>
         <div className="flex flex-wrap justify-center gap-2">
-          <Button variant="outline" size="md" onClick={onRetryChannels}>
+          <Button variant="outline" size="sm" onClick={onRetryChannels}>
             Try again
           </Button>
-          <Button variant="outline" size="md" onClick={() => onRemoveFilter("in")}>
+          <Button variant="outline" size="sm" onClick={() => onRemoveFilter("in")}>
             Remove {plan.label} filter
           </Button>
         </div>
@@ -153,7 +153,7 @@ export function SearchResultsBody({
               <li key={person.userId}>
                 <Button
                   variant="outline"
-                  size="md"
+                  size="sm"
                   aria-label={
                     detail === null
                       ? `Search from ${person.name}`
@@ -165,7 +165,7 @@ export function SearchResultsBody({
                   <InitialAvatar userId={person.userId} name={person.name} size="row" />
                   <span className="min-w-0 flex-1 truncate text-foreground">{person.name}</span>
                   {detail === null ? null : (
-                    <span className="max-w-48 shrink-0 truncate text-xs/4 text-muted-foreground">
+                    <span className="max-w-48 shrink-0 truncate text-xs text-muted-foreground">
                       {detail}
                     </span>
                   )}
@@ -174,7 +174,7 @@ export function SearchResultsBody({
             );
           })}
         </ul>
-        <Button variant="ghost" size="md" onClick={() => onRemoveFilter("from")}>
+        <Button variant="ghost" size="sm" onClick={() => onRemoveFilter("from")}>
           Remove {plan.label} filter
         </Button>
       </Calm>
@@ -192,7 +192,7 @@ export function SearchResultsBody({
     return (
       <Calm title="Search did not finish">
         <p role="alert">{state.message}</p>
-        <Button variant="outline" size="md" onClick={search.retry}>
+        <Button variant="outline" size="sm" onClick={search.retry}>
           Try again
         </Button>
       </Calm>
@@ -208,7 +208,7 @@ export function SearchResultsBody({
             <Button
               key={action.label}
               variant="outline"
-              size="md"
+              size="sm"
               onClick={() => {
                 if (action.kind === "remove") onRemoveFilter(action.filter);
                 else if (action.kind === "reset-type") onResetType();
@@ -241,7 +241,7 @@ export function SearchResultsBody({
         <div className="flex justify-center pt-2">
           <Button
             variant="outline"
-            size="md"
+            size="sm"
             disabled={state.loadingMore}
             onClick={search.loadMore}
           >
@@ -250,7 +250,7 @@ export function SearchResultsBody({
         </div>
       )}
       {state.moreError === null ? null : (
-        <p role="alert" className="text-center text-xs/4 text-muted-foreground">
+        <p role="alert" className="text-center text-xs text-muted-foreground">
           {state.moreError}
         </p>
       )}
@@ -344,9 +344,9 @@ function HitCard({
 /** A centred, quiet block: a title, a line, and a way on. */
 function Calm({ title, children }: { title?: string; children: ReactNode }) {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center text-sm/5 text-muted-foreground">
+    <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center text-sm text-muted-foreground">
       {title === undefined ? null : (
-        <h2 className="text-sm/5 font-medium text-foreground">{title}</h2>
+        <h2 className="text-sm font-medium text-foreground">{title}</h2>
       )}
       <div className="flex max-w-md flex-col items-center gap-3">{children}</div>
     </div>
@@ -355,7 +355,7 @@ function Calm({ title, children }: { title?: string; children: ReactNode }) {
 
 function Code({ children }: { children: ReactNode }) {
   return (
-    <code className="rounded-[4px] border border-border bg-muted px-1 font-mono text-[11.5px]">
+    <code className="rounded-[4px] border border-border bg-muted px-1 font-mono text-xs">
       {children}
     </code>
   );

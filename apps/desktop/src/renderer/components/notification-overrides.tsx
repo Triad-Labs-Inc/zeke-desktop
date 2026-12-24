@@ -8,7 +8,7 @@ import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { activeAccountIdOf } from "../lib/workspaces.ts";
 import { ChannelMark } from "./channels.tsx";
 import { Notice } from "./notice.tsx";
-import { SettingsGroup } from "./settings-rows.tsx";
+import { SettingsCard, SettingsGroup } from "./settings-rows.tsx";
 import { Button } from "./ui/button.tsx";
 
 /** One channel or conversation with a setting of its own, as the list shows it. */
@@ -87,7 +87,7 @@ export function overridesOf(
 }
 
 /** The note under "Channel overrides" when there is no list to show. */
-const noteClass = "py-4 text-[13px]/[18px] text-muted-foreground";
+const noteClass = "py-4 text-detail text-muted-foreground";
 
 /**
  * Settings' "Channel overrides" for one account: each channel or
@@ -142,66 +142,68 @@ export function ChannelOverrides({
   return (
     <>
       <SettingsGroup label="Channel overrides" headingLevel={3} headingRef={heading}>
-        {loading ? (
-          <p className={noteClass}>Loading your channel overrides…</p>
-        ) : !active ? (
-          <p className={noteClass}>Switch to this account to see its channel overrides.</p>
-        ) : named.length === 0 && elsewhere.length === 0 ? (
-          <p className={noteClass}>All channels are using your usual notification setting.</p>
-        ) : null}
-        {!active || named.length === 0 ? null : (
-          <ul ref={list} className="flex flex-col divide-y">
-            {named.map((override, index) => (
-              <li
-                key={overrideKey(override)}
-                data-override-row=""
-                className="flex items-center gap-4 py-3"
-              >
-                <div className="min-w-0 flex-1">
-                  <p className="flex min-w-0 items-center gap-1 text-sm/5 font-medium">
-                    {override.mark === null ? null : <ChannelMark visibility={override.mark} />}
-                    <span className="truncate">{override.name}</span>
-                    {override.mark === "private" ? (
-                      <span className="sr-only">, private</span>
-                    ) : null}
-                    {workspaceCount > 1 ? (
-                      <span className="shrink-0 truncate font-normal text-muted-foreground">
-                        · {override.workspaceName}
-                      </span>
-                    ) : null}
-                  </p>
-                  <p className="text-[13px]/[18px] text-muted-foreground">
-                    {channelNotifyLabels[override.setting]}
-                  </p>
-                </div>
-                <Button
-                  variant="outline"
-                  data-override-reset=""
-                  aria-label={`Reset ${override.mark === null ? override.name : `#${override.name}`}`}
-                  onClick={() => {
-                    reset.current = { key: overrideKey(override), index };
-                    setResetTried(true);
-                    setChannelNotify(
-                      { accountId, workspaceId: override.workspaceId },
-                      override.channelId,
-                      "usual",
-                    );
-                  }}
+        <SettingsCard className="gap-0 divide-y py-0">
+          {loading ? (
+            <p className={noteClass}>Loading your channel overrides…</p>
+          ) : !active ? (
+            <p className={noteClass}>Switch to this account to see its channel overrides.</p>
+          ) : named.length === 0 && elsewhere.length === 0 ? (
+            <p className={noteClass}>All channels are using your usual notification setting.</p>
+          ) : null}
+          {!active || named.length === 0 ? null : (
+            <ul ref={list} className="flex flex-col divide-y">
+              {named.map((override, index) => (
+                <li
+                  key={overrideKey(override)}
+                  data-override-row=""
+                  className="flex items-center gap-4 py-3"
                 >
-                  Reset
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {active
-          ? elsewhere.map((other) => (
-              <p key={other.workspaceId} className="py-3 text-[13px]/[18px] text-muted-foreground">
-                {other.count} more in {other.workspaceName}. Open that workspace to see{" "}
-                {other.count === 1 ? "it" : "them"}.
-              </p>
-            ))
-          : null}
+                  <div className="min-w-0 flex-1">
+                    <p className="flex min-w-0 items-center gap-1 text-sm font-medium">
+                      {override.mark === null ? null : <ChannelMark visibility={override.mark} />}
+                      <span className="truncate">{override.name}</span>
+                      {override.mark === "private" ? (
+                        <span className="sr-only">, private</span>
+                      ) : null}
+                      {workspaceCount > 1 ? (
+                        <span className="shrink-0 truncate font-normal text-muted-foreground">
+                          · {override.workspaceName}
+                        </span>
+                      ) : null}
+                    </p>
+                    <p className="text-detail text-muted-foreground">
+                      {channelNotifyLabels[override.setting]}
+                    </p>
+                  </div>
+                  <Button
+                    variant="outline"
+                    data-override-reset=""
+                    aria-label={`Reset ${override.mark === null ? override.name : `#${override.name}`}`}
+                    onClick={() => {
+                      reset.current = { key: overrideKey(override), index };
+                      setResetTried(true);
+                      setChannelNotify(
+                        { accountId, workspaceId: override.workspaceId },
+                        override.channelId,
+                        "usual",
+                      );
+                    }}
+                  >
+                    Reset
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {active
+            ? elsewhere.map((other) => (
+                <p key={other.workspaceId} className="py-3 text-detail text-muted-foreground">
+                  {other.count} more in {other.workspaceName}. Open that workspace to see{" "}
+                  {other.count === 1 ? "it" : "them"}.
+                </p>
+              ))
+            : null}
+        </SettingsCard>
       </SettingsGroup>
       {active && resetTried ? <Notice text={channels.notice} /> : null}
     </>

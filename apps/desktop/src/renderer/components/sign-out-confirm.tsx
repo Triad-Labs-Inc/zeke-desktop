@@ -158,7 +158,7 @@ export function SignOutConfirmContent({
       </AlertDialogHeader>
       {hasStudioData ? (
         <div className="flex flex-col gap-1.5">
-          <label className="flex cursor-pointer items-center gap-2 text-[13px]/5 text-foreground">
+          <label className="flex cursor-pointer items-center gap-2 text-detail text-foreground">
             <Checkbox
               checked={deleteStudioFiles}
               onCheckedChange={(checked) => setDeleteStudioFiles(checked === true)}
@@ -169,7 +169,7 @@ export function SignOutConfirmContent({
             </span>
           </label>
           {studioError !== null ? (
-            <p role="alert" className="text-[12px]/4 text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {studioError}
             </p>
           ) : null}

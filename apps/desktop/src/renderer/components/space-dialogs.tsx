@@ -83,9 +83,9 @@ export function SpaceMenu({ docs, space }: { docs: DocsController; space: SpaceM
             <Button
               ref={afterMenu.trigger}
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               aria-label="Space options"
-              className="size-7 text-muted-foreground [&_svg]:size-[18px]"
+              className="text-muted-foreground [&_svg]:size-[18px]"
             />
           }
         >

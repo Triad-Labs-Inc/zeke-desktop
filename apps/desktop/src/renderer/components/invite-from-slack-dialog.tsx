@@ -207,16 +207,14 @@ function InviteFromSlackDialogBody({
                         }
                       />
                       <InitialAvatar userId={person.id} name={person.name} size="row" />
-                      <span className="min-w-0 truncate text-sm/5 font-medium" title={person.name}>
+                      <span className="min-w-0 truncate text-sm font-medium" title={person.name}>
                         {person.name}
                       </span>
                       {person.isGuest === true ? <Badge variant="tag">Guest</Badge> : null}
                     </div>
                     <div className="shrink-0">
                       {!hasEmail ? (
-                        <span className="text-xs/[18px] text-muted-foreground">
-                          No email in Slack
-                        </span>
+                        <span className="text-xs text-muted-foreground">No email in Slack</span>
                       ) : (
                         <SlackInviteRoleSelect
                           personName={person.name}
@@ -249,7 +247,7 @@ function InviteFromSlackDialogBody({
         ) : null}
 
         {selection.validationError === null ? null : (
-          <p role="alert" className="text-xs/[18px] text-destructive">
+          <p role="alert" className="text-xs text-destructive">
             {selection.validationError}
           </p>
         )}
@@ -261,7 +259,7 @@ function InviteFromSlackDialogBody({
 
       <DialogFooter className="sm:items-center">
         {selection.effectiveSelected.size > 0 ? (
-          <span className="text-[13px]/[18px] text-muted-foreground tabular-nums sm:mr-auto">
+          <span className="text-detail text-muted-foreground tabular-nums sm:mr-auto">
             {selection.effectiveSelected.size} selected
             {selection.atLimit ? ` (max ${maxEmailInvitesPerBatch})` : ""}
           </span>

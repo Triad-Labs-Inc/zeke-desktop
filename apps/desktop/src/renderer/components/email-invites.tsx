@@ -117,7 +117,7 @@ export function InviteByEmail({
       className="flex flex-col gap-4 rounded-lg border border-border bg-background p-5"
     >
       <div className="flex flex-col gap-1">
-        <h2 id={titleId} className="font-display text-base/5 font-bold">
+        <h2 id={titleId} className="text-base font-semibold">
           Invite by email
         </h2>
         <p className="text-muted-foreground">
@@ -154,12 +154,12 @@ export function InviteByEmail({
                 if (validationError !== null) setValidationError(null);
               }}
             />
-            <p id={hintId} className="text-xs/[18px] text-muted-foreground">
+            <p id={hintId} className="text-xs text-muted-foreground">
               Press Enter, a comma or a space after each address, or paste a list. Up to{" "}
               {maxEmailInvitesPerBatch} at a time.
             </p>
             {validationError === null ? null : (
-              <p role="alert" className="text-xs/[18px] text-destructive">
+              <p role="alert" className="text-xs text-destructive">
                 {validationError}
               </p>
             )}
@@ -167,7 +167,7 @@ export function InviteByEmail({
 
           <div className="flex flex-wrap items-end gap-3">
             <div className="flex flex-col gap-1.5">
-              <span className="text-[13px]/4 font-medium">Role</span>
+              <span className="text-detail font-medium">Role</span>
               <Select
                 value={chosen}
                 disabled={pending}
@@ -229,11 +229,11 @@ function DefaultChannels({ role }: { role: GrantableRole }) {
   return (
     <div
       data-default-channels=""
-      className="flex flex-wrap items-center gap-2 rounded-md bg-sidebar px-3.5 py-2.5 text-xs/[18px] text-muted-foreground"
+      className="flex flex-wrap items-center gap-2 rounded-md bg-sidebar px-3.5 py-2.5 text-xs text-muted-foreground"
     >
       {isAlwaysInGeneral(role) ? (
         <>
-          <Badge variant="tag" className="bg-background font-mono text-foreground">
+          <Badge variant="tag" className="bg-background tabular-nums text-foreground">
             #general
           </Badge>
           <span>Joins #general automatically and can browse public channels.</span>
@@ -258,7 +258,7 @@ function EmailInviteOutcomeSummary({
   return (
     <div
       role="status"
-      className="flex flex-col gap-1 rounded-md border border-border px-3.5 py-2.5 text-xs/[18px]"
+      className="flex flex-col gap-1 rounded-md border border-border px-3.5 py-2.5 text-xs"
     >
       {sentEmails.length > 0 ? (
         <p className="text-foreground">
@@ -301,7 +301,7 @@ function PendingEmailInvites({
     <div className="flex flex-col gap-2 border-t border-border pt-4">
       <h3 className="font-medium">Pending email invites</h3>
       {workspace.emailEnabled === true && resentEmail !== null ? (
-        <p role="status" className="text-xs/[18px] text-muted-foreground">
+        <p role="status" className="text-xs text-muted-foreground">
           Sent a fresh invite to {resentEmail}. The previous link no longer works.
         </p>
       ) : null}
@@ -364,7 +364,7 @@ function PendingEmailInviteRow({
             {roleName[invite.role]}
           </Badge>
         </p>
-        <p className="text-xs/[18px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {inviteSummaryLine(invite)}
           {invite.createdByName === null
             ? " · Sent by someone no longer here"

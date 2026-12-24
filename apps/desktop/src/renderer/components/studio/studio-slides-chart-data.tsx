@@ -261,23 +261,23 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
       aria-label="Chart data"
       onKeyDown={onKeyDown}
       onPaste={onPaste}
-      className="flex max-h-[min(480px,calc(100%-24px))] w-[276px] flex-col rounded-[8px] border border-border bg-background text-[12px]/4 shadow-[0_12px_32px_rgb(55_53_47/0.16)] dark:shadow-[0_12px_32px_rgb(0_0_0/0.45)]"
+      className="flex max-h-[min(480px,calc(100%-24px))] w-[276px] flex-col rounded-md border border-border bg-background text-xs shadow-[0_12px_32px_rgb(55_53_47/0.16)] dark:shadow-[0_12px_32px_rgb(0_0_0/0.45)]"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-border py-1.5 pl-3 pr-1.5">
-        <h3 className="text-[13px]/[18px] font-semibold text-foreground">Chart data</h3>
+        <h3 className="text-detail font-semibold text-foreground">Chart data</h3>
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="icon-sm"
           aria-label="Close chart data"
           onClick={onClose}
-          className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+          className="text-muted-foreground [&_svg]:size-3.5"
         >
           <XIcon aria-hidden="true" />
         </Button>
       </div>
       <div className="min-h-0 overflow-auto">
-        <table className="w-full border-collapse text-[13px]/[18px]">
+        <table className="w-full border-collapse text-detail">
           <tbody>
             {Array.from({ length: size.rows }, (_, row) => (
               <ChartDataRow
@@ -359,15 +359,12 @@ function FooterButton({
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="sm"
       disabled={disabled}
       // Pressing it keeps the chosen cell, which it acts on.
       onPointerDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className={cn(
-        "h-auto px-1 py-0.5 text-[12px]/4 font-normal",
-        destructive ? "text-destructive" : "text-muted-foreground",
-      )}
+      className={cn("px-1 font-normal", destructive ? "text-destructive" : "text-muted-foreground")}
     >
       {children}
     </Button>
@@ -506,7 +503,7 @@ function ChartDataCell({
       }}
       className={cn(
         "h-[30px] w-full min-w-0 bg-transparent px-2.5 text-foreground outline-none focus:bg-background focus:shadow-[inset_0_0_0_1.5px_var(--color-foreground)]",
-        kind === "value" ? "text-right font-mono" : null,
+        kind === "value" ? "text-right tabular-nums" : null,
         kind === "name" ? "text-right text-muted-foreground focus:text-foreground" : null,
         invalid ? "text-destructive shadow-[inset_0_0_0_1.5px_var(--color-destructive)]" : null,
       )}

@@ -96,7 +96,7 @@ function ByteBackedImage({
 
   if (url === null) {
     return (
-      <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center p-8 text-detail text-muted-foreground">
         <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
         Loading image…
       </div>
@@ -119,19 +119,18 @@ function PreviewFallbackCard({
 }) {
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-      <p className="text-[13.5px]/5 font-medium text-foreground">{title}</p>
-      <p className="max-w-sm text-[12.5px]/5 text-muted-foreground">{description}</p>
+      <p className="text-sm font-medium text-foreground">{title}</p>
+      <p className="max-w-sm text-detail text-muted-foreground">{description}</p>
       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
         {actions.onOpenExternal !== undefined ? (
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onOpenExternal?.();
             }}
-            className="gap-1.5"
           >
             <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
             Open in app
@@ -141,12 +140,11 @@ function PreviewFallbackCard({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onReveal?.();
             }}
-            className="gap-1.5"
           >
             <FolderOpenIcon aria-hidden="true" className="size-3.5" />
             Show in Finder
@@ -156,12 +154,11 @@ function PreviewFallbackCard({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onSaveCopy?.();
             }}
-            className="gap-1.5"
           >
             <DownloadIcon aria-hidden="true" className="size-3.5" />
             Save copy
@@ -400,7 +397,7 @@ export function FilePreviewShell({
       {notice !== undefined ? (
         <div
           role="status"
-          className="shrink-0 border-b border-border bg-muted/40 px-3.5 py-2 text-[12px]/4 text-muted-foreground"
+          className="shrink-0 border-b border-border bg-muted/40 px-3.5 py-2 text-xs text-muted-foreground"
         >
           {notice}
         </div>
@@ -410,11 +407,11 @@ export function FilePreviewShell({
         <div
           role="status"
           data-testid="file-preview-disclosure"
-          className="flex shrink-0 items-start justify-between gap-2 border-b border-border bg-amber-500/10 px-3.5 py-2 text-[12px]/4 text-foreground"
+          className="flex shrink-0 items-start justify-between gap-2 border-b border-border bg-amber-500/10 px-3.5 py-2 text-xs text-foreground"
         >
           <div className="min-w-0 space-y-0.5">
             <p className="font-medium text-foreground">{disclosure.title}</p>
-            <ul className="space-y-0.5 text-[11.5px]/4 text-muted-foreground">
+            <ul className="space-y-0.5 text-xs text-muted-foreground">
               {disclosure.warnings.map((warning) => (
                 <li key={warning}>{warning}</li>
               ))}
@@ -424,10 +421,10 @@ export function FilePreviewShell({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Dismiss compatibility notes"
               onClick={disclosure.onDismiss}
-              className="size-6 shrink-0 p-0 [&_svg]:size-3.5"
+              className="shrink-0 [&_svg]:size-3.5"
             >
               <XIcon aria-hidden="true" />
             </Button>
@@ -437,7 +434,7 @@ export function FilePreviewShell({
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {source.loaded.status === "loading" || source.loaded.status === "idle" ? (
-          <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center p-8 text-detail text-muted-foreground">
             <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading preview…
           </div>

@@ -155,7 +155,7 @@ export function AnchoredCommentsPanel<TAnchor>({
               className="flex flex-col gap-[10px]"
             >
               {heading === null ? null : (
-                <h3 className="px-[6px] pt-1 text-xs/4 font-semibold text-muted-foreground/80">
+                <h3 className="px-[6px] pt-1 text-xs font-semibold text-muted-foreground">
                   {heading}
                 </h3>
               )}
@@ -185,16 +185,16 @@ export function AnchoredCommentsPanel<TAnchor>({
       className="flex min-h-0 flex-1 flex-col gap-[10px] overflow-y-auto px-[10px] pb-3"
     >
       <div className="flex items-center justify-between gap-2 px-[6px] pt-3">
-        <p className="truncate text-xs/4 font-semibold text-muted-foreground/80">
+        <p className="truncate text-xs font-semibold text-muted-foreground">
           {copy.summary(mode, openCount)}
         </p>
         {copy.switchTo === null ? (
-          resolvedButton("shrink-0 text-xs/4")
+          resolvedButton("shrink-0 text-xs")
         ) : (
           <button
             type="button"
             onClick={() => onModeChange(mode === "scope" ? "all" : "scope")}
-            className="shrink-0 rounded-sm text-xs/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="shrink-0 rounded-sm text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             {copy.switchTo(mode)}
           </button>
@@ -202,15 +202,15 @@ export function AnchoredCommentsPanel<TAnchor>({
       </div>
       <Notice text={comments.error} />
       {comments.loading && comments.comments.length === 0 ? (
-        <p className="px-[6px] text-[13px]/[18px] text-muted-foreground">{copy.loading}</p>
+        <p className="px-[6px] text-detail text-muted-foreground">{copy.loading}</p>
       ) : null}
       {nothingOpen && !comments.loading && comments.error === null ? (
-        <p className="px-[6px] text-[13px]/[18px] text-muted-foreground">{copy.empty(mode)}</p>
+        <p className="px-[6px] text-detail text-muted-foreground">{copy.empty(mode)}</p>
       ) : null}
       {threads(view.currentOpen, view.allOpen)}
       {copy.switchTo === null
         ? null
-        : resolvedButton("self-start px-[6px] py-1 text-left text-[13px]/[18px]")}
+        : resolvedButton("self-start px-[6px] py-1 text-left text-detail")}
       {resolvedShown ? threads(view.currentResolved, view.allResolved) : null}
     </section>
   );
@@ -232,14 +232,14 @@ function ThreadHead({
         <span
           data-pin-number={pinNumber}
           className={cn(
-            "flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] leading-none font-bold",
+            "flex size-4 shrink-0 items-center justify-center rounded-full text-2xs leading-none font-semibold tabular-nums",
             active ? "bg-foreground text-background" : "bg-clay text-clay-foreground",
           )}
         >
           {pinNumber}
         </span>
       )}
-      <span className="truncate text-xs/4 text-muted-foreground">{label}</span>
+      <span className="truncate text-xs text-muted-foreground">{label}</span>
     </span>
   );
 }

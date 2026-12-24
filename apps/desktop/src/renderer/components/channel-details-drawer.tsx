@@ -131,11 +131,11 @@ export function ChannelDetailsDrawer({
           id={titleId}
           ref={heading}
           tabIndex={-1}
-          className="font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           Channel details
         </h2>
-        <span className="min-w-0 flex-1 truncate text-[13px]/5 text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-detail text-muted-foreground">
           #{channel.name}
         </span>
         <Tooltip>
@@ -143,7 +143,7 @@ export function ChannelDetailsDrawer({
             render={
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label="Close channel details"
                 onClick={close}
               />
@@ -172,7 +172,7 @@ export function ChannelDetailsDrawer({
                 <>
                   <span
                     aria-hidden="true"
-                    className="text-[13px]/[18px] font-normal text-muted-foreground tabular-nums"
+                    className="text-detail font-normal text-muted-foreground tabular-nums"
                   >
                     {peopleCount}
                   </span>

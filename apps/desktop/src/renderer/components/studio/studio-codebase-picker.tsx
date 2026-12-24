@@ -14,7 +14,7 @@ import { cn } from "../../lib/utils.ts";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 
 const pillClass = cn(
-  "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border border-border bg-background px-2 text-[12px]/4 text-foreground transition-colors",
+  "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs text-foreground transition-colors",
   "hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
   "disabled:pointer-events-none disabled:opacity-50",
 );
@@ -117,7 +117,7 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
           align="start"
           className="flex w-72 flex-col gap-0.5 p-1.5"
         >
-          <p className="truncate px-2 pt-1 pb-1.5 font-mono text-[10px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+          <p className="truncate px-2 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">
             Thread codebase · {project !== null ? project.name : "Personal"}
           </p>
           {codebases.map((codebase) => {
@@ -136,8 +136,8 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
                 )}
               >
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[13px]/5 text-foreground">{codebase.name}</span>
-                  <span className="truncate font-mono text-[11px]/4 text-muted-foreground">
+                  <span className="truncate text-detail text-foreground">{codebase.name}</span>
+                  <span className="truncate text-xs text-muted-foreground">
                     {codebaseDetail(codebase)}
                   </span>
                 </span>
@@ -158,10 +158,10 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
             )}
           >
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-[13px]/5 text-foreground">
+              <span className="truncate text-detail text-foreground">
                 {isPersonal ? "Personal only (no codebase)" : "Project only (no codebase)"}
               </span>
-              <span className="truncate text-[11px]/4 text-muted-foreground">
+              <span className="truncate text-xs text-muted-foreground">
                 {isPersonal
                   ? "Docs, Slides & Sheets · general thread"
                   : "Docs, Slides & Sheets · reads project repos"}
@@ -206,7 +206,7 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
                 aria-pressed={mode === target.executionMode}
                 onClick={() => choose({ codebaseId: selected.codebaseId, executionMode: mode })}
                 className={cn(
-                  "flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-[13px]/5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+                  "flex items-center gap-2 rounded-sm px-2 py-1.5 text-left text-detail hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
                   mode === target.executionMode && "bg-accent",
                 )}
               >

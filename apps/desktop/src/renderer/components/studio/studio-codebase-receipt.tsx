@@ -109,10 +109,10 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
                   <Icon className="size-4" />
                 </span>
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-[13.5px]/5 font-medium text-foreground">
+                  <span className="truncate text-sm font-medium text-foreground">
                     {codebase.name}
                   </span>
-                  <span className="truncate text-[12px]/4 text-muted-foreground">{subtitle}</span>
+                  <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
                 </span>
               </button>
               <RowMenu
@@ -206,7 +206,7 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
         })}
       </ul>
       {actionError !== null ? (
-        <p role="alert" className="text-[12px]/4 text-destructive">
+        <p role="alert" className="text-xs text-destructive">
           {actionError}
         </p>
       ) : null}

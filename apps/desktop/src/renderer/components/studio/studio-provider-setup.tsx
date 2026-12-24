@@ -305,7 +305,7 @@ export function StudioProviderSetupCard({
       aria-busy={kind === "probing" || busy || undefined}
       data-recovery-kind={kind}
       className={cn(
-        "mx-auto flex w-full flex-col gap-3 rounded-xl border border-border bg-card text-[13px]/5",
+        "mx-auto flex w-full flex-col gap-3 rounded-xl border border-border bg-card text-detail",
         compact ? "p-3" : "max-w-3xl p-4",
       )}
     >
@@ -332,12 +332,11 @@ export function StudioProviderSetupCard({
           {kind === "disconnected" ? (
             <Button
               type="button"
-              size="md"
+              size="sm"
               disabled={busy}
               onClick={() => {
                 void run("connect");
               }}
-              className="gap-1.5"
             >
               <PlugIcon aria-hidden="true" className="size-3.5" />
               Connect {name}
@@ -345,7 +344,7 @@ export function StudioProviderSetupCard({
           ) : null}
 
           {guided !== null && guided.phase === null ? (
-            <Button type="button" size="md" onClick={guided.start}>
+            <Button type="button" size="sm" onClick={guided.start}>
               {guided.startLabel}
             </Button>
           ) : null}
@@ -356,7 +355,7 @@ export function StudioProviderSetupCard({
                 <Loader2Icon aria-hidden="true" className="size-3.5 animate-spin" />
                 {guided.progressLabel}
               </span>
-              <Button type="button" variant="outline" size="md" onClick={guided.cancel}>
+              <Button type="button" variant="outline" size="sm" onClick={guided.cancel}>
                 Cancel
               </Button>
             </>
@@ -365,11 +364,10 @@ export function StudioProviderSetupCard({
           {needsInstall && guided === null ? (
             <Button
               type="button"
-              size="md"
+              size="sm"
               onClick={() => {
                 void run("open_install_url");
               }}
-              className="gap-1.5"
             >
               <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
               Open download page
@@ -379,11 +377,10 @@ export function StudioProviderSetupCard({
           {kind === "signed_out" && guided === null ? (
             <Button
               type="button"
-              size="md"
+              size="sm"
               onClick={() => {
                 void run("copy_login");
               }}
-              className="gap-1.5"
             >
               {copiedAction === "copy_login" ? (
                 <CheckIcon aria-hidden="true" className="size-3.5" />
@@ -402,12 +399,11 @@ export function StudioProviderSetupCard({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               disabled={busy}
               onClick={() => {
                 void run("recheck");
               }}
-              className="gap-1.5"
             >
               <RefreshCwIcon
                 aria-hidden="true"
@@ -432,16 +428,16 @@ export function StudioProviderSetupCard({
             Prefer Terminal?
           </CollapsibleTrigger>
           <CollapsiblePanel>
-            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[12px]/4 text-foreground">
+            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
               <span className="min-w-0 flex-1 truncate">{terminalCommand}</span>
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 onClick={() => {
                   void run(copyAction);
                 }}
-                className="h-6 shrink-0 gap-1 px-2 text-[12px]"
+                className="shrink-0 gap-1"
               >
                 {copiedAction === copyAction ? (
                   <CheckIcon aria-hidden="true" className="size-3" />
@@ -460,7 +456,7 @@ export function StudioProviderSetupCard({
       ) : null}
 
       {kind === "signed_out" && guided === null && terminalCommand !== null ? (
-        <p className="text-[12px]/4 text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {isStudioByokProvider(provider)
             ? "Paste it in Terminal and add a key or model there. Studio notices when you come back."
             : "Paste it in Terminal and finish signing in in your browser. Studio notices when you come back."}

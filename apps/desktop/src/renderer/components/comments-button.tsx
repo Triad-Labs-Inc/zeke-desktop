@@ -11,8 +11,8 @@ export interface CommentsButtonState {
 
 /**
  * Opens and closes a document's comments (B7, B13, C18, D26): a speech
- * bubble and, when there are any, the open threads. In a narrow window it
- * is the header's other 30 px buttons' height, its count kept beside it.
+ * bubble and, when there are any, the open threads. As high as the
+ * header's other buttons, and closer set in a narrow window.
  */
 export function CommentsButton({
   open,
@@ -27,14 +27,14 @@ export function CommentsButton({
       aria-pressed={open}
       onClick={onToggle}
       className={cn(
-        "flex shrink-0 items-center rounded-lg whitespace-nowrap text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
-        narrow ? "h-[30px] min-w-[30px] justify-center gap-1 px-1.5" : "h-8 gap-[5px] px-2",
+        "flex shrink-0 h-7 items-center rounded-md whitespace-nowrap text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring",
+        narrow ? "min-w-7 justify-center gap-1 px-1.5" : "gap-[5px] px-2",
         open && "bg-muted text-foreground",
       )}
     >
       <CommentBubbleIcon strokeWidth={1.9} className="size-[18px] shrink-0" />
       {openCount > 0 ? (
-        <span aria-hidden="true" className="text-[13px] leading-[18px]">
+        <span aria-hidden="true" className="text-detail">
           {openCount}
         </span>
       ) : null}

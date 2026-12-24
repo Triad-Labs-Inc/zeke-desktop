@@ -91,11 +91,11 @@ export function DmsDirectory({
         <div className="flex items-center gap-2">
           <h2
             id={headingId}
-            className="min-w-0 flex-1 truncate font-display text-[15px]/5 font-bold tracking-[-0.01em] text-sidebar-foreground"
+            className="min-w-0 flex-1 truncate text-heading font-semibold text-sidebar-foreground"
           >
             Direct messages
           </h2>
-          <label className="flex shrink-0 items-center gap-1.5 text-[11.5px]/4 font-medium text-muted-foreground">
+          <label className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
             Unreads
             <Switch
               checked={filter.unreadsOnly}
@@ -108,7 +108,7 @@ export function DmsDirectory({
           label="Find a DM…"
           value={filter.query}
           onChange={(event) => setFilterState({ ...filter, query: event.target.value })}
-          className="text-[12.5px]"
+          className="text-detail"
         />
       </div>
       <nav
@@ -116,13 +116,13 @@ export function DmsDirectory({
         className="flex min-h-0 flex-1 flex-col overflow-y-auto px-2 pb-3 [scrollbar-gutter:stable]"
       >
         {loading ? (
-          <p role="status" className="px-2.5 py-1.5 text-[13px]/4 text-muted-foreground">
+          <p role="status" className="px-2.5 py-1.5 text-detail text-muted-foreground">
             Loading direct messages…
           </p>
         ) : rows.length === 0 ? (
           <p
             role={filtered ? "status" : undefined}
-            className="px-2.5 py-1.5 text-[13px]/4 text-muted-foreground"
+            className="px-2.5 py-1.5 text-detail text-muted-foreground"
           >
             {emptyLine}
           </p>
@@ -218,7 +218,7 @@ function DirectoryRowButton({
         aria-current={current ? "page" : undefined}
         onClick={onOpen}
         className={cn(
-          "flex w-full items-start gap-2.5 rounded-[9px] p-2.5 text-left text-sidebar-foreground",
+          "flex w-full items-start gap-2.5 rounded-md p-2.5 text-left text-sidebar-foreground",
           "hover:not-aria-[current=page]:bg-accent aria-[current=page]:bg-sidebar-accent",
           "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         )}
@@ -256,8 +256,8 @@ function DirectoryRowButton({
             <span
               title={fullTitle}
               className={cn(
-                "flex min-w-0 flex-1 items-baseline gap-1 text-[13px]/[17px]",
-                bold ? "font-semibold" : "font-medium",
+                "flex min-w-0 flex-1 items-baseline gap-1 text-sm",
+                bold ? "font-semibold" : current ? "font-medium" : "font-normal",
                 unread.muted && "text-muted-foreground",
               )}
             >
@@ -266,20 +266,18 @@ function DirectoryRowButton({
               </span>
               {more > 0 ? <span className="sr-only">{title}</span> : null}
               {details.isNotes ? (
-                <span className="shrink-0 text-[12px] font-normal text-muted-foreground">
-                  (you)
-                </span>
+                <span className="shrink-0 text-xs font-normal text-muted-foreground">(you)</span>
               ) : null}
               {more > 0 ? (
                 <span
                   aria-hidden="true"
-                  className="shrink-0 text-[12px] font-normal text-muted-foreground"
+                  className="shrink-0 text-xs font-normal text-muted-foreground"
                 >
                   +{more}
                 </span>
               ) : null}
               {company === null ? null : (
-                <span className="min-w-0 shrink truncate text-[11.5px] font-normal text-muted-foreground">
+                <span className="min-w-0 shrink truncate text-xs font-normal text-muted-foreground">
                   · {company}
                 </span>
               )}
@@ -308,7 +306,7 @@ function DirectoryRowButton({
               <time
                 dateTime={details.lastEntryAt ?? undefined}
                 title={formatDay(details.lastEntryAt ?? "")}
-                className="shrink-0 text-[11px]/[17px] font-normal text-muted-foreground"
+                className="shrink-0 text-xs font-normal text-muted-foreground"
               >
                 <span className="sr-only">, </span>
                 {shortRelativeTime(at, now)}
@@ -325,7 +323,7 @@ function DirectoryRowButton({
                   <span
                     data-preview=""
                     className={cn(
-                      "line-clamp-2 min-w-0 flex-1 text-[12px]/4 break-words",
+                      "line-clamp-2 min-w-0 flex-1 text-detail break-words",
                       preview.quiet || !bold ? "text-muted-foreground" : "text-sidebar-foreground",
                     )}
                   >

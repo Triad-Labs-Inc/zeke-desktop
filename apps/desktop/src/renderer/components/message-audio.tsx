@@ -231,7 +231,7 @@ export function MessageAudio({
       </PlainButton>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 items-baseline justify-between gap-2">
-          <span className="min-w-12 truncate text-[13px]/4 font-medium" title={name}>
+          <span className="min-w-12 truncate text-detail font-medium" title={name}>
             {name}
           </span>
           {line === "" ? null : (
@@ -239,7 +239,7 @@ export function MessageAudio({
               data-audio-line=""
               title={line}
               className={cn(
-                "min-w-0 truncate text-xs/4 tabular-nums",
+                "min-w-0 truncate text-xs tabular-nums",
                 status === "failed" ? "text-destructive" : "text-muted-foreground",
               )}
             >
@@ -262,10 +262,11 @@ export function MessageAudio({
       <div className="flex shrink-0 items-center gap-0.5">
         <PlainButton
           variant="ghost"
+          size="sm"
           aria-label={`Playback speed ${playbackSpeedWord(speed)}`}
           title="Change playback speed"
           data-audio-speed=""
-          className="h-6 min-w-9 rounded-full px-1.5 text-[11px]/4 font-medium text-muted-foreground tabular-nums"
+          className="min-w-9 rounded-full px-1.5 text-muted-foreground tabular-nums"
           onClick={changeSpeed}
         >
           {playbackSpeedWord(speed)}

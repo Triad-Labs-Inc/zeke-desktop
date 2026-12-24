@@ -102,7 +102,7 @@ export function SlackChannels({
 
   return (
     <div className="flex flex-col gap-3.5">
-      <p role="status" className={dialogNotice === null ? "sr-only" : "text-[13px]/[18px]"}>
+      <p role="status" className={dialogNotice === null ? "sr-only" : "text-detail"}>
         {dialogNotice}
       </p>
       <ChannelsBody

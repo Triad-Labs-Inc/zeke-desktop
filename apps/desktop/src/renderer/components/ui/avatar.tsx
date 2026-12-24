@@ -22,9 +22,9 @@ const avatarVariants = cva(
         // The person's own row in Settings › Slack.
         lg: "size-9 text-sm",
         // A direct message in the DMs list.
-        directory: "size-[34px] text-[12.5px]",
+        directory: "size-[34px] text-[13px]",
         // One of the two stacked circles of a group in the DMs list.
-        "directory-stack": "size-[22px] text-[9.5px]",
+        "directory-stack": "size-[22px] text-[10px]",
         // A message's author, and a person on the Members page or in a
         // channel's people.
         default: "size-8 text-[13px]",

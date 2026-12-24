@@ -43,10 +43,10 @@ function StudioProjectInstructions({
   return (
     <section aria-labelledby={`${fieldId}-heading`} className="flex flex-col gap-2">
       <div className="flex flex-col gap-0.5">
-        <h3 id={`${fieldId}-heading`} className="text-[13px]/5 font-semibold text-foreground">
+        <h3 id={`${fieldId}-heading`} className="text-detail font-semibold text-foreground">
           Instructions
         </h3>
-        <p id={descriptionId} className="text-[12px]/4 text-muted-foreground">
+        <p id={descriptionId} className="text-xs text-muted-foreground">
           Instructions apply to every thread in this project.
         </p>
       </div>
@@ -63,14 +63,14 @@ function StudioProjectInstructions({
       />
       <div className="flex justify-end gap-2">
         {changed ? (
-          <Button type="button" variant="ghost" size="md" onClick={() => setDraft(saved)}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setDraft(saved)}>
             Discard
           </Button>
         ) : null}
         <Button
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           disabled={!changed || pending}
           onClick={() => {
             setPending(true);
@@ -129,7 +129,7 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
     );
   const errorView =
     error === null ? null : (
-      <p role="alert" className="text-[12px]/4 text-destructive">
+      <p role="alert" className="text-xs text-destructive">
         {error}
       </p>
     );
@@ -140,12 +140,12 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           disabled={picking}
           onClick={() => {
             void addFolder();
           }}
-          className="gap-1 self-start px-1.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+          className="gap-1 self-start px-1.5 text-muted-foreground hover:text-foreground"
         >
           <PlusIcon aria-hidden="true" className="size-3.5" />
           Add folder
@@ -159,18 +159,18 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
   return (
     <section aria-label="Codebases and folders" className="flex flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="font-mono text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+        <h3 className="text-xs font-medium text-muted-foreground">
           Codebases & folders · {codebases.length}
         </h3>
         <Button
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           disabled={picking}
           onClick={() => {
             void addFolder();
           }}
-          className="gap-1 text-[12px]/4"
+          className="gap-1"
         >
           <PlusIcon aria-hidden="true" className="size-3.5" />
           Add codebase
@@ -225,7 +225,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
 
   if (project === undefined) {
     return (
-      <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
         This project was archived.
       </div>
     );
@@ -242,7 +242,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                 initial={project.name}
                 label={`Rename ${project.name}`}
                 maxLength={120}
-                className="h-8 max-w-md text-[15px] font-semibold"
+                className="h-8 max-w-md text-heading font-semibold"
                 onCommit={(name) => actions.updateProject(project.projectId, { name })}
                 onDone={() => setRenaming(false)}
               />
@@ -251,7 +251,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                 type="button"
                 title="Rename project"
                 onClick={() => setRenaming(true)}
-                className="min-w-0 truncate rounded-sm px-1 text-left font-display text-[20px]/7 font-bold text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                className="min-w-0 truncate rounded-sm px-1 text-left font-display text-xl font-bold text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
               >
                 {project.name}
               </button>
@@ -288,9 +288,9 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
           <StudioProjectCodebases key={project.projectId} project={project} />
 
           <section aria-label="Project files" className="flex flex-col gap-2">
-            <h3 className="text-[13px]/5 font-semibold text-foreground">Files</h3>
+            <h3 className="text-detail font-semibold text-foreground">Files</h3>
             {files.length === 0 ? (
-              <p className="text-[12px]/4 text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Files made in this project's threads show here.
               </p>
             ) : (
@@ -335,9 +335,9 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
           </section>
 
           <section aria-label="Recent threads" className="flex flex-col gap-2">
-            <h3 className="text-[13px]/5 font-semibold text-foreground">Recent threads</h3>
+            <h3 className="text-detail font-semibold text-foreground">Recent threads</h3>
             {threads.length === 0 ? (
-              <p className="text-[12px]/4 text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 No threads yet. Write below to start the first one.
               </p>
             ) : (
@@ -349,7 +349,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                       onClick={() => {
                         void actions.selectChat(summary.chat.chatId);
                       }}
-                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px]/5 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                      className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-detail hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <MessageSquareIcon
                         aria-hidden="true"

@@ -59,7 +59,7 @@ export function StudioInlineTitleInput({
       onKeyDown={onKeyDown}
       onBlur={() => finish(true)}
       className={cn(
-        "h-7 w-full min-w-0 rounded-sm border border-input bg-background px-2 text-[13px]/4 text-foreground outline-none",
+        "h-7 w-full min-w-0 rounded-sm border border-input bg-background px-2 text-detail text-foreground outline-none",
         "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
         className,
       )}

@@ -10,10 +10,10 @@ const focusOnShow = (main: HTMLElement | null) => {
 };
 
 const barButton =
-  "rounded-lg border border-[#4A4744] px-3 py-[5px] text-[13px]/5 text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60";
+  "rounded-lg border border-[#4A4744] px-3 py-[5px] text-detail text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60";
 const textButton =
-  "rounded-sm text-[13px]/[18px] text-[#A39F9A] outline-none hover:text-[#F2F1EF] focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60";
-const label = "text-[12px]/4 font-semibold text-[#A39F9A]";
+  "rounded-sm text-detail text-[#A39F9A] outline-none hover:text-[#F2F1EF] focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60";
+const label = "text-xs font-semibold text-[#A39F9A]";
 /** The height of the Previous and Next row and the gap above it, in pixels. */
 const navHeight = 46;
 
@@ -72,14 +72,10 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
     >
       <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-[#2E2C2A] px-7">
         <div className="flex items-center gap-4">
-          <span
-            role="timer"
-            aria-label="Time presenting"
-            className="font-mono text-[22px]/7 tabular-nums"
-          >
+          <span role="timer" aria-label="Time presenting" className="text-2xl tabular-nums">
             {formatPresenterTime(timer.elapsedMs)}
           </span>
-          <span className="flex items-center gap-1 text-[13px]/[18px] text-[#A39F9A]">
+          <span className="flex items-center gap-1 text-detail text-[#A39F9A]">
             <button type="button" className={textButton} onClick={timer.toggle}>
               {timer.running ? "Pause" : "Resume"}
             </button>
@@ -89,7 +85,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
             </button>
           </span>
         </div>
-        <p className="min-w-0 truncate text-[14px]/5 text-[#A39F9A]">
+        <p className="min-w-0 truncate text-sm text-[#A39F9A]">
           {show.title} · slide <span className="font-semibold text-[#F2F1EF]">{index + 1}</span> of{" "}
           {slideCount}
         </p>
@@ -135,7 +131,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
                   type="button"
                   disabled={index === 0}
                   onClick={() => api.step(-1)}
-                  className="rounded-lg border border-[#4A4744] px-3.5 py-[5px] text-[13px]/5 text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
+                  className="rounded-lg border border-[#4A4744] px-3.5 py-[5px] text-detail text-[#F2F1EF] outline-none hover:bg-white/5 focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
                 >
                   ‹ Previous
                 </button>
@@ -143,7 +139,7 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
                   type="button"
                   disabled={next === undefined}
                   onClick={() => api.step(1)}
-                  className="rounded-lg bg-[#F2F1EF] px-3.5 py-[5px] text-[13px]/5 font-semibold text-[#191816] outline-none hover:bg-white focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
+                  className="rounded-lg bg-[#F2F1EF] px-3.5 py-[5px] text-detail font-semibold text-[#191816] outline-none hover:bg-white focus-visible:ring-2 focus-visible:ring-[#F2F1EF]/60 disabled:opacity-40"
                 >
                   Next ›
                 </button>
@@ -165,12 +161,12 @@ export function PresenterView({ api }: { readonly api: PresenterWindowApi }) {
               />
             </div>
           ) : (
-            <div className="flex aspect-video w-full shrink-0 items-center justify-center rounded-[4px] border border-[#2E2C2A] text-[14px]/5 text-[#A39F9A]">
+            <div className="flex aspect-video w-full shrink-0 items-center justify-center rounded-[4px] border border-[#2E2C2A] text-sm text-[#A39F9A]">
               End of the deck
             </div>
           )}
           <h2 className={`${label} pt-2`}>Speaker notes</h2>
-          <div className="min-h-0 flex-1 overflow-y-auto text-[18px]/7 whitespace-pre-wrap">
+          <div className="min-h-0 flex-1 overflow-y-auto text-lg whitespace-pre-wrap">
             {notes.length > 0 ? (
               notes
             ) : (

@@ -169,7 +169,7 @@ export function CommentField({
         onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
         onKeyDown={onKeyDown}
         className={cn(
-          "block w-full resize-none bg-transparent text-sm/[21px] text-foreground outline-none field-sizing-content placeholder:text-muted-foreground",
+          "block w-full resize-none bg-transparent text-sm text-foreground outline-none field-sizing-content placeholder:text-muted-foreground",
           className,
         )}
       />
@@ -194,7 +194,7 @@ export function CommentField({
               onMouseEnter={() => setHighlight(index)}
               onClick={() => pick(row)}
               className={cn(
-                "flex h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-sm/5 font-semibold",
+                "flex h-9 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 text-sm font-semibold",
                 index === shown && "bg-muted",
               )}
             >

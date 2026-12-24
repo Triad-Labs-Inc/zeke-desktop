@@ -45,41 +45,38 @@ export function ConnectCard({
   return (
     <section
       aria-labelledby={titleId}
-      className="flex flex-col items-start gap-4 rounded-[10px] border bg-card p-6"
+      className="flex flex-col items-start gap-4 rounded-lg border bg-card p-6"
     >
       <div className="flex size-10 items-center justify-center rounded-lg border bg-background">
         <SlackMark className="size-5" />
       </div>
       <div className="flex flex-col gap-1">
-        <h2 id={titleId} ref={titleRef} tabIndex={-1} className="font-display text-lg/6 font-bold">
+        <h2 id={titleId} ref={titleRef} tabIndex={-1} className="text-lg font-semibold">
           Bring your Slack channels into Zeke
         </h2>
-        <p className="text-sm/5 text-muted-foreground">
+        <p className="text-sm text-muted-foreground">
           You choose which channels. Nothing is copied until you link one.
         </p>
-        <p className="text-[13px]/[18px] text-muted-foreground">
+        <p className="text-detail text-muted-foreground">
           Zeke Sync carries messages both ways between the channels you link.
         </p>
         {removedBySlack ? (
-          <p className="text-sm/5 text-muted-foreground">
+          <p className="text-sm text-muted-foreground">
             Slack ended Zeke Sync's access, so {connection?.workspace?.teamName} is no longer
             connected.
           </p>
         ) : null}
       </div>
       {connection?.available === false ? (
-        <p className="text-[13px]/[18px] text-muted-foreground">
-          Slack is not set up on this server.
-        </p>
+        <p className="text-detail text-muted-foreground">Slack is not set up on this server.</p>
       ) : !canManage ? (
-        <p className="text-[13px]/[18px] text-muted-foreground">Ask an admin to connect Slack.</p>
+        <p className="text-detail text-muted-foreground">Ask an admin to connect Slack.</p>
       ) : waiting ? (
         <WaitingForBrowser view={view} slack={slack} purpose="workspace" />
       ) : (
         <>
           <Button
             ref={connectButtonRef}
-            size="lg"
             disabled={view.connecting === "opening"}
             onClick={() =>
               slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))
@@ -138,7 +135,7 @@ export function CodeForm({
   return (
     <form onSubmit={submit} className="flex w-full flex-col gap-1.5">
       <Label htmlFor={codeId}>{label}</Label>
-      <p id={helpId} className="text-xs/[18px] text-muted-foreground">
+      <p id={helpId} className="text-xs text-muted-foreground">
         {help}
       </p>
       <div className="flex gap-2">

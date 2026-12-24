@@ -78,7 +78,7 @@ export function ChannelDetailsSettings({
   return (
     <div className="flex flex-col divide-y divide-border">
       {nothing ? (
-        <p className="text-[13px]/5 text-muted-foreground">
+        <p className="text-detail text-muted-foreground">
           There is nothing here you can change in this channel.
         </p>
       ) : null}
@@ -208,11 +208,11 @@ function SettingsSection({
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-2 py-4 first:pt-0">
       <div className="flex flex-col gap-0.5">
-        <h3 id={titleId} className="text-[13px]/5 font-medium">
+        <h3 id={titleId} className="text-detail font-medium">
           {title}
         </h3>
         {description === undefined ? null : (
-          <p className="text-[13px]/5 text-muted-foreground">{description}</p>
+          <p className="text-detail text-muted-foreground">{description}</p>
         )}
       </div>
       {children}
@@ -251,7 +251,7 @@ function NotifySection({
         }}
       >
         {channelNotifyValues.map((value) => (
-          <label key={value} className="flex items-center gap-2.5 text-[13px]/5">
+          <label key={value} className="flex items-center gap-2.5 text-detail">
             <RadioGroupItem value={value} />
             <span>{channelNotifyLabels[value]}</span>
           </label>
@@ -260,7 +260,8 @@ function NotifySection({
       {onOpenNotificationSettings === undefined ? null : (
         <Button
           variant="link"
-          className="h-auto self-start p-0 text-[13px]/5"
+          size="inline"
+          className="self-start"
           onClick={onOpenNotificationSettings}
         >
           Notification preferences in Settings

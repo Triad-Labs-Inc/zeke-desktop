@@ -200,7 +200,7 @@ function SlideCanvas({
         />
       ))}
       {slide.elements.length === 0 ? (
-        <div className="flex size-full items-center justify-center px-4 text-center text-[12px] text-neutral-400">
+        <div className="flex size-full items-center justify-center px-4 text-center text-xs text-neutral-400">
           {slide.warnings.length > 0 && !compact
             ? `Slide ${slide.index} contains elements not rendered in preview (${summarizeFidelityWarnings(slide.warnings)}).`
             : `Slide ${slide.index}`}
@@ -367,7 +367,7 @@ export function PptxViewer({
   if (tierMode === "pdf" && companionPdfBytes !== undefined) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center justify-between border-b border-border bg-card px-3 py-1.5 text-[12px]/4">
+        <div className="flex items-center justify-between border-b border-border bg-card px-3 py-1.5 text-xs">
           <span className="text-muted-foreground">Companion PDF</span>
           <div
             role="group"
@@ -378,7 +378,7 @@ export function PptxViewer({
               type="button"
               aria-pressed={false}
               onClick={() => setTierMode("slides")}
-              className="rounded px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+              className="rounded px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground"
             >
               Slides
             </button>
@@ -386,7 +386,7 @@ export function PptxViewer({
               type="button"
               aria-pressed={true}
               onClick={() => setTierMode("pdf")}
-              className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+              className="rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
             >
               PDF
             </button>
@@ -404,7 +404,7 @@ export function PptxViewer({
 
   if (state.status === "loading") {
     return (
-      <div className="flex flex-1 items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center p-8 text-detail text-muted-foreground">
         <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
         Loading presentation…
       </div>
@@ -414,9 +414,9 @@ export function PptxViewer({
   if (state.status === "error") {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <p className="max-w-sm text-[13px]/5 text-muted-foreground">{state.message}</p>
+        <p className="max-w-sm text-detail text-muted-foreground">{state.message}</p>
         {companionPdfBytes !== undefined ? (
-          <Button type="button" variant="secondary" size="md" onClick={() => setTierMode("pdf")}>
+          <Button type="button" variant="secondary" size="sm" onClick={() => setTierMode("pdf")}>
             View companion PDF
           </Button>
         ) : null}
@@ -424,7 +424,7 @@ export function PptxViewer({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             onClick={() => {
               void onOpenExternal();
             }}
@@ -450,16 +450,16 @@ export function PptxViewer({
       className="flex min-h-0 flex-1 flex-col outline-none"
     >
       {/* Slide navigation, Present, Notes & optional companion PDF switcher bar */}
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 text-[12px]/4">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 text-xs">
         <div className="flex items-center gap-1.5">
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Previous slide"
             disabled={safeSlideIdx <= 0}
             onClick={() => stepSlide(-1)}
-            className="h-6 px-1.5 [&_svg]:size-3.5"
+            className="px-1.5"
           >
             <ChevronLeftIcon aria-hidden="true" />
           </Button>
@@ -469,11 +469,11 @@ export function PptxViewer({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Next slide"
             disabled={safeSlideIdx >= slideCount - 1}
             onClick={() => stepSlide(1)}
-            className="h-6 px-1.5 [&_svg]:size-3.5"
+            className="px-1.5"
           >
             <ChevronRightIcon aria-hidden="true" />
           </Button>
@@ -483,9 +483,9 @@ export function PptxViewer({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             onClick={() => setPresenting(true)}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <Maximize2Icon aria-hidden="true" />
             Present
@@ -493,9 +493,9 @@ export function PptxViewer({
           <Button
             type="button"
             variant={showNotes ? "secondary" : "ghost"}
-            size="md"
+            size="sm"
             onClick={() => setShowNotes((v) => !v)}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <StickyNoteIcon aria-hidden="true" />
             Notes
@@ -510,7 +510,7 @@ export function PptxViewer({
                 type="button"
                 aria-pressed={true}
                 onClick={() => setTierMode("slides")}
-                className="rounded bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+                className="rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
               >
                 Slides
               </button>
@@ -521,7 +521,7 @@ export function PptxViewer({
                   setPresenting(false);
                   setTierMode("pdf");
                 }}
-                className="rounded px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                className="rounded px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground"
               >
                 PDF
               </button>
@@ -534,7 +534,7 @@ export function PptxViewer({
         <div
           role="status"
           data-testid="pptx-fidelity-warning"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11.5px]/4 text-amber-900 dark:text-amber-200"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-900 dark:text-amber-200"
         >
           <span className="flex items-center gap-1.5">
             <AlertTriangleIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -561,7 +561,7 @@ export function PptxViewer({
       {state.deck.truncated ? (
         <div
           role="status"
-          className="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-[11px]/4 text-muted-foreground"
+          className="flex items-center justify-between gap-2 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
         >
           <span>Preview truncated for large presentation.</span>
           {onOpenExternal !== undefined ? (
@@ -607,7 +607,7 @@ export function PptxViewer({
                     imageUrls={imageUrls}
                     compact
                   />
-                  <span className="flex items-center justify-between gap-1 text-[10px]/3 text-muted-foreground">
+                  <span className="flex items-center justify-between gap-1 text-xs text-muted-foreground">
                     <span className="truncate">
                       {slide.index}. {slide.title}
                     </span>
@@ -646,9 +646,9 @@ export function PptxViewer({
           {showNotes ? (
             <section
               aria-label="Speaker notes"
-              className="max-h-32 shrink-0 overflow-y-auto border-t border-border bg-card px-4 py-2.5 text-[12px]/5"
+              className="max-h-32 shrink-0 overflow-y-auto border-t border-border bg-card px-4 py-2.5 text-xs"
             >
-              <p className="mb-1 text-[11px]/4 font-medium text-muted-foreground">Speaker notes</p>
+              <p className="mb-1 text-xs font-medium text-muted-foreground">Speaker notes</p>
               <p className="whitespace-pre-wrap text-foreground">
                 {currentSlide.notes.length > 0
                   ? currentSlide.notes
@@ -669,7 +669,7 @@ export function PptxViewer({
           // `ph-no-capture`: never in session replay (`lib/analytics.ts`).
           className="ph-no-capture dark inset-title-bar:pt-(--title-bar-height) flex flex-col bg-reader-stage text-foreground outline-none"
         >
-          <div className="window-no-drag flex items-center justify-between px-5 py-3 text-[12px]/4 text-muted-foreground">
+          <div className="window-no-drag flex items-center justify-between px-5 py-3 text-xs text-muted-foreground">
             <span>
               Slide {safeSlideIdx + 1} of {slideCount} · {currentSlide.title}
             </span>
@@ -677,10 +677,9 @@ export function PptxViewer({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 disabled={safeSlideIdx <= 0}
                 onClick={() => stepSlide(-1)}
-                className="h-7 px-2"
               >
                 <ChevronLeftIcon aria-hidden="true" className="size-4" />
                 Prev
@@ -688,10 +687,9 @@ export function PptxViewer({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 disabled={safeSlideIdx >= slideCount - 1}
                 onClick={() => stepSlide(1)}
-                className="h-7 px-2"
               >
                 Next
                 <ChevronRightIcon aria-hidden="true" className="size-4" />
@@ -699,9 +697,8 @@ export function PptxViewer({
               <Button
                 type="button"
                 variant="secondary"
-                size="md"
+                size="sm"
                 onClick={() => setPresenting(false)}
-                className="h-7 gap-1.5 px-2.5 text-[12px]"
               >
                 <Minimize2Icon aria-hidden="true" className="size-3.5" />
                 Exit

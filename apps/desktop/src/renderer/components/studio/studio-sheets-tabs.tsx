@@ -112,7 +112,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
       {renameError !== null ? (
         <div
           role="alert"
-          className="border-b border-border bg-destructive/10 px-2.5 py-1 text-[11px] text-destructive"
+          className="border-b border-border bg-destructive/10 px-2.5 py-1 text-xs text-destructive"
         >
           {renameError}
         </div>
@@ -145,7 +145,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
                     }}
                     onKeyDown={(e) => handleRenameKeyDown(e, sheet)}
                     onBlur={() => commitRename(sheet)}
-                    className="w-28 bg-transparent text-[12px]/4 font-medium text-foreground outline-none"
+                    className="w-28 bg-transparent text-xs font-medium text-foreground outline-none"
                   />
                 </div>
               );
@@ -167,7 +167,7 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
                   aria-selected={active}
                   onClick={() => onSelectSheet(sheet.sheetId)}
                   onDoubleClick={() => startRename(sheet)}
-                  className="px-2.5 py-1 text-[12px]/4 font-medium focus-visible:outline-2 focus-visible:outline-ring"
+                  className="px-2.5 py-1 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   {sheet.name}
                 </button>
@@ -202,10 +202,10 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Add sheet"
               onClick={onAddSheet}
-              className="size-6 shrink-0 p-0 [&_svg]:size-3.5"
+              className="shrink-0 [&_svg]:size-3.5"
             >
               <PlusIcon aria-hidden="true" />
             </Button>

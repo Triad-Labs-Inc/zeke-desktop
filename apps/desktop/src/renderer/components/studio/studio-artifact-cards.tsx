@@ -54,16 +54,16 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
           <FilesIcon className="size-4" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[13.5px]/5 font-medium text-foreground">
+          <span className="truncate text-sm font-medium text-foreground">
             {live.length} files created
           </span>
-          <span className="truncate text-[12px]/4 text-muted-foreground">
+          <span className="truncate text-xs text-muted-foreground">
             {summaryPreviewNames(live)}
           </span>
         </span>
         <span
           aria-hidden="true"
-          className="flex shrink-0 items-center gap-1 text-[12px]/4 font-medium text-muted-foreground group-hover/artifact:text-foreground"
+          className="flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground group-hover/artifact:text-foreground"
         >
           View in panel
           <ArrowRightIcon className="size-3.5" />
@@ -88,10 +88,8 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
             >
               <StudioFileKindTile kind={kind} />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[13.5px]/5 font-medium text-foreground">
-                  {title}
-                </span>
-                <span className="truncate text-[12px]/4 text-muted-foreground">
+                <span className="truncate text-sm font-medium text-foreground">{title}</span>
+                <span className="truncate text-xs text-muted-foreground">
                   {studioFileKindLabel[kind]}
                   {updated.length > 0 ? ` · ${updated}` : ""}
                   {isNativeStudioDocumentPath(file.relativePath)
@@ -101,7 +99,7 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
               </span>
               <span
                 aria-hidden="true"
-                className="flex shrink-0 items-center gap-1 text-[12px]/4 font-medium text-muted-foreground group-hover/artifact:text-foreground"
+                className="flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground group-hover/artifact:text-foreground"
               >
                 Open
                 <ArrowRightIcon className="size-3.5" />

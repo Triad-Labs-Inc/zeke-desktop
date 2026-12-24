@@ -26,7 +26,7 @@ export function EmojiSuggestionItems({
       <TriggerMenuItem key={choice.key} value={choice.key} label={`:${choice.name}:`}>
         <span
           aria-hidden="true"
-          className="flex size-5 shrink-0 items-center justify-center text-[18px]/none"
+          className="flex size-5 shrink-0 items-center justify-center text-lg/none"
         >
           {choice.custom === undefined ? (
             choice.character

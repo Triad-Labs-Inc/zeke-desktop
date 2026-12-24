@@ -16,10 +16,28 @@ Zeke Desktop aims for a calm, plain-language interface:
 - **shadcn token conventions:** `apps/desktop/src/renderer/theme.css` holds standard shadcn/Tailwind
   4 `:root`, `.dark`, and `@theme inline` tokens so themes exported from tweakcn paste cleanly.
   Extra tokens (`--online`, `--away`, `--avatar-1`..`--avatar-6`, `--thread-tint`,
-  `--border-strong`, `--clay`) live in `styles.css` so theme pastes never overwrite them. Always
-  pick avatar tints deterministically via `lib/avatarTint.ts`. The mobile app copies the six tints
-  into `apps/mobile/src/theme/tokens.ts` (its test reads `styles.css`) and shares the hash through
-  `@zeke/shared/avatarTints`, so a teammate has one colour on both.
+  `--border-strong`, `--control-border`, `--clay`) live in `styles.css` so theme pastes never
+  overwrite them. Always pick avatar tints deterministically via `lib/avatarTint.ts`. The mobile app
+  copies the six tints into `apps/mobile/src/theme/tokens.ts` (its test reads `styles.css`) and
+  shares the hash through `@zeke/shared/avatarTints`, so a teammate has one colour on both.
+- **Type scale:** 12px is the floor. `text-xs` and `text-sm` are Tailwind's; `styles.css` adds only the
+  sizes it lacks (`--text-*`). A new one must also go in `customTextSizes` in `lib/utils.ts`, or `cn`
+  takes it for a colour and drops the real one. 11px (`text-2xs`) is for count and pin numbers
+  and the rail's names alone. `test/typeScale.test.ts` fails on any `text-[13px]`; its short allowlist is for text
+  drawn to fit a shape (initials, pictures of slides).
+- **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
+  titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
+- **Contrast is tested, not judged by eye:** `test/contrast.test.ts` reads the stylesheets and holds
+  text to 4.5:1 and the edge of an off control to 3:1 in both themes. Never fade muted text with an
+  opacity (`text-muted-foreground/60`); clay words use `text-mention`, since `--clay` is too light for
+  small text. The one exception is white on light `--clay` (about 4.2:1), the design's own choice.
+- **`--control-border` is not `--input`:** an unchecked checkbox, radio or switch has only its edge to
+  be found by, so it gets the darker token; darkening `--input` would outline every field.
+- **Smooth text in dark only:** `antialiased` thins Geist on a light page on macOS, so the window,
+  `packages/doc-editor` and `packages/board-editor` each set it under their dark theme alone.
+- **Two button heights:** 28px (`sm`) and 32px (`default`), each with its own text size, so a call
+  site adds neither. The exceptions are `inline`, which takes the size of the line it sits in, and
+  `onboarding`, the 40px action across an onboarding card. A row of a menu or a select is at least 32px.
 - **UI SDK (`@ui-sdk/react`):** Owned component wrappers live in
   `apps/desktop/src/renderer/components/ui/`. Never import `@ui-sdk/*` outside `components/ui`, and
   never add Radix, Base UI, React Aria, or shadcn CLI primitives. `packages/doc-editor` draws its

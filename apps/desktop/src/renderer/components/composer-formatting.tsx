@@ -152,7 +152,7 @@ export function FormattingRow({
     <Toolbar
       aria-label="Formatting"
       disabled={disabled}
-      className="h-9.5 shrink-0 rounded-t-[9px] border-b bg-sidebar px-1.5 text-muted-foreground/60 group-focus-within/box:text-muted-foreground"
+      className="h-9.5 shrink-0 rounded-t-[calc(var(--radius-lg)-1px)] border-b bg-sidebar px-1.5 text-muted-foreground"
     >
       {formatGroups.map((group, index) => (
         <FormatGroup
@@ -273,7 +273,7 @@ export function FormattingToggle({
             pressed={shown}
             onPressedChange={onShownChange}
             onMouseDown={(event) => event.preventDefault()}
-            className="text-[13px] font-semibold text-muted-foreground data-pressed:bg-pressed data-pressed:text-foreground hover:data-pressed:bg-pressed"
+            className="text-detail font-semibold text-muted-foreground data-pressed:bg-pressed data-pressed:text-foreground hover:data-pressed:bg-pressed"
           />
         }
       >
@@ -393,7 +393,8 @@ function LinkForm({
       {target.address === undefined ? null : (
         <Button
           variant="link"
-          className="self-start px-0 py-0 text-xs"
+          size="inline"
+          className="self-start text-xs"
           onClick={() => {
             onClose();
             onApply(removeLink(target.selection));

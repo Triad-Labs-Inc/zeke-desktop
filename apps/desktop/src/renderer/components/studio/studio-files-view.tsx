@@ -114,9 +114,9 @@ function StudioProjectFilterMenu({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             aria-label={`Show files from: ${label}`}
-            className="h-7 max-w-48 gap-1.5 rounded-md px-2.5 text-[12px]/4 font-medium [&_svg]:size-3.5"
+            className="max-w-48"
           />
         }
       >
@@ -426,7 +426,7 @@ export function StudioFilesView({
               placeholder="Search files by name or content…"
               value={fileSearchQuery}
               onChange={(event) => actions.setFileSearchQuery(event.target.value)}
-              className="h-9 w-full rounded-lg border border-border bg-background pr-8 pl-9 text-[13px]/5 text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+              className="h-8 w-full rounded-md border border-border bg-background pr-8 pl-9 text-detail text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
             />
             {fileSearchLoading ? (
               <LoaderCircleIcon
@@ -438,7 +438,7 @@ export function StudioFilesView({
                 type="button"
                 aria-label="Clear search"
                 onClick={() => actions.setFileSearchQuery("")}
-                className="absolute right-2 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="absolute right-1.5 flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <XIcon aria-hidden="true" className="size-3.5" />
               </button>
@@ -447,12 +447,11 @@ export function StudioFilesView({
           <Button
             type="button"
             variant="ghost"
-            size="md"
             disabled={busyAction}
             onClick={() => {
               void actions.importLibraryFiles(importInto);
             }}
-            className="h-9 shrink-0 gap-1.5 rounded-lg px-3 text-[13px]/5 font-medium [&_svg]:size-4"
+            className="shrink-0"
           >
             <UploadIcon aria-hidden="true" />
             Import
@@ -462,12 +461,11 @@ export function StudioFilesView({
             <Button
               type="button"
               variant="outline"
-              size="md"
               disabled={busyAction}
               onClick={() => {
                 void actions.createPrivateDoc("doc");
               }}
-              className="h-9 gap-1.5 rounded-l-lg rounded-r-none border-r-0 px-3 text-[13px]/5 font-medium [&_svg]:size-4"
+              className="rounded-r-none border-r-0"
             >
               <PlusIcon aria-hidden="true" />
               New doc
@@ -478,10 +476,10 @@ export function StudioFilesView({
                   <Button
                     type="button"
                     variant="outline"
-                    size="md"
+                    size="icon"
                     disabled={busyAction}
                     aria-label="More new files"
-                    className="h-9 w-8 rounded-l-none rounded-r-lg p-0 [&_svg]:size-3.5"
+                    className="rounded-l-none [&_svg]:size-3.5"
                   />
                 }
               >
@@ -522,7 +520,7 @@ export function StudioFilesView({
                   onClick={() => actions.setFileSearchFilter(chip.value)}
                   onKeyDown={(event) => handleChipKeyDown(index, event)}
                   className={cn(
-                    "h-7 rounded-md border px-2.5 text-[12px]/4 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     active
                       ? "border-foreground/20 bg-accent text-foreground"
                       : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
@@ -542,10 +540,10 @@ export function StudioFilesView({
             <Button
               type="button"
               variant={selectMode ? "secondary" : "outline"}
-              size="md"
+              size="sm"
               disabled={busyAction}
               onClick={toggleSelectMode}
-              className="h-7 shrink-0 gap-1.5 rounded-md px-2.5 text-[12px]/4 font-medium [&_svg]:size-3.5"
+              className="shrink-0"
             >
               <CheckSquareIcon aria-hidden="true" />
               {selectMode ? "Done" : "Select"}
@@ -563,14 +561,13 @@ export function StudioFilesView({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 disabled={busyAction || rows.length === 0}
                 onClick={toggleSelectAll}
-                className="h-7 px-2 text-[12px]/4"
               >
                 {allVisibleSelected ? "Deselect all" : "Select all"}
               </Button>
-              <span className="text-[12px]/4 text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {visibleSelectedIds.length} selected
               </span>
             </div>
@@ -581,9 +578,8 @@ export function StudioFilesView({
                     <Button
                       type="button"
                       variant="outline"
-                      size="md"
+                      size="sm"
                       disabled={busyAction || visibleSelectedIds.length === 0}
-                      className="h-7 gap-1.5 px-2.5 text-[12px]/4 [&_svg]:size-3.5"
                     />
                   }
                 >
@@ -617,13 +613,12 @@ export function StudioFilesView({
               <Button
                 type="button"
                 variant="destructive"
-                size="md"
+                size="sm"
                 disabled={busyAction || visibleSelectedIds.length === 0}
                 onClick={() => {
                   setConfirmBulkDeleteIds(visibleSelectedIds);
                   setBulkDeleteOpen(true);
                 }}
-                className="h-7 gap-1.5 px-2.5 text-[12px]/4 [&_svg]:size-3.5"
               >
                 <Trash2Icon aria-hidden="true" />
                 Delete selected
@@ -643,14 +638,14 @@ export function StudioFilesView({
         {rows.length === 0 ? (
           <div className="mx-auto flex max-w-sm flex-1 flex-col items-center justify-center gap-2 text-center">
             <FileIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-            <p className="text-[14px]/5 font-medium text-foreground">
+            <p className="text-sm font-medium text-foreground">
               {fileSearchLoading
                 ? "Searching private files…"
                 : hasFiltersActive
                   ? "No matching files"
                   : "No private files yet"}
             </p>
-            <p className="text-[12.5px]/5 text-muted-foreground">
+            <p className="text-detail text-muted-foreground">
               {hasFiltersActive
                 ? "Try a different search term or clear your active filter."
                 : "Files you attach or create in Studio conversations stay private to this workspace."}
@@ -659,7 +654,7 @@ export function StudioFilesView({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   actions.setFileSearchQuery("");
                   actions.setFileSearchFilter("all");

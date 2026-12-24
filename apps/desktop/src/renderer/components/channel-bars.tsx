@@ -42,7 +42,7 @@ export function ReadingBar({
     >
       {mayJoin ? (
         <Button
-          className="h-[34px] max-w-full px-4"
+          className="max-w-full"
           pendingAnnouncement="Joining"
           onClick={() =>
             channels.act(() =>
@@ -80,7 +80,7 @@ export function ArchivedBar({
       {onUnarchive === undefined ? null : (
         <Button
           variant="outline"
-          className="h-[34px] max-w-full px-4"
+          className="max-w-full"
           onClick={(event) => onUnarchive(event.currentTarget)}
         >
           Unarchive
@@ -113,8 +113,8 @@ function BarFrame({
         className="flex min-h-[80px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border bg-sidebar py-3 pr-3.5 pl-[18px]"
       >
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-[13.5px]/[18px] font-semibold wrap-anywhere">{title}</p>
-          {line === null ? null : <p className="text-xs/5 text-muted-foreground">{line}</p>}
+          <p className="text-sm font-semibold wrap-anywhere">{title}</p>
+          {line === null ? null : <p className="text-xs text-muted-foreground">{line}</p>}
         </div>
         {children}
       </div>

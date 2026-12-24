@@ -56,7 +56,7 @@ function FilterPill({
       aria-pressed={pressed}
       onClick={() => onPressedChange(!pressed)}
       className={cn(
-        "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs/4 focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5",
+        "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5",
         pressed
           ? "border-clay/40 bg-clay/12 font-medium text-foreground"
           : "border-border bg-background text-muted-foreground hover:text-foreground",
@@ -85,14 +85,14 @@ function FromFilter({
     return (
       <span
         data-from-chip=""
-        className="flex h-7 shrink-0 items-center gap-1 rounded-full border border-clay/40 bg-clay/12 pr-1 pl-2.5 font-mono text-[11px] text-foreground"
+        className="flex h-7 shrink-0 items-center gap-1 rounded-full border border-clay/40 bg-clay/12 pr-0.5 pl-2.5 text-xs text-foreground"
       >
         from:@{from.name}
         <button
           type="button"
           aria-label={`Stop keeping only messages from ${from.name}`}
           onClick={() => onFrom(null)}
-          className="flex size-5 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex size-6 items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <XIcon aria-hidden="true" className="size-3" />
         </button>
@@ -105,7 +105,7 @@ function FromFilter({
         render={
           <button
             type="button"
-            className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 text-xs/4 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5"
+            className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5"
           />
         }
       >
@@ -113,7 +113,7 @@ function FromFilter({
         From
         <ChevronDownIcon aria-hidden="true" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" size="sm" className="max-h-72 w-56">
+      <DropdownMenuContent align="start" className="max-h-72 w-56">
         {people.length === 0 ? (
           <DropdownMenuItem disabled>Nobody to pick yet</DropdownMenuItem>
         ) : (
@@ -165,30 +165,30 @@ function HitCard({
         aria-current={selected ? "true" : undefined}
         onClick={onJump}
         className={cn(
-          "flex w-full flex-col gap-1.5 rounded-[10px] border bg-background px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+          "flex w-full flex-col gap-1.5 rounded-lg border bg-background px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
           selected ? "border-clay/40 bg-message-hover" : "border-border hover:bg-message-hover",
           active && !selected && "border-foreground/30",
         )}
       >
         <span className="flex min-w-0 items-center gap-2">
           <InitialAvatar userId={hit.author?.userId ?? null} name={name} size="xs" />
-          <span className="truncate text-[13px]/[18px] font-semibold">{name}</span>
-          <time dateTime={hit.createdAt} className="shrink-0 text-xs/4 text-muted-foreground">
+          <span className="truncate text-detail font-semibold">{name}</span>
+          <time dateTime={hit.createdAt} className="shrink-0 text-xs text-muted-foreground">
             {dayAndTime(hit.createdAt, now)}
           </time>
         </span>
         {excerpt === "" ? null : (
-          <span className="text-[13px]/[18px] break-words whitespace-pre-wrap">
+          <span className="text-detail break-words whitespace-pre-wrap">
             {hit.excerptCutBefore ? "…" : null}
             <Highlighted
               segments={highlightSegments(excerpt, parts)}
-              markClassName="bg-transparent font-semibold text-clay"
+              markClassName="bg-transparent font-semibold text-mention"
             />
             {hit.excerptCut ? "…" : null}
           </span>
         )}
         {inThread || hit.isPinned === true || hit.fileCount > 0 || hit.hasLink ? (
-          <span className="flex flex-wrap items-center gap-1.5 text-[11px]/4 text-muted-foreground">
+          <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
             {hit.parentMessageId !== null ? (
               <span className="rounded-full bg-muted px-2 py-0.5">In a thread</span>
             ) : hit.replyCount > 0 ? (
@@ -225,27 +225,27 @@ function ResultsBody({
 }) {
   if (results.status === "idle") {
     return (
-      <p className="px-1 py-6 text-center text-[13px]/5 text-muted-foreground">
+      <p className="px-1 py-6 text-center text-detail text-muted-foreground">
         Search every message here, as far back as it keeps them.
       </p>
     );
   }
   if (results.status === "loading") {
     return (
-      <p role="status" className="px-1 py-6 text-center text-[13px]/5 text-muted-foreground">
+      <p role="status" className="px-1 py-6 text-center text-detail text-muted-foreground">
         Searching…
       </p>
     );
   }
   if (results.status === "error") {
     return (
-      <p role="alert" className="px-1 py-6 text-center text-[13px]/5 text-muted-foreground">
+      <p role="alert" className="px-1 py-6 text-center text-detail text-muted-foreground">
         {results.message}
       </p>
     );
   }
   return results.hits.length === 0 ? (
-    <p className="px-1 py-6 text-center text-[13px]/5 text-muted-foreground">
+    <p className="px-1 py-6 text-center text-detail text-muted-foreground">
       Nothing matches here. Try other words, or search the whole workspace.
     </p>
   ) : (
@@ -342,7 +342,7 @@ export function ChannelSearchDrawer({
           <SearchIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
           <span
             data-find-scope=""
-            className="flex h-6 max-w-40 shrink-0 items-center truncate rounded-[5px] border border-border bg-muted px-1.5 font-mono text-[11px]/[14px] text-muted-foreground"
+            className="flex h-6 max-w-40 shrink-0 items-center truncate rounded-sm border border-border bg-muted px-1.5 text-xs text-muted-foreground"
           >
             {scopeLabel(scope)}
           </span>
@@ -358,7 +358,7 @@ export function ChannelSearchDrawer({
               search.setText(event.target.value);
             }}
             onKeyDown={onKeyDown}
-            className="h-7 min-w-0 flex-1 bg-transparent text-sm/5 outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+            className="h-7 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
           />
           {search.text === "" ? null : (
             <button
@@ -368,7 +368,7 @@ export function ChannelSearchDrawer({
                 search.setText("");
                 input.current?.focus();
               }}
-              className="flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <XIcon aria-hidden="true" className="size-3.5" />
             </button>
@@ -399,7 +399,7 @@ export function ChannelSearchDrawer({
             onPressedChange={(pinned) => setFilters({ ...filters, pinned })}
           />
         </div>
-        <div className="flex items-center gap-2 text-xs/4 text-muted-foreground">
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span role="status" className="min-w-0 flex-1">
             {search.results.status === "loaded"
               ? resultsWords(search.results.hits.length, search.results.more)
@@ -410,16 +410,16 @@ export function ChannelSearchDrawer({
               render={
                 <Button
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   aria-label={`Sort: ${sortLabels[search.sort]}`}
-                  className="h-6 px-1.5 text-xs/4 text-muted-foreground"
+                  className="px-1.5 text-muted-foreground"
                 />
               }
             >
               {sortLabels[search.sort]}
               <ChevronDownIcon aria-hidden="true" />
             </DropdownMenuTrigger>
-            <DropdownMenuContent size="sm" className="w-40">
+            <DropdownMenuContent className="w-40">
               <DropdownMenuRadioGroup
                 value={search.sort}
                 onValueChange={(next) => {
@@ -458,7 +458,7 @@ export function ChannelSearchDrawer({
           ))}
         </ResultsBody>
         {search.results.status === "loaded" && search.results.loadMoreError !== null ? (
-          <p role="alert" className="mt-2 text-center text-xs/4 text-muted-foreground">
+          <p role="alert" className="mt-2 text-center text-xs text-muted-foreground">
             {search.results.loadMoreError}
           </p>
         ) : null}
@@ -466,7 +466,7 @@ export function ChannelSearchDrawer({
           <div className="mt-3 flex justify-center">
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               disabled={search.results.loadingMore}
               onClick={search.loadMore}
             >
@@ -475,13 +475,13 @@ export function ChannelSearchDrawer({
           </div>
         ) : null}
       </div>
-      <footer className="flex h-10 shrink-0 items-center gap-2 border-t border-border bg-background px-4 text-xs/4 text-muted-foreground">
+      <footer className="flex h-10 shrink-0 items-center gap-2 border-t border-border bg-background px-4 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1 truncate">↑ ↓ Step matches · Enter to jump</span>
         <Button
           variant="ghost"
-          size="md"
+          size="sm"
           onClick={onSearchWorkspace}
-          className="h-7 shrink-0 px-1.5 text-xs/4 text-muted-foreground"
+          className="shrink-0 px-1.5 text-muted-foreground"
         >
           Search all workspace
           <span aria-hidden="true">↗</span>

@@ -146,9 +146,7 @@ export function SlackDmHeaderMark({
   const headingId = useId();
   const copy = headerMarkCopy(mode, external);
 
-  const iconClass = copy.muted
-    ? "size-5 shrink-0 p-0 opacity-45 hover:opacity-80"
-    : "size-5 shrink-0 p-0";
+  const iconClass = copy.muted ? "shrink-0 opacity-45 hover:opacity-80" : "shrink-0";
 
   return (
     <>
@@ -164,7 +162,7 @@ export function SlackDmHeaderMark({
             render={
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-xs"
                 aria-label={copy.ariaLabel}
                 className={iconClass}
               />
@@ -181,7 +179,7 @@ export function SlackDmHeaderMark({
               <p id={headingId} className="font-medium text-foreground">
                 {copy.title}
               </p>
-              <p className="leading-relaxed text-muted-foreground">{copy.body}</p>
+              <p className="text-muted-foreground">{copy.body}</p>
             </div>
             {notice !== null ? (
               <p role="alert" className="text-destructive">
@@ -191,7 +189,8 @@ export function SlackDmHeaderMark({
             <div className="space-y-1.5 pt-0.5">
               <Button
                 variant="outline"
-                className="h-7 w-full justify-center px-2.5 py-0 text-xs"
+                size="sm"
+                className="w-full justify-center"
                 disabled={busy}
                 onClick={() => {
                   void run(onAction).then((ok) => {
@@ -202,7 +201,7 @@ export function SlackDmHeaderMark({
                 {busy ? copy.busyLabel : copy.actionLabel}
               </Button>
               {copy.footnote !== null ? (
-                <p className="text-[11px] text-muted-foreground">{copy.footnote}</p>
+                <p className="text-xs text-muted-foreground">{copy.footnote}</p>
               ) : null}
             </div>
           </PopoverContent>
@@ -211,7 +210,12 @@ export function SlackDmHeaderMark({
         <Tooltip>
           <TooltipTrigger
             render={
-              <PlainButton variant="ghost" aria-label={copy.ariaLabel} className={iconClass} />
+              <PlainButton
+                variant="ghost"
+                size="icon-xs"
+                aria-label={copy.ariaLabel}
+                className={iconClass}
+              />
             }
           >
             <SlackMark className="size-[13px]" />
@@ -286,10 +290,10 @@ export function SlackDmHistoryLine({
   return (
     <div
       data-slack-dm-history-line=""
-      className="flex items-center gap-3 px-6 pt-3 pb-1 text-xs/4 text-muted-foreground"
+      className="flex items-center gap-3 px-6 pt-3 pb-1 text-xs text-muted-foreground"
     >
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
-      <p className="inline-flex min-h-6 items-center gap-1.5 rounded-full border bg-background px-2.5 py-0.5 text-center text-xs/4 text-muted-foreground">
+      <p className="inline-flex min-h-6 items-center gap-1.5 rounded-full border bg-background px-2.5 py-0.5 text-center text-xs text-muted-foreground">
         <LockIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
         <span>{text}</span>
       </p>
@@ -317,15 +321,16 @@ function DmHintWithAction({
 }) {
   return (
     <div className="min-w-0 space-y-0.5">
-      <p data-slack-dm-hint={hintKind} className="min-w-0 text-xs/[18px] text-muted-foreground">
+      <p data-slack-dm-hint={hintKind} className="min-w-0 text-xs text-muted-foreground">
         {text}
         {onAction === undefined ? null : (
           <>
             {" "}
             <Button
               variant="link"
+              size="inline"
               disabled={busy}
-              className="h-auto p-0 text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
+              className="text-xs font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
               onClick={onAction}
             >
               {busy ? busyLabel : actionLabel}
@@ -334,7 +339,7 @@ function DmHintWithAction({
         )}
       </p>
       {notice !== null ? (
-        <p role="alert" className="text-xs/[18px] text-destructive">
+        <p role="alert" className="text-xs text-destructive">
           {notice}
         </p>
       ) : null}
@@ -403,7 +408,8 @@ export function SlackDmComposerHint({
       ) : (
         <Button
           variant="link"
-          className="h-auto p-0 text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
+          size="inline"
+          className="text-xs font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
           onClick={onOpenSlackSettings}
         >
           {linkLabel}
@@ -417,7 +423,7 @@ export function SlackDmComposerHint({
         ? `${firstNameOf(otherZeke.name)} gets this in Zeke only.`
         : "People here get this in Zeke only.";
     return (
-      <p data-slack-dm-hint="only-in-zeke" className="min-w-0 text-xs/[18px] text-muted-foreground">
+      <p data-slack-dm-hint="only-in-zeke" className="min-w-0 text-xs text-muted-foreground">
         {prefix} {link} {allSlackOnly ? "to send it to Slack." : "to send it to Slack too."}
       </p>
     );
@@ -449,7 +455,7 @@ export function SlackDmComposerHint({
         ? `${single} uses Slack only. Your replies reach ${single} there.`
         : `${namesInWords(firstNames)} use Slack only. Your replies reach them there.`;
     return (
-      <p data-slack-dm-hint="slack-only" className="min-w-0 text-xs/[18px] text-muted-foreground">
+      <p data-slack-dm-hint="slack-only" className="min-w-0 text-xs text-muted-foreground">
         {text}
       </p>
     );

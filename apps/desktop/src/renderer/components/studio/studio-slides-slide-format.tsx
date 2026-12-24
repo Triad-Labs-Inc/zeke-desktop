@@ -29,7 +29,7 @@ export function SlideFormat({
     apply([{ type: "set_background", slideId: slide.id, color }]);
   return (
     <div className="flex flex-col py-1.5">
-      <h3 className="px-4 pb-1.5 pt-2.5 text-[14px]/5 font-semibold text-foreground">
+      <h3 className="px-4 pb-1.5 pt-2.5 text-sm font-semibold text-foreground">
         Slide {slideNumber}
       </h3>
       <FormatSection label="Background" heading="Background">
@@ -49,7 +49,7 @@ export function SlideFormat({
         </FormatRow>
       </FormatSection>
       <FormatSection label="Layout" heading="Layout" last>
-        <p className="text-[13px]/[18px] text-foreground">
+        <p className="text-detail text-foreground">
           {slide.layout !== undefined ? studioSlideLayoutNames[slide.layout] : "None"}
         </p>
         {menus === undefined ? (

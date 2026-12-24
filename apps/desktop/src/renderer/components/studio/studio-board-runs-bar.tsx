@@ -31,7 +31,7 @@ export function StudioBoardRunsBar({
       <Button
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         aria-label={`Show ${name}’s chat`}
         onClick={() => onShowChat(chatId)}
       >
@@ -42,7 +42,7 @@ export function StudioBoardRunsBar({
     <section
       aria-label="Agents on this board"
       data-testid="studio-board-runs"
-      className="absolute inset-x-3 top-3 z-10 mx-auto flex max-h-[45%] max-w-[640px] flex-col overflow-y-auto rounded-xl border border-border bg-popover py-1 text-[13px]/5 text-foreground shadow-xs"
+      className="absolute inset-x-3 top-3 z-10 mx-auto flex max-h-[45%] max-w-[640px] flex-col overflow-y-auto rounded-xl border border-border bg-popover py-1 text-detail text-foreground shadow-xs"
     >
       {working.length === 0 ? null : (
         <div className="flex min-h-11 items-center gap-2.5 pr-2 pl-3">
@@ -57,7 +57,7 @@ export function StudioBoardRunsBar({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             disabled={isSettling}
             onClick={stopAll}
           >
@@ -94,7 +94,7 @@ export function StudioBoardRunsBar({
                   {sentence}
                 </p>
                 {task === null ? null : (
-                  <span className="truncate text-[12px]/4 text-muted-foreground">{task}</span>
+                  <span className="truncate text-xs text-muted-foreground">{task}</span>
                 )}
               </span>
             </span>
@@ -103,7 +103,7 @@ export function StudioBoardRunsBar({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   onClick={() => onOpenFile(file.fileId, file.name)}
                 >
                   Open
@@ -114,7 +114,7 @@ export function StudioBoardRunsBar({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   disabled={isSettling}
                   onClick={() => settle(runId, "discard")}
                 >
@@ -124,7 +124,7 @@ export function StudioBoardRunsBar({
               <Button
                 type="button"
                 variant={hasChanges ? "secondary" : "ghost"}
-                size="md"
+                size="sm"
                 disabled={isSettling}
                 onClick={() => settle(runId, "keep")}
               >
@@ -139,7 +139,7 @@ export function StudioBoardRunsBar({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             disabled={isSettling}
             onClick={keepAll}
           >
@@ -152,7 +152,7 @@ export function StudioBoardRunsBar({
           <p role="status" className="min-w-0 flex-1 text-muted-foreground">
             {notice}
           </p>
-          <Button type="button" variant="ghost" size="md" onClick={dismissNotice}>
+          <Button type="button" variant="ghost" size="sm" onClick={dismissNotice}>
             Dismiss
           </Button>
         </div>

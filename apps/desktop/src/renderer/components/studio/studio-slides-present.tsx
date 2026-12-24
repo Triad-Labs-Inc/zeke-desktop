@@ -220,7 +220,7 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
       // `ph-no-capture`: a portal outside Studio's page, so it says so itself (`lib/analytics.ts`).
       className="ph-no-capture dark window-no-drag fixed inset-0 z-50 flex flex-col bg-[#191816] text-foreground outline-none"
     >
-      <div className="flex shrink-0 items-center justify-between px-5 py-3 text-[12px]/4 text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between px-5 py-3 text-xs text-muted-foreground">
         <span className="truncate">
           Slide {safeIndex + 1} of {slideCount} · {slide.title ?? `Slide ${safeIndex + 1}`}
         </span>
@@ -228,11 +228,10 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Previous slide"
             disabled={safeIndex <= 0}
             onClick={() => step(-1)}
-            className="h-7 px-2"
           >
             <ChevronLeftIcon aria-hidden="true" className="size-4" />
             Prev
@@ -240,11 +239,10 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Next slide"
             disabled={safeIndex >= slideCount - 1}
             onClick={() => step(1)}
-            className="h-7 px-2"
           >
             Next
             <ChevronRightIcon aria-hidden="true" className="size-4" />
@@ -252,10 +250,9 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             aria-label="Exit presentation"
             onClick={exit}
-            className="h-7 gap-1.5 px-2.5 text-[12px]"
           >
             <Minimize2Icon aria-hidden="true" className="size-3.5" />
             Exit

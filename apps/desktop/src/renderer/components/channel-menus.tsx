@@ -55,9 +55,9 @@ export function ChannelsAddMenu({
                 <Button
                   ref={afterMenu.trigger}
                   variant="ghost"
-                  size="icon"
+                  size="icon-xs"
                   aria-label={label}
-                  className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                  className="shrink-0 text-muted-foreground"
                 />
               }
             />
@@ -106,7 +106,7 @@ export function BrowseChannelsRow({
       aria-current={pages.page === "browse-channels" ? "page" : undefined}
       onClick={() => pages.go("browse-channels")}
       className={cn(
-        "flex h-8 w-full items-center gap-2 rounded-lg border border-border/80 bg-muted/40 px-2.5 text-left text-[13px]/[18px] font-medium text-foreground/90",
+        "flex h-8 w-full items-center gap-2 rounded-lg border border-border/80 bg-muted/40 px-2.5 text-left text-detail font-medium text-foreground/90",
         "hover:bg-muted/80 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         "aria-[current=page]:border-border aria-[current=page]:bg-sidebar-accent aria-[current=page]:text-sidebar-foreground",
       )}
@@ -115,7 +115,7 @@ export function BrowseChannelsRow({
       <span className="min-w-0 flex-1 truncate">Browse channels</span>
       <span
         aria-hidden="true"
-        className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full border border-border bg-muted px-1.5 text-[11px]/[14px] text-muted-foreground"
+        className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded-full border border-border bg-muted px-1.5 text-xs text-muted-foreground"
       >
         {joinedCount}
       </span>

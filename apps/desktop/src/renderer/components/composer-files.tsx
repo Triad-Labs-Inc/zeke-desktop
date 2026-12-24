@@ -156,7 +156,7 @@ export function AttachmentTray({
   return (
     <>
       {status}
-      <p data-file-count="" className="px-3.5 pt-2 text-xs/4 text-muted-foreground">
+      <p data-file-count="" className="px-3.5 pt-2 text-xs text-muted-foreground">
         {attachmentCountLine(attachments.length, unfinished)}
       </p>
       <ul aria-label="Files to send" className="flex flex-wrap gap-2.5 px-3.5 pt-2 pb-1.5">
@@ -308,9 +308,6 @@ const contactZekeAboutStorage = () => {
   });
 };
 
-/** A notice's action in words, such as Dismiss or Open settings, in the line's size. */
-const noticeActionClass = "h-5 shrink-0 px-0 py-0 text-[13px]/5";
-
 /**
  * Under the box while an upload was refused because the workspace's file
  * storage is full: "Fernhill has used its file storage. Delete old files
@@ -330,7 +327,7 @@ export function StorageFullLine({
   const parts = storagePoolFullParts(workspaceName);
   return (
     <div className="flex flex-wrap items-baseline gap-x-2">
-      <p role="alert" className="text-[13px]/5 text-destructive">
+      <p role="alert" className="text-detail text-destructive">
         {parts.before}
         <button
           type="button"
@@ -342,7 +339,7 @@ export function StorageFullLine({
         {parts.after}
       </p>
       {openSettings === null ? null : (
-        <Button variant="link" className={noticeActionClass} onClick={openSettings}>
+        <Button variant="link" size="inline" className="shrink-0" onClick={openSettings}>
           Open settings
         </Button>
       )}
@@ -371,7 +368,7 @@ function InlineNotice({
   return (
     <div
       className={cn(
-        "flex items-start gap-2 rounded-lg border px-3 py-2 text-[13px]/5",
+        "flex items-start gap-2 rounded-lg border px-3 py-2 text-detail",
         tone === "problem" ? "border-destructive/35 bg-destructive/5" : "border-border bg-card",
       )}
     >
@@ -419,7 +416,7 @@ function BlockedFilesNotice({ files, focusText }: { files: ComposerFiles; focusT
       title={blockedFilesLine(blocked.map((attachment) => attachment.name))}
       detail={blockedFilesReason}
       action={
-        <Button variant="link" className={noticeActionClass} onClick={dismiss}>
+        <Button variant="link" size="inline" className="shrink-0" onClick={dismiss}>
           Dismiss
         </Button>
       }
@@ -458,7 +455,7 @@ function WorkspaceStorageNotice({
       icon={<HardDriveIcon />}
       title={sentence}
       action={
-        <Button variant="link" className={noticeActionClass} onClick={openSettings}>
+        <Button variant="link" size="inline" className="shrink-0" onClick={openSettings}>
           Open settings
         </Button>
       }
@@ -502,33 +499,33 @@ export function FileLines({
         <WorkspaceStorageNotice entry={entry} openSettings={openSettings} />
       ) : null}
       {files.notice === null ? null : (
-        <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
+        <p className="flex flex-wrap items-baseline gap-x-2 text-detail">
           <span role="alert" className="text-destructive">
             {files.notice}
           </span>
-          <Button variant="link" className={noticeActionClass} onClick={files.dismissNotice}>
+          <Button variant="link" size="inline" className="shrink-0" onClick={files.dismissNotice}>
             Dismiss
           </Button>
         </p>
       )}
       {files.notSent ? (
-        <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]/5">
+        <p className="flex flex-wrap items-baseline gap-x-2 text-detail">
           <span role="alert" className="text-destructive">
             {notSentLine}
             {files.attachments.length > 0 ? <span> {filesStillHereSentence}</span> : null}
           </span>
-          <Button variant="link" className={noticeActionClass} onClick={files.dismissNotSent}>
+          <Button variant="link" size="inline" className="shrink-0" onClick={files.dismissNotSent}>
             Dismiss
           </Button>
         </p>
       ) : null}
       {files.offline ? (
-        <p role="status" className="text-[13px]/5 text-muted-foreground">
+        <p role="status" className="text-detail text-muted-foreground">
           {offlineFilesLine}
         </p>
       ) : null}
       {files.waitingText === null ? null : (
-        <p role="status" className="text-[13px]/5 text-muted-foreground">
+        <p role="status" className="text-detail text-muted-foreground">
           Sending when the files are ready…
         </p>
       )}
@@ -555,7 +552,7 @@ export function SendButton({
 }) {
   if (waitingForFiles) {
     return (
-      <Button variant="send" className="h-7 px-2.5 data-disabled:text-muted-foreground" disabled>
+      <Button variant="send" size="sm" className="data-disabled:text-muted-foreground" disabled>
         <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
         Uploading…
       </Button>

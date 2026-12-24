@@ -487,7 +487,7 @@ function ChooseAccount({
     >
       {only === undefined ? (
         <div className="flex flex-col gap-1.5">
-          <span id={accountLabelId} className="text-[13px]/4 font-medium">
+          <span id={accountLabelId} className="text-detail font-medium">
             Join with
           </span>
           <RadioGroup
@@ -504,7 +504,7 @@ function ChooseAccount({
                 <RadioGroupItem value={account.id} />
                 <span className="min-w-0">
                   <span className="block truncate">{account.name}</span>
-                  <span className="block truncate text-xs/[18px] text-muted-foreground">
+                  <span className="block truncate text-xs text-muted-foreground">
                     {account.email}
                   </span>
                 </span>

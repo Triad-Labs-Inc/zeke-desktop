@@ -40,7 +40,7 @@ function DeleteSafeNote({ children }: { readonly children: ReactNode }) {
     <div
       role="status"
       data-delete-safe-codebases=""
-      className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-[13px]/5 text-foreground"
+      className="flex items-start gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 text-detail text-foreground"
     >
       <FolderCheckIcon
         aria-hidden="true"
@@ -90,7 +90,7 @@ function DeleteWarning({ children }: { readonly children: ReactNode }) {
   return (
     <div
       role="status"
-      className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[13px]/5 text-foreground"
+      className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-detail text-foreground"
     >
       <TriangleAlertIcon
         aria-hidden="true"
@@ -224,20 +224,20 @@ export function StudioDeleteChatDialog({
                   }
                 }}
               >
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-[13px]/5">
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-detail">
                   <RadioGroupItem value="keep" className="mt-0.5" />
                   <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
                     <span>Delete thread only — keep branch &amp; worktree on disk</span>
-                    <span className="text-[12px]/4 text-muted-foreground">Safest</span>
+                    <span className="text-xs text-muted-foreground">Safest</span>
                   </span>
                 </label>
-                <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-[13px]/5">
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-md border border-border px-3 py-2.5 text-detail">
                   <RadioGroupItem value="remove" className="mt-0.5" />
                   <span className="min-w-0 flex-1">
                     {hasMultipleWorktrees
                       ? `Delete thread and remove all ${worktreeCount} local worktree folders`
                       : "Delete thread and remove local worktree folder"}
-                    <span className="block text-[12px]/4 text-muted-foreground">
+                    <span className="block text-xs text-muted-foreground">
                       {hasMultipleWorktrees
                         ? "The branches stay; uncommitted changes in those folders are lost."
                         : "The branch stays; uncommitted changes in the folder are lost."}
@@ -251,7 +251,7 @@ export function StudioDeleteChatDialog({
                 onClick={() => {
                   void actions.revealChatFolder(chat.chatId);
                 }}
-                className="self-start text-[13px]/5 text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                className="self-start text-detail text-muted-foreground underline underline-offset-2 hover:text-foreground"
               >
                 Inspect changes in Finder
               </button>

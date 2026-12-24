@@ -168,16 +168,14 @@ function MembersContent({
   return (
     <DialogContent className="gap-0 p-0 sm:max-w-[560px]">
       <DialogHeader className="gap-1 px-6 pt-5 pb-3">
-        <DialogTitle className="font-display text-xl/7 font-bold tracking-[-0.01em]">
-          Members of {name}
-        </DialogTitle>
-        <DialogDescription className="text-sm/5">
+        <DialogTitle>Members of {name}</DialogTitle>
+        <DialogDescription className="text-sm">
           A role applies to every document in this Space.
         </DialogDescription>
       </DialogHeader>
       {home?.gone === true ? (
         <>
-          <p role="status" className="px-6 pb-2 text-sm/5 text-muted-foreground">
+          <p role="status" className="px-6 pb-2 text-sm text-muted-foreground">
             You are not a member of this Space any more, or it was deleted.
           </p>
           <DialogFooter className="px-6 pt-3 pb-5">
@@ -185,7 +183,7 @@ function MembersContent({
           </DialogFooter>
         </>
       ) : details === null ? (
-        <p role="status" className="px-6 pb-6 text-sm/5 text-muted-foreground">
+        <p role="status" className="px-6 pb-6 text-sm text-muted-foreground">
           {unreadable ?? "Loading members…"}
         </p>
       ) : (
@@ -208,11 +206,11 @@ function MembersContent({
               }
             />
           ) : null}
-          <p className="px-6 py-1 text-xs/4 font-semibold text-muted-foreground">
+          <p className="px-6 py-1 text-xs font-semibold text-muted-foreground">
             {memberCountLabel(details.members.length)}
           </p>
           {failure === null ? null : (
-            <div className="px-6 pt-1 text-[13px]/5">
+            <div className="px-6 pt-1 text-detail">
               <Notice text={failure} />
             </div>
           )}
@@ -236,9 +234,7 @@ function MembersContent({
           </ul>
           <div className="flex items-center justify-between gap-3 border-t border-border px-6 py-3.5">
             <LeaveButton reason={leaveReason} onLeave={askLeave} />
-            <p className="text-[13px]/[18px] text-muted-foreground">
-              Members who can edit manage members
-            </p>
+            <p className="text-detail text-muted-foreground">Members who can edit manage members</p>
           </div>
         </>
       )}
@@ -302,11 +298,7 @@ function AddRow({
         }
       />
       <RoleSelect role={role} onRole={setRole} lines={roleLines} />
-      <Button
-        className="h-[34px] rounded-md px-3.5 font-semibold"
-        disabled={busy || picked.length === 0}
-        onClick={() => void add()}
-      >
+      <Button disabled={busy || picked.length === 0} onClick={() => void add()}>
         Add
       </Button>
     </div>
@@ -331,7 +323,7 @@ function MemberRow({
   return (
     <li className="flex h-11 shrink-0 items-center gap-2.5 rounded-md px-2">
       <InitialAvatar userId={member.userId} name={member.name} size="quote" />
-      <span className="min-w-0 flex-1 truncate text-sm/5 text-foreground">
+      <span className="min-w-0 flex-1 truncate text-sm text-foreground">
         {member.name}
         {isYou ? <span className="text-muted-foreground"> you</span> : null}
       </span>
@@ -355,7 +347,7 @@ function ReadOnlyRole({ role }: { role: DocRole }) {
   return (
     <span
       title={roleLines[role]}
-      className="w-[130px] shrink-0 text-right text-sm/5 text-muted-foreground"
+      className="w-[130px] shrink-0 text-right text-sm text-muted-foreground"
     >
       {roleWords[role]}
       <span className="sr-only">, {roleLines[role]}</span>
@@ -383,9 +375,10 @@ function MemberRoleMenu({
         render={
           <Button
             variant="ghost"
+            size="sm"
             disabled={disabled}
             aria-label={`${roleWords[member.role]}, ${member.name}`}
-            className="h-7 w-[130px] shrink-0 justify-end gap-1.5 px-1.5 text-sm/5 font-normal"
+            className="w-[130px] shrink-0 justify-end px-1.5 font-normal"
           />
         }
       >
@@ -396,7 +389,7 @@ function MemberRoleMenu({
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" align="end" className="w-[296px] p-1.5">
+      <DropdownMenuContent align="end" className="w-[296px] p-1.5">
         {memberRoles.map((role) => {
           const offered = controls.roles.includes(role);
           return (
@@ -442,7 +435,7 @@ function LeaveButton({ reason, onLeave }: { reason: string | null; onLeave: () =
         if (reason === null) onLeave();
       }}
       className={cn(
-        "rounded-sm text-sm/5 font-medium text-destructive focus-visible:outline-2 focus-visible:outline-ring",
+        "rounded-sm text-sm font-medium text-destructive focus-visible:outline-2 focus-visible:outline-ring",
         reason === null ? "hover:underline" : "cursor-not-allowed opacity-50",
       )}
     >

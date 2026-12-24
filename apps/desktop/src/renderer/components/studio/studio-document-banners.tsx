@@ -33,7 +33,7 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
     <div
       role="alert"
       data-testid={`${documentNoun}s-conflict-banner`}
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-3 py-2 text-[12px]/4 text-foreground"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-3 py-2 text-xs text-foreground"
     >
       <div className="flex min-w-0 items-center gap-2">
         <AlertTriangleIcon
@@ -54,31 +54,25 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
         <Button
           type="button"
           variant="default"
-          size="md"
+          size="sm"
           onClick={onReloadLatest}
-          className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+          className="gap-1"
         >
           <RefreshCwIcon aria-hidden="true" />
           Reload latest
         </Button>
         {latestVersionNumber !== undefined && onReapplyEdit !== null ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            onClick={onReapplyEdit}
-            className="h-6 px-2 text-[11px]"
-          >
+          <Button type="button" variant="outline" size="sm" onClick={onReapplyEdit}>
             Reapply edit
           </Button>
         ) : null}
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="icon-sm"
           aria-label="Dismiss conflict"
           onClick={onDismiss}
-          className="size-6 p-0 [&_svg]:size-3.5"
+          className="[&_svg]:size-3.5"
         >
           <XIcon aria-hidden="true" />
         </Button>
@@ -100,16 +94,16 @@ export const StudioErrorBanner = memo(function StudioErrorBanner({
     <div
       role="alert"
       data-testid={`${documentNoun}s-error-banner`}
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-[12px]/4 text-destructive"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
     >
       <span>{message}</span>
       <Button
         type="button"
         variant="ghost"
-        size="md"
+        size="icon-sm"
         aria-label="Dismiss error"
         onClick={onDismiss}
-        className="size-6 p-0 [&_svg]:size-3.5"
+        className="[&_svg]:size-3.5"
       >
         <XIcon aria-hidden="true" />
       </Button>

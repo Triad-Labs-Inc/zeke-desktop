@@ -149,16 +149,7 @@ export function DocShareButton({
         }
       }}
     >
-      <PopoverTrigger
-        render={
-          <Button
-            className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
-            aria-haspopup="dialog"
-          />
-        }
-      >
-        Share
-      </PopoverTrigger>
+      <PopoverTrigger render={<Button size="sm" aria-haspopup="dialog" />}>Share</PopoverTrigger>
       <PopoverContent
         aria-labelledby={headingId}
         side="bottom"
@@ -248,7 +239,7 @@ export function ShareMenu({
     <>
       <p
         id={headingId}
-        className="flex h-[30px] items-center px-2 text-sm/5 font-semibold text-foreground"
+        className="flex h-[30px] items-center px-2 text-sm font-semibold text-foreground"
       >
         <span className="truncate">Share “{docTitleOf(title)}”</span>
       </p>
@@ -264,9 +255,7 @@ export function ShareMenu({
             <RoleSelect role={role} onRole={setRole} />
           </div>
           <div className="flex flex-col pt-2.5 pb-1.5">
-            <p className="px-2 pb-1 text-xs/4 font-medium text-muted-foreground">
-              Who can open this
-            </p>
+            <p className="px-2 pb-1 text-xs font-medium text-muted-foreground">Who can open this</p>
             <ul className="flex max-h-64 flex-col overflow-y-auto">
               <li className="flex h-10 items-center gap-2.5 px-2">
                 <InitialAvatar
@@ -274,8 +263,8 @@ export function ShareMenu({
                   name={details?.ownerName ?? "You"}
                   size="quote"
                 />
-                <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">You</span>
-                <span className="text-[13px]/5 text-muted-foreground">Owner</span>
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">You</span>
+                <span className="text-detail text-muted-foreground">Owner</span>
               </li>
               {entries.map((each) => (
                 <li key={entryKey(each)} className="flex h-10 items-center gap-2.5 px-2">
@@ -284,7 +273,7 @@ export function ShareMenu({
                   ) : (
                     <ChannelTile />
                   )}
-                  <span className="min-w-0 flex-1 truncate text-sm/5 font-medium">{each.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{each.name}</span>
                   <EntryRoleMenu
                     name={entryName(each)}
                     role={each.role}
@@ -301,7 +290,7 @@ export function ShareMenu({
             {entries.length > 0 ? (
               <Button
                 variant="ghost"
-                className="mx-1 mt-1 h-8 justify-start px-2 text-[13px]/5 font-medium"
+                className="mx-1 mt-1 justify-start"
                 onClick={() => void run((id) => window.zeke.makeDocPrivate(account, workspace, id))}
               >
                 <LockIcon aria-hidden="true" className="text-muted-foreground" />
@@ -312,7 +301,7 @@ export function ShareMenu({
         </>
       ) : null}
       {problem === null ? null : (
-        <p role="alert" className="px-2 pb-1.5 text-[13px]/5 text-destructive">
+        <p role="alert" className="px-2 pb-1.5 text-detail text-destructive">
           {problem}
         </p>
       )}
@@ -369,24 +358,19 @@ function PublicLinkSection({
       >
         {globe}
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="text-sm/5 font-medium">Public link</span>
+          <span className="text-sm font-medium">Public link</span>
           {!allowed ? (
-            <span className="text-[13px]/[18px] text-muted-foreground">
+            <span className="text-detail text-muted-foreground">
               Public links are turned off for this workspace.
             </span>
           ) : isOwner ? null : (
-            <span className="text-[13px]/[18px] text-muted-foreground">
+            <span className="text-detail text-muted-foreground">
               Turning this on notifies the doc owner.
             </span>
           )}
         </span>
         {allowed ? (
-          <Button
-            variant="outline"
-            disabled={!ready}
-            onClick={() => onTurn(true)}
-            className="h-[30px] rounded-lg px-3 font-semibold"
-          >
+          <Button variant="outline" disabled={!ready} onClick={() => onTurn(true)}>
             Turn on
           </Button>
         ) : null}
@@ -400,8 +384,8 @@ function PublicLinkSection({
       <div className="flex items-start gap-2.5">
         {globe}
         <span className="flex min-w-0 flex-col">
-          <span className="text-sm/5 font-medium">Public link is on</span>
-          <span className="text-[13px]/[18px] text-muted-foreground">
+          <span className="text-sm font-medium">Public link is on</span>
+          <span className="text-detail text-muted-foreground">
             Anyone with the link can read the latest version.
           </span>
         </span>
@@ -409,14 +393,12 @@ function PublicLinkSection({
       {/* A new address starts a new "Copied". */}
       <PublicLinkAddress key={link.url} url={link.url} />
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px]/[19px] text-muted-foreground">
-          Read only. No sign-in needed.
-        </span>
+        <span className="text-detail text-muted-foreground">Read only. No sign-in needed.</span>
         <button
           type="button"
           disabled={!ready}
           onClick={() => onTurn(false)}
-          className="shrink-0 text-[13px]/5 font-semibold text-destructive hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 disabled:hover:no-underline"
+          className="shrink-0 text-detail font-semibold text-destructive hover:underline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50 disabled:hover:no-underline"
         >
           Turn off link
         </button>
@@ -436,12 +418,9 @@ function PublicLinkAddress({ url }: { url: string }) {
         title={url}
         className="flex h-[34px] min-w-0 flex-1 items-center rounded-lg border border-border bg-muted/40 px-2.5"
       >
-        <span className="truncate font-mono text-[13px]/5">{url.replace(/^https?:\/\//, "")}</span>
+        <span className="truncate font-mono text-detail">{url.replace(/^https?:\/\//, "")}</span>
       </span>
-      <Button
-        onClick={() => void copy(url)}
-        className="h-[34px] shrink-0 rounded-lg px-3 text-[13px]/5 font-semibold"
-      >
+      <Button onClick={() => void copy(url)} className="shrink-0">
         {result === "copied" ? "Copied" : result === "failed" ? "Could not copy" : "Copy link"}
       </Button>
     </div>
@@ -511,7 +490,7 @@ function SharePicker({
           value={query}
           onChange={(event) => onQuery(event.target.value)}
           onKeyDown={onKeyDown}
-          className="min-w-0 flex-1 bg-transparent text-sm/5 outline-hidden placeholder:text-muted-foreground"
+          className="min-w-0 flex-1 bg-transparent text-sm outline-hidden placeholder:text-muted-foreground"
         />
       </label>
       {open ? (
@@ -519,7 +498,7 @@ function SharePicker({
           id={listId}
           role="listbox"
           aria-label="People and channels"
-          className="absolute top-full left-0 z-10 mt-1 flex w-[284px] flex-col rounded-[10px] border border-border bg-popover p-1.5 shadow-lg"
+          className="absolute top-full left-0 z-10 mt-1 flex w-[284px] flex-col rounded-lg border border-border bg-popover p-1.5 shadow-lg"
         >
           {candidates.map((candidate) => {
             const key = candidateKey(candidate);
@@ -535,7 +514,7 @@ function SharePicker({
                 onMouseEnter={() => candidate.kind !== "slack" && setActiveKey(key)}
                 onClick={() => onPick(candidate)}
                 className={cn(
-                  "flex items-center gap-2.5 rounded-[7px] px-2 py-[7px]",
+                  "flex items-center gap-2.5 rounded-sm px-2 py-[7px]",
                   candidate.kind === "slack" ? "cursor-default" : "cursor-pointer",
                   isActive && "bg-muted",
                 )}
@@ -555,7 +534,7 @@ function CandidateRow({ candidate }: { candidate: ShareCandidate }) {
     return (
       <>
         <InitialAvatar userId={candidate.userId} name={candidate.name} size="quote" />
-        <span className="min-w-0 truncate text-sm/5 font-medium">{candidate.name}</span>
+        <span className="min-w-0 truncate text-sm font-medium">{candidate.name}</span>
       </>
     );
   }
@@ -564,8 +543,8 @@ function CandidateRow({ candidate }: { candidate: ShareCandidate }) {
       <>
         <ChannelTile isPrivate={candidate.visibility === "private"} />
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-sm/5 font-medium">{candidate.name}</span>
-          <span className="shrink-0 text-xs/4 text-muted-foreground">
+          <span className="truncate text-sm font-medium">{candidate.name}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">
             {candidate.memberCount === 1 ? "1 person" : `${candidate.memberCount} people`}
           </span>
         </span>
@@ -577,15 +556,13 @@ function CandidateRow({ candidate }: { candidate: ShareCandidate }) {
     <>
       <span
         aria-hidden="true"
-        className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px]/[14px] font-semibold text-muted-foreground"
+        className="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground"
       >
         {candidate.name.trim().charAt(0).toUpperCase()}
       </span>
       <span className="flex min-w-0 flex-col">
-        <span className="truncate text-sm/5 font-medium text-muted-foreground">
-          {candidate.name}
-        </span>
-        <span className="text-xs/4 text-muted-foreground">Only on Slack. Use the public link.</span>
+        <span className="truncate text-sm font-medium text-muted-foreground">{candidate.name}</span>
+        <span className="text-xs text-muted-foreground">Only on Slack. Use the public link.</span>
       </span>
     </>
   );
@@ -616,14 +593,7 @@ export function RoleSelect({
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="outline"
-            className="h-[34px] gap-1 rounded-lg border-border px-2.5 text-[13px]/5 font-medium"
-          />
-        }
-      >
+      <DropdownMenuTrigger render={<Button variant="outline" className="gap-1" />}>
         {roleWords[role]}
         <ChevronDownIcon
           aria-hidden="true"
@@ -631,7 +601,7 @@ export function RoleSelect({
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" className={lines === undefined ? "w-44" : "w-[296px] p-1.5"}>
+      <DropdownMenuContent className={lines === undefined ? "w-44" : "w-[296px] p-1.5"}>
         {shareRoles.map((each) => (
           <RoleItem
             key={each}
@@ -664,8 +634,9 @@ function EntryRoleMenu({
         render={
           <Button
             variant="ghost"
+            size="sm"
             aria-label={`${roleWords[role]}, ${name}`}
-            className="h-7 gap-1 px-1.5 text-[13px]/5 font-medium"
+            className="gap-1 px-1.5"
           />
         }
       >
@@ -676,7 +647,7 @@ function EntryRoleMenu({
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" className="w-56">
+      <DropdownMenuContent className="w-56">
         {shareRoles.map((each) => (
           <RoleItem
             key={each}

@@ -49,7 +49,7 @@ const openLink = (url: string | null) => {
 function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
   return (
     <section className="space-y-2 border-b border-border px-4 py-3.5">
-      <h3 className="text-[12px]/4 font-medium text-muted-foreground">{title}</h3>
+      <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
       {children}
     </section>
   );
@@ -104,7 +104,7 @@ function MergeConfirmBar({
       aria-label="Confirm merge"
       className="space-y-2.5 rounded-md border border-border bg-muted/40 p-3"
     >
-      <p className="text-[13px]/5 font-medium text-foreground">
+      <p className="text-detail font-medium text-foreground">
         Merge PR #{pr.number} into {baseBranch}?
       </p>
       <SegmentedControl<StudioPrMergeMethod>
@@ -117,16 +117,16 @@ function MergeConfirmBar({
         }}
       >
         {(["squash", "merge", "rebase"] as const).map((value) => (
-          <SegmentedControlItem key={value} value={value} className="text-[12px]">
+          <SegmentedControlItem key={value} value={value} className="text-xs">
             {mergeMethodLabels[value]}
           </SegmentedControlItem>
         ))}
       </SegmentedControl>
       <div className="flex items-center gap-2">
-        <Button type="button" size="md" disabled={busy} onClick={() => onConfirm(method)}>
+        <Button type="button" size="sm" disabled={busy} onClick={() => onConfirm(method)}>
           Confirm merge
         </Button>
-        <Button type="button" variant="ghost" size="md" disabled={busy} onClick={onCancel}>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -166,24 +166,24 @@ function PullRequestStatus({
           <button
             type="button"
             onClick={() => openLink(pr.url)}
-            className="inline-flex items-center gap-1 rounded-sm text-[13px]/5 font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex items-center gap-1 rounded-sm text-detail font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           >
             PR #{pr.number}
             <ExternalLinkIcon aria-hidden="true" className="size-3" />
           </button>
           <span
             data-pr-state={pr.state}
-            className="rounded-full border border-border px-2 text-[11px]/5 text-muted-foreground"
+            className="rounded-full border border-border px-2 text-xs text-muted-foreground"
           >
             {prStateLabel(pr)}
           </span>
         </div>
-        <p className="text-[13px]/5 text-foreground">{pr.title}</p>
+        <p className="text-detail text-foreground">{pr.title}</p>
         {pr.state === "open" && status.aheadCount > 0 ? (
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() =>
               onRun(async () => {
@@ -204,7 +204,7 @@ function PullRequestStatus({
               <li
                 key={`${check.name}-${index}`}
                 data-check-status={check.status}
-                className="flex items-center gap-2 text-[12.5px]/5"
+                className="flex items-center gap-2 text-detail"
               >
                 <CheckIconFor check={check} />
                 <span className="min-w-0 flex-1 truncate text-foreground">{check.name}</span>
@@ -230,10 +230,10 @@ function PullRequestStatus({
           <ul className="space-y-3">
             {pr.comments.map((comment) => (
               <li key={comment.id} className="space-y-1">
-                <p className="flex items-center gap-1.5 text-[12px]/4 text-muted-foreground">
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <span className="font-medium text-foreground">{comment.author}</span>
                   {comment.path !== null ? (
-                    <span className="truncate font-mono text-[11px]">
+                    <span className="truncate font-mono text-xs">
                       {comment.path}
                       {comment.line !== null ? `:${comment.line}` : ""}
                     </span>
@@ -249,7 +249,7 @@ function PullRequestStatus({
                     </button>
                   ) : null}
                 </p>
-                <p className="line-clamp-4 text-[12.5px]/5 whitespace-pre-wrap text-foreground">
+                <p className="line-clamp-4 text-detail whitespace-pre-wrap text-foreground">
                   {comment.body}
                 </p>
               </li>
@@ -265,7 +265,7 @@ function PullRequestStatus({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   actions.setDraft(chatId, feedback);
                   actions.closePrPanel();
@@ -283,7 +283,7 @@ function PullRequestStatus({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={busy || pr.headSha === null}
                 onClick={() => {
                   if (pr.headSha !== null) {
@@ -369,9 +369,9 @@ function OpenPrForm({
           value={body}
           onValueChange={setBody}
           placeholder="What changed, and why (optional)"
-          className="min-h-20 text-[13px]/5"
+          className="min-h-20 text-detail"
         />
-        <div className="flex items-center gap-3 text-[12px]/4 text-muted-foreground">
+        <div className="flex items-center gap-3 text-xs text-muted-foreground">
           <span>
             Into <span className="font-mono text-foreground">{baseBranch}</span>
           </span>
@@ -381,11 +381,11 @@ function OpenPrForm({
           </label>
         </div>
         <div className="flex items-center gap-2">
-          <Button type="submit" size="md" disabled={busy || title.trim().length === 0}>
+          <Button type="submit" size="sm" disabled={busy || title.trim().length === 0}>
             Open PR
           </Button>
           {status.aheadCount > 0 || !status.hasUpstream ? (
-            <span className="text-[12px]/4 text-muted-foreground">Pushes the branch first.</span>
+            <span className="text-xs text-muted-foreground">Pushes the branch first.</span>
           ) : null}
         </div>
       </form>
@@ -533,21 +533,19 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
   return (
     <StudioSidePane label="Commit and PR" defaultWidthPx={400} onClose={actions.closePrPanel}>
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-        <h2 className="text-[13px]/5 font-medium text-foreground">Commit & PR</h2>
+        <h2 className="text-sm font-semibold text-foreground">Commit & PR</h2>
         {status?.branch !== null && status?.branch !== undefined ? (
-          <span className="truncate font-mono text-[11.5px]/4 text-muted-foreground">
-            {status.branch}
-          </span>
+          <span className="truncate font-mono text-xs text-muted-foreground">{status.branch}</span>
         ) : null}
         <div className="ml-auto flex items-center gap-1">
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Refresh"
             disabled={loading}
             onClick={() => refresh()}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground"
           >
             <RefreshCwIcon
               aria-hidden="true"
@@ -557,10 +555,10 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Close Commit & PR"
             onClick={actions.closePrPanel}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground"
           >
             <XIcon aria-hidden="true" />
           </Button>
@@ -571,14 +569,14 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
         {error !== null ? (
           <p
             role="alert"
-            className="border-b border-border bg-muted/40 px-4 py-2 text-[12.5px]/5 text-foreground"
+            className="border-b border-border bg-muted/40 px-4 py-2 text-detail text-foreground"
           >
             {error}
           </p>
         ) : null}
 
         {status === undefined ? (
-          <div className="flex items-center justify-center p-8 text-[13px]/5 text-muted-foreground">
+          <div className="flex items-center justify-center p-8 text-detail text-muted-foreground">
             <LoaderCircleIcon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Reading this branch…
           </div>
@@ -587,12 +585,12 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             {status.hasUncommittedChanges ? (
               <Section title="Commit changes">
                 {changes !== null ? (
-                  <p className="flex items-center gap-2 text-[12.5px]/5 text-foreground">
+                  <p className="flex items-center gap-2 text-detail text-foreground">
                     {changedFilesLabel(changes)}
                     <StudioDiffCounts
                       additions={changes.totalAdditions}
                       deletions={changes.totalDeletions}
-                      className="text-[12px]"
+                      className="text-xs"
                     />
                   </p>
                 ) : null}
@@ -620,7 +618,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                     onValueChange={setMessage}
                     placeholder="What this change does"
                   />
-                  <Button type="submit" size="md" disabled={busy || message.trim().length === 0}>
+                  <Button type="submit" size="sm" disabled={busy || message.trim().length === 0}>
                     Commit
                   </Button>
                 </form>
@@ -634,7 +632,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                     <Button
                       type="button"
                       variant="outline"
-                      size="md"
+                      size="sm"
                       disabled={busy}
                       onClick={() =>
                         run(async () => {
@@ -667,7 +665,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             {unavailable !== null ? (
               <p
                 data-pr-unavailable={status.unavailableReason ?? undefined}
-                className="px-4 py-3.5 text-[12.5px]/5 text-muted-foreground"
+                className="px-4 py-3.5 text-detail text-muted-foreground"
               >
                 {unavailable}
               </p>
