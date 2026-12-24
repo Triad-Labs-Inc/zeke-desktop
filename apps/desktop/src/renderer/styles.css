@@ -95,10 +95,11 @@
   --border-strong: #c4c3bf;
   /*
    * The edge of a checkbox or a radio, and the track of a switch, while it
-   * is off (components/ui): 3:1 or more on the page and the sidebar, where
-   * --input is a hairline too faint to find a control by.
+   * is off (components/ui): 3:1 or more on the page, the sidebar and a
+   * hovered or selected row, where --input is a hairline too faint to find
+   * a control by.
    */
-  --control-border: #8a8883;
+  --control-border: #82807b;
   /*
    * The logo's clay (zeke-mark.tsx): the dot that says an update is ready
    * or available, and the ready card's icon (update-dot.tsx,
@@ -304,7 +305,7 @@
   --avatar-6: #3f625f;
   --thread-tint: #3a3524;
   --border-strong: #4a4744;
-  --control-border: #75716b;
+  --control-border: #827e78;
   /* The same hue, lighter, so it stands out on the dark rail and page. */
   --clay: #d9785a;
   /* 5.7:1, where white is 3.1:1: the count badges are small text. */
