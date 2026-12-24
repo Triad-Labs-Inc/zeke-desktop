@@ -335,7 +335,7 @@ function ChannelRows({
             <div className="pt-1 pl-3.5">
               <Button
                 variant="outline"
-                className="h-6 px-2 text-xs/4"
+                size="sm"
                 aria-label={`Undo auto-sync: remove ${spacedChannelName(row.name)} from Zeke`}
                 disabled={undo.busy}
                 focusableWhenDisabled
@@ -441,7 +441,8 @@ function BotStatus({
       {canAdd ? (
         <Button
           variant="link"
-          className="h-4 px-0 py-0 text-xs/4"
+          size="inline"
+          className="text-xs/4"
           disabled={saving}
           onClick={onAdd}
         >

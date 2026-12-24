@@ -193,7 +193,7 @@ export function StudioSettings() {
                 <Button
                   type="button"
                   variant="outline"
-                  size="md"
+                  size="sm"
                   aria-labelledby={titlesTitleId}
                   aria-describedby={titlesDescriptionId}
                   className="max-w-64 justify-between gap-2"
@@ -313,12 +313,12 @@ export function StudioSettings() {
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={busyAction || pickingFolder}
                 onClick={() => {
                   void chooseCustomFolder();
                 }}
-                className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px]/4"
+                className="shrink-0"
               >
                 <FolderIcon aria-hidden="true" className="size-3.5" />
                 {customRootPath !== null ? "Change…" : "Choose folder…"}

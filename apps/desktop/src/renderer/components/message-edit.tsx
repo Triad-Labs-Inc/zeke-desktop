@@ -379,7 +379,7 @@ export function FailedChangeLine({
       {onRetry === undefined ? null : (
         <Button
           variant="outline"
-          className="px-2 py-0.5"
+          size="sm"
           aria-describedby={reasonId}
           pendingAnnouncement={retrying}
           onClick={press(onRetry)}
@@ -390,7 +390,7 @@ export function FailedChangeLine({
       {onEdit === undefined ? null : (
         <Button
           variant="ghost"
-          className="px-2 py-0.5"
+          size="sm"
           aria-describedby={reasonId}
           onClick={() => onEdit(messageId)}
         >
@@ -399,7 +399,7 @@ export function FailedChangeLine({
       )}
       <Button
         variant="ghost"
-        className="px-2 py-0.5"
+        size="sm"
         aria-describedby={reasonId}
         pendingAnnouncement={cancelling}
         onClick={press(onCancel)}
@@ -437,7 +437,7 @@ export function DraftNotSavedLine({
       </p>
       <Button
         variant="ghost"
-        className="px-2 py-0.5"
+        size="sm"
         aria-describedby={reasonId}
         onClick={() => onEdit(messageId)}
       >

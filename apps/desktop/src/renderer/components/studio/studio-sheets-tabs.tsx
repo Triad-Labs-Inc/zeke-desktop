@@ -202,10 +202,10 @@ export const StudioSheetsTabs = memo(function StudioSheetsTabs({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Add sheet"
               onClick={onAddSheet}
-              className="size-6 shrink-0 p-0 [&_svg]:size-3.5"
+              className="shrink-0 [&_svg]:size-3.5"
             >
               <PlusIcon aria-hidden="true" />
             </Button>

@@ -52,10 +52,10 @@ export function SlidesPresentMenu({
     <div className="flex h-[30px] items-stretch overflow-hidden rounded-md bg-primary text-primary-foreground">
       <Button
         type="button"
-        size="md"
+        size="sm"
         aria-keyshortcuts={presentShortcut}
         onClick={() => onPresent("current")}
-        className="h-full gap-1.5 rounded-none pr-2.5 pl-3 text-[14px] font-semibold [&_svg]:size-3.5 [&_svg]:fill-current"
+        className="h-full rounded-none [&_svg]:fill-current"
       >
         <PlayIcon aria-hidden="true" />
         {/* A narrow window shows the play icon alone (F31a); the button keeps its name. */}
@@ -67,9 +67,9 @@ export function SlidesPresentMenu({
           render={
             <Button
               type="button"
-              size="md"
+              size="sm"
               aria-label="Present options"
-              className="h-full rounded-none px-1.5 [&_svg]:size-3.5"
+              className="h-full rounded-none px-1.5"
             />
           }
         >

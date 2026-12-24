@@ -41,7 +41,7 @@ export function SendingPausedNotice({
       </p>
       <PlainButton
         variant="outline"
-        className="px-2 py-0.5"
+        size="sm"
         aria-describedby={textId}
         disabled={retrying}
         onClick={retryAll}

@@ -115,7 +115,8 @@ export function QuietLine({
       {queueLine !== null && queueLine.kind !== "not-saved" ? (
         <Button
           variant="link"
-          className="h-[18px] shrink-0 px-0 py-0 text-xs/[18px]"
+          size="inline"
+          className="shrink-0 text-xs/[18px]"
           pendingAnnouncement="Trying again"
           onClick={() => messages.act(() => window.zeke.refreshMessages())}
         >

@@ -63,7 +63,7 @@ function MarkReadButton({ pane }: { pane: InboxViewPane }) {
   return (
     <Button
       variant="outline"
-      size="md"
+      size="sm"
       className="shrink-0"
       pendingAnnouncement="Marking read"
       onClick={() => {
@@ -132,7 +132,8 @@ function InboxContextBar({
       <span className="min-w-0 flex-1">
         <Button
           variant="link"
-          className="h-auto p-0 text-[13px]/5 text-muted-foreground"
+          size="inline"
+          className="text-[13px]/5 text-muted-foreground"
           onClick={() =>
             pane.onOpenIn({ channelId: channel.id, messageId, isConversation: conversation })
           }

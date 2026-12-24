@@ -68,10 +68,9 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Close preview"
             onClick={actions.onClose}
-            className="size-7 p-0"
           >
             <XIcon aria-hidden="true" className="size-4" />
           </Button>
@@ -84,11 +83,10 @@ export function FilePreviewHeader({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-xs"
               aria-label="Zoom out"
               disabled={zoom <= minZoom}
               onClick={() => setZoom((z) => clampZoom(z - 0.25))}
-              className="size-5 p-0"
             >
               <MinusIcon aria-hidden="true" className="size-3" />
             </Button>
@@ -98,11 +96,10 @@ export function FilePreviewHeader({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-xs"
               aria-label="Zoom in"
               disabled={zoom >= maxZoom}
               onClick={() => setZoom((z) => clampZoom(z + 0.25))}
-              className="size-5 p-0"
             >
               <PlusIcon aria-hidden="true" className="size-3" />
             </Button>
@@ -113,12 +110,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onOpenExternal?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <ExternalLinkIcon aria-hidden="true" />
             Open in app
@@ -129,12 +126,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onReveal?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <FolderOpenIcon aria-hidden="true" />
             Show in Finder
@@ -145,12 +142,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onSaveCopy?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <DownloadIcon aria-hidden="true" />
             Save copy
@@ -161,12 +158,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onEditAsSheet?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <Table2Icon aria-hidden="true" />
             Edit as Studio Sheet
@@ -177,12 +174,12 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onStartNewChat?.();
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <MessageSquarePlusIcon aria-hidden="true" />
             New chat
@@ -193,13 +190,13 @@ export function FilePreviewHeader({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             onClick={() => {
               if (source.sourceChat?.status === "active") {
                 actions.onOpenSourceChat?.(source.sourceChat.chatId);
               }
             }}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <MessageSquareIcon aria-hidden="true" />
             Open source chat

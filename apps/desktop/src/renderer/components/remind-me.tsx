@@ -174,7 +174,7 @@ export function RemindButton({
   onRemove,
   children,
   className,
-  size = "md",
+  size = "sm",
   label = "Remind me",
 }: {
   onRemind: (remindAt: string) => void;
@@ -182,7 +182,7 @@ export function RemindButton({
   /** The button's face; the clock and "Remind" by default. */
   children?: ReactNode;
   className?: string;
-  size?: "md" | "icon-sm";
+  size?: "sm" | "icon-sm";
   label?: string;
 }) {
   const [custom, setCustom] = useState(false);
@@ -192,7 +192,7 @@ export function RemindButton({
         <DropdownMenuTrigger
           render={
             <Button
-              variant={size === "md" ? "outline" : "ghost"}
+              variant={size === "sm" ? "outline" : "ghost"}
               size={size}
               aria-label={label}
               {...(className === undefined ? {} : { className })}
@@ -206,7 +206,7 @@ export function RemindButton({
             </>
           )}
         </DropdownMenuTrigger>
-        <DropdownMenuContent size="sm" className="w-56">
+        <DropdownMenuContent className="w-56">
           <RemindMeItems onPick={onRemind} onCustom={() => setCustom(true)} onRemove={onRemove} />
         </DropdownMenuContent>
       </DropdownMenu>

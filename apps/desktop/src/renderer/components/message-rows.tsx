@@ -1699,8 +1699,9 @@ function ReplyMark({
   return (
     <Button
       variant="link"
+      size="inline"
       title={words}
-      className="h-auto max-w-full justify-start px-0 py-0 text-xs/[18px] font-normal text-muted-foreground"
+      className="max-w-full justify-start text-xs/[18px] font-normal text-muted-foreground"
       onClick={() => onOpenThread(parentMessageId)}
     >
       <span aria-hidden="true" className="shrink-0 text-message-meta">
@@ -1993,7 +1994,8 @@ const UnsentRow = memo(function UnsentRow({
               {canTryAgain ? (
                 <Button
                   variant="outline"
-                  className="h-6 border-destructive/40 px-2.5 py-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  size="sm"
+                  className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
                   aria-describedby={`${reasonId} ${textId}`}
                   pendingAnnouncement="Sending"
                   onClick={() => onRetry(clientMessageId)}
@@ -2003,7 +2005,8 @@ const UnsentRow = memo(function UnsentRow({
               ) : null}
               <Button
                 variant="ghost"
-                className="h-6 px-2.5 py-0 text-muted-foreground"
+                size="sm"
+                className="text-muted-foreground"
                 aria-describedby={`${reasonId} ${textId}`}
                 pendingAnnouncement="Deleting"
                 onClick={() => onDelete(clientMessageId)}
@@ -2021,7 +2024,7 @@ const UnsentRow = memo(function UnsentRow({
               </p>
               <Button
                 variant="ghost"
-                className="px-2 py-0.5"
+                size="sm"
                 aria-describedby={`${reasonId} ${textId}`}
                 pendingAnnouncement="Deleting"
                 onClick={() => onDelete(clientMessageId)}

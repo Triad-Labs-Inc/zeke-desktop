@@ -124,7 +124,7 @@ export function StudioBoardAskBox({
             capability={capabilities.find(({ provider }) => provider === usual)}
             onAction={triggerProviderAction}
           />
-          <Button type="button" variant="ghost" size="md" className="self-end" onClick={onClose}>
+          <Button type="button" variant="ghost" size="sm" className="self-end" onClick={onClose}>
             Close
           </Button>
         </div>
@@ -217,9 +217,9 @@ export function StudioBoardAskBox({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="md"
+                    size="sm"
                     aria-label={`Agent: ${studioProviderLabels[chosen.provider]}`}
-                    className="min-w-0 gap-1.5 px-2 text-[14px]/5"
+                    className="min-w-0"
                   />
                 }
               >
@@ -255,9 +255,9 @@ export function StudioBoardAskBox({
                     <Button
                       type="button"
                       variant="ghost"
-                      size="md"
+                      size="sm"
                       aria-label={`When: ${waits ? "next in this chat" : "now, in a new chat"}`}
-                      className="gap-1.5 px-2 text-[14px]/5 text-muted-foreground"
+                      className="text-muted-foreground"
                     />
                   }
                 >

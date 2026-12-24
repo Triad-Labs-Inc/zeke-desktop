@@ -60,7 +60,7 @@ function TriggerMenuContent({ className, sideOffset = 6, ...props }: TriggerMenu
       sideOffset={sideOffset}
       className={cn(
         noCaptureClass,
-        "window-no-drag z-50 max-h-[min(320px,var(--available-height))] w-80 overflow-y-auto rounded-[8px] border bg-popover p-1 text-popover-foreground shadow-md outline-hidden",
+        "window-no-drag z-50 max-h-[min(320px,var(--available-height))] w-80 overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-hidden",
         className,
       )}
       {...props}
@@ -92,7 +92,7 @@ function TriggerMenuItem({ className, ...props }: TriggerMenuItemProps) {
   return (
     <TriggerMenuItemPrimitive
       className={cn(
-        "flex h-8 shrink-0 cursor-default items-center gap-2 rounded-[6px] px-2 text-[13px]/4 outline-hidden select-none",
+        "flex h-8 shrink-0 cursor-default items-center gap-2 rounded-sm px-2 text-[13px]/4 outline-hidden select-none",
         "data-highlighted:bg-pressed data-highlighted:text-foreground",
         "data-disabled:pointer-events-none data-disabled:opacity-50",
         className,

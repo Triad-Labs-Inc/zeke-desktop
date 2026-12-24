@@ -149,16 +149,7 @@ export function DocShareButton({
         }
       }}
     >
-      <PopoverTrigger
-        render={
-          <Button
-            className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
-            aria-haspopup="dialog"
-          />
-        }
-      >
-        Share
-      </PopoverTrigger>
+      <PopoverTrigger render={<Button size="sm" aria-haspopup="dialog" />}>Share</PopoverTrigger>
       <PopoverContent
         aria-labelledby={headingId}
         side="bottom"
@@ -301,7 +292,7 @@ export function ShareMenu({
             {entries.length > 0 ? (
               <Button
                 variant="ghost"
-                className="mx-1 mt-1 h-8 justify-start px-2 text-[13px]/5 font-medium"
+                className="mx-1 mt-1 justify-start"
                 onClick={() => void run((id) => window.zeke.makeDocPrivate(account, workspace, id))}
               >
                 <LockIcon aria-hidden="true" className="text-muted-foreground" />
@@ -381,12 +372,7 @@ function PublicLinkSection({
           )}
         </span>
         {allowed ? (
-          <Button
-            variant="outline"
-            disabled={!ready}
-            onClick={() => onTurn(true)}
-            className="h-[30px] rounded-lg px-3 font-semibold"
-          >
+          <Button variant="outline" disabled={!ready} onClick={() => onTurn(true)}>
             Turn on
           </Button>
         ) : null}
@@ -438,10 +424,7 @@ function PublicLinkAddress({ url }: { url: string }) {
       >
         <span className="truncate font-mono text-[13px]/5">{url.replace(/^https?:\/\//, "")}</span>
       </span>
-      <Button
-        onClick={() => void copy(url)}
-        className="h-[34px] shrink-0 rounded-lg px-3 text-[13px]/5 font-semibold"
-      >
+      <Button onClick={() => void copy(url)} className="shrink-0">
         {result === "copied" ? "Copied" : result === "failed" ? "Could not copy" : "Copy link"}
       </Button>
     </div>
@@ -616,14 +599,7 @@ export function RoleSelect({
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            variant="outline"
-            className="h-[34px] gap-1 rounded-lg border-border px-2.5 text-[13px]/5 font-medium"
-          />
-        }
-      >
+      <DropdownMenuTrigger render={<Button variant="outline" className="gap-1" />}>
         {roleWords[role]}
         <ChevronDownIcon
           aria-hidden="true"
@@ -631,7 +607,7 @@ export function RoleSelect({
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" className={lines === undefined ? "w-44" : "w-[296px] p-1.5"}>
+      <DropdownMenuContent className={lines === undefined ? "w-44" : "w-[296px] p-1.5"}>
         {shareRoles.map((each) => (
           <RoleItem
             key={each}
@@ -664,8 +640,9 @@ function EntryRoleMenu({
         render={
           <Button
             variant="ghost"
+            size="sm"
             aria-label={`${roleWords[role]}, ${name}`}
-            className="h-7 gap-1 px-1.5 text-[13px]/5 font-medium"
+            className="gap-1 px-1.5"
           />
         }
       >
@@ -676,7 +653,7 @@ function EntryRoleMenu({
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" className="w-56">
+      <DropdownMenuContent className="w-56">
         {shareRoles.map((each) => (
           <RoleItem
             key={each}

@@ -40,7 +40,7 @@ function CommandInput({
         autoComplete="off"
         spellCheck={false}
         className={cn(
-          "h-[30px] w-full min-w-0 rounded-md border border-input bg-transparent pr-3 pl-8 text-sm/5 outline-none placeholder:text-muted-foreground",
+          "h-8 w-full min-w-0 rounded-md border border-input bg-transparent pr-3 pl-8 text-sm/5 outline-none placeholder:text-muted-foreground",
           "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50",
           className,
         )}

@@ -248,7 +248,7 @@ export function XlsxViewer({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             onClick={() => {
               void onOpenExternal();
             }}
@@ -401,14 +401,14 @@ export function XlsxViewer({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           disabled={
             activeCell === undefined ||
             (activeCell.display.length === 0 && (activeCell.formula?.length ?? 0) === 0)
           }
           onClick={copySelectedValue}
           aria-label="Copy cell value"
-          className="h-6 gap-1 px-2 text-[11px]"
+          className="gap-1"
         >
           {copied ? (
             <>
@@ -447,12 +447,12 @@ export function XlsxViewer({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={busy}
                 onClick={() => {
                   void onEditAsSheet();
                 }}
-                className="h-6 shrink-0 gap-1 px-2 text-[11px] [&_svg]:size-3"
+                className="shrink-0 gap-1"
               >
                 <Table2Icon aria-hidden="true" />
                 Edit as Studio Sheet

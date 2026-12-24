@@ -158,7 +158,7 @@ export function DocPageBar({
         {spaceId !== null && readOnly ? (
           <Button
             variant="outline"
-            className="h-7 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium"
+            size="sm"
             aria-haspopup="dialog"
             disabled={onPrivateCopy === null}
             onClick={() => onPrivateCopy?.()}
@@ -166,11 +166,7 @@ export function DocPageBar({
             Take a private copy
           </Button>
         ) : spaceId !== null ? (
-          <Button
-            className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
-            aria-haspopup="dialog"
-            onClick={() => docs.showSpaceMembers(spaceId)}
-          >
+          <Button size="sm" aria-haspopup="dialog" onClick={() => docs.showSpaceMembers(spaceId)}>
             Share
           </Button>
         ) : null}

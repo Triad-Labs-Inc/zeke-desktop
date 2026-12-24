@@ -416,7 +416,7 @@ export function PptxViewer({
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
         <p className="max-w-sm text-[13px]/5 text-muted-foreground">{state.message}</p>
         {companionPdfBytes !== undefined ? (
-          <Button type="button" variant="secondary" size="md" onClick={() => setTierMode("pdf")}>
+          <Button type="button" variant="secondary" size="sm" onClick={() => setTierMode("pdf")}>
             View companion PDF
           </Button>
         ) : null}
@@ -424,7 +424,7 @@ export function PptxViewer({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             onClick={() => {
               void onOpenExternal();
             }}
@@ -455,11 +455,11 @@ export function PptxViewer({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Previous slide"
             disabled={safeSlideIdx <= 0}
             onClick={() => stepSlide(-1)}
-            className="h-6 px-1.5 [&_svg]:size-3.5"
+            className="px-1.5"
           >
             <ChevronLeftIcon aria-hidden="true" />
           </Button>
@@ -469,11 +469,11 @@ export function PptxViewer({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Next slide"
             disabled={safeSlideIdx >= slideCount - 1}
             onClick={() => stepSlide(1)}
-            className="h-6 px-1.5 [&_svg]:size-3.5"
+            className="px-1.5"
           >
             <ChevronRightIcon aria-hidden="true" />
           </Button>
@@ -483,9 +483,9 @@ export function PptxViewer({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             onClick={() => setPresenting(true)}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <Maximize2Icon aria-hidden="true" />
             Present
@@ -493,9 +493,9 @@ export function PptxViewer({
           <Button
             type="button"
             variant={showNotes ? "secondary" : "ghost"}
-            size="md"
+            size="sm"
             onClick={() => setShowNotes((v) => !v)}
-            className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+            className="gap-1"
           >
             <StickyNoteIcon aria-hidden="true" />
             Notes
@@ -677,10 +677,9 @@ export function PptxViewer({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 disabled={safeSlideIdx <= 0}
                 onClick={() => stepSlide(-1)}
-                className="h-7 px-2"
               >
                 <ChevronLeftIcon aria-hidden="true" className="size-4" />
                 Prev
@@ -688,10 +687,9 @@ export function PptxViewer({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 disabled={safeSlideIdx >= slideCount - 1}
                 onClick={() => stepSlide(1)}
-                className="h-7 px-2"
               >
                 Next
                 <ChevronRightIcon aria-hidden="true" className="size-4" />
@@ -699,9 +697,8 @@ export function PptxViewer({
               <Button
                 type="button"
                 variant="secondary"
-                size="md"
+                size="sm"
                 onClick={() => setPresenting(false)}
-                className="h-7 gap-1.5 px-2.5 text-[12px]"
               >
                 <Minimize2Icon aria-hidden="true" className="size-3.5" />
                 Exit

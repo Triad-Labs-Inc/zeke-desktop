@@ -291,7 +291,7 @@ function OpenDocPage({
             {media.notice === null ? null : (
               <div className="flex items-center gap-3 px-6 pt-2 text-[13px]/5">
                 <Notice text={media.notice} />
-                <Button variant="ghost" size="md" onClick={media.clearNotice}>
+                <Button variant="ghost" size="sm" onClick={media.clearNotice}>
                   Dismiss
                 </Button>
               </div>

@@ -236,7 +236,7 @@ export function DocsSidebar({
             <p className="text-muted-foreground">
               {workspace.error ?? "Zeke could not load your docs."}
             </p>
-            <Button variant="link" className="h-auto p-0" onClick={docs.reload}>
+            <Button variant="link" size="inline" onClick={docs.reload}>
               Try again
             </Button>
           </div>
@@ -306,9 +306,9 @@ export function DocsSidebar({
             actions={
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-xs"
                 aria-label="Create a Space"
-                className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                className="shrink-0 text-muted-foreground"
                 onClick={() => {
                   leaveSearch();
                   docs.setCreateSpaceOpen(true);
@@ -321,7 +321,7 @@ export function DocsSidebar({
           {spacesFailed ? (
             <div className="flex flex-wrap items-center gap-x-2 py-1.5 pr-2 pl-[26px] text-[13px]/4">
               <p className="text-muted-foreground">{spaceList?.error}</p>
-              <Button variant="link" className="h-auto p-0" onClick={docs.spaces.reload}>
+              <Button variant="link" size="inline" onClick={docs.spaces.reload}>
                 Try again
               </Button>
             </div>

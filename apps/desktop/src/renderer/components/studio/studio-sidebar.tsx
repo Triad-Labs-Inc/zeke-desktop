@@ -462,13 +462,13 @@ export function StudioSidebar({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               disabled={busyAction}
               onClick={() => {
                 pages?.closeSearch();
                 actions.startNewChat();
               }}
-              className="w-full justify-start gap-2 font-medium"
+              className="w-full justify-start gap-2"
             >
               <PlusIcon aria-hidden="true" className="size-4" />
               New thread

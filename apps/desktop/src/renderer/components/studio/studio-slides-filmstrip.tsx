@@ -152,9 +152,9 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="icon-sm"
                 aria-label="New slide"
-                className="size-7 shrink-0 p-0 text-muted-foreground [&_svg]:size-4"
+                className="shrink-0 text-muted-foreground"
               />
             }
           >
@@ -173,10 +173,10 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
         ref={notesButtonRef}
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         aria-expanded={notesOpen}
         onClick={() => onNotesOpenChange(!notesOpen)}
-        className="h-7 shrink-0 gap-1 px-2 text-[12px]/4 font-normal text-muted-foreground [&_svg]:size-3"
+        className="shrink-0 gap-1 font-normal text-muted-foreground"
       >
         Notes
         {notesOpen ? <ChevronDownIcon aria-hidden="true" /> : <ChevronUpIcon aria-hidden="true" />}

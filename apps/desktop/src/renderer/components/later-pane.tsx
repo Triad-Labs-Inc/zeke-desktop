@@ -44,7 +44,7 @@ function LaterActions({ item, pane }: { item: SavedItemEntry; pane: LaterViewPan
       {item.status === "in_progress" ? (
         <Button
           variant="outline"
-          size="md"
+          size="sm"
           className="shrink-0"
           pendingAnnouncement="Completing"
           onClick={() => update({ status: "completed" })}
@@ -55,7 +55,7 @@ function LaterActions({ item, pane }: { item: SavedItemEntry; pane: LaterViewPan
       ) : (
         <Button
           variant="outline"
-          size="md"
+          size="sm"
           className="shrink-0"
           pendingAnnouncement="Reopening"
           onClick={() => update({ status: "in_progress" })}
@@ -72,7 +72,7 @@ function LaterActions({ item, pane }: { item: SavedItemEntry; pane: LaterViewPan
       {item.status === "archived" ? null : (
         <Button
           variant="ghost"
-          size="md"
+          size="sm"
           className="shrink-0"
           pendingAnnouncement="Archiving"
           onClick={() => update({ status: "archived" })}
@@ -112,8 +112,7 @@ function ReminderStrip({ item, pane }: { item: SavedItemEntry; pane: LaterViewPa
       </p>
       <Button
         variant="ghost"
-        size="md"
-        className="h-7 px-2 text-xs/4"
+        size="sm"
         pendingAnnouncement="Snoozing"
         onClick={() =>
           pane.onUpdate(item.id, { remindAt: reminderInstant(new Date(Date.now() + snoozeMillis)) })
@@ -123,8 +122,7 @@ function ReminderStrip({ item, pane }: { item: SavedItemEntry; pane: LaterViewPa
       </Button>
       <Button
         variant="ghost"
-        size="md"
-        className="h-7 px-2 text-xs/4"
+        size="sm"
         pendingAnnouncement="Clearing the reminder"
         onClick={() => pane.onUpdate(item.id, { remindAt: null })}
       >

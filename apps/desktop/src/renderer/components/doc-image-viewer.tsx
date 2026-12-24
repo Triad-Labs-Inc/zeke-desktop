@@ -171,7 +171,7 @@ export function DocImageViewer({
                   ? saveStatus.text
                   : "Image saved."}
             </span>
-            <Button variant="secondary" size="md" disabled={saving} onClick={save}>
+            <Button variant="secondary" size="sm" disabled={saving} onClick={save}>
               {saving ? (
                 <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
               ) : (
@@ -179,7 +179,7 @@ export function DocImageViewer({
               )}
               {saving ? "Saving…" : "Save"}
             </Button>
-            <Button variant="ghost" size="icon-md" aria-label="Close" onClick={close}>
+            <Button variant="ghost" size="icon" aria-label="Close" onClick={close}>
               <XIcon aria-hidden="true" />
             </Button>
           </div>

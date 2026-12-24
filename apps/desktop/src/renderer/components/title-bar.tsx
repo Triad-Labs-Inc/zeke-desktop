@@ -228,9 +228,9 @@ function WorkspaceTitleBar({
                   render={
                     <Button
                       variant="ghost"
-                      size="icon"
+                      size="icon-xs"
                       aria-label="Recents"
-                      className="size-6 rounded-[5px] text-muted-foreground [&_svg]:size-3.5"
+                      className="rounded-[5px] text-muted-foreground"
                     />
                   }
                 />
@@ -380,7 +380,7 @@ function HistoryButton({
         render={
           <Button
             variant="ghost"
-            size="icon"
+            size="icon-xs"
             aria-label={label}
             aria-keyshortcuts={keys}
             // Not `disabled`: the focus and the tooltip stay, and a press does nothing.
@@ -388,7 +388,7 @@ function HistoryButton({
             onClick={() => {
               if (!disabled) onClick();
             }}
-            className="size-6 rounded-[5px] aria-disabled:opacity-40 [&_svg]:size-3.5"
+            className="rounded-[5px] aria-disabled:opacity-40"
           />
         }
       >

@@ -147,7 +147,7 @@ export function SlackConnectBar({ slack, view }: { slack: SlackController; view:
             {slack.notice ?? ""}
           </p>
         </div>
-        <Button size="lg" onClick={connect} disabled={waiting}>
+        <Button onClick={connect} disabled={waiting}>
           {waiting ? "Waiting for Slack…" : again ? "Connect Slack again" : "Connect Slack"}
         </Button>
       </div>
@@ -176,7 +176,8 @@ export function SlackBotHint({ slack, view }: { slack: SlackController; view: Sl
         <span aria-hidden="true">·</span>
         <Button
           variant="link"
-          className="h-[18px] px-0 py-0 text-xs/[18px]"
+          size="inline"
+          className="text-xs/[18px]"
           disabled={waiting}
           onClick={connect}
         >

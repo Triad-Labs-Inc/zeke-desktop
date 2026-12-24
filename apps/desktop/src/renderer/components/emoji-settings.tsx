@@ -258,7 +258,7 @@ function EmojiRow({
         {emoji.canRemove ? (
           <Button
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={removing}
             focusableWhenDisabled
             aria-label={`${removing ? "Removing…" : "Remove"} :${emoji.name}:`}
@@ -324,19 +324,19 @@ function SlackImport({
                   : "Import again picks up new ones.";
   const action =
     running || slackImport === null ? null : readiness === "ready" ? (
-      <Button variant="outline" size="md" pendingAnnouncement="Starting" onClick={startImport}>
+      <Button variant="outline" size="sm" pendingAnnouncement="Starting" onClick={startImport}>
         {run === null ? "Import from Slack" : "Import again"}
       </Button>
     ) : readiness === "scope-needed" ? (
-      <Button variant="outline" size="md" onClick={connectOwn}>
+      <Button variant="outline" size="sm" onClick={connectOwn}>
         Connect your Slack account again
       </Button>
     ) : readiness === "account-needed" ? (
-      <Button variant="outline" size="md" onClick={connectOwn}>
+      <Button variant="outline" size="sm" onClick={connectOwn}>
         Connect your Slack account
       </Button>
     ) : readiness === "not-connected" ? (
-      <Button variant="outline" size="md" onClick={() => settings.open("slack")}>
+      <Button variant="outline" size="sm" onClick={() => settings.open("slack")}>
         Open Settings › Slack
       </Button>
     ) : null;
@@ -385,7 +385,7 @@ function SlackImport({
         <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px]/[18px]">
           <p className="min-w-0 flex-1 text-destructive">{failure.sentence}</p>
           {failure.kind === "scope" || failure.kind === "account" ? (
-            <Button variant="outline" size="md" onClick={connectOwn}>
+            <Button variant="outline" size="sm" onClick={connectOwn}>
               {failure.kind === "scope"
                 ? "Connect your Slack account again"
                 : "Connect your Slack account"}
@@ -540,7 +540,7 @@ function AddEmojiDialog({
               <Button
                 type="button"
                 variant="link"
-                className="h-auto p-0"
+                size="inline"
                 onClick={() => chooser.current?.click()}
               >
                 {file === null ? "Choose an image" : "Choose another"}

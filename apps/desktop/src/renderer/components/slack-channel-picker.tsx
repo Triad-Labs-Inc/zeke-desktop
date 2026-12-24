@@ -324,7 +324,7 @@ export function SlackChannelPicker({
           ) : null}
           <Notice text={problem ?? slack.notice} />
           <Button
-            className="h-10 w-full rounded-md text-[14px]/5"
+            className="h-10 w-full"
             disabled={phase !== "choose" || (count === 0 && !dmsWanted)}
             onClick={submit}
           >

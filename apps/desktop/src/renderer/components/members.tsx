@@ -81,7 +81,7 @@ export function MembersPage({ notices, ...props }: MembersPageProps & { notices:
         canInvitePeople(entry.workspace.role) ? (
           <Button
             variant="outline"
-            size="md"
+            size="sm"
             className="ml-auto"
             onClick={() => pages.go("invite")}
           >

@@ -31,7 +31,7 @@ export function StudioBoardRunsBar({
       <Button
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         aria-label={`Show ${name}’s chat`}
         onClick={() => onShowChat(chatId)}
       >
@@ -57,7 +57,7 @@ export function StudioBoardRunsBar({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             disabled={isSettling}
             onClick={stopAll}
           >
@@ -103,7 +103,7 @@ export function StudioBoardRunsBar({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   onClick={() => onOpenFile(file.fileId, file.name)}
                 >
                   Open
@@ -114,7 +114,7 @@ export function StudioBoardRunsBar({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   disabled={isSettling}
                   onClick={() => settle(runId, "discard")}
                 >
@@ -124,7 +124,7 @@ export function StudioBoardRunsBar({
               <Button
                 type="button"
                 variant={hasChanges ? "secondary" : "ghost"}
-                size="md"
+                size="sm"
                 disabled={isSettling}
                 onClick={() => settle(runId, "keep")}
               >
@@ -139,7 +139,7 @@ export function StudioBoardRunsBar({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             disabled={isSettling}
             onClick={keepAll}
           >
@@ -152,7 +152,7 @@ export function StudioBoardRunsBar({
           <p role="status" className="min-w-0 flex-1 text-muted-foreground">
             {notice}
           </p>
-          <Button type="button" variant="ghost" size="md" onClick={dismissNotice}>
+          <Button type="button" variant="ghost" size="sm" onClick={dismissNotice}>
             Dismiss
           </Button>
         </div>

@@ -172,11 +172,7 @@ export function SpaceHome({
             >
               <Faces members={home.details.members} count={home.details.memberCount} />
             </button>
-            <Button
-              variant="outline"
-              className="h-[30px] rounded-md px-3 text-sm/5 font-medium"
-              onClick={() => docs.showSpaceMembers(spaceId)}
-            >
+            <Button variant="outline" onClick={() => docs.showSpaceMembers(spaceId)}>
               Members
             </Button>
             <SpaceMenu
@@ -230,7 +226,7 @@ export function SpaceHome({
       {loadError === null ? null : (
         <div className="flex flex-wrap items-center gap-x-2 pb-3 text-[13px]/5">
           <p className="text-muted-foreground">{loadError}</p>
-          <Button variant="link" className="h-auto p-0 text-[13px]/5" onClick={tryAgain}>
+          <Button variant="link" size="inline" className="text-[13px]/5" onClick={tryAgain}>
             Try again
           </Button>
         </div>
@@ -466,14 +462,7 @@ function NewMenu({
 }: Creation) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <Button
-            disabled={creating}
-            className="gap-1.5 rounded-md py-[5px] pr-2.5 pl-3 text-sm/5 font-semibold"
-          />
-        }
-      >
+      <DropdownMenuTrigger render={<Button disabled={creating} />}>
         New
         <ChevronDownIcon aria-hidden="true" strokeWidth={2.6} className="size-3!" />
       </DropdownMenuTrigger>

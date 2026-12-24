@@ -101,7 +101,7 @@ export function ChannelBrowseRow({
         {action === "archived-open" || action === "archived-preview" ? (
           <Button
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label={`${action === "archived-open" ? "Open" : "Preview"} ${label}`}
             onClick={show}
           >
@@ -110,7 +110,7 @@ export function ChannelBrowseRow({
         ) : action === "leave" ? (
           <Button
             variant="outline"
-            size="md"
+            size="sm"
             aria-label={`Joined, leave ${label}`}
             onClick={() => actions.onLeave(channel)}
             className="group/join"
@@ -132,7 +132,7 @@ export function ChannelBrowseRow({
               render={
                 <Button
                   variant="outline"
-                  size="md"
+                  size="sm"
                   aria-label={`Joined ${label}`}
                   disabled
                   focusableWhenDisabled
@@ -149,7 +149,7 @@ export function ChannelBrowseRow({
           <>
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={`Preview ${label}`}
               onClick={() => actions.onPreview(channel)}
             >
@@ -158,7 +158,7 @@ export function ChannelBrowseRow({
             {action === "preview-join" ? (
               <Button
                 variant="default"
-                size="md"
+                size="sm"
                 aria-label={`Join ${label}`}
                 pendingAnnouncement="Joining"
                 onClick={() => actions.onJoin(channel)}

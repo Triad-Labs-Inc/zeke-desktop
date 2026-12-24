@@ -95,7 +95,7 @@ export function StudioApprovalCard({
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           <Button
             type="button"
-            size="md"
+            size="sm"
             disabled={submitting}
             onClick={() => {
               void decide("approved");
@@ -106,7 +106,7 @@ export function StudioApprovalCard({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={submitting}
             onClick={() => {
               void decide("denied");
@@ -177,7 +177,7 @@ export function StudioInterruptedBanner({
       <div className="flex shrink-0 items-center gap-2">
         <Button
           type="button"
-          size="md"
+          size="sm"
           disabled={busy}
           onClick={() => {
             void onRecover(run.chatId, run.runId, "continue");
@@ -188,7 +188,7 @@ export function StudioInterruptedBanner({
         <Button
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           disabled={busy}
           onClick={() => {
             void onRecover(run.chatId, run.runId, "retry");

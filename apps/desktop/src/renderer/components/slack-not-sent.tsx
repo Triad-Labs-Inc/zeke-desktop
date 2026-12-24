@@ -79,7 +79,7 @@ export function SlackSyncLine({
           // (`aria-disabled`), so the focus is never dropped on the page.
           <PlainButton
             variant="outline"
-            className="px-2 py-0.5"
+            size="sm"
             aria-describedby={reasonId}
             disabled={retrying}
             onFocus={() => setFocusWasOnRetry(true)}

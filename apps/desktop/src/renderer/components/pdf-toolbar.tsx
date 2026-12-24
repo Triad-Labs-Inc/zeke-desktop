@@ -75,7 +75,7 @@ export function PdfToolbar({
           <div className="flex items-center gap-0.5" role="group" aria-label="Pages">
             <Button
               variant="ghost"
-              size="icon-md"
+              size="icon"
               aria-label="Previous page"
               aria-keyshortcuts="PageUp"
               focusableWhenDisabled
@@ -93,7 +93,7 @@ export function PdfToolbar({
             </span>
             <Button
               variant="ghost"
-              size="icon-md"
+              size="icon"
               aria-label="Next page"
               aria-keyshortcuts="PageDown"
               focusableWhenDisabled
@@ -107,7 +107,7 @@ export function PdfToolbar({
           <div className="flex items-center gap-1" role="group" aria-label="Zoom">
             <Button
               variant="ghost"
-              size="icon-md"
+              size="icon"
               aria-label="Zoom out"
               aria-keyshortcuts="Meta+-"
               disabled={open.zoom <= minPdfZoom}
@@ -120,7 +120,7 @@ export function PdfToolbar({
             </span>
             <Button
               variant="ghost"
-              size="icon-md"
+              size="icon"
               aria-label="Zoom in"
               aria-keyshortcuts="Meta+="
               disabled={open.zoom >= maxPdfZoom}
@@ -130,7 +130,7 @@ export function PdfToolbar({
             </Button>
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               className="text-muted-foreground"
               aria-keyshortcuts="Meta+0"
               aria-pressed={open.fitting}
@@ -143,7 +143,7 @@ export function PdfToolbar({
       )}
       <div className="flex min-w-0 flex-1 basis-0 items-center justify-end gap-1">
         <ViewerDownload request={request} file={file} />
-        <Button variant="ghost" size="icon-md" aria-label="Close" onClick={onClose}>
+        <Button variant="ghost" size="icon" aria-label="Close" onClick={onClose}>
           <XIcon aria-hidden="true" />
         </Button>
       </div>

@@ -143,7 +143,7 @@ function EmptyThreads({
           : "Threads you start, reply to, or follow will appear here."}
       </p>
       {unreadsOnly ? (
-        <Button variant="link" className="mt-1 h-auto p-0" onClick={onShowAll}>
+        <Button variant="link" size="inline" className="mt-1" onClick={onShowAll}>
           Show all threads
         </Button>
       ) : null}

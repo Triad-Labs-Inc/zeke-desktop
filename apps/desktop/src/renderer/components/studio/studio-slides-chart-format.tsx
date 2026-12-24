@@ -172,11 +172,11 @@ export function ChartFormat({
       <Button
         type="button"
         variant="outline"
-        size="md"
+        size="sm"
         aria-expanded={dataOpen}
         disabled={!editable}
         onClick={onEditData}
-        className="h-[30px] rounded-[6px] border-[1.5px] border-foreground text-[13px]/[18px] font-semibold"
+        className="border-[1.5px] border-foreground"
       >
         Edit data
       </Button>

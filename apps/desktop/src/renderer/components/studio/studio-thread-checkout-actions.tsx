@@ -57,13 +57,13 @@ export function StudioThreadCheckoutActions() {
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           title="Copy branch name"
           aria-label={copied ? `Copied ${branch}` : `Copy branch name ${branch}`}
           onClick={() => {
             void copyToClipboard(branch, "Could not copy a branch name").then(setCopied);
           }}
-          className="h-7 max-w-56 gap-1.5 rounded-full border border-border px-2.5 font-mono text-[11px]/4 text-muted-foreground hover:text-foreground"
+          className="max-w-56 rounded-full border border-border font-mono text-muted-foreground hover:text-foreground"
         >
           {copied ? (
             <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
@@ -78,11 +78,11 @@ export function StudioThreadCheckoutActions() {
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             onClick={() => {
               void actions.openChatInTerminal(chatId);
             }}
-            className="h-7 gap-1.5 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+            className="text-muted-foreground hover:text-foreground"
           >
             <SquareTerminalIcon aria-hidden="true" className="size-3.5" />
             Open in Terminal
@@ -90,13 +90,13 @@ export function StudioThreadCheckoutActions() {
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Open in editor"
             title="Open in editor"
             onClick={() => {
               void actions.openChatInEditor(chatId);
             }}
-            className="h-7 px-2 text-muted-foreground hover:text-foreground"
+            className="text-muted-foreground hover:text-foreground"
           >
             <CodeIcon aria-hidden="true" className="size-3.5" />
           </Button>

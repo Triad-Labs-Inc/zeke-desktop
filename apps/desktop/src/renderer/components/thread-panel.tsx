@@ -325,7 +325,8 @@ export function ThreadPanel({
           <span className="min-w-0 flex-1">
             <Button
               variant="link"
-              className="h-auto p-0 text-[13px]/5 text-muted-foreground"
+              size="inline"
+              className="text-[13px]/5 text-muted-foreground"
               onClick={pane.onViewIn}
             >
               {pane.viewInLabel}

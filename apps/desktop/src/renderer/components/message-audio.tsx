@@ -262,10 +262,11 @@ export function MessageAudio({
       <div className="flex shrink-0 items-center gap-0.5">
         <PlainButton
           variant="ghost"
+          size="sm"
           aria-label={`Playback speed ${playbackSpeedWord(speed)}`}
           title="Change playback speed"
           data-audio-speed=""
-          className="h-6 min-w-9 rounded-full px-1.5 text-[11px]/4 font-medium text-muted-foreground tabular-nums"
+          className="min-w-9 rounded-full px-1.5 text-muted-foreground tabular-nums"
           onClick={changeSpeed}
         >
           {playbackSpeedWord(speed)}

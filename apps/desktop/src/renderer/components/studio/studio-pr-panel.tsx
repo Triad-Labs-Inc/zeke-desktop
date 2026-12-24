@@ -123,10 +123,10 @@ function MergeConfirmBar({
         ))}
       </SegmentedControl>
       <div className="flex items-center gap-2">
-        <Button type="button" size="md" disabled={busy} onClick={() => onConfirm(method)}>
+        <Button type="button" size="sm" disabled={busy} onClick={() => onConfirm(method)}>
           Confirm merge
         </Button>
-        <Button type="button" variant="ghost" size="md" disabled={busy} onClick={onCancel}>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -183,7 +183,7 @@ function PullRequestStatus({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() =>
               onRun(async () => {
@@ -265,7 +265,7 @@ function PullRequestStatus({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   actions.setDraft(chatId, feedback);
                   actions.closePrPanel();
@@ -283,7 +283,7 @@ function PullRequestStatus({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={busy || pr.headSha === null}
                 onClick={() => {
                   if (pr.headSha !== null) {
@@ -381,7 +381,7 @@ function OpenPrForm({
           </label>
         </div>
         <div className="flex items-center gap-2">
-          <Button type="submit" size="md" disabled={busy || title.trim().length === 0}>
+          <Button type="submit" size="sm" disabled={busy || title.trim().length === 0}>
             Open PR
           </Button>
           {status.aheadCount > 0 || !status.hasUpstream ? (
@@ -543,11 +543,11 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Refresh"
             disabled={loading}
             onClick={() => refresh()}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground [&_svg]:size-3.5"
           >
             <RefreshCwIcon
               aria-hidden="true"
@@ -557,10 +557,10 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Close Commit & PR"
             onClick={actions.closePrPanel}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground [&_svg]:size-3.5"
           >
             <XIcon aria-hidden="true" />
           </Button>
@@ -620,7 +620,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                     onValueChange={setMessage}
                     placeholder="What this change does"
                   />
-                  <Button type="submit" size="md" disabled={busy || message.trim().length === 0}>
+                  <Button type="submit" size="sm" disabled={busy || message.trim().length === 0}>
                     Commit
                   </Button>
                 </form>
@@ -634,7 +634,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                     <Button
                       type="button"
                       variant="outline"
-                      size="md"
+                      size="sm"
                       disabled={busy}
                       onClick={() =>
                         run(async () => {

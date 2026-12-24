@@ -59,17 +59,12 @@ export function SpacesOverview({ docs, notices }: { docs: DocsController; notice
                 {spaces === undefined ? "" : listed.length}
               </span>
             </h2>
-            <Button
-              className="rounded-md px-3 py-[5px] text-sm/5 font-semibold"
-              onClick={() => docs.setCreateSpaceOpen(true)}
-            >
-              New Space
-            </Button>
+            <Button onClick={() => docs.setCreateSpaceOpen(true)}>New Space</Button>
           </div>
           {failed ? (
             <div className="flex flex-wrap items-center gap-x-2 py-4 text-sm/5">
               <p className="text-muted-foreground">{spaces?.error}</p>
-              <Button variant="link" className="h-auto p-0" onClick={docs.spaces.reload}>
+              <Button variant="link" size="inline" onClick={docs.spaces.reload}>
                 Try again
               </Button>
             </div>

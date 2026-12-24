@@ -136,12 +136,6 @@
    */
   --comment-draft: #e5b94b;
   /*
-   * The shadow of the small menu of the bar over a message (the More menu,
-   * `size="sm"` in components/ui/dropdown-menu.tsx): the foreground at
-   * 10%. Every other menu keeps --shadow-md.
-   */
-  --shadow-menu-sm: 0px 4px 16px #37352f1a;
-  /*
    * A dialog's soft shadow (the Studio publish and private copy dialogs,
    * board E29), and the dark toast at a page's corner (a private copy
    * saved, a deck exported) with its text, quieter detail and button edge.
@@ -328,7 +322,6 @@
   --mention-band: #e08b6b12;
   --comment-draft: #c9a043; /* derived */
   /* Black, as --shadow-md is in dark: a light shadow does not read there. */
-  --shadow-menu-sm: 0px 4px 16px #00000066;
   --shadow-dialog: 0 16px 48px #00000066;
   /* A step above the dark page (#191816), so the toast still stands out. */
   --toast: #3d3b37;
@@ -465,7 +458,6 @@
   --color-mention-solid-foreground: var(--mention-solid-foreground);
   --color-mention-band: var(--mention-band);
   --color-comment-draft: var(--comment-draft);
-  --shadow-menu-sm: var(--shadow-menu-sm);
   --shadow-dialog: var(--shadow-dialog);
   --color-toast: var(--toast);
   --color-toast-foreground: var(--toast-foreground);

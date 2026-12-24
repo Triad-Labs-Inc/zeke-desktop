@@ -112,7 +112,7 @@ function StudioAiAccountRow({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               disabled={busy}
               aria-label={`Disconnect ${name}`}
               title={
@@ -132,7 +132,7 @@ function StudioAiAccountRow({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 aria-label={
                   byok ? `Copy remove-key command for ${name}` : `Sign out CLI for ${name}`
                 }
@@ -166,7 +166,7 @@ function StudioAiAccountRow({
         {status === "disconnected" ? (
           <Button
             type="button"
-            size="md"
+            size="sm"
             disabled={busy}
             aria-label={`Connect ${name}`}
             onClick={() => {
@@ -181,14 +181,14 @@ function StudioAiAccountRow({
 
         {guided !== null && guided.phase === null ? (
           <>
-            <Button type="button" size="md" onClick={guided.start} className={rowActionClass}>
+            <Button type="button" size="sm" onClick={guided.start} className={rowActionClass}>
               {guided.startLabel}
             </Button>
             {needsInstall && !(provider === "antigravity" && status === "unsupported_version") ? (
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 aria-label={`Copy install command for ${name}`}
                 onClick={() => {
                   void run("copy_install");
@@ -209,7 +209,7 @@ function StudioAiAccountRow({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             aria-label={`Cancel ${name} setup`}
             onClick={guided.cancel}
             className={rowActionClass}
@@ -223,7 +223,7 @@ function StudioAiAccountRow({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               aria-label={`Open download page for ${name}`}
               onClick={() => {
                 void run("open_install_url");
@@ -236,7 +236,7 @@ function StudioAiAccountRow({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={`Copy install command for ${name}`}
               onClick={() => {
                 void run("copy_install");
@@ -258,7 +258,7 @@ function StudioAiAccountRow({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={`Copy ${byok ? "setup" : "sign-in"} command for ${name}`}
               onClick={() => {
                 void run("copy_login");
@@ -282,7 +282,7 @@ function StudioAiAccountRow({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             aria-label={`Check ${name} again`}
             onClick={() => {
@@ -366,13 +366,13 @@ export function StudioAiAccounts() {
         <Button
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           aria-busy={refreshing || undefined}
           disabled={refreshing}
           onClick={() => {
             void refresh();
           }}
-          className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px]/4"
+          className="shrink-0"
         >
           <RefreshCwIcon
             aria-hidden="true"

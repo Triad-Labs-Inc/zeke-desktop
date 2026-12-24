@@ -57,7 +57,7 @@ export function ZoomGroup({
     <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Zoom">
       <Button
         variant="ghost"
-        size="icon-md"
+        size="icon"
         aria-label="Zoom out"
         aria-keyshortcuts="Meta+-"
         focusableWhenDisabled
@@ -71,7 +71,7 @@ export function ZoomGroup({
       </span>
       <Button
         variant="ghost"
-        size="icon-md"
+        size="icon"
         aria-label="Zoom in"
         aria-keyshortcuts="Meta+="
         focusableWhenDisabled
@@ -131,7 +131,7 @@ export function CopyImageButton({
       </span>
       <Button
         variant="secondary"
-        size="md"
+        size="sm"
         focusableWhenDisabled
         disabled={image === null || copying}
         onClick={copy}
@@ -161,7 +161,7 @@ export function PictureNotLoaded({ onTryAgain }: { onTryAgain: () => void }) {
       <p role="alert" className="text-muted-foreground">
         {pictureNotLoadedSentence}
       </p>
-      <Button variant="secondary" size="md" onClick={onTryAgain}>
+      <Button variant="secondary" size="sm" onClick={onTryAgain}>
         Try again
       </Button>
     </div>

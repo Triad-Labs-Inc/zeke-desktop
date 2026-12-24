@@ -41,7 +41,7 @@ const docRowClass = cn(
 
 /** The row's ⋯, shown on hover or focus, over the row's right end. */
 const rowMenuButtonClass = cn(
-  "absolute top-1/2 right-1 size-6 -translate-y-1/2 text-muted-foreground [&_svg]:size-3.5",
+  "absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground",
   "opacity-0 group-focus-within/row:opacity-100 group-hover/row:opacity-100 aria-expanded:opacity-100",
 );
 

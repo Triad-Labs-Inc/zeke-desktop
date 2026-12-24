@@ -133,8 +133,9 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
           render={
             <Button
               variant="outline"
+              size="sm"
               // Uppercase in CSS only: the words, and the button's name, stay as written.
-              className="h-[26px] gap-[7px] rounded-full border-onboarding-border bg-sidebar px-[11px] font-mono text-[11px]/4 font-medium tracking-[0.06em] text-muted-foreground uppercase"
+              className="gap-[7px] rounded-full border-onboarding-border bg-sidebar px-[11px] font-mono tracking-[0.06em] text-muted-foreground uppercase"
             />
           }
         >

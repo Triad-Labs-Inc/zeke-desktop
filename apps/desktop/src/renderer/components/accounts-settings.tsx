@@ -243,8 +243,9 @@ function WorkspaceChips({
             render={
               <Button
                 variant="outline"
+                size="sm"
                 aria-label={`${rest.length} more ${workspaceNoun(rest.length)}`}
-                className="h-6 gap-1 rounded-md px-2 text-xs/4 font-normal text-muted-foreground"
+                className="gap-1 font-normal text-muted-foreground"
               />
             }
           >

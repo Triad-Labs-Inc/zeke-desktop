@@ -138,14 +138,14 @@ function PinnedCard({
         </div>
       </div>
       <div className="flex items-center gap-1">
-        <Button variant="ghost" size="md" className="h-7 px-2 text-xs/4" onClick={onJump}>
+        <Button variant="ghost" size="sm" onClick={onJump}>
           Jump to message
           <span aria-hidden="true">→</span>
         </Button>
         <span className="flex-1" />
         <Button
           variant="ghost"
-          size="md"
+          size="sm"
           aria-pressed={saved}
           className={saved ? "h-7 px-2 text-xs/4 text-clay" : "h-7 px-2 text-xs/4"}
           onClick={() => {
@@ -168,13 +168,7 @@ function PinnedCard({
           {saved ? "Saved" : "Save"}
         </Button>
         {canUnpin ? (
-          <Button
-            variant="ghost"
-            size="md"
-            className="h-7 px-2 text-xs/4"
-            pendingAnnouncement="Unpinning"
-            onClick={onUnpin}
-          >
+          <Button variant="ghost" size="sm" pendingAnnouncement="Unpinning" onClick={onUnpin}>
             Unpin
           </Button>
         ) : null}
@@ -234,7 +228,7 @@ export function ChannelPinsDrawer({
         ) : state.status === "error" ? (
           <div className="flex flex-col items-center gap-2 py-6 text-center text-[13px]/5">
             <p className="text-muted-foreground">{state.message}</p>
-            <Button variant="link" className="h-auto p-0" onClick={reload}>
+            <Button variant="link" size="inline" onClick={reload}>
               Try again
             </Button>
           </div>

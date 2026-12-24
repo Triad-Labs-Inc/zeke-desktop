@@ -420,7 +420,7 @@ function ChoiceSelect<T extends string>({
 }
 
 const quickClass =
-  "h-6 gap-1 rounded-[5px] border border-dashed border-border bg-background px-2 font-mono text-[11px]/[14px] text-muted-foreground hover:bg-accent hover:text-foreground [&_svg]:size-3";
+  "gap-1 border border-dashed border-border bg-background font-normal text-muted-foreground";
 
 /**
  * The search input and removable filter tokens, owning the uncommitted `draft`
@@ -572,7 +572,7 @@ const QuickFilters = memo(function QuickFilters({
       >
         <DropdownMenuTrigger
           render={
-            <Button variant="ghost" className={quickClass} aria-label="Add in: filter">
+            <Button variant="ghost" size="sm" className={quickClass} aria-label="Add in: filter">
               <PlusIcon aria-hidden="true" />
               in:
             </Button>
@@ -607,7 +607,7 @@ const QuickFilters = memo(function QuickFilters({
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <Button variant="ghost" className={quickClass} aria-label="Add from: filter">
+            <Button variant="ghost" size="sm" className={quickClass} aria-label="Add from: filter">
               <PlusIcon aria-hidden="true" />
               from:
             </Button>
@@ -674,6 +674,7 @@ function ToggleFilter({
   return (
     <Button
       variant="ghost"
+      size="sm"
       aria-pressed={on}
       onClick={onToggle}
       className={`${quickClass} aria-pressed:border-solid aria-pressed:bg-muted aria-pressed:text-foreground`}

@@ -228,11 +228,10 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Previous slide"
             disabled={safeIndex <= 0}
             onClick={() => step(-1)}
-            className="h-7 px-2"
           >
             <ChevronLeftIcon aria-hidden="true" className="size-4" />
             Prev
@@ -240,11 +239,10 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Next slide"
             disabled={safeIndex >= slideCount - 1}
             onClick={() => step(1)}
-            className="h-7 px-2"
           >
             Next
             <ChevronRightIcon aria-hidden="true" className="size-4" />
@@ -252,10 +250,9 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             aria-label="Exit presentation"
             onClick={exit}
-            className="h-7 gap-1.5 px-2.5 text-[12px]"
           >
             <Minimize2Icon aria-hidden="true" className="size-3.5" />
             Exit

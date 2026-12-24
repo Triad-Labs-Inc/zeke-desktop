@@ -260,7 +260,8 @@ function NotifySection({
       {onOpenNotificationSettings === undefined ? null : (
         <Button
           variant="link"
-          className="h-auto self-start p-0 text-[13px]/5"
+          size="inline"
+          className="self-start text-[13px]/5"
           onClick={onOpenNotificationSettings}
         >
           Notification preferences in Settings

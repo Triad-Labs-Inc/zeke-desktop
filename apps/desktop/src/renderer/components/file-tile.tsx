@@ -220,6 +220,7 @@ export function FileCard({
         // takes the pointer, so it shows the whole name on hover.
         <PlainButton
           variant="ghost"
+          size="inline"
           aria-label={pressLabel}
           aria-describedby={detailId}
           title={name}

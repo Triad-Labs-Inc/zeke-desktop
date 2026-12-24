@@ -951,12 +951,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Undo"
               aria-keyshortcuts="Meta+Z"
               disabled={!canUndo}
               onClick={session.undo}
-              className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+              className="shrink-0 text-foreground/75"
             />
           }
         >
@@ -967,12 +967,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Redo"
               aria-keyshortcuts="Shift+Meta+Z"
               disabled={!canRedo}
               onClick={session.redo}
-              className="size-[30px] shrink-0 p-0 text-foreground/75 [&_svg]:size-4"
+              className="shrink-0 text-foreground/75"
             />
           }
         >
@@ -1031,13 +1031,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           </div>
         ) : null}
         {problem?.kind === "conflict" && bannerProblem === null ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            onClick={() => setClosedProblem(null)}
-            className="h-6 px-2 text-[11px]"
-          >
+          <Button type="button" variant="outline" size="sm" onClick={() => setClosedProblem(null)}>
             Not saved
           </Button>
         ) : saving ? (
@@ -1051,7 +1045,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-pressed={formatShown}
             onClick={() => {
               // With nothing selected, the drawer opens on the slide's own tab.
@@ -1062,7 +1056,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               if (!formatShown) comment.close();
               setFormatOpen(!formatShown);
             }}
-            className="h-[30px] gap-1.5 px-2 text-[13px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground [&_svg]:size-3.5"
+            className="font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
           >
             <PanelRightIcon aria-hidden="true" />
             Format
@@ -1140,9 +1134,9 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                     ref={moreAfterMenu.trigger}
                     type="button"
                     variant="ghost"
-                    size="md"
+                    size="icon-sm"
                     aria-label="More"
-                    className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                    className="text-muted-foreground"
                   />
                 }
               >
@@ -1202,11 +1196,11 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="icon-sm"
                 aria-label="Close"
                 aria-busy={leaving}
                 onClick={() => leave(onClose)}
-                className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                className="text-muted-foreground"
               >
                 <XIcon aria-hidden="true" />
               </Button>
@@ -1258,7 +1252,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="icon-sm"
                   aria-label="Dismiss"
                   onClick={() => {
                     // Close only the notice showing, so a session notice under the
@@ -1269,7 +1263,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                       setClosedNotice(sessionNotice);
                     }
                   }}
-                  className="size-6 p-0 [&_svg]:size-3.5"
+                  className="[&_svg]:size-3.5"
                 >
                   <XIcon aria-hidden="true" />
                 </Button>
@@ -1736,9 +1730,9 @@ function ObjectMenus({
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="sm"
       disabled={nothing}
-      className="h-[30px] shrink-0 gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+      className="shrink-0 gap-1 font-normal text-muted-foreground [&_svg]:size-2.5"
     />
   );
   const alignItems = (
@@ -1844,9 +1838,9 @@ function ZoomMenu({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label={`Zoom, ${zoomLabel(zoom)}`}
-            className="h-[30px] shrink-0 gap-1 px-2 text-[13px] font-normal text-muted-foreground [&_svg]:size-2.5"
+            className="shrink-0 gap-1 font-normal text-muted-foreground [&_svg]:size-2.5"
           />
         }
       >
@@ -1882,10 +1876,10 @@ function OverflowBadge({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             data-testid="slides-overflow-badge"
             aria-label={`Layout overflow warnings, ${words}`}
-            className="h-6 gap-1 border-amber-500/40 px-2 text-[11px] text-amber-700 dark:text-amber-300 [&_svg]:size-3"
+            className="gap-1 border-amber-500/40 text-amber-700 dark:text-amber-300"
           />
         }
       >

@@ -164,12 +164,12 @@ export function StudioAttachCodebaseDrawer({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   disabled={pending}
                   onClick={() => {
                     void changeFolder();
                   }}
-                  className="shrink-0 text-[12px]/4"
+                  className="shrink-0"
                 >
                   Change…
                 </Button>
@@ -305,23 +305,23 @@ export function StudioAttachCodebaseDrawer({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 disabled={pending}
                 onClick={() => {
                   void detach();
                 }}
-                className="text-[12px]/4 text-muted-foreground hover:text-destructive"
+                className="text-muted-foreground hover:text-destructive"
               >
                 Detach
               </Button>
             </div>
           )}
-          <Button type="button" variant="outline" size="md" disabled={pending} onClick={onClose}>
+          <Button type="button" variant="outline" size="sm" disabled={pending} onClick={onClose}>
             Cancel
           </Button>
           <Button
             type="button"
-            size="md"
+            size="sm"
             disabled={pending}
             onClick={() => {
               void submit();

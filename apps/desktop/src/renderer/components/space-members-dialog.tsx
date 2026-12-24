@@ -302,11 +302,7 @@ function AddRow({
         }
       />
       <RoleSelect role={role} onRole={setRole} lines={roleLines} />
-      <Button
-        className="h-[34px] rounded-md px-3.5 font-semibold"
-        disabled={busy || picked.length === 0}
-        onClick={() => void add()}
-      >
+      <Button disabled={busy || picked.length === 0} onClick={() => void add()}>
         Add
       </Button>
     </div>
@@ -383,9 +379,10 @@ function MemberRoleMenu({
         render={
           <Button
             variant="ghost"
+            size="sm"
             disabled={disabled}
             aria-label={`${roleWords[member.role]}, ${member.name}`}
-            className="h-7 w-[130px] shrink-0 justify-end gap-1.5 px-1.5 text-sm/5 font-normal"
+            className="w-[130px] shrink-0 justify-end px-1.5 font-normal"
           />
         }
       >
@@ -396,7 +393,7 @@ function MemberRoleMenu({
           className="size-3! text-muted-foreground"
         />
       </DropdownMenuTrigger>
-      <DropdownMenuContent size="sm" align="end" className="w-[296px] p-1.5">
+      <DropdownMenuContent align="end" className="w-[296px] p-1.5">
         {memberRoles.map((role) => {
           const offered = controls.roles.includes(role);
           return (

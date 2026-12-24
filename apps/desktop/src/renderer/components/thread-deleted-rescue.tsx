@@ -209,7 +209,7 @@ function RescueCard({
           {onDiscard === null ? null : (
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               aria-describedby={hasContent ? contentId : headingId}
               onClick={onDiscard}
             >
@@ -243,7 +243,7 @@ function CopyButton({
     <>
       <Button
         variant="outline"
-        size="md"
+        size="sm"
         aria-describedby={describedBy}
         onClick={() => void copy(text)}
       >

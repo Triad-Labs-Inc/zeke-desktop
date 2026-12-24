@@ -63,7 +63,7 @@ function SearchInput({
             onClear();
           }
         }}
-        className={cn("h-[30px] pl-8", onClear !== undefined && "pr-8")}
+        className={cn("pl-8", onClear !== undefined && "pr-8")}
         {...props}
       />
       {showClear ? (

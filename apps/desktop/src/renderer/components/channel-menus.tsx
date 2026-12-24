@@ -55,9 +55,9 @@ export function ChannelsAddMenu({
                 <Button
                   ref={afterMenu.trigger}
                   variant="ghost"
-                  size="icon"
+                  size="icon-xs"
                   aria-label={label}
-                  className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                  className="shrink-0 text-muted-foreground"
                 />
               }
             />

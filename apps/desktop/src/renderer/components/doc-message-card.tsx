@@ -44,7 +44,7 @@ export function DocCard({
       </div>
       <Button
         variant="outline"
-        className="h-7 rounded-[7px] px-3 text-[12.5px]/4"
+        size="sm"
         disabled={onOpen === null}
         onClick={() => onOpen?.()}
         aria-label={`Open ${docTitleOf(title)}`}

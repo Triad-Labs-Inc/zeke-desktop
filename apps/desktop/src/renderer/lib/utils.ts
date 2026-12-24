@@ -12,7 +12,7 @@ export const customTextSizes = [
 ] as const;
 
 /** The shadows `theme.css` and `styles.css` add (`--shadow-*`), without their prefix. */
-export const customShadows = ["menu-sm", "dialog", "slide", "slide-selection"] as const;
+export const customShadows = ["dialog", "slide", "slide-selection"] as const;
 
 /**
  * tailwind-merge, told of our own theme scales: it reads an unknown

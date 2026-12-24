@@ -268,10 +268,10 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="icon-sm"
           aria-label="Close chart data"
           onClick={onClose}
-          className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+          className="text-muted-foreground [&_svg]:size-3.5"
         >
           <XIcon aria-hidden="true" />
         </Button>
@@ -359,15 +359,12 @@ function FooterButton({
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="sm"
       disabled={disabled}
       // Pressing it keeps the chosen cell, which it acts on.
       onPointerDown={(event) => event.preventDefault()}
       onClick={onClick}
-      className={cn(
-        "h-auto px-1 py-0.5 text-[12px]/4 font-normal",
-        destructive ? "text-destructive" : "text-muted-foreground",
-      )}
+      className={cn("px-1 font-normal", destructive ? "text-destructive" : "text-muted-foreground")}
     >
       {children}
     </Button>

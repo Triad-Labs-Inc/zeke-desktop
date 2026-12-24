@@ -330,7 +330,8 @@ function AccountPill({
       {others.length === 0 ? (
         <Button
           variant="ghost"
-          className="h-7 rounded-full"
+          size="sm"
+          className="rounded-full"
           disabled={!canSignIn}
           onClick={signInAnother}
         >
@@ -338,7 +339,9 @@ function AccountPill({
         </Button>
       ) : (
         <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="ghost" className="h-7 rounded-full" />}>
+          <DropdownMenuTrigger
+            render={<Button variant="ghost" size="sm" className="rounded-full" />}
+          >
             Switch account
             <ChevronDownIcon aria-hidden="true" />
           </DropdownMenuTrigger>

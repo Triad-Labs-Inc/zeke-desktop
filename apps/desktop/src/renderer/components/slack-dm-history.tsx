@@ -147,8 +147,8 @@ export function SlackDmHeaderMark({
   const copy = headerMarkCopy(mode, external);
 
   const iconClass = copy.muted
-    ? "size-5 shrink-0 p-0 opacity-45 hover:opacity-80"
-    : "size-5 shrink-0 p-0";
+    ? "shrink-0 opacity-45 hover:opacity-80"
+    : "shrink-0";
 
   return (
     <>
@@ -164,7 +164,7 @@ export function SlackDmHeaderMark({
             render={
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-xs"
                 aria-label={copy.ariaLabel}
                 className={iconClass}
               />
@@ -191,7 +191,8 @@ export function SlackDmHeaderMark({
             <div className="space-y-1.5 pt-0.5">
               <Button
                 variant="outline"
-                className="h-7 w-full justify-center px-2.5 py-0 text-xs"
+                size="sm"
+                className="w-full justify-center"
                 disabled={busy}
                 onClick={() => {
                   void run(onAction).then((ok) => {
@@ -202,7 +203,7 @@ export function SlackDmHeaderMark({
                 {busy ? copy.busyLabel : copy.actionLabel}
               </Button>
               {copy.footnote !== null ? (
-                <p className="text-[11px] text-muted-foreground">{copy.footnote}</p>
+                <p className="text-xs text-muted-foreground">{copy.footnote}</p>
               ) : null}
             </div>
           </PopoverContent>
@@ -211,7 +212,7 @@ export function SlackDmHeaderMark({
         <Tooltip>
           <TooltipTrigger
             render={
-              <PlainButton variant="ghost" aria-label={copy.ariaLabel} className={iconClass} />
+              <PlainButton variant="ghost" size="icon-xs" aria-label={copy.ariaLabel} className={iconClass} />
             }
           >
             <SlackMark className="size-[13px]" />
@@ -324,8 +325,9 @@ function DmHintWithAction({
             {" "}
             <Button
               variant="link"
+              size="inline"
               disabled={busy}
-              className="h-auto p-0 text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
+              className="text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
               onClick={onAction}
             >
               {busy ? busyLabel : actionLabel}
@@ -403,7 +405,8 @@ export function SlackDmComposerHint({
       ) : (
         <Button
           variant="link"
-          className="h-auto p-0 text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
+          size="inline"
+          className="text-xs/[18px] font-medium text-foreground underline decoration-1 [text-underline-position:from-font]"
           onClick={onOpenSlackSettings}
         >
           {linkLabel}

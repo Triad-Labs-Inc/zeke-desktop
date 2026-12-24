@@ -42,7 +42,7 @@ export function InvitePage({
     <PeoplePage
       title="Invite people"
       action={
-        <Button variant="outline" size="md" className="ml-auto" onClick={() => pages.go("members")}>
+        <Button variant="outline" size="sm" className="ml-auto" onClick={() => pages.go("members")}>
           <UsersRoundIcon aria-hidden="true" />
           Members
           {peopleCount === undefined ? null : (

@@ -70,11 +70,12 @@ export const StudioSlidesRoleBar = memo(function StudioSlidesRoleBar({
           <Button
             type="button"
             variant="outline"
+            size="sm"
             aria-label="Comment"
             aria-keyshortcuts={commentKey.ariaKeyshortcuts}
             disabled={!comment.enabled}
             onClick={comment.start}
-            className="h-auto gap-[6px] rounded-lg px-[10px] py-1 text-[13px] font-medium"
+            className="gap-[6px]"
           >
             <CommentBubbleIcon className="size-3.5" />
             Comment

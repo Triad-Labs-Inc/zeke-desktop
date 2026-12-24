@@ -91,7 +91,7 @@ export function SharedChannelsSwitchRow({
           actions={
             <>
               <Button
-                size="md"
+                size="sm"
                 disabled={view.connecting !== "idle"}
                 onClick={approveForSharedChannels}
               >

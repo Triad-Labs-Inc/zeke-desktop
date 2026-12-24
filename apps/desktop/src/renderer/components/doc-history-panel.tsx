@@ -74,7 +74,7 @@ export function DocHistoryPanel({
         ) : versions.error !== null ? (
           <div className="flex flex-col items-start gap-2 px-2 text-[13px]/[18px]">
             <Notice text={versions.error} />
-            <Button variant="outline" size="md" onClick={versions.reload}>
+            <Button variant="outline" size="sm" onClick={versions.reload}>
               Try again
             </Button>
           </div>
@@ -180,10 +180,10 @@ export function VersionPreviewFrame({
             : `Viewing version from ${versionTimeOf(ready.version.createdAt)}`}
         </p>
         <div className="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="md" onClick={onBack}>
+          <Button variant="outline" size="sm" onClick={onBack}>
             Back to current
           </Button>
-          <Button size="md" disabled={ready === null || copying} onClick={openAsNew}>
+          <Button size="sm" disabled={ready === null || copying} onClick={openAsNew}>
             {copying ? "Opening…" : `Open as a new ${docKindNounOf(kind)}`}
           </Button>
         </div>

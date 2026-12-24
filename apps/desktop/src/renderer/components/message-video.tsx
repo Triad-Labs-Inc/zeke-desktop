@@ -132,9 +132,10 @@ export function MessageVideo({
           <PlainButton
             ref={playButton}
             variant="ghost"
+            size="inline"
             aria-label={`Play ${file.name}`}
             title={file.name}
-            className="absolute inset-0 size-full rounded-[9px] p-0 hover:bg-transparent focus-visible:-outline-offset-2"
+            className="absolute inset-0 size-full rounded-[9px] hover:bg-transparent focus-visible:-outline-offset-2"
             onClick={() => {
               attempt.current += 1;
               setNotPlayed(false);

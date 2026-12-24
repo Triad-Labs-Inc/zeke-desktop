@@ -84,8 +84,6 @@ import { useComposerTriggers } from "../lib/useComposerTriggers.ts";
 const noSlackChipIds: ReadonlySet<string> = new Set();
 
 /** The edit box's Cancel and Save: 28 high, 13px medium, as the design has them. */
-const editButtonClass = "h-7 rounded-md px-2.5 py-0 text-[13px]/[18px]";
-
 /**
  * The box as an edit box, in place of a saved message's text (`edit` on
  * {@link MessageComposer}; the row that shows it is in `message-rows.tsx`).
@@ -919,11 +917,11 @@ function ComposerBox({
               </div>
             ) : (
               <div className="flex items-center gap-2">
-                <Button variant="outline" className={editButtonClass} onClick={cancelEdit}>
+                <Button variant="outline" size="sm" onClick={cancelEdit}>
                   Cancel
                 </Button>
                 <Button
-                  className={editButtonClass}
+                  size="sm"
                   disabled={!canSave}
                   aria-describedby={invalid ? problemId : undefined}
                   onClick={() => save()}

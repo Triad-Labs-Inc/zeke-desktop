@@ -139,7 +139,7 @@ export function ChannelBrowsePage({
         {openCreateChannel === null ? null : (
           <Button
             variant="outline"
-            size="md"
+            size="sm"
             className="ml-auto"
             onClick={(event) => openCreateChannel(event.currentTarget)}
           >

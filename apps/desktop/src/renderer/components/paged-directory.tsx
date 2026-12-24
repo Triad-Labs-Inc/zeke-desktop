@@ -98,12 +98,7 @@ export function PagedDirectory({
         {list?.status === "error" && itemCount === 0 ? (
           <div className="flex flex-wrap items-center gap-x-2 px-2.5 py-1.5 text-[13px]/4">
             <p className="text-muted-foreground">{list.error}</p>
-            <Button
-              variant="link"
-              className="h-auto p-0"
-              pendingAnnouncement="Loading"
-              onClick={onRetry}
-            >
+            <Button variant="link" size="inline" pendingAnnouncement="Loading" onClick={onRetry}>
               Try again
             </Button>
           </div>

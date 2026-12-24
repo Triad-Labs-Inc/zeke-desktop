@@ -77,11 +77,12 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
         <Button
           type="button"
           variant="outline"
+          size="sm"
           aria-label="Comment"
           aria-keyshortcuts={commentKey.ariaKeyshortcuts}
           disabled={!comment.enabled}
           onClick={comment.start}
-          className="h-auto shrink-0 gap-1.5 rounded-lg px-2.5 py-1 text-[13px] font-medium"
+          className="shrink-0"
         >
           <CommentBubbleIcon className="size-3.5" />
           Comment
@@ -93,11 +94,11 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
       <Button
         type="button"
         variant={filterOpen || filterActive ? "secondary" : "ghost"}
-        size="md"
+        size="sm"
         aria-label="Filter column"
         aria-pressed={filterOpen || filterActive}
         onClick={onToggleFilter}
-        className="h-6 shrink-0 gap-1 px-2 text-[11px] [&_svg]:size-3"
+        className="shrink-0 gap-1"
       >
         <FilterIcon aria-hidden="true" />
         <span>{filterActive ? "Filtered" : "Filter"}</span>

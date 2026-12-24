@@ -737,9 +737,9 @@ function StudioChatViewportInner({
             <Button
               type="button"
               variant="secondary"
-              size="md"
+              size="sm"
               onClick={jumpToLatest}
-              className="h-6 shrink-0 gap-1 rounded-full px-2.5 text-[12px]/4"
+              className="shrink-0 gap-1 rounded-full"
             >
               <ArrowDownIcon aria-hidden="true" className="size-3.5" />
               Jump to live
@@ -751,9 +751,9 @@ function StudioChatViewportInner({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             onClick={jumpToLatest}
-            className="pointer-events-auto h-7 gap-1.5 rounded-full border border-border px-3 text-[12px]/4 shadow-xs"
+            className="pointer-events-auto rounded-full border border-border shadow-xs"
           >
             <ArrowDownIcon aria-hidden="true" className="size-3.5" />
             Jump to latest
@@ -1029,7 +1029,7 @@ export function StudioPage({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   void actions.loadSnapshot();
                 }}
@@ -1040,7 +1040,7 @@ export function StudioPage({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   void actions.loadChatPage(selectedChatId);
                 }}
@@ -1049,7 +1049,7 @@ export function StudioPage({
               </Button>
             ) : null}
             {actionError !== null ? (
-              <Button type="button" variant="ghost" size="md" onClick={actions.dismissError}>
+              <Button type="button" variant="ghost" size="sm" onClick={actions.dismissError}>
                 Dismiss
               </Button>
             ) : null}

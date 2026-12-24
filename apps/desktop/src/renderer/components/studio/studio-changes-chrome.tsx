@@ -68,10 +68,10 @@ export function StudioChangesHeaderPills() {
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           aria-label={`Review ${changedFilesLabel(summary)}, ${summary.totalAdditions} added and ${summary.totalDeletions} removed lines`}
           onClick={() => actions.openDiffPane(chatId)}
-          className="h-7 gap-2 rounded-full border border-border px-2.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+          className="gap-2 rounded-full border border-border text-muted-foreground hover:text-foreground"
         >
           <span>{changedFilesLabel(summary)}</span>
           <StudioDiffCounts
@@ -85,9 +85,9 @@ export function StudioChangesHeaderPills() {
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           onClick={() => actions.openPrPanel(chatId)}
-          className="h-7 gap-1.5 rounded-full border border-border px-2.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+          className="rounded-full border border-border text-muted-foreground hover:text-foreground"
         >
           <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
           {prLabel ?? "Commit & PR"}
@@ -233,21 +233,14 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
           them back too.
         </span>
         <span className="ml-auto flex items-center gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            onClick={() => void undo(true)}
-            className="h-6 px-2 text-[11.5px]"
-          >
+          <Button type="button" variant="outline" size="sm" onClick={() => void undo(true)}>
             Undo anyway
           </Button>
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             onClick={() => setPhase({ kind: "idle" })}
-            className="h-6 px-2 text-[11.5px]"
           >
             Keep changes
           </Button>
@@ -261,10 +254,10 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
       <Button
         type="button"
         variant="ghost"
-        size="md"
+        size="sm"
         disabled={phase.kind === "working" || working}
         onClick={() => void undo(false)}
-        className="h-6 gap-1.5 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
+        className="text-muted-foreground hover:text-foreground"
       >
         <RotateCcwIcon aria-hidden="true" />
         {phase.kind === "working" ? "Undoing…" : "Undo turn"}

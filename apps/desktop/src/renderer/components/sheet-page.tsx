@@ -204,7 +204,7 @@ function OpenSheetPage({
                     {exporting.said.text}
                   </p>
                 )}
-                <Button variant="ghost" size="md" onClick={exporting.dismiss}>
+                <Button variant="ghost" size="sm" onClick={exporting.dismiss}>
                   Dismiss
                 </Button>
               </div>

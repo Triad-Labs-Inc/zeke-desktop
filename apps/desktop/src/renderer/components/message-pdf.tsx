@@ -67,10 +67,11 @@ export function MessagePdf({
       {/* A plain button: a channel of PDFs mounts one per tile. */}
       <PlainButton
         variant="ghost"
+        size="inline"
         aria-label={`Open ${file.name}`}
         aria-describedby={detailId}
         title={file.name}
-        className="group/open absolute inset-0 flex size-full flex-col items-stretch justify-start gap-0 rounded-[9px] p-0 text-left font-normal hover:bg-transparent focus-visible:-outline-offset-2"
+        className="group/open absolute inset-0 flex size-full flex-col items-stretch justify-start gap-0 rounded-[9px] text-left font-normal hover:bg-transparent focus-visible:-outline-offset-2"
         onClick={(event) =>
           actions.openPdf({
             place,

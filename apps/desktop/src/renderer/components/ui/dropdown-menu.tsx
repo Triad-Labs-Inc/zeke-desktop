@@ -37,17 +37,15 @@ function DropdownMenuTrigger(props: ComponentProps<typeof MenuTriggerPrimitive>)
 
 type DropdownMenuContentProps = Omit<ComponentProps<typeof MenuContentPrimitive>, "className"> & {
   className?: string;
-  /**
-   * `sm`: the small menu of the bar over a message, with items 32 high in 14 on 20
-   * and its own lighter shadow (`--shadow-menu-sm` in `styles.css`).
-   */
-  size?: "default" | "sm";
 };
+
+/** What every item shares: 32 pixels high, 14 on 20. */
+const itemClass =
+  "relative flex min-h-8 cursor-default rounded-sm py-1.5 text-sm outline-hidden select-none";
 
 /**
  * The list. ui-sdk resets a top-layer element's inset, size, border and
- * background, so these classes set them again. Its items read its `size`
- * (`data-size`, through the `menu` group).
+ * background, so these classes set them again.
  *
  * ui-sdk flips the list to the other side of its trigger and shifts it
  * along to stay on screen, `collisionPadding` from the window's edges, and
@@ -59,7 +57,6 @@ function DropdownMenuContent({
   align = "end",
   sideOffset = 4,
   collisionPadding = 8,
-  size = "default",
   ...props
 }: DropdownMenuContentProps) {
   return (
@@ -67,12 +64,9 @@ function DropdownMenuContent({
       align={align}
       sideOffset={sideOffset}
       collisionPadding={collisionPadding}
-      data-size={size}
       className={cn(
         noCaptureClass,
-        "group/menu window-no-drag z-50 max-h-(--available-height) max-w-(--available-width) min-w-36 overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground outline-hidden",
-        // Apart, never merged: `cn` cannot tell a custom shadow from a colour.
-        size === "sm" ? "shadow-menu-sm" : "shadow-md",
+        "window-no-drag z-50 max-h-(--available-height) max-w-(--available-width) min-w-36 overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md outline-hidden",
         className,
       )}
       {...props}
@@ -99,12 +93,10 @@ type DropdownMenuItemProps = Omit<
 
 /**
  * One action. ui-sdk marks the item under the pointer or the keyboard with
- * `data-highlighted`, and a destructive one with `data-destructive`. In a
- * `size="sm"` content it is 32 high, its label 14 on 20.
+ * `data-highlighted`, and a destructive one with `data-destructive`.
  *
  * With a `description`, the item is a column (`data-described`) that grows
- * to hold it, at least 32 high in a `size="sm"` content: the label, then
- * the description. The label names the item (`aria-labelledby`), the
+ * to hold it, at least 32 high: the label, then the description. The label names the item (`aria-labelledby`), the
  * description describes it (`aria-describedby`), and typeahead matches the
  * label alone (ui-sdk's `label`: the one passed, else the children when
  * they are text alone; children that also hold a `DropdownMenuShortcut`
@@ -134,10 +126,9 @@ function DropdownMenuItem({
       aria-labelledby={described ? labelId : undefined}
       aria-describedby={described ? descriptionId : undefined}
       className={cn(
-        "relative flex cursor-default rounded-sm px-2 py-1.5 text-[13px]/4 outline-hidden select-none",
-        described
-          ? "flex-col items-stretch gap-0.5 group-data-[size=sm]/menu:min-h-8 group-data-[size=sm]/menu:text-[14px]/5"
-          : "items-center gap-2 group-data-[size=sm]/menu:h-8 group-data-[size=sm]/menu:py-0 group-data-[size=sm]/menu:text-[14px]/5",
+        itemClass,
+        "px-2",
+        described ? "flex-col items-stretch gap-0.5" : "items-center gap-2",
         "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         "data-destructive:text-destructive data-destructive:data-highlighted:bg-destructive/10 data-destructive:data-highlighted:text-destructive",
         described
@@ -194,7 +185,8 @@ function DropdownMenuRadioItem({ className, children, ...props }: DropdownMenuRa
   return (
     <MenuRadioItemPrimitive
       className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-[13px]/4 outline-hidden select-none",
+        itemClass,
+        "items-center gap-2 pr-2 pl-7",
         "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         "data-disabled:pointer-events-none data-disabled:opacity-50",
         className,
@@ -231,7 +223,8 @@ function DropdownMenuCheckboxItem({
   return (
     <MenuCheckboxItemPrimitive
       className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-sm py-1.5 pr-2 pl-7 text-[13px]/4 outline-hidden select-none",
+        itemClass,
+        "items-center gap-2 pr-2 pl-7",
         "data-highlighted:bg-accent data-highlighted:text-accent-foreground",
         "data-disabled:pointer-events-none data-disabled:opacity-50",
         className,
@@ -258,14 +251,11 @@ type DropdownMenuLabelProps = Omit<ComponentProps<typeof MenuGroupLabelPrimitive
   className?: string;
 };
 
-/** A group's heading, which names the group: small, muted and in capitals by its style. */
+/** A group's heading, which names the group: small and muted, in sentence case. */
 function DropdownMenuLabel({ className, ...props }: DropdownMenuLabelProps) {
   return (
     <MenuGroupLabelPrimitive
-      className={cn(
-        "px-2 pt-1.5 pb-1 text-[11px]/4 font-medium tracking-[0.06em] text-muted-foreground uppercase",
-        className,
-      )}
+      className={cn("px-2 pt-1.5 pb-1 text-xs font-medium text-muted-foreground", className)}
       {...props}
     />
   );
@@ -330,7 +320,8 @@ function DropdownMenuSubTrigger({ className, children, ...props }: DropdownMenuS
   return (
     <MenuSubTriggerPrimitive
       className={cn(
-        "relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-[13px]/4 outline-hidden select-none",
+        itemClass,
+        "items-center gap-2 px-2",
         "data-highlighted:bg-accent data-highlighted:text-accent-foreground data-open:bg-accent data-open:text-accent-foreground",
         "data-disabled:pointer-events-none data-disabled:opacity-50",
         "[&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",

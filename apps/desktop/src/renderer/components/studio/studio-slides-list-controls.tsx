@@ -257,7 +257,7 @@ export function SlideMenu({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             tabIndex={-1}
             aria-label={`More for slide ${index + 1}`}
             className={cn(

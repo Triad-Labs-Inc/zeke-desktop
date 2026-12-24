@@ -95,18 +95,12 @@ export function StudioCodebaseRow({
           {codebase.rootPath}
         </span>
       </div>
-      <Button
-        type="button"
-        variant="outline"
-        size="md"
-        onClick={onConfigure}
-        className="shrink-0 text-[12px]/4"
-      >
+      <Button type="button" variant="outline" size="sm" onClick={onConfigure} className="shrink-0">
         Configure
       </Button>
       <Button
         type="button"
-        size="md"
+        size="sm"
         aria-label={`New thread in ${codebase.name}`}
         onClick={() =>
           actions.startNewChat(codebase.projectId, {
@@ -114,7 +108,7 @@ export function StudioCodebaseRow({
             executionMode: codebase.defaultMode,
           })
         }
-        className="shrink-0 text-[12px]/4"
+        className="shrink-0"
       >
         New thread
       </Button>

@@ -279,12 +279,12 @@ export const StudioThreadFilesButton = memo(function StudioThreadFilesButton() {
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="sm"
       aria-pressed={open}
       aria-label={`Thread files (${fileCount})`}
       onClick={() => (open ? actions.closeFilesDrawer() : actions.openFilesDrawer(chatId))}
       className={cn(
-        "h-7 gap-1.5 rounded-full border border-border px-2.5 text-[12px]/4",
+        "rounded-full border border-border",
         open ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
       )}
     >
@@ -341,12 +341,12 @@ function ThreadFileList({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               disabled={busyAction}
               aria-label={`Start new chat with ${title}`}
               title="Start new chat with file"
               onClick={() => onStartNewChatWithFile(file.fileId)}
-              className="h-7 shrink-0 gap-1 px-2 text-[11.5px]/4 text-muted-foreground opacity-0 transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 hover:text-foreground focus-visible:opacity-100"
+              className="shrink-0 gap-1 text-muted-foreground opacity-0 transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 hover:text-foreground focus-visible:opacity-100"
             >
               <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
               <span>New chat</span>
@@ -408,12 +408,12 @@ function ThreadCodebaseList({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               disabled={busyAction}
               aria-label={`New thread in ${codebase.name}`}
               title="Start coding thread"
               onClick={() => onStartCodingThread(codebase)}
-              className="h-7 shrink-0 gap-1 px-2 text-[11.5px]/4 text-muted-foreground opacity-0 transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 hover:text-foreground focus-visible:opacity-100"
+              className="shrink-0 gap-1 text-muted-foreground opacity-0 transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 hover:text-foreground focus-visible:opacity-100"
             >
               <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
               <span>New thread</span>
@@ -506,10 +506,10 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="icon-sm"
           aria-label="Close thread files"
           onClick={actions.closeFilesDrawer}
-          className="size-7 p-0 text-muted-foreground hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground"
         >
           <XIcon aria-hidden="true" className="size-4" />
         </Button>

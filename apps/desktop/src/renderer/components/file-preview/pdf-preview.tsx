@@ -210,7 +210,7 @@ export function PdfPreview({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             onClick={() => {
               void onOpenExternal();
             }}
@@ -232,11 +232,11 @@ export function PdfPreview({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Previous PDF page"
             disabled={pageNumber <= 1}
             onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
-            className="h-6 px-1.5 [&_svg]:size-3.5"
+            className="px-1.5"
           >
             <ChevronLeftIcon aria-hidden="true" />
           </Button>
@@ -246,11 +246,11 @@ export function PdfPreview({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-label="Next PDF page"
             disabled={pageNumber >= state.pageCount}
             onClick={() => setPageNumber((p) => Math.min(state.pageCount, p + 1))}
-            className="h-6 px-1.5 [&_svg]:size-3.5"
+            className="px-1.5"
           >
             <ChevronRightIcon aria-hidden="true" />
           </Button>

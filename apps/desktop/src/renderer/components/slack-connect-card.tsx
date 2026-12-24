@@ -79,7 +79,6 @@ export function ConnectCard({
         <>
           <Button
             ref={connectButtonRef}
-            size="lg"
             disabled={view.connecting === "opening"}
             onClick={() =>
               slack.act(() => window.zeke.connectSlack(view.accountId, view.workspaceId))

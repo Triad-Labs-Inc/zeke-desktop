@@ -114,9 +114,9 @@ function StudioProjectFilterMenu({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             aria-label={`Show files from: ${label}`}
-            className="h-7 max-w-48 gap-1.5 rounded-md px-2.5 text-[12px]/4 font-medium [&_svg]:size-3.5"
+            className="max-w-48"
           />
         }
       >
@@ -447,12 +447,11 @@ export function StudioFilesView({
           <Button
             type="button"
             variant="ghost"
-            size="md"
             disabled={busyAction}
             onClick={() => {
               void actions.importLibraryFiles(importInto);
             }}
-            className="h-9 shrink-0 gap-1.5 rounded-lg px-3 text-[13px]/5 font-medium [&_svg]:size-4"
+            className="h-9 shrink-0 [&_svg]:size-4"
           >
             <UploadIcon aria-hidden="true" />
             Import
@@ -462,12 +461,11 @@ export function StudioFilesView({
             <Button
               type="button"
               variant="outline"
-              size="md"
               disabled={busyAction}
               onClick={() => {
                 void actions.createPrivateDoc("doc");
               }}
-              className="h-9 gap-1.5 rounded-l-lg rounded-r-none border-r-0 px-3 text-[13px]/5 font-medium [&_svg]:size-4"
+              className="h-9 rounded-l-lg rounded-r-none border-r-0 [&_svg]:size-4"
             >
               <PlusIcon aria-hidden="true" />
               New doc
@@ -478,7 +476,6 @@ export function StudioFilesView({
                   <Button
                     type="button"
                     variant="outline"
-                    size="md"
                     disabled={busyAction}
                     aria-label="More new files"
                     className="h-9 w-8 rounded-l-none rounded-r-lg p-0 [&_svg]:size-3.5"
@@ -542,10 +539,10 @@ export function StudioFilesView({
             <Button
               type="button"
               variant={selectMode ? "secondary" : "outline"}
-              size="md"
+              size="sm"
               disabled={busyAction}
               onClick={toggleSelectMode}
-              className="h-7 shrink-0 gap-1.5 rounded-md px-2.5 text-[12px]/4 font-medium [&_svg]:size-3.5"
+              className="shrink-0"
             >
               <CheckSquareIcon aria-hidden="true" />
               {selectMode ? "Done" : "Select"}
@@ -563,10 +560,9 @@ export function StudioFilesView({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 disabled={busyAction || rows.length === 0}
                 onClick={toggleSelectAll}
-                className="h-7 px-2 text-[12px]/4"
               >
                 {allVisibleSelected ? "Deselect all" : "Select all"}
               </Button>
@@ -581,9 +577,8 @@ export function StudioFilesView({
                     <Button
                       type="button"
                       variant="outline"
-                      size="md"
+                      size="sm"
                       disabled={busyAction || visibleSelectedIds.length === 0}
-                      className="h-7 gap-1.5 px-2.5 text-[12px]/4 [&_svg]:size-3.5"
                     />
                   }
                 >
@@ -617,13 +612,12 @@ export function StudioFilesView({
               <Button
                 type="button"
                 variant="destructive"
-                size="md"
+                size="sm"
                 disabled={busyAction || visibleSelectedIds.length === 0}
                 onClick={() => {
                   setConfirmBulkDeleteIds(visibleSelectedIds);
                   setBulkDeleteOpen(true);
                 }}
-                className="h-7 gap-1.5 px-2.5 text-[12px]/4 [&_svg]:size-3.5"
               >
                 <Trash2Icon aria-hidden="true" />
                 Delete selected
@@ -659,7 +653,7 @@ export function StudioFilesView({
               <Button
                 type="button"
                 variant="outline"
-                size="md"
+                size="sm"
                 onClick={() => {
                   actions.setFileSearchQuery("");
                   actions.setFileSearchFilter("all");

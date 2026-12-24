@@ -63,14 +63,14 @@ function StudioProjectInstructions({
       />
       <div className="flex justify-end gap-2">
         {changed ? (
-          <Button type="button" variant="ghost" size="md" onClick={() => setDraft(saved)}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => setDraft(saved)}>
             Discard
           </Button>
         ) : null}
         <Button
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           disabled={!changed || pending}
           onClick={() => {
             setPending(true);
@@ -140,12 +140,12 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           disabled={picking}
           onClick={() => {
             void addFolder();
           }}
-          className="gap-1 self-start px-1.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+          className="gap-1 self-start px-1.5 text-muted-foreground hover:text-foreground"
         >
           <PlusIcon aria-hidden="true" className="size-3.5" />
           Add folder
@@ -165,12 +165,12 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
         <Button
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           disabled={picking}
           onClick={() => {
             void addFolder();
           }}
-          className="gap-1 text-[12px]/4"
+          className="gap-1"
         >
           <PlusIcon aria-hidden="true" className="size-3.5" />
           Add codebase

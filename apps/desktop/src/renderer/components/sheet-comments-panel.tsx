@@ -135,10 +135,10 @@ export function SheetCommentsPanel({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Close comments"
             onClick={onClose}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+            className="text-muted-foreground"
           >
             <XIcon aria-hidden="true" />
           </Button>

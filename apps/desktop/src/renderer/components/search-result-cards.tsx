@@ -109,7 +109,7 @@ function AuthorAvatar({ hit }: { hit: MessageHit | FileHit }) {
 /** "Jump ↗", the arrow for the eye only. */
 function JumpButton({ words, onJump }: { words: string; onJump: () => void }) {
   return (
-    <Button variant="outline" size="md" className="shrink-0 rounded-md text-xs/4" onClick={onJump}>
+    <Button variant="outline" size="sm" className="shrink-0" onClick={onJump}>
       {words}
       <span aria-hidden="true">↗</span>
     </Button>

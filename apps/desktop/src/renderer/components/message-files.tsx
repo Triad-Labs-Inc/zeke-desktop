@@ -497,7 +497,7 @@ function DownloadableFileCard({
           {savedName !== undefined ? (
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               // Above the card's own button, which lies under the card's content.
               className="relative shrink-0"
               // Names the copy it shows: the latest saved, "report (1).pdf"

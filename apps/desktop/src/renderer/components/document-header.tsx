@@ -291,11 +291,9 @@ export function DocumentFailed({
           : error}
       </p>
       <div className="flex gap-2 pt-2">
-        <Button size="lg" onClick={onTryAgain} className="rounded-md font-semibold">
-          Try again
-        </Button>
+        <Button onClick={onTryAgain}>Try again</Button>
         {onBackToSpace === null ? null : (
-          <Button variant="outline" size="lg" onClick={onBackToSpace} className="rounded-md">
+          <Button variant="outline" onClick={onBackToSpace}>
             {spaceName === null ? "Back to the Space" : `Back to ${spaceName}`}
           </Button>
         )}

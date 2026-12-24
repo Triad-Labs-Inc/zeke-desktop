@@ -293,7 +293,7 @@ export function SlackProfileCard({
           : "An app in Slack. Its buttons and menus work only in Slack."}
       </p>
       {isPerson && onInvite !== null ? (
-        <Button variant="outline" className="h-8 w-full" onClick={onInvite}>
+        <Button variant="outline" className="w-full" onClick={onInvite}>
           Invite to Zeke
         </Button>
       ) : null}

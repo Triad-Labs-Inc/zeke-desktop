@@ -19,8 +19,6 @@ import {
 } from "./ui/dropdown-menu.tsx";
 
 /** An outline button in the header's primary slot, where Share sits (D24, A7). */
-const outlineClass = "h-7 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium";
-
 /**
  * The right of a workbook's header, after its save word and faces (D23,
  * D24, A7):
@@ -101,7 +99,7 @@ export function SheetHeaderActions({
       {spaceId !== null && readOnly ? (
         <Button
           variant="outline"
-          className={outlineClass}
+          size="sm"
           aria-haspopup="dialog"
           disabled={onPrivateCopy === null}
           onClick={() => onPrivateCopy?.()}
@@ -110,17 +108,13 @@ export function SheetHeaderActions({
           {narrow ? "Private copy" : "Take a private copy"}
         </Button>
       ) : spaceId !== null ? (
-        <Button
-          className="h-7 rounded-[7px] px-3 text-sm/5 font-semibold"
-          aria-haspopup="dialog"
-          onClick={() => docs.showSpaceMembers(spaceId)}
-        >
+        <Button size="sm" aria-haspopup="dialog" onClick={() => docs.showSpaceMembers(spaceId)}>
           Share
         </Button>
       ) : canMoveToSpace && doc !== undefined ? (
         <Button
           variant="outline"
-          className={cn(outlineClass, "[&_svg]:size-3.5")}
+          size="sm"
           aria-haspopup="dialog"
           onClick={() => setDialog({ kind: "move-to-space", docId: doc.id })}
         >

@@ -200,7 +200,7 @@ export function MessageMoreMenu({
         <TooltipContent side="top">More</TooltipContent>
       </Tooltip>
       {/* 232 wide, as the design has it. */}
-      <DropdownMenuContent size="sm" className="w-58">
+      <DropdownMenuContent className="w-58">
         {children}
       </DropdownMenuContent>
     </DropdownMenu>

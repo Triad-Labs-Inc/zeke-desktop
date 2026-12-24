@@ -348,7 +348,7 @@ export function PersonalDmSyncRow({
           reconnectButton !== undefined ? (
             <Button
               ref={reconnectButton.attachRef ? reconnectRef : undefined}
-              size="md"
+              size="sm"
               variant={reconnectButton.variant}
               disabled={view.connecting !== "idle"}
               onClick={reconnectForDms}

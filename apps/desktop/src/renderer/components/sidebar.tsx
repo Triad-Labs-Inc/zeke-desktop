@@ -528,7 +528,7 @@ function HomeChatsNav({
                       <p className="text-muted-foreground">Zeke could not load the channels.</p>
                       <Button
                         variant="link"
-                        className="h-auto p-0"
+                        size="inline"
                         pendingAnnouncement="Loading"
                         onClick={() => channels.act(() => window.zeke.refreshChannels())}
                       >
@@ -675,9 +675,9 @@ function SidebarViewMenu({
                 <Button
                   ref={ref}
                   variant="ghost"
-                  size="icon"
+                  size="icon-xs"
                   aria-label={label}
-                  className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                  className="shrink-0 text-muted-foreground"
                 />
               }
             />

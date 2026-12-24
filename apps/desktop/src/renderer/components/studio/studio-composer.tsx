@@ -288,13 +288,13 @@ export const StudioComposer = memo(function StudioComposer() {
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label="Attach files"
               disabled={attachmentsDisabled}
               onClick={() => {
                 void actions.pickAttachments();
               }}
-              className="h-7 gap-1 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+              className="gap-1 text-muted-foreground hover:text-foreground"
             >
               <PaperclipIcon aria-hidden="true" className="size-3.5" />
               Attach
@@ -327,25 +327,24 @@ export const StudioComposer = memo(function StudioComposer() {
               <Button
                 type="button"
                 variant="secondary"
-                size="md"
+                size="sm"
                 aria-label="Stop task"
                 onClick={() => {
                   void handleStop();
                 }}
-                className="h-7 gap-1.5 px-2.5 text-[12px]/4"
               >
                 <SquareIcon aria-hidden="true" className="size-3 fill-current" />
                 Stop
               </Button>
               <Button
                 type="button"
-                size="md"
+                size="sm"
                 aria-label="Queue message"
                 disabled={!canSend}
                 onClick={() => {
                   void submit();
                 }}
-                className="h-7 gap-1 px-2.5 text-[12px]/4"
+                className="gap-1"
               >
                 Queue
                 <ArrowUpIcon aria-hidden="true" className="size-3.5" />
@@ -354,13 +353,13 @@ export const StudioComposer = memo(function StudioComposer() {
           ) : (
             <Button
               type="button"
-              size="md"
+              size="sm"
               aria-label="Send message"
               disabled={!canSend}
               onClick={() => {
                 void submit();
               }}
-              className="h-7 gap-1 px-2.5 text-[12px]/4"
+              className="gap-1"
             >
               <ArrowUpIcon aria-hidden="true" className="size-3.5" />
               Send
@@ -416,10 +415,10 @@ function StudioQueuedNextStrip({
               <Button
                 type="button"
                 variant="ghost"
-                size="md"
+                size="sm"
                 aria-label={`Cancel queued message: ${text}`}
                 onClick={() => onCancel(run.runId)}
-                className="h-6 shrink-0 gap-1 px-1.5 text-[12px]/4 text-muted-foreground hover:text-foreground"
+                className="shrink-0 gap-1 px-1.5 text-muted-foreground hover:text-foreground"
               >
                 <XIcon aria-hidden="true" className="size-3" />
                 Cancel

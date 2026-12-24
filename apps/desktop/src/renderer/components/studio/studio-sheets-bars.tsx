@@ -132,13 +132,7 @@ export const StudioSheetsFilterBar = memo(function StudioSheetsFilterBar({
           >
             {visibleDataRows.visibleCount} of {visibleDataRows.totalDataRows} rows
           </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="md"
-            onClick={onClear}
-            className="h-6 px-2 text-[11px]"
-          >
+          <Button type="button" variant="ghost" size="sm" onClick={onClear}>
             Clear filter
           </Button>
         </>

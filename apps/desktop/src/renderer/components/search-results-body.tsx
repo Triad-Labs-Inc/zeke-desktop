@@ -121,7 +121,7 @@ export function SearchResultsBody({
             ? "No channel or conversation you can read has that name."
             : "Nobody in this workspace has that name."}
         </p>
-        <Button variant="outline" size="md" onClick={() => onRemoveFilter(plan.filter)}>
+        <Button variant="outline" size="sm" onClick={() => onRemoveFilter(plan.filter)}>
           Remove {plan.label} filter
         </Button>
       </Calm>
@@ -132,10 +132,10 @@ export function SearchResultsBody({
       <Calm title="Search did not start">
         <p role="alert">Zeke could not load the public channels to find {plan.label}.</p>
         <div className="flex flex-wrap justify-center gap-2">
-          <Button variant="outline" size="md" onClick={onRetryChannels}>
+          <Button variant="outline" size="sm" onClick={onRetryChannels}>
             Try again
           </Button>
-          <Button variant="outline" size="md" onClick={() => onRemoveFilter("in")}>
+          <Button variant="outline" size="sm" onClick={() => onRemoveFilter("in")}>
             Remove {plan.label} filter
           </Button>
         </div>
@@ -153,7 +153,7 @@ export function SearchResultsBody({
               <li key={person.userId}>
                 <Button
                   variant="outline"
-                  size="md"
+                  size="sm"
                   aria-label={
                     detail === null
                       ? `Search from ${person.name}`
@@ -174,7 +174,7 @@ export function SearchResultsBody({
             );
           })}
         </ul>
-        <Button variant="ghost" size="md" onClick={() => onRemoveFilter("from")}>
+        <Button variant="ghost" size="sm" onClick={() => onRemoveFilter("from")}>
           Remove {plan.label} filter
         </Button>
       </Calm>
@@ -192,7 +192,7 @@ export function SearchResultsBody({
     return (
       <Calm title="Search did not finish">
         <p role="alert">{state.message}</p>
-        <Button variant="outline" size="md" onClick={search.retry}>
+        <Button variant="outline" size="sm" onClick={search.retry}>
           Try again
         </Button>
       </Calm>
@@ -208,7 +208,7 @@ export function SearchResultsBody({
             <Button
               key={action.label}
               variant="outline"
-              size="md"
+              size="sm"
               onClick={() => {
                 if (action.kind === "remove") onRemoveFilter(action.filter);
                 else if (action.kind === "reset-type") onResetType();
@@ -241,7 +241,7 @@ export function SearchResultsBody({
         <div className="flex justify-center pt-2">
           <Button
             variant="outline"
-            size="md"
+            size="sm"
             disabled={state.loadingMore}
             onClick={search.loadMore}
           >

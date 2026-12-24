@@ -179,11 +179,7 @@ export function HeldChannels({ view, slack }: { view: SlackWorkspace; slack: Sla
     return (
       <>
         {orphanLines}
-        {unseen === null ? null : (
-          <SlackCard className="bg-thread-tint py-3">
-            {unseen}
-          </SlackCard>
-        )}
+        {unseen === null ? null : <SlackCard className="bg-thread-tint py-3">{unseen}</SlackCard>}
         {list.status === "unreachable" && !list.refused ? (
           <FailureLine
             text="Zeke could not load the new Slack channels waiting for you."
@@ -338,7 +334,7 @@ function HeldRow({
           <div className="flex flex-wrap items-center justify-end gap-2">
             {nameTaken ? (
               <Button
-                size="md"
+                size="sm"
                 className="max-w-[220px]"
                 aria-label={
                   takenName === row.name
@@ -360,7 +356,7 @@ function HeldRow({
               </Button>
             ) : null}
             <Button
-              size="md"
+              size="sm"
               variant="outline"
               aria-label={`Create new channel for ${spaced}`}
               disabled={off}
@@ -370,7 +366,7 @@ function HeldRow({
               Create new
             </Button>
             <Button
-              size="md"
+              size="sm"
               variant="ghost"
               aria-label={`Dismiss ${spaced}`}
               disabled={off}

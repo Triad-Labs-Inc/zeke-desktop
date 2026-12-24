@@ -211,7 +211,7 @@ function OpenWhiteboardPage({
         {pictureProblem === null ? null : (
           <div className="flex items-center gap-3 pb-2 text-[13px]/5">
             <Notice text={pictureProblem} />
-            <Button variant="ghost" size="md" onClick={() => setPictureProblem(null)}>
+            <Button variant="ghost" size="sm" onClick={() => setPictureProblem(null)}>
               Dismiss
             </Button>
           </div>
@@ -226,7 +226,7 @@ function OpenWhiteboardPage({
               </p>
             )}
             {said.kind === "working" ? null : (
-              <Button variant="ghost" size="md" onClick={() => setSaid(null)}>
+              <Button variant="ghost" size="sm" onClick={() => setSaid(null)}>
                 Dismiss
               </Button>
             )}

@@ -285,11 +285,11 @@ function SelectionFormat({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-pressed={lockRatio}
             disabled={!canEdit}
             onClick={() => setLockRatio((on) => !on)}
-            className="h-7 flex-1 basis-0 px-1 text-[12px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            className="flex-1 basis-0 px-1 font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
           >
             Lock ratio
           </Button>
@@ -353,11 +353,11 @@ function SelectionFormat({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             aria-pressed={alignTarget(selected, alignToSlide) === "slide"}
             disabled={!canEdit || selected.length < 2}
             onClick={() => onAlignToSlideChange(!alignToSlide)}
-            className="h-auto px-1 py-0 text-[12px] font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
+            className="px-1 font-normal text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
           >
             to slide
           </Button>
@@ -368,12 +368,12 @@ function SelectionFormat({
               key={alignment}
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={label}
               title={label}
               disabled={!canEdit}
               onClick={() => apply([alignCommand(slide, selected, alignment, alignToSlide)])}
-              className="h-7 w-9 shrink-0 bg-muted p-0 text-muted-foreground [&_svg]:size-4"
+              className="w-9 shrink-0 bg-muted p-0 text-muted-foreground [&_svg]:size-4"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor">
                 {alignIcon[alignment].map((d, i) => (
@@ -557,10 +557,10 @@ function DrawerCloseButton({
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="icon-sm"
       aria-label={label}
       onClick={drawer.onClose}
-      className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+      className="text-muted-foreground"
     >
       <XIcon aria-hidden="true" />
     </Button>

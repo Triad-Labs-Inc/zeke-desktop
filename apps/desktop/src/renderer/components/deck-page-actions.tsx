@@ -91,7 +91,8 @@ export function DeckHeaderActions({
       {spaceId !== null && readOnly ? (
         <Button
           variant="outline"
-          className="h-7 shrink-0 gap-1.5 rounded-[7px] px-3 text-sm/5 font-medium"
+          size="sm"
+          className="shrink-0"
           aria-haspopup="dialog"
           disabled={onPrivateCopy === null}
           onClick={() => onPrivateCopy?.()}
@@ -101,7 +102,8 @@ export function DeckHeaderActions({
         </Button>
       ) : spaceId !== null ? (
         <Button
-          className="h-7 shrink-0 rounded-[7px] px-3 text-sm/5 font-semibold"
+          size="sm"
+          className="shrink-0"
           aria-haspopup="dialog"
           onClick={() => docs.showSpaceMembers(spaceId)}
         >
@@ -110,7 +112,8 @@ export function DeckHeaderActions({
       ) : canMoveToSpace && doc !== undefined ? (
         <Button
           variant="outline"
-          className="h-7 shrink-0 rounded-[7px] px-3 text-sm/5 font-semibold"
+          size="sm"
+          className="shrink-0"
           aria-haspopup="dialog"
           onClick={() => ask({ kind: "move-to-space", docId: doc.id })}
         >

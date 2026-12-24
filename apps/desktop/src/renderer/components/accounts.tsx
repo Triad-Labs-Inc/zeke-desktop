@@ -167,7 +167,7 @@ export function AccountMenu({
                     ref={afterMenu.trigger}
                     variant="ghost"
                     size="icon"
-                    className="relative size-[30px] rounded-full hover:bg-sidebar-accent"
+                    className="relative rounded-full hover:bg-sidebar-accent"
                     aria-label="Account menu"
                   />
                 }

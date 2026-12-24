@@ -275,13 +275,12 @@ export function StudioFileCard({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             aria-label={`New chat with ${title}`}
             onClick={() => {
               void onStartNewChatWithFile(file.fileId);
             }}
-            className="h-7 gap-1.5 px-2.5 text-[12px]/4 [&_svg]:size-3.5"
           >
             <MessageSquarePlusIcon aria-hidden="true" />
             New chat
@@ -391,12 +390,12 @@ export function StudioFileCard({
           <Button
             type="button"
             variant="secondary"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void handleRestoreSavedCopy();
             }}
-            className="h-7 shrink-0 gap-1.5 px-2.5 text-[12px]/4"
+            className="shrink-0"
           >
             <RotateCcwIcon aria-hidden="true" className="size-3.5" />
             Restore saved copy

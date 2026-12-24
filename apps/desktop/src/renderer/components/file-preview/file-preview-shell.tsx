@@ -126,12 +126,11 @@ function PreviewFallbackCard({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onOpenExternal?.();
             }}
-            className="gap-1.5"
           >
             <ExternalLinkIcon aria-hidden="true" className="size-3.5" />
             Open in app
@@ -141,12 +140,11 @@ function PreviewFallbackCard({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onReveal?.();
             }}
-            className="gap-1.5"
           >
             <FolderOpenIcon aria-hidden="true" className="size-3.5" />
             Show in Finder
@@ -156,12 +154,11 @@ function PreviewFallbackCard({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="sm"
             disabled={busy}
             onClick={() => {
               void actions.onSaveCopy?.();
             }}
-            className="gap-1.5"
           >
             <DownloadIcon aria-hidden="true" className="size-3.5" />
             Save copy
@@ -424,10 +421,10 @@ export function FilePreviewShell({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Dismiss compatibility notes"
               onClick={disclosure.onDismiss}
-              className="size-6 shrink-0 p-0 [&_svg]:size-3.5"
+              className="shrink-0 [&_svg]:size-3.5"
             >
               <XIcon aria-hidden="true" />
             </Button>

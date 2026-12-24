@@ -25,13 +25,13 @@ export function StudioExpandToggle({
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="icon-sm"
       aria-label={label}
       aria-keyshortcuts={hint.ariaKeyshortcuts}
       aria-pressed={expanded}
       title={`${label} (${hint.text})`}
       onClick={onToggle}
-      className="size-7 shrink-0 p-0 text-muted-foreground [&_svg]:size-3.5"
+      className="shrink-0 text-muted-foreground [&_svg]:size-3.5"
     >
       {expanded ? <Minimize2Icon aria-hidden="true" /> : <Maximize2Icon aria-hidden="true" />}
     </Button>

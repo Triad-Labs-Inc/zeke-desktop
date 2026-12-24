@@ -17,8 +17,6 @@ import { Button } from "./ui/button.tsx";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx";
 import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.tsx";
 
-const outlineClass = "h-[30px] shrink-0 rounded-md px-3 text-sm/5 font-medium";
-
 /**
  * The right of a whiteboard's header, after its faces and save word: who
  * may only read or comment is told so, and gets "Take a private copy" in
@@ -94,7 +92,8 @@ export function WhiteboardHeaderActions({
           {spaceId === null ? null : (
             <Button
               variant="outline"
-              className={outlineClass}
+              size="sm"
+              className="shrink-0"
               aria-haspopup="dialog"
               disabled={onPrivateCopy === null}
               onClick={() => onPrivateCopy?.()}
@@ -109,7 +108,8 @@ export function WhiteboardHeaderActions({
           {spaceId !== null ? (
             <Button
               variant="outline"
-              className={outlineClass}
+              size="sm"
+              className="shrink-0"
               aria-haspopup="dialog"
               onClick={() => docs.showSpaceMembers(spaceId)}
             >
@@ -118,7 +118,8 @@ export function WhiteboardHeaderActions({
           ) : doc !== undefined && docMenuOf(doc, workspaceRole, docs.spaces).canMoveToSpace ? (
             <Button
               variant="outline"
-              className={outlineClass}
+              size="sm"
+              className="shrink-0"
               aria-haspopup="dialog"
               onClick={() => setDialog({ kind: "move-to-space", docId: doc.id })}
             >

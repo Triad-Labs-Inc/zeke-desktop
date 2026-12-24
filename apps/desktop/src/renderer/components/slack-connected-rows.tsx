@@ -112,7 +112,7 @@ export function ConnectedRows({
         <div data-slack-actions="" className="flex items-center justify-end gap-2">
           <Button
             variant="outline"
-            size="md"
+            size="sm"
             className={view.refreshing ? "data-disabled:cursor-progress" : ""}
             disabled={refreshBusy}
             focusableWhenDisabled
@@ -130,7 +130,7 @@ export function ConnectedRows({
                 <Button
                   ref={menuButtonRef}
                   variant="outline"
-                  size="icon-md"
+                  size="icon"
                   aria-label="More Slack actions"
                   disabled={view.disconnecting}
                 />
@@ -262,7 +262,7 @@ function ApproveBotCard({ view, slack }: { view: SlackWorkspace; slack: SlackCon
               </Badge>
             ) : null}
             <Button
-              size="md"
+              size="sm"
               variant={approved ? "outline" : "default"}
               disabled={view.connecting !== "idle"}
               onClick={() =>

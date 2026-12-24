@@ -54,31 +54,25 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
         <Button
           type="button"
           variant="default"
-          size="md"
+          size="sm"
           onClick={onReloadLatest}
-          className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+          className="gap-1"
         >
           <RefreshCwIcon aria-hidden="true" />
           Reload latest
         </Button>
         {latestVersionNumber !== undefined && onReapplyEdit !== null ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="md"
-            onClick={onReapplyEdit}
-            className="h-6 px-2 text-[11px]"
-          >
+          <Button type="button" variant="outline" size="sm" onClick={onReapplyEdit}>
             Reapply edit
           </Button>
         ) : null}
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="icon-sm"
           aria-label="Dismiss conflict"
           onClick={onDismiss}
-          className="size-6 p-0 [&_svg]:size-3.5"
+          className="[&_svg]:size-3.5"
         >
           <XIcon aria-hidden="true" />
         </Button>
@@ -106,10 +100,10 @@ export const StudioErrorBanner = memo(function StudioErrorBanner({
       <Button
         type="button"
         variant="ghost"
-        size="md"
+        size="icon-sm"
         aria-label="Dismiss error"
         onClick={onDismiss}
-        className="size-6 p-0 [&_svg]:size-3.5"
+        className="[&_svg]:size-3.5"
       >
         <XIcon aria-hidden="true" />
       </Button>

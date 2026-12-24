@@ -146,7 +146,7 @@ export function OwnAccountRow({
           actions={
             <Button
               ref={actionButton}
-              size="md"
+              size="sm"
               disabled={view.connecting !== "idle"}
               onClick={connect}
             >
@@ -167,7 +167,7 @@ export function OwnAccountRow({
               <Button
                 ref={actionButton}
                 variant="outline"
-                size="md"
+                size="sm"
                 disabled={view.disconnectingAccount}
                 onClick={() =>
                   setConfirming({
@@ -182,7 +182,7 @@ export function OwnAccountRow({
             ) : (
               <Button
                 ref={actionButton}
-                size="md"
+                size="sm"
                 disabled={view.connecting !== "idle"}
                 onClick={connect}
               >

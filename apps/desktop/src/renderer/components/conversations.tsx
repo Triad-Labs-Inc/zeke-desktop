@@ -357,8 +357,9 @@ export function ConversationPeopleCount({
         render={
           <Button
             variant="ghost"
+            size="sm"
             title={namesInWords(allNames)}
-            className="h-7 shrink-0 gap-1.5 px-2 text-[13px]/4 font-normal text-muted-foreground [&_svg]:size-4"
+            className="shrink-0 font-normal text-muted-foreground [&_svg]:size-4"
           />
         }
       >
@@ -1001,7 +1002,7 @@ export function CandidatesProblem({
       </p>
       <Button
         variant="link"
-        className="h-auto p-0"
+        size="inline"
         pendingAnnouncement="Loading"
         onClick={() => loadCandidates(channels, entry)}
       >

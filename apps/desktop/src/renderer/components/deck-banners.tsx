@@ -73,9 +73,9 @@ export function SavedCopyNotice({ docId }: { docId: string }) {
       <p className="min-w-0 text-[13px]/[19px] text-foreground/85">{notice}</p>
       <Button
         variant="ghost"
-        size="md"
+        size="sm"
         onClick={() => savedCopyNotices.dismiss(docId)}
-        className="shrink-0 text-[13px] font-medium text-muted-foreground"
+        className="shrink-0 text-muted-foreground"
       >
         Dismiss
       </Button>

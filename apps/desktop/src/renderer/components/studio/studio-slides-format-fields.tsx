@@ -95,14 +95,11 @@ export function PanelButton({
     <Button
       type="button"
       variant="outline"
-      size="md"
+      size="sm"
       disabled={disabled}
       aria-pressed={pressed}
       onClick={onClick}
-      className={cn(
-        "h-auto px-2 py-[3px] text-[12px]/[18px] font-normal aria-pressed:bg-accent",
-        destructive ? "text-destructive" : null,
-      )}
+      className={cn("font-normal aria-pressed:bg-accent", destructive ? "text-destructive" : null)}
     >
       {children}
     </Button>
@@ -377,11 +374,11 @@ export function ColourField({
           <Button
             type="button"
             variant="outline"
-            size="md"
+            size="sm"
             aria-label={`${name}, ${shownName}`}
             aria-haspopup="dialog"
             disabled={disabled}
-            className="h-7 max-w-[160px] gap-2 px-2 text-[13px]/[18px] font-normal"
+            className="max-w-[160px] gap-2 font-normal"
           />
         }
       >

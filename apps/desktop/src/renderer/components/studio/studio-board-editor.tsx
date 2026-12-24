@@ -353,9 +353,9 @@ export default function StudioBoardEditor({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="icon-sm"
                   aria-label="Whiteboard options"
-                  className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+                  className="text-muted-foreground"
                 />
               }
             >
@@ -380,10 +380,10 @@ export default function StudioBoardEditor({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Close"
               onClick={onClose}
-              className="size-7 p-0 text-muted-foreground [&_svg]:size-4"
+              className="text-muted-foreground"
             >
               <XIcon aria-hidden="true" />
             </Button>
@@ -408,7 +408,7 @@ export default function StudioBoardEditor({
       {savedAs === null ? null : (
         <div className="flex items-center gap-3 px-4 py-2 text-[13px]/5 text-muted-foreground">
           <p role="status">Saved as {savedAs}.</p>
-          <Button variant="ghost" size="md" onClick={() => setSavedAs(null)}>
+          <Button variant="ghost" size="sm" onClick={() => setSavedAs(null)}>
             Dismiss
           </Button>
         </div>

@@ -173,7 +173,9 @@ export function SlackSyncedMark({ slackName }: { slackName: string }) {
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<PlainButton variant="ghost" aria-label={label} className="size-5 shrink-0 p-0" />}
+        render={
+          <PlainButton variant="ghost" size="icon-xs" aria-label={label} className="shrink-0" />
+        }
       >
         <SlackMark className="size-[13px]" />
       </TooltipTrigger>
@@ -266,8 +268,8 @@ export function HeadingIconTrigger({ label, children }: { label: string; childre
             render={
               <Button
                 variant="ghost"
-                size="icon"
-                className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
+                size="icon-xs"
+                className="shrink-0 text-muted-foreground"
                 aria-label={label}
               />
             }

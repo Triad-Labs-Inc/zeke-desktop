@@ -125,9 +125,9 @@ export function DocumentBar({
       </div>
       <Button
         variant="ghost"
-        size="md"
+        size="sm"
         onClick={() => sizeWarningDismissals.dismiss(docId)}
-        className="shrink-0 text-[13px] font-medium text-muted-foreground"
+        className="shrink-0 text-muted-foreground"
       >
         Dismiss
       </Button>

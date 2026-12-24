@@ -170,7 +170,7 @@ function FileDiffBody({
         <p role="alert" className="text-[13px]/5 text-muted-foreground">
           {state.message}
         </p>
-        <Button type="button" variant="outline" size="md" onClick={() => setAttempt((n) => n + 1)}>
+        <Button type="button" variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
           Try again
         </Button>
       </div>
@@ -230,12 +230,12 @@ function CopyBranchButton({ branch }: { readonly branch: string }) {
     <Button
       type="button"
       variant="ghost"
-      size="md"
+      size="sm"
       aria-label={copied ? `Copied ${branch}` : `Copy branch ${branch}`}
       onClick={() => {
         void copyToClipboard(branch, "Could not copy a branch name").then(setCopied);
       }}
-      className="h-7 gap-1.5 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+      className="text-muted-foreground hover:text-foreground"
     >
       {copied ? (
         <CheckIcon aria-hidden="true" className="size-3.5" />
@@ -365,10 +365,10 @@ export const StudioDiffPane = memo(function StudioDiffPane({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Close changed files"
             onClick={actions.closeDiffPane}
-            className="size-7 p-0 text-muted-foreground [&_svg]:size-3.5"
+            className="text-muted-foreground [&_svg]:size-3.5"
           >
             <XIcon aria-hidden="true" />
           </Button>
@@ -390,13 +390,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
             className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/5 px-3.5 py-1.5 text-[12px]/4 text-destructive"
           >
             <span className="truncate">{summaryError}</span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="md"
-              onClick={refresh}
-              className="h-6 px-2 text-[11.5px]"
-            >
+            <Button type="button" variant="ghost" size="sm" onClick={refresh}>
               Try again
             </Button>
           </div>
@@ -407,7 +401,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
               <p role="alert" className="text-[13px]/5 text-muted-foreground">
                 {summaryError}
               </p>
-              <Button type="button" variant="outline" size="md" onClick={refresh}>
+              <Button type="button" variant="outline" size="sm" onClick={refresh}>
                 Try again
               </Button>
             </div>
@@ -453,9 +447,9 @@ export const StudioDiffPane = memo(function StudioDiffPane({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           onClick={() => void actions.openChatInEditor(chatId)}
-          className="h-7 gap-1.5 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground"
         >
           <CodeIcon aria-hidden="true" className="size-3.5" />
           Open in Editor
@@ -463,9 +457,9 @@ export const StudioDiffPane = memo(function StudioDiffPane({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           onClick={() => void actions.openChatInTerminal(chatId)}
-          className="h-7 gap-1.5 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground"
         >
           <SquareTerminalIcon aria-hidden="true" className="size-3.5" />
           Open in Terminal
@@ -473,10 +467,10 @@ export const StudioDiffPane = memo(function StudioDiffPane({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="sm"
           disabled={refreshing}
           onClick={refresh}
-          className="h-7 gap-1.5 px-2 text-[12px]/4 text-muted-foreground hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground"
         >
           <RefreshCwIcon
             aria-hidden="true"

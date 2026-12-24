@@ -42,7 +42,7 @@ export function ReadingBar({
     >
       {mayJoin ? (
         <Button
-          className="h-[34px] max-w-full px-4"
+          className="max-w-full"
           pendingAnnouncement="Joining"
           onClick={() =>
             channels.act(() =>
@@ -80,7 +80,7 @@ export function ArchivedBar({
       {onUnarchive === undefined ? null : (
         <Button
           variant="outline"
-          className="h-[34px] max-w-full px-4"
+          className="max-w-full"
           onClick={(event) => onUnarchive(event.currentTarget)}
         >
           Unarchive

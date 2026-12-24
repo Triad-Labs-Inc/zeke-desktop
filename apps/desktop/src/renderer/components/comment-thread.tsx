@@ -392,18 +392,10 @@ export function CommentComposerCore({
       <div className="flex items-center justify-between gap-2">
         <p className="text-[12.5px]/[18px] text-muted-foreground">@ to mention</p>
         <div className="flex gap-1.5">
-          <Button
-            variant="outline"
-            className="h-7 rounded-[7px] border-border px-2.5 text-[13px]/[18px]"
-            onClick={cancel}
-          >
+          <Button variant="outline" size="sm" onClick={cancel}>
             Cancel
           </Button>
-          <Button
-            className="h-7 rounded-[7px] px-2.5 text-[13px]/[18px] font-semibold"
-            disabled={empty || sending}
-            onClick={send}
-          >
+          <Button size="sm" disabled={empty || sending} onClick={send}>
             Comment
           </Button>
         </div>
@@ -472,20 +464,10 @@ export function NewCommentBox({
       </div>
       <Notice text={error} />
       <div className="flex justify-end gap-[6px]">
-        <Button
-          type="button"
-          variant="outline"
-          className="h-auto rounded-lg px-[10px] py-1 text-[12px] font-medium"
-          onClick={cancel}
-        >
+        <Button type="button" variant="outline" size="sm" onClick={cancel}>
           Cancel
         </Button>
-        <Button
-          type="button"
-          className="h-auto rounded-lg px-[10px] py-1 text-[12px] font-semibold"
-          disabled={empty || sending}
-          onClick={send}
-        >
+        <Button size="sm" type="button" disabled={empty || sending} onClick={send}>
           Comment
         </Button>
       </div>

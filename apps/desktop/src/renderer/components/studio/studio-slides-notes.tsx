@@ -75,11 +75,11 @@ export const StudioSlidesNotes = memo(function StudioSlidesNotes({
         <Button
           type="button"
           variant="ghost"
-          size="md"
+          size="icon-sm"
           aria-expanded={open}
           aria-label={open ? "Hide speaker notes" : "Show speaker notes"}
           onClick={() => (onFold === undefined ? setOpen((prev) => !prev) : onFold())}
-          className="size-6 p-0 text-muted-foreground [&_svg]:size-3"
+          className="text-muted-foreground [&_svg]:size-3"
         >
           {open ? <ChevronDownIcon aria-hidden="true" /> : <ChevronUpIcon aria-hidden="true" />}
         </Button>

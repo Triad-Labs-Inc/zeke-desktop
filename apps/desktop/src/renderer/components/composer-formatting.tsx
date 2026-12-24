@@ -393,7 +393,8 @@ function LinkForm({
       {target.address === undefined ? null : (
         <Button
           variant="link"
-          className="self-start px-0 py-0 text-xs"
+          size="inline"
+          className="self-start text-xs"
           onClick={() => {
             onClose();
             onApply(removeLink(target.selection));

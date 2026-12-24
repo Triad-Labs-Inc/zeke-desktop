@@ -248,9 +248,9 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               onClick={startNewChart}
-              className="h-6 gap-1 px-2 text-[11px] [&_svg]:size-3"
+              className="gap-1"
             >
               <PlusIcon aria-hidden="true" />
               Add chart
@@ -259,10 +259,10 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Close charts panel"
             onClick={onClose}
-            className="size-6 p-0 [&_svg]:size-3.5"
+            className="[&_svg]:size-3.5"
           >
             <XIcon aria-hidden="true" />
           </Button>
@@ -330,7 +330,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   onClick={() =>
                     setDraft({
                       ...draft,
@@ -344,7 +344,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
                       ],
                     })
                   }
-                  className="h-5 px-1.5 text-[11px]"
+                  className="px-1.5"
                 >
                   + Add series
                 </Button>
@@ -380,12 +380,12 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
                   <Button
                     type="button"
                     variant="ghost"
-                    size="md"
+                    size="icon-sm"
                     aria-label={`Remove series ${idx + 1}`}
                     onClick={() =>
                       setDraft({ ...draft, series: draft.series.filter((_, i) => i !== idx) })
                     }
-                    className="size-6 p-0 [&_svg]:size-3"
+                    className="[&_svg]:size-3"
                   >
                     <XIcon aria-hidden="true" />
                   </Button>
@@ -404,23 +404,21 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               onClick={() => {
                 setDraft(null);
                 setFormError(null);
               }}
-              className="h-6 px-2 text-[11px]"
             >
               Cancel
             </Button>
             <Button
               type="button"
               variant="default"
-              size="md"
+              size="sm"
               onClick={() => {
                 void handleSaveDraft();
               }}
-              className="h-6 px-2.5 text-[11px]"
             >
               Save chart
             </Button>
@@ -456,23 +454,23 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
                     <Button
                       type="button"
                       variant="ghost"
-                      size="md"
+                      size="icon-sm"
                       aria-label={`Edit chart ${binding.title ?? binding.id}`}
                       onClick={() => {
                         setDraft(bindingToDraft(binding));
                         setFormError(null);
                       }}
-                      className="size-6 p-0 [&_svg]:size-3"
+                      className="[&_svg]:size-3"
                     >
                       <PencilIcon aria-hidden="true" />
                     </Button>
                     <Button
                       type="button"
                       variant="ghost"
-                      size="md"
+                      size="icon-sm"
                       aria-label={`Remove chart ${binding.title ?? binding.id}`}
                       onClick={() => onRemoveChart(binding.id)}
-                      className="size-6 p-0 [&_svg]:size-3"
+                      className="[&_svg]:size-3"
                     >
                       <Trash2Icon aria-hidden="true" />
                     </Button>

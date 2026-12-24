@@ -255,12 +255,7 @@ function HeaderButton({
   children: ReactNode;
 }) {
   return (
-    <Button
-      variant="outline"
-      onClick={onClick}
-      disabled={disabled}
-      className="h-7 gap-1.5 rounded-[7px] border-border px-2.5 text-[12.5px]/4 font-medium"
-    >
+    <Button variant="outline" size="sm" onClick={onClick} disabled={disabled}>
       <PlusIcon aria-hidden="true" strokeWidth={2} className="size-[13px]!" />
       {children}
     </Button>
@@ -324,15 +319,7 @@ function ShareADoc({
         }
       }}
     >
-      <PopoverTrigger
-        render={
-          <Button
-            variant="outline"
-            aria-haspopup="dialog"
-            className="h-7 gap-1.5 rounded-[7px] border-border px-2.5 text-[12.5px]/4 font-medium"
-          />
-        }
-      >
+      <PopoverTrigger render={<Button variant="outline" size="sm" aria-haspopup="dialog" />}>
         <PlusIcon aria-hidden="true" strokeWidth={2} className="size-[13px]!" />
         Share a doc
       </PopoverTrigger>

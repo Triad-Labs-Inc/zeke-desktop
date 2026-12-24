@@ -18,8 +18,8 @@ export function SlidePickerTrigger({ children }: { readonly children: ReactNode 
         <Button
           type="button"
           variant="ghost"
-          size="md"
-          className="h-[30px] gap-1 px-2 text-[13px] font-normal text-foreground/75 [&_svg]:size-2.5"
+          size="sm"
+          className="gap-1 font-normal text-foreground/75 [&_svg]:size-2.5"
         />
       }
     >

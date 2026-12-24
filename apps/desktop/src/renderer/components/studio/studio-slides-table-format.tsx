@@ -211,9 +211,9 @@ export function TableFormat({
                 <Button
                   type="button"
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   aria-label={`Borders, ${bordersLabel}`}
-                  className="h-7 px-1.5 text-[13px]/[18px] font-normal text-foreground"
+                  className="px-1.5 font-normal text-foreground"
                 />
               }
             >

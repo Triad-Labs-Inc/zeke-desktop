@@ -113,7 +113,7 @@ function FromFilter({
         From
         <ChevronDownIcon aria-hidden="true" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" size="sm" className="max-h-72 w-56">
+      <DropdownMenuContent align="start" className="max-h-72 w-56">
         {people.length === 0 ? (
           <DropdownMenuItem disabled>Nobody to pick yet</DropdownMenuItem>
         ) : (
@@ -410,16 +410,16 @@ export function ChannelSearchDrawer({
               render={
                 <Button
                   variant="ghost"
-                  size="md"
+                  size="sm"
                   aria-label={`Sort: ${sortLabels[search.sort]}`}
-                  className="h-6 px-1.5 text-xs/4 text-muted-foreground"
+                  className="px-1.5 text-muted-foreground"
                 />
               }
             >
               {sortLabels[search.sort]}
               <ChevronDownIcon aria-hidden="true" />
             </DropdownMenuTrigger>
-            <DropdownMenuContent size="sm" className="w-40">
+            <DropdownMenuContent className="w-40">
               <DropdownMenuRadioGroup
                 value={search.sort}
                 onValueChange={(next) => {
@@ -466,7 +466,7 @@ export function ChannelSearchDrawer({
           <div className="mt-3 flex justify-center">
             <Button
               variant="ghost"
-              size="md"
+              size="sm"
               disabled={search.results.loadingMore}
               onClick={search.loadMore}
             >
@@ -479,9 +479,9 @@ export function ChannelSearchDrawer({
         <span className="min-w-0 flex-1 truncate">↑ ↓ Step matches · Enter to jump</span>
         <Button
           variant="ghost"
-          size="md"
+          size="sm"
           onClick={onSearchWorkspace}
-          className="h-7 shrink-0 px-1.5 text-xs/4 text-muted-foreground"
+          className="shrink-0 px-1.5 text-muted-foreground"
         >
           Search all workspace
           <span aria-hidden="true">↗</span>

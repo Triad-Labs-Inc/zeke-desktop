@@ -309,7 +309,7 @@ export function QuickCreateMenu({
                   variant="outline"
                   size="icon"
                   aria-label="Create or join"
-                  className="size-[30px] shrink-0 rounded-full bg-background text-muted-foreground"
+                  className="shrink-0 rounded-full bg-background text-muted-foreground"
                 />
               }
             />

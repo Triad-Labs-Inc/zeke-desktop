@@ -93,12 +93,12 @@ export function InboxDirectory({
             render={
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label="Mark all read"
                 disabled={markAllOff}
                 focusableWhenDisabled
                 className={cn(
-                  "size-7 shrink-0 text-muted-foreground [&_svg]:size-4",
+                  "shrink-0 text-muted-foreground",
                   offTakesPointerClass,
                   "data-disabled:hover:text-muted-foreground",
                 )}
@@ -202,7 +202,8 @@ function PausedLine({
       <p className="min-w-0 flex-1">Notifications paused until {formatUntil(pausedUntil, now)}</p>
       <Button
         variant="link"
-        className="h-auto shrink-0 p-0 text-[12px]/4"
+        size="inline"
+        className="shrink-0 text-[12px]/4"
         disabled={settings.saving}
         pendingAnnouncement="Resuming notifications"
         onClick={resume}
@@ -228,7 +229,7 @@ function EmptyInbox({
       <p className="text-[13px]/4 font-medium text-sidebar-foreground">{words.title}</p>
       <p className="text-[12.5px]/4 text-muted-foreground">{words.line}</p>
       {unreadsOnly ? (
-        <Button variant="link" className="mt-1 h-auto p-0" onClick={onShowRead}>
+        <Button variant="link" size="inline" className="mt-1" onClick={onShowRead}>
           Show read activity
         </Button>
       ) : null}

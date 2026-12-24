@@ -98,9 +98,8 @@ function LearnMoreButtons({
           key={provider}
           type="button"
           variant="outline"
-          size="md"
+          size="sm"
           onClick={() => onOpen(provider)}
-          className="h-7 gap-1.5 px-2.5 text-[12px]/4"
         >
           <ExternalLinkIcon aria-hidden="true" className="size-3" />
           Learn about {studioProviderConsumerLabels[provider]}
@@ -118,7 +117,7 @@ function StartButton({
   readonly onStart: (provider: StudioProvider) => void;
 }) {
   return (
-    <Button type="button" size="md" onClick={() => onStart(provider)} className="gap-1.5">
+    <Button type="button" size="sm" onClick={() => onStart(provider)}>
       Start using Studio with {studioProviderConsumerLabels[provider]}
       <ArrowRightIcon aria-hidden="true" className="size-3.5" />
     </Button>
@@ -216,7 +215,7 @@ export function StudioOnboarding({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               onClick={() => {
                 setSelected([]);
                 setStep("choose");
@@ -394,10 +393,9 @@ export function StudioOnboarding({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              size="md"
+              size="sm"
               disabled={selected.length === 0}
               onClick={() => setStep("consent")}
-              className="gap-1.5"
             >
               {selected.length === 0
                 ? "Choose at least one"
@@ -405,7 +403,7 @@ export function StudioOnboarding({
               <ArrowRightIcon aria-hidden="true" className="size-3.5" />
             </Button>
             {ready[0] !== undefined && step === "choose" ? (
-              <Button type="button" variant="ghost" size="md" onClick={() => setStep("auto")}>
+              <Button type="button" variant="ghost" size="sm" onClick={() => setStep("auto")}>
                 Back
               </Button>
             ) : null}
@@ -448,11 +446,11 @@ export function StudioOnboarding({
             </li>
           </ol>
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="md" onClick={() => setStep("setup")} className="gap-1.5">
+            <Button type="button" size="sm" onClick={() => setStep("setup")}>
               Continue
               <ArrowRightIcon aria-hidden="true" className="size-3.5" />
             </Button>
-            <Button type="button" variant="ghost" size="md" onClick={() => setStep("choose")}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setStep("choose")}>
               Back
             </Button>
           </div>
@@ -529,7 +527,7 @@ function StudioOnboardingSetup({
       </ul>
       <div className="flex flex-wrap items-center gap-2">
         {startWith !== undefined ? <StartButton provider={startWith} onStart={onStart} /> : null}
-        <Button type="button" variant="ghost" size="md" onClick={onBack}>
+        <Button type="button" variant="ghost" size="sm" onClick={onBack}>
           Back
         </Button>
       </div>

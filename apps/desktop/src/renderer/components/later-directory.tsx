@@ -232,7 +232,7 @@ export function LaterDirectory({
           </h2>
           <Button
             variant="ghost"
-            size="md"
+            size="sm"
             aria-pressed={remindersOnly}
             onClick={() =>
               act(() =>
@@ -240,7 +240,7 @@ export function LaterDirectory({
               )
             }
             className={cn(
-              "h-7 gap-1 px-2 text-[11.5px]/4 text-muted-foreground",
+              "gap-1 text-muted-foreground",
               remindersOnly && "bg-sidebar-accent font-medium text-foreground",
             )}
           >
@@ -288,7 +288,7 @@ export function LaterDirectory({
             <p className="text-muted-foreground">{shown.error}</p>
             <Button
               variant="link"
-              className="h-auto p-0"
+              size="inline"
               pendingAnnouncement="Loading"
               onClick={() => act(() => window.zeke.refreshSavedItems(accountId, workspaceId))}
             >

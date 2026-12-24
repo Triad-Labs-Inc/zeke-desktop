@@ -226,7 +226,7 @@ export function ImageViewer({
             {/* Keyed by the file, so what a copy said goes with its picture. */}
             <CopyImageButton key={file.id} image={image} copyImageAt={actions.copyImageAt} />
             <ViewerDownload request={request} file={file} />
-            <Button variant="ghost" size="icon-md" aria-label="Close" onClick={close}>
+            <Button variant="ghost" size="icon" aria-label="Close" onClick={close}>
               <XIcon aria-hidden="true" />
             </Button>
           </div>
@@ -325,12 +325,13 @@ function Thumbnail({
   return (
     <PlainButton
       variant="ghost"
+      size="inline"
       aria-label={`Show ${file.name}`}
       aria-current={current ? "true" : undefined}
       title={file.name}
       disabled={unavailable}
       className={cn(
-        "size-14 overflow-hidden rounded-md border border-border bg-secondary p-0 hover:bg-secondary",
+        "size-14 overflow-hidden rounded-md border border-border bg-secondary hover:bg-secondary",
         current
           ? "border-foreground ring-1 ring-foreground"
           : unavailable
@@ -379,7 +380,7 @@ export function ViewerDownload({
   }
   if (download?.status === "downloading") {
     return (
-      <Button variant="secondary" size="md" disabled>
+      <Button variant="secondary" size="sm" disabled>
         <LoaderCircleIcon aria-hidden="true" className="animate-spin" />
         Saving… {percentOf(download.received, download.size)}%
       </Button>
@@ -395,7 +396,7 @@ export function ViewerDownload({
       {download?.status === "done" ? (
         <Button
           variant="ghost"
-          size="md"
+          size="sm"
           onClick={() => actions.showInFinder(request.place.accountId, file.id)}
         >
           Show in Finder
@@ -403,7 +404,7 @@ export function ViewerDownload({
       ) : null}
       <Button
         variant="secondary"
-        size="md"
+        size="sm"
         onClick={() => actions.download(filePlaceOf(request.place, request.messageId, file.id))}
       >
         <DownloadIcon aria-hidden="true" />
@@ -484,7 +485,7 @@ function LargePicture({
             className="min-h-0 max-w-full flex-1 rounded-md object-contain"
           />
         ) : null}
-        <Button variant="secondary" size="md" onClick={() => setPlaying(true)}>
+        <Button variant="secondary" size="sm" onClick={() => setPlaying(true)}>
           <PlayIcon aria-hidden="true" />
           Play
         </Button>

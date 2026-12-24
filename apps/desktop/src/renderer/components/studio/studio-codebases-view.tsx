@@ -106,12 +106,12 @@ export function StudioCodebasesView() {
             <Button
               type="button"
               variant="outline"
-              size="md"
+              size="sm"
               disabled={picking}
               onClick={() => {
                 void addPersonalFolder();
               }}
-              className="shrink-0 gap-1.5 text-[12px]/4"
+              className="shrink-0"
             >
               <PlusIcon aria-hidden="true" className="size-3.5" />
               Add folder

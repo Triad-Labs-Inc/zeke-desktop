@@ -69,7 +69,7 @@ const markTools: Readonly<
 export const keepTextFocus = (event: MouseEvent) => event.preventDefault();
 
 export const slideTextToolClass =
-  "size-[30px] shrink-0 p-0 text-[15px]/[18px] text-foreground/75 aria-pressed:bg-accent aria-pressed:text-foreground";
+  "shrink-0 text-heading text-foreground/75 aria-pressed:bg-accent aria-pressed:text-foreground";
 
 /** Props a toolbar passes to its buttons, for focus moving between them. */
 type ToolProps = Omit<ComponentProps<typeof Button>, "onClick" | "children">;
@@ -93,7 +93,7 @@ export function SlideMarkButton({
       {...toolProps}
       type="button"
       variant="ghost"
-      size="md"
+      size="icon-sm"
       aria-label={label}
       aria-keyshortcuts={slideTextShortcutKeys[mark]}
       aria-pressed={!disabled && pressed}
@@ -125,7 +125,7 @@ export function SlideBulletsButton({
       {...toolProps}
       type="button"
       variant="ghost"
-      size="md"
+      size="icon-sm"
       aria-label="Bullets"
       aria-keyshortcuts={slideTextShortcutKeys.bullets}
       aria-pressed={!disabled && pressed}
@@ -208,7 +208,7 @@ export function StudioSlidesTextToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={`Font, ${slideFontName(family, theme)}`}
               disabled={disabled}
               className={`${fieldClass} w-[104px]`}
@@ -228,7 +228,7 @@ export function StudioSlidesTextToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="sm"
               aria-label={`Size, ${size}`}
               disabled={disabled}
               className={`${fieldClass} w-[52px]`}
@@ -287,7 +287,7 @@ export function StudioSlidesTextToolbar({
             <Button
               type="button"
               variant="ghost"
-              size="md"
+              size="icon-sm"
               aria-label="Alignment"
               disabled={disabled}
               className={slideTextToolClass}
@@ -348,7 +348,7 @@ export function ColourMenu({
           <Button
             type="button"
             variant="ghost"
-            size="md"
+            size="icon-sm"
             aria-label="Text colour"
             aria-haspopup="dialog"
             disabled={disabled}

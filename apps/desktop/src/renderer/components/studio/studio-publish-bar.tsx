@@ -160,7 +160,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
       <Button
         type="button"
         variant="outline"
-        size="md"
+        size="sm"
         onClick={() => {
           if (onBeforePublish === undefined) {
             setOpen(true);
@@ -170,7 +170,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
             if (saved) setOpen(true);
           });
         }}
-        className="h-auto shrink-0 rounded-lg px-3 py-[5px] text-sm/5 font-medium"
+        className="shrink-0"
         aria-label={compact ? "Publish to a Space" : undefined}
       >
         {compact ? "Publish" : "Publish to a Space"}
