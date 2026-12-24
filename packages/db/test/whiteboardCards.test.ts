@@ -527,6 +527,7 @@ describe("the card queries", () => {
           const { id: workspaceId } = yield* createWorkspace({ name: "Cards", userId: owner });
           const member = yield* findWorkspaceMember({ workspaceId, userId: owner });
           const drizzle = drizzleOf(yield* Database);
+          const generalId = (yield* listChannelsOf(member)).find((each) => each.isGeneral)!.id;
           yield* drizzle.execute(
             sql`insert into channels (workspace_id, name, visibility, created_by)
               select ${workspaceId}::uuid, 'channel-' || n,
@@ -544,7 +545,6 @@ describe("the card queries", () => {
               from channels join workspace_members as person using (workspace_id)
               where channels.name <> 'general' and right(channels.name, 1) <> '9'`,
           );
-          const generalId = (yield* listChannelsOf(member)).find((each) => each.isGeneral)!.id;
           yield* insertMessagesForTests({
             workspaceId,
             channelId: generalId,
