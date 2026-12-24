@@ -64,33 +64,31 @@ export function StudioCodebaseRow({
       </span>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="truncate text-[14px]/5 font-semibold text-foreground">
-            {codebase.name}
-          </span>
+          <span className="truncate text-sm font-semibold text-foreground">{codebase.name}</span>
           {originLabel !== null ? (
-            <span className="rounded-sm border border-border bg-muted/60 px-1.5 text-[11px]/4 text-muted-foreground">
+            <span className="rounded-sm border border-border bg-muted/60 px-1.5 text-xs text-muted-foreground">
               {originLabel}
             </span>
           ) : null}
           {codebase.isGitRepo ? (
-            <span className="rounded-sm bg-pill-connected px-1.5 font-mono text-[11px]/4 text-pill-connected-foreground">
+            <span className="rounded-sm bg-pill-connected px-1.5 tabular-nums text-xs text-pill-connected-foreground">
               Git{codebase.defaultBranch !== null ? ` · ${codebase.defaultBranch}` : ""}
             </span>
           ) : null}
           {codebase.setupCommand !== null && codebase.setupApprovedAt !== null ? (
-            <span className="rounded-sm border border-border px-1.5 font-mono text-[11px]/4 text-muted-foreground">
+            <span className="rounded-sm border border-border px-1.5 tabular-nums text-xs text-muted-foreground">
               Setup approved
             </span>
           ) : null}
           {sizeBytes !== undefined && sizeBytes > 0 ? (
-            <span className="font-mono text-[11px]/4 text-muted-foreground">
+            <span className="tabular-nums text-xs text-muted-foreground">
               {formatFileSize(sizeBytes)}
             </span>
           ) : null}
         </div>
         <span
           title={codebase.rootPath}
-          className="truncate font-mono text-[11px]/4 text-muted-foreground"
+          className="truncate font-mono text-xs text-muted-foreground"
         >
           {codebase.rootPath}
         </span>

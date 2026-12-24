@@ -326,10 +326,8 @@ function ThreadFileList({
             >
               <StudioFileKindTile kind={kind} />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[13px]/4.5 font-medium text-foreground">
-                  {title}
-                </span>
-                <span className="truncate text-[11.5px]/4 text-muted-foreground">
+                <span className="truncate text-detail font-medium text-foreground">{title}</span>
+                <span className="truncate text-xs text-muted-foreground">
                   {studioFileKindLabel[kind]}
                   {updated.length > 0 ? ` · ${updated}` : ""}
                   {isNativeStudioDocumentPath(file.relativePath)
@@ -399,10 +397,10 @@ function ThreadCodebaseList({
                 <Icon className="size-4" />
               </span>
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[13px]/4.5 font-medium text-foreground">
+                <span className="truncate text-detail font-medium text-foreground">
                   {codebase.name}
                 </span>
-                <span className="truncate text-[11.5px]/4 text-muted-foreground">{subtitle}</span>
+                <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
               </span>
             </button>
             <Button
@@ -498,9 +496,9 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
     <StudioSidePane label="Thread files" defaultWidthPx={360} onClose={actions.closeFilesDrawer}>
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <h2 className="truncate text-[13px]/5 font-semibold text-foreground">Thread files</h2>
+          <h2 className="truncate text-detail font-semibold text-foreground">Thread files</h2>
           {total > 0 ? (
-            <span className="font-mono text-[11px]/4 text-muted-foreground">{total}</span>
+            <span className="tabular-nums text-xs text-muted-foreground">{total}</span>
           ) : null}
         </div>
         <Button
@@ -517,11 +515,11 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
 
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3.5 py-3">
         <section aria-label="Outputs" className="flex flex-col gap-2">
-          <h3 className="font-mono text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+          <h3 className="text-xs font-medium text-muted-foreground">
             Outputs{outputs.length > 0 ? ` · ${outputs.length}` : ""}
           </h3>
           {outputs.length === 0 ? (
-            <p className="text-[12.5px]/5 text-muted-foreground">No outputs in this thread yet.</p>
+            <p className="text-detail text-muted-foreground">No outputs in this thread yet.</p>
           ) : (
             <ThreadFileList
               label="Thread outputs"
@@ -535,7 +533,7 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
 
         {attachments.length > 0 ? (
           <section aria-label="Attached files" className="flex flex-col gap-2">
-            <h3 className="font-mono text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+            <h3 className="text-xs font-medium text-muted-foreground">
               Attached · {attachments.length}
             </h3>
             <ThreadFileList
@@ -550,7 +548,7 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
 
         {threadCodebases.length > 0 ? (
           <section aria-label="Codebases used" className="flex flex-col gap-2">
-            <h3 className="font-mono text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+            <h3 className="text-xs font-medium text-muted-foreground">
               Codebases used · {threadCodebases.length}
             </h3>
             <ThreadCodebaseList
@@ -561,7 +559,7 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
               onStartCodingThread={startCodingThread}
             />
             {codebaseError !== null ? (
-              <p role="alert" className="text-[12px]/4 text-destructive">
+              <p role="alert" className="text-xs text-destructive">
                 {codebaseError}
               </p>
             ) : null}

@@ -33,7 +33,7 @@ export const StudioConflictBanner = memo(function StudioConflictBanner({
     <div
       role="alert"
       data-testid={`${documentNoun}s-conflict-banner`}
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-3 py-2 text-[12px]/4 text-foreground"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-amber-500/10 px-3 py-2 text-xs text-foreground"
     >
       <div className="flex min-w-0 items-center gap-2">
         <AlertTriangleIcon
@@ -94,7 +94,7 @@ export const StudioErrorBanner = memo(function StudioErrorBanner({
     <div
       role="alert"
       data-testid={`${documentNoun}s-error-banner`}
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-[12px]/4 text-destructive"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/10 px-3 py-1.5 text-xs text-destructive"
     >
       <span>{message}</span>
       <Button

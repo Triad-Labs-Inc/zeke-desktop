@@ -7,7 +7,7 @@ import type { DocsController } from "../lib/useDocs.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
 import { findSelectedEntry } from "../lib/workspaces.ts";
 import { Notice } from "./notice.tsx";
-import { SettingsRow } from "./settings-rows.tsx";
+import { SettingsCard, SettingsRow } from "./settings-rows.tsx";
 import { sectionHeadingClass } from "./sidebar.tsx";
 import {
   AlertDialog,
@@ -231,11 +231,11 @@ function PublicLinksSettings({
   };
   return (
     <div className="flex flex-col gap-8">
-      <section aria-labelledby={sharingHeadingId} className="flex flex-col gap-2.5">
+      <section aria-labelledby={sharingHeadingId} className="flex flex-col gap-2">
         <h2 id={sharingHeadingId} className={sectionHeadingClass}>
           Sharing
         </h2>
-        <div className="border-y border-border">
+        <SettingsCard className="gap-0 py-0">
           <SettingsRow
             titleId={switchTitleId}
             descriptionId={switchDescriptionId}
@@ -250,60 +250,59 @@ function PublicLinksSettings({
               onCheckedChange={onSwitch}
             />
           </SettingsRow>
-        </div>
+        </SettingsCard>
       </section>
-      <section aria-labelledby={listHeadingId} className="flex flex-col">
-        <div className="flex items-baseline justify-between gap-4 border-b border-border pb-2.5">
+      <section aria-labelledby={listHeadingId} className="flex flex-col gap-2">
+        <div className="flex items-baseline justify-between gap-4">
           <h2 id={listHeadingId} className={sectionHeadingClass}>
             Public links
           </h2>
           {listed.length > 0 ? (
-            <p className="text-xs/4 text-muted-foreground">{publicLinkCountWords(listed.length)}</p>
+            <p className="text-xs text-muted-foreground">{publicLinkCountWords(listed.length)}</p>
           ) : null}
         </div>
-        {links === null ? (
-          loadError === null ? (
-            <p className="py-3.5 text-[13px]/[18px] text-muted-foreground">Loading…</p>
+        <SettingsCard className="gap-0 py-0">
+          {links === null ? (
+            loadError === null ? (
+              <p className="py-3.5 text-detail text-muted-foreground">Loading…</p>
+            ) : (
+              <div className="py-3.5">
+                <Notice text={loadError} />
+              </div>
+            )
+          ) : listed.length === 0 ? (
+            <p className="py-3.5 text-detail text-muted-foreground">
+              {enabled
+                ? "No docs have a public link."
+                : "Public links are turned off for this workspace."}
+            </p>
           ) : (
-            <div className="py-3.5">
-              <Notice text={loadError} />
-            </div>
-          )
-        ) : listed.length === 0 ? (
-          <p className="py-3.5 text-[13px]/[18px] text-muted-foreground">
-            {enabled
-              ? "No docs have a public link."
-              : "Public links are turned off for this workspace."}
-          </p>
-        ) : (
-          <ul aria-labelledby={listHeadingId} className="flex flex-col">
-            {listed.map((link) => {
-              const title = docTitleOf(link.title);
-              return (
-                <li
-                  key={link.docId}
-                  className="flex items-center gap-4 border-b border-border py-3.5"
-                >
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <p className="truncate text-sm/5 font-medium text-foreground">{title}</p>
-                    <p className="truncate text-[13px]/[18px] text-muted-foreground">
-                      {turnedOnWords(link.enabledByName, link.enabledAt)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={`Turn off public link for ${title}`}
-                    disabled={revoking.has(link.docId)}
-                    onClick={() => revoke(link.docId)}
-                    className="w-[84px] shrink-0 rounded-sm text-right text-[13px]/[18px] font-medium text-destructive hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 disabled:hover:no-underline"
-                  >
-                    Turn off
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+            <ul aria-labelledby={listHeadingId} className="flex flex-col divide-y">
+              {listed.map((link) => {
+                const title = docTitleOf(link.title);
+                return (
+                  <li key={link.docId} className="flex items-center gap-4 py-3.5">
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <p className="truncate text-sm font-medium text-foreground">{title}</p>
+                      <p className="truncate text-detail text-muted-foreground">
+                        {turnedOnWords(link.enabledByName, link.enabledAt)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={`Turn off public link for ${title}`}
+                      disabled={revoking.has(link.docId)}
+                      onClick={() => revoke(link.docId)}
+                      className="w-[84px] shrink-0 rounded-sm text-right text-detail font-medium text-destructive hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50 disabled:hover:no-underline"
+                    >
+                      Turn off
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </SettingsCard>
       </section>
       <Notice text={actionError ?? (links === null ? null : loadError)} />
       <TurnOffAllDialog

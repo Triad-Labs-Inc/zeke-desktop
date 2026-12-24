@@ -426,7 +426,7 @@ export function StudioFilesView({
               placeholder="Search files by name or content…"
               value={fileSearchQuery}
               onChange={(event) => actions.setFileSearchQuery(event.target.value)}
-              className="h-9 w-full rounded-lg border border-border bg-background pr-8 pl-9 text-[13px]/5 text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
+              className="h-9 w-full rounded-lg border border-border bg-background pr-8 pl-9 text-detail text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
             />
             {fileSearchLoading ? (
               <LoaderCircleIcon
@@ -438,7 +438,7 @@ export function StudioFilesView({
                 type="button"
                 aria-label="Clear search"
                 onClick={() => actions.setFileSearchQuery("")}
-                className="absolute right-2 flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="absolute right-1.5 flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <XIcon aria-hidden="true" className="size-3.5" />
               </button>
@@ -519,7 +519,7 @@ export function StudioFilesView({
                   onClick={() => actions.setFileSearchFilter(chip.value)}
                   onKeyDown={(event) => handleChipKeyDown(index, event)}
                   className={cn(
-                    "h-7 rounded-md border px-2.5 text-[12px]/4 font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     active
                       ? "border-foreground/20 bg-accent text-foreground"
                       : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
@@ -566,7 +566,7 @@ export function StudioFilesView({
               >
                 {allVisibleSelected ? "Deselect all" : "Select all"}
               </Button>
-              <span className="text-[12px]/4 text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {visibleSelectedIds.length} selected
               </span>
             </div>
@@ -637,14 +637,14 @@ export function StudioFilesView({
         {rows.length === 0 ? (
           <div className="mx-auto flex max-w-sm flex-1 flex-col items-center justify-center gap-2 text-center">
             <FileIcon aria-hidden="true" className="size-6 text-muted-foreground" />
-            <p className="text-[14px]/5 font-medium text-foreground">
+            <p className="text-sm font-medium text-foreground">
               {fileSearchLoading
                 ? "Searching private files…"
                 : hasFiltersActive
                   ? "No matching files"
                   : "No private files yet"}
             </p>
-            <p className="text-[12.5px]/5 text-muted-foreground">
+            <p className="text-detail text-muted-foreground">
               {hasFiltersActive
                 ? "Try a different search term or clear your active filter."
                 : "Files you attach or create in Studio conversations stay private to this workspace."}

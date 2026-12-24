@@ -75,7 +75,7 @@ function FileStrip({
             data-diff-file={file.path}
             onClick={() => onSelect(file.path)}
             className={cn(
-              "inline-flex h-7 shrink-0 items-center gap-2 rounded-full border px-2.5 text-[12px]/4 focus-visible:outline-2 focus-visible:outline-ring",
+              "inline-flex h-7 shrink-0 items-center gap-2 rounded-full border px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-ring",
               selected
                 ? "border-border-strong bg-accent text-foreground"
                 : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -83,24 +83,24 @@ function FileStrip({
           >
             <span className="max-w-48 truncate font-medium">{studioDiffFileName(file.path)}</span>
             {isNewFile(file) ? (
-              <span className="rounded-sm bg-muted px-1 text-[10.5px]/4 font-medium text-muted-foreground">
+              <span className="rounded-sm bg-muted px-1 text-xs font-medium text-muted-foreground">
                 New
               </span>
             ) : null}
             {file.status === "deleted" ? (
-              <span className="rounded-sm bg-muted px-1 text-[10.5px]/4 font-medium text-muted-foreground">
+              <span className="rounded-sm bg-muted px-1 text-xs font-medium text-muted-foreground">
                 Deleted
               </span>
             ) : null}
             {file.binary ? null : file.countPartial ? (
-              <span className="font-mono text-[11px] text-muted-foreground">
+              <span className="font-mono text-xs text-muted-foreground">
                 {file.additions > 0 ? `+${file.additions}+` : "Large"}
               </span>
             ) : (
               <StudioDiffCounts
                 additions={file.additions}
                 deletions={file.deletions}
-                className="text-[11px]"
+                className="text-xs"
               />
             )}
           </button>
@@ -116,7 +116,7 @@ type FileDiffState =
 
 function Quiet({ children }: { readonly children: ReactNode }) {
   return (
-    <div className="flex flex-1 items-center justify-center p-8 text-center text-[13px]/5 text-muted-foreground">
+    <div className="flex flex-1 items-center justify-center p-8 text-center text-detail text-muted-foreground">
       {children}
     </div>
   );
@@ -167,7 +167,7 @@ function FileDiffBody({
   if (state.status === "error") {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-        <p role="alert" className="text-[13px]/5 text-muted-foreground">
+        <p role="alert" className="text-detail text-muted-foreground">
           {state.message}
         </p>
         <Button type="button" variant="outline" size="sm" onClick={() => setAttempt((n) => n + 1)}>
@@ -201,14 +201,14 @@ function FileDiffBody({
       {diff.truncated ? (
         <p
           role="status"
-          className="border-b border-border bg-muted/40 px-3.5 py-2 text-[12px]/4 text-muted-foreground"
+          className="border-b border-border bg-muted/40 px-3.5 py-2 text-xs text-muted-foreground"
         >
           This change is long, so only its first part shows here. Open it in your editor to see it
           all.
         </p>
       ) : null}
       {diff.status === "renamed" && diff.oldPath !== null ? (
-        <p className="border-b border-border px-3.5 py-2 font-mono text-[11.5px]/4 text-muted-foreground">
+        <p className="border-b border-border px-3.5 py-2 font-mono text-xs text-muted-foreground">
           {diff.oldPath} → {diff.path}
         </p>
       ) : null}
@@ -331,16 +331,14 @@ export const StudioDiffPane = memo(function StudioDiffPane({
       }
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <h2 className="text-[13px]/5 font-medium text-foreground">Changed files</h2>
+        <h2 className="text-detail font-medium text-foreground">Changed files</h2>
         {summary !== undefined && summary.hasGitRepo && files.length > 0 ? (
           <>
-            <span className="text-[12px]/4 text-muted-foreground">
-              {changedFilesLabel(summary)}
-            </span>
+            <span className="text-xs text-muted-foreground">{changedFilesLabel(summary)}</span>
             <StudioDiffCounts
               additions={summary.totalAdditions}
               deletions={summary.totalDeletions}
-              className="text-[12px]"
+              className="text-xs"
             />
           </>
         ) : null}
@@ -354,10 +352,10 @@ export const StudioDiffPane = memo(function StudioDiffPane({
               }
             }}
           >
-            <SegmentedControlItem value="unified" className="text-[12px]">
+            <SegmentedControlItem value="unified" className="text-xs">
               Unified
             </SegmentedControlItem>
-            <SegmentedControlItem value="split" className="text-[12px]">
+            <SegmentedControlItem value="split" className="text-xs">
               Split
             </SegmentedControlItem>
           </SegmentedControl>
@@ -387,7 +385,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
         {summary !== undefined && summaryError !== undefined ? (
           <div
             role="alert"
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/5 px-3.5 py-1.5 text-[12px]/4 text-destructive"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-destructive/5 px-3.5 py-1.5 text-xs text-destructive"
           >
             <span className="truncate">{summaryError}</span>
             <Button type="button" variant="ghost" size="sm" onClick={refresh}>
@@ -398,7 +396,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
         {summary === undefined ? (
           summaryError !== undefined ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-              <p role="alert" className="text-[13px]/5 text-muted-foreground">
+              <p role="alert" className="text-detail text-muted-foreground">
                 {summaryError}
               </p>
               <Button type="button" variant="outline" size="sm" onClick={refresh}>
@@ -425,7 +423,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
           />
         )}
         {summary?.truncated === true || summary?.countsPartial === true ? (
-          <p className="shrink-0 border-t border-border px-3.5 py-1.5 text-[11.5px]/4 text-muted-foreground">
+          <p className="shrink-0 border-t border-border px-3.5 py-1.5 text-xs text-muted-foreground">
             {summary.truncated
               ? `Many files changed, so only the first ${files.length} are listed.`
               : "Some new files are large, so line counts are partial."}
@@ -435,7 +433,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
 
       <div className="flex shrink-0 flex-wrap items-center gap-1 border-t border-border px-3 py-1.5">
         {isolation !== null ? (
-          <span className="mr-auto truncate font-mono text-[11.5px]/4 text-muted-foreground">
+          <span className="mr-auto truncate font-mono text-xs text-muted-foreground">
             {isolation}
           </span>
         ) : (

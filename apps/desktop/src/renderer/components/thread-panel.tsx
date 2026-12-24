@@ -311,14 +311,14 @@ export function ThreadPanel({
           ref={heading}
           tabIndex={-1}
           className={cn(
-            "font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+            "text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
             pane !== undefined && "min-w-0 truncate",
           )}
         >
           {pane === undefined ? "Thread" : `Thread in ${pane.placeWords}`}
         </h2>
         {pane === undefined ? (
-          <span className="min-w-0 flex-1 truncate text-[13px]/5 text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate text-detail text-muted-foreground">
             {placeName(channel, entry.accountId)}
           </span>
         ) : (
@@ -326,7 +326,7 @@ export function ThreadPanel({
             <Button
               variant="link"
               size="inline"
-              className="text-[13px]/5 text-muted-foreground"
+              className="text-detail text-muted-foreground"
               onClick={pane.onViewIn}
             >
               {pane.viewInLabel}
@@ -344,7 +344,7 @@ export function ThreadPanel({
           />
         )}
         {pane === undefined ? (
-          <Button variant="ghost" size="icon" aria-label="Close thread" onClick={close}>
+          <Button variant="ghost" size="icon-sm" aria-label="Close thread" onClick={close}>
             <XIcon aria-hidden="true" />
           </Button>
         ) : null}
@@ -387,7 +387,7 @@ export function ThreadPanel({
               onQueued={() => setAlsoInChannel(false)}
               onEditLast={editLast}
               footer={
-                <label className="mt-0.5 flex w-fit items-center gap-2 text-[13px]/[18px] text-muted-foreground">
+                <label className="mt-0.5 flex w-fit items-center gap-2 text-detail text-muted-foreground">
                   <Checkbox
                     checked={alsoInChannel}
                     onCheckedChange={(next) => setAlsoInChannel(next === true)}
@@ -717,7 +717,7 @@ function ThreadReplies({
                   </ol>
                 </EditBoxContext>
                 {replyCount === 0 ? null : (
-                  <p className="flex items-center gap-3 px-6 pt-3 text-xs/[18px] text-muted-foreground">
+                  <p className="flex items-center gap-3 px-6 pt-3 text-xs text-muted-foreground">
                     {repliesCount(replyCount)}
                     <span aria-hidden="true" className="h-px flex-1 bg-border" />
                   </p>

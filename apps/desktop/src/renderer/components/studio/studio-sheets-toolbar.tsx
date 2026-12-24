@@ -206,7 +206,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
                     closeOnSelect
                   >
                     <span className="font-medium">{preset.label}</span>
-                    <span className="ml-auto pl-4 font-mono text-[11px] text-muted-foreground">
+                    <span className="ml-auto pl-4 tabular-nums text-xs text-muted-foreground">
                       {preset.example}
                     </span>
                   </DropdownMenuRadioItem>
@@ -345,7 +345,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
       ) : (
         <span
           data-testid="sheets-readonly-badge"
-          className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+          className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/60 px-2 py-0.5 text-xs font-medium text-muted-foreground"
         >
           <LockIcon aria-hidden="true" className="size-3" />
           Read-only
@@ -412,7 +412,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
         </>
       ) : null}
 
-      <div className="ml-auto flex items-center gap-2 text-[11px] text-muted-foreground">
+      <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
         {formulaErrorCount > 0 ? (
           <span
             data-testid="sheets-formula-error-count"
@@ -424,7 +424,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
         {saving ? (
           <span
             data-testid="sheets-saving-indicator"
-            className={cn("text-[11px] text-muted-foreground")}
+            className={cn("text-xs text-muted-foreground")}
           >
             Saving…
           </span>

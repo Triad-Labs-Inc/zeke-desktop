@@ -151,7 +151,7 @@ export function ChartFormat({
             format({ kind });
           }
         }}
-        className="gap-0 rounded-[5px] border border-border bg-transparent p-0"
+        className="gap-0 rounded-sm border border-border bg-transparent p-0"
       >
         {studioSlideChartPickerKinds.map((choice) => {
           // A pie shows one series, so it waits until the others are gone.
@@ -162,7 +162,7 @@ export function ChartFormat({
               value={choice.kind}
               disabled={blocked}
               title={blocked ? "A pie chart shows one series." : undefined}
-              className="h-[26px] rounded-none px-0 text-[12px] font-normal data-checked:bg-accent data-checked:font-medium data-checked:shadow-none"
+              className="h-[26px] rounded-none px-0 text-xs font-normal data-checked:bg-accent data-checked:font-medium data-checked:shadow-none"
             >
               {choice.label}
             </SegmentedControlItem>
@@ -211,7 +211,7 @@ export function ChartFormat({
         />
       </FormatRow>
       <div className="flex flex-col gap-1.5">
-        <span id={coloursId} className="text-[13px]/[18px] text-muted-foreground">
+        <span id={coloursId} className="text-detail text-muted-foreground">
           {coloursLabel(chart)}
         </span>
         <div
@@ -241,7 +241,7 @@ export function ChartFormat({
           ))}
         </div>
         {repeatsAfter === null ? null : (
-          <p id={repeatNoteId} className="text-[13px]/[18px] text-muted-foreground">
+          <p id={repeatNoteId} className="text-detail text-muted-foreground">
             Slices after {repeatsAfter} repeat these colours.
           </p>
         )}

@@ -55,7 +55,7 @@ export const StudioSlidesRoleBar = memo(function StudioSlidesRoleBar({
       className="flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-border bg-background px-4"
     >
       <div role="status" className="flex min-w-0 items-center gap-[10px]">
-        <span className="flex shrink-0 items-center gap-[6px] rounded-full bg-muted px-[10px] py-[3px] text-[12px]/4 font-semibold text-muted-foreground">
+        <span className="flex shrink-0 items-center gap-[6px] rounded-full bg-muted px-[10px] py-[3px] text-xs font-semibold text-muted-foreground">
           {commenter ? (
             <CommentBubbleIcon className="size-3" />
           ) : (
@@ -63,7 +63,7 @@ export const StudioSlidesRoleBar = memo(function StudioSlidesRoleBar({
           )}
           {line.chip}
         </span>
-        <p className="min-w-0 truncate text-[13px]/[18px] text-muted-foreground">{line.text}</p>
+        <p className="min-w-0 truncate text-detail text-muted-foreground">{line.text}</p>
       </div>
       <div className="flex shrink-0 items-center gap-3">
         {commenter && comment !== null ? (
@@ -79,7 +79,7 @@ export const StudioSlidesRoleBar = memo(function StudioSlidesRoleBar({
           >
             <CommentBubbleIcon className="size-3.5" />
             Comment
-            <span aria-hidden="true" className="text-[13px] font-medium text-muted-foreground/80">
+            <span aria-hidden="true" className="text-detail font-medium text-muted-foreground">
               {commentKey.text}
             </span>
           </Button>

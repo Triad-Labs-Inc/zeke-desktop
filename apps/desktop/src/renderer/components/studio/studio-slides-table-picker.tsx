@@ -81,7 +81,7 @@ export function SlideTableSizePicker({
           );
         })}
       </div>
-      <span aria-live="polite" className="text-center text-[12px]/4 text-muted-foreground">
+      <span aria-live="polite" className="text-center text-xs text-muted-foreground">
         {size.rows} × {size.columns}
       </span>
     </div>

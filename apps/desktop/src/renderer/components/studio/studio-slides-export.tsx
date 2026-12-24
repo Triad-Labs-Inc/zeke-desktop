@@ -99,12 +99,12 @@ export function SlidesExportToast({
       onBlur={() => setHolding(false)}
       onPointerEnter={() => setHolding(true)}
       onPointerLeave={() => setHolding(false)}
-      className="absolute bottom-4 left-4 z-30 flex w-[300px] flex-col gap-0.5 rounded-[10px] bg-toast px-3 py-2.5 shadow-lg"
+      className="absolute bottom-4 left-4 z-30 flex w-[300px] flex-col gap-0.5 rounded-lg bg-toast px-3 py-2.5 shadow-lg"
     >
-      <p className="truncate text-[13px]/[18px] font-semibold text-toast-foreground">
+      <p className="truncate text-detail font-semibold text-toast-foreground">
         {saved.fileName} saved
       </p>
-      <p className="text-[12px]/4 text-toast-muted-foreground">
+      <p className="text-xs text-toast-muted-foreground">
         In {saved.folderName} ·{" "}
         <button
           type="button"

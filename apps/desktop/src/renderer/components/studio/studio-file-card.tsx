@@ -181,7 +181,7 @@ export function StudioFileCard({
       aria-label={`File: ${title}`}
       data-studio-file-row=""
       className={cn(
-        "group/file flex flex-col gap-2 rounded-lg border bg-card px-3 py-2 text-[13px]/5 transition-colors hover:bg-accent/30",
+        "group/file flex flex-col gap-2 rounded-lg border bg-card px-3 py-2 text-detail transition-colors hover:bg-accent/30",
         selected || checked ? "border-ring ring-1 ring-ring" : "border-border",
       )}
     >
@@ -207,14 +207,14 @@ export function StudioFileCard({
             {project !== undefined ? (
               <span
                 data-studio-file-project=""
-                className="inline-flex max-w-40 shrink-0 items-center gap-1 rounded-full bg-muted/70 py-0.5 pr-2 pl-0.5 text-[11px]/4 text-foreground/80"
+                className="inline-flex max-w-40 shrink-0 items-center gap-1 rounded-full bg-muted/70 py-0.5 pr-2 pl-0.5 text-xs text-foreground/80"
               >
                 <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
                 <span className="truncate">{project.name}</span>
               </span>
             ) : null}
           </div>
-          <p className="flex min-w-0 items-center gap-1 truncate text-[12px]/4 text-muted-foreground">
+          <p className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground">
             <span className="shrink-0">{studioFileKindLabel[kind]}</span>
             {updatedLabel.length > 0 ? <span className="shrink-0">· {updatedLabel}</span> : null}
             {showsSize ? (
@@ -262,7 +262,7 @@ export function StudioFileCard({
             ) : null}
           </p>
           {snippet !== undefined && snippet !== null && snippet.length > 0 ? (
-            <p className="mt-0.5 line-clamp-2 text-[12px]/4.5 text-muted-foreground">
+            <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
               {renderStudioSearchSnippet(snippet)}
             </p>
           ) : null}
@@ -370,7 +370,7 @@ export function StudioFileCard({
       {renameAmbiguity !== undefined ? (
         <div
           role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-[12px]/4.5 text-foreground"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-foreground"
         >
           <div className="flex min-w-0 flex-1 items-start gap-2">
             <AlertTriangleIcon

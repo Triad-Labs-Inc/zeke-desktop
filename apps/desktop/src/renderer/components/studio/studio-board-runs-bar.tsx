@@ -42,7 +42,7 @@ export function StudioBoardRunsBar({
     <section
       aria-label="Agents on this board"
       data-testid="studio-board-runs"
-      className="absolute inset-x-3 top-3 z-10 mx-auto flex max-h-[45%] max-w-[640px] flex-col overflow-y-auto rounded-xl border border-border bg-popover py-1 text-[13px]/5 text-foreground shadow-xs"
+      className="absolute inset-x-3 top-3 z-10 mx-auto flex max-h-[45%] max-w-[640px] flex-col overflow-y-auto rounded-xl border border-border bg-popover py-1 text-detail text-foreground shadow-xs"
     >
       {working.length === 0 ? null : (
         <div className="flex min-h-11 items-center gap-2.5 pr-2 pl-3">
@@ -94,7 +94,7 @@ export function StudioBoardRunsBar({
                   {sentence}
                 </p>
                 {task === null ? null : (
-                  <span className="truncate text-[12px]/4 text-muted-foreground">{task}</span>
+                  <span className="truncate text-xs text-muted-foreground">{task}</span>
                 )}
               </span>
             </span>

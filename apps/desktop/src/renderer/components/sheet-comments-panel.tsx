@@ -128,7 +128,7 @@ export function SheetCommentsPanel({
       )}
     >
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
-        <h2 className="text-[13px] font-semibold text-foreground">
+        <h2 className="text-sm font-semibold text-foreground">
           {commentsHeading(view.counts.open)}
         </h2>
         {onClose === undefined ? null : (
@@ -200,9 +200,9 @@ function NewSheetComment({
   return (
     <section
       aria-label="New comment"
-      className="flex flex-col gap-3 rounded-[10px] border-[1.5px] border-foreground bg-background p-3"
+      className="flex flex-col gap-3 rounded-lg border-[1.5px] border-foreground bg-background p-3"
     >
-      <p className="truncate text-xs/4 text-muted-foreground">{label}</p>
+      <p className="truncate text-xs text-muted-foreground">{label}</p>
       <CommentComposerCore
         you={you}
         people={people}

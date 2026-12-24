@@ -174,7 +174,7 @@ export function GapMarker({ gap, scale }: { readonly gap: GapMark; readonly scal
         }
       />
       <span
-        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-clay px-[5px] py-px text-[10px]/[14px] font-semibold text-clay-foreground"
+        className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-clay px-[5px] py-px text-xs font-semibold text-clay-foreground"
         style={
           across ? { left: middle, top: gap.at * scale } : { left: gap.at * scale, top: middle }
         }

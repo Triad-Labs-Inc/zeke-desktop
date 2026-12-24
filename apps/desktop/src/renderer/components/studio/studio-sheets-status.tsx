@@ -26,7 +26,7 @@ export const StudioSheetsSelectionSum = memo(function StudioSheetsSelectionSum({
     <span
       data-testid="sheets-selection-stats"
       aria-live="polite"
-      className="shrink-0 px-3 text-[13px]/[18px] whitespace-nowrap text-muted-foreground tabular-nums"
+      className="shrink-0 px-3 text-detail whitespace-nowrap text-muted-foreground tabular-nums"
     >
       Sum {formatSelectionSum(stats.sum)}
     </span>

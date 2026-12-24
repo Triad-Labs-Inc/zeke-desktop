@@ -220,7 +220,7 @@ export const StudioSlidesPresentation = memo(function StudioSlidesPresentation({
       // `ph-no-capture`: a portal outside Studio's page, so it says so itself (`lib/analytics.ts`).
       className="ph-no-capture dark window-no-drag fixed inset-0 z-50 flex flex-col bg-[#191816] text-foreground outline-none"
     >
-      <div className="flex shrink-0 items-center justify-between px-5 py-3 text-[12px]/4 text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between px-5 py-3 text-xs text-muted-foreground">
         <span className="truncate">
           Slide {safeIndex + 1} of {slideCount} · {slide.title ?? `Slide ${safeIndex + 1}`}
         </span>

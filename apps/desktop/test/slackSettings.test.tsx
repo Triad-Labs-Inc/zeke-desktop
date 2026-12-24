@@ -177,7 +177,7 @@ const whileConnecting = (
 const expectFramedTable = (table: HTMLElement, card: string) => {
   const frame = table.closest<HTMLElement>(card);
   expect(frame).not.toBeNull();
-  expect(frame!.className).toContain("rounded-[10px]");
+  expect(frame!.className).toContain("rounded-lg");
   expect(frame!.className).toContain("border");
   expect(frame!.className).toContain("overflow-hidden");
   expect(frame!.className).not.toMatch(/border-l-/);

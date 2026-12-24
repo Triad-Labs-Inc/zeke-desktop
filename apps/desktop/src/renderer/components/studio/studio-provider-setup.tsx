@@ -305,7 +305,7 @@ export function StudioProviderSetupCard({
       aria-busy={kind === "probing" || busy || undefined}
       data-recovery-kind={kind}
       className={cn(
-        "mx-auto flex w-full flex-col gap-3 rounded-xl border border-border bg-card text-[13px]/5",
+        "mx-auto flex w-full flex-col gap-3 rounded-xl border border-border bg-card text-detail",
         compact ? "p-3" : "max-w-3xl p-4",
       )}
     >
@@ -428,7 +428,7 @@ export function StudioProviderSetupCard({
             Prefer Terminal?
           </CollapsibleTrigger>
           <CollapsiblePanel>
-            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-[12px]/4 text-foreground">
+            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
               <span className="min-w-0 flex-1 truncate">{terminalCommand}</span>
               <Button
                 type="button"
@@ -456,7 +456,7 @@ export function StudioProviderSetupCard({
       ) : null}
 
       {kind === "signed_out" && guided === null && terminalCommand !== null ? (
-        <p className="text-[12px]/4 text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           {isStudioByokProvider(provider)
             ? "Paste it in Terminal and add a key or model there. Studio notices when you come back."
             : "Paste it in Terminal and finish signing in in your browser. Studio notices when you come back."}

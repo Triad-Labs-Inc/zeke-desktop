@@ -98,7 +98,7 @@ export function StudioCodebasesView() {
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5">
-              <p className="text-[13px]/5 text-muted-foreground">
+              <p className="text-detail text-muted-foreground">
                 Attached folders stay untouched on disk when detached. Repositories cloned or
                 created by Studio can be moved to Trash here.
               </p>
@@ -119,7 +119,7 @@ export function StudioCodebasesView() {
           </div>
 
           {error !== null ? (
-            <p role="alert" className="text-[12px]/4 text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {error}
             </p>
           ) : null}
@@ -127,8 +127,8 @@ export function StudioCodebasesView() {
           {codebases.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border py-12 text-center">
               <FolderGit2Icon aria-hidden="true" className="size-6 text-muted-foreground" />
-              <p className="text-[14px]/5 font-medium text-foreground">No codebases yet</p>
-              <p className="max-w-sm text-[12.5px]/5 text-muted-foreground">
+              <p className="text-sm font-medium text-foreground">No codebases yet</p>
+              <p className="max-w-sm text-detail text-muted-foreground">
                 Attach a local folder or ask an agent to clone a repository in any thread.
               </p>
             </div>
@@ -136,7 +136,7 @@ export function StudioCodebasesView() {
 
           {personalCodebases.length > 0 ? (
             <section aria-label="Personal codebases" className="flex flex-col gap-2">
-              <h3 className="font-mono text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+              <h3 className="text-xs font-medium text-muted-foreground">
                 Personal (No project) · {personalCodebases.length}
               </h3>
               <ul className="flex flex-col gap-1.5">
@@ -174,7 +174,7 @@ export function StudioCodebasesView() {
                   className="inline-flex items-center gap-2 text-left hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
-                  <span className="font-mono text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
+                  <span className="text-xs font-medium text-muted-foreground">
                     {project.name} · {items.length}
                   </span>
                 </button>

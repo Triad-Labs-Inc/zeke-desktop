@@ -113,7 +113,7 @@ export function StudioPermissionControl({
                     data-permission-choice={choice.value}
                     onClick={() => choose(choice.value)}
                     className={cn(
-                      "inline-flex size-6 items-center justify-center rounded-[5px] transition-colors",
+                      "inline-flex size-7 items-center justify-center rounded-sm transition-colors",
                       "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                       "disabled:pointer-events-none",
                       "aria-disabled:cursor-not-allowed aria-disabled:opacity-40",
@@ -153,7 +153,7 @@ export function StudioPermissionControl({
               with your user permissions, without asking for confirmation first.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-[13px]/5 text-muted-foreground">
+          <p className="rounded-md border border-border bg-muted/50 px-3 py-2 text-detail text-muted-foreground">
             {scope === "default"
               ? "This sets Full access as the default for new Studio threads until you switch tiers. You won’t be asked again."
               : "Full access applies to this thread only. New threads still start in your default tier, which you can change in Settings › Studio. You won’t be asked again."}

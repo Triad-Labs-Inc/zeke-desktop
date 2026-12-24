@@ -42,16 +42,28 @@ function StudioThreadRunIndicator({ chatId }: { readonly chatId: string }) {
     <span aria-hidden="true" className="flex shrink-0 items-center gap-1.5">
       <StudioClayScanner size="sm" bars={5} />
       {sinceMs !== null ? (
-        <StudioElapsedTimer sinceMs={sinceMs} className="text-[11px]/4 text-muted-foreground" />
+        <StudioElapsedTimer sinceMs={sinceMs} className="text-xs text-muted-foreground" />
       ) : null}
     </span>
   );
 }
 
 /**
+ * The end of a row: as wide as its status marks, nothing without any, and
+ * under the pointer or the focus at least as wide as the menu button that
+ * takes their place (`RowMenu`, 24 pixels from 4 inside the row's end).
+ */
+const trailingSlotClass = cn(
+  "flex shrink-0 items-center justify-end gap-2 empty:hidden",
+  "group-focus-within/row:min-w-5 group-focus-within/row:empty:flex",
+  "group-hover/row:min-w-5 group-hover/row:empty:flex",
+);
+
+/**
  * One thread in the sidebar: opens it, and its ⋯ menu offers Rename (in
  * place), Settle, Move to project, and Delete (after a confirmation the
- * sidebar shows). Status marks hide while the menu button shows.
+ * sidebar shows). The status marks and the menu button share one slot at
+ * the row's end, so the title keeps the room neither needs.
  */
 export function StudioThreadRow({
   summary,
@@ -109,7 +121,7 @@ export function StudioThreadRow({
             actions.openDiffPane(chat.chatId);
           }
         }}
-        className={cn(pageButtonClass, "pr-8", caption !== null && "h-auto min-h-7 py-1")}
+        className={cn(pageButtonClass, "text-sm", caption !== null && "h-auto min-h-7 py-1")}
       >
         {caption === null ? (
           <>
@@ -120,42 +132,44 @@ export function StudioThreadRow({
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate">{title}</span>
             <span className="flex min-w-0 items-center gap-2">
-              <span className="truncate font-mono text-[11px]/4 font-normal text-muted-foreground">
+              <span className="truncate tabular-nums text-xs font-normal text-muted-foreground">
                 {caption}
               </span>
               <StudioThreadDiffCounts chatId={chat.chatId} />
             </span>
           </span>
         )}
-        {isWorking ? (
-          <span className={cn("flex shrink-0", hidesOnHover)}>
-            <StudioThreadRunIndicator chatId={chat.chatId} />
-          </span>
-        ) : null}
-        {summary.pendingApprovalCount > 0 ? (
-          <>
-            <Badge variant="count" aria-hidden="true" className={hidesOnHover}>
-              {summary.pendingApprovalCount}
-            </Badge>
-            <span className="sr-only">
-              ,{" "}
-              {unreadCountWords(
-                summary.pendingApprovalCount,
-                "pending approval",
-                "pending approvals",
-              )}
+        <span className={trailingSlotClass}>
+          {isWorking ? (
+            <span className={cn("flex shrink-0", hidesOnHover)}>
+              <StudioThreadRunIndicator chatId={chat.chatId} />
             </span>
-          </>
-        ) : summary.hasInterruptedRun ? (
-          <>
-            <span
-              aria-hidden="true"
-              title="Interrupted — click to continue or retry"
-              className={cn("size-1.5 shrink-0 rounded-full bg-clay", hidesOnHover)}
-            />
-            <span className="sr-only">, interrupted</span>
-          </>
-        ) : null}
+          ) : null}
+          {summary.pendingApprovalCount > 0 ? (
+            <>
+              <Badge variant="count" aria-hidden="true" className={hidesOnHover}>
+                {summary.pendingApprovalCount}
+              </Badge>
+              <span className="sr-only">
+                ,{" "}
+                {unreadCountWords(
+                  summary.pendingApprovalCount,
+                  "pending approval",
+                  "pending approvals",
+                )}
+              </span>
+            </>
+          ) : summary.hasInterruptedRun ? (
+            <>
+              <span
+                aria-hidden="true"
+                title="Interrupted — click to continue or retry"
+                className={cn("size-1.5 shrink-0 rounded-full bg-clay", hidesOnHover)}
+              />
+              <span className="sr-only">, interrupted</span>
+            </>
+          ) : null}
+        </span>
       </button>
       <RowMenu label={`Actions for ${title}`} align="end">
         {(then) => (

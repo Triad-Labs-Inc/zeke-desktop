@@ -142,13 +142,11 @@ export function StudioRemoveCodebaseDialog({
           {managed ? (
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 px-3 py-2.5">
-                <span className="font-mono text-[11px]/4 text-muted-foreground uppercase">
-                  Folder moving to Trash
-                </span>
+                <span className="text-xs text-muted-foreground">Folder moving to Trash</span>
                 <span
                   data-remove-codebase-path=""
                   title={codebase.rootPath}
-                  className="font-mono text-[12px]/4.5 break-all text-foreground"
+                  className="font-mono text-xs break-all text-foreground"
                 >
                   {codebase.rootPath}
                 </span>
@@ -157,7 +155,7 @@ export function StudioRemoveCodebaseDialog({
                   onClick={() => {
                     void actions.revealCodebaseFolder(codebase.codebaseId);
                   }}
-                  className="mt-0.5 inline-flex items-center gap-1.5 self-start text-[12px]/4 text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  className="mt-0.5 inline-flex items-center gap-1.5 self-start text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
                 >
                   <FolderOpenIcon aria-hidden="true" className="size-3.5" />
                   Inspect in Finder
@@ -167,7 +165,7 @@ export function StudioRemoveCodebaseDialog({
               {dirty !== null ? (
                 <div
                   role="status"
-                  className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[12.5px]/5 text-foreground"
+                  className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-detail text-foreground"
                 >
                   <TriangleAlertIcon
                     aria-hidden="true"
@@ -178,7 +176,7 @@ export function StudioRemoveCodebaseDialog({
               ) : null}
 
               {linkedWorktrees > 0 ? (
-                <p role="alert" className="text-[12px]/4 text-destructive">
+                <p role="alert" className="text-xs text-destructive">
                   This repository still has{" "}
                   {plural(linkedWorktrees, "linked worktree", "linked worktrees")}. Delete{" "}
                   {linkedWorktrees === 1 ? "that thread" : "those threads"} (and remove{" "}
@@ -188,7 +186,7 @@ export function StudioRemoveCodebaseDialog({
               ) : null}
 
               {activeRuns > 0 ? (
-                <p role="alert" className="text-[12px]/4 text-destructive">
+                <p role="alert" className="text-xs text-destructive">
                   A thread is currently working in this codebase. Stop it before removing.
                 </p>
               ) : null}
@@ -196,7 +194,7 @@ export function StudioRemoveCodebaseDialog({
           ) : null}
 
           {error !== null ? (
-            <p role="alert" className="text-[12px]/4 text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {error}
             </p>
           ) : null}

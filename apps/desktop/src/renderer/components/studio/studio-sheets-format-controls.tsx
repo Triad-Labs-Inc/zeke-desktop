@@ -101,7 +101,7 @@ export const StudioSheetsQuickFormats = memo(function StudioSheetsQuickFormats({
         aria-label="Fewer decimal places"
         title="Fewer decimal places"
         onClick={() => onApplyNumberFormat(shiftDecimalPlaces(format, -1))}
-        className={`${quickButton} font-mono`}
+        className={`${quickButton} tabular-nums`}
       >
         .0
       </Button>
@@ -112,7 +112,7 @@ export const StudioSheetsQuickFormats = memo(function StudioSheetsQuickFormats({
         aria-label="More decimal places"
         title="More decimal places"
         onClick={() => onApplyNumberFormat(shiftDecimalPlaces(format, 1))}
-        className={`${quickButton} font-mono`}
+        className={`${quickButton} tabular-nums`}
       >
         .00
       </Button>
@@ -141,7 +141,7 @@ export const StudioSheetsColorControls = memo(function StudioSheetsColorControls
         swatches={sheetTextSwatches}
         current={textColor}
         onPick={onSetTextColor}
-        icon={<span className="text-[13px]/[13px] font-semibold">A</span>}
+        icon={<span className="text-detail font-semibold">A</span>}
         bar={textColor ?? "var(--foreground)"}
       />
       <SwatchMenu
@@ -205,7 +205,7 @@ function SwatchMenu({
               />
               {swatch.name}
               {current?.toUpperCase() === swatch.hex ? (
-                <span className="ml-auto pl-3 text-[11px] text-muted-foreground">Current</span>
+                <span className="ml-auto pl-3 text-xs text-muted-foreground">Current</span>
               ) : null}
             </DropdownMenuItem>
           ))}

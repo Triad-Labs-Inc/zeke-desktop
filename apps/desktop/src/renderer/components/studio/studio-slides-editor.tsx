@@ -1015,7 +1015,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       </Toolbar>
     );
     const status = (
-      <div className="flex shrink-0 items-center gap-2 text-[12px]/4 text-muted-foreground">
+      <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
         {!canEdit ? <span>Read-only</span> : null}
         {canEdit && currentSlide !== undefined && !windowCompact ? (
           // A narrow window has them in the Format drawer's Slide tab (F31a).
@@ -1094,7 +1094,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       role="region"
       // Takes focus from a press on anything in it that takes none, so its keys keep working.
       tabIndex={-1}
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-[12px] outline-none"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background text-xs outline-none"
     >
       {hideHeader ? null : (
         <header
@@ -1103,12 +1103,12 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
         >
           {headerLead ?? (
             <div className="flex min-w-0 items-center gap-2.5">
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-[7px] bg-clay/15 text-clay">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-sm bg-clay/15 text-clay">
                 <PresentationIcon aria-hidden="true" className="size-4" />
               </span>
               <div className="flex min-w-0 flex-col">
-                <h2 className="truncate text-[15px]/5 font-semibold text-foreground">{title}</h2>
-                <span className="flex items-center gap-[5px] truncate text-[12px]/4 text-muted-foreground">
+                <h2 className="truncate text-heading font-semibold text-foreground">{title}</h2>
+                <span className="flex items-center gap-[5px] truncate text-xs text-muted-foreground">
                   <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
                   {subtitle}
                 </span>
@@ -1246,7 +1246,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
             {notice !== null ? (
               <div
                 role="status"
-                className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-[12px]/4 text-foreground"
+                className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-xs text-foreground"
               >
                 <span>{notice}</span>
                 <Button

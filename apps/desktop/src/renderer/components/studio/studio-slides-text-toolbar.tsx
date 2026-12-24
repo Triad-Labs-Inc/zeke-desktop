@@ -197,7 +197,7 @@ export function StudioSlidesTextToolbar({
   const size = box?.fontSize ?? 20;
   const align = box?.align ?? "left";
   const fieldClass =
-    "h-7 shrink-0 justify-between gap-1 border border-border px-2 text-[13px]/[18px] font-normal text-foreground [&_svg]:size-2.5 [&_svg]:text-muted-foreground";
+    "h-7 shrink-0 justify-between gap-1 border border-border px-2 text-detail font-normal text-foreground [&_svg]:size-2.5 [&_svg]:text-muted-foreground";
 
   return (
     <>
@@ -356,7 +356,7 @@ export function ColourMenu({
           />
         }
       >
-        <span aria-hidden="true" className="text-[14px]/[15px] font-semibold">
+        <span aria-hidden="true" className="text-sm font-semibold">
           A
         </span>
         <span
@@ -369,7 +369,7 @@ export function ColourMenu({
         aria-label="Text colour"
         side="bottom"
         align="start"
-        className="flex w-[232px] flex-col gap-2.5 rounded-[10px] p-3 text-[12px]/4"
+        className="flex w-[232px] flex-col gap-2.5 rounded-lg p-3 text-xs"
       >
         <SlideColourChoices
           theme={theme}

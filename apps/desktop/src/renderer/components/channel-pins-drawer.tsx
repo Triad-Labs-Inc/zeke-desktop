@@ -110,9 +110,9 @@ function PinnedCard({
   return (
     <li
       data-pinned-message=""
-      className="flex flex-col gap-2 rounded-[10px] border border-border bg-background px-3 py-2.5"
+      className="flex flex-col gap-2 rounded-lg border border-border bg-background px-3 py-2.5"
     >
-      <p className="flex items-center gap-1.5 text-xs/4 text-muted-foreground">
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <PinIcon aria-hidden="true" className="size-3" />
         {pinnedLine(item.pinnedByName, item.pinnedAt)}
       </p>
@@ -120,18 +120,16 @@ function PinnedCard({
         <InitialAvatar userId={item.author?.userId ?? null} name={name} size="quote" />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <p className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-[13px]/[18px] font-semibold">{name}</span>
-            <time dateTime={item.createdAt} className="shrink-0 text-xs/4 text-muted-foreground">
+            <span className="truncate text-detail font-semibold">{name}</span>
+            <time dateTime={item.createdAt} className="shrink-0 text-xs text-muted-foreground">
               {dayAndTime(item.createdAt, now)}
             </time>
           </p>
           {words === "" ? null : (
-            <p className="line-clamp-4 text-[13px]/[18px] break-words whitespace-pre-wrap">
-              {words}
-            </p>
+            <p className="line-clamp-4 text-detail break-words whitespace-pre-wrap">{words}</p>
           )}
           {item.files.length > 0 ? (
-            <p className="text-xs/4 text-muted-foreground">
+            <p className="text-xs text-muted-foreground">
               {item.files.length === 1 ? item.files[0]?.name : `${item.files.length} files`}
             </p>
           ) : null}
@@ -147,7 +145,7 @@ function PinnedCard({
           variant="ghost"
           size="sm"
           aria-pressed={saved}
-          className={saved ? "h-7 px-2 text-xs/4 text-clay" : "h-7 px-2 text-xs/4"}
+          className={saved ? "text-mention" : ""}
           onClick={() => {
             const previous = saved;
             const next = !previous;
@@ -222,18 +220,18 @@ export function ChannelPinsDrawer({
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         {state.status === "loading" ? (
-          <p role="status" className="py-6 text-center text-[13px]/5 text-muted-foreground">
+          <p role="status" className="py-6 text-center text-detail text-muted-foreground">
             Loading the pinned messages…
           </p>
         ) : state.status === "error" ? (
-          <div className="flex flex-col items-center gap-2 py-6 text-center text-[13px]/5">
+          <div className="flex flex-col items-center gap-2 py-6 text-center text-detail">
             <p className="text-muted-foreground">{state.message}</p>
             <Button variant="link" size="inline" onClick={reload}>
               Try again
             </Button>
           </div>
         ) : state.items.length === 0 ? (
-          <p className="py-6 text-center text-[13px]/5 text-muted-foreground">
+          <p className="py-6 text-center text-detail text-muted-foreground">
             Nothing is pinned here. Pin a message from its More menu to keep it close.
           </p>
         ) : (

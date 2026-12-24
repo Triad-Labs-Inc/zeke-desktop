@@ -37,7 +37,7 @@ const pickerTabs: ReadonlyArray<PickerTab> = ["favorites", ...studioProviders];
 export const studioModelPickerShortcut = "mod+shift+m";
 
 const railTabClass = cn(
-  "h-7 w-full justify-start gap-1.5 rounded-sm border-b-0 px-2 text-[12px]/4 font-medium",
+  "h-7 w-full justify-start gap-1.5 rounded-sm border-b-0 px-2 text-xs font-medium",
   "hover:bg-muted/70 data-selected:border-b-0 data-selected:bg-muted data-selected:font-medium",
 );
 
@@ -225,22 +225,22 @@ export function StudioModelPicker({
               title={choice.description ?? undefined}
               onClick={() => onSelectModel(choice.provider, choice.model)}
               className={cn(
-                "flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 py-1.5 text-left text-[13px]/4",
+                "flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 py-1.5 text-left text-sm",
                 "focus-visible:outline-2 focus-visible:outline-ring",
-                active ? "font-medium text-foreground" : "text-foreground/90",
+                active ? "font-medium text-foreground" : "text-foreground",
               )}
             >
               {showProviderIcon ? (
                 <StudioProviderIcon
                   provider={choice.provider}
-                  className="size-3 text-muted-foreground"
+                  className="size-3.5 text-muted-foreground"
                 />
               ) : null}
               <span className="min-w-0 flex-1 truncate">{choice.label}</span>
               {(() => {
                 const upstream = upstreamProviderOfModel(choice.provider, choice.model);
                 return upstream !== null ? (
-                  <span className="shrink-0 font-mono text-[10.5px]/4 text-muted-foreground">
+                  <span className="shrink-0 tabular-nums text-xs text-muted-foreground">
                     {upstream}
                   </span>
                 ) : null;
@@ -274,9 +274,7 @@ export function StudioModelPicker({
     provider?: StudioProvider,
   ) => {
     if (models.length === 0) {
-      return (
-        <p className="px-2 py-4 text-center text-[12px]/4 text-muted-foreground">{emptyText}</p>
-      );
+      return <p className="px-2 py-4 text-center text-xs text-muted-foreground">{emptyText}</p>;
     }
     if (provider === undefined) {
       return renderModelRows(models, true);
@@ -297,7 +295,7 @@ export function StudioModelPicker({
           type="button"
           aria-expanded={expanded}
           onClick={() => setShowOverflowByProvider((prev) => ({ ...prev, [provider]: !expanded }))}
-          className="flex items-center justify-between rounded-sm px-2 py-1 text-left text-[11px]/4 font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex items-center justify-between rounded-sm px-2 py-1 text-left text-xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <span>{expanded ? "Hide older models" : `Older models (${overflow.length})`}</span>
           <ChevronDownIcon
@@ -322,7 +320,7 @@ export function StudioModelPicker({
       <>
         {renderModelList(modelsForProvider(value, capabilities), "No models listed.", value)}
         {cap !== undefined && cap.status !== "ready" ? (
-          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-border px-1.5 pt-2 text-[11px]/4 text-muted-foreground">
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-border px-1.5 pt-2 text-xs text-muted-foreground">
             <span>
               {studioProviderConsumerLabels[value]}: {studioProviderStatusText(cap)}
             </span>
@@ -330,7 +328,7 @@ export function StudioModelPicker({
               <button
                 type="button"
                 onClick={openAiAccounts}
-                className="inline-flex items-center rounded-sm px-1.5 py-0.5 text-[11px]/4 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                className="inline-flex items-center rounded-sm px-1.5 py-0.5 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
               >
                 Set up in AI Accounts
               </button>
@@ -350,7 +348,7 @@ export function StudioModelPicker({
             disabled={disabled}
             aria-keyshortcuts={shortcutHint.ariaKeyshortcuts}
             className={cn(
-              "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-[12px]/4 font-medium text-foreground transition-colors",
+              "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-detail font-medium text-foreground transition-colors",
               "hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               "disabled:pointer-events-none disabled:opacity-50",
             )}
@@ -359,9 +357,9 @@ export function StudioModelPicker({
       >
         <StudioProviderIcon
           provider={target.provider}
-          className="size-3 shrink-0 text-muted-foreground"
+          className="size-3.5 shrink-0 text-muted-foreground"
         />
-        <span className="max-w-[160px] truncate">
+        <span className="max-w-[180px] truncate">
           {modelLabelFor(target.provider, target.model, capabilities)}
         </span>
         {supportsEffort ? (
@@ -375,7 +373,7 @@ export function StudioModelPicker({
         side="top"
         aria-label="Choose model"
         initialFocus={() => searchRef.current}
-        className="flex w-[min(400px,calc(100vw-2rem))] flex-col overflow-hidden p-0"
+        className="flex w-[min(480px,calc(100vw-2rem))] flex-col overflow-hidden p-0"
       >
         <div className="flex items-center gap-1.5 border-b border-border p-2">
           <SearchInput
@@ -389,7 +387,7 @@ export function StudioModelPicker({
           />
           <kbd
             aria-hidden="true"
-            className="shrink-0 rounded-sm border border-border bg-muted px-1.5 py-0.5 font-sans text-[10px]/3 text-muted-foreground"
+            className="shrink-0 rounded-sm border border-border bg-muted px-1.5 py-0.5 font-sans text-xs text-muted-foreground"
           >
             {shortcutHint.text}
           </kbd>
@@ -405,7 +403,7 @@ export function StudioModelPicker({
                   void runRefresh(true);
                 }
               }}
-              className="inline-flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-disabled:pointer-events-none aria-disabled:opacity-50"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-disabled:pointer-events-none aria-disabled:opacity-50"
             >
               <RefreshCwIcon
                 aria-hidden="true"
@@ -426,7 +424,7 @@ export function StudioModelPicker({
           }}
           className="flex min-h-0 flex-row gap-0"
         >
-          <div className="flex w-[132px] shrink-0 flex-col border-r border-border bg-muted/30">
+          <div className="flex w-[156px] shrink-0 flex-col border-r border-border bg-muted/30">
             <TabsList
               aria-label="Model sources"
               className="flex flex-1 flex-col items-stretch gap-0.5 p-1.5"
@@ -435,14 +433,14 @@ export function StudioModelPicker({
                 value === "favorites" ? (
                   <div key={value} className="flex flex-col gap-0.5">
                     <TabsTrigger value={value} className={railTabClass}>
-                      <StarIcon aria-hidden="true" className="size-3 fill-current text-clay" />
+                      <StarIcon aria-hidden="true" className="size-3.5 fill-current text-clay" />
                       Favorites
                     </TabsTrigger>
                     <span aria-hidden="true" className="mx-1 my-1 h-px bg-border" />
                   </div>
                 ) : (
                   <TabsTrigger key={value} value={value} className={railTabClass}>
-                    <StudioProviderIcon provider={value} className="size-3" />
+                    <StudioProviderIcon provider={value} className="size-3.5" />
                     <span className="min-w-0 flex-1 truncate text-left">
                       {studioProviderLabels[value]}
                     </span>
@@ -457,7 +455,7 @@ export function StudioModelPicker({
             <button
               type="button"
               onClick={addAiTool}
-              className="m-1.5 mt-0 inline-flex h-7 items-center gap-1.5 rounded-sm px-2 text-[12px]/4 font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="m-1.5 mt-0 inline-flex h-7 items-center gap-1.5 rounded-sm px-2 text-detail font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <PlusIcon aria-hidden="true" className="size-3" />
               Add AI tool
@@ -469,7 +467,7 @@ export function StudioModelPicker({
               <TabsContent
                 key={value}
                 value={value}
-                className="max-h-64 min-h-40 overflow-y-auto rounded-none p-1.5"
+                className="max-h-72 min-h-40 overflow-y-auto rounded-none p-1.5"
               >
                 {renderPanel(value)}
               </TabsContent>
@@ -477,9 +475,7 @@ export function StudioModelPicker({
 
             {supportsEffort ? (
               <div className="mt-auto flex flex-col gap-1.5 border-t border-border px-2.5 py-2">
-                <span className="text-[10px]/3 font-medium tracking-[0.06em] text-muted-foreground uppercase">
-                  Reasoning effort
-                </span>
+                <span className="text-xs font-medium text-muted-foreground">Reasoning effort</span>
                 <RadioGroup
                   aria-label="Reasoning effort"
                   value={currentEffort}
@@ -497,7 +493,7 @@ export function StudioModelPicker({
                       <label
                         key={choice.value}
                         className={cn(
-                          "flex cursor-pointer items-center justify-center rounded-[5px] px-1.5 py-1 text-[12px]/4 font-medium transition-colors",
+                          "flex cursor-pointer items-center justify-center rounded-sm px-1.5 py-1 text-xs font-medium transition-colors",
                           "has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-ring",
                           checked
                             ? "bg-background text-foreground shadow-xs"

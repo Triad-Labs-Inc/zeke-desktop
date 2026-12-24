@@ -466,7 +466,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
                   onKeyDown={onTitleKeyDown}
                   className={cn(
                     titleClass,
-                    "resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground/50",
+                    "resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground",
                   )}
                 />
               </h1>
@@ -488,7 +488,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
 });
 
 const titleClass =
-  "w-full font-display text-[34px]/[42px] font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
+  "w-full font-display text-display font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
 
 /** Saving, saved, or (E28b) the change Studio could not save. */
 function SaveWord({ status }: { status: SaveStatus }) {

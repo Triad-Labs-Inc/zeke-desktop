@@ -101,7 +101,7 @@ export function SlidesPresentMenu({
               >
                 <span className="flex flex-col gap-0.5">
                   <span>Presenter view</span>
-                  <span className="text-[12px]/4 text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     Notes and the next slide on this screen, slides on the other
                   </span>
                 </span>

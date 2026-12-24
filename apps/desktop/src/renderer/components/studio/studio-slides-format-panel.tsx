@@ -236,7 +236,7 @@ function SelectionFormat({
   const title = titleOf(selected, tableCell);
   return (
     <div className="flex flex-col py-1.5">
-      <h3 className="px-4 pb-1.5 pt-2.5 text-[14px]/5 font-semibold text-foreground">{title}</h3>
+      <h3 className="px-4 pb-1.5 pt-2.5 text-sm font-semibold text-foreground">{title}</h3>
 
       <section
         aria-label="Position and size"
@@ -467,7 +467,7 @@ function FormatPanelShell({
     <SidePanelFrame
       label={tab === "comments" ? "Comments" : "Format"}
       drawer={drawer}
-      className="overflow-y-auto text-[12px]/4"
+      className="overflow-y-auto text-xs"
     >
       <Tabs<SlidesPanelTab>
         value={tab}
@@ -478,14 +478,14 @@ function FormatPanelShell({
       >
         <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
           <TabsList aria-label="Format panel" className="h-11 gap-4">
-            <TabsTrigger value="format" className="h-11 text-[13px]">
+            <TabsTrigger value="format" className="h-11 text-detail">
               Format
             </TabsTrigger>
-            <TabsTrigger value="slide" className="h-11 text-[13px]">
+            <TabsTrigger value="slide" className="h-11 text-detail">
               Slide
             </TabsTrigger>
             {commentsCount === null ? null : (
-              <TabsTrigger value="comments" className="h-11 text-[13px]">
+              <TabsTrigger value="comments" className="h-11 text-detail">
                 {commentsTabLabel(commentsCount)}
               </TabsTrigger>
             )}
@@ -589,7 +589,7 @@ export function SlidesCommentsPanel({
   return (
     <SidePanelFrame label="Comments" drawer={drawer}>
       <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
-        <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-[13px] font-semibold text-foreground">
+        <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-detail font-semibold text-foreground">
           {commentsTabLabel(openCount)}
         </h2>
         <DrawerCloseButton drawer={drawer} label="Close comments" />

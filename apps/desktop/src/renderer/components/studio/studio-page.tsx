@@ -191,7 +191,7 @@ function StudioTurn({
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
               after={last ? caret : null}
-              className="text-[14px]/6"
+              className="text-reading"
             />
           );
         }
@@ -242,7 +242,7 @@ function StudioTurn({
       ))}
       {run !== undefined ? <StudioRunFailure run={run} /> : null}
       {run?.status === "cancelled" ? (
-        <p className="text-[12px]/4 text-muted-foreground">Task stopped.</p>
+        <p className="text-xs text-muted-foreground">Task stopped.</p>
       ) : null}
     </>
   );
@@ -279,7 +279,7 @@ function StudioBoardAskLine({
   const picked = job === null ? "" : studioBoardJobWords[job];
   const rest = [about, picked === words ? "" : picked].filter((part) => part !== "");
   return (
-    <p className="mt-0.5 text-[13px]/5 wrap-anywhere text-muted-foreground">
+    <p className="mt-0.5 text-detail wrap-anywhere text-muted-foreground">
       On{" "}
       <button
         type="button"
@@ -404,7 +404,7 @@ function StudioMessageTimeline({
   const latestRun = runs.at(-1);
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">
+    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4">
       {messages.map((message) => {
         const run = message.runId !== null ? runsById.get(message.runId) : undefined;
         const handoff = switches.handoffByMessageId.get(message.messageId);
@@ -420,7 +420,7 @@ function StudioMessageTimeline({
                 <div
                   role="separator"
                   aria-label={`Switched from ${handoff.fromLabel} to ${handoff.toLabel}`}
-                  className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
+                  className="flex items-center gap-2 text-xs text-muted-foreground"
                 >
                   <span className="h-px flex-1 bg-border" />
                   <span className="min-w-0 truncate">
@@ -429,7 +429,7 @@ function StudioMessageTimeline({
                   <span className="h-px flex-1 bg-border" />
                 </div>
               ) : sameProviderSwitch !== undefined ? (
-                <p className="text-center text-[11px]/4 text-muted-foreground">
+                <p className="text-center text-xs text-muted-foreground">
                   Switched to {sameProviderSwitch}
                 </p>
               ) : null}
@@ -437,7 +437,7 @@ function StudioMessageTimeline({
                 <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
               ) : null}
               <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-[14px]/6 text-foreground">
+                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-reading text-foreground">
                   {message.content.trim().length > 0 ? (
                     <MarkdownContent
                       text={message.content}
@@ -445,7 +445,7 @@ function StudioMessageTimeline({
                       surface="muted"
                       onOpenLink={openStudioLink}
                       resolveLocalLink={resolveLocalLink}
-                      className="gap-2 text-[14px]/6"
+                      className="gap-2 text-reading"
                     />
                   ) : null}
                   {message.board === undefined ? null : (
@@ -527,7 +527,7 @@ function StudioMessageTimeline({
         <div
           role="separator"
           aria-label={`Next message will switch from ${switches.pendingHandoff.fromLabel} to ${switches.pendingHandoff.toLabel}`}
-          className="flex items-center gap-2 text-[11px]/4 text-muted-foreground"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
         >
           <span className="h-px flex-1 bg-border" />
           <span className="min-w-0 truncate">
@@ -679,12 +679,12 @@ function StudioChatViewportInner({
         className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6"
       >
         {loadingSnapshot && !snapshotLoaded ? (
-          <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading Studio…
           </div>
         ) : selectedChatId !== null && chatLoading && page === undefined ? (
-          <div className="flex flex-1 items-center justify-center text-[13px]/5 text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading conversation…
           </div>
@@ -717,7 +717,7 @@ function StudioChatViewportInner({
         <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center px-4">
           <div
             data-studio-live-pill=""
-            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pr-1 pl-3 text-[12px]/4 shadow-xs"
+            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pr-1 pl-3 text-xs shadow-xs"
           >
             <StudioClayScanner size="sm" />
             <span className="min-w-0 truncate text-foreground/90">
@@ -732,7 +732,7 @@ function StudioChatViewportInner({
             </span>
             <StudioElapsedTimer
               sinceMs={studioRunStartMs(liveRun)}
-              className="shrink-0 text-[11.5px] text-muted-foreground"
+              className="shrink-0 text-xs text-muted-foreground"
             />
             <Button
               type="button"
@@ -1022,7 +1022,7 @@ export function StudioPage({
       {notices}
 
       {errorText !== null ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2 text-[13px]/5 sm:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/30 px-4 py-2 text-detail sm:px-6">
           <Notice text={errorText} />
           <div className="flex items-center gap-2">
             {snapshotError !== null ? (

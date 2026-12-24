@@ -105,7 +105,7 @@ export const StudioSlidesRail = memo(function StudioSlidesRail({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "w-4 shrink-0 text-right text-[11px]/[14px]",
+                    "w-4 shrink-0 text-right text-xs",
                     active ? "font-semibold text-foreground" : "text-muted-foreground",
                   )}
                 >

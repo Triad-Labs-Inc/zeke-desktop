@@ -69,7 +69,7 @@ export function FormatRow({
 }) {
   return (
     <div className="flex min-h-7 items-center justify-between gap-2">
-      <span id={labelId} className="text-[13px]/[18px] text-muted-foreground">
+      <span id={labelId} className="text-detail text-muted-foreground">
         {label}
       </span>
       <div className="flex min-w-0 items-center gap-1.5">{children}</div>
@@ -136,7 +136,7 @@ export function SlideAlignControl({
           onChange(align);
         }
       }}
-      className="shrink-0 gap-0 rounded-[5px] border border-border bg-transparent p-0"
+      className="shrink-0 gap-0 rounded-sm border border-border bg-transparent p-0"
     >
       {slideTextAligns.map((choice) => (
         <SegmentedControlItem
@@ -265,7 +265,7 @@ export function NumberField({
   );
   if (layout === "row") {
     return (
-      <label className="flex h-7 w-[72px] items-center rounded-[5px] px-2 text-[13px]/[18px] hover:bg-muted focus-within:bg-muted focus-within:ring-2 focus-within:ring-ring/50">
+      <label className="flex h-7 w-[72px] items-center rounded-sm px-2 text-detail hover:bg-muted focus-within:bg-muted focus-within:ring-2 focus-within:ring-ring/50">
         {input}
       </label>
     );
@@ -273,7 +273,7 @@ export function NumberField({
   return (
     <label
       className={cn(
-        "flex h-7 min-w-0 flex-1 basis-0 items-center gap-1.5 rounded-[5px] px-2 text-[13px]/[18px] focus-within:ring-2 focus-within:ring-ring/50",
+        "flex h-7 min-w-0 flex-1 basis-0 items-center gap-1.5 rounded-sm px-2 text-detail focus-within:ring-2 focus-within:ring-ring/50",
         layout === "outlined" ? "border border-border" : "bg-muted",
       )}
     >
@@ -319,7 +319,7 @@ export function TextField({
       placeholder={placeholder}
       {...field}
       className={cn(
-        "rounded-[5px] bg-transparent px-2 text-[13px]/[18px] text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60",
+        "rounded-sm bg-transparent px-2 text-detail text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60",
         layout === "row"
           ? "h-7 w-[180px] text-right hover:bg-muted focus:bg-muted"
           : "h-[30px] w-full border border-border",
@@ -395,7 +395,7 @@ export function ColourField({
         aria-label={name}
         side="bottom"
         align="end"
-        className="flex w-[232px] flex-col gap-2.5 rounded-[10px] p-3 text-[12px]/4"
+        className="flex w-[232px] flex-col gap-2.5 rounded-lg p-3 text-xs"
       >
         <SlideColourChoices
           theme={theme}

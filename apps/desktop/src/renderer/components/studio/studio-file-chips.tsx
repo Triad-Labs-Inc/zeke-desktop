@@ -26,11 +26,11 @@ export const StudioPendingAttachmentChips = memo(function StudioPendingAttachmen
       {attachments.map((att) => (
         <span
           key={att.fileId ?? att.relativePath}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2 py-1 text-[12px]/4 text-foreground"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2 py-1 text-xs text-foreground"
         >
           <PaperclipIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
           <span className="max-w-[200px] truncate">{studioDisplayTitle(att.name)}</span>
-          <span className="shrink-0 text-[11px]/4 text-muted-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground">
             {formatFileSize(att.sizeBytes)}
           </span>
           <button
@@ -67,7 +67,7 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
       {attachments.map((att) => (
         <div
           key={att.fileId ?? att.relativePath}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-background/80 px-2 py-1 text-[12px]/4 text-foreground"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-background/80 px-2 py-1 text-xs text-foreground"
         >
           <PaperclipIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
           {att.fileId !== undefined && onPreviewFile !== undefined ? (
@@ -85,7 +85,7 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
           ) : (
             <span className="max-w-[200px] truncate">{studioDisplayTitle(att.name)}</span>
           )}
-          <span className="shrink-0 text-[11px]/4 text-muted-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground">
             {formatFileSize(att.sizeBytes)}
           </span>
           {att.fileId !== undefined ? (
@@ -99,7 +99,7 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
                   void onStartNewChatWithFile(att.fileId);
                 }
               }}
-              className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11px]/4 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
             >
               <MessageSquarePlusIcon aria-hidden="true" className="size-3" />
               <span>New chat</span>

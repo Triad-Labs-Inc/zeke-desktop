@@ -66,7 +66,7 @@ export function StudioPublishDialog(props: StudioPublishDialogProps) {
 /** The dialog's frame (board E29): 520 wide, radius 12, a soft shadow. */
 // `ph-no-capture`: titles and links never reach session replay (`lib/analytics.ts`).
 const contentClass = "ph-no-capture gap-0 rounded-xl p-0 shadow-dialog sm:max-w-[520px]";
-const titleClass = "font-display text-lg/6 font-bold tracking-[-0.01em]";
+const titleClass = "text-lg font-semibold";
 
 const peopleOf = (count: number) => `${count} ${count === 1 ? "person" : "people"}`;
 
@@ -105,7 +105,7 @@ function PublishForm({
         </DialogHeader>
         <div className="flex flex-col gap-2 px-6 pt-1 pb-5">
           <Progress value={null} aria-label={`Publishing this ${kind.noun}`} size="lg" />
-          <div className="flex items-center justify-between gap-3 text-[13px]/5">
+          <div className="flex items-center justify-between gap-3 text-detail">
             <p role="status" className="min-w-0 truncate text-muted-foreground">
               {step.cancelling ? "Stopping…" : `Sending a copy of this ${kind.noun}`}
             </p>
@@ -138,7 +138,7 @@ function PublishForm({
             </span>
             <DialogTitle className={titleClass}>Published to {where}</DialogTitle>
           </div>
-          <DialogDescription className="text-sm/5">
+          <DialogDescription className="text-sm">
             {`“${copy.title === "" ? "Untitled" : copy.title}” is in the Space. Changes you make here won't reach it, and theirs won't reach you.`}
           </DialogDescription>
         </DialogHeader>
@@ -168,7 +168,7 @@ function PublishForm({
       <DialogContent className={contentClass}>
         <DialogHeader className="gap-1 px-6 pt-5 pb-3">
           <DialogTitle className={titleClass}>Couldn't publish to {spaceName}</DialogTitle>
-          <DialogDescription role="alert" className="text-sm/5">
+          <DialogDescription role="alert" className="text-sm">
             {step.message}
           </DialogDescription>
         </DialogHeader>
@@ -249,15 +249,15 @@ function ChooseForm({
         <DialogTitle className={titleClass}>
           {`Publish a copy of “${defaultTitle === "" ? "Untitled" : defaultTitle}”`}
         </DialogTitle>
-        <DialogDescription className="text-sm/5">
+        <DialogDescription className="text-sm">
           {`The copy goes to a Space. Your private ${kind.noun} stays here, unchanged.`}
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-4 px-6 pb-2">
         {spaces === undefined ? (
-          <p className="text-[13px]/5 text-muted-foreground">Loading your Spaces…</p>
+          <p className="text-detail text-muted-foreground">Loading your Spaces…</p>
         ) : none ? (
-          <p className="text-[13px]/5 text-muted-foreground">
+          <p className="text-detail text-muted-foreground">
             There is no Space in this workspace where you can edit. Ask someone who edits one to
             make you an editor, or create a Space.
           </p>
@@ -283,10 +283,10 @@ function ChooseForm({
                   )}
                 >
                   <RadioGroupItem value={space.id} disabled={!can} aria-label={space.name} />
-                  <span className="min-w-0 flex-1 truncate text-sm/5 text-foreground">
+                  <span className="min-w-0 flex-1 truncate text-sm text-foreground">
                     {space.name}
                   </span>
-                  <span className="shrink-0 text-xs/4 text-muted-foreground">
+                  <span className="shrink-0 text-xs text-muted-foreground">
                     {spaceMetaOf(space)}
                   </span>
                 </label>
@@ -295,7 +295,7 @@ function ChooseForm({
           </RadioGroup>
         )}
         <section className="flex flex-col gap-1.5">
-          <label htmlFor={titleId} className="text-[13px]/4 font-medium text-foreground">
+          <label htmlFor={titleId} className="text-detail font-medium text-foreground">
             Name in the Space
           </label>
           <Input
@@ -310,18 +310,18 @@ function ChooseForm({
           <IncludedList heading="Never included" items={kind.neverIncluded} included={false} />
         </div>
         {(kind.notes ?? []).map((note) => (
-          <p key={note} className="text-[13px]/5 text-foreground/80">
+          <p key={note} className="text-detail text-foreground/80">
             {note}
           </p>
         ))}
         {notice === null ? null : (
-          <p role="status" className="text-[12.5px]/5 text-muted-foreground">
+          <p role="status" className="text-detail text-muted-foreground">
             {notice}
           </p>
         )}
       </div>
       <DialogFooter className="items-center px-6 pt-3 pb-5 sm:justify-between">
-        <p className="text-[13px]/5 text-muted-foreground empty:hidden">
+        <p className="text-detail text-muted-foreground empty:hidden">
           {chosen === undefined ? null : `${peopleOf(chosen.memberCount)} will be able to open it.`}
         </p>
         <div className="flex gap-2">
@@ -350,7 +350,7 @@ function IncludedList({
     <div className="flex min-w-0 flex-col gap-1.5">
       <p
         className={cn(
-          "text-[13px]/5",
+          "text-detail",
           included ? "font-semibold text-connected" : "font-medium text-muted-foreground",
         )}
       >
@@ -358,7 +358,7 @@ function IncludedList({
       </p>
       <ul aria-label={heading} className="flex flex-col gap-1">
         {items.map((item) => (
-          <li key={item} className="flex items-start gap-1.5 text-[13px]/5 text-foreground/80">
+          <li key={item} className="flex items-start gap-1.5 text-detail text-foreground/80">
             <span aria-hidden="true" className="w-3 shrink-0 text-muted-foreground">
               {included ? "✓" : "–"}
             </span>

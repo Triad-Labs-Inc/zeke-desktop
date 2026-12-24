@@ -764,7 +764,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
 
   if (activeSheet === undefined) {
     return (
-      <div className="flex flex-1 items-center justify-center p-6 text-[13px] text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center p-6 text-detail text-muted-foreground">
         This workbook contains no worksheets.
       </div>
     );

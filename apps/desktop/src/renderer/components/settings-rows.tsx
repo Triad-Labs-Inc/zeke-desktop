@@ -41,7 +41,7 @@ export function SettingsGroup({
   return (
     <Wrapper
       aria-labelledby={label === undefined || givenLabelId !== undefined ? undefined : labelId}
-      className="flex flex-col"
+      className="flex flex-col gap-2"
     >
       {label === undefined ? null : (
         <Heading
@@ -92,11 +92,11 @@ export function SettingsRow({
   return (
     <Element className="flex items-center gap-4 py-4">
       <div className="min-w-0 flex-1">
-        <p id={titleId} className="truncate text-sm/5 font-medium">
+        <p id={titleId} className="truncate text-sm font-medium">
           {title}
         </p>
         {description === undefined ? null : (
-          <div id={descriptionId} className="text-[13px]/[18px] text-muted-foreground">
+          <div id={descriptionId} className="text-detail text-muted-foreground">
             {description}
           </div>
         )}
@@ -108,10 +108,10 @@ export function SettingsRow({
   );
 }
 
-const cardClass = "flex flex-col gap-3 rounded-[10px] border bg-card p-4";
+const cardClass = "flex flex-col gap-3 rounded-lg border bg-card p-4";
 
 /**
- * Shared 1px hairline card for Settings pages (`rounded-[10px] border bg-card p-4`),
+ * Shared 1px hairline card for Settings pages (`rounded-lg border bg-card p-4`),
  * never a coloured stripe on one side. Accepts `as: "div" | "section" | "li"`.
  * Use `className="gap-0 divide-y py-0"` when framing divided {@link SettingsRow}s.
  */

@@ -135,10 +135,10 @@ export function StudioAttachCodebaseDrawer({
       {/* `ph-no-capture`: folder paths never reach session replay (`lib/analytics.ts`). */}
       <DialogContent layout="sheet" className="ph-no-capture gap-0 p-0">
         <div className="flex flex-col gap-0.5 px-6 pt-6 pb-4">
-          <DialogTitle className="text-[18px]/6">
+          <DialogTitle className="text-lg">
             {editing === null ? "Attach codebase" : editing.name}
           </DialogTitle>
-          <DialogDescription className="text-[12px]/4">
+          <DialogDescription className="text-xs">
             {editing === null
               ? `One-time trust and setup for ${projectName}`
               : `Folder settings for ${projectName}`}
@@ -147,15 +147,15 @@ export function StudioAttachCodebaseDrawer({
 
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-6">
           <section aria-label="Folder on this computer" className="flex flex-col gap-2">
-            <h3 className="text-[13px]/5 font-semibold text-foreground">Folder on this computer</h3>
+            <h3 className="text-detail font-semibold text-foreground">Folder on this computer</h3>
             <div className="flex items-center gap-3 rounded-md border border-border bg-muted/40 px-3 py-2.5">
               <div className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-[13px]/5 font-semibold text-foreground">
+                <span className="truncate text-detail font-semibold text-foreground">
                   {folder.name}
                 </span>
                 <span
                   title={folder.rootPath}
-                  className="truncate font-mono text-[11px]/4 text-muted-foreground [direction:rtl] [text-align:left]"
+                  className="truncate font-mono text-xs text-muted-foreground [direction:rtl] [text-align:left]"
                 >
                   {folder.rootPath}
                 </span>
@@ -176,7 +176,7 @@ export function StudioAttachCodebaseDrawer({
               ) : null}
             </div>
             {folder.isGitRepo ? (
-              <p className="flex items-center gap-2 rounded-md bg-pill-connected px-3 py-2 text-[12px]/4 text-pill-connected-foreground">
+              <p className="flex items-center gap-2 rounded-md bg-pill-connected px-3 py-2 text-xs text-pill-connected-foreground">
                 <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />
                 <span>
                   Git repository detected
@@ -189,7 +189,7 @@ export function StudioAttachCodebaseDrawer({
                 </span>
               </p>
             ) : (
-              <p className="rounded-md bg-muted px-3 py-2 text-[12px]/4 text-muted-foreground">
+              <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
                 A plain folder. Threads work in it directly.
               </p>
             )}
@@ -197,7 +197,7 @@ export function StudioAttachCodebaseDrawer({
 
           {folder.isGitRepo ? (
             <section aria-labelledby={modeLabelId} className="flex flex-col gap-2">
-              <h3 id={modeLabelId} className="text-[13px]/5 font-semibold text-foreground">
+              <h3 id={modeLabelId} className="text-detail font-semibold text-foreground">
                 New threads start in
               </h3>
               <div
@@ -223,16 +223,16 @@ export function StudioAttachCodebaseDrawer({
                       )}
                     >
                       <span className="flex items-center justify-between gap-2">
-                        <span className="text-[13px]/5 font-semibold text-foreground">
+                        <span className="text-detail font-semibold text-foreground">
                           {choice.title}
                         </span>
                         {choice.recommended === true ? (
-                          <span className="text-[11px]/4 font-medium text-pill-connected-foreground">
+                          <span className="text-xs font-medium text-pill-connected-foreground">
                             Recommended
                           </span>
                         ) : null}
                       </span>
-                      <span className="text-[12px]/4 text-muted-foreground">{choice.detail}</span>
+                      <span className="text-xs text-muted-foreground">{choice.detail}</span>
                     </button>
                   );
                 })}
@@ -243,10 +243,10 @@ export function StudioAttachCodebaseDrawer({
           {folder.isGitRepo ? (
             <section className="flex flex-col gap-2">
               <div className="flex items-baseline justify-between gap-2">
-                <label htmlFor={setupId} className="text-[13px]/5 font-semibold text-foreground">
+                <label htmlFor={setupId} className="text-detail font-semibold text-foreground">
                   Worktree setup command
                 </label>
-                <span className="text-[11px]/4 text-muted-foreground">Optional</span>
+                <span className="text-xs text-muted-foreground">Optional</span>
               </div>
               <Input
                 id={setupId}
@@ -258,9 +258,9 @@ export function StudioAttachCodebaseDrawer({
                 placeholder="pnpm install --frozen-lockfile"
                 disabled={pending}
                 onValueChange={setSetupCommand}
-                className="font-mono text-[12px]"
+                className="font-mono text-xs"
               />
-              <p id={setupHelpId} className="text-[12px]/4 text-muted-foreground">
+              <p id={setupHelpId} className="text-xs text-muted-foreground">
                 Runs when a new worktree is made, so tests and builds work right away. Saving it
                 here is your approval; it never runs otherwise.
               </p>
@@ -271,8 +271,8 @@ export function StudioAttachCodebaseDrawer({
             aria-label="Trust and safety"
             className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 px-4 py-3"
           >
-            <h3 className="text-[13px]/5 font-semibold text-foreground">Trust & safety boundary</h3>
-            <ul className="flex list-disc flex-col gap-1 pl-4 text-[12px]/4 text-muted-foreground">
+            <h3 className="text-detail font-semibold text-foreground">Trust & safety boundary</h3>
+            <ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-muted-foreground">
               <li>
                 Studio agents may read and edit files inside{" "}
                 <span className="font-mono text-foreground">{folder.name}</span>, as your composer's
@@ -285,7 +285,7 @@ export function StudioAttachCodebaseDrawer({
           </section>
 
           {error !== null ? (
-            <p role="alert" className="text-[12px]/4 text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {error}
             </p>
           ) : null}
@@ -293,11 +293,11 @@ export function StudioAttachCodebaseDrawer({
 
         <div className="flex items-center gap-2 border-t border-border px-6 py-3">
           {editing === null ? (
-            <span className="min-w-0 flex-1 truncate text-[12px]/4 text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
               Can be detached anytime
             </span>
           ) : editingManaged ? (
-            <span className="min-w-0 flex-1 truncate text-[12px]/4 text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
               Managed by Studio
             </span>
           ) : (

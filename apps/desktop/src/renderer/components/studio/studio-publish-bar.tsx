@@ -223,7 +223,7 @@ export const StudioPublishBar = memo(function StudioPublishBar({
       data-testid="studio-publish-bar"
       className="flex shrink-0 items-center gap-2 border-b border-border px-3.5 py-2"
     >
-      <p className="flex min-w-0 flex-1 items-center gap-1.5 text-xs/4 text-muted-foreground">
+      <p className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-muted-foreground">
         <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
         <span className="shrink-0">Studio · Only you</span>
         {status === null ? null : (

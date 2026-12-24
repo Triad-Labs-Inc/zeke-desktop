@@ -1,3 +1,4 @@
+import { docPresenceFlagColor } from "@zeke/shared/docPresence";
 import {
   elementBox,
   elementsBottomUp,
@@ -37,7 +38,7 @@ const rangePercent = 20;
 const tagHeightPx = 18;
 
 const tagClassName =
-  "absolute rounded-[4px] rounded-bl-none px-1.5 py-px text-[11px]/4 font-semibold whitespace-nowrap text-white";
+  "absolute rounded-[4px] rounded-bl-none px-1.5 py-px text-xs font-semibold whitespace-nowrap text-white";
 
 /** A turned box on screen, `pad` pixels out from its edges. */
 const boxStyle = (box: SlideBox, scale: number, pad: number): CSSProperties => ({
@@ -99,7 +100,7 @@ export function SlidesPresenceOverlay({
           style={{
             left: -strokePx * 2,
             top: -strokePx - tagHeightPx,
-            backgroundColor: strong,
+            backgroundColor: docPresenceFlagColor(collaborator.color),
           }}
         >
           {collaborator.name}
@@ -162,7 +163,7 @@ function SlidesPresenceCaret({
             style={{
               left: (caret.x - element.x) * scale,
               top: (caret.y - element.y) * scale - tagHeightPx,
-              backgroundColor: strong,
+              backgroundColor: docPresenceFlagColor(collaborator.color),
             }}
           >
             {collaborator.name}

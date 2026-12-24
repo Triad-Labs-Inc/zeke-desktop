@@ -32,11 +32,11 @@ export const StudioSheetsFormulaBar = memo(function StudioSheetsFormulaBar({
     <div className="flex shrink-0 items-center gap-2 border-b border-border bg-card px-2.5 py-1.5">
       <span
         data-testid="sheets-selection-ref"
-        className="min-w-16 rounded-sm border border-border bg-background px-1.5 py-0.5 text-center font-mono text-[11px] font-medium text-foreground"
+        className="min-w-16 rounded-sm border border-border bg-background px-1.5 py-0.5 text-center tabular-nums text-xs font-medium text-foreground"
       >
         {selectionLabel}
       </span>
-      <span aria-hidden="true" className="font-mono text-[11px] text-muted-foreground select-none">
+      <span aria-hidden="true" className="font-mono text-xs text-muted-foreground select-none">
         fx
       </span>
       <input
@@ -52,7 +52,7 @@ export const StudioSheetsFormulaBar = memo(function StudioSheetsFormulaBar({
         onKeyDown={onKeyDown}
         onBlur={onBlur}
         placeholder={readOnly ? "Read-only cell formula or value" : "Enter value or =formula"}
-        className="h-6 min-w-0 flex-1 rounded-sm border border-input bg-background px-2 font-mono text-[12px] text-foreground outline-none focus-visible:border-ring"
+        className="h-7 min-w-0 flex-1 rounded-sm border border-input bg-background px-2 font-mono text-xs text-foreground outline-none focus-visible:border-ring"
       />
     </div>
   );
@@ -82,7 +82,7 @@ export const StudioSheetsFilterBar = memo(function StudioSheetsFilterBar({
   return (
     <div
       data-testid="sheets-filter-bar"
-      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-2.5 py-1.5 text-[11.5px]"
+      className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-2.5 py-1.5 text-xs"
     >
       <span className="text-muted-foreground">Filter column</span>
       <select
@@ -94,7 +94,7 @@ export const StudioSheetsFilterBar = memo(function StudioSheetsFilterBar({
             onChangeColumn(col);
           }
         }}
-        className="h-6 rounded-sm border border-input bg-background px-1.5 font-mono text-[11.5px] text-foreground outline-none focus-visible:border-ring"
+        className="h-7 rounded-sm border border-input bg-background px-1.5 tabular-nums text-xs text-foreground outline-none focus-visible:border-ring"
       >
         {Array.from({ length: filterColCount }, (_, idx) => {
           const col = idx + 1;
@@ -122,13 +122,13 @@ export const StudioSheetsFilterBar = memo(function StudioSheetsFilterBar({
             onClearAndClose();
           }
         }}
-        className="h-6 min-w-36 flex-1 rounded-sm border border-input bg-background px-2 text-[12px] text-foreground outline-none focus-visible:border-ring"
+        className="h-7 min-w-36 flex-1 rounded-sm border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:border-ring"
       />
       {filterActive ? (
         <>
           <span
             data-testid="sheets-filter-count"
-            className="font-mono text-[11px] tabular-nums text-muted-foreground"
+            className="text-xs tabular-nums text-muted-foreground"
           >
             {visibleDataRows.visibleCount} of {visibleDataRows.totalDataRows} rows
           </span>

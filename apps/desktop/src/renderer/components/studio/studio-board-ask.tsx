@@ -115,7 +115,7 @@ export function StudioBoardAskBox({
         onKeyDown={onKeyDown}
       >
         <div className="flex flex-col gap-2 p-3">
-          <p className="px-1 text-[13px]/5 text-muted-foreground">
+          <p className="px-1 text-detail text-muted-foreground">
             Set up an agent on this Mac to ask for work here.
           </p>
           <StudioProviderSetupCard
@@ -207,7 +207,7 @@ export function StudioBoardAskBox({
             isComposing.current = false;
           }}
           onKeyDown={onFieldKey}
-          className="field-sizing-content max-h-40 w-full resize-none bg-transparent text-[16px]/6 text-foreground outline-none placeholder:text-muted-foreground"
+          className="field-sizing-content max-h-40 w-full resize-none bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground"
         />
         <div className="flex items-center justify-between gap-2">
           <div className="-ml-2 flex min-w-0 flex-wrap items-center gap-1">
@@ -296,7 +296,7 @@ export function StudioBoardAskBox({
           </Button>
         </div>
         {problem === null ? null : (
-          <p role="alert" className="text-[13px]/5 wrap-anywhere text-destructive">
+          <p role="alert" className="text-detail wrap-anywhere text-destructive">
             {problem}
           </p>
         )}
@@ -305,7 +305,7 @@ export function StudioBoardAskBox({
         <button
           type="button"
           onClick={goBack}
-          className="mx-2 mt-2 flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-left text-[13px]/5 text-muted-foreground outline-none hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="mx-2 mt-2 flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-left text-detail text-muted-foreground outline-none hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronLeftIcon aria-hidden="true" className="size-4" />
           Turn it into…
@@ -334,8 +334,8 @@ export function StudioBoardAskBox({
               }`}
             >
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="text-[14px]/5 font-medium text-foreground">{choice.name}</span>
-                <span className="text-[13px]/5 text-muted-foreground">{choice.hint}</span>
+                <span className="text-sm font-medium text-foreground">{choice.name}</span>
+                <span className="text-detail text-muted-foreground">{choice.hint}</span>
               </span>
               {choice.id === "turn" ? (
                 <ChevronRightIcon

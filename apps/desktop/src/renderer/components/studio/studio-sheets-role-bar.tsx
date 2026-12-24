@@ -61,7 +61,7 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
       className="flex h-11 shrink-0 items-center gap-2.5 border-b border-border bg-background px-4"
     >
       <div role="status" className="flex min-w-0 flex-1 items-center gap-2.5">
-        <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-[3px] text-xs/4 font-semibold text-muted-foreground">
+        <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 py-[3px] text-xs font-semibold text-muted-foreground">
           {commenter ? (
             <CommentBubbleIcon className="size-3" />
           ) : (
@@ -69,9 +69,7 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
           )}
           {line.chip}
         </span>
-        <p className="min-w-0 flex-1 truncate text-[13px]/[18px] text-muted-foreground">
-          {line.text}
-        </p>
+        <p className="min-w-0 flex-1 truncate text-detail text-muted-foreground">{line.text}</p>
       </div>
       {commenter && comment !== null ? (
         <Button
@@ -86,7 +84,7 @@ export const StudioSheetsRoleBar = memo(function StudioSheetsRoleBar({
         >
           <CommentBubbleIcon className="size-3.5" />
           Comment
-          <span aria-hidden="true" className="text-[13px] font-medium text-muted-foreground/80">
+          <span aria-hidden="true" className="text-detail font-medium text-muted-foreground">
             {commentKey.text}
           </span>
         </Button>

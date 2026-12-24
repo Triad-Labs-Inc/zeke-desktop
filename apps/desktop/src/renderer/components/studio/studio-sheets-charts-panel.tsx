@@ -240,7 +240,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
       className="flex shrink-0 flex-col gap-2 border-b border-border bg-muted/20 px-3 py-2.5"
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11.5px]/4 font-medium text-foreground">
+        <span className="text-xs font-medium text-foreground">
           Bound charts ({resolvedCharts.length})
         </span>
         <div className="flex items-center gap-1">
@@ -273,20 +273,20 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
         <div
           data-testid="sheets-chart-editor"
           onKeyDown={handleEditorKeyDown}
-          className="flex flex-col gap-2 rounded-md border border-border bg-card p-2.5 text-[12px]"
+          className="flex flex-col gap-2 rounded-md border border-border bg-card p-2.5 text-xs"
         >
           <div className="grid grid-cols-2 gap-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-muted-foreground">Title</span>
+              <span className="text-xs text-muted-foreground">Title</span>
               <Input
                 aria-label="Chart title"
                 value={draft.title}
                 onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-                className="h-7 text-[12px]"
+                className="h-7 text-xs"
               />
             </label>
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] text-muted-foreground">Type</span>
+              <span className="text-xs text-muted-foreground">Type</span>
               <select
                 aria-label="Chart type"
                 value={draft.kind}
@@ -300,7 +300,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
                       : draft.series;
                   setDraft({ ...draft, kind: nextKind, series: nextSeries });
                 }}
-                className="h-7 rounded-sm border border-input bg-background px-2 text-[12px] text-foreground outline-none focus-visible:border-ring"
+                className="h-7 rounded-sm border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:border-ring"
               >
                 {editableChartKinds.map((opt) => (
                   <option key={opt.kind} value={opt.kind}>
@@ -312,18 +312,18 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
           </div>
 
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-muted-foreground">Categories range (A1)</span>
+            <span className="text-xs text-muted-foreground">Categories range (A1)</span>
             <Input
               aria-label="Chart categories range"
               value={draft.categoriesRange}
               onChange={(e) => setDraft({ ...draft, categoriesRange: e.target.value })}
-              className="h-7 font-mono text-[12px]"
+              className="h-7 font-mono text-xs"
             />
           </label>
 
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-muted-foreground">Series ranges</span>
+              <span className="text-xs text-muted-foreground">Series ranges</span>
               {draft.kind !== "pie" &&
               draft.kind !== "doughnut" &&
               draft.series.length < studioChartMaxSeries ? (
@@ -362,7 +362,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
                     setDraft({ ...draft, series: next });
                   }}
                   placeholder="Series name"
-                  className="h-7 flex-1 text-[12px]"
+                  className="h-7 flex-1 text-xs"
                 />
                 <Input
                   aria-label={`Series ${idx + 1} range`}
@@ -374,7 +374,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
                     setDraft({ ...draft, series: next });
                   }}
                   placeholder="B2:B5"
-                  className="h-7 w-28 font-mono text-[12px]"
+                  className="h-7 w-28 font-mono text-xs"
                 />
                 {draft.series.length > 1 ? (
                   <Button
@@ -395,7 +395,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
           </div>
 
           {formError !== null ? (
-            <p role="alert" className="text-[11px] text-destructive">
+            <p role="alert" className="text-xs text-destructive">
               {formError}
             </p>
           ) : null}
@@ -427,7 +427,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
       ) : null}
 
       {resolvedCharts.length === 0 ? (
-        <p className="py-2 text-[12px]/4 text-muted-foreground">
+        <p className="py-2 text-xs text-muted-foreground">
           No charts bound to this workbook yet.
           {!readOnly ? " Select a range and click Add chart to bind a live chart." : ""}
         </p>
@@ -441,10 +441,10 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="truncate text-[11.5px] font-medium text-foreground">
+                  <div className="truncate text-xs font-medium text-foreground">
                     {binding.title ?? binding.id}
                   </div>
-                  <div className="truncate font-mono text-[10.5px] text-muted-foreground">
+                  <div className="truncate font-mono text-xs text-muted-foreground">
                     {sheetName} · {binding.categoriesRange} ·{" "}
                     {binding.seriesRanges.map((s) => s.range).join(", ")}
                   </div>
@@ -486,7 +486,7 @@ export const StudioSheetsChartsPanel = memo(function StudioSheetsChartsPanel({
                   className="rounded-sm border border-border/60"
                 />
               ) : (
-                <div className="flex h-[200px] w-[360px] items-center justify-center rounded-sm border border-border/60 bg-muted/20 px-4 text-center text-[11.5px] text-muted-foreground">
+                <div className="flex h-[200px] w-[360px] items-center justify-center rounded-sm border border-border/60 bg-muted/20 px-4 text-center text-xs text-muted-foreground">
                   Chart ranges do not contain numeric data yet.
                 </div>
               )}

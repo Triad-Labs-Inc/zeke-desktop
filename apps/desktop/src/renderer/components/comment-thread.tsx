@@ -89,14 +89,14 @@ export function CommentMessage({
       <InitialAvatar userId={message.authorId} name={message.authorName} size="quote" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate text-[13.5px]/[18px] font-semibold text-foreground">
+          <span className="truncate text-sm font-semibold text-foreground">
             {message.authorName}
           </span>
-          <span className="shrink-0 text-xs/[18px] text-muted-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground">
             {Number.isNaN(at) ? null : relativeTime(at, now)}
           </span>
         </span>
-        <span className="text-sm/[21px] whitespace-pre-wrap text-foreground wrap-anywhere">
+        <span className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">
           {bodySegments(message.body, names).map((segment, index) =>
             segment.mention ? (
               <span key={index} className="font-medium text-mention">
@@ -175,14 +175,14 @@ export function CommentReplyBar({
               placeholder="Reply"
               submitOn="enter"
               onSubmit={reply}
-              className="text-[13px]/[18px] placeholder:text-muted-foreground/80"
+              className="text-detail placeholder:text-muted-foreground"
             />
           </div>
           <button
             type="button"
             onClick={toggleResolved}
             disabled={busy}
-            className="shrink-0 rounded-lg border border-border px-[10px] py-[5px] text-xs/4 font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+            className="shrink-0 rounded-lg border border-border px-[10px] py-[5px] text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
           >
             {resolved ? "Reopen" : "Resolve"}
           </button>
@@ -203,13 +203,13 @@ export function CommentReplyBar({
           placeholder="Reply, or @ a person"
           submitOn="enter"
           onSubmit={reply}
-          className="text-sm/5"
+          className="text-sm"
         />
         <button
           type="button"
           onClick={toggleResolved}
           disabled={busy}
-          className="shrink-0 rounded-sm text-[13px]/5 font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+          className="shrink-0 rounded-sm text-detail font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
         >
           {resolved ? "Reopen" : "Resolve"}
         </button>
@@ -254,7 +254,7 @@ export function CommentThreadCard({
       className={cn(
         anchored
           ? cn(
-              "flex flex-col gap-[10px] rounded-[10px] bg-background p-3",
+              "flex flex-col gap-[10px] rounded-lg bg-background p-3",
               active ? "border-[1.5px] border-foreground" : "border border-border",
             )
           : cn(
@@ -279,8 +279,8 @@ export function CommentThreadCard({
           <span
             className={
               anchored
-                ? "pl-[34px] text-xs/4 text-muted-foreground"
-                : "pt-0.5 pl-[34px] text-[12.5px]/[18px] text-muted-foreground"
+                ? "pl-[34px] text-xs text-muted-foreground"
+                : "pt-0.5 pl-[34px] text-detail text-muted-foreground"
             }
           >
             {repliesWord(comment.replies.length)}
@@ -293,7 +293,7 @@ export function CommentThreadCard({
             <CommentMessage key={reply.id} message={reply} namesById={namesById} />
           ))}
           {resolved && comment.resolvedByName !== null ? (
-            <p className="text-[12.5px]/[18px] text-muted-foreground">
+            <p className="text-detail text-muted-foreground">
               Resolved by {comment.resolvedByName}
             </p>
           ) : null}
@@ -390,7 +390,7 @@ export function CommentComposerCore({
       </div>
       <Notice text={error} />
       <div className="flex items-center justify-between gap-2">
-        <p className="text-[12.5px]/[18px] text-muted-foreground">@ to mention</p>
+        <p className="text-detail text-muted-foreground">@ to mention</p>
         <div className="flex gap-1.5">
           <Button variant="outline" size="sm" onClick={cancel}>
             Cancel
@@ -442,11 +442,11 @@ export function NewCommentBox({
   return (
     <section
       aria-label="New comment"
-      className="flex flex-col gap-2 rounded-[10px] border border-border bg-popover p-[10px] text-popover-foreground shadow-md"
+      className="flex flex-col gap-2 rounded-lg border border-border bg-popover p-[10px] text-popover-foreground shadow-md"
     >
       <div className="flex min-w-0 items-center gap-2">
         <InitialAvatar userId={you.userId} name={you.name} size="directory-stack" />
-        <p className="min-w-0 truncate text-[12px]/4 text-muted-foreground">{label}</p>
+        <p className="min-w-0 truncate text-xs text-muted-foreground">{label}</p>
       </div>
       <div className="rounded-lg border-[1.5px] border-foreground bg-background px-[10px] py-[7px]">
         <CommentField
@@ -459,7 +459,7 @@ export function NewCommentBox({
           onSubmit={send}
           onEscape={onEscape ?? cancel}
           autoFocus={autoFocus}
-          className="text-[13px]/[19px]"
+          className="text-detail"
         />
       </div>
       <Notice text={error} />

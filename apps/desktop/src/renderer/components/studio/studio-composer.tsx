@@ -254,7 +254,7 @@ export const StudioComposer = memo(function StudioComposer() {
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`mx-auto flex w-full max-w-3xl flex-col gap-2 rounded-xl border bg-card p-3 transition-colors ${
+        className={`mx-auto flex w-full max-w-[720px] flex-col gap-2 rounded-xl border bg-card p-3 transition-colors ${
           dragActive ? "border-foreground/50" : "border-border"
         }`}
       >
@@ -280,7 +280,7 @@ export const StudioComposer = memo(function StudioComposer() {
           }}
           onKeyDown={handleKeyDown}
           placeholder="Ask Studio to research, draft, or build…"
-          className="max-h-60 min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-[14px]/5 text-foreground field-sizing-content placeholder:text-muted-foreground focus:outline-none"
+          className="max-h-60 min-h-[44px] w-full resize-none overflow-y-auto bg-transparent text-reading text-foreground field-sizing-content placeholder:text-muted-foreground focus:outline-none"
         />
 
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -401,17 +401,15 @@ function StudioQueuedNextStrip({
   return (
     <section
       aria-label="Queued next"
-      className="mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1 rounded-xl border border-border bg-muted/40 px-3 py-2"
+      className="mx-auto mb-2 flex w-full max-w-[720px] flex-col gap-1 rounded-xl border border-border bg-muted/40 px-3 py-2"
     >
-      <h2 className="text-[11px]/4 font-medium tracking-wide text-muted-foreground uppercase">
-        Queued next
-      </h2>
+      <h2 className="text-xs font-medium text-muted-foreground">Queued next</h2>
       <ol className="flex flex-col gap-0.5">
         {runs.map((run) => {
           const text = textOf(run);
           return (
             <li key={run.runId} className="flex min-w-0 items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-[13px]/5 text-foreground">{text}</span>
+              <span className="min-w-0 flex-1 truncate text-detail text-foreground">{text}</span>
               <Button
                 type="button"
                 variant="ghost"

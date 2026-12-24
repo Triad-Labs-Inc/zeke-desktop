@@ -6,7 +6,7 @@ import { useMacOptions } from "../lib/useMacOptions.ts";
 import { useTelemetry } from "../lib/useTelemetry.ts";
 import { cn } from "../lib/utils.ts";
 import { Notice } from "./notice.tsx";
-import { SettingsGroup, SettingsRow } from "./settings-rows.tsx";
+import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { sectionHeadingClass } from "./sidebar.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
@@ -80,13 +80,13 @@ function AppearanceTiles({ appearance }: { appearance: AppearanceController }) {
           >
             <ThemePicture theme={theme} />
             <span className="flex min-w-0 items-center justify-between gap-2">
-              <span className="truncate text-[13px]/4 font-semibold">{themeLabels[theme]}</span>
+              <span className="truncate text-detail font-semibold">{themeLabels[theme]}</span>
               {theme === chosen ? (
-                <Badge aria-hidden="true" className="px-[7px] py-px text-[10px]/4 font-semibold">
+                <Badge aria-hidden="true" className="px-[7px] py-px text-xs font-semibold">
                   Active
                 </Badge>
               ) : (
-                <span aria-hidden="true" className="text-[11px]/[14px] text-muted-foreground">
+                <span aria-hidden="true" className="text-xs text-muted-foreground">
                   {themeCaptions[theme]}
                 </span>
               )}
@@ -94,7 +94,7 @@ function AppearanceTiles({ appearance }: { appearance: AppearanceController }) {
           </SegmentedControlItem>
         ))}
       </SegmentedControl>
-      <p id={descriptionId} className="text-[13px]/[18px] text-muted-foreground">
+      <p id={descriptionId} className="text-detail text-muted-foreground">
         On this computer only.
       </p>
     </section>
@@ -186,61 +186,63 @@ function DesktopSettings() {
   return (
     <>
       <SettingsGroup label="Desktop">
-        {onMac ? (
-          <>
-            <SettingsRow
-              titleId={openAtLoginTitleId}
-              descriptionId={openAtLoginDescriptionId}
-              title="Launch Zeke when you log in"
-              description={
-                <>
-                  <p>So messages and notifications are there from the start.</p>
-                  {view.canChangeOpenAtLogin ? null : (
-                    <p>Only the installed app can open at login.</p>
-                  )}
-                </>
-              }
-            >
-              <Switch
-                aria-labelledby={openAtLoginTitleId}
-                aria-describedby={openAtLoginDescriptionId}
-                checked={view.openAtLogin}
-                disabled={!view.canChangeOpenAtLogin}
-                onCheckedChange={(open) => {
-                  void macOptions.act(() => window.zeke.setOpenAtLogin(open));
-                }}
-              />
-            </SettingsRow>
-            <SettingsRow
-              titleId={keepRunningTitleId}
-              descriptionId={keepRunningDescriptionId}
-              title="Keep Zeke running when the window is closed"
-              description="Notifications keep arriving. Quit from the Dock or with ⌘Q."
-            >
-              <Switch
-                aria-labelledby={keepRunningTitleId}
-                aria-describedby={keepRunningDescriptionId}
-                checked={view.keepRunning}
-                onCheckedChange={(on) => {
-                  void macOptions.act(() => window.zeke.setKeepRunning(on));
-                }}
-              />
-            </SettingsRow>
-          </>
-        ) : null}
-        <SettingsRow
-          titleId={spellcheckTitleId}
-          descriptionId={spellcheckDescriptionId}
-          title="Spellcheck in message composer"
-          description="Underlines misspelled words as you type."
-        >
-          <Switch
-            aria-labelledby={spellcheckTitleId}
-            aria-describedby={spellcheckDescriptionId}
-            checked={spellcheck}
-            onCheckedChange={setComposerSpellcheck}
-          />
-        </SettingsRow>
+        <SettingsCard className="gap-0 divide-y py-0">
+          {onMac ? (
+            <>
+              <SettingsRow
+                titleId={openAtLoginTitleId}
+                descriptionId={openAtLoginDescriptionId}
+                title="Launch Zeke when you log in"
+                description={
+                  <>
+                    <p>So messages and notifications are there from the start.</p>
+                    {view.canChangeOpenAtLogin ? null : (
+                      <p>Only the installed app can open at login.</p>
+                    )}
+                  </>
+                }
+              >
+                <Switch
+                  aria-labelledby={openAtLoginTitleId}
+                  aria-describedby={openAtLoginDescriptionId}
+                  checked={view.openAtLogin}
+                  disabled={!view.canChangeOpenAtLogin}
+                  onCheckedChange={(open) => {
+                    void macOptions.act(() => window.zeke.setOpenAtLogin(open));
+                  }}
+                />
+              </SettingsRow>
+              <SettingsRow
+                titleId={keepRunningTitleId}
+                descriptionId={keepRunningDescriptionId}
+                title="Keep Zeke running when the window is closed"
+                description="Notifications keep arriving. Quit from the Dock or with ⌘Q."
+              >
+                <Switch
+                  aria-labelledby={keepRunningTitleId}
+                  aria-describedby={keepRunningDescriptionId}
+                  checked={view.keepRunning}
+                  onCheckedChange={(on) => {
+                    void macOptions.act(() => window.zeke.setKeepRunning(on));
+                  }}
+                />
+              </SettingsRow>
+            </>
+          ) : null}
+          <SettingsRow
+            titleId={spellcheckTitleId}
+            descriptionId={spellcheckDescriptionId}
+            title="Spellcheck in message composer"
+            description="Underlines misspelled words as you type."
+          >
+            <Switch
+              aria-labelledby={spellcheckTitleId}
+              aria-describedby={spellcheckDescriptionId}
+              checked={spellcheck}
+              onCheckedChange={setComposerSpellcheck}
+            />
+          </SettingsRow>
+        </SettingsCard>
       </SettingsGroup>
       <Notice text={macOptions.notice} />
     </>
@@ -269,56 +271,58 @@ function PrivacySettings() {
   return (
     <>
       <SettingsGroup label="Privacy">
-        <SettingsRow
-          titleId={titleId}
-          descriptionId={descriptionId}
-          title="Send usage and crash diagnostics"
-          description={
-            <>
-              <p>
-                Pseudonymous: linked to a random account ID, never your name or email. Never
-                includes messages, documents, or code.
-              </p>
-              <p>
-                Turning this off also stops our server from recording account activity, such as
-                creating a channel.
-              </p>
-            </>
-          }
-        >
-          <Switch
-            aria-labelledby={titleId}
-            aria-describedby={descriptionId}
-            checked={view.enabled}
-            onCheckedChange={(on) => {
-              void telemetry.act(() => window.zeke.setTelemetryEnabled(on));
-            }}
-          />
-        </SettingsRow>
-        <SettingsRow
-          titleId={replayTitleId}
-          descriptionId={replayDescriptionId}
-          title="Record masked session replays"
-          description={
-            <>
-              <p>
-                Records which screens you use and where you click, with all text and inputs masked.
-                Never includes messages, documents, or anything in Studio.
-              </p>
-              {view.enabled ? null : <p>Needs diagnostics on.</p>}
-            </>
-          }
-        >
-          <Switch
-            aria-labelledby={replayTitleId}
-            aria-describedby={replayDescriptionId}
-            checked={view.sessionReplayEnabled}
-            disabled={!view.enabled}
-            onCheckedChange={(on) => {
-              void telemetry.act(() => window.zeke.setSessionReplayEnabled(on));
-            }}
-          />
-        </SettingsRow>
+        <SettingsCard className="gap-0 divide-y py-0">
+          <SettingsRow
+            titleId={titleId}
+            descriptionId={descriptionId}
+            title="Send usage and crash diagnostics"
+            description={
+              <>
+                <p>
+                  Pseudonymous: linked to a random account ID, never your name or email. Never
+                  includes messages, documents, or code.
+                </p>
+                <p>
+                  Turning this off also stops our server from recording account activity, such as
+                  creating a channel.
+                </p>
+              </>
+            }
+          >
+            <Switch
+              aria-labelledby={titleId}
+              aria-describedby={descriptionId}
+              checked={view.enabled}
+              onCheckedChange={(on) => {
+                void telemetry.act(() => window.zeke.setTelemetryEnabled(on));
+              }}
+            />
+          </SettingsRow>
+          <SettingsRow
+            titleId={replayTitleId}
+            descriptionId={replayDescriptionId}
+            title="Record masked session replays"
+            description={
+              <>
+                <p>
+                  Records which screens you use and where you click, with all text and inputs
+                  masked. Never includes messages, documents, or anything in Studio.
+                </p>
+                {view.enabled ? null : <p>Needs diagnostics on.</p>}
+              </>
+            }
+          >
+            <Switch
+              aria-labelledby={replayTitleId}
+              aria-describedby={replayDescriptionId}
+              checked={view.sessionReplayEnabled}
+              disabled={!view.enabled}
+              onCheckedChange={(on) => {
+                void telemetry.act(() => window.zeke.setSessionReplayEnabled(on));
+              }}
+            />
+          </SettingsRow>
+        </SettingsCard>
       </SettingsGroup>
       <Notice text={telemetry.notice} />
       {view.notice !== null ? (

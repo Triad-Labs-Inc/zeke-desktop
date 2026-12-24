@@ -72,7 +72,7 @@ export const StudioSlidesFilmstrip = memo(function StudioSlidesFilmstrip({
     >
       <span
         aria-hidden="true"
-        className="min-w-[44px] shrink-0 text-[12px]/4 text-muted-foreground tabular-nums"
+        className="min-w-[44px] shrink-0 text-xs text-muted-foreground tabular-nums"
       >
         {currentIndex + 1} / {slideCount}
       </span>

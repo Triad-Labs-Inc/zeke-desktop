@@ -77,7 +77,7 @@ export function StudioChangesHeaderPills() {
           <StudioDiffCounts
             additions={summary.totalAdditions}
             deletions={summary.totalDeletions}
-            className="text-[11.5px]"
+            className="text-xs"
           />
         </Button>
       ) : null}
@@ -112,13 +112,13 @@ export function StudioChangesSummaryBar() {
     <div className="shrink-0 px-4 pb-2 sm:px-6">
       <div
         data-studio-changes-bar=""
-        className="mx-auto flex max-w-3xl items-center gap-3 rounded-md border border-border bg-card px-3 py-1.5 text-[12.5px]/5"
+        className="mx-auto flex max-w-3xl items-center gap-3 rounded-md border border-border bg-card px-3 py-1.5 text-detail"
       >
         <span className="text-foreground">{changedFilesLabel(summary)}</span>
         <StudioDiffCounts
           additions={summary.totalAdditions}
           deletions={summary.totalDeletions}
-          className="text-[12px]"
+          className="text-xs"
         />
         <button
           type="button"
@@ -152,7 +152,7 @@ export function StudioThreadDiffCounts({
         <StudioDiffCounts
           additions={additions}
           deletions={deletions}
-          className={className ?? "text-[11px]/4"}
+          className={className ?? "text-xs"}
         />
       </span>
       <span className="sr-only">
@@ -197,7 +197,7 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
     return (
       <p
         data-studio-undo-turn="undone"
-        className="flex items-center gap-1.5 text-[12px]/4 text-muted-foreground"
+        className="flex items-center gap-1.5 text-xs text-muted-foreground"
       >
         <CheckIcon aria-hidden="true" className="size-3.5" />
         Undone
@@ -226,7 +226,7 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         role="group"
         aria-label="Confirm undo turn"
         data-studio-undo-turn="confirm"
-        className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-[12.5px]/5"
+        className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-detail"
       >
         <span className="text-foreground">
           {count === 1 ? "1 file changed" : `${count} files changed`} after this turn. Undoing puts
@@ -263,7 +263,7 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         {phase.kind === "working" ? "Undoing…" : "Undo turn"}
       </Button>
       {phase.kind === "failed" ? (
-        <span role="status" className="text-[12px]/4 text-muted-foreground">
+        <span role="status" className="text-xs text-muted-foreground">
           {phase.message}
         </span>
       ) : null}

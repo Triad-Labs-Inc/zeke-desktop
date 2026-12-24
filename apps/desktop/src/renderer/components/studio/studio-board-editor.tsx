@@ -290,7 +290,7 @@ export default function StudioBoardEditor({
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <KindTile kind="whiteboard" size="header" />
           <div className="flex min-w-0 flex-1 flex-col">
-            <h2 className="flex min-w-0 text-[15px]/5 font-semibold text-foreground">
+            <h2 className="flex min-w-0 text-heading font-semibold text-foreground">
               {canWrite ? (
                 <input
                   ref={titleField}
@@ -308,7 +308,7 @@ export default function StudioBoardEditor({
                 <span className="truncate">{shownTitle}</span>
               )}
             </h2>
-            <span className="flex min-w-0 items-center gap-[5px] text-[12px]/4 text-muted-foreground">
+            <span className="flex min-w-0 items-center gap-[5px] text-xs text-muted-foreground">
               <LockIcon aria-hidden="true" className="size-[11px] shrink-0" />
               <span className={isPublished ? "shrink-0" : "truncate"}>Studio · Only you</span>
               {isPublished ? (
@@ -406,7 +406,7 @@ export default function StudioBoardEditor({
         />
       )}
       {savedAs === null ? null : (
-        <div className="flex items-center gap-3 px-4 py-2 text-[13px]/5 text-muted-foreground">
+        <div className="flex items-center gap-3 px-4 py-2 text-detail text-muted-foreground">
           <p role="status">Saved as {savedAs}.</p>
           <Button variant="ghost" size="sm" onClick={() => setSavedAs(null)}>
             Dismiss
@@ -414,7 +414,7 @@ export default function StudioBoardEditor({
         </div>
       )}
       {fullWords[level] === null ? null : (
-        <p role="status" className="px-4 py-2 text-[13px]/5 text-muted-foreground">
+        <p role="status" className="px-4 py-2 text-detail text-muted-foreground">
           {fullWords[level]}
         </p>
       )}
@@ -487,7 +487,7 @@ function Canvas({
   if (canvas !== null && canvas !== "failed") return children(canvas);
   return (
     <div role="status" className="flex min-h-0 flex-1 items-center justify-center">
-      <p className="text-[13px]/[18px] text-muted-foreground">
+      <p className="text-detail text-muted-foreground">
         {canvas === "failed" ? "Something went wrong while opening it." : `Opening ${title}…`}
       </p>
     </div>

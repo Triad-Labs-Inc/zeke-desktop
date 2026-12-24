@@ -80,26 +80,28 @@ export function SideDrawer({
       onKeyDown={onKeyDown}
       // The thread panel's width and edge (`thread-panel.tsx`). `ph-no-capture`:
       // search results, pins and details never reach session replay (`lib/analytics.ts`).
-      className="ph-no-capture flex w-[400px] min-w-0 shrink flex-col border-l border-border bg-sidebar outline-none"
+      className="ph-no-capture flex w-[400px] min-w-0 shrink flex-col border-l border-border bg-background outline-none"
     >
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background pr-2 pl-4">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
         <h2
           id={titleId}
           ref={heading}
           tabIndex={-1}
-          className="font-display text-base/5 font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         >
           {title}
         </h2>
-        <span className="min-w-0 flex-1 truncate text-[13px]/5 text-muted-foreground">{place}</span>
+        <span className="min-w-0 flex-1 truncate text-detail text-muted-foreground">{place}</span>
         {hint === undefined ? null : (
-          <span aria-hidden="true" className="shrink-0 font-mono text-[11px] text-muted-foreground">
+          <span aria-hidden="true" className="shrink-0 tabular-nums text-xs text-muted-foreground">
             {hint}
           </span>
         )}
         <Tooltip>
           <TooltipTrigger
-            render={<Button variant="ghost" size="icon" aria-label={closeLabel} onClick={close} />}
+            render={
+              <Button variant="ghost" size="icon-sm" aria-label={closeLabel} onClick={close} />
+            }
           >
             <XIcon aria-hidden="true" />
           </TooltipTrigger>
