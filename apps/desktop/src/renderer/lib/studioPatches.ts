@@ -453,6 +453,7 @@ export interface RemovableChatSlice {
   readonly pendingApprovals: ReadonlyArray<StudioApproval>;
   readonly selectedChatId: string | null;
   readonly selectedPermissionMode: StudioPermissionMode;
+  readonly selectionFromChatTarget?: boolean;
   readonly chatPages: Readonly<Record<string, StudioChatPage>>;
   readonly chatRevisions: Readonly<Record<string, number>>;
   readonly chatLoading: Readonly<Record<string, boolean>>;
@@ -561,7 +562,9 @@ export const removeChatsFromState = (
       ...(prPanelCleared ? { prPanelChatId: null } : {}),
       ...(filesDrawerCleared ? { filesDrawerChatId: null } : {}),
       selectedChatId: selectionCleared ? null : prev.selectedChatId,
-      ...(selectionCleared ? { selectedPermissionMode: newChatMode } : {}),
+      ...(selectionCleared
+        ? { selectedPermissionMode: newChatMode, selectionFromChatTarget: false }
+        : {}),
       ...(handoffCleared ? { pendingHandoff: null, loadingHandoffPreview: false } : {}),
     },
   };

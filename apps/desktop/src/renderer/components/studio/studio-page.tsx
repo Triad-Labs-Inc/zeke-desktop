@@ -787,6 +787,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
   const selectedProvider = useStudioStore((s) => s.selectedProvider);
   const selectedModel = useStudioStore((s) => s.selectedModel);
   const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
+  const selectedModelOptions = useStudioStore((s) => s.selectedModelOptions);
   const selectedPermissionMode = useStudioStore((s) => s.selectedPermissionMode);
   const actions = useStudioStore((s) => s.actions);
 
@@ -797,6 +798,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
           provider: selectedProvider,
           model: selectedModel,
           reasoningEffort: selectedReasoningEffort,
+          extra: selectedModelOptions,
         },
         selectedPermissionMode,
         capabilities,
@@ -805,6 +807,7 @@ function StudioChatViewport({ coveredBySettings }: { readonly coveredBySettings:
       selectedProvider,
       selectedModel,
       selectedReasoningEffort,
+      selectedModelOptions,
       selectedPermissionMode,
       capabilities,
     ],

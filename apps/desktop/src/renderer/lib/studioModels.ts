@@ -19,6 +19,7 @@ import {
   isStudioReasoningEffort,
   sanitizeRunTargetExtraOptions,
   type StudioModelOptionDescriptor,
+  studioPrimaryThinkingOptionIds,
   studioProviderPermissionModes,
   studioProviders,
   studioReasoningEffortFromOptionValue,
@@ -501,10 +502,21 @@ export const resolveEffectiveModelOptions = (args: {
   for (const descriptor of descriptors) {
     const isThinking = classified.thinking?.id === descriptor.id;
     let picked = matchDeclaredOptionValue(descriptor, explicitExtra?.[descriptor.id]);
-    if (picked === undefined && isThinking) {
-      const explicitFallback = explicitExtra?.reasoningEffort;
+    if (picked === undefined && isThinking && explicitExtra !== undefined) {
+      const explicitFallback = explicitExtra.reasoningEffort;
       if (isStudioReasoningEffort(explicitFallback)) {
         picked = findOptionValueForLegacyEffort(descriptor, explicitFallback);
+      } else if (descriptor.id === "reasoningEffort") {
+        for (const nativeId of studioPrimaryThinkingOptionIds) {
+          const nativeExplicit = explicitExtra[nativeId];
+          if (typeof nativeExplicit === "string") {
+            const projected = studioReasoningEffortFromOptionValue(nativeExplicit);
+            if (projected !== undefined) {
+              picked = findOptionValueForLegacyEffort(descriptor, projected);
+              break;
+            }
+          }
+        }
       }
     }
     if (picked === undefined && isThinking && explicitReasoningEffort !== undefined) {
@@ -513,10 +525,21 @@ export const resolveEffectiveModelOptions = (args: {
     if (picked === undefined) {
       picked = matchDeclaredOptionValue(descriptor, saved?.[descriptor.id]);
     }
-    if (picked === undefined && isThinking) {
-      const savedFallback = saved?.reasoningEffort;
+    if (picked === undefined && isThinking && saved !== undefined) {
+      const savedFallback = saved.reasoningEffort;
       if (isStudioReasoningEffort(savedFallback)) {
         picked = findOptionValueForLegacyEffort(descriptor, savedFallback);
+      } else if (descriptor.id === "reasoningEffort") {
+        for (const nativeId of studioPrimaryThinkingOptionIds) {
+          const nativeSaved = saved[nativeId];
+          if (nativeSaved !== undefined) {
+            const projected = studioReasoningEffortFromOptionValue(nativeSaved);
+            if (projected !== undefined) {
+              picked = findOptionValueForLegacyEffort(descriptor, projected);
+              break;
+            }
+          }
+        }
       }
     }
     if (picked === undefined && isThinking && legacyStickyEffort !== undefined) {
@@ -643,15 +666,33 @@ export const reconcileModelSelection = (args: {
 
   if (userPickedModel) {
     if (currentChoice !== undefined) {
+      // Static fallback catalog lacks live provider-specific option descriptors
+      // (e.g. `service_tier`, `fast_mode`, native thinking IDs). Preserve
+      // explicit options until live `modelInfos` arrive to validate them.
+      if (currentChoice.driverKind === undefined && current.extra !== undefined) {
+        const preservedExtra = sanitizeRunTargetExtraOptions(current.extra);
+        const fallback = finish(currentChoice, current.reasoningEffort, preservedExtra);
+        return {
+          provider: fallback.provider,
+          model: fallback.model,
+          reasoningEffort: fallback.reasoningEffort,
+          ...(preservedExtra !== undefined
+            ? { extra: preservedExtra }
+            : fallback.extra !== undefined
+              ? { extra: fallback.extra }
+              : {}),
+        };
+      }
       return finish(currentChoice, current.reasoningEffort, current.extra);
     }
     if (currentCap?.status === "ready") {
       const chosen = pickDefaultModelChoice(currentChoices);
       if (chosen !== undefined) {
-        const preferred =
-          stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
-          current.reasoningEffort ??
-          "medium";
+        const preferred = shouldResolveExtra
+          ? undefined
+          : (stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
+            current.reasoningEffort ??
+            "medium");
         return finish(chosen, preferred, undefined);
       }
     }
@@ -662,11 +703,12 @@ export const reconcileModelSelection = (args: {
   if (currentCap?.status === "ready") {
     const chosen = pickDefaultModelChoice(currentChoices) ?? currentChoice;
     if (chosen !== undefined) {
-      const preferred =
-        stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
-        current.reasoningEffort ??
-        "medium";
-      return finish(chosen, preferred, chosen.model === current.model ? current.extra : undefined);
+      const preferred = shouldResolveExtra
+        ? undefined
+        : (stickyEfforts?.[studioModelKey(current.provider, chosen.model)] ??
+          current.reasoningEffort ??
+          "medium");
+      return finish(chosen, preferred, undefined);
     }
   }
 
@@ -676,10 +718,11 @@ export const reconcileModelSelection = (args: {
     const readyChoices = modelsForProvider(readyCap.provider, capabilities);
     const chosen = pickDefaultModelChoice(readyChoices);
     if (chosen !== undefined) {
-      const preferred =
-        stickyEfforts?.[studioModelKey(readyCap.provider, chosen.model)] ??
-        current.reasoningEffort ??
-        "medium";
+      const preferred = shouldResolveExtra
+        ? undefined
+        : (stickyEfforts?.[studioModelKey(readyCap.provider, chosen.model)] ??
+          current.reasoningEffort ??
+          "medium");
       return finish(chosen, preferred, undefined);
     }
   }

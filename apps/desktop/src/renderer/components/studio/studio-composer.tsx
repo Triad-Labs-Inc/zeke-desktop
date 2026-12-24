@@ -48,6 +48,7 @@ export const StudioComposer = memo(function StudioComposer() {
   const selectedProvider = useStudioStore((s) => s.selectedProvider);
   const selectedModel = useStudioStore((s) => s.selectedModel);
   const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
+  const selectedModelOptions = useStudioStore((s) => s.selectedModelOptions);
   const selectedPermissionMode = useStudioStore((s) => s.selectedPermissionMode);
   const fullAccessAcknowledged = useStudioStore((s) => s.fullAccessAcknowledged);
   const studioVisible = useStudioStore((s) => s.visible);
@@ -90,6 +91,7 @@ export const StudioComposer = memo(function StudioComposer() {
           provider: selectedProvider,
           model: selectedModel,
           reasoningEffort: selectedReasoningEffort,
+          extra: selectedModelOptions,
         },
         selectedPermissionMode,
         capabilities,
@@ -98,6 +100,7 @@ export const StudioComposer = memo(function StudioComposer() {
       selectedProvider,
       selectedModel,
       selectedReasoningEffort,
+      selectedModelOptions,
       selectedPermissionMode,
       capabilities,
     ],
@@ -306,6 +309,7 @@ export const StudioComposer = memo(function StudioComposer() {
               disabled={activeRunId !== null}
               shortcutEnabled={studioVisible}
               onSelectModel={actions.setModelSelection}
+              onSelectOption={actions.setModelOption}
               onSelectEffort={actions.setReasoningEffort}
               onToggleFavorite={actions.toggleFavorite}
               onRefreshCapabilities={actions.refreshCapabilities}
