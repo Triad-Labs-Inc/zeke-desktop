@@ -152,16 +152,13 @@
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode
-  ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). In `full_access`,
-  Codex keeps `workspace-write` (with escalation approvals enabled, or `read-only` + `untrusted`
-  if a guarded root sits strictly inside `workDir`) whenever `readOnlyRoots` are active, and runs
-  `danger-full-access` gated through Studio's pre-execution approval handler (`codexRouting.ts`)
-  when only `protectedRoots` are active; Claude Code, Antigravity, OpenCode, and Pi run commands
-  unsandboxed in `full_access` and guard `protectedRoots`, `inputsDir`, and `readOnlyRoots`
-  through [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)
-  (hard-denying `protectedRoots`, prompting on `readOnlyRoots`, uninspectable commands, or
-  wildcard/shell evasions). A native session is resumed only in the folder it was bound in
-  (`provider_sessions.work_dir`).
+  ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts)). Unsandboxed
+  `full_access` runs across harnesses enforce `protectedRoots` and `readOnlyRoots` through the
+  shared command policy
+  ([shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)), while
+  Codex retains OS sandboxing whenever read-only roots require it
+  ([codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts)). A native session
+  is resumed only in the folder it was bound in (`provider_sessions.work_dir`).
 
 ## Studio runner, harnesses, and local Git/PR loop
 
