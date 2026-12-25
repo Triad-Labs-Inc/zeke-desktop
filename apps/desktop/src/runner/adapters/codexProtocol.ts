@@ -203,10 +203,15 @@ export const mapCodexPermissionPolicy = (
         !isWithinDirectoryCaseInsensitive(canonicalGuarded, writable),
     );
   });
+  // Commands run unasked in `auto`, and Git runs the hooks and settings in its own folder, so
+  // there the sandbox may write none. A commit from a worktree has to leave the sandbox either
+  // way, as Codex guards the worktree's own part of the shared one.
+  const gitFolders = mode === "auto" ? writableRoots.filter(isGitFolder) : [];
+  const keptFromTmp = [...guardedRoots, ...gitFolders];
   const excludeTmpdirEnvVar =
-    hasProtectedRootInsideDir(process.env.TMPDIR, guardedRoots) ||
-    hasProtectedRootInsideDir(tmpdir(), guardedRoots);
-  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", guardedRoots);
+    hasProtectedRootInsideDir(process.env.TMPDIR, keptFromTmp) ||
+    hasProtectedRootInsideDir(tmpdir(), keptFromTmp);
+  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", keptFromTmp);
 
   if (hasNestedGuardedRoot) {
     return {
@@ -247,18 +252,22 @@ export const mapCodexPermissionPolicy = (
       // network, writes outside `workDir`) come back for approval. The reviewer
       // stays `user`, never `auto_review`, so those requests still pass Studio's
       // protected-folder checks instead of Codex's reviewer subagent.
+      if (gitFolders.includes(canonicalWork)) {
+        // Codex always lets commands write the folder they work in, unless they may write none.
+        return {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          sandbox: "read-only",
+          sandboxPolicy: { type: "readOnly", networkAccess: false },
+        };
+      }
       return {
         approvalPolicy: "on-request",
         approvalsReviewer: "user",
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
-          // Not a worktree's shared Git folder: commands here run unasked, and Git runs the
-          // hooks and settings in it. A commit has to leave the sandbox either way, as Codex
-          // guards the worktree's own part of that folder.
-          writableRoots: writableRoots.filter(
-            (root) => root === canonicalWork || !isGitFolder(root),
-          ),
+          writableRoots: writableRoots.filter((root) => !gitFolders.includes(root)),
           networkAccess: false,
           excludeTmpdirEnvVar,
           excludeSlashTmp,

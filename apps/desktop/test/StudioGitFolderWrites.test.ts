@@ -609,4 +609,28 @@ describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
     // A checkout is not a shared Git folder.
     expect(writableRootsOf("auto", work, [repo])).toEqual([work, repo]);
   });
+
+  it("may write nothing where the folder it works in is a bare repository", () => {
+    const parent = realpathSync.native(makeTempDir("zeke-git-write-"));
+    git(parent, "init", "--quiet", "--bare", "store");
+    const store = path.join(parent, "store");
+    expect(mapCodexPermissionPolicy("auto", store)).toEqual({
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+      sandbox: "read-only",
+      sandboxPolicy: { type: "readOnly", networkAccess: false },
+    });
+    expect(writableRootsOf("allow_edits", store, [])).toEqual([store]);
+  });
+
+  it("may not write a shared Git folder by way of the temporary folder either", () => {
+    // `makeGitRepo` is in the temporary folder, where Codex lets commands write.
+    const common = path.join(makeGitRepo(), ".git");
+    const work = realpathSync.native(makeTempDir("zeke-git-write-"));
+    const excludes = (mode: StudioPermissionMode) =>
+      mapCodexPermissionPolicy(mode, work, [], { extraWritableRoots: [common] }).sandboxPolicy
+        .excludeTmpdirEnvVar;
+    expect(excludes("auto")).toBe(true);
+    expect(excludes("allow_edits")).toBe(false);
+  });
 });
