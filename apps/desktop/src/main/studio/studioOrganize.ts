@@ -21,7 +21,11 @@ import type {
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioLibraryFileLock } from "./studioLibraryPromotion.ts";
-import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
+import {
+  buildPatchesInside,
+  buildSingleChatSummary,
+  type StudioProjection,
+} from "./studioProjection.ts";
 
 /**
  * Projects, chat renames, settling and reopening chats, moving chats and
@@ -233,7 +237,8 @@ export const makeStudioOrganizeOps = (deps: {
             const patch = yield* emitChatChanged(scope, chat);
             const countPatches = yield* archivedCountPatches(store, scope);
             yield* deps.onChatReopened?.(scope, chatId) ?? Effect.void;
-            return patch === null ? countPatches : [patch, ...countPatches];
+            const inside = yield* buildPatchesInside(store, scope, chatId);
+            return [...(patch === null ? [] : [patch]), ...inside, ...countPatches];
           }),
       ),
 

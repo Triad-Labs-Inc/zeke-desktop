@@ -618,6 +618,28 @@ describe("asking the thread above", () => {
     );
   });
 
+  it.live("sends no answer to a thread that was settled, which reported once", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const { parent, child, questionId } = yield* askParent(agent);
+        yield* waitForPrompts(agent, 2);
+        assert.isTrue((yield* (yield* Studio).archiveChat(child)).ok);
+        const answer = yield* agent.call(1, "zeke_answer_question", {
+          questionId,
+          answer: "Banks",
+        });
+        assert.strictEqual(errorOf(answer), "not_allowed");
+        assert.include(messageOf(answer), "is settled, and only the person can reopen it");
+        const reports = (yield* store.listThreadMessages(scopeA, parent)).filter(
+          ({ kind }) => kind === "report",
+        );
+        assert.lengthOf(reports, 1);
+      }),
+    );
+  });
+
   it.live("lets it pass the question on, and takes no answer from it after", () => {
     const agent = makeAgent();
     return withApp(agent, (harness) =>

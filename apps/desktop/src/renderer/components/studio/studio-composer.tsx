@@ -29,6 +29,7 @@ import {
 } from "./studio-question-notices.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
 import { StudioPermissionControl } from "./studio-permission-control.tsx";
+import { StudioStoppedNotice, useStudioThreadStop } from "./studio-stop.tsx";
 
 const postStopGuardMillis = 500;
 const draftDebounceMillis = 400;
@@ -87,6 +88,7 @@ export const StudioComposer = memo(function StudioComposer() {
   );
   const activeRunId = chatRuns[0]?.runId ?? null;
   const queuedRuns = useMemo(() => chatRuns.slice(1), [chatRuns]);
+  const threadStop = useStudioThreadStop(selectedChatId, activeRunId);
   const heldMailCount = useStudioStore((s) =>
     selectedChatId === null ? 0 : (s.heldMailByChat[selectedChatId] ?? 0),
   );
@@ -217,12 +219,13 @@ export const StudioComposer = memo(function StudioComposer() {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
+    threadStop.clearNotice();
     await actions.requestHandoffOrSend(draft);
   };
 
   const handleStop = async () => {
     // A second press must not cancel the queued message that has just become the task.
-    if (activeRunId === null || stopGuardActive || taskJustEnded) {
+    if (threadStop.label === null || stopGuardActive || taskJustEnded) {
       return;
     }
     setStopGuardActive(true);
@@ -230,7 +233,7 @@ export const StudioComposer = memo(function StudioComposer() {
       stopGuardTimerRef.current = null;
       setStopGuardActive(false);
     }, postStopGuardMillis);
-    await actions.cancelRun(activeRunId);
+    await threadStop.stop();
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -305,6 +308,7 @@ export const StudioComposer = memo(function StudioComposer() {
   return (
     <div className="@container shrink-0 bg-background">
       <div className={cn("overflow-hidden pb-4.5 short:pb-2", studioGutterClass)}>
+        <StudioStoppedNotice words={threadStop.notice} />
         {selectedChatId !== null ? <StudioQuestionsInsideNotice chatId={selectedChatId} /> : null}
         {selectedChatId !== null ? <StudioPausedTalks chatId={selectedChatId} /> : null}
         {selectedChatId !== null && heldMailCount > 0 && !isTalkPaused ? (
@@ -412,13 +416,13 @@ export const StudioComposer = memo(function StudioComposer() {
                 onRefreshCapabilities={actions.refreshCapabilities}
               />
               {/* Beside Send, never in its place: a second press on Send or Queue must not stop the task. */}
-              {activeRunId !== null || taskJustEnded ? (
+              {threadStop.label !== null || taskJustEnded ? (
                 <Button
                   type="button"
                   variant={hasDraft ? "outline" : "default"}
-                  aria-label="Stop task"
-                  title="Stop task"
-                  disabled={activeRunId === null}
+                  aria-label={threadStop.label ?? "Stop task"}
+                  title={threadStop.label ?? "Stop task"}
+                  disabled={threadStop.label === null}
                   onClick={() => {
                     void handleStop();
                   }}

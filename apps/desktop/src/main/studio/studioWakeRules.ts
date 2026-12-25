@@ -8,6 +8,10 @@ import {
   type StudioThreadMessage,
 } from "@zeke/shared";
 import { isThreadMessageFromPerson, studioUserStopErrorCode } from "@zeke/shared/studioState";
+export {
+  joinedByMessageErrorCode,
+  nothingToDeliverErrorCode,
+} from "@zeke/shared/studioThreadProgress";
 
 /**
  * When a thread may be woken for messages from other threads, on what, and
@@ -16,7 +20,7 @@ import { isThreadMessageFromPerson, studioUserStopErrorCode } from "@zeke/shared
  *
  * Everything here turns on one question, `hadAgent`. A run without one did
  * nothing: its messages went back, its model and access were never used, and
- * stopping it stopped no work, so the rules look past it.
+ * stopping it stopped no work, so the rules look past it, all but `isStoppedAtRest`.
  */
 
 /**
@@ -29,9 +33,6 @@ export const hadAgent = (run: Pick<StudioRun, "startedAt">): boolean => run.star
 export const maxFailedWakes = 3;
 
 export const messagesWaitingErrorCode = "thread_messages_waiting";
-/** A queued wake the person's own message made needless: that run takes the messages. */
-export const joinedByMessageErrorCode = "joined_by_message";
-export const nothingToDeliverErrorCode = "nothing_to_deliver";
 export const scopeClosedErrorCode = "scope_closed";
 export const deleteFailedErrorCode = "delete_failed";
 
@@ -57,6 +58,14 @@ const retriedInterruptions: ReadonlySet<string> = new Set([
 export const isStopped = (run: Pick<StudioRun, "status" | "errorCode">): boolean =>
   run.errorCode === studioUserStopErrorCode ||
   (run.status === "cancelled" && run.errorCode === null);
+
+/**
+ * Whether a run says that its thread was stopped while no agent was at work: a
+ * wake stopped in the queue, or what `stopThreads` saves for a thread at rest. It
+ * did nothing, but unlike other runs without an agent the rules may not look past it.
+ */
+const isStoppedAtRest = (run: StudioRun): boolean =>
+  !hadAgent(run) && run.origin === "delegation" && isStopped(run);
 
 /** Whether a message was stopped before its agent got anything, so it leaves no trace. */
 export const isTakenBack = (run: StudioRun): boolean => !hadAgent(run) && isStopped(run);
@@ -87,23 +96,36 @@ export const readWakeHistory = (
    * supervised.
    */
   readonly goesOnFrom: string | null;
+  /**
+   * The next wake may not have the access the thread had: that was cut off, and
+   * the person has not given it again. Stopping the thread since is no consent.
+   */
+  readonly needsLeastAccess: boolean;
   readonly failedWakes: number;
 } => {
   let failedWakes = 0;
   let goesOnFrom: string | null = null;
   /** The app went away while it was going on, so the person has to say so again. */
   let isAskCutShort = false;
-  for (const run of runs.toReversed()) {
+  const newestFirst = runs.toReversed();
+  for (const [index, run] of newestFirst.entries()) {
     const isInterrupted = run.status === "interrupted";
     if (goesOnFrom !== null && (hadAgent(run) || isInterrupted)) break;
     if (hadAgent(run)) {
       const interrupted = isInterrupted ? run : null;
-      return { interrupted, goesOnFrom: interrupted?.runId ?? null, failedWakes };
+      const goesOn = interrupted?.runId ?? null;
+      return { interrupted, goesOnFrom: goesOn, needsLeastAccess: goesOn !== null, failedWakes };
+    }
+    if (isStoppedAtRest(run)) {
+      // Whatever was cut off before is over, so nothing waits for the person any more.
+      const worked = newestFirst.slice(index).find(hadAgent);
+      const needsLeastAccess = goesOnFrom !== null || worked?.status === "interrupted";
+      return { interrupted: null, goesOnFrom, needsLeastAccess, failedWakes };
     }
     const code = run.errorCode ?? "";
     const isWake = run.origin === "delegation";
     if (isInterrupted && !(isWake && retriedInterruptions.has(code))) {
-      return { interrupted: run, goesOnFrom: run.runId, failedWakes };
+      return { interrupted: run, goesOnFrom: run.runId, needsLeastAccess: true, failedWakes };
     }
     if (!isWake || !(run.status === "failed" || isInterrupted)) continue;
     // Tries before the person chose to go on say nothing about the ones since.
@@ -118,7 +140,12 @@ export const readWakeHistory = (
       goesOnFrom = run.recoveryOfRunId;
     }
   }
-  return { interrupted: null, goesOnFrom, failedWakes };
+  return {
+    interrupted: null,
+    goesOnFrom,
+    needsLeastAccess: goesOnFrom !== null,
+    failedWakes,
+  };
 };
 
 /** The person's own among what waits for a thread. A run woken for any of them is theirs, not another agent's. */
@@ -168,6 +195,7 @@ export const unansweredRunsBefore = (
     recovered = byId.get(recovered)?.recoveryOfRunId ?? null;
   }
   for (const run of runsBefore(runs, runId)) {
+    if (isStoppedAtRest(run)) break;
     if (!hadAgent(run)) continue;
     if (run.status === "completed" || run.assistantMessageId !== null || isStopped(run)) {
       break;
@@ -178,21 +206,23 @@ export const unansweredRunsBefore = (
 };
 
 /**
- * Whether the thread's work was stopped on purpose and the person has not
- * been heard since: only other threads' messages have started runs after it.
+ * The run that says the thread's work was stopped on purpose, when the person has
+ * not been heard since: only other threads' messages have started runs after it.
+ * Who stopped it, the person or the thread above, is the store's to know (`whoStopped`).
  */
-export const isLastWordStop = (
+export const lastWordStop = (
   runs: ReadonlyArray<StudioRun>,
   runId: string,
   /** Runs that took a message of the person's, such as an answer. */
   runsHearingPerson: ReadonlySet<string | null>,
-): boolean => {
+): StudioRun | null => {
   for (const run of runsBefore(runs, runId)) {
+    if (isStoppedAtRest(run)) return run;
     if (!hadAgent(run)) continue;
-    if (isStopped(run)) return true;
-    if (run.origin !== "delegation" || runsHearingPerson.has(run.runId)) return false;
+    if (isStopped(run)) return run;
+    if (run.origin !== "delegation" || runsHearingPerson.has(run.runId)) return null;
   }
-  return false;
+  return null;
 };
 
 /**
@@ -239,8 +269,8 @@ export const nextReaderMode = (
   const queued = runs.find(({ status }) => status === "queued");
   if (queued !== undefined) return queued.target.options.permissionMode;
   const working = runs.findLast(({ status }) => !isTerminalRunStatus(status));
-  // Going on from an interruption starts with the least access.
-  if (working === undefined && readWakeHistory(runs).goesOnFrom !== null) return "supervised";
+  // As the wake itself does (`needsLeastAccess`).
+  if (working === undefined && readWakeHistory(runs).needsLeastAccess) return "supervised";
   const target =
     working === undefined
       ? wakeTargetOf(targets, runs)

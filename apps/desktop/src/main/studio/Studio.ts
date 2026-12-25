@@ -15,6 +15,7 @@ import { resolveStudioSettings } from "@zeke/shared/studioTitles";
 import { Context, Effect, Layer, Semaphore } from "effect";
 import type {
   StudioAnswer,
+  StudioBoardRun,
   StudioAnswerQuestionRequest,
   StudioAnswerQuestionResult,
   StudioCancelRunRequest,
@@ -46,9 +47,10 @@ import type {
   StudioSnapshot,
   StudioStartRunRequest,
   StudioUpdateDraftRequest,
-  StudioBoardRun,
   StudioListBoardRunsRequest,
   StudioStopBoardRunsResult,
+  StudioStopThreadRequest,
+  StudioStopThreadResult,
 } from "../../studioIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { Clipboard } from "../members/Members.ts";
@@ -87,6 +89,7 @@ import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { keepThreadSearchUpToDate } from "./studioThreadSearchBackfill.ts";
 import { refuseWritesOfReaders } from "./studioReaderDocuments.ts";
 import { makeStartThread } from "./studioStartThread.ts";
+import { makeStopThreads } from "./studioStopThreads.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
@@ -106,6 +109,7 @@ import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
+  buildPatchesInside,
   buildSingleChatSummary,
   formatStudioStoreError,
   isRecoveryStoreError,
@@ -240,9 +244,14 @@ export interface StudioService
   readonly startRun: (
     request: StudioStartRunRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  /** Ends one run and nothing else, such as a message still in the queue. */
   readonly cancelRun: (
     request: StudioCancelRunRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>>;
+  /** Stops a thread with everything inside it (`studioStopThreads.ts`). */
+  readonly stopThread: (
+    request: StudioStopThreadRequest,
+  ) => Effect.Effect<StudioAnswer<StudioStopThreadResult>>;
   readonly stopBoardRuns: (
     request: StudioListBoardRunsRequest,
   ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
@@ -292,6 +301,8 @@ export interface StudioService
 const chatDeleteKey = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
 /** An agent reading a thread waits no longer than this for GitHub. */
 const pullRequestReadTimeoutMillis = 5_000;
+/** An agent that is given a report waits no longer than this for Git. */
+const reportedFolderTimeoutMillis = 5_000;
 const studioStoppedNotice = "Studio stopped after repeated errors.";
 
 const makeStudio = Effect.gen(function* () {
@@ -515,8 +526,31 @@ const makeStudio = Effect.gen(function* () {
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
     isGitBusy,
+    folderOf: (scope, chatId) =>
+      chatWorktree.readContext(scope, chatId).pipe(
+        Effect.flatMap((ctx) =>
+          ctx?.chat.executionMode === "worktree" && ctx.chat.worktreePath !== null
+            ? chatWorktree.inspectWithContext(ctx).pipe(
+                Effect.map((found) =>
+                  found.ok && found.data.hasWorktree
+                    ? {
+                        branch: found.data.branch,
+                        uncommitted: found.data.couldNotCheck ? null : found.data.modifiedCount,
+                      }
+                    : undefined,
+                ),
+              )
+            : Effect.undefined,
+        ),
+        Effect.timeoutOrElse({
+          duration: reportedFolderTimeoutMillis,
+          orElse: () => Effect.succeed({ branch: null, uncommitted: null }),
+        }),
+      ),
     ...(config.mailboxDelays !== undefined ? { delays: config.mailboxDelays } : {}),
   });
+
+  const stopThreads = makeStopThreads({ store, dispatcher, mailbox, projection });
 
   const questions = makeStudioQuestions({
     store,
@@ -992,6 +1026,7 @@ const makeStudio = Effect.gen(function* () {
             ),
           ),
       }),
+      stopThread: stopThreads.stopThread,
     }),
   );
 
@@ -1168,6 +1203,16 @@ const makeStudio = Effect.gen(function* () {
       return yield* dispatcher.finishCancelledStartingRun(scope, step.chatId, step.runId);
     });
 
+  const stopThread: StudioService["stopThread"] = ({ chatId, seen, expectedScope }) =>
+    withActiveScope(expectedScope, (scope) =>
+      runStoreAnswer(
+        scope,
+        stopThreads
+          .stop(scope, chatId, "person", seen)
+          .pipe(Effect.map(({ stopped, stoppedInside }) => ({ stopped, stoppedInside }))),
+      ),
+    );
+
   const service: StudioService = {
     getSnapshot: scopeSyncMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -1301,11 +1346,13 @@ const makeStudio = Effect.gen(function* () {
             projection.clearHiddenDirty(scope, chatId);
             yield* projection.emitScopePatches(scope, [
               { kind: "chat_deleted", chatId, detachLibraryFiles: false },
+              ...(yield* buildPatchesInside(store, scope, chatId)),
               ...(yield* archivedCountPatches(store, scope)),
             ]);
             yield* questionFeed.changed(scope);
             // Its tree may have asked there whether to keep going, and asks elsewhere now.
             yield* talkFeed.changed(scope, []);
+            yield* mailbox.threadSettled(scope);
           }
           return updated;
         }),
@@ -1428,6 +1475,7 @@ const makeStudio = Effect.gen(function* () {
                 }
                 yield* questionFeed.changed(scope);
                 yield* mailbox.threadDeleted(scope, deleted.data.sentToIt);
+                yield* mailbox.lookForAll(scope);
                 return {
                   ok: true as const,
                   data: { deleted: true, trashedFolder, removedWorktree },
@@ -1608,6 +1656,8 @@ const makeStudio = Effect.gen(function* () {
 
     cancelRun,
 
+    stopThread,
+
     stopBoardRuns: ({ fileId, expectedScope }) =>
       Effect.gen(function* () {
         const listed = yield* fileOps.publicApi.listBoardRuns({
@@ -1615,17 +1665,27 @@ const makeStudio = Effect.gen(function* () {
           ...(expectedScope === undefined ? {} : { expectedScope }),
         });
         if (!listed.ok) return listed;
-        const stop = ({ runId }: StudioBoardRun) =>
-          cancelRun({ runId, ...(expectedScope === undefined ? {} : { expectedScope }) });
+        const guard = expectedScope === undefined ? {} : { expectedScope };
         const working = listed.data.filter(({ isActive }) => isActive);
+        // Each by the run that is listed: its chat may be at something else by now.
+        const stopListed = ({ chatId, runId }: StudioBoardRun) =>
+          stopThread({ chatId, seen: { runId, withInside: false }, ...guard });
         // Those that wait first: stopping one at work would let the next begin.
         const waiting = yield* Effect.forEach(
           working.filter(({ status }) => status === "queued"),
-          stop,
+          (run) =>
+            stopListed(run).pipe(
+              Effect.flatMap((answer): Effect.Effect<StudioAnswer<unknown>> =>
+                // Behind another task of its chat it is only taken back.
+                answer.ok && !answer.data.stopped
+                  ? cancelRun({ runId: run.runId, ...guard })
+                  : Effect.succeed(answer),
+              ),
+            ),
         );
         const others = yield* Effect.forEach(
           working.filter(({ status }) => status !== "queued"),
-          stop,
+          stopListed,
           { concurrency: "unbounded" },
         );
         const left = [...waiting, ...others].filter(({ ok }) => !ok).length;

@@ -68,6 +68,18 @@ export const nonTerminalApprovalSql = studioNonTerminalApprovalStatuses
   .map((s) => `'${s}'`)
   .join(", ");
 
+/**
+ * Approval `alias` still waits, for the person or for its run to go on. Not once that run has
+ * ended: its approvals are settled only after that (`finalizeRunInStore`).
+ */
+export const isOpenApprovalSql = (alias: string): string => `(
+  ${alias}.status IN (${nonTerminalApprovalSql})
+  AND EXISTS (
+    SELECT 1 FROM runs asking
+     WHERE asking.run_id = ${alias}.run_id AND asking.status IN (${nonTerminalRunSql})
+  )
+)`;
+
 export const nextSeq = (maxSeqStmt: StatementSync, key: string): number => {
   const row = maxSeqStmt.get(key);
   return typeof row?.max_seq === "number" ? row.max_seq + 1 : 0;

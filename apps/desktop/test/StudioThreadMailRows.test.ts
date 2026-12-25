@@ -161,9 +161,24 @@ const setUp = <E>(
     }).pipe(Effect.provide(harness.layer));
   });
 
-const asksPerson = { questionsForPerson: 1, hasPending: false, awaitsThread: false };
-const awaitsThread = { questionsForPerson: 0, hasPending: false, awaitsThread: true };
-const pending = { questionsForPerson: 0, hasPending: true, awaitsThread: false };
+const asksPerson = {
+  questionsForPerson: 1,
+  hasPending: false,
+  awaitsThread: false,
+  hasPausedMessage: false,
+};
+const awaitsThread = {
+  questionsForPerson: 0,
+  hasPending: false,
+  awaitsThread: true,
+  hasPausedMessage: false,
+};
+const pending = {
+  questionsForPerson: 0,
+  hasPending: true,
+  awaitsThread: false,
+  hasPausedMessage: false,
+};
 
 describe("the rows a change to the mailbox reaches", () => {
   it.live("saving, delivering and answering a question", () =>
@@ -262,7 +277,7 @@ describe("the rows a change to the mailbox reaches", () => {
     ),
   );
 
-  it.live("deleting the thread that asked does too", () =>
+  it.live("deleting the thread that asked does too, with a report of that instead", () =>
     setUp(({ studio, thread, run, ask, finish, mail }) =>
       Effect.gen(function* () {
         yield* thread("main");
@@ -273,7 +288,7 @@ describe("the rows a change to the mailbox reaches", () => {
         yield* finish(aRun);
         assert.deepStrictEqual((yield* mail)["main"], pending);
         assert.isTrue((yield* studio.deleteChat("a")).ok);
-        assert.deepStrictEqual(yield* mail, { main: undefined });
+        assert.deepStrictEqual(yield* mail, { main: pending });
       }),
     ),
   );

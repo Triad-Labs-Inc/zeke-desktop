@@ -74,6 +74,7 @@ export const StudioIpcChannel = {
   previewStudioHandoff: "studio:preview-handoff",
   startStudioRun: "studio:start-run",
   cancelStudioRun: "studio:cancel-run",
+  stopStudioThread: "studio:stop-thread",
   decideStudioApproval: "studio:decide-approval",
   recoverStudioRun: "studio:recover-run",
   continueStudioChatWithMail: "studio:continue-with-mail",
@@ -163,6 +164,7 @@ export const studioChannels = [
   StudioIpcChannel.previewStudioHandoff,
   StudioIpcChannel.startStudioRun,
   StudioIpcChannel.cancelStudioRun,
+  StudioIpcChannel.stopStudioThread,
   StudioIpcChannel.decideStudioApproval,
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.continueStudioChatWithMail,
@@ -307,6 +309,10 @@ export interface StudioThreadMail {
   readonly hasPending: boolean;
   /** It asked another thread something and has no answer yet. */
   readonly awaitsThread: boolean;
+  /** A message it sent waits for the person to say whether to keep going. */
+  readonly hasPausedMessage: boolean;
+  /** What is saved for it waits for the person, who stopped it. Missing otherwise. */
+  readonly isHeldByStop?: boolean;
 }
 
 export interface StudioChatSummary {
@@ -318,6 +324,11 @@ export interface StudioChatSummary {
   readonly lastRunStatus?: StudioRun["status"] | null;
   /** Missing when nothing in its mailbox waits. */
   readonly mail?: StudioThreadMail;
+  /**
+   * The nearest thread above it that is listed, when its own parent is settled and so
+   * is not: it still counts there. Missing otherwise.
+   */
+  readonly insideChatId?: string;
 }
 
 /** What the person did with a question. */
@@ -884,6 +895,28 @@ export interface StudioCancelRunRequest extends StudioExpectedScopeGuard {
   readonly runId: string;
 }
 
+export interface StudioStopThreadRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  /**
+   * The task the window showed as the person pressed Stop. Once the thread is past it, what came
+   * after is left alone. Missing for a Stop that is not aimed at a task: of the threads inside
+   * alone, or of all there is.
+   */
+  readonly seen?: {
+    readonly runId: string;
+    /** The button said that threads inside stop as well, so they do either way. */
+    readonly withInside: boolean;
+  };
+}
+
+/** What Stop stopped, so the window can say it. */
+export interface StudioStopThreadResult {
+  /** Whether the thread itself was at work, or waiting to be. */
+  readonly stopped: boolean;
+  /** How many threads inside it were, at any depth. */
+  readonly stoppedInside: number;
+}
+
 export interface StudioDecideApprovalRequest extends StudioExpectedScopeGuard {
   readonly runId: string;
   readonly approvalId: string;
@@ -1277,6 +1310,10 @@ export interface StudioZekeApi {
   readonly cancelStudioRun: (
     request: StudioCancelRunRequest,
   ) => Promise<StudioAnswer<{ readonly cancelled: boolean }>>;
+  /** Stops a thread with every thread inside it. */
+  readonly stopStudioThread: (
+    request: StudioStopThreadRequest,
+  ) => Promise<StudioAnswer<StudioStopThreadResult>>;
   readonly decideStudioApproval: (
     request: StudioDecideApprovalRequest,
   ) => Promise<StudioAnswer<StudioApproval>>;

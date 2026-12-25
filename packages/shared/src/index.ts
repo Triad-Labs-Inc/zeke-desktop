@@ -1529,6 +1529,7 @@ export {
   zekePassQuestionTool,
   zekeQuestionGuideTool,
   zekeStartThreadTool,
+  zekeStopThreadTool,
   type ZekeTool,
   zekeToolArgumentOptions,
   type ZekeToolDefinition,

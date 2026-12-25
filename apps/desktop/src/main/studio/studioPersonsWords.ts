@@ -1,4 +1,4 @@
-import type { StudioScope } from "@zeke/shared";
+import type { StudioScope, StudioThreadMessage } from "@zeke/shared";
 import { generatedUiAnswerWords } from "@zeke/shared/generatedUiAnswers";
 import { readStudioAnswer, type StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
@@ -112,15 +112,24 @@ const excerpt = (text: string): string => {
     : `${text.slice(0, askedForLength).trimEnd().toWellFormed()}…`;
 };
 
+interface Said extends StudioSentPayload {
+  readonly saidAt: string;
+}
+
 /** The whole answer beside its question: a "Yes" or a "No" says nothing without it. */
-const quoted = ({ question, answer }: StudioThreadQuestion): StudioSentPayload => ({
-  askedFor: excerpt(answer?.body ?? ""),
+const quoted = (
+  { question }: StudioThreadQuestion,
+  answer: Pick<StudioThreadMessage, "body" | "createdAt">,
+): Said => ({
+  askedFor: excerpt(answer.body),
+  saidAt: answer.createdAt,
   question: excerpt(question.body),
 });
 
 /**
- * The person's words behind `quote`, or `undefined` when there are none. An
- * answer too short to stand alone counts when the agent names its question.
+ * The person's words behind `quote`, the last time they said them, or `undefined`
+ * when there are none. An answer too short to stand alone counts when the agent
+ * names its question.
  */
 export const findPersonsWords = (
   store: Pick<
@@ -137,18 +146,24 @@ export const findPersonsWords = (
     const above = yield* store.listChatAncestors(scope, chatId);
     const threads = [chatId, ...above.map((chat) => chat.chatId)];
     const isLongEnough = countWords(words) >= studioTalkLimits.quotedWords;
+    if (questionId === undefined && !isLongEnough) return undefined;
+    const said: Array<Said> = [];
     for (const thread of threads) {
-      if (questionId === undefined && !isLongEnough) return undefined;
       for (const asked of yield* store.listThreadQuestions(scope, thread)) {
         const isNamed = asked.question.id === questionId;
         if (questionId !== undefined && !isNamed) continue;
-        if (answersIn(asked).some((each) => holds(each, words))) return quoted(asked);
+        if (asked.answer !== null && answersIn(asked).some((each) => holds(each, words))) {
+          said.push(quoted(asked, asked.answer));
+        }
       }
       if (questionId !== undefined) continue;
-      for (const text of yield* store.listTypedMessages(scope, thread)) {
+      // The newest first, so the first that holds the quote is the last time they said it.
+      for (const { text, at } of yield* store.listTypedMessages(scope, thread)) {
         const piece = holds(text, words) ? pieceOf(text, words) : undefined;
-        if (piece !== undefined) return { askedFor: excerpt(piece) };
+        if (piece === undefined) continue;
+        said.push({ askedFor: excerpt(piece), saidAt: at });
+        break;
       }
     }
-    return undefined;
+    return said.toSorted((one, other) => Date.parse(other.saidAt) - Date.parse(one.saidAt))[0];
   });

@@ -51,6 +51,7 @@ afterEach(cleanupTempDirs);
 
 const tool = zekeCurrentThreadTool.name;
 const startThread = () => Effect.die(new Error("unused"));
+const stopThread = startThread;
 const scope: StudioScope = { accountId: "account", workspaceId: "workspace" };
 
 /** A harness whose whole turn is `work`. */
@@ -270,6 +271,7 @@ describe("main's answers to the Zeke tools", () => {
       const call = makeStudioZekeTools({
         store,
         startThread,
+        stopThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,
@@ -286,6 +288,7 @@ describe("main's answers to the Zeke tools", () => {
       const closed = makeStudioZekeTools({
         store,
         startThread,
+        stopThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => false,
@@ -349,6 +352,7 @@ describe("main's answers to the Zeke tools", () => {
       const call = makeStudioZekeTools({
         store,
         startThread,
+        stopThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,

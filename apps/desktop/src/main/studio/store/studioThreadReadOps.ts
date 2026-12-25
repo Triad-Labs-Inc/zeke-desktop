@@ -8,6 +8,7 @@ import {
 import { Schema } from "effect";
 import type { DatabaseSync } from "node:sqlite";
 import {
+  isOpenApprovalSql,
   clampSqlLimit,
   readNullableTextColumn,
   readTextColumn,
@@ -243,9 +244,9 @@ export const makeThreadReadOps = (args: {
       ORDER BY q.created_at DESC, q.rowid DESC LIMIT 1`,
   );
   const selectApprovalStmt = db.prepare(
-    `SELECT kind FROM approvals
-      WHERE chat_id = ? AND status = 'pending'
-      ORDER BY requested_at DESC LIMIT 1`,
+    `SELECT a.kind FROM approvals a
+      WHERE a.chat_id = ? AND a.status = 'pending' AND ${isOpenApprovalSql("a")}
+      ORDER BY a.requested_at DESC LIMIT 1`,
   );
   const listDocumentsStmt = db.prepare(
     `SELECT file_id, display_name, updated_at, count(*) OVER () AS total

@@ -13,6 +13,9 @@ import {
   studioExpectedSchemaAt,
   studioMigrations,
 } from "../src/main/studio/store/studioMigrations.ts";
+import { makeReportOps } from "../src/main/studio/store/studioReportOps.ts";
+import { makeStopOps } from "../src/main/studio/store/studioStopOps.ts";
+import { makeReadThreads } from "../src/main/studio/store/studioThreadStates.ts";
 import { makeThreadMessageOps } from "../src/main/studio/store/studioThreadMessageOps.ts";
 import {
   makeThreadTalkOps,
@@ -172,7 +175,8 @@ describe("StudioStore schema v10: threads inside threads", () => {
           assert.strictEqual((yield* store.getChat(scopeA, "old"))?.draftText, "draft");
           assert.strictEqual((yield* store.listMessages(scopeA, "old"))[0]?.content, "Hello");
           // An old chat takes sub-threads like a new one.
-          yield* store.createChildChat(scopeA, { parentChatId: "old", spawnedByRunId: "r1" });
+          yield* startTestRun(store, scopeA, "old", "req-2", "Go on", { runId: "r2" });
+          yield* store.createChildChat(scopeA, { parentChatId: "old", spawnedByRunId: "r2" });
           assert.strictEqual(
             (yield* store.countThreadsInside(scopeA, ["old"])).get("old")?.total,
             1,
@@ -418,6 +422,13 @@ describe("StudioStore thread tree", () => {
             ["Which one?", "cancelled", null, "a"],
             // Its sender still shows what became of it.
             ["Goes with it", "cancelled", "main", "Main"],
+            // It was at work, and the thread above must not wait for that.
+            [
+              "[This thread has done nothing itself since its last report, and has nothing left to do.]",
+              "pending",
+              null,
+              "a",
+            ],
           ],
         );
         assert.deepStrictEqual(bodies(yield* store.listPendingThreadMessages(scopeA, "a1")), [
@@ -537,6 +548,15 @@ describe("StudioStore thread counts", () => {
         const [next] = (yield* store.listRuns(scopeA, "a1x")).filter((r) => r.status === "queued");
         yield* store.transitionRun(scopeA, { runId: next!.runId, to: "running" });
         yield* store.finishRun(scopeA, { runId: next!.runId, status: "completed" });
+        // Each thread is done once it read what the one inside it reported.
+        assert.deepStrictEqual(yield* inside(["main"]), [
+          ["main", counts({ total: 4, queued: 1, finished: 1, stopped: 1 })],
+        ]);
+        for (const chatId of ["a1", "a"]) {
+          yield* claimFor(store, chatId, `reads-${chatId}`);
+          yield* store.transitionRun(scopeA, { runId: `reads-${chatId}`, to: "running" });
+          yield* store.finishRun(scopeA, { runId: `reads-${chatId}`, status: "completed" });
+        }
         assert.deepStrictEqual(yield* inside(["main"]), [
           ["main", counts({ total: 4, finished: 3, stopped: 1 })],
         ]);
@@ -900,96 +920,6 @@ describe("StudioStore thread mailbox", () => {
         }),
       );
     }),
-  );
-
-  it.effect("saves a report with the run's end, or neither", () =>
-    withStudioStore(makeTempRoot(), (store) =>
-      Effect.gen(function* () {
-        yield* makeTree(store);
-        yield* runTo(store, "a1", "run-1", "running");
-        // The assistant message's id is taken, so the end cannot be saved.
-        const taken = yield* store.appendUserMessage(scopeA, { chatId: "a1", content: "x" });
-        yield* store
-          .finishRun(scopeA, {
-            runId: "run-1",
-            status: "completed",
-            assistantContent: "Done",
-            assistantMessageId: taken.messageId,
-            report: { body: "Done" },
-          })
-          .pipe(Effect.flip);
-        assert.strictEqual((yield* store.getRun(scopeA, "run-1"))?.status, "running");
-        assert.deepStrictEqual(yield* store.listPendingThreadMessages(scopeA, "a"), []);
-
-        const finished = yield* store.finishRun(scopeA, {
-          runId: "run-1",
-          status: "completed",
-          assistantContent: "Done",
-          report: { body: "Done", payload: { files: 2 } },
-          at: at(9),
-        });
-        assert.deepInclude(finished.report, {
-          kind: "report",
-          state: "pending",
-          fromChatId: "a1",
-          fromLabel: "a1",
-          fromRunId: "run-1",
-          toChatId: "a",
-          payload: { files: 2 },
-          createdAt: at(9),
-        });
-        assert.deepStrictEqual(yield* store.listPendingThreadMessages(scopeA, "a"), [
-          finished.report!,
-        ]);
-
-        // A thread that lost its parent while it worked has nobody to tell.
-        yield* runTo(store, "a1", "run-2", "running");
-        yield* store.deleteChat(scopeA, "a");
-        const alone = yield* store.finishRun(scopeA, {
-          runId: "run-2",
-          status: "completed",
-          report: { body: "Done" },
-        });
-        assert.strictEqual(alone.run.status, "completed");
-        assert.isNull(alone.report);
-      }),
-    ),
-  );
-
-  it.effect("ends a run whatever its report holds", () =>
-    withStudioStore(makeTempRoot(), (store) =>
-      Effect.gen(function* () {
-        yield* makeTree(store);
-        const reportOf = (runId: string, report: { body: string; payload?: unknown }) =>
-          Effect.gen(function* () {
-            yield* runTo(store, "a", runId, "running");
-            const finished = yield* store.finishRun(scopeA, {
-              runId,
-              status: "completed",
-              report,
-            });
-            assert.strictEqual(finished.run.status, "completed");
-            return finished.report!;
-          });
-        const long = yield* reportOf("long", { body: "x".repeat(200_000) });
-        assert.lengthOf(long.body, studioThreadMessageBodyMaxLength);
-        assert.match(
-          long.body,
-          /x\n\n\[Shortened by Zeke: 150\d{3} more characters were left out\.\]$/,
-        );
-        assert.match((yield* reportOf("blank", { body: "  \n" })).body, /without writing a report/);
-        const circular: Record<string, unknown> = {};
-        circular["self"] = circular;
-        for (const [runId, payload] of [
-          ["circular", circular],
-          ["huge", "x".repeat(studioThreadMessagePayloadMaxLength)],
-        ] as const) {
-          const report = yield* reportOf(runId, { body: "Done", payload });
-          assert.isNull(report.payload);
-          assert.match(report.body, /^\[Its details could not be saved with it\.\]\n\nDone$/);
-        }
-      }),
-    ),
   );
 
   it.effect("refuses blank and oversized messages, one to itself, and a wrong sender", () =>
@@ -1462,26 +1392,27 @@ type Setup = (store: StudioStoreService, questionId: string) => Effect.Effect<un
 const answerAsPerson = (store: StudioStoreService, questionId: string) =>
   store.answerQuestionAsPerson(scopeA, { questionId, body: "Yes" });
 
-const stopRuns = (store: StudioStoreService) =>
+const endStoppingRuns = (store: StudioStoreService, status: "cancelled" | "interrupted") =>
   Effect.gen(function* () {
-    for (const run of yield* store.listActiveRuns(scopeA)) {
-      const stop = { runId: run.runId, status: "cancelled", errorCode: "user_stop" } as const;
-      yield* store.finishRun(scopeA, stop);
+    for (const { runId } of yield* store.listActiveRuns(scopeA)) {
+      yield* store.finishRun(scopeA, { runId, status });
     }
   });
-
-const cancelTreeMail = (store: StudioStoreService) =>
-  store.cancelPendingThreadMessages(scopeA, { toChatIds: ["main", "a", "b", "a1", "a1x"] });
 
 const assertAnsweredInHistory = (store: StudioStoreService) =>
   Effect.gen(function* () {
     const history = yield* store.listThreadMessages(scopeA, "a");
     assert.deepStrictEqual(
-      history.map((m) => [m.kind, m.state, m.fromChatId, m.fromLabel, m.toChatId]),
-      [["question", "delivered", null, "a1", "a"]],
+      history
+        .filter((m) => m.toChatId === "a")
+        .map((m) => [m.kind, m.state, m.fromChatId, m.fromLabel, m.toChatId]),
+      [
+        ["question", "delivered", null, "a1", "a"],
+        // It was deleted before it finished.
+        ["report", "pending", null, "a1", "a"],
+      ],
     );
     assert.deepStrictEqual(yield* store.listOpenQuestionsForPerson(scopeA), []);
-    assert.deepStrictEqual(yield* store.listPendingThreadMessages(scopeA, "a"), []);
   });
 
 describe("StudioStore questions nobody else will answer", () => {
@@ -1553,14 +1484,13 @@ describe("StudioStore questions nobody else will answer", () => {
           ),
       };
       for (const [name, setUp] of Object.entries(setups)) {
-        for (const runsFirst of [true, false]) {
+        for (const end of ["cancelled", "interrupted"] as const) {
           yield* withStudioStore(makeTempRoot(), (store) =>
             Effect.gen(function* () {
               const question = yield* askParent(store);
               yield* setUp(store, question.id);
-              if (runsFirst) yield* stopRuns(store);
-              yield* cancelTreeMail(store);
-              if (!runsFirst) yield* stopRuns(store);
+              yield* store.stopThreads(scopeA, { chatId: "main", by: "person" });
+              yield* endStoppingRuns(store, end);
               const after = yield* store.getThreadMessage(scopeA, question.id);
               assert.strictEqual(after?.state, "cancelled", name);
               assert.deepStrictEqual(yield* store.listOpenQuestionsForPerson(scopeA), [], name);
@@ -1691,7 +1621,8 @@ describe("StudioStore questions nobody else will answer", () => {
           yield* store.transitionRun(scopeA, { runId, to: "cancelling" });
           const { run } = yield* store.finishRun(scopeA, { runId, status, errorCode });
           const isStopped = status !== "completed";
-          assert.strictEqual(run.status, status);
+          // Not `interrupted`, which would ask the person to go on with it.
+          assert.strictEqual(run.status, isStopped ? "cancelled" : "completed");
           assert.strictEqual(run.errorCode, isStopped ? "user_stop" : null);
           assert.lengthOf(
             yield* store.listOpenQuestionsForPerson(scopeA, { chatId }),
@@ -1965,7 +1896,7 @@ describe("StudioStore questions nobody else will answer", () => {
               forPerson.map((m) => m.fromChatId),
               ["asker-reading", "asker-read", "asker-stopped", "answered"],
             );
-            assert.strictEqual((yield* store.getRun(scopeA, "stopping"))?.status, "interrupted");
+            assert.strictEqual((yield* store.getRun(scopeA, "stopping"))?.status, "cancelled");
           }),
         );
       }
@@ -1988,9 +1919,26 @@ describe("StudioStore thread query plans", () => {
     makeThreadMessageOps({ ...deps, talks });
     makeThreadTalkOps({ ...deps, rules: talks, addThreadMessageInTx: unused, askAgainFor: unused });
     const { placeInTx } = makeThreadTreeWrites(deps);
+    const readThreads = makeReadThreads(deps);
+    makeReportOps({ ...deps, readThreads, addReportInTx: unused, noteAwaitedInTx: unused });
+    makeStopOps({
+      ...deps,
+      readThreads,
+      getChat: unused,
+      cancelToChatsInTx: unused,
+      noteWorkStoppedInTx: unused,
+      recordStoppedRunInTx: unused,
+      isHeldBackInTx: unused,
+      forgetAwaitedInTx: unused,
+      holdReportBackInTx: unused,
+      saveDueReportsInTx: unused,
+    });
     makeThreadOps({
       ...deps,
+      readThreads,
+      noteToldInTx: unused,
       placeInTx,
+      saveDueReportsInTx: unused,
       getChat: unused,
       isActiveProject: unused,
       insertChatInTx: unused,

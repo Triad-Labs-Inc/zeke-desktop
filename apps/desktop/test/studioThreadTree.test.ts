@@ -98,6 +98,17 @@ describe("growStudioThreadForest", () => {
     expect(forest.places.get("below")).toEqual({ mainId: "main", rowId: "kept" });
   });
 
+  it("counts one whose parent is settled where Main says, which the list can't tell", () => {
+    const forest = grow(
+      { id: "main", ...completed },
+      { id: "outer", parent: "main", ...completed },
+      { id: "at-work", parent: "settled", root: "main", insideChatId: "outer", ...running },
+    );
+    expect(idsOf(nodeOf(forest, "outer").children)).toEqual(["at-work"]);
+    expect(isStudioThreadDone(nodeOf(forest, "outer"))).toBe(false);
+    expect(nodeOf(forest, "main").inside).toMatchObject({ total: 2, open: 1, finished: 0 });
+  });
+
   it.each([
     ["itself", [{ id: "a", parent: "a" }]],
     [
@@ -334,7 +345,12 @@ describe("what a row says", () => {
           parent: "sub",
           root: "main",
           ...completed,
-          mail: { questionsForPerson: 0, hasPending: true, awaitsThread: false },
+          mail: {
+            questionsForPerson: 0,
+            hasPending: true,
+            awaitsThread: false,
+            hasPausedMessage: false,
+          },
         }),
       ],
       undefined,
@@ -385,8 +401,8 @@ describe("what a row says", () => {
     expect(wordsOf(queued, "main", "main")).toBe("Waiting for 1 thread");
     // Something on its way to it, or a question to its parent, keeps a thread open too.
     for (const mail of [
-      { questionsForPerson: 0, hasPending: true, awaitsThread: false },
-      { questionsForPerson: 0, hasPending: false, awaitsThread: true },
+      { questionsForPerson: 0, hasPending: true, awaitsThread: false, hasPausedMessage: false },
+      { questionsForPerson: 0, hasPending: false, awaitsThread: true, hasPausedMessage: false },
     ]) {
       expect(isStudioThreadDone(nodeOf(withDeep({ ...completed, mail }), "sub"))).toBe(false);
     }

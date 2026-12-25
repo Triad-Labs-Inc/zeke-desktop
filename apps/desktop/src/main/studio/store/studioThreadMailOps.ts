@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { StudioThreadMail } from "../../../studioIpc.ts";
 import { readNullableTextColumn, readTextColumn, type SqlRow } from "./studioRows.ts";
 import { isOpenQuestionSql, waitsForRunSql } from "./studioThreadMessageOps.ts";
+import { holdsUpSenderSql, isHeldByStopSql } from "./studioThreadTalkOps.ts";
 
 /**
  * What the mailbox (`studioThreadMessageOps.ts`) says about each thread, for
@@ -45,6 +46,15 @@ const noteChangesSql = `
   CREATE TEMP TRIGGER note_thread_mail_removed
     AFTER DELETE ON main.thread_messages BEGIN ${noteSql(oldIds)} END;
 
+  -- What waits for a thread waits for the person once they stop it, and no longer when they go on.
+  CREATE TEMP TRIGGER note_thread_stopped
+    AFTER INSERT ON main.thread_wakes WHEN NEW.is_tree_stopped <> 0
+    BEGIN ${noteSql("SELECT NEW.chat_id AS chat_id")} END;
+  CREATE TEMP TRIGGER note_thread_stop_changed
+    AFTER UPDATE OF is_tree_stopped ON main.thread_wakes
+    WHEN NEW.is_tree_stopped <> OLD.is_tree_stopped
+    BEGIN ${noteSql("SELECT NEW.chat_id AS chat_id")} END;
+
   CREATE TEMP TABLE thread_question_changes (
     question_id TEXT PRIMARY KEY, asked_by TEXT
   ) WITHOUT ROWID;
@@ -82,22 +92,29 @@ export interface ChangedQuestion {
   readonly askedBy: string | null;
 }
 
-/** Both halves use a partial index: what is pending, and the questions threads asked. */
+/** Each part uses a partial index: what is pending, what is paused, and the questions threads asked. */
 const mailSql = (only: "one" | "all"): string => {
   const of = (column: string) => (only === "one" ? `AND ${column} = ?1` : "");
   return `
     SELECT chat_id, SUM(for_person) AS questions_for_person,
-           MAX(is_pending) AS has_pending, MAX(awaits_thread) AS awaits_thread
+           MAX(is_pending) AS has_pending, MAX(awaits_thread) AS awaits_thread,
+           MAX(is_paused) AS has_paused,
+           MAX(is_pending) AND ${isHeldByStopSql("mail.chat_id")} AS is_held_by_stop
       FROM (
-        SELECT to_chat_id AS chat_id, 0 AS for_person, 1 AS is_pending, 0 AS awaits_thread
+        SELECT to_chat_id AS chat_id, 0 AS for_person, 1 AS is_pending, 0 AS awaits_thread,
+               0 AS is_paused
           FROM thread_messages
          WHERE ${waitsForRunSql} AND to_chat_id IS NOT NULL ${of("to_chat_id")}
         UNION ALL
-        SELECT q.from_chat_id, q.to_chat_id IS NULL, 0, q.to_chat_id IS NOT NULL
+        SELECT p.from_chat_id, 0, 0, 0, 1
+          FROM thread_messages p
+         WHERE ${holdsUpSenderSql("p")} AND p.from_chat_id IS NOT NULL ${of("p.from_chat_id")}
+        UNION ALL
+        SELECT q.from_chat_id, q.to_chat_id IS NULL, 0, q.to_chat_id IS NOT NULL, 0
           FROM thread_messages q
          WHERE q.kind = 'question' AND q.from_chat_id IS NOT NULL ${of("q.from_chat_id")}
            AND ${isOpenQuestionSql("q")}
-      )
+      ) mail
      GROUP BY chat_id`;
 };
 
@@ -105,6 +122,8 @@ const decodeMail = (row: SqlRow): StudioThreadMail => ({
   questionsForPerson: Number(row.questions_for_person),
   hasPending: row.has_pending === 1,
   awaitsThread: row.awaits_thread === 1,
+  hasPausedMessage: row.has_paused === 1,
+  ...(row.is_held_by_stop === 1 ? { isHeldByStop: true } : {}),
 });
 
 export const makeThreadMailOps = (args: {

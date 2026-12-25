@@ -189,8 +189,38 @@
 - **Messages between threads are delivered at most once**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)):
   once an agent may have read one it is never sent again, even if the app can't tell that it arrived.
-  A report is saved in the transaction that ends its run, and shortened rather than refused, so it
-  can never keep a run from ending.
+  A report is shortened rather than refused, so it can never keep a run from ending.
+- **One rule says when a thread's work is over**
+  ([studioThreadProgress.ts](../../packages/shared/src/studioThreadProgress.ts)), for the store's
+  counts, the window's rows, "done" and reports alike: never work it out from a run's status
+  elsewhere. An interrupted thread, also one its account's limit cut off, is not over.
+- **Nobody decides to send a report**
+  ([studioReportOps.ts](../../apps/desktop/src/main/studio/store/studioReportOps.ts)): whatever may
+  end a thread's work saves the ones that are due in its own transaction, and a run is reported once.
+  So a new way to end or remove work must look for due reports too, or a parent waits forever.
+  Work can also be over without a run: a message is taken back or refused as it is delivered, or the
+  thread is put away. A parent once told that it waits for a thread hears of any such end, for that
+  is noted on what the thread reported (`noteAwaitedInTx`). So whatever gives an agent the status of
+  a thread, a tool's answer too, must say whom it tells (`describeThreads`), and one that was told
+  nothing is not woken for nothing.
+- **Stop closes a whole tree in one transaction before it ends any run**
+  ([studioStopOps.ts](../../apps/desktop/src/main/studio/store/studioStopOps.ts)). From then on its
+  runs can end only as stopped, start no thread and send nothing, so nothing slips past while they
+  end. A new kind of waiting must be closed there as well. Only Stop itself cancels what waits for a
+  thread: what comes while its runs still end is new work, often from the agent that stopped it.
+  A run at work may still complete then, and counts as done; or turn out never to have had its agent,
+  and only its end can tell. So Stop saves a run of its own only where none will say it was stopped,
+  and `finishRun` makes up for one that had begun and leaves no trace.
+- **Who stopped a thread, and when, decides what it may take up again**
+  ([studioMailFormat.ts](../../apps/desktop/src/main/studio/studioMailFormat.ts)): what an agent
+  stopped, that agent may ask for again; what the person stopped, only with words of theirs from after
+  the Stop. So a quote is saved with the time it was said, and a run being stopped has its
+  `finished_at` from the moment of the Stop.
+- **A message that waits for "Keep going?" keeps its sender open**, or that would report "finished"
+  with its last words undelivered. So whatever ends that wait must look for the sender's report,
+  which may be in another tree (`tellSenders` in
+  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), and the sender must be
+  among the threads that ask.
 - **A question with no receiving thread is for the person**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)),
   and no agent can answer it. An open question never waits on a thread that will not answer: it
@@ -241,6 +271,9 @@
   thread and what is under it, so a tree's Stop holds until they write in that thread or one above
   it; between separate threads, only in that very one (or in either of a stopped pair). Letting
   others go on never lifts it.
+  A thread whose work the person stopped keeps by the same rule: reports from inside it wait there
+  for them, while more work may still start it, and one its parent's agent stopped wakes as usual.
+  A thread started under a stopped one is as stopped as that, so its brief waits for them too.
 - **A quote of the person proves their words, not their permission**
   ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)). Text Zeke puts
   in the message box counts as theirs, so it must mark anyone else's words with `>`.
@@ -279,10 +312,11 @@
   ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
   agent or version is listed only once its real CLI held against them. A sub-thread on another harness
-  than its parent's runs without that setup too (`withoutOwnSetup`), or its parent could do through it
-  what it must ask for itself. Both go without the person's own setup as well: a plugin or MCP server
-  acts by merely starting, before anything is asked. Only sign-ins, models and providers stay, so an
-  agent whose CLI has no switch for the rest is shown a config folder made for the run
+  than any thread above it runs without that setup too (`withoutOwnSetup`), or that one could do
+  through it what it must ask for itself. Each run asks anew, since the person can switch either.
+  Both go without the person's own setup as well: a plugin or MCP server acts by merely starting,
+  before anything is asked. Only sign-ins, models and providers stay, so an agent whose CLI has no
+  switch for the rest is shown a config folder made for the run
   ([opencodeOwnSetup.ts](../../apps/desktop/src/runner/adapters/opencodeOwnSetup.ts)). A new minor
   version can load things in a new way that no old switch stops, as OpenCode's did.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,

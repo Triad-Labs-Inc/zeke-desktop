@@ -1,4 +1,9 @@
-import type { StudioRunStatus, StudioThreadMessage, StudioThreadMessageKind } from "@zeke/shared";
+import type {
+  StudioRunStatus,
+  StudioThreadMessage,
+  StudioThreadMessageKind,
+  StudioThreadMessageStateReason,
+} from "@zeke/shared";
 import {
   shortenStudioThreadReport,
   studioThreadMessageBodyMaxLength,
@@ -45,9 +50,12 @@ import {
  *
  * - What it took and its agent never got (`runs.started_at` is empty) is
  *   `pending` again, or `cancelled` when somebody stopped the run on purpose
- *   (`user_stop`). Once it started, the agent may have read them, so they are
- *   never sent a second time.
- * - A run stopped on purpose takes back the questions it asked.
+ *   (`user_stop`), but for reports, which wait for the thread's next run
+ *   (`keptReason`). Once it started, the agent may have read them, so they
+ *   are never sent a second time.
+ * - A run stopped on purpose takes back the questions it asked. Stop takes back
+ *   whatever its thread asked, so when the run had begun, and its agent never got the answers
+ *   it held, their questions go too.
  *
  * A question is open until it is answered, or cancelled: with the thread that
  * asked it, by its id, or once the person goes on in that thread instead
@@ -88,13 +96,14 @@ export interface AddThreadMessageInput {
   readonly createdAt?: string;
 }
 
-/** A thread's report as its run ends. */
+/** What a sub-thread tells its parent as its work ends (`studioReportOps.ts`). */
 export interface ThreadReportInput extends Pick<
   AddThreadMessageInput,
   "body" | "payload" | "createdAt"
 > {
   readonly fromChatId: string;
-  readonly fromRunId: string;
+  /** The last run of the work; `null` when the thread never had one. */
+  readonly fromRunId: string | null;
   readonly toChatId: string;
 }
 
@@ -139,7 +148,12 @@ export interface ClaimThreadMessagesLimit {
 }
 
 export type CancelThreadMessagesFilter =
-  { readonly toChatIds: ReadonlyArray<string> } | { readonly ids: ReadonlyArray<string> };
+  | {
+      readonly toChatIds: ReadonlyArray<string>;
+      /** The person stopped their work, so no report starts them until they go on. */
+      readonly byPerson?: boolean;
+    }
+  | { readonly ids: ReadonlyArray<string> };
 
 export interface ListThreadMessagesOptions {
   /** How many of the newest to read; 500 unless given, 1,000 at most. */
@@ -187,6 +201,12 @@ export const keepsPicturesSql = (alias: string): string => `(
 )`;
 
 /**
+ * The reason on a report whose reader was stopped before it read this. The thread's next
+ * run takes it like any other message, but it starts none, and nothing waits for it.
+ */
+const keptReason = "reader_stopped" satisfies StudioThreadMessageStateReason;
+
+/**
  * Whether question `alias` was asked before the message the person wrote for run
  * `runId`, so that run passes it over. By `seq`: what they wrote before the thread
  * asked says nothing about the question.
@@ -232,8 +252,11 @@ const settleSql = (which: "one" | "all") => {
       UPDATE thread_messages AS m
          SET state = CASE
                WHEN m.kind = 'question' AND NOT ${isOpenQuestionSql("m")} THEN 'delivered'
-               WHEN m.kind <> 'question' AND ${wasStopped} THEN 'cancelled'
+               WHEN m.kind NOT IN ('question', 'report') AND ${wasStopped} THEN 'cancelled'
                ELSE 'pending' END,
+             state_reason = CASE
+               WHEN m.kind = 'report' AND ${wasStopped} THEN '${keptReason}'
+               ELSE m.state_reason END,
              to_chat_id = CASE
                WHEN ${isOpenQuestionSql("m")} AND ${wasStopped} THEN NULL
                ELSE m.to_chat_id END,
@@ -274,6 +297,12 @@ const byAge = (left: SqlRow, right: SqlRow): number =>
     : String(left.created_at) > String(right.created_at)
       ? 1
       : Number(left.position) - Number(right.position);
+
+/** The questions that the cancelled answers among these were for. */
+const questionIdsOf = (rows: ReadonlyArray<SqlRow>) =>
+  rows
+    .filter((row) => row.kind === "answer" && row.state === "cancelled")
+    .map((row) => row.in_reply_to);
 
 const invalidMessage = (field: string, reason: string): StudioInvalidInputError =>
   new StudioInvalidInputError({ entity: "thread_message", field, reason });
@@ -341,6 +370,11 @@ export const makeThreadMessageOps = (args: {
         SET state = 'delivered', delivered_run_id = ?, delivered_at = ?
       WHERE state = 'pending' AND id IN (SELECT value FROM json_each(?))`,
   );
+  // `state` is set too, so the thread's row hears of it (`studioThreadMailOps.ts`).
+  const readKeptReportsStmt = db.prepare(
+    `UPDATE thread_messages SET state = 'pending', state_reason = NULL
+      WHERE to_chat_id = ? AND state = 'pending' AND state_reason = '${keptReason}'`,
+  );
   const listPendingSizesStmt = db.prepare(
     `SELECT id, kind, length(body) AS size, sent_reach FROM thread_messages
       WHERE to_chat_id = ? AND ${waitsForRunSql} ${oldestFirst}`,
@@ -386,6 +420,10 @@ export const makeThreadMessageOps = (args: {
       WHERE q.id IN (SELECT value FROM json_each(?))
         AND ${isOpenQuestionSql("q")}
       ${withPosition}`,
+  );
+  const closeUnansweredStmt = db.prepare(
+    `UPDATE thread_messages AS q SET state = 'cancelled', delivered_run_id = ${closedAfterRunSql("q")}
+      WHERE q.id IN (SELECT value FROM json_each(?)) AND ${isOpenQuestionSql("q")}`,
   );
   const closePassedQuestionsStmt = db.prepare(
     `UPDATE thread_messages AS q SET state = 'cancelled', passed_by_run_id = ?1
@@ -443,12 +481,15 @@ export const makeThreadMessageOps = (args: {
       ${withPosition}`,
   );
   // A thread among the stopped ones takes its question with it; any other still wants an answer.
+  // What was paused waits for nobody's word any more, so it keeps no reason.
   const cancelToChatsStmt = db.prepare(
     `UPDATE thread_messages AS m
         SET state = CASE
               WHEN m.kind = 'question'
                 AND m.from_chat_id NOT IN (SELECT value FROM json_each(?1)) THEN 'pending'
+              WHEN m.kind = 'report' THEN 'pending'
               ELSE 'cancelled' END,
+            state_reason = CASE WHEN m.kind = 'report' THEN '${keptReason}' END,
             to_chat_id = CASE
               WHEN m.kind = 'question'
                 AND m.from_chat_id NOT IN (SELECT value FROM json_each(?1)) THEN NULL
@@ -458,10 +499,11 @@ export const makeThreadMessageOps = (args: {
                 AND m.from_chat_id IN (SELECT value FROM json_each(?1))
                 THEN ${closedAfterRunSql("m")} END
       WHERE m.state = 'pending' AND m.to_chat_id IN (SELECT value FROM json_each(?1))
+        AND m.state_reason IS NOT '${keptReason}'
       ${withPosition}`,
   );
   const cancelIdsStmt = db.prepare(
-    `UPDATE thread_messages AS m SET state = 'cancelled'
+    `UPDATE thread_messages AS m SET state = 'cancelled', state_reason = NULL
       WHERE m.id IN (SELECT value FROM json_each(?)) AND m.kind <> 'question'
         AND m.state = 'pending'
       ${withPosition}`,
@@ -607,8 +649,19 @@ export const makeThreadMessageOps = (args: {
     if (input.fromChatId !== null && input.fromChatId === input.toChatId) {
       throw invalidMessage("toChatId", "same_thread");
     }
-    if (fromRunId !== null && requireRun(fromRunId).chatId !== input.fromChatId) {
-      throw new StudioNotFoundError({ entity: "run", id: fromRunId });
+    const run = fromRunId === null ? null : requireRun(fromRunId);
+    if (run !== null && run.chatId !== input.fromChatId) {
+      throw new StudioNotFoundError({ entity: "run", id: fromRunId ?? "" });
+    }
+    // Its last words would wake a thread that Stop has already gone past.
+    if (run?.status === "cancelling" && input.kind !== "report") {
+      throw new StudioInvalidTransitionError({
+        entity: "run",
+        id: fromRunId ?? "",
+        from: run.status,
+        to: "sending",
+        reason: "run_stopping",
+      });
     }
   };
 
@@ -684,17 +737,18 @@ export const makeThreadMessageOps = (args: {
 
   /** The questions these cancelled answers were for, which the person is asked again. */
   const askAgainFor = (rows: ReadonlyArray<SqlRow>): ReadonlyArray<SqlRow> => {
-    const questionIds = rows
-      .filter((row) => row.kind === "answer" && row.state === "cancelled")
-      .map((row) => row.in_reply_to);
+    const questionIds = questionIdsOf(rows);
     return questionIds.length === 0 ? [] : askPersonAgainStmt.all(JSON.stringify(questionIds));
   };
 
   const settleWith = (
     statements: ReturnType<typeof prepareSettle>,
+    /** The run was at work for all anybody knew, also when it was stopped. */
+    hadBegun: boolean,
     ...params: ReadonlyArray<string>
   ): SettledRunMessages => {
     const unread = statements.returnUnread.all(...params);
+    if (hadBegun) closeUnansweredStmt.run(JSON.stringify(questionIdsOf(unread)));
     const again = askAgainFor(unread);
     const read = statements.askPersonWhatWasRead.all(...params);
     // Asked by a run that was stopped too, so what the first steps did with it is out of date.
@@ -736,7 +790,7 @@ export const makeThreadMessageOps = (args: {
     const isForgotten = neverReachedAgent && Number(forgetStartStmt.run(runId).changes) > 0;
     if (isForgotten) talks.noteRunForgottenInTx(runId);
     const reopened = isForgotten ? reopenPassedInTx(runId) : [];
-    const settled = settleWith(settleOneStmts, runId);
+    const settled = settleWith(settleOneStmts, isForgotten, runId);
     return {
       ...settled,
       questionsForPerson: [
@@ -814,9 +868,12 @@ export const makeThreadMessageOps = (args: {
       askPersonInsteadInTx: (questionId: string): void => {
         askPersonAgainStmt.all(JSON.stringify([questionId]));
       },
+      /** `cancelPendingThreadMessages` for stopped threads. */
+      cancelToChatsInTx: (chatIds: ReadonlyArray<string>): ReadonlyArray<StudioThreadMessage> =>
+        decodeByAge(cancelToChatsInTx(chatIds)),
       settleRunInTx,
       /** The same for every run that has ended, when the app starts. */
-      settleEndedRunsInTx: (): SettledRunMessages => settleWith(settleAllStmts),
+      settleEndedRunsInTx: (): SettledRunMessages => settleWith(settleAllStmts, false),
       /** The person's run is at work: what its thread had asked before is passed over. */
       closePassedQuestionsInTx: (runId: string): void => {
         closePassedQuestionsStmt.run(runId);
@@ -837,7 +894,13 @@ export const makeThreadMessageOps = (args: {
     ops: {
       addThreadMessage: (input: AddThreadMessageInput): StudioThreadMessage =>
         runOp("add_thread_message", () =>
-          inStudioTransaction(db, () => addThreadMessageInTx(input)),
+          inStudioTransaction(db, () => {
+            const { fromChatId: from, toChatId: to } = input;
+            if (input.kind === "message" && from !== null && to !== null) {
+              talks.noteAwaitedInTx({ from, to });
+            }
+            return addThreadMessageInTx(input);
+          }),
         ),
 
       getThreadMessage: (id: string): StudioThreadMessage | undefined =>
@@ -891,6 +954,7 @@ export const makeThreadMessageOps = (args: {
                 reason: "run_not_queued",
               });
             }
+            readKeptReportsStmt.run(run.chatId);
             const held = listTakenByRunStmt.all(runId).map(decode);
             const ids = pendingWithin(run.chatId, runId, held, limit);
             claimStmt.run(runId, storedInstant(at), JSON.stringify(ids));
@@ -900,7 +964,7 @@ export const makeThreadMessageOps = (args: {
 
       /**
        * Cancels what is still pending for threads that are stopped
-       * (`toChatIds`), with every question they asked that has no answer they
+       * (`toChatIds`), but for reports, which their next run reads, with every question they asked that has no answer they
        * read, or messages by their `ids`; other messages that were read stay.
        * By id, also a question somebody has read but nobody answered. A
        * question from a thread that is not stopped too goes to the person
@@ -911,11 +975,11 @@ export const makeThreadMessageOps = (args: {
         filter: CancelThreadMessagesFilter,
       ): ReadonlyArray<StudioThreadMessage> =>
         runOp("cancel_pending_thread_messages", () =>
-          inStudioTransaction(db, () =>
-            decodeByAge(
-              "ids" in filter ? cancelIdsInTx(filter.ids) : cancelToChatsInTx(filter.toChatIds),
-            ),
-          ),
+          inStudioTransaction(db, () => {
+            if ("ids" in filter) return decodeByAge(cancelIdsInTx(filter.ids));
+            if (filter.byPerson === true) talks.noteWorkStoppedInTx(filter.toChatIds);
+            return decodeByAge(cancelToChatsInTx(filter.toChatIds));
+          }),
         ),
 
       /** The thread that was asked passes an open question on to the person. */

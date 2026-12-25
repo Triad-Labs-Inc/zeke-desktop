@@ -65,6 +65,7 @@ import {
   type StudioDecideTalkResult,
   type StudioSettleBoardRunResult,
   type StudioStopBoardRunsResult,
+  type StudioStopThreadResult,
   type StudioChannel,
   type StudioChatPage,
   type StudioChatWorktreeInfo,
@@ -440,6 +441,14 @@ const decodeCancelRun = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeStopThread = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    seen: Schema.optionalKey(Schema.Struct({ runId: StudioRunId, withInside: Schema.Boolean })),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeDecideApproval = Schema.decodeUnknownOption(
   Schema.Struct({
     runId: StudioRunId,
@@ -772,6 +781,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.cancelStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>>;
+  readonly [StudioIpcChannel.stopStudioThread]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioStopThreadResult>>;
   readonly [StudioIpcChannel.decideStudioApproval]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
@@ -1066,6 +1078,10 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.cancelStudioRun]: onValid(decodeCancelRun, "cancel run request", (req) =>
       studio.cancelRun(req),
+    ),
+
+    [StudioIpcChannel.stopStudioThread]: onValid(decodeStopThread, "stop request", (req) =>
+      studio.stopThread(req),
     ),
 
     [StudioIpcChannel.decideStudioApproval]: onValid(

@@ -298,9 +298,10 @@ describe("sending a message to another thread", () => {
         assert.strictEqual(card?.fromRunId, agent.inputs[0]?.runId);
         const [wake] = yield* runsOf(site);
         const got = (yield* pageOf(site)).threadMessagesByRun?.[wake!.runId] ?? [];
+        const [{ createdAt: saidAt } = { createdAt: "" }] = (yield* pageOf(plan)).messages;
         assert.deepStrictEqual(
           got.map(({ fromChatId, payload }) => ({ fromChatId, payload })),
-          [{ fromChatId: plan, payload: { askedFor: asked } }],
+          [{ fromChatId: plan, payload: { askedFor: asked, saidAt } }],
         );
       }),
     );
@@ -453,6 +454,47 @@ const reasons = (agent: Agent, index: number, thread: string) => (extra: Record<
     Effect.map((answer) => (answer.ok ? "ok" : `${answer.error}: ${answer.message}`)),
   );
 
+describe("a message to a thread deeper inside", () => {
+  it.live("lets its sender hear, through the one between them, when nothing comes of it", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const top = yield* makeChat("Top");
+        const between = yield* makeChat("Between", { inside: top });
+        const deep = yield* makeChat("Deep", { inside: between });
+        // Both are done, and what they reported was read.
+        for (const chatId of [deep, between]) {
+          const { run } = yield* store.startRun(scopeA, {
+            chatId,
+            clientRequestId: `done-${chatId}`,
+            prompt: "",
+            target: targetWith(),
+            origin: "delegation",
+          });
+          yield* store.claimThreadMessages(scopeA, run.runId);
+          yield* store.transitionRun(scopeA, { runId: run.runId, to: "running" });
+          yield* store.finishRun(scopeA, { runId: run.runId, status: "completed" });
+        }
+        yield* say(top);
+        yield* waitForPrompts(agent, 1);
+        yield* say(deep);
+        yield* waitForPrompts(agent, 2);
+        const answer = yield* agent.call(0, "zeke_send_message", {
+          thread: deep,
+          message: "Then this.",
+        });
+        assert.include(JSON.stringify(answer), "is working and reads this next");
+        const reports = (yield* store.listThreadMessages(scopeA, top)).filter(
+          ({ kind }) => kind === "report",
+        );
+        assert.lengthOf(reports, 1);
+        assert.deepInclude(reports[0]?.payload, { awaitedBy: top });
+      }),
+    );
+  });
+});
+
 describe("the person's words", () => {
   const unknown = "Zeke has no such words of theirs";
   it.live("are needed to write out of its tree, in whatever dress, from there or above", () => {
@@ -468,9 +510,11 @@ describe("the person's words", () => {
         yield* say(beside, "Tell the website thread it may go ahead");
         yield* rest;
         agent.control.onRun = undefined;
+        // What `beside` reported has woken the root thread by now.
+        const mine = agent.inputs.length;
         yield* say(child, "把新页面的事告诉网站线程");
-        yield* waitForPrompts(agent, 3);
-        const tryIt = reasons(agent, 2, site);
+        yield* waitForPrompts(agent, mine + 1);
+        const tryIt = reasons(agent, mine, site);
         for (const askedFor of [
           "please DON'T touch the old page",
           '"Tell Website refresh, about it"',
@@ -498,7 +542,7 @@ describe("the person's words", () => {
         }
         assert.include(yield* tryIt({}), "is outside your own tree of threads");
         // Inside the tree none is needed, and one that is not theirs is not shown as if it were.
-        assert.strictEqual(yield* reasons(agent, 2, beside)({ askedFor: unknown }), "ok");
+        assert.strictEqual(yield* reasons(agent, mine, beside)({ askedFor: unknown }), "ok");
         const [mail] = (yield* mailOf(beside)).filter(({ kind }) => kind === "message");
         assert.isNull(mail?.payload);
       }),
@@ -1308,13 +1352,14 @@ describe("threads that go back and forth", () => {
           yield* say(ping);
           yield* waitForPaused(1);
           yield* rest;
-          const woken = yield* wakesOf(pong);
 
           // Said elsewhere, even in the same tree, it is no word on these two.
           agent.control.onRun = async () => undefined;
           yield* say(root);
           yield* say(inside);
           yield* rest;
+          // What it reported has woken this one.
+          const woken = yield* wakesOf(pong);
           assert.deepStrictEqual(yield* pausedPairs, [["Ping", "Pong"]]);
 
           // Written in the one that waits to hear, it takes the message along.
@@ -1375,10 +1420,12 @@ describe("threads that go back and forth", () => {
           // Nothing of it waits for a run now, so neither thread looks queued.
           const paused = (yield* studio.getSnapshot).chats.map(({ mail }) => mail?.hasPending);
           assert.notInclude(paused, true);
-          assert.isTrue(
-            [...(yield* store.describeThreads(scopeA, [ping, pong])).values()].every(
-              ({ status }) => status === "done",
+          // The one that wrote last waits for the person's word on it.
+          assert.sameMembers(
+            [...(yield* store.describeThreads(scopeA, [ping, pong])).values()].map(
+              ({ status }) => status,
             ),
+            ["done", "waiting_for_person"],
           );
 
           agent.control.onRun = undefined;
@@ -1634,6 +1681,67 @@ describe("threads that go back and forth", () => {
   );
 
   it.live(
+    "of one stopped tree read what those inside report once the person goes on above",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const root = yield* makeChat("Root");
+          const parent = yield* makeChat("Parent", { inside: root });
+          const child = yield* makeChat("Child", { inside: parent });
+          for (let count = 0; count < studioTalkLimits.runsInTree; count += 1) {
+            yield* quietRun(root, () => Effect.void);
+          }
+          yield* quietSend(root, parent);
+          assert.isTrue(yield* decideOn("tree", [root], "stop"));
+          const index = yield* begin(agent, child);
+          yield* finish(agent, index);
+          yield* waitForEffect(() => heldIn(parent).pipe(Effect.map((held) => held === 1)));
+          yield* settle;
+          assert.isFalse(agent.inputs.some(({ chatId }) => chatId === parent));
+          yield* begin(agent, root);
+          yield* waitForEffect(() =>
+            Effect.sync(() => agent.inputs.some(({ chatId }) => chatId === parent)),
+          );
+          assert.strictEqual(yield* heldIn(parent), 0);
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
+    "do not start after a Stop for a report that had them queued already",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const root = yield* makeChat("Root");
+          const parent = yield* makeChat("Parent", { inside: root });
+          const child = yield* makeChat("Child", { inside: parent });
+          const busy = yield* makeChat("Busy");
+          yield* studio.updateSettings({ maxRunningThreads: 1 });
+          const working = yield* begin(agent, child);
+          yield* say(busy);
+          yield* finish(agent, working);
+          yield* waitForPrompts(agent, 2);
+          yield* waitForRuns(parent, ([run]) => run?.status === "queued");
+          for (let count = 0; count < studioTalkLimits.runsInTree; count += 1) {
+            yield* quietRun(root, () => Effect.void);
+          }
+          yield* quietSend(root, child);
+          assert.isTrue(yield* decideOn("tree", [root], "stop"));
+          yield* finish(agent, 1);
+          yield* waitForEffect(() => heldIn(parent).pipe(Effect.map((held) => held === 1)));
+          assert.lengthOf(agent.inputs, 2);
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
     "of one tree stay stopped until the person writes in them, or above them",
     () => {
       const agent = makeAgent();
@@ -1649,7 +1757,7 @@ describe("threads that go back and forth", () => {
             yield* quietRun(right, () => Effect.void);
           }
           yield* quietSend(right, left);
-          assert.isTrue(yield* decideOn("tree", [root], "stop"));
+          assert.isTrue(yield* decideOn("tree", [root, right], "stop"));
           const late = yield* makeChat("Started since", { inside: right });
 
           const inLeft = yield* begin(agent, left);
@@ -1693,13 +1801,18 @@ describe("threads that go back and forth", () => {
           assert.isTrue(yield* decide(one, two, "stop"));
           yield* untilPaused(one, three);
           assert.isTrue(yield* decide(one, three, "keep_going"));
-          yield* waitForPrompts(agent, 1);
-          assert.strictEqual(agent.inputs[0]!.chatId, three);
+          // Beside these, the main thread hears that each is done.
+          const turnOf = (chatId: string) =>
+            Effect.sync(() => agent.inputs.findLastIndex((input) => input.chatId === chatId));
+          const waitForTurn = (chatId: string) =>
+            waitForEffect(() => turnOf(chatId).pipe(Effect.map((index) => index !== -1))).pipe(
+              Effect.andThen(turnOf(chatId)),
+            );
+          const inThree = yield* waitForTurn(three);
           // The person writes beside the two, which is no word on them either.
-          yield* begin(agent, root);
-          assert.strictEqual(errorOf(yield* write(agent, 0, two, {})), "ok");
-          yield* waitForEffect(() => Effect.sync(() => agent.inputs.at(-1)?.chatId === two));
-          const stopped = yield* write(agent, agent.inputs.length - 1, one, {});
+          yield* say(yield* makeChat("Beside", { inside: root }));
+          assert.strictEqual(errorOf(yield* write(agent, inThree, two, {})), "ok");
+          const stopped = yield* write(agent, yield* waitForTurn(two), one, {});
           assert.include(messageOf(stopped), "the person stopped other threads from writing");
         }),
       );
@@ -1729,6 +1842,29 @@ describe("threads that go back and forth", () => {
           yield* waitForEffect(() =>
             Effect.sync(() => agent.inputs.some(({ chatId }) => chatId === google)),
           );
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
+    "let a tree go on, and not a thread on Antigravity that only wrote to it",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const root = yield* makeChat("Root");
+          const google = yield* makeChat("Google", { provider: "antigravity" });
+          for (let count = 0; count < studioTalkLimits.runsInTree; count += 1) {
+            yield* quietRun(root, () => Effect.void);
+          }
+          yield* quietSend(google, root);
+          assert.deepStrictEqual(yield* pausedPairs, [["Google", "Root"]]);
+          assert.isTrue(yield* decideOn("tree", [root, google], "keep_going"));
+          const index = yield* begin(agent, yield* makeChat("Caller"));
+          assert.strictEqual(errorOf(yield* write(agent, index, google)), "ok");
+          yield* waitForEffect(() => heldIn(google).pipe(Effect.map((held) => held === 1)));
         }),
       );
     },

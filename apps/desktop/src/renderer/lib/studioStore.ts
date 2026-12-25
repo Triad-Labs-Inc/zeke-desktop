@@ -17,7 +17,12 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import { hasGuidedInstall, hasGuidedSignIn } from "../../studio/providerSetup.ts";
-import type { StudioAnswer, StudioDeleteChatOptions, StudioZekeApi } from "../../studioIpc.ts";
+import type {
+  StudioAnswer,
+  StudioDeleteChatOptions,
+  StudioStopThreadResult,
+  StudioZekeApi,
+} from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
@@ -87,6 +92,8 @@ export {
  */
 type StudioWindowApiProvider = () => (StudioZekeApi & SlidesPresenterZekeApi) | undefined;
 
+/** Stop came too late for the task it was aimed at. */
+const taskOverText = "That task had already ended. Nothing that came after it was stopped.";
 const talkChangedText =
   "These threads changed just now, so nothing was decided. Check and press again.";
 
@@ -1304,6 +1311,24 @@ export const createStudioStore = (
           fallbackError: "Could not stop this task.",
           run: (api, scope) => api.cancelStudioRun({ runId, expectedScope: scope }),
         });
+      },
+
+      stopThread: async (chatId, seen) => {
+        let result: StudioStopThreadResult | null = null;
+        await runScopedAction({
+          fallbackError: "Could not stop this thread.",
+          run: (api, scope) =>
+            api.stopStudioThread({
+              chatId,
+              ...(seen === undefined ? {} : { seen }),
+              expectedScope: scope,
+            }),
+          onSuccess: (stopped) => {
+            result = stopped;
+            if (seen !== undefined && !stopped.stopped) set({ actionError: taskOverText });
+          },
+        });
+        return result;
       },
 
       decideApproval: async (runId, approvalId, decision) => {

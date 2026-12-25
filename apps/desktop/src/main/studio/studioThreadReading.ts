@@ -355,11 +355,17 @@ export const makeStudioThreadReading = ({
       return id === undefined ? undefined : yield* store.getThreadOverview(scope, id);
     });
 
-  const withSituations = (scope: StudioScope, threads: ReadonlyArray<ThreadOverview>) =>
+  /** `tells` is the thread whose agent is given these, which may wait for what is at work then. */
+  const withSituations = (
+    scope: StudioScope,
+    threads: ReadonlyArray<ThreadOverview>,
+    tells?: string,
+  ) =>
     store
       .describeThreads(
         scope,
         threads.map(({ chatId }) => chatId),
+        tells === undefined ? undefined : { tells },
       )
       .pipe(
         Effect.map((situations) =>
@@ -387,7 +393,7 @@ export const makeStudioThreadReading = ({
       });
     });
 
-  const listThreads: Handler<typeof zekeListThreadsTool> = ({ scope }, args) =>
+  const listThreads: Handler<typeof zekeListThreadsTool> = ({ scope, chatId: tells }, args) =>
     Effect.gen(function* () {
       const limit = args.limit ?? zekeThreadPageSize.usual;
       let after = args.cursor === undefined ? undefined : decodeCursor(args.cursor);
@@ -402,7 +408,7 @@ export const makeStudioThreadReading = ({
       const { status } = args;
       const isScan = status !== undefined && status !== "settled";
       const pageSize = isScan ? statusScan.pageSize : limit + 1;
-      const matching: Array<ReturnType<typeof threadRow>> = [];
+      const shown: Array<ThreadOverview> = [];
       let next: string | null = null;
       for (let pages = 0; pages < (isScan ? statusScan.pages : 1); pages += 1) {
         const found = yield* store.pageThreads(scope, {
@@ -413,19 +419,26 @@ export const makeStudioThreadReading = ({
           ...(after === undefined ? {} : { after }),
         });
         next = null;
-        for (const { thread, situation } of yield* withSituations(scope, found)) {
-          if (matching.length === limit) {
+        const situated = isScan
+          ? yield* withSituations(scope, found)
+          : found.map((thread) => ({ thread, situation: undefined }));
+        for (const { thread, situation } of situated) {
+          if (shown.length === limit) {
             next = after === undefined ? null : encodeCursor(after);
             break;
           }
           after = { at: thread.updatedAt, id: thread.chatId };
           if (!isScan || situation?.status === status) {
-            matching.push(threadRow(thread, situation));
+            shown.push(thread);
           }
         }
         if (next !== null || found.length < pageSize) break;
         next = after === undefined ? null : encodeCursor(after);
       }
+      // Asked again for these alone: the agent waits for none that it was not shown.
+      const matching = (yield* withSituations(scope, shown, tells)).map(({ thread, situation }) =>
+        threadRow(thread, situation),
+      );
       return answer({
         ...(project === undefined
           ? {}
@@ -443,7 +456,7 @@ export const makeStudioThreadReading = ({
       });
     });
 
-  const searchThreads: Handler<typeof zekeSearchThreadsTool> = ({ scope }, args) =>
+  const searchThreads: Handler<typeof zekeSearchThreadsTool> = ({ scope, chatId: tells }, args) =>
     Effect.gen(function* () {
       if (!/[\p{L}\p{N}]/u.test(args.query)) {
         return invalid("Give at least one word to search for.");
@@ -472,6 +485,7 @@ export const makeStudioThreadReading = ({
       const situations = yield* store.describeThreads(
         scope,
         page.map(({ chatId }) => chatId),
+        { tells },
       );
       const threads: Array<Readonly<Record<string, unknown>>> = [];
       for (const hit of page) {
@@ -522,17 +536,18 @@ export const makeStudioThreadReading = ({
       });
     });
 
-  const readSummary = (scope: StudioScope, thread: ThreadOverview) =>
+  const readSummary = (scope: StudioScope, thread: ThreadOverview, tells: string) =>
     Effect.gen(function* () {
       const { chatId } = thread;
       const children = yield* store.pageThreads(scope, {
         parentChatId: chatId,
         limit: limits.subThreads + 1,
       });
-      const [own, ...inside] = yield* withSituations(scope, [
-        thread,
-        ...children.slice(0, limits.subThreads),
-      ]);
+      const [own, ...inside] = yield* withSituations(
+        scope,
+        [thread, ...children.slice(0, limits.subThreads)],
+        tells,
+      );
       const status = own?.situation?.status;
       const brief = yield* store.getThreadBrief(scope, chatId, limits.brief);
       const result = yield* store.getLatestAnswer(scope, chatId, limits.result);
@@ -735,7 +750,7 @@ export const makeStudioThreadReading = ({
       // Asking for a place in the messages is asking for the messages.
       return args.view === "messages" || args.from !== undefined || args.offset !== undefined
         ? yield* readMessages(scope, thread, args)
-        : yield* readSummary(scope, thread);
+        : yield* readSummary(scope, thread, caller.chatId);
     });
 
   return { listProjects, listThreads, searchThreads, readThread };

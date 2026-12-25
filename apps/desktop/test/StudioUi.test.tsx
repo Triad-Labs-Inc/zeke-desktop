@@ -284,19 +284,16 @@ describe("Studio private chat UI", () => {
       await user.click(button);
       const calls = zeke.studioCalls.map((call) => call.name);
       expect(calls.filter((call) => call === "startStudioRun")).toHaveLength(1);
-      expect(calls).not.toContain("cancelStudioRun");
+      expect(calls).not.toContain("stopStudioThread");
 
       await user.click(stop);
-      expect(zeke.studioCalls.map((call) => call.name)).toContain("cancelStudioRun");
+      expect(zeke.studioCalls.map((call) => call.name)).toContain("stopStudioThread");
     },
   );
 
   it("a second Stop, by press or Escape, never cancels the queued message", async () => {
     const zeke = await mountThread("running");
-    const cancelled = () =>
-      zeke.studioCalls
-        .filter((call) => call.name === "cancelStudioRun")
-        .map((call) => call.args[0]);
+    const stops = () => zeke.studioCalls.filter((call) => call.name === "stopStudioThread").length;
     reportRuns(1, makeRun("run-2", "chat-1", "queued", { createdAt: "2026-01-01T00:00:01.000Z" }));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -310,15 +307,12 @@ describe("Studio private chat UI", () => {
       expect(screen.getByRole("button", { name: "Stop task" })).toBe(stop);
       fireEvent.click(stop);
       fireEvent.keyDown(box, { key: "Escape" });
-      expect(cancelled()).toEqual([expect.objectContaining({ runId: "run-1" })]);
+      expect(stops()).toBe(1);
 
       // Later it stops the message that was queued.
       wait(600);
       fireEvent.click(stop);
-      expect(cancelled()).toEqual([
-        expect.objectContaining({ runId: "run-1" }),
-        expect.objectContaining({ runId: "run-2" }),
-      ]);
+      expect(stops()).toBe(2);
     } finally {
       vi.useRealTimers();
     }
@@ -576,9 +570,9 @@ describe("Studio private chat UI", () => {
     await user.click(within(approvalCard).getByRole("button", { name: "Allow" }));
     expect(zeke.studioCalls.some((c) => c.name === "decideStudioApproval")).toBe(true);
 
-    // Stop button cancels active run.
+    // Stop button stops the thread.
     await user.click(screen.getByRole("button", { name: "Stop task" }));
-    expect(zeke.studioCalls.some((c) => c.name === "cancelStudioRun")).toBe(true);
+    expect(zeke.studioCalls.some((c) => c.name === "stopStudioThread")).toBe(true);
 
     // Interrupted task recovery banner lets user click Continue or Retry.
     act(() => {

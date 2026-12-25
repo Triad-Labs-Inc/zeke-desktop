@@ -376,6 +376,12 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
         body: answer,
         payload,
       });
+      if (answered.kind === "asker_settled") {
+        return refuse(
+          "not_allowed",
+          `Your answer was not sent: “${found.asker.title}” is settled, and only the person can reopen it. Leave its question.`,
+        );
+      }
       if (answered.kind !== "answered") {
         yield* feed.changed(scope);
         return refuse(

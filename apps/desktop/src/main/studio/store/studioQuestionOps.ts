@@ -103,7 +103,9 @@ export interface AnswerAsThreadInput extends Pick<AddThreadMessageInput, "body" 
 export type AnswerAsThreadResult =
   | { readonly kind: "answered"; readonly answer: StudioThreadMessage }
   /** The thread may not answer, so the question is the person's now. */
-  | { readonly kind: "more_access" | "talk_paused" };
+  | { readonly kind: "more_access" | "talk_paused" }
+  /** The asker was settled, so it reads nothing; the question stays as it is. */
+  | { readonly kind: "asker_settled" };
 
 export const makeQuestionOps = (args: {
   readonly db: DatabaseSync;
@@ -121,7 +123,7 @@ export const makeQuestionOps = (args: {
        FROM runs r JOIN chats c ON c.chat_id = r.chat_id
       WHERE r.run_id = ? AND c.deleted_at IS NULL`,
   );
-  const selectAccessStmt = db.prepare("SELECT access FROM chats WHERE chat_id = ?");
+  const selectReaderStmt = db.prepare("SELECT access, status FROM chats WHERE chat_id = ?");
   const countAskedStmt = db.prepare(
     `SELECT count(*) FILTER (WHERE q.from_run_id = ?2) AS in_run,
             count(*) FILTER (WHERE ${isOpenQuestionSql("q")}) AS open
@@ -190,13 +192,15 @@ export const makeQuestionOps = (args: {
     }
     const chatId = readTextColumn(dbPath, asker.chat_id, "corrupt_run_chat_id");
     const counts = countAskedStmt.get(chatId, runId);
-    const refusal: AskRefusal | null = isTerminalRunStatus(decodeRunStatus(dbPath, asker.status))
-      ? "run_ended"
-      : Number(counts?.in_run) >= studioQuestionLimits.perRun
-        ? "too_many_in_run"
-        : Number(counts?.open) >= studioQuestionLimits.open
-          ? "too_many_open"
-          : null;
+    const status = decodeRunStatus(dbPath, asker.status);
+    const refusal: AskRefusal | null =
+      isTerminalRunStatus(status) || status === "cancelling"
+        ? "run_ended"
+        : Number(counts?.in_run) >= studioQuestionLimits.perRun
+          ? "too_many_in_run"
+          : Number(counts?.open) >= studioQuestionLimits.open
+            ? "too_many_open"
+            : null;
     return {
       chatId,
       parentChatId: readNullableTextColumn(dbPath, asker.parent_chat_id),
@@ -267,12 +271,13 @@ export const makeQuestionOps = (args: {
         inStudioTransaction(db, (): AnswerAsThreadResult => {
           const { questionId, readerMode, ...answer } = input;
           const pair = { from: input.fromChatId, to: input.toChatId };
-          const access = selectAccessStmt.get(input.toChatId)?.access;
+          const reader = selectReaderStmt.get(input.toChatId);
+          if (reader?.status === "archived") return { kind: "asker_settled" };
           const isBeyond =
             readerMode !== null &&
             !mayStudioThreadReach(
               talks.reachOfRun(input.fromRunId),
-              studioThreadReach(access === "read_only" ? "read_only" : "write", readerMode),
+              studioThreadReach(reader?.access === "read_only" ? "read_only" : "write", readerMode),
             );
           if (isBeyond || talks.talkStateInTx(pair, input.fromRunId) !== "open") {
             args.askPersonInsteadInTx(questionId);

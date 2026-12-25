@@ -21,7 +21,7 @@ import {
   decodeApprovalRow,
   decodeProviderSessionRow,
   inStudioTransaction,
-  nonTerminalApprovalSql,
+  isOpenApprovalSql,
   nowIso,
   readTextColumn,
   requireRow,
@@ -261,7 +261,7 @@ export const makeApprovalOps = (args: {
           params.push(filter.chatId);
         }
         if (filter?.pendingOnly) {
-          conditions.push(`status IN (${nonTerminalApprovalSql})`);
+          conditions.push(isOpenApprovalSql("approvals"));
         }
         const where = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
         return db

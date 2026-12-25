@@ -522,6 +522,43 @@ describe("an agent that hands work to another provider", () => {
   );
 });
 
+describe("a thread whose parent is put on another provider later", () => {
+  it.live("runs without its own setup from then on, and so do those inside it", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const goesWithout = (chatId: string) => agent.inputOf(chatId)!.withoutOwnSetup;
+        const again = (chatId: string, target: RunTarget) =>
+          Effect.gen(function* () {
+            agent.finish(chatId);
+            yield* waitForEffect(() =>
+              lastRunOf(chatId).pipe(Effect.map((run) => run?.status === "completed")),
+            );
+            yield* say(agent, chatId, target);
+          });
+        const parent = yield* makeParent(agent, { target: targetOf("pi") });
+        const { threadId: child } = yield* start(agent, parent);
+        yield* waitForWork(agent, child);
+        const { threadId: inner } = yield* start(agent, child, { title: "Inner" });
+        yield* waitForWork(agent, inner);
+        assert.deepStrictEqual([child, inner].map(goesWithout), [false, false]);
+
+        yield* again(parent, targetOf("claude-code"));
+        for (const chatId of [child, inner]) {
+          yield* again(chatId, targetOf("pi"));
+          assert.isTrue(goesWithout(chatId));
+        }
+        yield* again(child, targetOf("pi", "full_access"));
+        assert.isFalse(goesWithout(child));
+
+        yield* again(parent, targetOf("pi"));
+        yield* again(child, targetOf("pi"));
+        assert.isFalse(goesWithout(child));
+      }),
+    );
+  });
+});
+
 describe.skipIf(gitBinary === null)("where a started thread works", () => {
   it.live(
     "its own copy, from the parent's commit and not the remote's",

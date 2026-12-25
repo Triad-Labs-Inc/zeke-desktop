@@ -31,7 +31,9 @@ import {
   requireRow,
   storedInstant,
 } from "./studioRows.ts";
-import type { SettledRunMessages, ThreadReportInput } from "./studioThreadMessageOps.ts";
+import type { DueReportsScope } from "./studioReportOps.ts";
+import type { SettledRunMessages } from "./studioThreadMessageOps.ts";
+import { isTracelessRunSql } from "./studioThreadStates.ts";
 import {
   StudioIdempotencyConflictError,
   StudioInvalidTransitionError,
@@ -113,13 +115,6 @@ export interface FinishRunInput {
   readonly errorMessage?: string | null;
   readonly chatStatus?: StudioChatStatus;
   /**
-   * What to tell the parent thread, saved with the run's end or not at all.
-   * The parent is the one the thread has at that moment; without one, there
-   * is nobody to tell and nothing is saved. One that is too long or cannot be
-   * saved whole is shortened, so it never keeps a run from ending.
-   */
-  readonly report?: Pick<ThreadReportInput, "body" | "payload">;
-  /**
    * The run started, but the caller knows its agent never got the prompt (the
    * runner refused it, say). It counts as not started from then on: its
    * `startedAt` is cleared and the messages it took are given back. One that
@@ -133,22 +128,29 @@ export interface FinishRunResult extends SettledRunMessages {
   readonly run: StudioRun;
   readonly assistantMessage: StudioMessage | null;
   readonly compactedChunkCount: number;
-  /** The saved `report`; `null` when none was asked for or the thread has no parent. */
-  readonly report: StudioThreadMessage | null;
+  /**
+   * What sub-threads have to tell their parents now (`studioReportOps.ts`): this
+   * thread, or one above it that waited only for this one.
+   */
+  readonly reports: ReadonlyArray<StudioThreadMessage>;
+  /** Saved because this one no longer says that its thread was stopped (`keepStopOfInTx`). */
+  readonly stoppedRun: StudioRun | null;
 }
 
 /**
  * Only a stop on purpose takes a run through `cancelling`, and neither the
- * runner confirming one nor its death on the way says so, so the row does.
+ * runner confirming one nor its death on the way says so, so the row does: it
+ * ends as stopped, never as interrupted or failed, which would ask for the
+ * person or tell the thread above that something went wrong.
  */
-const endErrorCode = (
+const endOf = <Status extends StudioRunStatus>(
   from: StudioRunStatus,
-  to: StudioRunStatus,
+  to: Status,
   given: string | null,
-): string | null =>
+): { readonly status: Status | "cancelled"; readonly errorCode: string | null } =>
   from === "cancelling" && isTerminalRunStatus(to) && to !== "completed"
-    ? studioUserStopErrorCode
-    : given;
+    ? { status: "cancelled", errorCode: studioUserStopErrorCode }
+    : { status: to, errorCode: given };
 
 /** Whether a message was stopped before its agent got anything. */
 const isTakenBack = (run: StudioRun): boolean =>
@@ -162,7 +164,11 @@ export const makeRunOps = (args: {
   readonly getMessage: (messageId: string) => StudioMessage | undefined;
   readonly nextMessageSeq: (chatId: string) => number;
   readonly joinBoardInTx: (runId: string, fileId: string) => void;
-  readonly addReportInTx: (input: ThreadReportInput) => StudioThreadMessage;
+  readonly saveDueReportsInTx: (
+    scope: DueReportsScope,
+    at: string,
+  ) => ReadonlyArray<StudioThreadMessage>;
+  readonly moveHeldBackInTx: (fromRunId: string, toRunId: string) => void;
   readonly settleRunInTx: (runId: string, neverReachedAgent: boolean) => SettledRunMessages;
   readonly closePassedQuestionsInTx: (runId: string) => void;
   readonly noteRunStartedInTx: (runId: string) => void;
@@ -184,7 +190,7 @@ export const makeRunOps = (args: {
     getMessage,
     nextMessageSeq,
     joinBoardInTx,
-    addReportInTx,
+    saveDueReportsInTx,
     settleRunInTx,
     closePassedQuestionsInTx,
     handQuestionsToPersonInTx,
@@ -219,6 +225,7 @@ export const makeRunOps = (args: {
                 ) AS rn
            FROM runs r
            LEFT JOIN messages m ON m.message_id = r.user_message_id
+          WHERE NOT ${isTracelessRunSql("r")}
        )
       WHERE rn = 1`,
   );
@@ -300,6 +307,14 @@ export const makeRunOps = (args: {
   );
   const selectReplacedTargetStmt = db.prepare(
     `SELECT * FROM run_events WHERE run_id = ? AND kind = '${replacedTargetEventKind}'`,
+  );
+  // One the same Stop ends in the queue says nothing either.
+  const selectWentOnSinceStmt = db.prepare(
+    `SELECT 1 FROM runs since
+      WHERE since.chat_id = ?1 AND since.rowid > (SELECT rowid FROM runs WHERE run_id = ?2)
+        AND NOT ${isTracelessRunSql("since")}
+        AND NOT (since.status = 'cancelling' AND since.started_at IS NULL)
+      LIMIT 1`,
   );
   const listSentRunsStmt = db.prepare(
     `SELECT r.*
@@ -400,10 +415,84 @@ export const makeRunOps = (args: {
     };
   };
 
+  /**
+   * Gives a thread that rests, but whose work goes on elsewhere, a run that is
+   * stopped already: what stands after it is that somebody stopped the thread.
+   */
+  const recordStoppedRunInTx = (chatId: string, target: RunTarget, at: string): StudioRun => {
+    const runId = randomUUID();
+    const userMessageId = randomUUID();
+    const targetJson = JSON.stringify(target);
+    const origin = "delegation";
+    insertUserMessageStmt.get(
+      userMessageId,
+      chatId,
+      nextMessageSeq(chatId),
+      runId,
+      "",
+      "[]",
+      at,
+      at,
+      null,
+    );
+    const requestHash = computeStartRunRequestHash({
+      chatId,
+      prompt: "",
+      attachments: [],
+      target,
+      origin,
+      parentRunId: null,
+      recoveryOfRunId: null,
+    });
+    insertRunStmt.get(
+      runId,
+      chatId,
+      userMessageId,
+      `stopped:${runId}`,
+      requestHash,
+      targetJson,
+      origin,
+      null,
+      null,
+      at,
+    );
+    const row = finishRunStmt.get(
+      "cancelled",
+      null,
+      null,
+      studioUserStopErrorCode,
+      null,
+      at,
+      runId,
+    );
+    return decodeRunRow(dbPath, requireRow(dbPath, row, "missing_run_after_insert"));
+  };
+
+  /**
+   * A run that was at work when its thread was stopped says so for the thread. When its agent
+   * turns out never to have had it, it leaves no trace, so another run says it from here on,
+   * unless the person's next message says how it went on. A Stop, unlike a single run's
+   * cancellation, notes when it came (`finishedAt`).
+   */
+  const keepStopOfInTx = (before: StudioRun, ended: StudioRun): StudioRun | null => {
+    const { chatId, runId } = ended;
+    const stoppedAt = before.status === "cancelling" ? before.finishedAt : null;
+    if (stoppedAt === null || before.startedAt === null) return null;
+    if (ended.origin === "delegation" || !isTakenBack(ended)) return null;
+    const chat = getChat(chatId);
+    if (chat === undefined || chat.parentChatId === null || chat.status === "archived") return null;
+    if (selectWentOnSinceStmt.get(chatId, runId) !== undefined) return null;
+    const recorded = recordStoppedRunInTx(chatId, chat.lastTarget ?? ended.target, stoppedAt);
+    args.moveHeldBackInTx(runId, recorded.runId);
+    return recorded;
+  };
+
   return {
     helpers: {
       getRun: getRunSync,
       runSummaryOf,
+
+      recordStoppedRunInTx,
     },
 
     ops: {
@@ -577,15 +666,16 @@ export const makeRunOps = (args: {
             const startedAt =
               existing.startedAt ?? (input.to === "starting" || input.to === "running" ? at : null);
             const finishedAt = isTerminalRunStatus(input.to) ? (existing.finishedAt ?? at) : null;
-            const row = transitionRunStmt.get(
+            const end = endOf(
+              existing.status,
               input.to,
+              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+            );
+            const row = transitionRunStmt.get(
+              end.status,
               startedAt,
               finishedAt,
-              endErrorCode(
-                existing.status,
-                input.to,
-                input.errorCode === undefined ? existing.errorCode : input.errorCode,
-              ),
+              end.errorCode,
               input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
               input.runId,
             );
@@ -653,15 +743,16 @@ export const makeRunOps = (args: {
             const nextPlan = input.plan === undefined ? existing.plan : input.plan;
             const planJson = nextPlan === null ? null : JSON.stringify(nextPlan);
 
-            finishRunStmt.get(
+            const end = endOf(
+              existing.status,
               input.status,
+              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+            );
+            finishRunStmt.get(
+              end.status,
               nextAssistantMessageId,
               planJson,
-              endErrorCode(
-                existing.status,
-                input.status,
-                input.errorCode === undefined ? existing.errorCode : input.errorCode,
-              ),
+              end.errorCode,
               input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
               existing.finishedAt ?? at,
               input.runId,
@@ -676,6 +767,7 @@ export const makeRunOps = (args: {
               requireRow(dbPath, selectRunStmt.get(input.runId), "missing_run_after_finish"),
             );
             undoTakenBackTargetInTx(run);
+            const stoppedRun = keepStopOfInTx(existing, run);
             const questionsForPerson =
               input.chatStatus === "archived"
                 ? [
@@ -683,24 +775,14 @@ export const makeRunOps = (args: {
                     ...handQuestionsToPersonInTx(existing.chatId, null),
                   ]
                 : settled.questionsForPerson;
-            const parentChatId =
-              input.report === undefined ? null : (getChat(existing.chatId)?.parentChatId ?? null);
-            const report =
-              input.report === undefined || parentChatId === null
-                ? null
-                : addReportInTx({
-                    ...input.report,
-                    fromChatId: existing.chatId,
-                    fromRunId: existing.runId,
-                    toChatId: parentChatId,
-                    createdAt: at,
-                  });
+            const reports = saveDueReportsInTx({ treeOf: existing.chatId }, at);
 
             return {
               run,
               assistantMessage,
               compactedChunkCount,
-              report,
+              reports,
+              stoppedRun,
               ...settled,
               questionsForPerson,
             };

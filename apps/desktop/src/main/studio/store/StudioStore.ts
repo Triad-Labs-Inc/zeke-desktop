@@ -222,6 +222,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       reparentChat: lift((db) => db.reparentChat),
       listChatChildren: lift((db) => db.listChatChildren),
       listChatAncestors: lift((db) => db.listChatAncestors),
+      listProvidersAbove: lift((db) => db.listProvidersAbove),
       listChatDescendants: lift((db) => db.listChatDescendants),
       listChatTree: lift((db) => db.listChatTree),
       countThreadsInside: lift((db) => db.countThreadsInside),
@@ -251,6 +252,10 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       listDeliveredThreadMessages: lift((db) => db.listDeliveredThreadMessages),
       claimThreadMessages: lift((db) => db.claimThreadMessages),
       cancelPendingThreadMessages: lift((db) => db.cancelPendingThreadMessages),
+      saveDueReports: lift((db) => db.saveDueReports),
+      whoStopped: lift((db) => db.whoStopped),
+      listHeldBackThreads: lift((db) => db.listHeldBackThreads),
+      stopThreads: lift((db) => db.stopThreads),
       listOpenQuestionsForPerson: lift((db) => db.listOpenQuestionsForPerson),
       handQuestionToPerson: lift((db) => db.handQuestionToPerson),
       answerQuestionAsPerson: lift((db) => db.answerQuestionAsPerson),
@@ -273,6 +278,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       listTypedMessages: lift((db) => db.listTypedMessages),
       notePersonSpoke: lift((db) => db.notePersonSpoke),
       holdAtLimit: lift((db) => db.holdAtLimit),
+      isHeldByStop: lift((db) => db.isHeldByStop),
       isTreeAtLimit: lift((db) => db.isTreeAtLimit),
       answerQuestionAsThread: lift((db) => db.answerQuestionAsThread),
       decideTalk: lift((db) => db.decideTalk),
@@ -451,6 +457,9 @@ export type {
   StartRunInput,
   StartRunResult,
   StartupReconciliationReport,
+  SeenTask,
+  StopThreadsInput,
+  StopThreadsResult,
   TransitionRunInput,
   UnindexedLibraryFileCursor,
   UnindexedLibraryFileEntry,
@@ -480,6 +489,7 @@ export {
   studioFolderName,
   studioScopeHash,
 } from "./studioStoreFiles.ts";
+export type { HeldBackThread } from "./studioReportOps.ts";
 export { studioSchemaVersion } from "./studioMigrations.ts";
 export type {
   StudioCheckpointEncoding,

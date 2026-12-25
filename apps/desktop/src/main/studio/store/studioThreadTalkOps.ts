@@ -25,7 +25,7 @@ import {
   type SqlRow,
 } from "./studioRows.ts";
 import { StudioInvalidInputError, StudioNotFoundError } from "./studioStoreErrors.ts";
-import type { AddThreadMessageInput } from "./studioThreadMessageOps.ts";
+import { type AddThreadMessageInput, waitsForRunSql } from "./studioThreadMessageOps.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
 /**
@@ -49,7 +49,14 @@ import { assertNonEmptyId } from "./studioValidation.ts";
  * above it, since they speak to a thread and what is under it; that of separate threads
  * until they write in that very one, and a pair's in either. Letting others go on never
  * lifts it.
+ *
+ * `is_tree_stopped` holds two bits, which lift by a tree's rule. `talkStop` is the one above,
+ * of a tree, and ends messages. `workStop` says the person stopped the thread itself, in
+ * whichever way. Either keeps reports from starting it (`isHeldByStopSql`), and a thread started
+ * under a stopped one takes over both. A thread its parent's agent stopped has neither.
  */
+const talkStop = 1;
+const workStop = 2;
 
 export interface SendThreadMessageInput extends Pick<AddThreadMessageInput, "body" | "payload"> {
   /** The same for every try of one call: it is saved once. */
@@ -77,7 +84,7 @@ export type SendThreadMessageResult =
 
 export interface DecideTalkInput {
   readonly kind: StudioPausedTalk["kind"];
-  /** Every thread the person was shown as asking (`StudioPausedTalk.threads`), in any order. */
+  /** Every thread the person was shown as asking (`StudioPausedTalk.threads`), a tree's own first. */
   readonly chatIds: ReadonlyArray<string>;
   readonly decision: StudioTalkDecision;
 }
@@ -99,7 +106,35 @@ interface Pair {
  */
 export type ThreadTalkState = "open" | "paused" | "full" | "stopped";
 
+/**
+ * Whether the person's Stop keeps what waits for the thread in `chatId` from starting it, until
+ * they go on there or above it. More work may start it, and so may its brief once only the tree's
+ * messages are stopped and not its work; its run then takes the rest along. Where messages are
+ * stopped, one from a thread deleted since is still there, and starts nothing either.
+ */
+export const isHeldByStopSql = (chatId: string): string => `COALESCE((
+  SELECT w.is_tree_stopped <> 0 AND NOT EXISTS (
+    SELECT 1 FROM thread_messages starts
+     WHERE starts.to_chat_id = w.chat_id AND ${waitsForRunSql}
+       AND (starts.from_label = ''
+         OR (starts.kind = 'message' AND NOT w.is_tree_stopped & ${talkStop})
+         OR (starts.kind = 'brief' AND NOT w.is_tree_stopped & ${workStop}))
+  ) FROM thread_wakes w WHERE w.chat_id = ${chatId}
+), 0)`;
+
 const isPausedSql = "state = 'pending' AND state_reason = 'paused'";
+/**
+ * Whether the thread that sent message `alias` waits for the person's word on it. Not once it
+ * reported since: that is not taken back, and no other would follow.
+ */
+export const holdsUpSenderSql = (alias: string): string => `(
+  ${alias}.state = 'pending' AND ${alias}.state_reason = 'paused'
+  AND NOT EXISTS (
+    SELECT 1 FROM thread_messages told
+     WHERE told.from_chat_id = ${alias}.from_chat_id AND told.kind = 'report'
+       AND told.rowid > ${alias}.rowid
+  )
+)`;
 const pairSql =
   "((from_chat_id = ?1 AND to_chat_id = ?2) OR (from_chat_id = ?2 AND to_chat_id = ?1))";
 const treeSql = "(SELECT ?1 UNION ALL SELECT chat_id FROM chats WHERE root_chat_id = ?1)";
@@ -128,6 +163,12 @@ export const makeThreadTalkRules = (args: {
     `SELECT c.access, json_extract(r.target_json, '$.options.permissionMode') AS mode
        FROM runs r JOIN chats c ON c.chat_id = r.chat_id
       WHERE r.run_id = ?`,
+  );
+  const noteAwaitedStmt = db.prepare(
+    `UPDATE thread_messages
+        SET payload_json = json_patch(COALESCE(payload_json, '{}'), json_object('awaitedBy', ?2))
+      WHERE from_chat_id = ?1 AND kind = 'report'
+        AND ?2 = (SELECT parent_chat_id FROM chats WHERE chat_id = ?1)`,
   );
   const setReachStmt = db.prepare("UPDATE thread_messages SET sent_reach = ? WHERE id = ?");
 
@@ -237,26 +278,27 @@ export const makeThreadTalkRules = (args: {
   );
   const liftTreeStopStmt = db.prepare(
     `WITH RECURSIVE inside(chat_id) AS (
-       SELECT ?
+       SELECT ?1
        UNION
        SELECT c.chat_id FROM inside JOIN chats c ON c.parent_chat_id = inside.chat_id
      )
-     UPDATE thread_wakes SET is_tree_stopped = 0
-      WHERE is_tree_stopped = 1 AND chat_id IN (SELECT chat_id FROM inside)`,
+     UPDATE thread_wakes SET is_tree_stopped = is_tree_stopped & ~?2
+      WHERE is_tree_stopped & ?2 AND chat_id IN (SELECT chat_id FROM inside)`,
   );
   const liftGroupStopStmt = db.prepare(
     "UPDATE thread_wakes SET is_group_stopped = 0 WHERE chat_id = ?",
   );
+  const selectHeldByStopStmt = db.prepare(`SELECT ${isHeldByStopSql("?1")} AS is_held`);
   const selectNotStoppedInTreeStmt = db.prepare(
     `SELECT 1 FROM chats c LEFT JOIN thread_wakes w ON w.chat_id = c.chat_id
       WHERE c.chat_id IN ${treeSql} AND c.deleted_at IS NULL
-        AND COALESCE(w.is_tree_stopped, 0) = 0
+        AND NOT COALESCE(w.is_tree_stopped & ${talkStop}, 0)
       LIMIT 1`,
   );
   const stopStmt = db.prepare(
     `INSERT INTO thread_wakes AS w (chat_id, is_tree_stopped, is_group_stopped) VALUES (?, ?, ?)
      ON CONFLICT (chat_id) DO UPDATE SET
-       is_tree_stopped = max(w.is_tree_stopped, excluded.is_tree_stopped),
+       is_tree_stopped = w.is_tree_stopped | excluded.is_tree_stopped,
        is_group_stopped = max(w.is_group_stopped, excluded.is_group_stopped)`,
   );
 
@@ -297,7 +339,8 @@ export const makeThreadTalkRules = (args: {
   const isGroupFull = (group: ReadonlyArray<string>): boolean =>
     runsInGroup(group) >= studioTalkLimits.runsInGroup;
   const isStopped = (chatId: string, what: "tree" | "group"): boolean =>
-    selectWakesStmt.get(chatId)?.[`is_${what}_stopped`] === 1;
+    (Number(selectWakesStmt.get(chatId)?.[`is_${what}_stopped`] ?? 0) & talkStop) !== 0;
+  const isHeldByStop = (chatId: string): boolean => selectHeldByStopStmt.get(chatId)?.is_held === 1;
   /** Whether the person's Stop still holds for every thread of a tree. */
   const isTreeStopped = (root: string): boolean =>
     selectNotStoppedInTreeStmt.get(root) === undefined;
@@ -337,6 +380,7 @@ export const makeThreadTalkRules = (args: {
     isTreeFull,
     isGroupFull,
     isStopped,
+    isHeldByStop,
     isTreeStopped,
     isFull,
     isStoppedFor,
@@ -374,8 +418,16 @@ export const makeThreadTalkRules = (args: {
     isTalkPaused: (pair: Pair): boolean => talkOf(pair)?.state === "paused",
     stopInTx: (chatIds: ReadonlyArray<string>, what: "tree" | "group"): void => {
       for (const chatId of chatIds) {
-        stopStmt.run(chatId, what === "tree" ? 1 : 0, what === "group" ? 1 : 0);
+        stopStmt.run(
+          chatId,
+          what === "tree" ? talkStop | workStop : workStop,
+          what === "group" ? 1 : 0,
+        );
       }
+    },
+    /** The person stopped what these threads were at. */
+    noteWorkStoppedInTx: (chatIds: ReadonlyArray<string>): void => {
+      for (const chatId of chatIds) stopStmt.run(chatId, workStop, 0);
     },
 
     /**
@@ -411,12 +463,24 @@ export const makeThreadTalkRules = (args: {
     },
 
     /**
+     * `from` may take it from now on that the thread `to`, when that is directly under it, is at
+     * work or about to be: it was told so, or gave it more. So what that thread reported is not
+     * its last word (`studioReportOps.ts`). Call it in the transaction that makes it so, or the
+     * work could be over in between and nobody hear of it.
+     */
+    noteAwaitedInTx: ({ from, to }: Pair): void => {
+      noteAwaitedStmt.run(to, from);
+    },
+
+    /**
      * Counts a run nobody typed as its agent begins (`runs.started_at`): another
-     * thread's words start it, or work goes on by itself.
+     * thread's words start it, or work goes on by itself. One of the person's goes on in the thread.
      */
     noteRunStartedInTx: (runId: string): void => {
       const run = selectWakeRunStmt.get(runId);
       if (run?.origin === "delegation") addWakesStmt.run(idIn(run), 1, Number(run.is_from_outside));
+      // What they had queued before they stopped the work goes on after it.
+      if (run?.origin === "studio") liftTreeStopStmt.run(idIn(run), workStop);
     },
     /** Its agent never got anything after all. Call it while the run still holds its messages. */
     noteRunForgottenInTx: (runId: string): void => {
@@ -427,16 +491,17 @@ export const makeThreadTalkRules = (args: {
 
     /** The person wrote, answered or went on in a thread: what it takes part in counts from new. */
     personSpokeInTx: (chatId: string): void => {
-      liftTreeStopStmt.run(chatId);
+      liftTreeStopStmt.run(chatId, talkStop | workStop);
       liftGroupStopStmt.run(chatId);
       resetTalksOfStmt.run(chatId);
       resetTreeInTx(rootOf(chatId));
       resetGroupInTx(chatId, false);
     },
 
-    /** A thread just started inside another is part of what the person said Stop to there. */
+    /** A thread just started inside another is part of whatever the person stopped there. */
     takeOverStopInTx: (parentChatId: string, chatId: string): void => {
-      if (isStopped(parentChatId, "tree")) stopStmt.run(chatId, 1, 0);
+      const stopped = Number(selectWakesStmt.get(parentChatId)?.is_tree_stopped ?? 0);
+      if (stopped !== 0) stopStmt.run(chatId, stopped, 0);
     },
 
     /**
@@ -535,7 +600,11 @@ export const makeThreadTalkOps = (args: {
       WHERE id IN (SELECT value FROM json_each(?)) RETURNING *`,
   );
   const listPausedStmt = db.prepare(
-    `SELECT id, from_chat_id, to_chat_id FROM thread_messages
+    `SELECT id, from_chat_id, to_chat_id,
+            EXISTS (
+              SELECT 1 FROM chats c WHERE c.chat_id = to_chat_id AND c.status = 'archived'
+            ) AS is_settled
+       FROM thread_messages
       WHERE ${isPausedSql} ORDER BY created_at ASC, rowid ASC`,
   );
   // `state` is set though it stays: what follows whose mail changed goes by that column.
@@ -544,8 +613,8 @@ export const makeThreadTalkOps = (args: {
       WHERE id IN (SELECT value FROM json_each(?1)) RETURNING *`,
   );
   const endStmt = db.prepare(
-    `UPDATE thread_messages SET state = 'cancelled', state_reason = 'talk_stopped'
-      WHERE id IN (SELECT value FROM json_each(?)) RETURNING *`,
+    `UPDATE thread_messages SET state = 'cancelled', state_reason = ?2
+      WHERE id IN (SELECT value FROM json_each(?1)) RETURNING *`,
   );
   const listUnreadStmt = db.prepare(
     `SELECT id, from_chat_id, to_chat_id FROM thread_messages
@@ -562,9 +631,14 @@ export const makeThreadTalkOps = (args: {
       WHERE to_chat_id = ? AND state = 'pending' AND state_reason IS NULL
         AND kind = 'message' AND from_chat_id IS NOT NULL`,
   );
+  // A settled thread reads nothing, whatever the person says.
   const countWaitingInTreeStmt = db.prepare(
     `SELECT count(*) AS count FROM thread_messages
-      WHERE to_chat_id IN ${treeSql} AND state = 'pending' AND from_label <> ''`,
+      WHERE to_chat_id IN (
+              SELECT chat_id FROM chats WHERE chat_id IN ${treeSql} AND status = 'active'
+            )
+        AND state = 'pending' AND from_label <> ''
+        AND state_reason IS NOT 'reader_stopped'`,
   );
   const listCountedStmt = db.prepare(
     `SELECT w.chat_id, w.runs, w.outside_runs, COALESCE(c.root_chat_id, c.chat_id) AS root
@@ -575,7 +649,7 @@ export const makeThreadTalkOps = (args: {
   // Zeke writes the words of a run that goes on from another, and one stopped before its agent
   // had it was taken back.
   const listTypedStmt = db.prepare(
-    `SELECT m.content FROM messages m JOIN runs r ON r.run_id = m.run_id
+    `SELECT m.content, m.created_at FROM messages m JOIN runs r ON r.run_id = m.run_id
       WHERE m.chat_id = ? AND m.role = 'user' AND m.content <> ''
         AND r.origin = 'studio' AND r.recovery_of_run_id IS NULL
         AND NOT (r.started_at IS NULL AND r.error_code IS '${studioUserStopErrorCode}')
@@ -608,6 +682,8 @@ export const makeThreadTalkOps = (args: {
       ? []
       : [{ chatId, title: readTextColumn(dbPath, row.title, "corrupt_chat_title") }];
   };
+  const activeThreadOf = (chatId: string): ReadonlyArray<StudioTalkThread> =>
+    selectChatStmt.get(chatId)?.status === "active" ? threadOf(chatId) : [];
   /** Where a tree asks: at its top, or in each thread still open once that is settled. */
   const askingIn = (root: string): ReadonlyArray<StudioTalkThread> => {
     const active = listActiveInTreeStmt.all(root).map((row) => ({
@@ -627,24 +703,37 @@ export const makeThreadTalkOps = (args: {
       : studioThreadReach(decodeChatRow(dbPath, row).access, mode);
   };
 
+  /** One that is paused gives nobody work yet. */
+  const noteMoreWorkInTx = ({ fromChatId, toChatId }: StudioThreadMessage): void => {
+    if (fromChatId === null || toChatId === null) return;
+    rules.noteAwaitedInTx({ from: fromChatId, to: toChatId });
+  };
+
   /** Ends the messages to threads the person said Stop to, waiting for a run or for them. */
   const endStoppedInTx = (): ReadonlyArray<StudioThreadMessage> => {
     const stopped = listUnreadStmt.all().filter((row) => {
       const pair = pairIn(row);
       return pair !== undefined && rules.isStoppedFor(pair);
     });
-    return stopped.length === 0 ? [] : endStmt.all(idsOf(stopped)).map(decode);
+    return stopped.length === 0 ? [] : endStmt.all(idsOf(stopped), "talk_stopped").map(decode);
   };
 
   /**
    * Lets go on what is paused and has no reason to be any more, its sender's
-   * deletion included, and ends what a Stop reached by a move. What stays
-   * paused is always in a talk that is shown (`listTalks`).
+   * deletion included, and ends what a Stop reached by a move, or what is for a
+   * settled thread, which reads nothing. What stays paused is always in a talk
+   * that is shown (`listTalks`).
    */
   const releaseInTx = (): ReadonlyArray<StudioThreadMessage> => {
     const paused = listPausedStmt.all();
     if (paused.length === 0) return [];
-    const ended = endStoppedInTx();
+    const forSettled = paused.filter((row) => row.is_settled === 1);
+    const ended = [
+      ...(forSettled.length === 0
+        ? []
+        : endStmt.all(idsOf(forSettled), "thread_settled").map(decode)),
+      ...endStoppedInTx(),
+    ];
     const endedIds = new Set<unknown>(ended.map(({ id }) => id));
     const free = paused.filter((row) => {
       if (endedIds.has(row.id)) return false;
@@ -655,7 +744,10 @@ export const makeThreadTalkOps = (args: {
     });
     const released = free.length === 0 ? [] : setReasonStmt.all(idsOf(free), null).map(decode);
     // They are the first of the new count.
-    for (const message of released) rules.noteMessageInTx(message);
+    for (const message of released) {
+      rules.noteMessageInTx(message);
+      noteMoreWorkInTx(message);
+    }
     return [...ended, ...released];
   };
 
@@ -676,7 +768,9 @@ export const makeThreadTalkOps = (args: {
     const runRow = selectRunStmt.get(fromRunId);
     if (runRow === undefined) throw new StudioNotFoundError({ entity: "run", id: fromRunId });
     const run = decodeRunRow(dbPath, runRow);
-    if (isTerminalRunStatus(run.status)) return { kind: "run_ended" };
+    if (isTerminalRunStatus(run.status) || run.status === "cancelling") {
+      return { kind: "run_ended" };
+    }
     const receiverRow = selectChatStmt.get(toChatId);
     if (receiverRow === undefined) throw new StudioNotFoundError({ entity: "chat", id: toChatId });
     const receiver = decodeChatRow(dbPath, receiverRow);
@@ -708,6 +802,7 @@ export const makeThreadTalkOps = (args: {
       inReplyTo: input.inReplyTo,
     });
     if (state === "paused") rules.setTalkStateInTx(pair, "paused");
+    if (state === "open") rules.noteAwaitedInTx(pair);
     const row = markSentStmt.get(receiver.title, state === "open" ? null : "paused", id);
     return {
       kind: "sent",
@@ -726,7 +821,9 @@ export const makeThreadTalkOps = (args: {
       ({ kind: asked, threads }) =>
         asked === kind &&
         threads.length === new Set(chatIds).size &&
-        threads.every(({ chatId }) => chatIds.includes(chatId)),
+        threads.every(({ chatId }) => chatIds.includes(chatId)) &&
+        // Two trees that wrote to each other name the same threads.
+        (kind !== "tree" || threads[0]?.chatId === chatIds[0]),
     );
     const [from, to] = talk?.threads.map(({ chatId }) => chatId) ?? [];
     if (from === undefined) return undefined;
@@ -741,7 +838,10 @@ export const makeThreadTalkOps = (args: {
       if (isStop) rules.stopInTx(rules.treeOf(root), "tree");
       else rules.resetTreeInTx(root);
     } else if (isStop) {
-      rules.stopInTx(rules.groupOf(from), "group");
+      // One they said Stop to before is not asked about. It may be at work again since, on what
+      // they wrote above it, and this is no Stop of that.
+      const asked = rules.groupOf(from).filter((each) => !rules.isStopped(each, "group"));
+      rules.stopInTx(asked, "group");
     } else {
       rules.resetGroupInTx(from, true);
     }
@@ -750,6 +850,15 @@ export const makeThreadTalkOps = (args: {
 
   const listTalks = (): ReadonlyArray<StudioPausedTalk> => {
     const paused = listPausedStmt.all().flatMap((row) => pairIn(row) ?? []);
+    /** The top asks for its whole tree, and beside it whoever waits to hear about a message to it. */
+    const askingFor = (root: string): ReadonlyArray<StudioTalkThread> => {
+      const asking = askingIn(root);
+      const senders = new Set(
+        paused.flatMap(({ from, to }) => (rules.rootOf(to) === root ? [from] : [])),
+      );
+      for (const { chatId } of asking) senders.delete(chatId);
+      return [...asking, ...[...senders].flatMap(activeThreadOf)];
+    };
     const counted = listCountedStmt.all().map((row) => ({
       chatId: readTextColumn(dbPath, row.chat_id, "corrupt_thread_message_chat"),
       root: readTextColumn(dbPath, row.root, "corrupt_root_chat_id"),
@@ -760,7 +869,7 @@ export const makeThreadTalkOps = (args: {
       .filter((root) => rules.isTreeFull(root) && !rules.isTreeStopped(root))
       .map((root): StudioPausedTalk => ({
         kind: "tree",
-        threads: askingIn(root),
+        threads: askingFor(root),
         waiting: Number(countWaitingInTreeStmt.get(root)?.count),
       }));
 
@@ -772,11 +881,18 @@ export const makeThreadTalkOps = (args: {
       for (const each of group) seen.add(each);
       if (!rules.isGroupFull(group) || group.every((each) => rules.isStopped(each, "group")))
         continue;
+      const waiting = paused.filter((pair) => group.includes(pair.to) && !rules.isOneTree(pair));
+      const senders = new Set(waiting.map(({ from }) => from));
+      const isOut = (each: string): boolean => rules.isStopped(each, "group");
       groups.push({
         kind: "group",
-        // One they said Stop to stays out of it, whatever they say to the others.
-        threads: group.filter((each) => !rules.isStopped(each, "group")).flatMap(threadOf),
-        waiting: paused.filter((pair) => group.includes(pair.to) && !rules.isOneTree(pair)).length,
+        // One they said Stop to stays out of it, whatever they say to the others, and asks
+        // only while it waits to hear about a message of its own.
+        threads: [
+          ...group.filter((each) => !isOut(each)),
+          ...group.filter((each) => isOut(each) && senders.has(each)),
+        ].flatMap(threadOf),
+        waiting: waiting.length,
       });
     }
 
@@ -870,8 +986,8 @@ export const makeThreadTalkOps = (args: {
       /**
        * Pauses what waits for a thread from others that together started as many
        * runs as they may, or ends it when the person said Stop to them. `isHeld`
-       * when its whole tree did, or it was stopped with one, which holds though a run that
-       * never began takes the count down again: no other thread's words start a run of it then.
+       * when its whole tree did: no other thread's words start a run of it then. `isHeldByStop`
+       * when nothing is left that may start it before the person goes on (`isHeldByStopSql`).
        */
       holdAtLimit: (
         chatId: string,
@@ -879,6 +995,7 @@ export const makeThreadTalkOps = (args: {
         readonly paused: ReadonlyArray<StudioThreadMessage>;
         readonly ended: ReadonlyArray<StudioThreadMessage>;
         readonly isHeld: boolean;
+        readonly isHeldByStop: boolean;
       } =>
         runOp("hold_at_limit", () =>
           inStudioTransaction(db, () => {
@@ -890,13 +1007,22 @@ export const makeThreadTalkOps = (args: {
               });
             const stopped = which(rules.isStoppedFor);
             const full = which((pair) => !rules.isStoppedFor(pair) && rules.isFull(pair));
+            const paused =
+              full.length === 0 ? [] : setReasonStmt.all(idsOf(full), "paused").map(decode);
+            const ended =
+              stopped.length === 0 ? [] : endStmt.all(idsOf(stopped), "talk_stopped").map(decode);
             return {
-              paused: full.length === 0 ? [] : setReasonStmt.all(idsOf(full), "paused").map(decode),
-              ended: stopped.length === 0 ? [] : endStmt.all(idsOf(stopped)).map(decode),
-              isHeld: rules.isTreeFull(rules.rootOf(chatId)) || rules.isStopped(chatId, "tree"),
+              paused,
+              ended,
+              isHeld: rules.isTreeFull(rules.rootOf(chatId)),
+              isHeldByStop: rules.isHeldByStop(chatId),
             };
           }),
         ),
+
+      /** Whether nothing may start a thread before the person goes on, who stopped it. */
+      isHeldByStop: (chatId: string): boolean =>
+        runOp("is_held_by_stop", () => rules.isHeldByStop(chatId)),
 
       isTreeAtLimit: (chatId: string): boolean =>
         runOp("is_tree_at_limit", () => rules.isTreeFull(rules.rootOf(chatId))),
@@ -909,11 +1035,14 @@ export const makeThreadTalkOps = (args: {
         runOp("release_paused_messages", () => inStudioTransaction(db, releaseInTx)),
 
       /** Everything the person typed in a thread, the newest first. */
-      listTypedMessages: (chatId: string): ReadonlyArray<string> =>
+      listTypedMessages: (
+        chatId: string,
+      ): ReadonlyArray<{ readonly text: string; readonly at: string }> =>
         runOp("list_typed_messages", () =>
-          listTypedStmt
-            .all(chatId)
-            .map((row) => readTextColumn(dbPath, row.content, "corrupt_message_content")),
+          listTypedStmt.all(chatId).map((row) => ({
+            text: readTextColumn(dbPath, row.content, "corrupt_message_content"),
+            at: readTextColumn(dbPath, row.created_at, "corrupt_message_created_at"),
+          })),
         ),
 
       /** The person went on in a thread without typing: Continue, or Retry. */

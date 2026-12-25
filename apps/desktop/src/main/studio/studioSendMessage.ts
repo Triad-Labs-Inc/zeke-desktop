@@ -96,9 +96,11 @@ export const makeStudioSendMessage = ({
               ? "That thread has more access than yours had when you sent this."
               : message.stateReason === "talk_stopped"
                 ? "The person stopped other threads from writing to that one."
-                : message.toChatId === null
-                  ? "That thread was deleted before it read this."
-                  : "The person stopped that thread before it read this.",
+                : message.stateReason === "thread_settled"
+                  ? "The person settled that thread before it read this."
+                  : message.toChatId === null
+                    ? "That thread was deleted before it read this."
+                    : "That thread was stopped before it read this.",
         };
       }
       if (message.stateReason === "paused") {
@@ -117,6 +119,10 @@ export const makeStudioSendMessage = ({
           state: "waiting_for_person",
           why: "That thread was settled. It reads this if the person reopens it.",
         };
+      }
+      if (message.fromChatId !== null) {
+        // Its sender is told that it has work now, wherever inside the sender's own it is.
+        yield* store.describeThreads(scope, [chat.chatId], { tells: message.fromChatId });
       }
       const { when } = yield* mailbox.outlookOf(scope, chat);
       return when === "with_person"
