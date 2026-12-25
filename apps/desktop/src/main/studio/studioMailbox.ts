@@ -397,12 +397,13 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         stored,
         runs,
       );
-      // Whatever the person said since took the counts down, so this never holds their word back.
-      const { paused, isHeld } = yield* store.holdAtLimit(scope, chatId);
-      if (paused.length > 0 || isHeld) {
-        const pausedIds = new Set(paused.map(({ id }) => id));
-        pending = pending.filter(({ id }) => !pausedIds.has(id));
-        yield* deps.talks.changed(scope, paused);
+      const { paused, ended, isHeld } = yield* store.holdAtLimit(scope, chatId);
+      if (paused.length > 0 || ended.length > 0 || isHeld) {
+        const taken = new Set([...paused, ...ended].map(({ id }) => id));
+        pending = pending.filter(({ id }) => !taken.has(id));
+        const lastRun = runs.at(-1);
+        if (lastRun !== undefined) yield* noteStopped(scope, chatId, lastRun.runId, ended);
+        yield* deps.talks.changed(scope, [...paused, ...ended]);
         yield* projection.emitChangedThreadMail(scope);
         if (pending.length === 0) {
           forget(chat);
@@ -411,7 +412,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       }
       const personsAnswers = answersFromPerson(pending);
       const isHeldBack =
-        isHeld ||
+        // Their answer goes through, however many runs others started since they gave it.
+        (isHeld && personsAnswers.length === 0) ||
         (interrupted !== null && !chat.isAsked && !hasAnswerSince(interrupted, personsAnswers));
       if (usual === null || !mayStart || isHeldBack) {
         // Looked at again once the person speaks (`personSpoke`). An interrupted last run asks for

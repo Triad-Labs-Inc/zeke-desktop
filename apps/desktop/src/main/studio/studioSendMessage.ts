@@ -95,7 +95,7 @@ export const makeStudioSendMessage = ({
             message.stateReason === "more_access"
               ? "That thread has more access than yours had when you sent this."
               : message.stateReason === "talk_stopped"
-                ? "The person stopped these threads from writing to each other."
+                ? "The person stopped other threads from writing to that one."
                 : message.toChatId === null
                   ? "That thread was deleted before it read this."
                   : "The person stopped that thread before it read this.",
@@ -252,7 +252,7 @@ export const makeStudioSendMessage = ({
         case "talk_stopped":
           return refuse(
             "not_allowed",
-            `Nothing was sent: the person stopped this thread and “${title}” from writing to each other. It works again once they write in one of them.`,
+            `Nothing was sent: the person stopped other threads from writing to “${title}”. It works again once they write there.`,
           );
         case "too_many_in_run":
           return refuse(

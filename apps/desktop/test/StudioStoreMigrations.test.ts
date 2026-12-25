@@ -955,6 +955,12 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               ["m-message", null, "pending"],
             ],
           );
+          // What changes in the new table is noted as before: the question has no answer again.
+          yield* studio.takeChangedQuestions(scope);
+          yield* studio.cancelPendingThreadMessages(scope, { ids: ["a-answer"] });
+          assert.deepStrictEqual(yield* studio.takeChangedQuestions(scope), [
+            { questionId: "z-question", askedBy: "legacy-chat" },
+          ]);
           const { sentToIt } = yield* studio.deleteChat(scope, "legacy-archived");
           assert.deepStrictEqual(
             sentToIt.map(({ id, toChatId, stateReason }) => [id, toChatId, stateReason]),

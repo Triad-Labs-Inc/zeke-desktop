@@ -163,6 +163,10 @@ function StudioPausedTalkNotice({
 }) {
   const actions = useStudioStore((s) => s.actions);
   const busyAction = useStudioStore((s) => s.busyAction);
+  // The top of a tree asks for what is inside it; once that is settled, its other threads do.
+  const isInside = useThread(chatId)?.chat.parentChatId != null;
+  const question =
+    talk.kind === "tree" && isInside ? pausedQuestions.group : pausedQuestions[talk.kind];
   const others = talk.threads.filter((thread) => thread.chatId !== chatId);
   const more = others.length - maxThreadsNamed;
   return (
@@ -174,7 +178,7 @@ function StudioPausedTalkNotice({
       )}
     >
       <p className="min-w-0 flex-1 basis-64 text-detail text-foreground">
-        {pausedQuestions[talk.kind]}
+        {question}
         <span className="block wrap-anywhere text-muted-foreground">
           {others.length === 0 ? null : (
             <>

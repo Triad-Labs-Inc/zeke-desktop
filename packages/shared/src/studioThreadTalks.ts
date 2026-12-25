@@ -79,7 +79,10 @@ export const readStudioAskedFor = ({
 export interface StudioPausedTalk {
   /** Two threads, a whole tree, or separate threads that write to each other. */
   readonly kind: "pair" | "tree" | "group";
-  /** The threads that ask: both, the one at the top of the tree, or every one of the group. */
+  /**
+   * The threads that ask: both, every one of the group, or the one at the top of
+   * the tree, and once that is settled the open ones in it.
+   */
   readonly threads: ReadonlyArray<StudioTalkThread>;
   /** How many messages are saved and not delivered. */
   readonly waiting: number;

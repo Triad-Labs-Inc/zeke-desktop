@@ -338,4 +338,20 @@ describe("two threads that went back and forth", () => {
     );
     expect(group?.textContent).toContain("This one and “A”, “B”, “C” and 1 more · 1 message waits");
   });
+
+  it("ask about a tree in its open threads once its main thread is settled", async () => {
+    const inside = { ...site, parentChatId: "chat-settled", rootChatId: "chat-settled" };
+    await open({ paused: 1, pages: { [site.chatId]: pageOf(inside, {}) } });
+    patch("scope", 1, [
+      { kind: "chat_upserted", summary: summaryOf(inside) },
+      {
+        kind: "paused_talks_changed",
+        talks: [{ kind: "tree", threads: [site, plan], waiting: 1 }],
+      },
+    ]);
+    await act(() => studioStore.getState().actions.selectChat(site.chatId));
+    const notice = await screen.findByRole("region", { name: "Threads are waiting for you" });
+    expect(notice.textContent).toContain("These threads have been going back and forth.");
+    expect(notice.textContent).toContain("This one and Launch plan");
+  });
 });

@@ -999,7 +999,12 @@ const makeStudio = Effect.gen(function* () {
     fileLock: fileCapture.fileLock,
     hasActiveRunForChat,
     onChatReopened: (scope, chatId) =>
-      mailbox.lookAgain(scope, chatId).pipe(Effect.andThen(questionFeed.changed(scope))),
+      mailbox
+        .lookAgain(scope, chatId)
+        .pipe(
+          Effect.andThen(questionFeed.changed(scope)),
+          Effect.andThen(talkFeed.changed(scope, [])),
+        ),
     validatePickedStorageFolder: codebaseService.validatePickedStorageFolder,
     onSettingsSaved: applyRunningLimit,
   });
@@ -1265,6 +1270,8 @@ const makeStudio = Effect.gen(function* () {
               ...(yield* archivedCountPatches(store, scope)),
             ]);
             yield* questionFeed.changed(scope);
+            // Its tree may have asked there whether to keep going, and asks elsewhere now.
+            yield* talkFeed.changed(scope, []);
           }
           return updated;
         }),

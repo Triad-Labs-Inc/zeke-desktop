@@ -9,7 +9,7 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
 /**
  * Whether an agent that quotes the person really does. Only what they typed or
  * answered counts, in the agent's own thread or one above it: never what an
- * agent or a file said. It proves the words, not what they were meant for, so
+ * agent or a file said, nor what they quote (`> `). It proves the words, not what they were meant for, so
  * whoever shows a quote leaves that to its reader.
  */
 
@@ -27,9 +27,19 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
 const countWords = (text: string): number =>
   [...segmenter.segment(text)].filter(({ isWordLike }) => isWordLike === true).length;
 
-/** Whether `text` holds the quote, whole words of it. */
+/**
+ * What is left without quoted lines: a message can carry somebody else's words, such as a
+ * review comment Zeke put in the message box (`buildStudioAddressFeedbackPrompt`).
+ */
+const ownWords = (text: string): string =>
+  text
+    .split("\n")
+    .filter((line) => !/^\s*>/u.test(line))
+    .join("\n");
+
+/** Whether the person's own part of `text` holds the quote, whole words of it. */
 const holds = (text: string, quote: string): boolean => {
-  const words = plainWords(text);
+  const words = plainWords(ownWords(text));
   // Without spaces between words there is no telling where one ends.
   return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
     quote,
