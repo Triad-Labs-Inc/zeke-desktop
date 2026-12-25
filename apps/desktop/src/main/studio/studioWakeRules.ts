@@ -3,8 +3,9 @@ import {
   type RunTarget,
   type StudioProvider,
   type StudioRun,
+  type StudioThreadMessage,
 } from "@zeke/shared";
-import { studioUserStopErrorCode } from "@zeke/shared/studioState";
+import { isThreadMessageFromPerson, studioUserStopErrorCode } from "@zeke/shared/studioState";
 
 /**
  * When a thread may be woken for messages from other threads, on what, and
@@ -116,6 +117,29 @@ export const readWakeHistory = (
     }
   }
   return { interrupted: null, goesOnFrom, failedWakes };
+};
+
+/** The person's own among what waits for a thread. A run woken for any of them is theirs, not another agent's. */
+export const answersFromPerson = (
+  pending: ReadonlyArray<StudioThreadMessage>,
+): ReadonlyArray<StudioThreadMessage> =>
+  pending.filter((message) => message.kind === "answer" && isThreadMessageFromPerson(message));
+
+/**
+ * Whether the person answered after an interruption. That is them going on in the
+ * thread, as with Continue. An answer from before must not take up interrupted work
+ * by itself when the app starts.
+ */
+export const hasAnswerSince = (
+  interrupted: Pick<StudioRun, "finishedAt">,
+  /** {@link answersFromPerson} */
+  answers: ReadonlyArray<StudioThreadMessage>,
+): boolean => {
+  const { finishedAt } = interrupted;
+  return (
+    finishedAt !== null &&
+    answers.some(({ createdAt }) => Date.parse(createdAt) > Date.parse(finishedAt))
+  );
 };
 
 const runsBefore = (runs: ReadonlyArray<StudioRun>, runId: string): ReadonlyArray<StudioRun> => {

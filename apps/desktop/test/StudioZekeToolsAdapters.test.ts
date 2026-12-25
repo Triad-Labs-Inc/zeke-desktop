@@ -1,6 +1,7 @@
 import {
   type StudioProvider,
   studioDocumentToolSchemas,
+  zekeAskUserTool,
   zekeCurrentThreadTool,
   zekeToolDefinitions,
 } from "@zeke/shared";
@@ -64,7 +65,31 @@ const allTools = [...studioDocumentToolSchemas, ...zekeToolDefinitions].map(({ n
 interface Seen {
   names: ReadonlyArray<string>;
   answer: string;
+  /** What it calls; `zeke_current_thread` unless given. */
+  readonly call?: ToolCall;
 }
+interface ToolCall {
+  readonly name: string;
+  readonly arguments: Readonly<Record<string, unknown>>;
+}
+const plainCall: ToolCall = { name: tool, arguments: {} };
+/** A question laid out as an agent sends it, nested as deep as arguments get. */
+const askCall: ToolCall = {
+  name: zekeAskUserTool.name,
+  arguments: {
+    layout: {
+      root: "card",
+      elements: {
+        card: { type: "Stack", children: ["who"] },
+        who: {
+          type: "Choice",
+          props: { id: "who", label: "Who first?", options: ["Small teams", { label: "Banks" }] },
+        },
+      },
+    },
+    onlyPerson: true,
+  },
+};
 
 const Listed = Schema.Struct({ tools: Schema.Array(Schema.Struct({ name: Schema.String })) });
 const McpAnswer = Schema.Struct({
@@ -84,7 +109,7 @@ const tryMcpTools = async (
 ) => {
   const listed = Schema.decodeUnknownSync(Listed)(await send("tools/list", {}));
   seen.names = listed.tools.map(({ name }) => name);
-  const params = { name: tool, arguments: {}, ...(meta === undefined ? {} : { _meta: meta }) };
+  const params = { ...(seen.call ?? plainCall), ...(meta === undefined ? {} : { _meta: meta }) };
   const answer = Schema.decodeUnknownSync(McpAnswer)(await send("tools/call", params));
   if (mustAnswer) expect(answer.isError).toBe(false);
   seen.answer = answer.content[0]?.text ?? "";
@@ -184,7 +209,11 @@ const codex = (seen: Seen): HarnessAdapter =>
               jsonrpc: "2.0",
               id: "call",
               method: "item/tool/call",
-              params: { ...ids, tool, arguments: {} },
+              params: {
+                ...ids,
+                tool: (seen.call ?? plainCall).name,
+                arguments: (seen.call ?? plainCall).arguments,
+              },
             });
             return;
           default:
@@ -646,10 +675,15 @@ describe("a call left over from an earlier run of a resumed Codex thread", () =>
 });
 
 describe.each(harnesses)("%s", (_harness, provider, model, makeAdapter) => {
-  it.each(["new", "resumed"])(
-    "offers and answers the Zeke tools in a %s session",
-    async (session) => {
-      const seen: Seen = { names: [], answer: "" };
+  it.each([
+    ["new", plainCall],
+    ["resumed", plainCall],
+    ["new", askCall],
+    ["resumed", askCall],
+  ])(
+    "offers and answers the Zeke tools in a %s session, without an approval: $name",
+    async (session, call) => {
+      const seen: Seen = { names: [], answer: "", call };
       const called: Array<readonly [string, unknown]> = [];
       const asked: Array<string> = [];
       const workDir = makeTempDir("zeke-tools-adapter-");
@@ -691,7 +725,7 @@ describe.each(harnesses)("%s", (_harness, provider, model, makeAdapter) => {
       expect(seen.names).toEqual(allTools);
       expect(JSON.parse(seen.answer)).toEqual({ ok: true, data: { threadId: "this-one" } });
       // Pi, stopped above in a resumed session, tries once more in a new one.
-      expect(called[0]).toEqual([tool, {}]);
+      expect(called[0]).toEqual([call.name, call.arguments]);
       expect(called).toHaveLength(provider === "pi" && session === "resumed" ? 2 : 1);
       expect(asked).toEqual([]);
     },

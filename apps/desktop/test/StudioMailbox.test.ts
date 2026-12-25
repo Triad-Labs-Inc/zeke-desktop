@@ -1629,6 +1629,51 @@ describe("StudioMailbox", () => {
       );
     });
 
+    it.live("asks the person at once what such a thread was asked", () => {
+      const agent = makeAgent();
+      return withApp(agent, (harness) =>
+        Effect.gen(function* () {
+          const store = yield* StudioStore;
+          const { root } = yield* makeFamily;
+          const lead = yield* store.createChildChat(scopeA, {
+            parentChatId: root,
+            title: "Lead",
+            lastTarget: makeBaseTarget(undefined, "antigravity"),
+          });
+          const asker = yield* store.createChildChat(scopeA, {
+            parentChatId: lead.chat.chatId,
+            title: "Asker",
+            lastTarget: makeBaseTarget(),
+          });
+          const { run } = yield* store.startRun(scopeA, {
+            chatId: asker.chat.chatId,
+            clientRequestId: "req-ask",
+            prompt: "Work",
+            target: makeBaseTarget(),
+          });
+          const question = yield* (yield* Studio).mailbox.send(scopeA, {
+            fromChatId: asker.chat.chatId,
+            fromRunId: run.runId,
+            toChatId: lead.chat.chatId,
+            kind: "question",
+            body: "Which one?",
+          });
+          yield* waitForEffect(() =>
+            store
+              .listOpenQuestionsForPerson(scopeA)
+              .pipe(Effect.map((open) => open.some(({ id }) => id === question.id))),
+          );
+          assert.strictEqual(yield* heldIn(lead.chat.chatId), 0);
+          assert.lengthOf(agent.inputs, 0);
+          assert.isTrue(
+            harness.changed.some(({ patches }) =>
+              patches.some(({ kind }) => kind === "questions_for_person"),
+            ),
+          );
+        }),
+      );
+    });
+
     it.live("wakes nothing at app start, until the person presses Continue", () => {
       const agent = makeAgent();
       const dirs = makeDirs();

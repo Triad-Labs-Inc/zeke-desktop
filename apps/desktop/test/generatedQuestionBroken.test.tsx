@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, configure, render, screen } from "@testing-library/react";
+import { cleanup, configure, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { checkGeneratedUi, saveGeneratedUi } from "@zeke/shared/generatedUi";
 import { afterEach, expect, it, vi } from "vitest";
@@ -39,7 +39,7 @@ it("shows the whole question as words when one part of it throws, and leaves the
     throw new Error(check.errors.join("\n"));
   }
   const onSend = vi.fn<(answers: object) => void>();
-  render(
+  const { rerender } = render(
     <main>
       <p>The rest of the thread</p>
       <GeneratedQuestion
@@ -67,4 +67,31 @@ it("shows the whole question as words when one part of it throws, and leaves the
   await user.type(box, "Ada");
   await user.click(screen.getByRole("button", { name: "Send" }));
   expect(onSend).toHaveBeenCalledWith({ answer: "Ada" });
+
+  // Whoever has to know that no option was offered is told apart from `onSend`.
+  const saving = Promise.withResolvers<void>();
+  const onSendWords = vi
+    .fn<(words: string) => Promise<void>>()
+    .mockReturnValueOnce(saving.promise)
+    .mockResolvedValue(undefined);
+  rerender(
+    <GeneratedQuestion
+      questionKey="two"
+      saved={saveGeneratedUi(check.spec)}
+      onSend={onSend}
+      onSendWords={onSendWords}
+      onSkip={() => undefined}
+    />,
+  );
+  await user.type(await screen.findByRole("textbox", { name: "Your answer" }), "Grace");
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(onSendWords).toHaveBeenCalledExactlyOnceWith("Grace");
+  // It could not be saved, so it can be sent again.
+  saving.reject(new Error("Not saved"));
+  await waitFor(() => expect(reported).toHaveBeenCalledTimes(2));
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(onSendWords).toHaveBeenCalledTimes(2);
+  expect(onSend).toHaveBeenCalledOnce();
 });

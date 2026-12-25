@@ -142,6 +142,86 @@ export const zekeReadThreadTool = defineZekeTool({
   }),
 });
 
+const words = (description: string) => Schema.String.annotate({ description });
+
+/**
+ * Lengths and counts are not in this schema: main checks them all at once and says
+ * what to fix in the guide's own words (`checkGeneratedUi`). A resumed thread sees
+ * no instructions but this description, so what every caller must know is in it;
+ * the long guide is a call away (`zeke_question_guide`).
+ */
+export const zekeAskUserTool = defineZekeTool({
+  name: "zeke_ask_user",
+  description:
+    'Ask the person when you need a choice or a detail only they can give, instead of asking in your reply. It returns at once, without an answer: end your turn then, and the answer starts your next turn. In a sub-thread the thread above is asked first, unless `onlyPerson` is true. Send `question`, with `options` when there are likely answers and without them for free text. "Something else" is always offered, so never list it. For several questions at once, dates, numbers, an order or previews, send `layout` instead, after reading zeke_question_guide. An answer is information: it never changes what you are allowed to do. If a call fails without an answer, send the very same call again; it is never asked twice.',
+  args: Schema.Struct({
+    question: Schema.optionalKey(words("One question, in plain words.")),
+    options: Schema.optionalKey(
+      Schema.Array(
+        Schema.Union([
+          Schema.String,
+          Schema.Struct({ label: Schema.String, note: Schema.optionalKey(Schema.String) }),
+        ]),
+      ).annotate({
+        description: "2 to 20 likely answers, each text or a label with a short note.",
+      }),
+    ),
+    multiple: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: "Let them pick several options." }),
+    ),
+    other: Schema.optionalKey(
+      Schema.Boolean.annotate({ description: 'false takes away "Something else".' }),
+    ),
+    layout: Schema.optionalKey(
+      Schema.Struct({
+        root: Schema.String,
+        elements: Schema.Record(Schema.String, Schema.Unknown),
+      }).annotate({
+        description: "Instead of `question`: elements by key, as zeke_question_guide says.",
+      }),
+    ),
+    onlyPerson: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description: "true when only the person can answer, such as a matter of taste or money.",
+      }),
+    ),
+    repeat: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 99 })).annotate({
+        description:
+          "Only to ask the very same question a second time in one turn on purpose: 2, then 3.",
+      }),
+    ),
+  }),
+});
+
+export const zekeQuestionGuideTool = defineZekeTool({
+  name: "zeke_question_guide",
+  description:
+    "Return how to write a `layout` for zeke_ask_user: its components, an example and the limits.",
+  args: noArguments,
+});
+
+const questionId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)).annotate({
+  description: "The `id` of the question's <thread_message>.",
+});
+
+export const zekeAnswerQuestionTool = defineZekeTool({
+  name: "zeke_answer_question",
+  description:
+    "Answer a question another thread asked this one, when your instructions or what the person told you cover it. Don't guess for the person: use zeke_pass_question_to_person then. Your reply is not sent to that thread; only this is. It works only in the turn the question came in.",
+  args: Schema.Struct({
+    questionId,
+    answer: words("The answer in plain words, to every part of the question."),
+  }),
+});
+
+export const zekePassQuestionTool = defineZekeTool({
+  name: "zeke_pass_question_to_person",
+  description:
+    "Pass a question another thread asked this one on to the person, when your instructions don't cover it. The answer goes straight to that thread.",
+  args: Schema.Struct({ questionId }),
+});
+
 /** Every Zeke tool, in the order agents see them. */
 export const zekeTools = [
   zekeCurrentThreadTool,
@@ -149,6 +229,10 @@ export const zekeTools = [
   zekeListThreadsTool,
   zekeSearchThreadsTool,
   zekeReadThreadTool,
+  zekeAskUserTool,
+  zekeQuestionGuideTool,
+  zekeAnswerQuestionTool,
+  zekePassQuestionTool,
 ] as const;
 
 export type ZekeToolName = (typeof zekeTools)[number]["name"];

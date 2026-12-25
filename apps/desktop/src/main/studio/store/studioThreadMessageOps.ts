@@ -161,6 +161,18 @@ export const isOpenQuestionSql = (alias: string): string => `(
   )
 )`;
 
+/**
+ * Whether question `alias` was asked before the message the person wrote for run
+ * `runId`, so that run passes it over. By `seq`: what they wrote before the thread
+ * asked says nothing about the question.
+ */
+export const isPassedOverByRunSql = (alias: string, runId: string): string => `(
+  ${alias}.asked_after_seq < (
+    SELECT said.seq FROM runs r JOIN messages said ON said.message_id = r.user_message_id
+     WHERE r.run_id = ${runId} AND r.origin = 'studio' AND r.recovery_of_run_id IS NULL
+  )
+)`;
+
 /** Asks the person what a thread was asked, over an `UPDATE`'s own columns. */
 const askPersonSql =
   "to_chat_id = NULL, state = 'pending', delivered_run_id = NULL, delivered_at = NULL";
@@ -334,15 +346,11 @@ export const makeThreadMessageOps = (args: {
         AND ${isOpenQuestionSql("q")}
       ${withPosition}`,
   );
-  // What the person wrote before the thread asked says nothing about the question.
   const closePassedQuestionsStmt = db.prepare(
     `UPDATE thread_messages AS q SET state = 'cancelled', passed_by_run_id = ?1
       WHERE q.kind = 'question'
         AND q.from_chat_id = (SELECT chat_id FROM runs WHERE run_id = ?1)
-        AND q.asked_after_seq < (
-          SELECT said.seq FROM runs r JOIN messages said ON said.message_id = r.user_message_id
-           WHERE r.run_id = ?1 AND r.origin = 'studio' AND r.recovery_of_run_id IS NULL
-        )
+        AND ${isPassedOverByRunSql("q", "?1")}
         AND ${isOpenQuestionSql("q")}`,
   );
   const reopenPassedStmt = db.prepare(

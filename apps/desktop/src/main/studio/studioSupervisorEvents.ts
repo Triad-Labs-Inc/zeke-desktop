@@ -9,6 +9,7 @@ import type { makeStudioDispatcher } from "./studioDispatch.ts";
 import type { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { type makeStudioProjection, scopeKeyOf } from "./studioProjection.ts";
 import type { StudioMailboxService } from "./studioMailbox.ts";
+import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
 import type { StudioTitleGenerator } from "./studioTitleGeneration.ts";
 import type { StudioTurnSnapshots } from "./studioTurnSnapshots.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
@@ -36,6 +37,7 @@ export interface StudioSupervisorEventDeps {
   readonly autoCodebases?: Pick<StudioAutoCodebases, "beginRunEnd">;
   /** Hears of ended runs, so messages that wait for their threads can go on. */
   readonly mailbox: Pick<StudioMailboxService, "runEnded" | "wakeWaiting">;
+  readonly questions: Pick<StudioQuestionFeed, "changed">;
   /** Runs slow follow-up work in the background, in the service's scope. */
   readonly forkInBackground?: (effect: Effect.Effect<void>) => Effect.Effect<void>;
 }
@@ -118,6 +120,10 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
             event.runId,
             event.detail,
           );
+          // The person's message at work passes over what its thread had asked.
+          if (event.detail?.kind === "run_updated" && event.detail.run.status === "running") {
+            yield* deps.questions.changed(event.scope);
+          }
           return;
         }
         case "run_dropped": {

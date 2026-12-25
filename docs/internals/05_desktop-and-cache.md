@@ -195,6 +195,15 @@
   and no agent can answer it. An open question never waits on a thread that will not answer: it
   becomes the person's. Only an answer, stopping or deleting the asker, cancelling it by its ID, or
   the person going on in the asker's thread closes it.
+- **Asking never waits**
+  ([studioQuestions.ts](../../apps/desktop/src/main/studio/studioQuestions.ts)): the question is
+  saved and the answer starts the thread's next run, so a question holds no run slot and survives a
+  restart. Main checks an answer against the layout it saved, never against what the window drew, and
+  an answer is data: it widens no permission.
+- **Whoever may have opened or closed a question calls the feed**
+  ([studioQuestionFeed.ts](../../apps/desktop/src/main/studio/studioQuestionFeed.ts)): most questions
+  move or close inside the transaction that ends a run, so it compares the store with what the window
+  was last sent, rather than have each place report its own.
 - **A message from another thread is never the person's words**
   ([studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)): a run started only to
   read messages has origin `delegation` and an empty user message, and their text is joined in from

@@ -3,6 +3,7 @@ import {
   type GeneratedUiPlainWords,
   generatedUiPlainWords,
   type GeneratedUiReading,
+  generatedUiShortcutAnswerId,
   readSavedGeneratedUi,
 } from "@zeke/shared/generatedUi";
 import { Component, lazy, type ReactNode, Suspense, useEffect, useMemo, useRef } from "react";
@@ -44,15 +45,17 @@ export interface GeneratedQuestionProps {
   disabled?: boolean;
   /**
    * The answers by question id. A question shown as plain words answers under
-   * `answer`.
+   * `answer`, unless `onSendWords` is there.
    *
    * Return the promise of saving it. Until it settles, further presses of
    * Send and Skip do nothing; if it rejects, or this throws, the person can
    * press again. Once it is through, the card stays shut until it gets
    * another question, or `disabled` goes on and off. The same goes for
-   * `onSkip`. Without a promise, returning at all counts as saved.
+   * `onSendWords` and `onSkip`. Without a promise, returning at all counts as saved.
    */
   onSend: (answers: GeneratedUiAnswers) => void | Promise<void>;
+  /** What the person typed under a question shown as plain words: it fits no option on purpose. */
+  onSendWords?: (words: string) => void | Promise<void>;
   onSkip: () => void | Promise<void>;
 }
 
@@ -128,6 +131,7 @@ function OneQuestion({
   reading,
   disabled = false,
   onSend,
+  onSendWords,
   onSkip,
 }: Omit<GeneratedQuestionProps, "questionKey" | "saved"> & { reading: GeneratedUiReading }) {
   const once = useOnePress(disabled);
@@ -136,8 +140,19 @@ function OneQuestion({
     onSend: (answers: GeneratedUiAnswers) => once(() => onSend(answers)),
     onSkip: () => once(onSkip),
   };
+  const sendWords = (answers: GeneratedUiAnswers) => {
+    const words = answers[generatedUiShortcutAnswerId];
+    return onSendWords === undefined || typeof words !== "string"
+      ? onSend(answers)
+      : onSendWords(words);
+  };
   const plain = (words: GeneratedUiPlainWords, newer: boolean) => (
-    <PlainQuestion words={words} newer={newer} {...shared} />
+    <PlainQuestion
+      words={words}
+      newer={newer}
+      {...shared}
+      onSend={(answers) => once(() => sendWords(answers))}
+    />
   );
   if (reading.status === "plain") {
     return plain(reading.words, reading.reason === "newer");

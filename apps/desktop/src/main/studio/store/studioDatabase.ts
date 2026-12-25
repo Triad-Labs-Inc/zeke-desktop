@@ -92,6 +92,11 @@ import {
   type SettledRunMessages,
 } from "./studioThreadMessageOps.ts";
 import {
+  type AskQuestionInput,
+  type AskQuestionResult,
+  makeQuestionOps,
+} from "./studioQuestionOps.ts";
+import {
   type CreateChildChatInput,
   type CreateChildChatResult,
   makeThreadOps,
@@ -141,6 +146,8 @@ export type {
   ThreadSearchResult,
   AddThreadMessageInput,
   AnswerQuestionInput,
+  AskQuestionInput,
+  AskQuestionResult,
   CancelThreadMessagesFilter,
   ClaimThreadMessagesLimit,
   CreateChildChatInput,
@@ -424,6 +431,12 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     });
     const threadReads = makeThreadReadOps({ db: database, dbPath, runOp });
     const threadSearch = makeThreadSearchOps({ db: database, dbPath, runOp });
+    const questions = makeQuestionOps({
+      db: database,
+      dbPath,
+      runOp,
+      addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
+    });
     const runStream = makeRunStreamOps({
       db: database,
       dbPath,
@@ -480,6 +493,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...threadMessages.ops,
       ...threadReads,
       ...threadSearch.ops,
+      ...questions,
       ...runStream,
       ...approval,
       ...library,

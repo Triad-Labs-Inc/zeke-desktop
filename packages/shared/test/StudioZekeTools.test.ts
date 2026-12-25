@@ -94,6 +94,14 @@ describe("the Zeke tools", () => {
     );
   });
 
+  it("say what they do in no more words than every harness takes", () => {
+    for (const { name, description, inputSchema } of zekeToolDefinitions) {
+      assert.isAtMost(description.length, 1_024, name);
+      // Each run pays for these; the long guide has a tool of its own.
+      assert.isAtMost(JSON.stringify(inputSchema).length, 2_500, name);
+    }
+  });
+
   it("show agents the schema main decodes with, down to each bound", () => {
     const Item = Schema.Struct({ label: Schema.String.check(Schema.isMaxLength(5)) });
     const { args, inputSchema } = defineZekeTool({

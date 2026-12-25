@@ -1,0 +1,448 @@
+import type { StudioScope, StudioThreadMessage, ZekeToolResponse } from "@zeke/shared";
+import {
+  checkGeneratedUi,
+  generatedUiLimits,
+  generatedUiQuestions,
+  type GeneratedUiSpec,
+  readSavedGeneratedUi,
+} from "@zeke/shared/generatedUi";
+import {
+  checkGeneratedUiAnswers,
+  generatedUiAnswersText,
+  generatedUiQuestionText,
+} from "@zeke/shared/generatedUiAnswers";
+import { generatedUiGuide } from "@zeke/shared/generatedUiGuide";
+import {
+  savedStudioQuestion,
+  type StudioAnswerPayload,
+  studioQuestionPayload,
+  type StudioThreadQuestion,
+} from "@zeke/shared/studioQuestions";
+import { Effect } from "effect";
+import type {
+  StudioAnswer,
+  StudioAnswerQuestionRequest,
+  StudioAnswerQuestionResult,
+  StudioQuestionReply,
+} from "../../studioIpc.ts";
+import { studioQuestionLimits } from "./store/studioQuestionOps.ts";
+import {
+  StudioInvalidInputError,
+  StudioInvalidTransitionError,
+  StudioNotFoundError,
+  type StudioStoreError,
+  type StudioStoreService,
+} from "./store/StudioStore.ts";
+import type { StudioMailbox } from "./studioMailbox.ts";
+import { fitsInMail } from "./studioMailFormat.ts";
+import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
+import { cleanThreadLabel } from "./studioThreadReading.ts";
+import type { ZekeToolCall } from "./studioZekeTools.ts";
+
+/**
+ * What a thread asks, and the ways it is answered: by the thread above, which
+ * was asked first, or by the person. Nothing waits in memory. A question and its
+ * answer are messages (`studioThreadMessageOps.ts`), and the mailbox brings the
+ * answer to the thread as its next run.
+ */
+
+export interface StudioQuestionsDeps {
+  readonly store: StudioStoreService;
+  readonly mailbox: Pick<StudioMailbox, "send" | "saved">;
+  readonly feed: Pick<StudioQuestionFeed, "changed">;
+  readonly isChatDeleting: (scope: StudioScope, chatId: string) => boolean;
+}
+
+export interface AskUserArgs {
+  readonly question?: string;
+  readonly options?: ReadonlyArray<string | { readonly label: string; readonly note?: string }>;
+  readonly multiple?: boolean;
+  readonly other?: boolean;
+  readonly layout?: { readonly root: string; readonly elements: Readonly<Record<string, unknown>> };
+  readonly onlyPerson?: boolean;
+  readonly repeat?: number;
+}
+
+type ToolError = Extract<ZekeToolResponse, { readonly ok: false }>["error"];
+const refuse = (error: ToolError, message: string): ZekeToolResponse => ({
+  ok: false,
+  error,
+  message,
+});
+
+const askedNext =
+  "End your turn now, without asking again in your reply. The answer starts your next turn by itself.";
+
+const tooLate = "Zeke was too busy to do this in time. Nothing was done.";
+
+/** The pictures a layout shows, by the library file each is a version of. */
+const imagesIn = (spec: GeneratedUiSpec) =>
+  generatedUiQuestions(spec).flatMap((question) =>
+    question.type !== "Compare"
+      ? []
+      : question.props.options.flatMap(({ preview }) =>
+          preview.kind === "image" ? [preview] : [],
+        ),
+  );
+
+type ReadReply =
+  | { readonly ok: true; readonly body: string; readonly payload: StudioAnswerPayload }
+  | { readonly ok: false; readonly message: string };
+
+/** What the person sent, checked against the question as it was saved and not as the window drew it. */
+const readReply = (question: StudioThreadMessage, reply: StudioQuestionReply): ReadReply => {
+  if (reply.kind === "skip") {
+    return { ok: true, body: "Skipped this question.", payload: { outcome: "skipped" } };
+  }
+  const reading = readSavedGeneratedUi(savedStudioQuestion(question));
+  if (reading.status === "plain" && (reply.kind === "answers" || !reading.words.complete)) {
+    return { ok: false, message: "This question can't be answered here. You can skip it." };
+  }
+  if (reply.kind === "words") {
+    const body = reply.text.trim();
+    return body === "" || body.length > generatedUiLimits.answerLength
+      ? {
+          ok: false,
+          message: `Write an answer of up to ${generatedUiLimits.answerLength.toLocaleString("en-US")} characters.`,
+        }
+      : { ok: true, body, payload: { outcome: "words" } };
+  }
+  if (reading.status === "plain") {
+    return { ok: false, message: "This question can't be answered here. You can skip it." };
+  }
+  const check = checkGeneratedUiAnswers(reading.spec, reply.answers);
+  return check.ok
+    ? {
+        ok: true,
+        body: generatedUiAnswersText(reading.spec, check.answers),
+        payload: { outcome: "answered", answers: check.answers },
+      }
+    : { ok: false, message: `That answer doesn't fit the question. ${check.errors.join(" ")}` };
+};
+
+const no = (
+  error: "not_found" | "invalid_state" | "invalid_request",
+  message: string,
+): StudioAnswer<never> => ({ ok: false, error, message });
+const gone = no("not_found", "This question is no longer in Studio.");
+const answeredBefore = no("invalid_state", "This question was already answered. Nothing was sent.");
+const closedBefore = no("invalid_state", "This question is closed. Nothing was sent.");
+
+export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
+  const { store, mailbox, feed } = deps;
+
+  const titleOf = (scope: StudioScope, chatId: string) =>
+    store
+      .getChat(scope, chatId)
+      .pipe(Effect.map((chat) => cleanThreadLabel(chat?.title ?? "", "Untitled thread")));
+
+  const findImage = (scope: StudioScope, fileId: string) =>
+    store
+      .getLibraryFile(scope, fileId)
+      .pipe(
+        Effect.map((file) =>
+          file !== undefined && file.deletedAt === null && file.mimeType.startsWith("image/")
+            ? file
+            : undefined,
+        ),
+      );
+
+  /** What is wrong with the pictures of a layout, for the agent that wrote it. */
+  const missingImages = (scope: StudioScope, spec: GeneratedUiSpec) =>
+    Effect.gen(function* () {
+      const problems: Array<string> = [];
+      for (const { fileId, versionNumber } of imagesIn(spec)) {
+        const file = yield* findImage(scope, fileId);
+        const versions =
+          file === undefined ? [] : yield* store.listLibraryFileVersions(scope, fileId);
+        if (file === undefined) {
+          problems.push(`There is no image "${fileId}" in the library.`);
+        } else if (!versions.some((version) => version.versionNumber === versionNumber)) {
+          problems.push(`Image "${fileId}" has no version ${versionNumber}.`);
+        }
+      }
+      return problems;
+    });
+
+  const askUser = (
+    call: ZekeToolCall,
+    { layout, onlyPerson = false, repeat: _repeat, ...simple }: AskUserArgs,
+  ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
+    Effect.gen(function* () {
+      const { scope, runId } = call;
+      const hasSimple = Object.values(simple).some((value) => value !== undefined);
+      if ((layout === undefined) !== hasSimple) {
+        return refuse(
+          "invalid_payload",
+          "Send either `question`, with `options` if there are any, or `layout`, and not both.",
+        );
+      }
+      const check = checkGeneratedUi(layout ?? simple);
+      if (!check.ok) {
+        const help =
+          layout === undefined ? "" : " zeke_question_guide lists the components and limits.";
+        return refuse(
+          "invalid_payload",
+          `The question was not asked. Fix this and call again:\n- ${check.errors.join("\n- ")}${help}`,
+        );
+      }
+      const { spec } = check;
+      const problems = yield* missingImages(scope, spec);
+      if (problems.length > 0) {
+        return refuse("not_found", `The question was not asked. ${problems.join(" ")}`);
+      }
+      const body = generatedUiQuestionText(spec);
+      if (!fitsInMail(body)) {
+        return refuse(
+          "limit_exceeded",
+          "The question was not asked: it has too many words. Shorten its texts, or ask for less at once.",
+        );
+      }
+      if (!call.canStillAct()) {
+        return refuse("storage_error", tooLate);
+      }
+      const asked = yield* store.askQuestion(scope, {
+        id: call.callKey,
+        fromRunId: runId,
+        onlyPerson,
+        body,
+        payload: studioQuestionPayload(spec),
+      });
+      switch (asked.kind) {
+        case "run_ended":
+          return refuse("not_found", "This turn is over, so the question was not asked.");
+        case "too_many_open":
+          return refuse(
+            "limit_exceeded",
+            `The question was not asked: ${studioQuestionLimits.open} of yours still wait for an answer. End your turn; the answers come to you.`,
+          );
+        case "too_many_in_run":
+          return refuse(
+            "limit_exceeded",
+            `The question was not asked: this turn already asked ${studioQuestionLimits.perRun}. End your turn, and put several questions in one \`layout\` next time.`,
+          );
+        case "asked":
+        case "asked_before":
+      }
+      const { question } = asked;
+      yield* mailbox.saved(scope, [question]);
+      yield* feed.changed(scope);
+      return {
+        ok: true,
+        data: {
+          questionId: question.id,
+          asked:
+            question.toChatId === null
+              ? { who: "person" }
+              : {
+                  who: "thread_above",
+                  id: question.toChatId,
+                  title: yield* titleOf(scope, question.toChatId),
+                },
+          next: askedNext,
+        },
+      };
+    });
+
+  /** A question this thread was asked, or why it has none to answer any more. */
+  const questionForCaller = (call: ZekeToolCall, questionId: string) =>
+    Effect.gen(function* () {
+      const found = yield* store.getThreadQuestion(call.scope, questionId);
+      const asker = found?.question.fromChatId ?? null;
+      const chat = asker === null ? undefined : yield* store.getChat(call.scope, asker);
+      if (found === undefined || asker === null || chat === undefined) {
+        return undefined;
+      }
+      const isMine =
+        found.question.toChatId === call.chatId ||
+        // The person has it now, and it was this thread's before.
+        (found.question.toChatId === null && chat.parentChatId === call.chatId);
+      return isMine
+        ? { ...found, asker: { id: asker, title: cleanThreadLabel(chat.title, "Untitled thread") } }
+        : undefined;
+    });
+
+  const noSuchQuestion = refuse("not_found", "No question with that ID was asked of this thread.");
+  const personHasIt = refuse(
+    "not_found",
+    "The person has this question now, so an answer from you is not taken.",
+  );
+
+  const answerQuestion = (
+    call: ZekeToolCall,
+    { questionId, answer }: { readonly questionId: string; readonly answer: string },
+  ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
+    Effect.gen(function* () {
+      const { scope, chatId, runId, callKey } = call;
+      const found = yield* questionForCaller(call, questionId);
+      if (found === undefined) {
+        return noSuchQuestion;
+      }
+      const done: ZekeToolResponse = {
+        ok: true,
+        data: { questionId, askedBy: found.asker, state: "answered" },
+      };
+      if (found.answer !== null || found.question.state === "cancelled") {
+        // An earlier try of this very call may have been the one that answered.
+        return found.answer?.id === callKey
+          ? done
+          : refuse("not_found", "This question is answered or closed already. Nothing was sent.");
+      }
+      if (found.question.toChatId === null) {
+        return personHasIt;
+      }
+      if (answer.trim() === "") {
+        return refuse("invalid_payload", "`answer` must have words in it.");
+      }
+      if (!fitsInMail(answer)) {
+        return refuse("limit_exceeded", "The answer is too long. Shorten it and call again.");
+      }
+      if (!call.canStillAct()) {
+        return refuse("storage_error", tooLate);
+      }
+      const payload: StudioAnswerPayload = { outcome: "words" };
+      yield* mailbox.send(scope, {
+        id: callKey,
+        fromChatId: chatId,
+        fromRunId: runId,
+        toChatId: found.asker.id,
+        kind: "answer",
+        body: answer,
+        payload,
+        inReplyTo: questionId,
+      });
+      yield* feed.changed(scope);
+      return done;
+    }).pipe(
+      // Somebody else answered, or took the question, since it was read above.
+      Effect.catchIf(
+        (error): error is StudioInvalidTransitionError | StudioInvalidInputError =>
+          error instanceof StudioInvalidTransitionError || error instanceof StudioInvalidInputError,
+        () =>
+          Effect.succeed(
+            refuse("not_found", "This question is no longer yours to answer. Nothing was sent."),
+          ),
+      ),
+    );
+
+  const passQuestion = (
+    call: ZekeToolCall,
+    { questionId }: { readonly questionId: string },
+  ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
+    Effect.gen(function* () {
+      const { scope, chatId } = call;
+      const found = yield* questionForCaller(call, questionId);
+      if (found === undefined) {
+        return noSuchQuestion;
+      }
+      if (found.answer !== null || found.question.state === "cancelled") {
+        return refuse("not_found", "This question is answered or closed already.");
+      }
+      if (found.question.toChatId !== null) {
+        if (!call.canStillAct()) {
+          return refuse("storage_error", tooLate);
+        }
+        yield* store.handQuestionToPerson(scope, { questionId, askedChatId: chatId });
+        yield* feed.changed(scope);
+      }
+      const passed: ZekeToolResponse = {
+        ok: true,
+        data: { questionId, askedBy: found.asker, state: "with_person" },
+      };
+      return passed;
+    }).pipe(
+      Effect.catchIf(
+        (error): error is StudioInvalidTransitionError | StudioInvalidInputError =>
+          error instanceof StudioInvalidTransitionError || error instanceof StudioInvalidInputError,
+        () => Effect.succeed(refuse("not_found", "This question is answered or closed already.")),
+      ),
+    );
+
+  /** The person's answer, or Skip. The caller holds the scope lock; the store lets one answer in. */
+  const answerAsPerson = (
+    scope: StudioScope,
+    { questionId, reply }: StudioAnswerQuestionRequest,
+  ): Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>, StudioStoreError> =>
+    Effect.gen(function* () {
+      const found: StudioThreadQuestion | undefined = yield* store.getThreadQuestion(
+        scope,
+        questionId,
+      );
+      const asker = found?.question.fromChatId ?? null;
+      const chat = asker === null ? undefined : yield* store.getChat(scope, asker);
+      if (
+        found === undefined ||
+        chat === undefined ||
+        chat.deletedAt !== null ||
+        deps.isChatDeleting(scope, chat.chatId)
+      ) {
+        return gone;
+      }
+      if (found.answer !== null) {
+        return answeredBefore;
+      }
+      if (found.question.state === "cancelled") {
+        return closedBefore;
+      }
+      if (chat.status !== "active") {
+        return no("invalid_state", "This thread is settled. Reopen it to answer.");
+      }
+      const read = readReply(found.question, reply);
+      if (!read.ok) {
+        return no("invalid_request", read.message);
+      }
+      if (reply.kind !== "skip") {
+        const reading = readSavedGeneratedUi(savedStudioQuestion(found.question));
+        for (const { fileId } of reading.status === "ready" ? imagesIn(reading.spec) : []) {
+          if ((yield* findImage(scope, fileId)) === undefined) {
+            return no(
+              "invalid_state",
+              "A picture in this question was deleted, so it can't be answered. Skip it, or write in the thread instead.",
+            );
+          }
+        }
+      }
+      // Both ways an agent may be given it: in words, and as JSON by question id.
+      if (!fitsInMail(read.body) || !fitsInMail(JSON.stringify(read.payload))) {
+        return no("invalid_request", "This answer is too long to send. Shorten it and try again.");
+      }
+      const answer = yield* store.answerQuestionAsPerson(scope, {
+        questionId,
+        body: read.body,
+        payload: read.payload,
+      });
+      yield* mailbox.saved(scope, [answer]);
+      yield* feed.changed(scope);
+      const question = yield* store.getThreadQuestion(scope, questionId);
+      return { ok: true as const, data: { question: question ?? { ...found, answer } } };
+    }).pipe(
+      Effect.catchIf(
+        (error): error is StudioInvalidTransitionError | StudioNotFoundError =>
+          error instanceof StudioInvalidTransitionError || error instanceof StudioNotFoundError,
+        (error) =>
+          Effect.succeed(
+            error instanceof StudioNotFoundError
+              ? gone
+              : error.reason === "already_answered"
+                ? answeredBefore
+                : closedBefore,
+          ),
+      ),
+    );
+
+  return {
+    tools: {
+      askUser,
+      questionGuide: (): Effect.Effect<ZekeToolResponse> =>
+        Effect.succeed({
+          ok: true,
+          data: { guide: `Give a layout to zeke_ask_user as \`layout\`.\n\n${generatedUiGuide}` },
+        }),
+      answerQuestion,
+      passQuestion,
+    },
+    answerAsPerson,
+  };
+};
+
+export type StudioQuestions = ReturnType<typeof makeStudioQuestions>;

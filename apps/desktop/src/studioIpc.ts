@@ -50,6 +50,8 @@ import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
+import type { GeneratedUiAnswers } from "@zeke/shared/generatedUi";
+import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
 export type { RunnerSupervisorPhase, StudioDocumentPatchResult };
@@ -74,6 +76,7 @@ export const StudioIpcChannel = {
   decideStudioApproval: "studio:decide-approval",
   recoverStudioRun: "studio:recover-run",
   continueStudioChatWithMail: "studio:continue-with-mail",
+  answerStudioQuestion: "studio:answer-question",
   getStudioCapabilities: "studio:get-capabilities",
   triggerStudioProviderAction: "studio:trigger-provider-action",
   hasStudioAccountData: "studio:has-account-data",
@@ -161,6 +164,7 @@ export const studioChannels = [
   StudioIpcChannel.decideStudioApproval,
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.continueStudioChatWithMail,
+  StudioIpcChannel.answerStudioQuestion,
   StudioIpcChannel.getStudioCapabilities,
   StudioIpcChannel.triggerStudioProviderAction,
   StudioIpcChannel.hasStudioAccountData,
@@ -299,6 +303,23 @@ export interface StudioChatSummary {
   readonly hasInterruptedRun: boolean;
 }
 
+/** What the person did with a question. */
+export type StudioQuestionReply =
+  | { readonly kind: "answers"; readonly answers: GeneratedUiAnswers }
+  /** Typed under a question that could only be shown as plain words. */
+  | { readonly kind: "words"; readonly text: string }
+  | { readonly kind: "skip" };
+
+export interface StudioAnswerQuestionRequest {
+  readonly questionId: string;
+  readonly reply: StudioQuestionReply;
+  readonly expectedScope?: StudioScope;
+}
+
+export interface StudioAnswerQuestionResult {
+  readonly question: StudioThreadQuestion;
+}
+
 export interface StudioSnapshot {
   readonly enabled: boolean;
   readonly scope: StudioScope | null;
@@ -319,6 +340,11 @@ export interface StudioSnapshot {
   readonly settings: StudioSettings;
   /** How many messages wait in a thread until the person is there, by thread. */
   readonly heldMailByChat?: Readonly<Record<string, number>>;
+  /**
+   * What threads that are not settled asked the person and still wait to hear,
+   * oldest first. `fromChatId` is the thread that needs the answer.
+   */
+  readonly questionsForPerson?: ReadonlyArray<StudioThreadMessage>;
 }
 
 export interface StudioChatPage {
@@ -338,6 +364,8 @@ export interface StudioChatPage {
   readonly threadMessagesByRun?: Readonly<Record<string, ReadonlyArray<StudioThreadMessage>>>;
   /** How many messages went undelivered with each run the person stopped. */
   readonly stoppedMessagesByRun?: Readonly<Record<string, number>>;
+  /** Everything this thread asked, open or not, oldest first; `question.fromRunId` is the run that did. */
+  readonly questions?: ReadonlyArray<StudioThreadQuestion>;
 }
 
 export type StudioPatch =
@@ -385,9 +413,20 @@ export type StudioPatch =
       readonly count: number;
     }
   | {
-      /** Questions between threads that are now the person's to answer. */
+      /** Questions that are now the person's to answer; one already known is the same one. */
       readonly kind: "questions_for_person";
       readonly questions: ReadonlyArray<StudioThreadMessage>;
+    }
+  | {
+      /** The person has these no more: answered, skipped, or closed, or their thread was settled. */
+      readonly kind: "questions_closed";
+      readonly questionIds: ReadonlyArray<string>;
+    }
+  | {
+      /** What a thread asked was asked, passed on, answered or closed. */
+      readonly kind: "thread_question_changed";
+      readonly chatId: string;
+      readonly question: StudioThreadQuestion;
     }
   | {
       /** How many messages wait in a thread until the person is there; `0` for none. */
@@ -1174,6 +1213,9 @@ export interface StudioZekeApi {
   readonly decideStudioApproval: (
     request: StudioDecideApprovalRequest,
   ) => Promise<StudioAnswer<StudioApproval>>;
+  readonly answerStudioQuestion: (
+    request: StudioAnswerQuestionRequest,
+  ) => Promise<StudioAnswer<StudioAnswerQuestionResult>>;
   readonly continueStudioChatWithMail: (
     request: StudioChatFolderRequest,
   ) => Promise<StudioAnswer<{ readonly continued: true }>>;

@@ -44,6 +44,7 @@ import {
   waitForEffect,
   withReadySupervisor,
 } from "./studioRunnerTestHelpers.ts";
+import { noQuestionTools } from "./studioStoreTestHelpers.ts";
 import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
@@ -265,7 +266,11 @@ describe("main's answers to the Zeke tools", () => {
         prompt: "Hello",
         target: makeBaseTarget(),
       });
-      const call = makeStudioZekeTools({ store, isScopeOpen: () => true });
+      const call = makeStudioZekeTools({
+        store,
+        questions: noQuestionTools,
+        isScopeOpen: () => true,
+      });
       const here = caller(chat.chatId, run.runId);
       assert.strictEqual(errorOf(yield* call(here, tool, {})), "ok");
 
@@ -275,7 +280,11 @@ describe("main's answers to the Zeke tools", () => {
       assert.strictEqual(errorOf(yield* call(ended, tool, {})), "not_found");
       const elsewhere = { ...here, scope: { ...scope, workspaceId: "another" } };
       assert.strictEqual(errorOf(yield* call(elsewhere, tool, {})), "not_found");
-      const closed = makeStudioZekeTools({ store, isScopeOpen: () => false });
+      const closed = makeStudioZekeTools({
+        store,
+        questions: noQuestionTools,
+        isScopeOpen: () => false,
+      });
       assert.strictEqual(errorOf(yield* closed(here, tool, {})), "not_found");
     }).pipe(Effect.provide(StudioStore.layer({ storageRoot: makeTempDir() }))),
   );
@@ -332,7 +341,11 @@ describe("main's answers to the Zeke tools", () => {
     }));
     return Effect.gen(function* () {
       const store = yield* StudioStore;
-      const call = makeStudioZekeTools({ store, isScopeOpen: () => true });
+      const call = makeStudioZekeTools({
+        store,
+        questions: noQuestionTools,
+        isScopeOpen: () => true,
+      });
       const answer = yield* call(caller("chat", "run"), tool, {});
       assert.strictEqual(errorOf(answer), "storage_error");
       assert.notInclude(JSON.stringify(answer), root);

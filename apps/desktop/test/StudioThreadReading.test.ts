@@ -12,6 +12,7 @@ import {
   type StudioZekeToolsDeps,
 } from "../src/main/studio/studioZekeTools.ts";
 import {
+  noQuestionTools,
   createTempRootTracker,
   defaultTarget,
   runStudioSqlForTests,
@@ -51,7 +52,12 @@ const agentIn = (
   scope: StudioScope = scopeA,
   extra: Partial<StudioZekeToolsDeps> = {},
 ) => {
-  const call = makeStudioZekeTools({ store, isScopeOpen: () => true, ...extra });
+  const call = makeStudioZekeTools({
+    store,
+    questions: noQuestionTools,
+    isScopeOpen: () => true,
+    ...extra,
+  });
   const caller: ZekeToolCaller = {
     scope,
     chatId: "me",
