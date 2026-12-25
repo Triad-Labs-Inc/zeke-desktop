@@ -8,6 +8,7 @@ import {
   copyFileSync,
   mkdirSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,6 +17,7 @@ import { afterEach } from "vitest";
 import { studioQuestionLimits } from "../src/main/studio/store/studioQuestionOps.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { git, gitBinary, makeGitRepo } from "./studioGitTestHelpers.ts";
 import { makeHeldAgent } from "./studioHeldAgent.ts";
 import {
@@ -47,7 +49,10 @@ const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"></svg>
 type Agent = ReturnType<typeof makeHeldAgent>;
 
 const withApp = <A, E>(
-  work: (agent: Agent, harness: StudioServiceHarness) => Effect.Effect<A, E, Studio | StudioStore>,
+  work: (
+    agent: Agent,
+    harness: StudioServiceHarness,
+  ) => Effect.Effect<A, E, Studio | StudioStore | StudioDirectories>,
   options?: Parameters<typeof makeStudioHarness>[0],
 ) => {
   const agent = makeHeldAgent();
@@ -58,6 +63,8 @@ const withApp = <A, E>(
   });
   return work(agent, harness).pipe(Effect.provide(harness.layer));
 };
+
+const pause = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
 
 /** Starts a run in a thread and answers its folder. */
 const begin = (agent: Agent, chatId: string, attachments?: ReadonlyArray<StudioAttachmentRef>) =>
@@ -151,6 +158,14 @@ const savedPicture = Effect.gen(function* () {
   const { fileId, versionNumber } = preview;
   return { questionId: question.id, picture: { fileId, versionNumber } };
 });
+/** The numbers of the versions a file has, its latest first. */
+const versionsOf = (fileId: string) =>
+  Effect.gen(function* () {
+    const versions = yield* (yield* StudioStore).listLibraryFileVersions(scopeA, fileId);
+    return versions.map(({ versionNumber }) => versionNumber);
+  });
+const waitUntilOnlyLatest = (fileId: string) =>
+  waitForEffect(() => versionsOf(fileId).pipe(Effect.map((versions) => versions.length === 1)));
 const shown = (picture: { readonly fileId: string; readonly versionNumber: number }) =>
   Effect.gen(function* () {
     const read = yield* (yield* Studio).readLibraryFilePreview(picture);
@@ -209,6 +224,35 @@ describe("a picture the run just made", () => {
   it.live("stays as it was asked about until it is answered, whatever becomes of the file", () =>
     withApp((agent) =>
       Effect.gen(function* () {
+        const chatId = yield* makeThread("Layouts");
+        const { index, workDir } = yield* begin(agent, chatId);
+        const file = path.join(workDir, "a.png");
+        writeFileSync(file, redPng);
+        const { questionId, picture } = yield* askAndSee(agent, index, "a.png", redPng);
+        writeFileSync(file, bluePng);
+        yield* end(agent, index, chatId);
+        assert.deepStrictEqual(yield* versionsOf(picture.fileId), [2, 1]);
+        assert.deepStrictEqual(yield* shown(picture), redPng);
+
+        // Nobody needs it once the agent has worked with the answer.
+        const answered = yield* (yield* Studio).answerQuestion({
+          questionId,
+          reply: { kind: "answers", answers: { look: "A" } },
+        });
+        assert.isTrue(answered.ok);
+        yield* waitForEffect(() => Effect.sync(() => agent.inputs.length === 2));
+        assert.deepStrictEqual(yield* versionsOf(picture.fileId), [2, 1]);
+        agent.finish(1);
+        yield* waitUntilOnlyLatest(picture.fileId);
+        assert.deepStrictEqual(yield* versionsOf(picture.fileId), [2]);
+        assert.isNull(yield* shown(picture));
+      }),
+    ),
+  );
+
+  it.live("is still there when the run that went past its question never reached the agent", () =>
+    withApp((agent) =>
+      Effect.gen(function* () {
         const store = yield* StudioStore;
         const chatId = yield* makeThread("Layouts");
         const { index, workDir } = yield* begin(agent, chatId);
@@ -217,22 +261,59 @@ describe("a picture the run just made", () => {
         const { questionId, picture } = yield* askAndSee(agent, index, "a.png", redPng);
         writeFileSync(file, bluePng);
         yield* end(agent, index, chatId);
-        const versionsNow = store
-          .listLibraryFileVersions(scopeA, picture.fileId)
-          .pipe(Effect.map((versions) => versions.map(({ versionNumber }) => versionNumber)));
-        assert.deepStrictEqual(yield* versionsNow, [2, 1]);
+        const openNow = store
+          .listOpenQuestionsForPerson(scopeA)
+          .pipe(Effect.map((open) => open.map(({ id }) => id)));
+
+        agent.control.holdsPrompt = true;
+        const failing = yield* begin(agent, chatId);
+        yield* waitForEffect(() => openNow.pipe(Effect.map((open) => open.length === 0)));
+        yield* pause;
+        assert.deepStrictEqual(yield* versionsOf(picture.fileId), [2, 1]);
+        agent.refuse(failing.index);
+        yield* waitForEffect(() => openNow.pipe(Effect.map((open) => open.length === 1)));
+        assert.deepStrictEqual(yield* openNow, [questionId]);
+        yield* pause;
         assert.deepStrictEqual(yield* shown(picture), redPng);
 
-        // Nobody needs it once the question is answered.
-        const answered = yield* (yield* Studio).answerQuestion({
+        // One that does reach it lets go of the picture.
+        agent.control.holdsPrompt = false;
+        const working = yield* begin(agent, chatId);
+        yield* end(agent, working.index, chatId);
+        yield* waitUntilOnlyLatest(picture.fileId);
+        assert.deepStrictEqual(yield* versionsOf(picture.fileId), [2]);
+      }),
+    ),
+  );
+
+  it.live("is still there when its question's answer is taken back before the agent read it", () =>
+    withApp((agent) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const chatId = yield* makeThread("Layouts");
+        const { index, workDir } = yield* begin(agent, chatId);
+        const file = path.join(workDir, "a.png");
+        writeFileSync(file, redPng);
+        const { questionId, picture } = yield* askAndSee(agent, index, "a.png", redPng);
+        writeFileSync(file, bluePng);
+        assert.isTrue((yield* askWith(agent, index, { file: "a.png" }, { repeat: 2 })).ok);
+        // Given while the agent is at work, so it waits for the thread's next run.
+        const answered = yield* studio.answerQuestion({
           questionId,
           reply: { kind: "answers", answers: { look: "A" } },
         });
         assert.isTrue(answered.ok);
-        yield* waitForEffect(() =>
-          versionsNow.pipe(Effect.map((now) => now.length === 1 && now[0] === 2)),
+        yield* pause;
+        assert.deepStrictEqual(yield* versionsOf(picture.fileId), [2, 1]);
+        const answer = answered.ok ? answered.data.question.answer : null;
+        yield* store.cancelPendingThreadMessages(scopeA, { ids: [answer!.id] });
+        const open = yield* store.listOpenQuestionsForPerson(scopeA);
+        assert.include(
+          open.map(({ id }) => id),
+          questionId,
         );
-        assert.isNull(yield* shown(picture));
+        assert.deepStrictEqual(yield* shown(picture), redPng);
       }),
     ),
   );
@@ -339,20 +420,18 @@ describe("a picture the run just made", () => {
         const { index, workDir } = yield* begin(agent, chatId);
         const file = path.join(workDir, "a.png");
         writeFileSync(file, redPng);
-        const { questionId, picture } = yield* askAndSee(agent, index, "a.png", redPng);
-        const answered = yield* (yield* Studio).answerQuestion({
-          questionId,
-          reply: { kind: "skip" },
-        });
-        assert.isTrue(answered.ok);
+        yield* end(agent, index, chatId);
+        const { fileId } = (yield* store.getLibraryFileByChatPath(scopeA, chatId, "a.png"))!;
+        const picture = { fileId, versionNumber: 1 };
         // Taking in the new `a.png` lets go of the version the other option was given by ID.
+        const next = yield* begin(agent, chatId);
         writeFileSync(file, bluePng);
-        const refused = yield* askWith(agent, index, picture, {}, { file: "a.png" });
+        const refused = yield* askWith(agent, next.index, picture, {}, { file: "a.png" });
         assert.include(messageOf(refused), "Call again");
         assert.lengthOf(yield* store.listOpenQuestions(scopeA), 0);
         const gone = yield* store.askQuestion(scopeA, {
           id: "gone",
-          fromRunId: agent.inputs[index]!.runId,
+          fromRunId: agent.inputs[next.index]!.runId,
           onlyPerson: true,
           body: "Which?",
           pictures: [picture],
@@ -467,6 +546,93 @@ describe("a picture of the library", () => {
         for (const preview of [{ file: "hero.png" }, picture]) {
           assert.isFalse((yield* askWith(agent, other.index, preview)).ok);
         }
+      }),
+    ),
+  );
+});
+
+describe("a picture given by its ID", () => {
+  it.live("goes by the same rules as one named by its path", () =>
+    withApp((agent) =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const chatId = yield* makeThread("Layouts");
+        const made = yield* begin(agent, chatId);
+        const cases: ReadonlyArray<readonly [string, string | Buffer, string]> = [
+          ["drawing.svg", svg, "is not a picture that can be shown"],
+          ["drawing.png", svg, "is not a picture that can be shown"],
+          ["cut.png", redPng.subarray(0, 12), "is damaged"],
+          [
+            "large.png",
+            Buffer.concat([redPng, Buffer.alloc(16 * 1024 * 1024)]),
+            "larger than 16 MB",
+          ],
+          ["lost.png", bluePng, "its file is missing"],
+        ];
+        writeFileSync(path.join(made.workDir, "good.png"), redPng);
+        for (const [name, bytes] of cases) writeFileSync(path.join(made.workDir, name), bytes);
+        yield* end(agent, made.index, chatId);
+        const idOf = (name: string) =>
+          store
+            .getLibraryFileByChatPath(scopeA, chatId, name)
+            .pipe(Effect.map((file) => ({ fileId: file!.fileId, versionNumber: 1 })));
+        const lost = yield* idOf("lost.png");
+        rmSync((yield* StudioDirectories).libraryFilePaths(scopeA, lost.fileId).versionsDir, {
+          recursive: true,
+          force: true,
+        });
+
+        const { index } = yield* begin(agent, chatId);
+        const good = yield* idOf("good.png");
+        for (const [name, , words] of cases) {
+          const given = yield* idOf(name);
+          const refused = yield* askWith(agent, index, good, {}, given);
+          assert.include(messageOf(refused), words, name);
+          assert.include(messageOf(refused), given.fileId);
+          assert.notInclude(messageOf(refused), good.fileId);
+        }
+        assert.lengthOf(yield* store.listOpenQuestionsForPerson(scopeA), 0);
+        const asked = yield* askWith(agent, index, good);
+        assert.isTrue(asked.ok, messageOf(asked));
+      }),
+    ),
+  );
+});
+
+describe("a sub-thread's question", () => {
+  it.live("goes straight to the person when it shows a picture, and says why", () =>
+    withApp((agent) =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const parentChatId = yield* makeThread("Parent");
+        const { chat } = yield* store.createChildChat(scopeA, {
+          parentChatId,
+          title: "Child",
+          lastTarget: makeBaseTarget(),
+        });
+        const { index, workDir } = yield* begin(agent, chat.chatId);
+        writeFileSync(path.join(workDir, "a.png"), redPng);
+        const asked = yield* askWith(agent, index, { file: "a.png" });
+        assert.isTrue(asked.ok, messageOf(asked));
+        const why =
+          "It shows pictures, which the thread above can't see, so it went straight to the person.";
+        assert.deepNestedInclude(asked, { "data.asked": { who: "person", why } });
+        // A retry hears the same.
+        assert.deepStrictEqual(yield* askWith(agent, index, { file: "a.png" }), asked);
+        assert.lengthOf(yield* store.listOpenQuestionsForPerson(scopeA), 1);
+        // An agent that chose the person itself needs no reason.
+        const chosen = yield* askWith(agent, index, { file: "a.png" }, { onlyPerson: true });
+        assert.deepNestedInclude(chosen, { "data.asked": { who: "person" } });
+        yield* end(agent, index, chat.chatId);
+        yield* pause;
+        assert.lengthOf(yield* store.listRuns(scopeA, parentChatId), 0);
+
+        // In words it can be compared by the thread above.
+        const again = yield* begin(agent, chat.chatId);
+        const words = yield* askWith(agent, again.index, { kind: "text", text: "a" });
+        assert.deepNestedInclude(words, {
+          "data.asked": { who: "thread_above", id: parentChatId, title: "Parent" },
+        });
       }),
     ),
   );

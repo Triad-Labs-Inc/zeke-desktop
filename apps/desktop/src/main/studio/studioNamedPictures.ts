@@ -1,7 +1,6 @@
-import { studioMimeTypeForPath, type StudioThreadMessage } from "@zeke/shared";
+import { type StudioLibraryFile, studioMimeTypeForPath, type StudioScope } from "@zeke/shared";
 import { docImageKindOf, docImageProblem } from "@zeke/shared/docImageRules";
-import { type GeneratedUiSpec, readSavedGeneratedUi } from "@zeke/shared/generatedUi";
-import { savedStudioQuestion } from "@zeke/shared/studioQuestions";
+import type { GeneratedUiSpec } from "@zeke/shared/generatedUi";
 import { Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import type { VerifiedRunCaller } from "./runnerSupervisorTypes.ts";
@@ -127,14 +126,6 @@ export const picturesIn = (spec: GeneratedUiSpec): ReadonlyArray<LibraryPicture>
         ),
   );
 
-/** The same for a saved question; none when it can't be read. */
-export const picturesOfQuestion = (
-  question: Pick<StudioThreadMessage, "payload">,
-): ReadonlyArray<LibraryPicture> => {
-  const reading = readSavedGeneratedUi(savedStudioQuestion(question));
-  return reading.status === "ready" ? picturesIn(reading.spec) : [];
-};
-
 /** What to do about it, for the agent. */
 export interface PictureRefusal {
   readonly ok: false;
@@ -152,6 +143,14 @@ export interface StudioNamedPictures {
     caller: Pick<VerifiedRunCaller, "scope" | "chatId" | "runId">,
     name: string,
   ) => Effect.Effect<FoundPicture, StudioStoreError>;
+  /** Why the card could not show this version of a file; `null` when it can. */
+  readonly versionProblem: (
+    scope: StudioScope,
+    file: StudioLibraryFile,
+    versionNumber: number,
+    /** What to call it, for the agent. */
+    what: string,
+  ) => Effect.Effect<string | null>;
 }
 
 const no = (message: string): PictureRefusal => ({ ok: false, message });
@@ -167,24 +166,24 @@ const rasterTypes: ReadonlySet<string> = new Set([
 const wanted = "Pictures are PNG, JPEG, GIF or WebP files";
 
 /** Why the card could not show these bytes under this file name; it goes by the same rules. */
-const pictureProblem = (name: string, relativePath: string, bytes: Uint8Array | null) => {
+const pictureProblem = (what: string, relativePath: string, bytes: Uint8Array | null) => {
   if (bytes === null) {
-    return `${quoted(name)} is larger than ${studioMaxImagePreviewBytes / 1024 / 1024} MB. Save a smaller copy and name that.`;
+    return `${what} is larger than ${studioMaxImagePreviewBytes / 1024 / 1024} MB. Save a smaller copy and name that.`;
   }
   if (docImageKindOf(bytes) === null) {
-    return `${quoted(name)} is not a picture that can be shown. ${wanted}; save it as one of those and name that.`;
+    return `${what} is not a picture that can be shown. ${wanted}; save it as one of those and name that.`;
   }
   if (!rasterTypes.has(studioMimeTypeForPath(relativePath))) {
-    return `${quoted(name)} needs the ending of a picture. ${wanted}; save a copy ending in .png, .jpg, .gif or .webp and name that.`;
+    return `${what} needs the ending of a picture. ${wanted}; save a copy ending in .png, .jpg, .gif or .webp and name that.`;
   }
   switch (docImageProblem(bytes)) {
     case null:
       return null;
     case "too-big":
     case "too-many-pixels":
-      return `${quoted(name)} is too large. Save a smaller copy and name that.`;
+      return `${what} is too large. Save a smaller copy and name that.`;
     default:
-      return `${quoted(name)} is damaged. Save it again.`;
+      return `${what} is damaged. Save it again.`;
   }
 };
 
@@ -259,7 +258,7 @@ export const makeStudioNamedPictures = (deps: {
       if (!read.ok && read.reason !== "too_large") {
         return no(unreadable(name));
       }
-      const problem = pictureProblem(name, file.relativePath, read.ok ? read.bytes : null);
+      const problem = pictureProblem(quoted(name), file.relativePath, read.ok ? read.bytes : null);
       if (problem !== null || !read.ok) {
         return no(problem ?? "");
       }
@@ -285,6 +284,34 @@ export const makeStudioNamedPictures = (deps: {
         ),
       );
       return { ok: true, take };
+    });
+
+  const versionProblem: StudioNamedPictures["versionProblem"] = (
+    scope,
+    file,
+    versionNumber,
+    what,
+  ) =>
+    Effect.gen(function* () {
+      const resolved = yield* resolveContainedLibraryFile({
+        store,
+        directories,
+        scope,
+        fileId: file.fileId,
+        versionNumber,
+      });
+      const read = resolved.ok
+        ? yield* Effect.promise(() =>
+            readFileBytesNoFollowAsync(
+              resolved.data.absolutePath,
+              studioMaxImagePreviewBytes,
+              directories.studioRoot,
+            ),
+          )
+        : undefined;
+      return read === undefined || (!read.ok && read.reason !== "too_large")
+        ? `${what} is in the library, but its file is missing. Save it again.`
+        : pictureProblem(what, file.relativePath, read.ok ? read.bytes : null);
     });
 
   const fromLibrary = (
@@ -323,34 +350,10 @@ export const makeStudioNamedPictures = (deps: {
           );
         }
         const [latest] = yield* store.listLibraryFileVersions(scope, file.fileId);
-        const resolved =
-          latest === undefined
-            ? undefined
-            : yield* resolveContainedLibraryFile({
-                store,
-                directories,
-                scope,
-                fileId: file.fileId,
-                versionNumber: latest.versionNumber,
-              });
-        const read =
-          resolved?.ok === true
-            ? yield* Effect.promise(() =>
-                readFileBytesNoFollowAsync(
-                  resolved.data.absolutePath,
-                  studioMaxImagePreviewBytes,
-                  directories.studioRoot,
-                ),
-              )
-            : undefined;
-        if (
-          latest === undefined ||
-          read === undefined ||
-          (!read.ok && read.reason !== "too_large")
-        ) {
+        if (latest === undefined) {
           return no(`${quoted(name)} is in the library, but its file is missing. Save it again.`);
         }
-        const problem = pictureProblem(name, file.relativePath, read.ok ? read.bytes : null);
+        const problem = yield* versionProblem(scope, file, latest.versionNumber, quoted(name));
         return problem === null
           ? {
               ok: true,
@@ -367,6 +370,8 @@ export const makeStudioNamedPictures = (deps: {
     });
 
   return {
+    versionProblem,
+
     find: (caller, name) =>
       Effect.suspend(() => {
         const workDir = deps.workDirOf(caller.runId);

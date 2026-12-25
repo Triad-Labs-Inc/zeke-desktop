@@ -4,7 +4,8 @@ import { generatedUiLimits } from "@zeke/shared/generatedUi";
 import { studioQuestionStatus } from "@zeke/shared/studioQuestions";
 import { studioPermissionModes } from "@zeke/shared/studioState";
 import { Effect } from "effect";
-import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { studioQuestionLimits } from "../src/main/studio/store/studioQuestionOps.ts";
@@ -181,6 +182,10 @@ const finish = (agent: Agent, index: number, chatId: string) =>
     );
   });
 
+const onePixelPng = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
 const simple = { question: "Who first?", options: ["Small teams", "Banks"] };
 const layout = {
   root: "card",
@@ -190,6 +195,25 @@ const layout = {
     goal: { type: "Number", props: { id: "goal", label: "Goal", min: 1, optional: true } },
   },
 };
+
+const compareWith = (picture: Readonly<Record<string, unknown>>) => ({
+  layout: {
+    root: "look",
+    elements: {
+      look: {
+        type: "Compare",
+        props: {
+          id: "look",
+          label: "Look",
+          options: [
+            { label: "A", preview: { kind: "image", ...picture } },
+            { label: "B", preview: { kind: "text", text: "b" } },
+          ],
+        },
+      },
+    },
+  },
+});
 
 const dataOf = (answer: ZekeToolResponse): Record<string, unknown> => {
   if (!answer.ok) throw new Error(answer.message);
@@ -771,47 +795,15 @@ describe("the person's answer", () => {
       Effect.gen(function* () {
         const store = yield* StudioStore;
         const chatId = yield* makeChat("Launch");
-        const { file } = yield* store.commitLibraryFileWithVersion(scopeA, {
-          file: {
-            sourceChatId: chatId,
-            origin: "generated",
-            relativePath: "look.png",
-            storagePath: "library/look/look.png",
-            displayName: "look.png",
-            mimeType: "image/png",
-            sizeBytes: 3,
-          },
-          version: {
-            versionNumber: 1,
-            snapshotPath: "library/look/versions/1.png",
-            sha256: createHash("sha256").update("png").digest("hex"),
-            sizeBytes: 3,
-          },
-        });
         yield* say(chatId, "Go");
         yield* waitForPrompts(agent, 1);
-        const compareWith = (versionNumber: number) => ({
-          layout: {
-            root: "look",
-            elements: {
-              look: {
-                type: "Compare",
-                props: {
-                  id: "look",
-                  label: "Look",
-                  options: [
-                    { label: "A", preview: { kind: "image", fileId: file.fileId, versionNumber } },
-                    { label: "B", preview: { kind: "text", text: "b" } },
-                  ],
-                },
-              },
-            },
-          },
-        });
-        const wrong = yield* agent.call(0, "zeke_ask_user", compareWith(7));
-        assert.include(messageOf(wrong), "has no version 7");
-        const questionId = yield* ask(agent, 0, compareWith(1));
-        yield* store.deleteLibraryFile(scopeA, file.fileId);
+        writeFileSync(path.join(agent.inputs[0]!.workDir, "look.png"), onePixelPng);
+        const questionId = yield* ask(agent, 0, compareWith({ file: "look.png" }));
+        const { fileId } = (yield* store.getLibraryFileByChatPath(scopeA, chatId, "look.png"))!;
+        const wrong = compareWith({ fileId, versionNumber: 7 });
+        const refusal = messageOf(yield* agent.call(0, "zeke_ask_user", wrong));
+        assert.include(refusal, "has no version 7");
+        yield* store.deleteLibraryFile(scopeA, fileId);
         const refused = yield* reply(questionId, { kind: "answers", answers: { look: "A" } });
         assert.include(refused.ok ? "" : refused.message, "picture in this question was deleted");
         assert.isTrue((yield* reply(questionId, { kind: "skip" })).ok);

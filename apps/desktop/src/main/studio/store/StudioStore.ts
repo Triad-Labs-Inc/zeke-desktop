@@ -325,6 +325,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       recordLibraryFileVersion: lift((db) => db.recordLibraryFileVersion),
       getLibraryFileVersion: lift((db) => db.getLibraryFileVersion),
       listLibraryFileVersions: lift((db) => db.listLibraryFileVersions),
+      listVersionsKeptForQuestions: lift((db) => db.listVersionsKeptForQuestions),
       deleteLibraryFileVersions: lift((db) => db.deleteLibraryFileVersions),
       deleteLibraryFile: lift((db) => db.deleteLibraryFile),
       purgeLibraryFile: lift((db) => db.purgeLibraryFile),

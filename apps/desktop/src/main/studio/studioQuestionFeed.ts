@@ -2,7 +2,6 @@ import type { StudioScope } from "@zeke/shared";
 import { Effect, Semaphore } from "effect";
 import type { StudioPatch } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
-import { picturesOfQuestion } from "./studioNamedPictures.ts";
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
 
 /**
@@ -24,27 +23,34 @@ interface KnownQuestion {
   readonly fromChatId: string | null;
   /** Who has it; `null` for the person. */
   readonly toChatId: string | null;
-  /** The library files its pictures are versions of. */
-  readonly pictureFileIds: ReadonlyArray<string>;
+}
+
+interface KnownScope {
+  readonly questions: ReadonlyMap<string, KnownQuestion>;
+  /** The versions kept for questions, with their files. One outlives its question's closing while that can be undone. */
+  readonly keptVersions: ReadonlyMap<string, string>;
 }
 
 const isPersons = (known: KnownQuestion | undefined): boolean => known?.toChatId === null;
 
 export const makeStudioQuestionFeed = (deps: {
-  readonly store: Pick<StudioStoreService, "listOpenQuestions" | "getThreadQuestion">;
+  readonly store: Pick<
+    StudioStoreService,
+    "listOpenQuestions" | "listVersionsKeptForQuestions" | "getThreadQuestion"
+  >;
   readonly projection: Pick<
     StudioProjection,
     "emitChatPatchesOrInvalidate" | "emitScopeInvalidated" | "emitScopePatches"
   >;
   readonly isScopeOpen: (scopeKey: string) => boolean;
-  /** Questions that showed versions of these files are gone, so the versions may go too. */
+  /** No question needs a version of these files any more that one did, so it may go. */
   readonly onPicturesFreed: (
     scope: StudioScope,
     fileIds: ReadonlyArray<string>,
   ) => Effect.Effect<void>;
 }): StudioQuestionFeed => {
   const { store, projection } = deps;
-  const knownByScope = new Map<string, ReadonlyMap<string, KnownQuestion>>();
+  const knownByScope = new Map<string, KnownScope>();
   // One comparison at a time, or two would send the same difference, or an older one last.
   const mutex = Semaphore.makeUnsafe(1);
 
@@ -57,11 +63,11 @@ export const makeStudioQuestionFeed = (deps: {
           {
             fromChatId: question.fromChatId,
             toChatId: question.toChatId,
-            pictureFileIds: picturesOfQuestion(question).map(({ fileId }) => fileId),
           },
         ]),
       );
-      return { open, now };
+      const keptVersions = yield* store.listVersionsKeptForQuestions(scope);
+      return { open, now, keptVersions };
     });
 
   const locked = (scope: StudioScope, work: Effect.Effect<void, { readonly _tag: string }>) =>
@@ -80,19 +86,20 @@ export const makeStudioQuestionFeed = (deps: {
         scope,
         Effect.gen(function* () {
           const scopeKey = scopeKeyOf(scope);
-          const before = knownByScope.get(scopeKey);
-          const { open, now } = yield* read(scope);
-          if (before === undefined) {
+          const known = knownByScope.get(scopeKey);
+          const { open, now, keptVersions } = yield* read(scope);
+          if (known === undefined) {
             // Nobody could read what the window was given, so it reads all of it again.
-            knownByScope.set(scopeKey, now);
+            knownByScope.set(scopeKey, { questions: now, keptVersions });
             yield* projection.emitScopeInvalidated(scope, "reconciled");
             return;
           }
+          const before = known.questions;
           const opened = open.filter(
             ({ id, toChatId }) => toChatId === null && !isPersons(before.get(id)),
           );
           const closed = [...before]
-            .filter(([id, known]) => isPersons(known) && !isPersons(now.get(id)))
+            .filter(([id, question]) => isPersons(question) && !isPersons(now.get(id)))
             .map(([id]) => id);
           const patches: ReadonlyArray<StudioPatch> = [
             ...(opened.length === 0
@@ -103,8 +110,8 @@ export const makeStudioQuestionFeed = (deps: {
               : [{ kind: "questions_closed" as const, questionIds: closed }]),
           ];
           yield* projection.emitScopePatches(scope, patches);
-          const freed = [...before].flatMap(([id, known]) =>
-            now.has(id) ? [] : known.pictureFileIds,
+          const freed = [...known.keptVersions].flatMap(([versionId, fileId]) =>
+            keptVersions.has(versionId) ? [] : [fileId],
           );
           yield* deps.onPicturesFreed(scope, [...new Set(freed)]);
 
@@ -119,14 +126,19 @@ export const makeStudioQuestionFeed = (deps: {
             ]);
           }
           // Only now: what a failed read kept from the window is sent with the next change.
-          knownByScope.set(scopeKey, now);
+          knownByScope.set(scopeKey, { questions: now, keptVersions });
         }),
       ),
 
     scopeOpened: (scope) =>
       locked(
         scope,
-        read(scope).pipe(Effect.map(({ now }) => void knownByScope.set(scopeKeyOf(scope), now))),
+        read(scope).pipe(
+          Effect.map(
+            ({ now, keptVersions }) =>
+              void knownByScope.set(scopeKeyOf(scope), { questions: now, keptVersions }),
+          ),
+        ),
       ),
 
     scopeClosed: (scope) => {

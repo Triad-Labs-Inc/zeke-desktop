@@ -48,9 +48,10 @@ import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**
  * What a thread asks, and the ways it is answered: by the thread above, which
- * was asked first, or by the person. Nothing waits in memory. A question and its
- * answer are messages (`studioThreadMessageOps.ts`), and the mailbox brings the
- * answer to the thread as its next run.
+ * is asked first unless there are pictures to look at, or by the person. Nothing
+ * waits in memory. A question and its answer are messages
+ * (`studioThreadMessageOps.ts`), and the mailbox brings the answer to the thread
+ * as its next run.
  */
 
 export interface StudioQuestionsDeps {
@@ -80,6 +81,10 @@ const refuse = (error: ToolError, message: string): ZekeToolResponse => ({
 
 const askedNext =
   "End your turn now, without asking again in your reply. The answer starts your next turn by itself.";
+
+/** Another agent gets a question in words only, so it could not tell the pictures apart. */
+const whyNotAbove =
+  "It shows pictures, which the thread above can't see, so it went straight to the person.";
 
 const tooLate = "Zeke was too busy to do this in time. Nothing was done.";
 
@@ -164,15 +169,19 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       );
 
   /** What is wrong with the pictures a layout gives by ID, for the agent that wrote it. */
-  const missingImages = (
+  const problemsOfImages = (
     scope: StudioScope,
     spec: GeneratedUiSpec,
     named: ReadonlyMap<string, string>,
   ) =>
     Effect.gen(function* () {
       const problems: Array<string> = [];
-      for (const { fileId, versionNumber } of picturesIn(spec)) {
-        if (named.has(fileId)) continue;
+      const given = new Map(
+        picturesIn(spec)
+          .filter(({ fileId }) => !named.has(fileId))
+          .map((picture) => [`${picture.fileId}:${picture.versionNumber}`, picture]),
+      );
+      for (const { fileId, versionNumber } of given.values()) {
         const file = yield* findImage(scope, fileId);
         const versions =
           file === undefined ? [] : yield* store.listLibraryFileVersions(scope, fileId);
@@ -180,6 +189,10 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
           problems.push(`There is no image "${fileId}" in the library.`);
         } else if (!versions.some((version) => version.versionNumber === versionNumber)) {
           problems.push(`Image "${fileId}" has no version ${versionNumber}.`);
+        } else {
+          const what = `Image "${fileId}"`;
+          const problem = yield* deps.pictures.versionProblem(scope, file, versionNumber, what);
+          if (problem !== null) problems.push(problem);
         }
       }
       return problems;
@@ -230,7 +243,7 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       if (!isRetry) {
         // Everything is looked at before anything is taken in, or a refused question would
         // leave its pictures in the library.
-        const problems = yield* missingImages(scope, spec, named.names);
+        const problems = yield* problemsOfImages(scope, spec, named.names);
         const found = new Map<string, Extract<FoundPicture, { readonly ok: true }>>();
         for (const [placeholder, name] of named.names) {
           const picture = yield* deps.pictures.find(call, name);
@@ -260,13 +273,17 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       if (!call.canStillAct()) {
         return refuse("storage_error", tooLate);
       }
+      const pictures = picturesIn(spec);
+      const chat = yield* store.getChat(scope, call.chatId);
+      const passesAbove =
+        pictures.length > 0 && !onlyPerson && (chat?.parentChatId ?? null) !== null;
       const asked = yield* store.askQuestion(scope, {
         id: call.callKey,
         fromRunId: runId,
-        onlyPerson,
+        onlyPerson: onlyPerson || pictures.length > 0,
         body,
         payload: studioQuestionPayload(spec),
-        pictures: picturesIn(spec),
+        pictures,
       });
       if (asked.kind !== "asked" && asked.kind !== "asked_before") {
         return askRefusals[asked.kind];
@@ -280,7 +297,7 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
           questionId: question.id,
           asked:
             question.toChatId === null
-              ? { who: "person" }
+              ? { who: "person", ...(passesAbove ? { why: whyNotAbove } : {}) }
               : {
                   who: "thread_above",
                   id: question.toChatId,

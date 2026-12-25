@@ -201,8 +201,11 @@
   saved and the answer starts the thread's next run, so a question holds no run slot and survives a
   restart. Main checks an answer against the layout it saved, never against what the window drew, and
   an answer is data: it widens no permission. A picture in a question is saved as one version of a
-  library file, and that version stays as long as the question is open, although only a file's
-  latest is kept otherwise.
+  library file, and that version stays until the question is closed for good, although only a file's
+  latest is kept otherwise. An answer, or the person going on, closes it for good only once the run
+  that got it has ended: one that never reached its agent opens the question again.
+- **A question that shows pictures goes straight to the person,** also from a sub-thread: another
+  agent gets a question in words only, so it would choose between things it can't see.
 - **Whoever may have opened or closed a question calls the feed**
   ([studioQuestionFeed.ts](../../apps/desktop/src/main/studio/studioQuestionFeed.ts)): most questions
   move or close inside the transaction that ends a run, so it compares the store with what the window

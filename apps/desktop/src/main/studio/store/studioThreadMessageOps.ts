@@ -161,6 +161,27 @@ export const isOpenQuestionSql = (alias: string): string => `(
   )
 )`;
 
+const isAtWorkSql = (runId: string): string => `EXISTS (
+  SELECT 1 FROM runs closer
+   WHERE closer.run_id = ${runId} AND closer.status NOT IN (${terminalRunSql})
+)`;
+
+/**
+ * Whether what question `alias` shows must be kept: it is open, or could be again. Its closing
+ * counts once the run that closed it ended with it still closed. A run hands back what its agent
+ * never got only as it ends (`settleRunInTx`), and an unread answer can still be cancelled.
+ */
+export const keepsPicturesSql = (alias: string): string => `(
+  ${alias}.kind = 'question' AND ${alias}.from_chat_id IS NOT NULL
+  AND CASE ${alias}.state
+    WHEN 'cancelled' THEN ${isAtWorkSql(`${alias}.passed_by_run_id`)}
+    ELSE NOT EXISTS (
+      SELECT 1 FROM thread_messages answer
+       WHERE answer.in_reply_to = ${alias}.id AND answer.kind = 'answer'
+         AND answer.state = 'delivered' AND NOT ${isAtWorkSql("answer.delivered_run_id")}
+    ) END
+)`;
+
 /**
  * Whether question `alias` was asked before the message the person wrote for run
  * `runId`, so that run passes it over. By `seq`: what they wrote before the thread
