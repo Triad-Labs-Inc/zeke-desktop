@@ -60,7 +60,7 @@ describe("the window's open questions", () => {
   });
 
   it("say whether an answer counted, and why not", async () => {
-    const taken = { question: question("b", 2), answer: null };
+    const taken = { question: question("b", 2), answer: null, closedBy: null };
     let isOpen = true;
     const { store, fake } = await openStore({
       answerStudioQuestion: async () => {
@@ -126,7 +126,7 @@ describe("the window's open questions", () => {
           {
             kind: "thread_question_changed",
             chatId: "chat",
-            question: { question: question(id, 1), answer },
+            question: { question: question(id, 1), answer, closedBy: null },
           },
         ],
         from.chatRevision + 1,
@@ -138,5 +138,11 @@ describe("the window's open questions", () => {
       ["a", "a1"],
       ["b", undefined],
     ]);
+    const removed = applyChatPatches(
+      answered,
+      [{ kind: "thread_question_removed", chatId: "chat", questionId: "a" }],
+      answered.chatRevision + 1,
+    );
+    expect(removed.questions?.map((each) => each.question.id)).toEqual(["b"]);
   });
 });

@@ -33,11 +33,7 @@ import {
   leaveStudioQuestion,
   meetStudioQuestion,
 } from "../../lib/studioQuestionFocus.ts";
-import {
-  studioQuestionClosedBy,
-  type StudioQuestionGroup,
-  studioQuestionTitle,
-} from "../../lib/studioQuestionView.ts";
+import { type StudioQuestionGroup, studioQuestionTitle } from "../../lib/studioQuestionView.ts";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
@@ -141,17 +137,12 @@ const quoted = (name: string) => (
 
 /** What became of a question, in the app's words. */
 function QuestionOutcome({ entry }: { readonly entry: StudioThreadQuestion }) {
-  const { question, answer } = entry;
+  const { question, answer, closedBy } = entry;
   const status = studioQuestionStatus(entry);
   const parentTitle = useStudioStore((s) => {
     const parent = s.chats.find(({ chat }) => chat.chatId === question.toChatId);
     return parent === undefined ? null : studioThreadTitle(parent.chat);
   });
-  const closedBy = useStudioStore((s) =>
-    status !== "closed" || question.fromChatId === null
-      ? null
-      : studioQuestionClosedBy(question, s.chatPages[question.fromChatId]?.runs ?? []),
-  );
   switch (status) {
     case "with_parent":
       return parentTitle === null ? (
@@ -168,12 +159,10 @@ function QuestionOutcome({ entry }: { readonly entry: StudioThreadQuestion }) {
     case "skipped":
       return <>You skipped this question</>;
     case "closed":
-      return closedBy === "stopped" ? (
-        <>Closed when the thread was stopped</>
-      ) : closedBy === "went_on" ? (
+      return closedBy === "went_on" ? (
         <>Closed when you went on without answering</>
       ) : (
-        <>Closed without an answer</>
+        <>Closed when the thread was stopped</>
       );
     default:
       return null;

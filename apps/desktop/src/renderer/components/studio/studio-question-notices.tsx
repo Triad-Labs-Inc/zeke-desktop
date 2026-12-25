@@ -2,8 +2,11 @@ import type { StudioThreadMessage } from "@zeke/shared";
 import { studioQuestionStatus } from "@zeke/shared/studioQuestions";
 import { memo, useEffect, useMemo, useRef } from "react";
 import { keepQuestionDraftsTo } from "../../lib/studioQuestionDrafts.ts";
+import { keepQuestionAnsweringTo } from "../../lib/studioQuestionAnswers.ts";
 import {
+  forgetHeard,
   goToStudioQuestion,
+  insideKey,
   isFirstHeard,
   keepWantedStudioQuestionIn,
   wantStudioQuestion,
@@ -110,8 +113,8 @@ export function StudioQuestionNote({ questionId }: { readonly questionId: string
 }
 
 /**
- * Tells a screen reader of each new question once, and lets go of answers
- * kept for questions that are open no more. After the conversation in the
+ * Tells a screen reader of each new question once, and lets go of what the
+ * window kept for questions that are open no more. After the conversation in the
  * page, so a card that took the focus has already been heard.
  */
 export const StudioQuestionWatch = memo(function StudioQuestionWatch({
@@ -129,6 +132,25 @@ export const StudioQuestionWatch = memo(function StudioQuestionWatch({
 
   useEffect(() => keepWantedStudioQuestionIn(chatId), [chatId]);
 
+  const scope = useStudioStore((s) => (s.snapshotLoaded ? s.scope : null));
+  const questionsForPerson = useStudioStore((s) => s.questionsForPerson);
+  const openIds = useRef<ReadonlySet<string>>(new Set());
+  // Before the next one, whose words it would otherwise take away again.
+  useEffect(() => {
+    if (scope === null) {
+      return;
+    }
+    const nowOpen = new Set(questionsForPerson.map(({ id }) => id));
+    const closed = [...openIds.current].filter((id) => !nowOpen.has(id));
+    openIds.current = nowOpen;
+    if (closed.length > 0) {
+      forgetHeard(closed);
+      voice.current?.replaceChildren();
+    }
+    keepQuestionDraftsTo(scope, nowOpen);
+    keepQuestionAnsweringTo(nowOpen);
+  }, [scope, questionsForPerson]);
+
   useEffect(() => {
     if (isCovered) {
       return;
@@ -141,7 +163,7 @@ export const StudioQuestionWatch = memo(function StudioQuestionWatch({
       ...inside
         .filter(
           // Every one is noted, not only the first that is new.
-          ({ questions }) => questions.filter(({ id }) => isFirstHeard(`inside ${id}`)).length > 0,
+          ({ questions }) => questions.filter(({ id }) => isFirstHeard(insideKey(id))).length > 0,
         )
         .map(
           ({ title, questions }) =>
@@ -149,17 +171,10 @@ export const StudioQuestionWatch = memo(function StudioQuestionWatch({
         ),
     ];
     if (words.length > 0 && voice.current !== null) {
-      voice.current.textContent = words.join(". ");
+      // Made anew, so the same words are said again.
+      voice.current.replaceChildren(words.join(". "));
     }
   }, [asked, inside, isCovered]);
-
-  const scope = useStudioStore((s) => (s.snapshotLoaded ? s.scope : null));
-  const questionsForPerson = useStudioStore((s) => s.questionsForPerson);
-  useEffect(() => {
-    if (scope !== null) {
-      keepQuestionDraftsTo(scope, new Set(questionsForPerson.map(({ id }) => id)));
-    }
-  }, [scope, questionsForPerson]);
 
   return <p ref={voice} role="status" data-studio-question-voice="" className="sr-only" />;
 });

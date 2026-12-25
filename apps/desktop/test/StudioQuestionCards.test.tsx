@@ -16,7 +16,10 @@ import type { StudioAnswerPayload, StudioThreadQuestion } from "@zeke/shared/stu
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
-import { resetQuestionAnsweringForTests } from "../src/renderer/lib/studioQuestionAnswers.ts";
+import {
+  questionAnsweringOf,
+  resetQuestionAnsweringForTests,
+} from "../src/renderer/lib/studioQuestionAnswers.ts";
 import { resetStudioQuestionFocusForTests } from "../src/renderer/lib/studioQuestionFocus.ts";
 import { setAnalyticsClient } from "../src/renderer/lib/analyticsClient.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
@@ -164,6 +167,7 @@ const message = (id: string, more: Partial<StudioThreadMessage> = {}): StudioThr
 const open = (id: string, more: Partial<StudioThreadMessage> = {}): StudioThreadQuestion => ({
   question: message(id, more),
   answer: null,
+  closedBy: null,
 });
 const answered = (
   { question }: StudioThreadQuestion,
@@ -183,6 +187,7 @@ const answered = (
     inReplyTo: question.id,
     ...more,
   }),
+  closedBy: null,
 });
 
 const image = (fileId: string) => ({ kind: "image", fileId, versionNumber: 2 });
@@ -300,12 +305,12 @@ const openWindow = async (scene: Scene = {}) => {
   const changed = (entry: StudioThreadQuestion) => {
     const { question, answer } = entry;
     const isOpen = answer === null && question.state === "pending" && question.toChatId === null;
+    chatPatch({ kind: "thread_question_changed", chatId: "main", question: entry });
     scopePatch(
       isOpen
         ? { kind: "questions_for_person", questions: [question] }
         : { kind: "questions_closed", questionIds: [question.id] },
     );
-    chatPatch({ kind: "thread_question_changed", chatId: "main", question: entry });
   };
   const startedRuns = () =>
     zeke.studioCalls.filter((call) => call.name === "startStudioRun").length;
@@ -464,6 +469,22 @@ describe("an answer on its way", () => {
     expect(calls).toHaveLength(2);
   });
 
+  it("is over once the question closes, even while another thread is open", async () => {
+    const { user, scopePatch } = await openWindow({ questions: asked });
+    await user.type(await nameField(), "Ada{Enter}");
+    const { actions } = studioStore.getState();
+    await act(() => actions.selectChat("other"));
+    expect(questionAnsweringOf("q1").saving).toBe("send");
+    scopePatch({ kind: "questions_closed", questionIds: ["q1"] });
+    expect(questionAnsweringOf("q1").saving).toBeNull();
+    // Opened again, it can be answered again.
+    scopePatch({ kind: "questions_for_person", questions: [asked[0]!.question] });
+    await act(() => actions.selectChat("main"));
+    const again = await card("Who signs it off?");
+    expect(within(again).getByRole("status").textContent).toBe("");
+    expect(within(again).getByRole("button", { name: "Send" })).toHaveProperty("disabled", false);
+  });
+
   it.each([
     ["saved", { ok: true, data: { question: asked[0]! } }],
     [
@@ -615,9 +636,9 @@ describe("a question's card", () => {
             fromLabel: "Elsewhere",
           },
         ),
-        open("passed over", closedAt("r1")),
-        open("stopped", closedAt("r2")),
-        open("no place", { ...closedAt("gone") }),
+        { ...open("passed over", closedAt("r1")), closedBy: "went_on" },
+        { ...open("stopped", closedAt("r2")), closedBy: "stopped" },
+        { ...open("no place", closedAt("gone")), closedBy: "went_on" },
       ],
     });
     await screen.findByText("Reply two");
@@ -630,8 +651,9 @@ describe("a question's card", () => {
       "Reply two",
       "Closed when the thread was stopped · Who first?",
       "Three",
-      "Closed without an answer · Who first?",
     ].map((words) => text.indexOf(words));
+    // Asked by a run that shows nothing: at the end.
+    order.push(text.lastIndexOf("Closed when you went on without answering · Who first?"));
     expect(order).not.toContain(-1);
     expect(order).toEqual(order.toSorted((a, b) => a - b));
     expect(document.querySelector("[data-studio-question]")).toBeNull();
@@ -704,7 +726,7 @@ describe("a half-filled answer", () => {
     const one = await card("Who signs it off?");
     await user.type(await nameField(), "Ada");
     changed(open("q1", { payload: { ui: name }, state: "cancelled" }));
-    expect(one.textContent).toBe("Closed without an answer · Who signs it off?");
+    expect(one.textContent).toBe("Closed when the thread was stopped · Who signs it off?");
     expect(document.activeElement).toBe(one);
     expect(keptDrafts()).toEqual([]);
   });
@@ -737,6 +759,32 @@ describe("a new question", () => {
     await card();
     changed(open("q2", { payload: { ui: name } }));
     expect(voice()).toBe("Needs your answer: Who signs it off?");
+  });
+
+  it("is said again when it closed and was opened again", async () => {
+    const { changed } = await openWindow({
+      inside: [open("q2", { fromChatId: "inner", fromLabel: "Landing page" })],
+    });
+    await screen.findByText("Reply");
+    act(() => box().focus());
+    changed(open("q1"));
+    expect(voice()).toBe("Needs your answer: Who first?");
+    changed({ ...open("q1", { state: "cancelled" }), closedBy: "went_on" });
+    expect(voice()).toBe("");
+    changed(open("q1"));
+    // The one that stayed open meanwhile is no news.
+    expect(voice()).toBe("Needs your answer: Who first?");
+  });
+
+  it("is said even as another one closes", async () => {
+    const inner = { fromChatId: "inner", fromLabel: "Landing page" };
+    const { scopePatch } = await openWindow({ inside: [open("q1", inner)] });
+    await screen.findByText("Reply");
+    scopePatch(
+      { kind: "questions_closed", questionIds: ["q1"] },
+      { kind: "questions_for_person", questions: [open("q2", inner).question] },
+    );
+    expect(voice()).toBe("Question from Landing page needs your answer");
   });
 
   it("takes a focus that was nowhere, and is then not said as well", async () => {

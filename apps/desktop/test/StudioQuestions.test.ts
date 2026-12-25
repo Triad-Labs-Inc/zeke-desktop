@@ -1060,6 +1060,98 @@ describe("a question left open", () => {
     );
   });
 
+  it.live("says what closed it: the person going on, or Stop", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const reasonOf = (chatId: string) =>
+          studio
+            .getChatPage(chatId)
+            .pipe(Effect.map((page) => (page.ok ? page.data.questions?.[0]?.closedBy : undefined)));
+        const stopRun = (chatId: string, place: number) =>
+          Effect.gen(function* () {
+            yield* waitForRuns(chatId, (runs) => runs.length > place);
+            yield* studio.cancelRun({ runId: (yield* runsOf(chatId))[place]!.runId });
+            yield* waitForRuns(chatId, (runs) => runs[place]?.status === "cancelled");
+            yield* settle;
+          });
+        const wake = (chatId: string) =>
+          Effect.gen(function* () {
+            yield* studio.mailbox.send(scopeA, {
+              fromChatId: yield* makeChat("Other"),
+              toChatId: chatId,
+              kind: "message",
+              body: "By the way",
+            });
+          });
+
+        // They went on, and stopped that later: a Stop after the fact changes nothing.
+        const wentOn = yield* makeChat("Went on");
+        yield* say(wentOn, "One");
+        yield* waitForPrompts(agent, 1);
+        yield* ask(agent, 0);
+        assert.isNull(yield* reasonOf(wentOn));
+        yield* finish(agent, 0, wentOn);
+        yield* say(wentOn, "Never mind");
+        yield* waitForPrompts(agent, 2);
+        assert.strictEqual(yield* reasonOf(wentOn), "went_on");
+        yield* stopRun(wentOn, 1);
+        assert.strictEqual(yield* reasonOf(wentOn), "went_on");
+
+        // Their message was stopped before it started, and then Stop closed the question.
+        const stopped = yield* makeChat("Stopped");
+        yield* say(stopped, "Two");
+        yield* waitForPrompts(agent, 3);
+        yield* ask(agent, 2);
+        yield* finish(agent, 2, stopped);
+        yield* studio.updateSettings({ maxRunningThreads: 1 });
+        const busy = yield* makeChat("Busy");
+        yield* say(busy, "Keep going");
+        yield* waitForPrompts(agent, 4);
+        yield* say(stopped, "Never mind that");
+        yield* stopRun(stopped, 1);
+        assert.deepStrictEqual(yield* statusesOf(stopped), ["with_person"]);
+        assert.isNull(yield* reasonOf(stopped));
+        yield* wake(stopped);
+        yield* stopRun(stopped, 2);
+        assert.deepStrictEqual(yield* statusesOf(stopped), ["closed"]);
+        assert.strictEqual(yield* reasonOf(stopped), "stopped");
+        // What they write next did not close it either.
+        yield* finish(agent, 3, busy);
+        yield* say(stopped, "Something new");
+        yield* waitForPrompts(agent, 5);
+        assert.strictEqual(yield* reasonOf(stopped), "stopped");
+      }),
+    );
+  });
+
+  it.live("leaves the asking thread's page with the thread that answered it", () => {
+    const agent = makeAgent();
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const { parent, child, questionId } = yield* askParent(agent);
+        yield* waitForPrompts(agent, 2);
+        const answer = { questionId, answer: "Small teams." };
+        assert.isTrue((yield* agent.call(1, "zeke_answer_question", answer)).ok);
+        yield* studio.setVisibleChat(child);
+        yield* finish(agent, 1, parent);
+        assert.deepStrictEqual(yield* statusesOf(child), ["answered"]);
+        const before = harness.changed.length;
+        assert.isTrue((yield* studio.deleteChat(parent)).ok);
+        assert.deepStrictEqual(yield* statusesOf(child), []);
+        const told = harness.changed
+          .slice(before)
+          .flatMap(({ patches }) => patches)
+          .filter((patch) => patch.kind === "thread_question_removed");
+        assert.deepStrictEqual(told, [
+          { kind: "thread_question_removed", chatId: child, questionId },
+        ]);
+      }),
+    );
+  });
+
   it.live("tells the thread that asked when an answer is dropped with the run that held it", () => {
     const agent = makeAgent();
     return withApp(agent, (harness) =>

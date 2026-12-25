@@ -650,9 +650,19 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
     Effect.gen(function* () {
       const changed: Array<StudioThreadQuestion> = [];
       const noted = yield* deps.store.takeChangedQuestions(scope);
-      for (const { questionId } of noted) {
+      for (const { questionId, askedBy } of noted) {
         const question = yield* deps.store.getThreadQuestion(scope, questionId);
-        if (question !== undefined) changed.push(question);
+        if (question !== undefined) {
+          changed.push(question);
+        } else if (askedBy !== null) {
+          const asker = yield* deps.store.getChat(scope, askedBy);
+          if (asker !== undefined && asker.deletedAt === null) {
+            // It went with the thread that was asked.
+            yield* sendChatPatches(scope, asker.chatId, [
+              { kind: "thread_question_removed", chatId: asker.chatId, questionId },
+            ]);
+          }
+        }
       }
       yield* freePictures(scope, noted.length > 0);
       // The window adds new ones in the order they come.

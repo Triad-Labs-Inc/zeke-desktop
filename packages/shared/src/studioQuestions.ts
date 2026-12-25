@@ -54,6 +54,8 @@ export const readStudioAnswer = (
 export interface StudioThreadQuestion {
   readonly question: StudioThreadMessage;
   readonly answer: StudioThreadMessage | null;
+  /** Why nobody will answer a closed one; `null` while it is not closed. */
+  readonly closedBy: "went_on" | "stopped" | null;
 }
 
 export type StudioQuestionStatus =
@@ -69,7 +71,7 @@ export type StudioQuestionStatus =
 export const studioQuestionStatus = ({
   question,
   answer,
-}: StudioThreadQuestion): StudioQuestionStatus => {
+}: Pick<StudioThreadQuestion, "question" | "answer">): StudioQuestionStatus => {
   if (answer !== null) {
     return readStudioAnswer(answer).outcome === "skipped" ? "skipped" : "answered";
   }

@@ -453,6 +453,12 @@ export type StudioPatch =
       readonly question: StudioThreadQuestion;
     }
   | {
+      /** A question went with the thread that was asked, which was deleted. */
+      readonly kind: "thread_question_removed";
+      readonly chatId: string;
+      readonly questionId: string;
+    }
+  | {
       /** How many messages wait in a thread until the person is there; `0` for none. */
       readonly kind: "thread_mail_held";
       readonly chatId: string;

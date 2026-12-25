@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { StudioRun, StudioThreadMessage } from "@zeke/shared";
+import type { StudioThreadMessage } from "@zeke/shared";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,7 +10,6 @@ import {
   readQuestionDraft,
 } from "../src/renderer/lib/studioQuestionDrafts.ts";
 import {
-  studioQuestionClosedBy,
   studioQuestionsInside,
   studioQuestionTitle,
 } from "../src/renderer/lib/studioQuestionView.ts";
@@ -57,40 +56,6 @@ describe("answers kept until they are sent", () => {
     });
     expect(() => keepQuestionDraft(ada, "q", 2)).not.toThrow();
   });
-});
-
-const run = (runId: string, more: Partial<StudioRun> = {}) =>
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- all that is read of a run here
-  ({
-    runId,
-    origin: "studio",
-    status: "completed",
-    errorCode: null,
-    recoveryOfRunId: null,
-    createdAt: "2026-01-01T00:02:00.000Z",
-    ...more,
-  }) as StudioRun;
-
-const closedBy = (...runs: ReadonlyArray<StudioRun>) =>
-  studioQuestionClosedBy({ fromRunId: "asked", createdAt: "2026-01-01T00:01:00.000Z" }, runs);
-
-it("a question closes by what came first after its thread asked", () => {
-  const asked = run("asked");
-  const mail = run("mail", { origin: "delegation" });
-  const stop = { status: "cancelled", errorCode: "user_stop" } as const;
-  expect(closedBy(run("before", stop), asked)).toBeNull();
-  expect(closedBy(run("asked", stop), run("next"))).toBe("stopped");
-  // Settled, or a tool that let go: nobody pressed Stop.
-  expect(closedBy(run("asked", { status: "cancelled", errorCode: "chat_archived" }))).toBeNull();
-  expect(closedBy(asked, run("again", { recoveryOfRunId: "asked" }))).toBeNull();
-  // Written before the thread asked, though it ran after.
-  const queued = run("queued", { createdAt: "2026-01-01T00:00:00.000Z" });
-  expect(closedBy(asked, queued)).toBeNull();
-  expect(closedBy(asked, { ...queued, ...stop })).toBe("stopped");
-  expect(closedBy(asked, mail, run("next"))).toBe("went_on");
-  expect(closedBy(asked, { ...mail, ...stop }, run("next"))).toBe("stopped");
-  expect(closedBy(asked, run("next", stop))).toBe("went_on");
-  expect(closedBy(run("next"))).toBeNull();
 });
 
 const question = (id: string, fromChatId: string | null): StudioThreadMessage => ({

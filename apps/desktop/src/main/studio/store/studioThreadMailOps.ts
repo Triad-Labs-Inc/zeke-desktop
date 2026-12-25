@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { StudioThreadMail } from "../../../studioIpc.ts";
-import { readTextColumn, type SqlRow } from "./studioRows.ts";
+import { readNullableTextColumn, readTextColumn, type SqlRow } from "./studioRows.ts";
 import { isOpenQuestionSql } from "./studioThreadMessageOps.ts";
 
 /**
@@ -28,10 +28,12 @@ const oldIds = "SELECT OLD.from_chat_id AS chat_id UNION SELECT OLD.to_chat_id";
  */
 const isAboutQuestion =
   "(NEW.kind = 'question' OR (NEW.kind = 'answer' AND NEW.in_reply_to IS NOT NULL))";
+/** With the thread that asked, which a question deleted by then could not name any more. */
 const noteQuestionSql = (row: "NEW" | "OLD"): string => `
-  INSERT INTO thread_question_changes (question_id)
-  SELECT question_id FROM (
-    SELECT CASE ${row}.kind WHEN 'question' THEN ${row}.id ELSE ${row}.in_reply_to END AS question_id
+  INSERT INTO thread_question_changes (question_id, asked_by)
+  SELECT question_id, asked_by FROM (
+    SELECT CASE ${row}.kind WHEN 'question' THEN ${row}.id ELSE ${row}.in_reply_to END AS question_id,
+           CASE ${row}.kind WHEN 'question' THEN ${row}.from_chat_id ELSE ${row}.to_chat_id END AS asked_by
   ) WHERE question_id NOT IN (SELECT question_id FROM thread_question_changes);`;
 const noteChangesSql = `
   CREATE TEMP TABLE thread_mail_changes (chat_id TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -43,7 +45,9 @@ const noteChangesSql = `
   CREATE TEMP TRIGGER note_thread_mail_removed
     AFTER DELETE ON main.thread_messages BEGIN ${noteSql(oldIds)} END;
 
-  CREATE TEMP TABLE thread_question_changes (question_id TEXT PRIMARY KEY) WITHOUT ROWID;
+  CREATE TEMP TABLE thread_question_changes (
+    question_id TEXT PRIMARY KEY, asked_by TEXT
+  ) WITHOUT ROWID;
   CREATE TEMP TRIGGER note_question_added
     AFTER INSERT ON main.thread_messages WHEN ${isAboutQuestion}
     BEGIN ${noteQuestionSql("NEW")} END;
@@ -60,10 +64,22 @@ const noteChangesSql = `
   CREATE TEMP TRIGGER note_question_removed
     AFTER DELETE ON main.thread_messages WHEN OLD.kind = 'question'
     BEGIN ${noteQuestionSql("OLD")} END;
+  -- What the person wrote never reached the agent, so it is not what closed these.
+  CREATE TEMP TRIGGER note_question_not_passed
+    AFTER UPDATE OF started_at ON main.runs
+    WHEN OLD.started_at IS NOT NULL AND NEW.started_at IS NULL
+    BEGIN
+      INSERT INTO thread_question_changes (question_id, asked_by)
+      SELECT id, from_chat_id FROM main.thread_messages
+       WHERE from_chat_id = NEW.chat_id AND kind = 'question' AND state = 'cancelled'
+         AND id NOT IN (SELECT question_id FROM thread_question_changes);
+    END;
 `;
 
 export interface ChangedQuestion {
   readonly questionId: string;
+  /** The thread that asked; `null` when that is gone. */
+  readonly askedBy: string | null;
 }
 
 /** Both halves use a partial index: what is pending, and the questions threads asked. */
@@ -100,7 +116,7 @@ export const makeThreadMailOps = (args: {
   db.exec(noteChangesSql);
   const takeChangedStmt = db.prepare("DELETE FROM temp.thread_mail_changes RETURNING chat_id");
   const takeQuestionsStmt = db.prepare(
-    "DELETE FROM temp.thread_question_changes RETURNING question_id",
+    "DELETE FROM temp.thread_question_changes RETURNING question_id, asked_by",
   );
   const listStmt = db.prepare(mailSql("all"));
   const getStmt = db.prepare(mailSql("one"));
@@ -144,6 +160,7 @@ export const makeThreadMailOps = (args: {
       runOp("take_changed_questions", () =>
         takeQuestionsStmt.all().map((row) => ({
           questionId: readTextColumn(dbPath, row.question_id, "corrupt_thread_message_id"),
+          askedBy: readNullableTextColumn(dbPath, row.asked_by),
         })),
       ),
   };

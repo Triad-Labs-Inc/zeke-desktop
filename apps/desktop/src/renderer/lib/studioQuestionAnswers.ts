@@ -49,6 +49,10 @@ export const answerStudioQuestion = async (
     // The card changes once main tells every window.
     return;
   }
+  if (!byQuestion.has(questionId)) {
+    // It closed meanwhile, so the refusal is no news and nothing is left to try again.
+    return;
+  }
   if (outcome.kind === "left") {
     change(questionId, idle);
     return;
@@ -61,6 +65,13 @@ export const answerStudioQuestion = async (
 /** Once a question is no longer open. */
 export const forgetQuestionAnswering = (questionId: string): void => {
   if (byQuestion.has(questionId)) change(questionId, idle);
+};
+
+/** The same for all but `questionIds`, which are still open: a card out of sight can't tell. */
+export const keepQuestionAnsweringTo = (questionIds: ReadonlySet<string>): void => {
+  for (const id of byQuestion.keys()) {
+    if (!questionIds.has(id)) forgetQuestionAnswering(id);
+  }
 };
 
 export const resetQuestionAnsweringForTests = (): void => byQuestion.clear();

@@ -1,7 +1,7 @@
-import type { StudioMessage, StudioRun, StudioThreadMessage } from "@zeke/shared";
+import type { StudioMessage, StudioThreadMessage } from "@zeke/shared";
 import { generatedUiQuestions, readSavedGeneratedUi } from "@zeke/shared/generatedUi";
 import { savedStudioQuestion, type StudioThreadQuestion } from "@zeke/shared/studioQuestions";
-import { isThreadMessageFromPerson, studioUserStopErrorCode } from "@zeke/shared/studioState";
+import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import type { StudioChatPage, StudioChatSummary } from "../../studioIpc.ts";
 import { studioThreadTitle } from "./studioProjects.ts";
 
@@ -17,36 +17,6 @@ export const studioQuestionTitle = (question: Pick<StudioThreadMessage, "payload
   return heading?.type === "Heading"
     ? heading.props.text
     : (generatedUiQuestions(reading.spec)[0]?.props.label ?? "");
-};
-
-/**
- * Why nobody will answer a closed question: whichever came first after its
- * thread asked. The rules are the store's (`isPassedOverByRunSql` and the
- * settling of stopped runs in `studioThreadMessageOps.ts`).
- */
-export const studioQuestionClosedBy = (
-  question: Pick<StudioThreadMessage, "fromRunId" | "createdAt">,
-  runs: ReadonlyArray<StudioRun>,
-): "stopped" | "went_on" | null => {
-  const asked = runs.findIndex(({ runId }) => runId === question.fromRunId);
-  if (asked === -1) {
-    return null;
-  }
-  for (const [index, run] of runs.slice(asked).entries()) {
-    const isWordOfThePerson =
-      index > 0 &&
-      run.origin === "studio" &&
-      run.recoveryOfRunId === null &&
-      // One already queued when the thread asked says nothing about the question.
-      run.createdAt >= question.createdAt;
-    if (isWordOfThePerson) {
-      return "went_on";
-    }
-    if (run.errorCode === studioUserStopErrorCode) {
-      return "stopped";
-    }
-  }
-  return null;
 };
 
 /** What the threads inside one thread need answered. */
