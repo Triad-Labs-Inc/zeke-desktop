@@ -117,6 +117,56 @@ export const replaceStudioMentions = (
   return result + text.slice(from);
 };
 
+const linkStarts = Object.values(desktopLinkScheme).flatMap((scheme) =>
+  ["threads", "projects"].map((path) => `${scheme}://studio/${path}/`),
+);
+const someId = "00000000-0000-4000-8000-000000000000";
+const wholeId = new RegExp(`^${uuid}$`, "i");
+
+/** Whether `target` may yet become a Studio link: the start of one, also of none of its letters. */
+const startsStudioLink = (target: string): boolean => {
+  const given = target.toLowerCase();
+  return linkStarts.some((start) => {
+    if (!given.startsWith(start)) return start.startsWith(given);
+    const id = given.slice(start.length);
+    return id.length <= someId.length && wholeId.test(id + someId.slice(id.length));
+  });
+};
+
+/** How far back the words of a link are looked for. */
+const maxLabelLength = 400;
+
+/**
+ * The link to a thread or project that `text` breaks off in, as it does while an agent
+ * writes one and for good when it is stopped there: its words, and where it starts.
+ */
+const cutOffStudioLink = (
+  text: string,
+): { readonly start: number; readonly label: string } | undefined => {
+  const end = text.lastIndexOf("](");
+  if (end === -1) return undefined;
+  const target = text.slice(end + 2).trimEnd();
+  if (!startsStudioLink(target)) return undefined;
+  let depth = 1;
+  for (let at = end - 1; at >= Math.max(0, end - maxLabelLength); at -= 1) {
+    if (text[at] === "\n") return undefined;
+    if (text[at] === "]") depth += 1;
+    else if (text[at] === "[") depth -= 1;
+    if (depth > 0) continue;
+    const before = text[at - 1] ?? "";
+    // With nothing of the link yet, `list[0](` and `![picture](` look the same.
+    const isOther = target === "" && /[\p{L}\p{N}_\])!]/u.test(before);
+    return isOther || at + 1 === end ? undefined : { start: at, label: text.slice(at + 1, end) };
+  }
+  return undefined;
+};
+
+/** `text` with a link it breaks off in shown by its words. The text itself is saved as it came. */
+export const withoutCutOffStudioLink = (text: string): string => {
+  const link = cutOffStudioLink(text);
+  return link === undefined ? text : text.slice(0, link.start) + link.label;
+};
+
 /** `text` as a person reads it, each link by its words: wherever links are not drawn. */
 export const withPlainStudioMentions = (text: string): string =>
-  replaceStudioMentions(text, ({ label }) => label);
+  withoutCutOffStudioLink(replaceStudioMentions(text, ({ label }) => label));
