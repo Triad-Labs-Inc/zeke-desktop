@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   checkGeneratedUi,
   generatedUiComponents,
@@ -465,6 +465,32 @@ describe("ordinary text in any language", () => {
     expect(cleanGeneratedUiText("hi\u{E0068}\u{E0069}", false)).toBe("hi");
   });
 
+  it.each([
+    ["Tibetan, eight on one letter", "\u0F67\u0F90\u0FB5\u0FA8\u0FB3\u0FBA\u0FBC\u0FBB\u0F82"],
+    ["Hebrew, with vowels and chant", "בְּרֵאשִׁ֖ית בָּרָ֣א אֱלֹהִ֑ים"],
+    ["Arabic, with every sign", "ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ ۝"],
+    ["Burmese, stacked", "က္ကျွန်ုပ်တို့"],
+    ["Khmer, stacked", "ស្ត្រី"],
+    ["Thai, with tones", "ที่นี่ น้ำ"],
+    ["Hindi, stacked", "र्त्स्न्य"],
+    ["Tamil", "ஸ்ரீ"],
+    ["Vietnamese, in parts", "Tiếng Việt".normalize("NFD")],
+    ["Yoruba, in parts", "ẹ̀kọ́".normalize("NFD")],
+    ["phonetics", "ɔ̃̀ː"],
+    ["eight on a Latin letter", `a${"\u0301".repeat(8)}`],
+  ])("keeps the marks of %s", (_name, text) => {
+    expect(cleanGeneratedUiText(text, false)).toBe(text);
+  });
+
+  it("cuts a pile of marks at eight, joiners between them or not", () => {
+    expect(cleanGeneratedUiText(`a${"\u0301".repeat(500)}b`, false)).toBe(
+      `a${"\u0301".repeat(8)}b`,
+    );
+    const piled = cleanGeneratedUiText(`क${"\u0941\u200D".repeat(500)}ख`, false);
+    expect(piled.match(/\p{M}/gu)).toHaveLength(8);
+    expect(piled.endsWith("ख")).toBe(true);
+  });
+
   it("is clean after one cleaning, whatever is put together", () => {
     const pieces = [
       "a",
@@ -501,13 +527,75 @@ describe("ordinary text in any language", () => {
     // A fixed sequence, so a failure can be run again.
     let seed = 7;
     const next = () => (seed = (seed * 48_271) % 2_147_483_647);
-    for (let round = 0; round < 5_000; round += 1) {
-      const text = Array.from({ length: 8 }, () => pieces[next() % pieces.length]).join("");
+    for (let round = 0; round < 6_000; round += 1) {
+      // Every third one from the marks and what may stand between them, long enough to pile up.
+      const from =
+        round % 3 === 0 ? ["क", "ש", "\u0941", "\u0301", "\u200D", "\u200C", "\u200F"] : pieces;
+      const text = Array.from(
+        { length: round % 3 === 0 ? 40 : 8 },
+        () => from[next() % from.length],
+      ).join("");
       for (const lines of [true, false]) {
         const once = cleanGeneratedUiText(text, lines);
         expect(cleanGeneratedUiText(once, lines)).toBe(once);
       }
     }
+  });
+});
+
+describe("numbers and formulas", () => {
+  it.each([
+    ["10²", "102"],
+    ["H₂O", "H2O"],
+    ["①", "1"],
+    ["Ⓐ", "A"],
+    ["1ª", "1a"],
+    ["x⁻¹", "x-1"],
+  ])("%s and %s are two options", (one, other) => {
+    expect(errorsOf({ question: "Which?", options: [one, other] })).toBe("");
+  });
+
+  it.each([
+    ["10²", "10\u200B²"],
+    ["10²", "１０²"],
+    ["H₂O", "Ｈ₂Ｏ"],
+    ["① Now", "①\u2003Now"],
+  ])("%s is still one option with %s", (one, other) => {
+    expect(errorsOf({ question: "Which?", options: [one, other] })).toContain("looks the same");
+  });
+});
+
+/** The least time cleaning a text took, in milliseconds. */
+const fastest = (text: string) =>
+  Math.min(
+    ...Array.from({ length: 5 }, () => {
+      const start = performance.now();
+      cleanGeneratedUiText(text, true);
+      cleanGeneratedUiText(text, false);
+      return performance.now() - start;
+    }),
+  );
+
+describe("the time cleaning takes", () => {
+  // Sixteen times the text takes about 16 times as long, or 256 times where
+  // each character reads the whole text again. The bound is far from both.
+  it.each([
+    ["direction marks", "a\u200E"],
+    ["direction marks in Hebrew", "ש\u200F"],
+    ["joiners", "a\u200D"],
+    ["marks", "\u0301"],
+    ["marks and joiners", "\u0941\u200D"],
+    ["spaces", " "],
+    ["blank lines", " \n"],
+    ["spaces before a letter", `${" ".repeat(400)}\na`],
+    ["variation selectors", "\uFE0F"],
+    ["flags without an end", "\u{1F3F4}\u{E0067}\u{E0062}"],
+    ["broken surrogates", "\uD800"],
+  ])("grows with the text, not with its square: %s", (_name, piece) => {
+    const textOf = (length: number) => piece.repeat(Math.ceil(length / piece.length));
+    fastest(textOf(2_000));
+    const small = Math.max(fastest(textOf(2_000)), 0.05);
+    expect(fastest(textOf(32_000)) / small).toBeLessThan(80);
   });
 });
 
@@ -611,6 +699,55 @@ describe("a saved question", () => {
         steps: [{ type: "Ask", id: "x", prompt: "When?", children: ["b", { hint: "Soon" }] }],
       }),
     ).toEqual({ lines: ["When?", "Soon"], complete: true });
+  });
+
+  it("reads out numbers with what they are for, but no versions", () => {
+    const asked = specOf(
+      layout({ root: { type: "Number", props: { id: "a", label: "How many?", min: 1, max: 20 } } }),
+    );
+    expect(generatedUiPlainWords(saveGeneratedUi(asked))).toEqual({
+      lines: ["How many?", "min: 1", "max: 20"],
+      complete: true,
+    });
+    expect(
+      generatedUiPlainWords({ version: 3, versionNumber: 4, options: [10, 2.5], id: 7 }).lines,
+    ).toEqual(["options: 10", "options: 2.5"]);
+  });
+
+  it.each<[string, object, boolean]>([
+    [
+      "only what it knows",
+      { type: "YesNo", id: "a", label: "Q", other: true, optional: false },
+      true,
+    ],
+    ["numbers", { type: "Number", label: "Q", min: 1, step: 5 }, true],
+    ["a component it does not know", { type: "Slider", label: "Q" }, false],
+    ["a preview it does not know", { label: "Q", preview: { kind: "video", text: "x" } }, false],
+    ["an image", { label: "Q", preview: { kind: "image", fileId: "f", versionNumber: 1 } }, false],
+    ["a switch it does not know", { label: "Q", secret: true }, false],
+  ])(
+    "may answer a newer question only when nothing is left out: %s",
+    (_name, element, complete) => {
+      const reading = readSavedGeneratedUi({
+        version: 2,
+        spec: { root: "a", elements: { a: element } },
+      });
+      expect(reading).toMatchObject({ status: "plain", reason: "newer", words: { complete } });
+      expect(reading.status === "plain" && reading.words.lines[0]).toBe("Q");
+    },
+  );
+
+  it("does not clean a text too long to show", () => {
+    const cleaning = vi.spyOn(String.prototype, "replace");
+    try {
+      expect(generatedUiPlainWords({ label: "a\u200E".repeat(1_000_000) })).toEqual({
+        lines: [],
+        complete: false,
+      });
+      expect(cleaning).not.toHaveBeenCalled();
+    } finally {
+      cleaning.mockRestore();
+    }
   });
 
   it("says so when it could not read all of it, by length, count or depth", () => {

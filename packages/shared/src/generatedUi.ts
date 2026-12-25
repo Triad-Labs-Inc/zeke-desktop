@@ -512,8 +512,9 @@ export const saveGeneratedUi = (spec: GeneratedUiSpec): SavedGeneratedUi => ({
 export interface GeneratedUiPlainWords {
   readonly lines: ReadonlyArray<string>;
   /**
-   * Whether every word is there. A person must not answer a question they
-   * were shown only part of, so one that is not complete can only be skipped.
+   * Whether nothing a person would need is missing. They must not answer a
+   * question they were shown only part of, so one that is not complete can
+   * only be skipped.
    */
   readonly complete: boolean;
 }
@@ -533,53 +534,85 @@ const maxPlainCharacters = 65_536;
 const maxPlainParts = 10_000;
 const maxPlainDepth = 24;
 
-/** Keys that hold names for the app, not words for a person. */
-const nameKeys = new Set(["type", "id", "root", "kind", "fileId", "children"]);
+/** Keys that only tie a question's parts together, or count its versions. */
+const tyingKeys = new Set(["id", "root", "children", "version", "versionNumber"]);
+
+/** Whether leaving out what this version knows by this key loses nothing. */
+const isKnownSetting = (key: string | undefined, value: string | boolean): boolean => {
+  switch (key) {
+    case "type":
+      return isComponentName(value);
+    case "kind":
+      return isPreviewKind(value) && value !== "image";
+    case "other":
+    case "optional":
+      return typeof value === "boolean";
+    default:
+      return false;
+  }
+};
+
+/** Keys whose text names something for the app, and is no word for a person. */
+const nameKeys = new Set(["type", "kind", "fileId"]);
 
 /**
- * Every word in a saved question, in order, whatever its shape. A newer
- * version may put words under keys this one has never heard of, so all
- * text counts but for the few known names.
+ * Every word and number in a saved question, in order, whatever its shape.
+ * A newer version may put them under keys this one has never heard of, so
+ * all count but the few known names. `newer` says such a version saved it:
+ * anything left out may then matter, so the words are not complete.
  */
-export const generatedUiPlainWords = (value: unknown): GeneratedUiPlainWords => {
+export const generatedUiPlainWords = (value: unknown, newer = false): GeneratedUiPlainWords => {
   const lines: string[] = [];
   let characters = 0;
   let parts = 0;
   let complete = true;
-  const read = (part: unknown, isName: boolean, depth: number) => {
-    parts += 1;
-    if (parts > maxPlainParts || depth > maxPlainDepth) {
-      complete = false;
+  let full = false;
+  const stop = () => {
+    full = true;
+    complete = false;
+  };
+  const add = (words: string) => {
+    // Counted as it came: cleaning a text without end would take as long.
+    characters += words.length;
+    if (characters > maxPlainCharacters) {
+      stop();
       return;
     }
-    if (typeof part === "string") {
-      const line = isName ? "" : cleanGeneratedUiText(part, true);
-      if (!hasVisibleText(line)) {
-        return;
-      }
-      characters += line.length;
-      if (characters > maxPlainCharacters) {
-        complete = false;
-        return;
-      }
+    const line = cleanGeneratedUiText(words, true);
+    if (hasVisibleText(line)) {
       lines.push(line);
-    } else if (Array.isArray(part)) {
-      for (const item of part) {
-        if (!complete) {
-          return;
-        }
-        read(item, isName, depth + 1);
-      }
-    } else if (isObject(part)) {
-      for (const [key, held] of Object.entries(part)) {
-        if (!complete) {
-          return;
-        }
-        read(held, nameKeys.has(key), depth + 1);
-      }
     }
   };
-  read(value, false, 0);
+  /** `key` is the one this part, or the list it is in, is held under. */
+  const read = (part: unknown, key: string | undefined, depth: number) => {
+    parts += 1;
+    if (parts > maxPlainParts || depth > maxPlainDepth) {
+      stop();
+    } else if (Array.isArray(part)) {
+      for (const item of part) {
+        if (full) {
+          return;
+        }
+        read(item, isObject(item) ? undefined : key, depth + 1);
+      }
+    } else if (isObject(part)) {
+      for (const [name, held] of Object.entries(part)) {
+        if (full) {
+          return;
+        }
+        read(held, name, depth + 1);
+      }
+    } else if (key !== undefined && tyingKeys.has(key)) {
+      return;
+    } else if (typeof part === "number") {
+      add(key === undefined ? String(part) : `${key}: ${part}`);
+    } else if (typeof part === "string" && !(key !== undefined && nameKeys.has(key))) {
+      add(part);
+    } else if (typeof part === "string" || typeof part === "boolean") {
+      complete &&= !newer || isKnownSetting(key, part);
+    }
+  };
+  read(value, undefined, 0);
   return { lines, complete };
 };
 
@@ -592,9 +625,10 @@ export const readSavedGeneratedUi = (saved: unknown): GeneratedUiReading => {
     }
   }
   const version = isObject(saved) ? saved["version"] : undefined;
+  const newer = typeof version === "number" && version > generatedUiVersion;
   return {
     status: "plain",
-    reason: typeof version === "number" && version > generatedUiVersion ? "newer" : "broken",
-    words: generatedUiPlainWords(saved),
+    reason: newer ? "newer" : "broken",
+    words: generatedUiPlainWords(saved, newer),
   };
 };

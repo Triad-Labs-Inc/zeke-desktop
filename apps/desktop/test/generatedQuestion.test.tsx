@@ -1,5 +1,14 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  configure,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import {
   checkGeneratedUi,
@@ -8,11 +17,16 @@ import {
   generatedUiComponents,
   saveGeneratedUi,
 } from "@zeke/shared/generatedUi";
+import { useState } from "react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { GeneratedQuestion } from "../src/renderer/lib/generatedUi/generated-question.tsx";
 import { installDialogShims } from "./fakeZeke.tsx";
 
 installDialogShims();
+
+// The first question loads json-render and the components, which on a busy
+// machine takes longer than the one second a wait is given.
+configure({ asyncUtilTimeout: 10_000 });
 
 afterEach(() => {
   cleanup();
@@ -502,6 +516,32 @@ describe("a choice that may be left empty", () => {
   });
 });
 
+/** A parent that handles Send in its own way, `disabled` included. Answers a way to press Send. */
+const drawParent = async (
+  onSend: (
+    answers: GeneratedUiAnswers,
+    setDisabled: (disabled: boolean) => void,
+  ) => void | Promise<void>,
+) => {
+  const saved = savedOf(one("TextField", { optional: true }));
+  function Parent() {
+    const [disabled, setDisabled] = useState(false);
+    return (
+      <GeneratedQuestion
+        questionKey="one"
+        saved={saved}
+        disabled={disabled}
+        onSend={(answers) => onSend(answers, setDisabled)}
+        onSkip={() => undefined}
+      />
+    );
+  }
+  render(<Parent />);
+  const button = await screen.findByRole("button", { name: "Send" });
+  const user = userEvent.setup();
+  return () => user.click(button);
+};
+
 describe("answering once", () => {
   it("sends once for a double click, before the parent has drawn anything", async () => {
     const { user, onSend, onSkip, send, letTryAgain } = await show(
@@ -514,6 +554,72 @@ describe("answering once", () => {
     expect(onSkip).not.toHaveBeenCalled();
     letTryAgain();
     await send();
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens again when saving fails under a parent that never sets disabled", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const onSend = vi
+      .fn<() => Promise<void>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const press = await drawParent(onSend);
+    await press();
+    await press();
+    expect(onSend).toHaveBeenCalledTimes(1);
+    first.reject(new Error("Could not save"));
+    await act(() => first.promise.catch(() => undefined));
+    await press();
+    expect(onSend).toHaveBeenCalledTimes(2);
+    second.resolve();
+    await act(() => second.promise);
+    await press();
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens again when saving fails under a parent that sets disabled on and off at once", async () => {
+    const onSend = vi.fn<
+      (answers: object, setDisabled: (disabled: boolean) => void) => Promise<void>
+    >((_answers, setDisabled) => {
+      setDisabled(true);
+      setDisabled(false);
+      return Promise.reject(new Error("Could not save"));
+    });
+    const press = await drawParent(onSend);
+    await press();
+    await press();
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens again when the parent throws", async () => {
+    const onSend = vi.fn<() => void>(() => {
+      throw new Error("Could not save");
+    });
+    const press = await drawParent(onSend);
+    await press();
+    await press();
+    expect(onSend).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for the promise even when disabled goes off before it", async () => {
+    const saving = Promise.withResolvers<void>();
+    const parent: { setDisabled?: (disabled: boolean) => void } = {};
+    const onSend = vi.fn<(answers: object, set: (disabled: boolean) => void) => Promise<void>>(
+      (_answers, set) => {
+        parent.setDisabled = set;
+        set(true);
+        return saving.promise;
+      },
+    );
+    const press = await drawParent(onSend);
+    await press();
+    act(() => parent.setDisabled?.(false));
+    await press();
+    expect(onSend).toHaveBeenCalledTimes(1);
+    saving.resolve();
+    await act(() => saving.promise);
+    await press();
     expect(onSend).toHaveBeenCalledTimes(2);
   });
 

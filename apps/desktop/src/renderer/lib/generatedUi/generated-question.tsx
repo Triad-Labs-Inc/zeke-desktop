@@ -44,12 +44,16 @@ export interface GeneratedQuestionProps {
   disabled?: boolean;
   /**
    * The answers by question id. A question shown as plain words answers under
-   * `answer`. Once this or `onSkip` is called, neither is called again until
-   * `disabled` has gone on and off: that is how to let a person try again
-   * after an answer could not be saved.
+   * `answer`.
+   *
+   * Return the promise of saving it. Until it settles, further presses of
+   * Send and Skip do nothing; if it rejects, or this throws, the person can
+   * press again. Once it is through, the card stays shut until it gets
+   * another question, or `disabled` goes on and off. The same goes for
+   * `onSkip`. Without a promise, returning at all counts as saved.
    */
-  onSend: (answers: GeneratedUiAnswers) => void;
-  onSkip: () => void;
+  onSend: (answers: GeneratedUiAnswers) => void | Promise<void>;
+  onSkip: () => void | Promise<void>;
 }
 
 /**
@@ -67,25 +71,66 @@ export function GeneratedQuestion({ questionKey, saved, ...rest }: GeneratedQues
   return <OneQuestion key={identity} reading={reading} {...rest} />;
 }
 
+/** One press of Send or Skip, from the click until it could be made again. */
+interface Press {
+  saving: boolean;
+  /** `disabled` went off again while this was still being saved. */
+  released: boolean;
+}
+
+/**
+ * Lets one press through at a time. A second click can land before the
+ * parent has drawn anything, so this does not wait for `disabled`.
+ */
+const useOnePress = (disabled: boolean) => {
+  const last = useRef<Press | undefined>(undefined);
+  useEffect(() => {
+    if (disabled || last.current === undefined) {
+      return;
+    }
+    if (last.current.saving) {
+      last.current.released = true;
+    } else {
+      last.current = undefined;
+    }
+  }, [disabled]);
+
+  return (answer: () => void | Promise<void>) => {
+    if (last.current !== undefined) {
+      return;
+    }
+    const press: Press = { saving: true, released: false };
+    last.current = press;
+    const failed = (error: unknown) => {
+      last.current = undefined;
+      analyticsException(error);
+    };
+    const saved = () => {
+      press.saving = false;
+      if (press.released) {
+        last.current = undefined;
+      }
+    };
+    try {
+      const saving = answer();
+      if (saving === undefined) {
+        saved();
+      } else {
+        saving.then(saved, failed);
+      }
+    } catch (error) {
+      failed(error);
+    }
+  };
+};
+
 function OneQuestion({
   reading,
   disabled = false,
   onSend,
   onSkip,
 }: Omit<GeneratedQuestionProps, "questionKey" | "saved"> & { reading: GeneratedUiReading }) {
-  // A second click can land before the parent has drawn `disabled`.
-  const answered = useRef(false);
-  useEffect(() => {
-    if (!disabled) {
-      answered.current = false;
-    }
-  }, [disabled]);
-  const once = (answer: () => void) => {
-    if (!answered.current) {
-      answered.current = true;
-      answer();
-    }
-  };
+  const once = useOnePress(disabled);
   const shared = {
     disabled,
     onSend: (answers: GeneratedUiAnswers) => once(() => onSend(answers)),

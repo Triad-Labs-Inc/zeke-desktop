@@ -72,6 +72,12 @@ const rightToLeft =
   /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}]/u;
 
 /**
+ * No more than eight marks on one letter: a pile of them runs over the
+ * lines above and below. The longest stack in use, a Tibetan one, has eight.
+ */
+const piledMarks = /((?:\p{M}[\u200C-\u200F\u061C]{0,2}){8})\p{M}[\p{M}\u200C-\u200F\u061C]*/gu;
+
+/**
  * Takes out what a person could not see. `lines` keeps line breaks and
  * indents, for text drawn with them. Cleaning clean text changes nothing.
  */
@@ -84,9 +90,10 @@ export const cleanGeneratedUiText = (text: string, lines: boolean): string => {
     .replace(variations, "$1")
     .replace(joiners, "$1");
   // Hebrew and Arabic use a lone mark to keep a number or a bracket in place.
-  const directed = shown.replace(directionMarks, (marks) =>
-    rightToLeft.test(shown) ? marks.slice(0, 1) : "",
-  );
+  const keepsMarks = rightToLeft.test(shown);
+  const directed = shown
+    .replace(directionMarks, (marks) => (keepsMarks ? marks.slice(0, 1) : ""))
+    .replace(piledMarks, "$1");
   return lines
     ? directed
         .replace(/\n(?:[^\S\n]*\n){2,}/g, "\n\n")
@@ -100,12 +107,19 @@ export const cleanGeneratedUiText = (text: string, lines: boolean): string => {
 export const hasVisibleText = (text: string): boolean =>
   /[\p{L}\p{N}\p{P}\p{S}]/u.test(looksLike(text));
 
+// Raised, lowered and circled characters, which NFKC would fold into plain
+// ones: 10² is not 102 to a reader, nor H₂O the same as H2O.
+const unlikePlain =
+  "\\u00AA\\u00B2\\u00B3\\u00B9\\u00BA\\u02B0-\\u02B8\\u02E0-\\u02E4\\u1D2C-\\u1D6A\\u2070-\\u209C\\u2120\\u2122\\u2460-\\u2473\\u24B6-\\u24EA\\u3251-\\u325F\\u32B1-\\u32BF";
+const foldable = new RegExp(`[^${unlikePlain}]+`, "gu");
+
 /** The same for two texts a person could not tell apart by their characters. */
 export const looksLike = (text: string): string =>
   text
-    .normalize("NFKC")
+    .replace(foldable, (part) => part.normalize("NFKC"))
     .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
     // U+2800 is braille's blank: a symbol by name, nothing to see.
     .replace(/[\s\u2800]+/g, " ")
     .trim()
-    .normalize("NFKC");
+    // Joins an accent to its letter where something hidden stood between.
+    .normalize("NFC");

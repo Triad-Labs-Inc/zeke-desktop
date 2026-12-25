@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, configure, render, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { checkGeneratedUi, saveGeneratedUi } from "@zeke/shared/generatedUi";
 import { afterEach, expect, it, vi } from "vitest";
@@ -13,6 +13,10 @@ vi.mock("../src/renderer/components/ui/separator.tsx", () => ({
     throw new Error("Could not draw this part");
   },
 }));
+
+// The first question loads json-render and the components, which on a busy
+// machine takes longer than the one second a wait is given.
+configure({ asyncUtilTimeout: 10_000 });
 
 afterEach(() => {
   cleanup();

@@ -79,7 +79,8 @@ json-render and our own components. What is easy to undo by accident:
 - **zod must be told not to compile code before json-render loads,** or the window's Content Security
   Policy reports a violation. That is why only `jsonRender.ts` may import json-render.
 - **Raise `generatedUiVersion` when an older app could not draw a new layout.** Saved questions outlive
-  the app that wrote them; an unknown version shows its words and a box to answer in.
+  the app that wrote them. An older app shows a newer question's words, with a box to answer in only
+  when it had to leave nothing out.
 
 ## Layout and composer traps
 
