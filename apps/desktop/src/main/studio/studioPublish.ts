@@ -38,13 +38,15 @@ import type { PendingPublishKey } from "./store/studioPublishOps.ts";
 import { Studio } from "./Studio.ts";
 import { studioStoreFailed } from "./studioCallParts.ts";
 import { sha256Hex } from "./studioDocImages.ts";
+import { readMarkdownAsDoc } from "./studioMarkdownDoc.ts";
 import { buildStudioPublishSeed } from "./studioPublishSeeds.ts";
 
 /**
  * Publishing a copy of a Studio document into a Space, the same way for
  * every kind (`studioPublishKinds.ts`, `studioPublishSeeds.ts`):
  *
- * 1. The file's latest saved version is read in the active Studio scope;
+ * 1. The file's latest saved version is read in the active Studio scope
+ *    (a Markdown file as the doc it makes, `studioMarkdownDoc.ts`);
  *    the Space is in that scope's workspace, published with its account's
  *    session, which never leaves the main process.
  * 2. Its seed is built and its size checked before anything is sent.
@@ -574,6 +576,10 @@ export const makeStudioSourceDeps = (
         } as const;
       }
       const active = found.data;
+      const markdown = yield* readMarkdownAsDoc(studio, store, active, fileId);
+      if (markdown !== null) {
+        return markdown.ok ? { ...markdown, scope: active } : markdown;
+      }
       const read = yield* studio.readDocument({ fileId, expectedScope: active });
       if (!read.ok) {
         return { ok: false, reason: "not-publishable", message: read.message } as const;

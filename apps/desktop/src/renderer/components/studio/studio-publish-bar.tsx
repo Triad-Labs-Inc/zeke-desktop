@@ -198,10 +198,11 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   scope,
   status = null,
   onBeforePublish,
+  notes,
   api = window.zeke,
 }: {
   readonly fileId: string;
-  /** The Studio document's kind (`slides`, `sheets`, `doc`). */
+  /** The Studio document's kind (`slides`, `sheets`, `doc`), or `markdown`. */
   readonly documentKind: string;
   readonly title: string;
   readonly scope: StudioScope | null;
@@ -212,9 +213,16 @@ export const StudioPublishBar = memo(function StudioPublishBar({
    * saved version; the dialog opens only once they are saved.
    */
   readonly onBeforePublish?: () => Promise<boolean>;
+  /** What to know before publishing this very file, a sentence each. */
+  readonly notes?: ReadonlyArray<string>;
   readonly api?: StudioPublishBarApi;
 }) {
-  const publish = useStudioPublish({ fileId, documentKind, scope, api });
+  const state = useStudioPublish({ fileId, documentKind, scope, api });
+  const publish = useMemo(
+    () =>
+      state === null || notes === undefined ? state : { ...state, kind: { ...state.kind, notes } },
+    [state, notes],
+  );
   if (publish === null) {
     return null;
   }

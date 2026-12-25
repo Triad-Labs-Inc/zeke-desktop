@@ -37,6 +37,7 @@ import {
 } from "../file-drop.tsx";
 import { StudioConflictBanner, StudioErrorBanner } from "./studio-document-banners.tsx";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
+import { openStudioDocLink, studioDocTitleClass } from "./studio-doc-parts.ts";
 import { StudioPublishBar } from "./studio-publish-bar.tsx";
 
 /**
@@ -102,12 +103,6 @@ const openedFrom = (payload: StudioLibraryFileDocPreviewPayload) => {
   const ydoc = new Y.Doc();
   Y.applyUpdate(ydoc, base64ToBytes(payload.body.snapshot));
   return { ydoc, images: createLocalImages(payload.resolvedAssets) };
-};
-
-const openLink = (href: string) => {
-  window.zeke
-    .openMessageLink(href)
-    .catch((error: unknown) => console.error("Could not open a link", error));
 };
 
 export const StudioDocEditor = memo(function StudioDocEditor({
@@ -447,7 +442,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
         <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-7 pb-24">
           <article className="mx-auto flex w-full max-w-[680px] flex-col gap-4">
             {readOnly ? (
-              <h1 className={titleClass}>{studioDocTitleOf(title) || "Untitled"}</h1>
+              <h1 className={studioDocTitleClass}>{studioDocTitleOf(title) || "Untitled"}</h1>
             ) : (
               <h1 className="flex">
                 <textarea
@@ -465,7 +460,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
                   onBlur={() => void save()}
                   onKeyDown={onTitleKeyDown}
                   className={cn(
-                    titleClass,
+                    studioDocTitleClass,
                     "resize-none overflow-hidden bg-transparent outline-none field-sizing-content placeholder:text-muted-foreground",
                   )}
                 />
@@ -476,7 +471,7 @@ export const StudioDocEditor = memo(function StudioDocEditor({
               ydoc={ydoc}
               mode={readOnly ? "view" : "edit"}
               editorRef={editorRef}
-              onOpenLink={openLink}
+              onOpenLink={openStudioDocLink}
               showComments={false}
               imageAdapter={imageAdapter}
             />
@@ -486,9 +481,6 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     </div>
   );
 });
-
-const titleClass =
-  "w-full font-display text-display font-bold tracking-[-0.01em] text-foreground wrap-anywhere";
 
 /** Saving, saved, or (E28b) the change Studio could not save. */
 function SaveWord({ status }: { status: SaveStatus }) {

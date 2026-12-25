@@ -63,9 +63,40 @@ export const studioPublishKinds: Partial<Record<StudioDocumentKind, StudioPublis
   },
 };
 
-/** The publish kind of a Studio document kind, or `undefined` for one that cannot be published. */
+/** The kind name of a Markdown file here. It is no Studio document: publishing makes a doc of it. */
+export const studioMarkdownKind = "markdown";
+
+/** Whether `filePath` names a Markdown file, which Studio shows and publishes as a doc. */
+export const isStudioMarkdownPath = (filePath: string): boolean =>
+  /\.(?:md|markdown)$/i.test(filePath);
+
+const markdownPublishKind: StudioPublishKind = {
+  docKind: "doc",
+  noun: "doc",
+  included: ["Text and formatting", "Tables", "Links to web pages"],
+  neverIncluded: neverIncludedFor("doc"),
+};
+
+/** What a Markdown file holds that its copy in a Space will not, a sentence each. */
+export const studioMarkdownNotes = (leftOut: {
+  readonly pictures: boolean;
+  readonly links: boolean;
+}): ReadonlyArray<string> => [
+  ...(leftOut.pictures
+    ? [
+        "Pictures aren't copied. The copy shows each one's description, linked when it's on the web.",
+      ]
+    : []),
+  ...(leftOut.links
+    ? ["Links to anything but a web page or an email address become plain text."]
+    : []),
+];
+
+/** The publish kind of a Studio document or Markdown file, or `undefined` for what cannot be published. */
 export const studioPublishKindOf = (kind: string | undefined): StudioPublishKind | undefined =>
-  Object.entries(studioPublishKinds).find(([candidate]) => candidate === kind)?.[1];
+  kind === studioMarkdownKind
+    ? markdownPublishKind
+    : Object.entries(studioPublishKinds).find(([candidate]) => candidate === kind)?.[1];
 
 /** The size limit, in the words the server uses. */
 export const studioPublishMaxMegabytes = docMaxEncodedBytes / 1_000_000;
@@ -80,13 +111,16 @@ const studioExtensions: ReadonlyArray<string> = studioDocumentKinds.map((kind) =
 );
 
 /**
- * A Studio file's name without Studio's own extension (`Q3 plan.sheets.json`):
+ * A Studio file's name without Studio's own extension (`Q3 plan.sheets.json`) or Markdown's:
  * the name a published copy starts with, and a private copy's shown name.
  */
 export const studioNameWithoutExtension = (displayName: string): string => {
   const lower = displayName.toLowerCase();
   const extension = studioExtensions.find((candidate) => lower.endsWith(candidate));
-  const stem = extension === undefined ? displayName : displayName.slice(0, -extension.length);
+  const stem =
+    extension === undefined
+      ? displayName.replace(/\.(?:md|markdown)$/i, "")
+      : displayName.slice(0, -extension.length);
   return stem.trim();
 };
 
@@ -98,6 +132,8 @@ export const studioNameWithoutExtension = (displayName: string): string => {
  */
 export const studioPublishNotices = {
   notPublishable: "This file can't be published to a Space.",
+  markdownTooLong:
+    "This file is too long to publish as a doc. Split it into smaller files and try again.",
   studioUnavailable: "Studio isn't open for this workspace, so nothing was published.",
   spaceGone: "This Space is not available any more. Nothing was published.",
   copyDeleted: "The earlier copy was deleted from the Space. Publish again to create a new one.",

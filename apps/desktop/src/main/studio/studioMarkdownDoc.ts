@@ -1,0 +1,64 @@
+import { markdownToDoc } from "@zeke/doc-format/markdown";
+import type { StudioDocumentEnvelope, StudioScope } from "@zeke/shared";
+import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
+import { Effect } from "effect";
+import type { StudioPublishFailureReason } from "../../studioPublishIpc.ts";
+import { isStudioMarkdownPath, studioPublishNotices } from "../../studioPublishKinds.ts";
+import type { StudioStore } from "./store/StudioStore.ts";
+import type { Studio } from "./Studio.ts";
+
+export type MarkdownAsDoc =
+  | { readonly ok: true; readonly envelope: StudioDocumentEnvelope }
+  | { readonly ok: false; readonly reason: StudioPublishFailureReason; readonly message: string };
+
+/**
+ * The latest bytes of the library file `fileId` as the doc the window shows
+ * them as, for publishing; `null` when it is not a Markdown file. The doc is
+ * made here and dropped after: the file itself is only ever read, and stays
+ * the one the agent keeps working on.
+ */
+export const readMarkdownAsDoc = (
+  studio: Studio["Service"],
+  store: StudioStore["Service"],
+  scope: StudioScope,
+  fileId: string,
+): Effect.Effect<MarkdownAsDoc | null> =>
+  Effect.gen(function* () {
+    const file = yield* store
+      .getLibraryFile(scope, fileId)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (
+      file === undefined ||
+      !(isStudioMarkdownPath(file.relativePath) || isStudioMarkdownPath(file.displayName))
+    ) {
+      return null;
+    }
+    const read = yield* studio.readLibraryFilePreview({ fileId, expectedScope: scope });
+    if (!read.ok) {
+      // `invalid_state`: over the bytes a preview reads, so far over what a doc is made from.
+      return read.error === "invalid_state"
+        ? { ok: false, reason: "too-large", message: studioPublishNotices.markdownTooLong }
+        : { ok: false, reason: "not-publishable", message: read.message };
+    }
+    const doc = markdownToDoc(new TextDecoder().decode(read.data.bytes));
+    if (doc === null) {
+      return { ok: false, reason: "too-large", message: studioPublishNotices.markdownTooLong };
+    }
+    return {
+      ok: true,
+      envelope: {
+        schemaVersion: 1,
+        kind: "doc",
+        docId: fileId,
+        title: doc.title ?? file.displayName,
+        elements: [],
+        assets: [],
+        charts: [],
+        metadata: {},
+        body: {
+          snapshot: Buffer.from(doc.update).toString("base64"),
+          formatVersion: newestDocFormatVersionOf("doc"),
+        },
+      },
+    };
+  });

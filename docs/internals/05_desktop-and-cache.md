@@ -71,6 +71,12 @@
   but the window never shows them; agents bring earlier states back with `document_history_*`,
   through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
   first. Reading or exporting an older revision number answers not found once a newer save exists.
+- **A Markdown file is shown as a doc but never becomes one:** the preview pane and Publish to a Space
+  both make a doc from the same bytes
+  ([markdownDoc.ts](../../packages/doc-format/src/markdownDoc.ts)), so what a person reads is what
+  arrives. It goes one way. A doc cannot hold all of Markdown (deep headings, pictures, links to
+  local files), so writing one back would lose words nobody deleted, and the agent keeps working on
+  its own copy in the chat folder.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's

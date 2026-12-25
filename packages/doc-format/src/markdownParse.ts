@@ -1,10 +1,7 @@
 import { Fragment, Mark, type Node as ProseMirrorNode, type Schema, Slice } from "@tiptap/pm/model";
-import {
-  docHeadingLevels,
-  docTableMaxSpan,
-  isSafeDocLinkUrl,
-  type DocTableAlignment,
-} from "@zeke/doc-format";
+import { isSafeDocLinkUrl } from "./docLinks.ts";
+import { docHeadingLevels } from "./docSchema.ts";
+import { docTableMaxSpan, type DocTableAlignment } from "./docTableNodes.ts";
 
 /**
  * Pure, linear-time CommonMark/GFM Markdown parser that builds a ProseMirror
@@ -24,8 +21,14 @@ import {
  *   `maxTableCells`), and inline scanning uses precomputed lookup tables +
  *   CommonMark's `openersBottom` delimiter algorithm so hostile input runs in
  *   linear time without backtracking regexes.
- * - Returns `null` when no actual Markdown construct matched so plain-text
- *   pastes and standalone URL pastes (`LinkPreviewPaste`) run untouched.
+ * - A paste returns `null` when no actual Markdown construct matched so
+ *   plain-text pastes and standalone URL pastes (`LinkPreviewPaste`) run untouched.
+ *
+ * A whole file ({@link parseMarkdownFile}) reads differently from a paste in
+ * three ways, since nobody is there to tidy up after it: a line break inside a
+ * paragraph is a space, as Markdown says, unless the line asks for a break; an
+ * image or a link a doc cannot hold leaves its words, not its Markdown; and
+ * `<br>` breaks a line.
  */
 
 export const maxMarkdownPasteChars = 500_000;
@@ -94,6 +97,15 @@ const balancedOpeningBrackets: ReadonlySet<string> = new Set(balancedClosingBrac
 interface ParseContext {
   readonly schema: Schema;
   hasMarkdownFormatting: boolean;
+  /** What a file's doc cannot hold, noted as it is read; `null` for a paste. */
+  readonly leftOut: MarkdownLeftOut | null;
+}
+
+/** What a Markdown file holds that its doc shows only the words of. */
+export interface MarkdownLeftOut {
+  pictures: boolean;
+  /** Links to something other than a web page or an email address, such as a file beside this one. */
+  links: boolean;
 }
 
 /**
@@ -106,7 +118,7 @@ export const parseMarkdownToSlice = (text: string, schema: Schema): Slice | null
   const source = text.replace(/\r\n?/g, "\n");
   if (source.trim() === "") return null;
 
-  const ctx: ParseContext = { schema, hasMarkdownFormatting: false };
+  const ctx: ParseContext = { schema, hasMarkdownFormatting: false, leftOut: null };
   const lines = source.split("\n");
   const blocks = parseBlocks(lines, 0, lines.length, 0, ctx);
 
@@ -117,6 +129,17 @@ export const parseMarkdownToSlice = (text: string, schema: Schema): Slice | null
     return new Slice(Fragment.from(blocks), 1, 1);
   }
   return new Slice(Fragment.from(blocks), 0, 0);
+};
+
+/** The blocks of a whole Markdown file, and what they could not hold. The caller caps its length. */
+export const parseMarkdownFile = (
+  text: string,
+  schema: Schema,
+): { readonly blocks: ReadonlyArray<ProseMirrorNode>; readonly leftOut: MarkdownLeftOut } => {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const leftOut: MarkdownLeftOut = { pictures: false, links: false };
+  const ctx: ParseContext = { schema, hasMarkdownFormatting: false, leftOut };
+  return { blocks: parseBlocks(lines, 0, lines.length, 0, ctx), leftOut };
 };
 
 // ---------------------------------------------------------------------------
@@ -942,16 +965,18 @@ const parseBlocks = (
       next += 1;
     }
 
+    const isFile = ctx.leftOut !== null;
     const joined = paraLines
-      .map((paraLine, lineIdx) => {
+      .map((rawLine, lineIdx) => {
+        const paraLine = isFile && lineIdx > 0 ? rawLine.trimStart() : rawLine;
         if (lineIdx >= paraLines.length - 1) return paraLine;
         const stripped = stripHardBreakSuffix(paraLine);
         if (stripped !== paraLine) {
           ctx.hasMarkdownFormatting = true;
         }
-        return stripped;
+        return isFile && stripped === paraLine ? `${paraLine.trimEnd()} ` : `${stripped}\n`;
       })
-      .join("\n");
+      .join("");
     const children = parseInlines(joined, ctx);
 
     if (setextLevel !== null) {
@@ -1567,6 +1592,18 @@ const specialInlineChars: ReadonlySet<string> = new Set([
   "H",
 ]);
 
+/** What a picture without a description reads as. */
+const unnamedPicture = "Picture";
+
+const lineBreakTag = /<br\s{0,8}\/?>/iy;
+
+/** Where the `<br>` at `index` ends, or `null` when there is none before `to`. */
+const lineBreakTagAt = (source: string, index: number, to: number): number | null => {
+  lineBreakTag.lastIndex = index;
+  const end = lineBreakTag.test(source) ? lineBreakTag.lastIndex : null;
+  return end !== null && end <= to ? end : null;
+};
+
 const appendPlainToken = (tokens: InlineToken[], text: string): void => {
   if (text === "") return;
   const last = tokens.at(-1);
@@ -1831,7 +1868,24 @@ const parseInlineRange = (
 
     if (ch === "!" && index + 1 < to && source[index + 1] === "[") {
       const imgLike = readMarkdownLink(tables, index + 1, to, true);
-      if (imgLike !== undefined) {
+      if (imgLike !== undefined && ctx.leftOut !== null) {
+        ctx.leftOut.pictures = true;
+        const hasWords = source.slice(index + 2, imgLike.labelEnd).trim() !== "";
+        const isLink = allowLinks && isSafeDocLinkUrl(imgLike.url);
+        if (hasWords) {
+          const label = { labelStart: index + 2, labelEnd: imgLike.labelEnd };
+          tokens.push(
+            isLink
+              ? { kind: "link", url: imgLike.url.trim(), ...label }
+              : { kind: "inert-link", ...label },
+          );
+        } else if (isLink) {
+          tokens.push({ kind: "direct-link", url: imgLike.url.trim(), text: unnamedPicture });
+        } else {
+          appendPlainToken(tokens, unnamedPicture);
+        }
+        index = imgLike.end;
+      } else if (imgLike !== undefined) {
         // Markdown images (including empty-alt `![](url)`) never create `docImage` nodes
         // or links; keep safely literal and prevent Tiptap's link paste rule from mangling
         // the URL inside `(...)`.
@@ -1860,9 +1914,10 @@ const parseInlineRange = (
         ctx.hasMarkdownFormatting = true;
         index = link.end;
       } else if (
-        hasUnsupportedLinkScheme(link.url) &&
+        (ctx.leftOut !== null || hasUnsupportedLinkScheme(link.url)) &&
         source.slice(index + 1, link.labelEnd).trim() !== ""
       ) {
+        if (ctx.leftOut !== null) ctx.leftOut.links = true;
         // Unsupported URI schemes (e.g. `t3-thread://`, `slack://`, `javascript:`)
         // render their readable label as inert text with no link mark.
         tokens.push({
@@ -1880,6 +1935,12 @@ const parseInlineRange = (
     }
 
     if (ch === "<") {
+      const lineBreak = ctx.leftOut === null ? null : lineBreakTagAt(source, index, to);
+      if (lineBreak !== null) {
+        appendPlainToken(tokens, "\n");
+        index = lineBreak;
+        continue;
+      }
       const autolink = allowLinks ? readAutolink(source, index, to) : undefined;
       if (autolink !== undefined) {
         tokens.push({ kind: "direct-link", url: autolink.url, text: autolink.url });
