@@ -52,6 +52,8 @@ import {
   studioScopeHash,
 } from "./store/StudioStore.ts";
 import type { ChangedQuestion } from "./store/studioThreadMailOps.ts";
+import { studioMeasuredRunStatuses } from "./store/studioRunOps.ts";
+import { threadBriefId } from "./studioThreadStart.ts";
 import { isTakenBack } from "./studioWakeRules.ts";
 
 /**
@@ -221,6 +223,17 @@ const listedAbove = (chat: StudioChat, above: Iterable<StudioChat>): string | un
   return undefined;
 };
 
+const measuredRunStatuses: ReadonlySet<StudioRun["status"]> = new Set(studioMeasuredRunStatuses);
+
+const workedMsOf = (runs: ReadonlyArray<StudioRun>): number =>
+  runs.reduce(
+    (sum, { status, startedAt, finishedAt }) =>
+      startedAt === null || finishedAt === null || !measuredRunStatuses.has(status)
+        ? sum
+        : sum + Math.max(0, Date.parse(finishedAt) - Date.parse(startedAt)),
+    0,
+  );
+
 export const summarizeChatFromRows = (
   chat: StudioChat,
   runs: ReadonlyArray<StudioRun>,
@@ -230,12 +243,14 @@ export const summarizeChatFromRows = (
 ): StudioChatSummary => {
   const activeRun = runs.find((run) => !isTerminalRunStatus(run.status));
   const latestRun = runs.findLast((run) => !isTracelessStudioRun(run));
+  const workedMs = workedMsOf(runs);
   return {
     chat,
     activeRunStatus: activeRun?.status ?? null,
     pendingApprovalCount: pendingApprovals.length,
     hasInterruptedRun: latestRun?.status === "interrupted",
     lastRunStatus: latestRun?.status ?? null,
+    ...(workedMs === 0 ? {} : { workedMs }),
     ...(mail === undefined ? {} : { mail }),
     ...(insideChatId === undefined ? {} : { insideChatId }),
   };
@@ -270,13 +285,14 @@ const buildAllChatSummaries = (
   scope: StudioScope,
 ): Effect.Effect<StudioScopeRows, StudioStoreError> =>
   Effect.gen(function* () {
-    const [allChats, activeRuns, pendingApprovals, latestStatusByChat, mailByChat] =
+    const [allChats, activeRuns, pendingApprovals, latestStatusByChat, mailByChat, workedByChat] =
       yield* Effect.all([
         store.listChats(scope),
         store.listActiveRuns(scope),
         store.listApprovals(scope, { pendingOnly: true }),
         store.listLatestRunStatusByChat(scope),
         store.listThreadMail(scope),
+        store.listWorkedMsByChat(scope),
       ]);
     const activeChats = allChats.filter((chat) => chat.status === "active");
     const activeRunByChat = new Map<string, StudioRun>();
@@ -306,12 +322,14 @@ const buildAllChatSummaries = (
       const insideChatId = listedAbove(chat, threadsAbove(chat));
       const lastRunStatus = latestStatusByChat.get(chat.chatId) ?? null;
       const mail = mailByChat.get(chat.chatId);
+      const workedMs = workedByChat.get(chat.chatId);
       return {
         chat,
         activeRunStatus: activeRunByChat.get(chat.chatId)?.status ?? null,
         pendingApprovalCount: pendingByChat.get(chat.chatId) ?? 0,
         hasInterruptedRun: lastRunStatus === "interrupted",
         lastRunStatus,
+        ...(workedMs === undefined ? {} : { workedMs }),
         ...(mail === undefined ? {} : { mail }),
         ...(insideChatId === undefined ? {} : { insideChatId }),
       };
@@ -453,6 +471,7 @@ export const buildStudioChatPage = (
       stoppedMessagesByRun,
       questions,
       sentThreadMessages,
+      brief,
     ] = yield* Effect.all([
       store.listMessages(scope, chatId),
       store.listRuns(scope, chatId),
@@ -462,6 +481,7 @@ export const buildStudioChatPage = (
       store.countStoppedThreadMessages(scope, chatId),
       store.listThreadQuestions(scope, chatId),
       store.listSentThreadMessages(scope, chatId),
+      store.getThreadMessage(scope, threadBriefId(chatId)),
     ]);
     const threadMessagesByRun: Record<string, Array<StudioThreadMessage>> = {};
     for (const message of threadMessages) {
@@ -500,6 +520,7 @@ export const buildStudioChatPage = (
       stoppedMessagesByRun,
       questions,
       sentThreadMessages,
+      ...(brief?.kind === "brief" && brief.toChatId === chatId ? { brief } : {}),
     };
   });
 

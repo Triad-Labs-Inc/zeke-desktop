@@ -683,7 +683,7 @@ describe("Studio private chat UI", () => {
 
     const [list] = await screen.findAllByRole("list", { name: "Messages from other threads" });
     const items = within(list!).getAllByRole("listitem");
-    expect(items[0]?.textContent).toContain("From thread “Fix the login”· Report by another agent");
+    expect(items[0]?.textContent).toContain("Fix the loginReport by its agent");
     expect(items[0]?.textContent).toContain("The report text");
     expect(items[1]?.textContent).toMatch(/^You· Answer(?! by another agent)/u);
     // A thread may call itself anything; it still reads as a thread.

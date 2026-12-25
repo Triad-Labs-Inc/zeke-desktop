@@ -62,6 +62,15 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
   },
 };
 
+type StartedThread = NonNullable<StudioActivityItem["startedThread"]>;
+
+/** The thread an answer says was started, which the window shows as a card in place of the step. */
+const startedThreadIn = (tool: ZekeToolName, data: unknown): StartedThread | undefined => {
+  if (tool !== "zeke_start_thread") return undefined;
+  const chatId = textAt(data, "threadId");
+  return chatId === undefined ? undefined : { chatId, title: textAt(data, "title") ?? "" };
+};
+
 /** What a failed step says, where the tool's own words would claim it was done. */
 const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_ask_user: "Tried to ask you a question",
@@ -112,6 +121,12 @@ export interface ZekeToolActivities {
   readonly describe: (item: StudioActivityItem, call?: AdapterToolCall) => StudioActivityItem;
 }
 
+/** What a step is told by Zeke's answer to its call. */
+interface ToolAnswer {
+  readonly title: string;
+  readonly startedThread: StartedThread | undefined;
+}
+
 /** One for each run. */
 export const makeZekeToolActivities = (): ZekeToolActivities => {
   const steps = new Map<
@@ -119,21 +134,22 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
     {
       readonly tool: ZekeToolName;
       args: Readonly<Record<string, unknown>> | undefined;
-      lastTitle: string | undefined;
+      answer: ToolAnswer | undefined;
     }
   >();
-  const answers: Array<{
-    readonly tool: ZekeToolName;
-    readonly args: string;
-    readonly title: string;
-  }> = [];
+  const answers: Array<
+    ToolAnswer & {
+      readonly tool: ZekeToolName;
+      readonly args: string;
+    }
+  > = [];
 
-  const takeAnswer = (tool: ZekeToolName, args: unknown): string | undefined => {
+  const takeAnswer = (tool: ZekeToolName, args: unknown): ToolAnswer | undefined => {
     const key = args === undefined ? undefined : canonicalJsonStringify(args);
     const index = answers.findIndex(
       (each) => each.tool === tool && (key === undefined || each.args === key),
     );
-    return index === -1 ? undefined : answers.splice(index, 1)[0]?.title;
+    return index === -1 ? undefined : answers.splice(index, 1)[0];
   };
 
   return {
@@ -143,6 +159,7 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
         tool,
         args: canonicalJsonStringify(args),
         title: titles[tool](args, response.data),
+        startedThread: startedThreadIn(tool, response.data),
       });
       if (answers.length > maxAnswersKept) answers.shift();
     },
@@ -151,24 +168,27 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
       const tool = toolNamed(call?.name ?? item.title, call?.input);
       const step =
         steps.get(item.id) ??
-        (tool === undefined ? undefined : { tool, args: undefined, lastTitle: undefined });
+        (tool === undefined ? undefined : { tool, args: undefined, answer: undefined });
       if (step === undefined) return item;
       steps.set(item.id, step);
       step.args = argumentsOf(call?.input) ?? step.args;
       if (item.status === "completed") {
-        step.lastTitle ??= takeAnswer(step.tool, step.args);
+        step.answer ??= takeAnswer(step.tool, step.args);
       }
       return {
         ...item,
         kind: "tool",
         title: clampStudioTitle(
-          step.lastTitle ??
+          step.answer?.title ??
             (item.status === "failed" ? failedTitles[step.tool] : undefined) ??
             titles[step.tool](step.args, undefined),
           "Used Zeke",
         ),
         // A harness repeats the arguments here; only what went wrong adds to the title.
         detail: item.status === "failed" ? item.detail : null,
+        ...(step.answer?.startedThread === undefined
+          ? {}
+          : { startedThread: step.answer.startedThread }),
       };
     },
   };

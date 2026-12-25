@@ -61,6 +61,13 @@ export const useStudioThreadsPaneShows = (): boolean => {
   return isOpen && !isCovered;
 };
 
+/** The same at this moment, for something the person just did. */
+export const isStudioThreadsPaneShown = (): boolean => {
+  const s = studioStore.getState();
+  const kind = openKind(s);
+  return kind !== null && openFor.getState()[kind] && !otherPaneShows(s);
+};
+
 const remember = (isOpen: boolean): void => {
   const kind = openKind(studioStore.getState());
   if (kind !== null) openFor.setState({ [kind]: isOpen });

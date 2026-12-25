@@ -19,6 +19,8 @@ import {
   selectShownDiffChatId,
   useStudioThreadsPaneShows,
 } from "../../lib/studioThreadsPane.ts";
+import { canStopStudioThread, stopStudioThread } from "../../lib/studioThreadStop.ts";
+import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { studioThreadLine } from "../../lib/studioThreadTree.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -126,6 +128,32 @@ function WorkTabs() {
   );
 }
 
+/** Stops every thread of the open thread's tree, while any is at work. */
+function StopAll() {
+  const main = useStudioStore(openStudioTree);
+  if (main === null || !canStopStudioThread(main)) return null;
+  const { chat } = main.summary;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      aria-label={`Stop all threads in ${studioThreadTitle(chat)}`}
+      onClick={(event) => {
+        stopStudioThread(chat.chatId);
+        // This button goes with the work; the keyboard goes on in the tree.
+        event.currentTarget
+          .closest("[data-studio-work-pane]")
+          ?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
+          ?.focus();
+      }}
+      className="text-muted-foreground"
+    >
+      Stop all
+    </Button>
+  );
+}
+
 /** Too narrow for both, the pane closes when another thread opens (`makeRoomForStudioThread`). */
 const useRoomForThread = (pageRef: RefObject<HTMLElement | null>): void => {
   const openChatId = useStudioStore((s) => s.selectedChatId);
@@ -189,8 +217,8 @@ export const StudioWorkPane = memo(function StudioWorkPane({
   const header = (name: ReactNode, closeLabel: string) => (
     <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-pane-border pr-3 pl-5.5">
       {name}
-      {/* "Stop all" goes here once Main can stop a whole tree; until then each row stops its own. */}
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        {showsDiff ? null : <StopAll />}
         {expandToggle}
         <Button
           type="button"

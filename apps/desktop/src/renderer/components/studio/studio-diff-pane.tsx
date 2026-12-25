@@ -15,6 +15,7 @@ import {
 import { memo, type ReactNode, useCallback, useEffect, useState } from "react";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { changedFilesLabel } from "../../lib/studioGitReview.ts";
+import { studioExecutionModeLabel } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -308,7 +309,7 @@ export const StudioChangesView = memo(function StudioChangesView({
     summary === undefined || !summary.hasGitRepo
       ? null
       : executionMode === "worktree"
-        ? `Own copy · ${summary.baseBranch ?? "main"} unchanged`
+        ? studioExecutionModeLabel("worktree")
         : `Main folder · ${summary.branch ?? "no branch"}`;
 
   return (

@@ -35,8 +35,9 @@ export function PageHeader({
         <p
           className={cn(
             "truncate tabular-nums text-xs text-muted-foreground",
+            // The title needs a narrow bar's room more: the conversation says the same.
             roomy
-              ? "shrink-0 @max-2xs/page-header:sr-only short:@max-lg/page-header:sr-only"
+              ? "hidden shrink-0 @[480px]/page-header:block short:@max-lg/page-header:hidden"
               : "min-w-0",
           )}
         >

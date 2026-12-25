@@ -1,7 +1,9 @@
-import { ChevronRightIcon } from "lucide-react";
+import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
 import { activeProjectIdOf, studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { openStudioThread } from "../../lib/studioThreadOpen.ts";
+import { Button } from "../ui/button.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 
@@ -9,8 +11,35 @@ const titleClass = "text-heading font-semibold tracking-[-0.015em]";
 const headingClass = `flex min-w-0 items-center gap-1.5 ${titleClass}`;
 
 /**
+ * "← Launch plan", in the header of a thread inside that one. A narrow
+ * header leaves the arrow, before the thread's own title gives way.
+ */
+function StudioParentButton({
+  chatId,
+  title,
+}: {
+  readonly chatId: string;
+  readonly title: string;
+}) {
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      aria-label={`Back to ${title}`}
+      title={`Back to ${title}`}
+      onClick={() => openStudioThread(chatId)}
+      className="max-w-56 min-w-9 shrink-[3] justify-start gap-1.5 overflow-hidden px-2.5 text-detail"
+    >
+      <ArrowLeftIcon aria-hidden="true" className="size-[15px]" />
+      <span className="min-w-0 truncate">{title}</span>
+    </Button>
+  );
+}
+
+/**
  * The Studio page's title. In a project it reads as a breadcrumb, the
- * project (to its home) then the thread; the thread's title renames in
+ * project (to its home) then the thread; inside another thread, the way back
+ * to that one takes the project's place. The thread's title renames in
  * place when clicked (Enter saves, Escape keeps it). Reads only the
  * strings it shows, so streaming text never re-renders it.
  */
@@ -47,6 +76,19 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
   const projectTint = useStudioStore(
     (s) => s.projects.find((project) => project.projectId === projectId)?.tintIndex ?? 0,
   );
+  // The thread directly above, while it is in the list: a settled one is not there to go to.
+  const parentId = useStudioStore((s) => {
+    const parent =
+      s.selectedChatId === null
+        ? null
+        : s.chats.find((entry) => entry.chat.chatId === s.selectedChatId)?.chat.parentChatId;
+    return parent != null && s.chats.some((entry) => entry.chat.chatId === parent) ? parent : null;
+  });
+  const parentTitle = useStudioStore((s) => {
+    const parent =
+      parentId === null ? undefined : s.chats.find((entry) => entry.chat.chatId === parentId);
+    return parent === undefined ? null : studioThreadTitle(parent.chat);
+  });
   const actions = useStudioStore((s) => s.actions);
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null);
 
@@ -99,10 +141,11 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
     );
   }
 
-  return (
+  const isInside = parentId !== null && parentTitle !== null;
+  const heading = (
     <h1 className={headingClass}>
-      {projectSegment}
-      {separator}
+      {isInside ? null : projectSegment}
+      {isInside ? null : separator}
       {renamingChatId === selectedChatId ? (
         <StudioInlineTitleInput
           initial={chatTitle}
@@ -122,5 +165,13 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
         </button>
       )}
     </h1>
+  );
+  return isInside ? (
+    <div className="flex min-w-0 items-center gap-2">
+      <StudioParentButton chatId={parentId} title={parentTitle} />
+      {heading}
+    </div>
+  ) : (
+    heading
   );
 }

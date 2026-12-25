@@ -328,6 +328,8 @@ export interface StudioChatSummary {
   readonly hasInterruptedRun: boolean;
   /** Its last run's status; missing or `null` before its first. */
   readonly lastRunStatus?: StudioRun["status"] | null;
+  /** How long its ended runs worked, together, in milliseconds; missing while none did. */
+  readonly workedMs?: number;
   /** Missing when nothing in its mailbox waits. */
   readonly mail?: StudioThreadMail;
   /**
@@ -425,6 +427,8 @@ export interface StudioChatPage {
   readonly threadMessagesByRun?: Readonly<Record<string, ReadonlyArray<StudioThreadMessage>>>;
   /** How many messages went undelivered with each run the person stopped. */
   readonly stoppedMessagesByRun?: Readonly<Record<string, number>>;
+  /** What the thread above asked this one to do, from the moment it was started. */
+  readonly brief?: StudioThreadMessage;
   /** Everything this thread asked, open or not, oldest first; `question.fromRunId` is the run that did. */
   readonly questions?: ReadonlyArray<StudioThreadQuestion>;
   /** What its agent sent to other threads, oldest first; `fromRunId` is the run that did. */

@@ -240,6 +240,8 @@ export const StudioActivityItem = Schema.Struct({
    * of steps and prose at these offsets; rows saved before it existed have none.
    */
   contentOffset: Schema.optionalKey(StudioNonNegativeInt),
+  /** The thread this step started, once Zeke answered; its title is what it had then. */
+  startedThread: Schema.optionalKey(Schema.Struct({ chatId: StudioChatId, title: Schema.String })),
 });
 export type StudioActivityItem = typeof StudioActivityItem.Type;
 

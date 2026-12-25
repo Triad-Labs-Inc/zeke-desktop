@@ -64,6 +64,12 @@ import {
 /** A run event that keeps the `lastTarget` its message replaced, when it did. */
 const replacedTargetEventKind = "replaced_target";
 
+/**
+ * How a run may have ended for its times to say how long it worked. One cut
+ * off by a quit is ended only when the app comes back, maybe days later.
+ */
+export const studioMeasuredRunStatuses = ["completed", "failed", "cancelled"] as const;
+
 export interface StartRunInput {
   readonly chatId: string;
   readonly clientRequestId: string;
@@ -228,6 +234,18 @@ export const makeRunOps = (args: {
           WHERE NOT ${isTracelessRunSql("r")}
        )
       WHERE rn = 1`,
+  );
+  // Rounded for each run, as the same sum in JavaScript is (`workedMsOf`).
+  const listWorkedMsByChatStmt = db.prepare(
+    `SELECT chat_id,
+            SUM(MAX(0, CAST(ROUND(
+              (unixepoch(finished_at, 'subsec') - unixepoch(started_at, 'subsec')) * 1000
+            ) AS INTEGER))) AS worked_ms
+       FROM runs
+      WHERE started_at IS NOT NULL AND finished_at IS NOT NULL
+        AND status IN (${studioMeasuredRunStatuses.map((status) => `'${status}'`).join(", ")})
+      GROUP BY chat_id
+     HAVING worked_ms > 0`,
   );
   const insertUserMessageStmt = db.prepare(
     `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at, board_json)
@@ -631,6 +649,21 @@ export const makeRunOps = (args: {
           }
           return result;
         }),
+
+      /** How long each chat's ended runs worked, together; a chat where none did has no entry. */
+      listWorkedMsByChat: (): ReadonlyMap<string, number> =>
+        runOp(
+          "list_worked_ms_by_chat",
+          () =>
+            new Map(
+              listWorkedMsByChatStmt
+                .all()
+                .map((row) => [
+                  readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id"),
+                  Number(row.worked_ms),
+                ]),
+            ),
+        ),
 
       /**
        * What a chat was made to run on, before any message chose something

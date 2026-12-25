@@ -506,23 +506,51 @@ describe("the tree", () => {
   });
 });
 
+const stopAll = () => screen.queryByRole("button", { name: "Stop all threads in Launch plan" });
+
 describe("stopping", () => {
-  it("stops the run of the one row, without opening it", async () => {
+  it("stops the thread of the one row with everything inside it, without opening it", async () => {
     const { zeke, user } = await show("Launch plan");
     await user.click(screen.getByRole("button", { name: "Stop Audience" }));
-    const stopped = zeke.studioCalls.filter((call) => call.name === "cancelStudioRun");
-    expect(stopped).toHaveLength(1);
-    expect(stopped[0]?.args[0]).toMatchObject({ runId: "run-Audience" });
+    // Its own work is done, but not that of the two inside it.
+    await user.click(screen.getByRole("button", { name: "Stop 2 threads inside Landing page" }));
+    const stopped = zeke.studioCalls.filter((call) => call.name === "stopStudioThread");
+    expect(stopped.map(({ args }) => args[0])).toMatchObject([
+      { chatId: "Audience" },
+      { chatId: "Landing page" },
+    ]);
     expect(studioStore.getState().selectedChatId).toBe("Launch plan");
   });
 
   it("is offered only where something can be stopped", async () => {
     await show("Launch plan");
-    expect(screen.queryByRole("button", { name: "Stop Landing page" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Stop all/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Stop .*Name ideas/ })).toBeNull();
     change("Audience", { activeRunStatus: "cancelling" });
     expect(screen.queryByRole("button", { name: "Stop Audience" })).toBeNull();
     expect(item(/^Audience/).textContent).toContain("Stopping…");
+  });
+
+  it("stops the whole tree from any thread in it, and keeps the keyboard there", async () => {
+    const { zeke, user } = await show("Code review");
+    act(() => stopAll()?.focus());
+    await user.keyboard("{Enter}");
+    const stopped = zeke.studioCalls.filter((call) => call.name === "stopStudioThread");
+    expect(stopped.map(({ args }) => args[0])).toMatchObject([{ chatId: "Launch plan" }]);
+    expect(focused()).toBe("Code review");
+    for (const id of ["Code review", "Access check"]) {
+      change(id, { lastRunStatus: "cancelled" });
+    }
+    // One thread is still at work.
+    expect(stopAll()).not.toBeNull();
+    change("Audience", { lastRunStatus: "cancelled" });
+    expect(stopAll()).toBeNull();
+  });
+
+  it("offers Stop all beside the tree only, not beside the changes", async () => {
+    const { user } = await show("Landing page");
+    expect(stopAll()).not.toBeNull();
+    await user.click(screen.getByRole("tab", { name: /^Changes/ }));
+    expect(stopAll()).toBeNull();
   });
 });
 
