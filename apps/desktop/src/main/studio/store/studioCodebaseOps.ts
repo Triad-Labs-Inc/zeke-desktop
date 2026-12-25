@@ -8,7 +8,6 @@ import type {
 import {
   isStudioCodebaseOrigin,
   isStudioExecutionMode,
-  studioBranchNameMaxLength,
   studioCodebaseSetupCommandMaxLength,
 } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
@@ -87,9 +86,6 @@ const invalid = (field: string, reason: string): never => {
 const newThreadModeFor = (
   codebase: Pick<StudioProjectCodebase, "isGitRepo">,
 ): StudioCodebaseDefaultMode => (codebase.isGitRepo ? "worktree" : "folder");
-
-/** Where a codebase's default remote is kept in `studio_settings`. */
-const defaultRemoteKey = (codebaseId: string): string => `codebase_default_remote:${codebaseId}`;
 
 const normalizeSetupCommand = (value: string | null | undefined): string | null | undefined => {
   if (value === undefined || value === null) {
@@ -210,21 +206,6 @@ export const makeCodebaseOps = (args: {
       WHERE codebase_id = ?
       RETURNING *`,
   );
-  const setCodebaseDefaultBranchStmt = db.prepare(
-    `UPDATE project_codebases
-        SET default_branch = ?, updated_at = ?
-      WHERE codebase_id = ? AND is_git_repo = 1
-      RETURNING *`,
-  );
-  const selectDefaultRemoteStmt = db.prepare(
-    "SELECT value_json FROM studio_settings WHERE setting_key = ?",
-  );
-  const upsertDefaultRemoteStmt = db.prepare(
-    `INSERT INTO studio_settings (setting_key, value_json, updated_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT (setting_key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-  );
-  const deleteDefaultRemoteStmt = db.prepare("DELETE FROM studio_settings WHERE setting_key = ?");
   const moveCodebaseProjectStmt = db.prepare(
     `UPDATE project_codebases
         SET project_id = ?, updated_at = ?
@@ -316,7 +297,7 @@ export const makeCodebaseOps = (args: {
             "defaultBranch",
             input.defaultBranch,
             1,
-            studioBranchNameMaxLength,
+            255,
           );
           assertNullableBoundedString(
             "project_codebase",
@@ -421,50 +402,6 @@ export const makeCodebaseOps = (args: {
           });
         }),
 
-      /** Records the default branch the codebase's remote names now, and which remote that is. */
-      setCodebaseDefaultBranch: (input: {
-        readonly codebaseId: string;
-        readonly defaultBranch: string;
-        readonly defaultRemote: string;
-      }): StudioProjectCodebase =>
-        runOp("set_codebase_default_branch", () => {
-          assertNonEmptyId("project_codebase", "codebaseId", input.codebaseId);
-          for (const field of ["defaultBranch", "defaultRemote"] as const) {
-            assertBoundedString(
-              "project_codebase",
-              field,
-              input[field],
-              1,
-              studioBranchNameMaxLength,
-            );
-          }
-          return inStudioTransaction(db, () => {
-            const at = nowIso();
-            const row = setCodebaseDefaultBranchStmt.get(input.defaultBranch, at, input.codebaseId);
-            if (row === undefined) {
-              throw new StudioNotFoundError({ entity: "project_codebase", id: input.codebaseId });
-            }
-            upsertDefaultRemoteStmt.run(
-              defaultRemoteKey(input.codebaseId),
-              JSON.stringify(input.defaultRemote),
-              at,
-            );
-            return decodeProjectCodebaseRow(dbPath, row);
-          });
-        }),
-
-      /** The remote saved with the codebase's default branch, or `null` when that never changed. */
-      getCodebaseDefaultRemote: (codebaseId: string): string | null =>
-        runOp("get_codebase_default_remote", () => {
-          const raw = selectDefaultRemoteStmt.get(defaultRemoteKey(codebaseId))?.value_json;
-          try {
-            const remote: unknown = typeof raw === "string" ? JSON.parse(raw) : null;
-            return typeof remote === "string" ? remote : null;
-          } catch {
-            return null;
-          }
-        }),
-
       moveCodebaseToProject: (input: {
         readonly codebaseId: string;
         readonly projectId: string | null;
@@ -522,7 +459,6 @@ export const makeCodebaseOps = (args: {
               retireChatSessionsStmt.run(retiredAt, chat.chatId);
             }
             deleteCodebaseStmt.run(codebaseId);
-            deleteDefaultRemoteStmt.run(defaultRemoteKey(codebaseId));
             return { codebase, chats };
           });
         }),

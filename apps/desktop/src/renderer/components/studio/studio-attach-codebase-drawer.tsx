@@ -147,29 +147,29 @@ export function StudioAttachCodebaseDrawer({
               ) : null}
             </div>
             {folder.isGitRepo ? (
-              <>
-                <p className="flex items-center gap-2 rounded-md bg-pill-connected px-3 py-2 text-xs text-pill-connected-foreground">
-                  <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />
-                  <span>
-                    Git repository detected
-                    {folder.defaultBranch !== null ? (
-                      <>
-                        {" · default branch "}
-                        <span className="font-mono">{folder.defaultBranch}</span>
-                      </>
-                    ) : null}
-                  </span>
-                </p>
-                <p className="text-xs text-muted-foreground">
-                  Each new thread works in its own worktree, on a fresh branch. The files in this
-                  folder stay as they are.
-                </p>
-              </>
+              <p className="flex items-center gap-2 rounded-md bg-pill-connected px-3 py-2 text-xs text-pill-connected-foreground">
+                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-online" />
+                <span>
+                  Git repository detected
+                  {folder.defaultBranch !== null ? (
+                    <>
+                      {" · default branch "}
+                      <span className="font-mono">{folder.defaultBranch}</span>
+                    </>
+                  ) : null}
+                </span>
+              </p>
             ) : (
               <p className="rounded-md bg-muted px-3 py-2 text-xs text-muted-foreground">
                 A plain folder. Threads work in it directly.
               </p>
             )}
+            {folder.isGitRepo ? (
+              <p className="text-xs text-muted-foreground">
+                Each new thread works in its own copy, on a fresh branch. The files in this folder
+                stay as they are.
+              </p>
+            ) : null}
           </section>
 
           {folder.isGitRepo ? (

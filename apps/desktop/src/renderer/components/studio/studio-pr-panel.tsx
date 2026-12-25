@@ -342,6 +342,7 @@ function OpenPrForm({
   const [title, setTitle] = useState(defaultTitle);
   const [body, setBody] = useState("");
   const [draft, setDraft] = useState(false);
+  const baseBranch = status.baseBranch ?? "main";
   return (
     <Section title="Open a pull request">
       <form
@@ -355,6 +356,7 @@ function OpenPrForm({
             const created = await actions.createChatPr(chatId, {
               title: title.trim(),
               body,
+              baseBranch,
               draft,
             });
             return created.ok ? null : created.message;
@@ -370,7 +372,9 @@ function OpenPrForm({
           className="min-h-20 text-detail"
         />
         <div className="flex items-center gap-3 text-xs text-muted-foreground">
-          <span>Into the default branch</span>
+          <span>
+            Into <span className="font-mono text-foreground">{baseBranch}</span>
+          </span>
           <label className="ml-auto flex items-center gap-2">
             <Switch checked={draft} onCheckedChange={setDraft} />
             Draft

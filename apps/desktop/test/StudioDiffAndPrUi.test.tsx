@@ -430,11 +430,10 @@ describe("Commit & PR panel", () => {
         chatId: codingThread.chatId,
         title: "Fix sidebar scroll jump",
         body: "Keeps the anchor.",
+        baseBranch: "main",
         draft: true,
       }),
     );
-    // Nobody chose a base, so none is sent as if they had.
-    expect(calls(zeke, "createStudioChatPr")[0]?.args[0]).not.toHaveProperty("baseBranch");
   });
 
   it("keeps an action error visible after the follow-up status refresh succeeds", async () => {

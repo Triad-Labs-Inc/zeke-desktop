@@ -216,6 +216,50 @@ export const readCurrentBranch = (git: string, folder: string): Effect.Effect<st
     }),
   );
 
+/** Commits on HEAD and on none of `refs` (such as `--remotes`), or `null` when Git can't say. */
+export const countCommitsNotOn = (
+  git: string,
+  folder: string,
+  refs: ReadonlyArray<string>,
+): Effect.Effect<number | null> =>
+  runStudioGitCommand(git, ["rev-list", "--count", "HEAD", "--not", ...refs, "--"], {
+    cwd: folder,
+    timeoutMillis: gitReadTimeoutMillis,
+    readOnly: true,
+  }).pipe(
+    Effect.map((result) => {
+      const count = firstOutputLine(result);
+      return result.ok && /^\d+$/u.test(count) ? Number(count) : null;
+    }),
+  );
+
+/**
+ * Commits on HEAD that no remote has, whichever remote or branch it started
+ * from. With no remote branch known here, those the local default branch
+ * lacks. `null` when Git can't say.
+ */
+export const countUnpushedCommits = (
+  git: string,
+  folder: string,
+  defaultBranch: string | null,
+): Effect.Effect<number | null> =>
+  Effect.gen(function* () {
+    const known = yield* runStudioGitCommand(
+      git,
+      ["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"],
+      { cwd: folder, timeoutMillis: gitReadTimeoutMillis, readOnly: true },
+    );
+    if (!known.ok) {
+      return null;
+    }
+    const hasNoRemoteBranch = firstOutputLine(known).length === 0;
+    return yield* countCommitsNotOn(
+      git,
+      folder,
+      hasNoRemoteBranch && defaultBranch !== null ? [`refs/heads/${defaultBranch}`] : ["--remotes"],
+    );
+  });
+
 /** Whether this Git checkout currently has at least one configured remote (`git remote`). */
 const readHasRemote = (git: string, folder: string): Effect.Effect<boolean | undefined> =>
   runStudioGitCommand(git, ["remote"], {

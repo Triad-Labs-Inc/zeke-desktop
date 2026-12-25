@@ -13,8 +13,7 @@ import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
-import { readCurrentBranch, StudioGitError } from "./studioGitDiff.ts";
-import { defaultBranchRemote, isGitRefName, listRemotes } from "./studioGitRemotes.ts";
+import { countUnpushedCommits, readCurrentBranch, StudioGitError } from "./studioGitDiff.ts";
 
 /**
  * The minimum GitHub loop for a coding thread (`Effect 4`): commit, push, open
@@ -91,6 +90,13 @@ const shortDetail = (stderr: string): string => {
 export const isDefaultBranchName = (branch: string, baseBranch: string | null): boolean =>
   branch === baseBranch || branch === "main" || branch === "master";
 
+const isSafeRefName = (name: string): boolean =>
+  name.length > 0 &&
+  name.length <= 255 &&
+  !name.startsWith("-") &&
+  !name.includes("..") &&
+  /^[\w./@+-]+$/u.test(name);
+
 const gitRead = (git: string, folder: string, args: ReadonlyArray<string>) =>
   runStudioGitCommand(git, args, {
     cwd: folder,
@@ -108,7 +114,7 @@ const resolveDefaultBranch = (
   recorded: string | null,
 ): Effect.Effect<string> =>
   Effect.gen(function* () {
-    if (recorded !== null && isGitRefName(recorded)) {
+    if (recorded !== null && isSafeRefName(recorded)) {
       return recorded;
     }
     const remoteHead = yield* gitRead(git, folder, [
@@ -118,8 +124,20 @@ const resolveDefaultBranch = (
       "refs/remotes/origin/HEAD",
     ]);
     const named = firstOutputLine(remoteHead).replace(/^origin\//u, "");
-    return remoteHead.ok && isGitRefName(named) ? named : "main";
+    return remoteHead.ok && isSafeRefName(named) ? named : "main";
   });
+
+const listRemotes = (git: string, folder: string): Effect.Effect<ReadonlyArray<string>> =>
+  gitRead(git, folder, ["remote"]).pipe(
+    Effect.map((result) =>
+      result.ok
+        ? result.stdout
+            .split("\n")
+            .map((line) => line.trim())
+            .filter(isSafeRefName)
+        : [],
+    ),
+  );
 
 const readUpstream = (git: string, folder: string): Effect.Effect<string | null> =>
   gitRead(git, folder, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]).pipe(
@@ -127,11 +145,6 @@ const readUpstream = (git: string, folder: string): Effect.Effect<string | null>
       const upstream = firstOutputLine(result);
       return result.ok && upstream.length > 0 ? upstream : null;
     }),
-  );
-
-const refExists = (git: string, folder: string, ref: string): Effect.Effect<boolean> =>
-  gitRead(git, folder, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).pipe(
-    Effect.map((result) => result.ok && firstOutputLine(result).length > 0),
   );
 
 /** Commits on HEAD not on `ref` (ahead), and on `ref` not on HEAD (behind). */
@@ -366,8 +379,6 @@ export interface PrStatusArgs {
   readonly gh: string | null;
   readonly folder: string;
   readonly baseBranch: string | null;
-  /** The remote saved with `baseBranch`, if any. */
-  readonly baseRemote?: string | null;
 }
 
 export const inspectStudioPrStatus = (
@@ -380,27 +391,11 @@ export const inspectStudioPrStatus = (
     const remotes = yield* listRemotes(git, folder);
     const upstream = yield* readUpstream(git, folder);
     const dirty = yield* hasUncommittedChanges(git, folder);
-    let counts = { ahead: 0, behind: 0 };
-    if (upstream !== null) {
-      counts = yield* aheadBehind(git, folder, "@{upstream}");
-    } else if (isGitRefName(baseBranch)) {
-      const remote = yield* defaultBranchRemote({
-        git,
-        folder,
-        defaultBranch: baseBranch,
-        savedRemote: args.baseRemote ?? null,
-      });
-      const remoteBase = remote !== null ? `refs/remotes/${remote}/${baseBranch}` : null;
-      const compareRef =
-        remoteBase !== null && (yield* refExists(git, folder, remoteBase))
-          ? remoteBase
-          : (yield* refExists(git, folder, `refs/heads/${baseBranch}`))
-            ? `refs/heads/${baseBranch}`
-            : null;
-      if (compareRef !== null) {
-        counts = yield* aheadBehind(git, folder, compareRef);
-      }
-    }
+    // Before its first push the branch has no copy to be behind.
+    const counts =
+      upstream !== null
+        ? yield* aheadBehind(git, folder, "@{upstream}")
+        : { ahead: (yield* countUnpushedCommits(git, folder, baseBranch)) ?? 0, behind: 0 };
     const base = {
       branch,
       baseBranch,
@@ -428,7 +423,7 @@ export const inspectStudioPrStatus = (
       return unavailable("not_authenticated");
     }
     // A branch name that could read as a flag is never handed to `gh`.
-    const pr = isGitRefName(branch) ? yield* viewBranchPr(gh, folder, branch) : null;
+    const pr = isSafeRefName(branch) ? yield* viewBranchPr(gh, folder, branch) : null;
     return { available: true, unavailableReason: null, ...base, pr };
   });
 
@@ -446,7 +441,7 @@ const requireFeatureBranch = (
         message: "This checkout isn't on a branch. Switch to a branch, then try again.",
       });
     }
-    if (isDefaultBranchName(branch, baseBranch) || !isGitRefName(branch)) {
+    if (isDefaultBranchName(branch, baseBranch) || !isSafeRefName(branch)) {
       return yield* new StudioGitError({
         code: "default_branch",
         message: `This thread works on ${branch}. Studio only pushes and opens PRs from a feature branch, so start a worktree thread for this change.`,
@@ -600,10 +595,7 @@ export interface CreatePrArgs {
   readonly folder: string;
   /** The repository's default branch as the codebase recorded it. */
   readonly defaultBranch: string | null;
-  /**
-   * The branch the person chose to merge into; `null` leaves it to `gh`, whose
-   * repository may be a fork's parent with another default branch.
-   */
+  /** The branch the PR merges into; missing uses the default branch. */
   readonly baseBranch: string | null;
   readonly title: string;
   readonly body: string;
@@ -628,8 +620,9 @@ export const createStudioPr = (
         message: "Give the PR a one-line title first.",
       });
     }
-    const { baseBranch } = args;
-    if (baseBranch !== null && !isGitRefName(baseBranch)) {
+    const baseBranch =
+      args.baseBranch ?? (yield* resolveDefaultBranch(args.git, args.folder, args.defaultBranch));
+    if (!isSafeRefName(baseBranch)) {
       return yield* new StudioGitError({
         code: "pr_failed",
         message: "That base branch name isn't one Git allows.",
@@ -644,26 +637,20 @@ export const createStudioPr = (
       });
     }
     const upstream = yield* readUpstream(args.git, args.folder);
-    const counts =
-      upstream === null ? null : yield* aheadBehind(args.git, args.folder, "@{upstream}");
-    if (counts === null || counts.ahead > 0) {
+    const ahead =
+      upstream === null ? 1 : (yield* aheadBehind(args.git, args.folder, "@{upstream}")).ahead;
+    if (upstream === null || ahead > 0) {
       yield* args.push;
-    } else if (counts.behind > 0) {
-      return yield* new StudioGitError({
-        code: "pr_failed",
-        message: "This branch has newer commits on GitHub. Pull them first, then open the PR.",
-      });
     }
-    // No `--head`: a bare branch name there means one in the repository the PR
-    // goes to, so `gh` finds it by the upstream the push set, a fork's too.
-    // Title and base go as single `--flag=value` arguments and the body on
+    // Title and branches go as single `--flag=value` arguments and the body on
     // stdin: none of them can become a flag or a command.
     const created = yield* runStudioGitCommand(
       gh,
       [
         "pr",
         "create",
-        ...(baseBranch !== null ? [`--base=${baseBranch}`] : []),
+        `--head=${branch}`,
+        `--base=${baseBranch}`,
         `--title=${title}`,
         "--body-file=-",
         ...(args.draft === true ? ["--draft"] : []),

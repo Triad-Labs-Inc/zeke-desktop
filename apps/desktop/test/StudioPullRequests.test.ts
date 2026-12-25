@@ -327,71 +327,14 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
         assert.deepStrictEqual(fake.read("create-args")!.trim().split("\n"), [
           "pr",
           "create",
+          "--head=feat/scroll",
+          "--base=main",
           "--title=--repo evil/repo",
           "--body-file=-",
           "--draft",
         ]);
         assert.strictEqual(fake.read("create-body"), body);
       }),
-  );
-
-  it.effect("from a fork, leaves the base and head to gh unless the person chose a base", () =>
-    Effect.gen(function* () {
-      const { repo, remote } = makeRepoWithRemote();
-      const parent = path.join(path.dirname(remote), "upstream.git");
-      git(path.dirname(remote), "clone", "--quiet", "--bare", remote, parent);
-      git(parent, "branch", "-m", "main", "trunk");
-      git(repo, "remote", "add", "upstream", parent);
-      git(repo, "fetch", "--quiet", "upstream");
-      git(repo, "checkout", "--quiet", "--no-track", "-b", "feat/scroll", "upstream/trunk");
-      git(repo, "commit", "--quiet", "--allow-empty", "-m", "Fix scroll");
-      const fake = makeFakeGh();
-      const open = (baseBranch: string | null) =>
-        createStudioPr({
-          git: gitBinary!,
-          gh: fake.gh,
-          folder: repo,
-          defaultBranch: "trunk",
-          baseBranch,
-          title: "Fix scroll",
-          body: "",
-          push: pushStudioBranch({ git: gitBinary!, folder: repo, baseBranch: "trunk" }),
-        });
-      const refsSent = () =>
-        fake
-          .read("create-args")!
-          .split("\n")
-          .filter((arg) => /^--(base|head)/u.test(arg));
-
-      yield* open(null);
-      assert.deepStrictEqual(refsSent(), []);
-      // What `gh` finds the fork's branch by.
-      assert.strictEqual(
-        git(repo, "rev-parse", "--abbrev-ref", "@{upstream}"),
-        "origin/feat/scroll",
-      );
-      assert.strictEqual(git(repo, "rev-parse", "@{upstream}"), git(repo, "rev-parse", "HEAD"));
-      yield* open("release");
-      assert.deepStrictEqual(refsSent(), ["--base=release"]);
-
-      // Commits only on GitHub would make `gh` ask for a push there is nothing to do for.
-      git(repo, "reset", "--quiet", "--hard", "HEAD~1");
-      const behind = failureOf(yield* Effect.exit(open(null)));
-      assert.include(behind?.message ?? "", "newer commits on GitHub");
-
-      // Without a base name, the default branch is still refused, before any push.
-      git(repo, "checkout", "--quiet", "-b", "trunk");
-      const calls = fake.calls().length;
-      const refused = failureOf(yield* Effect.exit(open(null)));
-      assert.strictEqual(refused?.code, "default_branch");
-      assert.isFalse(
-        fake
-          .calls()
-          .slice(calls)
-          .some((call) => call.startsWith("pr create")),
-      );
-      assert.strictEqual(git(remote, "branch", "--list", "trunk"), "");
-    }),
   );
 
   it.effect("reads a PR's checks and Greptile and reviewer comments, oldest first", () =>

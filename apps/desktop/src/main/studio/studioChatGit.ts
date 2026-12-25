@@ -148,7 +148,6 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
           gh,
           folder: checkout.folder,
           baseBranch: checkout.codebase.defaultBranch,
-          baseRemote: ctx.defaultRemote,
         }),
       );
     });

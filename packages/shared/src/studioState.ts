@@ -500,9 +500,9 @@ export const isStudioExecutionMode = (value: unknown): value is StudioExecutionM
 export const studioCodebaseDefaultModes = ["worktree", "folder"] as const;
 export type StudioCodebaseDefaultMode = (typeof studioCodebaseDefaultModes)[number];
 
-/** Why a thread with a worktree can't change its codebase or project. */
+/** Why a thread with its own worktree can't change its codebase or project. */
 export const studioWorktreeBoundMessage =
-  "This thread already has its own worktree, so its folder can't change. Start a new thread to work somewhere else.";
+  "This thread already has its own copy, so its folder can't change. Start a new thread to work somewhere else.";
 
 /** How a codebase entered Studio: attached by the person, or cloned/created by an agent. */
 export const studioCodebaseOrigins = ["attached", "cloned", "created"] as const;
@@ -514,9 +514,6 @@ export const isStudioCodebaseOrigin = (value: unknown): value is StudioCodebaseO
 export const isManagedStudioCodebaseOrigin = (
   origin: StudioCodebaseOrigin | undefined,
 ): origin is "cloned" | "created" => origin === "cloned" || origin === "created";
-
-/** Longest Git branch name Studio works with; Git itself sets no limit. */
-export const studioBranchNameMaxLength = 1_024;
 
 /** Longest worktree setup command a codebase may keep. */
 export const studioCodebaseSetupCommandMaxLength = 1_000;

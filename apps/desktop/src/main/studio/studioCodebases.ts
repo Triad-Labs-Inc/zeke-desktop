@@ -543,7 +543,7 @@ const codebaseRefusalMessages: Readonly<Record<string, string>> = {
   codebase_not_in_chat_project: "That folder belongs to another project.",
   codebase_required: "Choose a folder for this thread, or Project only.",
   mode_not_allowed_for_codebase: "That folder can't be used that way.",
-  worktree_required: "Threads in a Git repository always work in their own worktree.",
+  worktree_required: "Threads in a Git repository always work in their own copy.",
 };
 
 const toCodebaseAnswer =

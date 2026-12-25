@@ -1,14 +1,10 @@
 import { Deferred, Effect, Fiber } from "effect";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
-import { defaultBranchRemote, isGitRefName } from "./studioGitRemotes.ts";
 
 /**
  * What a new worktree starts from (`Effect 4`): the remote's latest default
- * branch, or the best local copy when it can't be fetched in time. One remote
- * is chosen at the start and never swapped, so a branch and remote saved
- * together always come from that remote's own answer. Threads that ask it the
- * same thing at once share one fetch, and none of this holds the repository's
- * checkout lease, so a remote that hangs never blocks a commit, push, or undo.
+ * branch, or the best local copy when it can't be fetched in time. Threads
+ * that ask the same thing at once share one fetch.
  */
 
 export interface WorktreeBase {
@@ -17,32 +13,54 @@ export interface WorktreeBase {
   readonly label: string;
 }
 
-export interface ResolvedWorktreeBase {
-  readonly base: WorktreeBase;
-  /**
-   * The remote's own default branch, only when it said so and was just fetched:
-   * saved any sooner, it could leave the next thread nothing to start from.
-   */
-  readonly remoteDefault: SavedDefault | null;
-}
-
-/** A default branch and the remote it was learned from. */
-export interface SavedDefault {
-  readonly branch: string;
-  readonly remote: string;
-}
-
 /** A new thread waits this long for the remote, over every command together. */
 const remoteTimeoutMillis = 10_000;
 const localReadTimeoutMillis = 10_000;
 
 interface RemoteAnswer {
-  /** The default branch the remote names; `null` when it wasn't reached or didn't say. */
-  readonly namedBranch: string | null;
-  /** The branch fetched: the one it names, else the saved one. */
   readonly fetchedBranch: string | null;
   readonly timedOut: boolean;
 }
+
+/**
+ * Whether Git allows a name for a branch or remote (`git check-ref-format`), in
+ * any alphabet. A leading dash is refused too, so it never reads as a flag.
+ */
+export const isGitRefName = (name: string): boolean =>
+  name !== "@" &&
+  name !== "HEAD" &&
+  !/^-|\.\.|@\{|\.$|[\p{Cc} ~^:?*[\\]/u.test(name) &&
+  name
+    .split("/")
+    .every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock"));
+
+const localRead = (git: string, repoRoot: string, command: ReadonlyArray<string>) =>
+  runStudioGitCommand(git, command, {
+    cwd: repoRoot,
+    timeoutMillis: localReadTimeoutMillis,
+    readOnly: true,
+  });
+
+/** The remote Git's config names for the default branch (in a fork, often `upstream`), else `origin`, else the only one. */
+const remoteToAsk = (
+  git: string,
+  repoRoot: string,
+  defaultBranch: string | null,
+): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const listed = yield* localRead(git, repoRoot, ["remote"]);
+    const remotes = listed.ok ? listed.stdout.split("\n").filter(isGitRefName) : [];
+    const configured =
+      defaultBranch === null
+        ? ""
+        : firstOutputLine(
+            yield* localRead(git, repoRoot, ["config", "--get", `branch.${defaultBranch}.remote`]),
+          );
+    return (
+      [configured, "origin"].find((remote) => remotes.includes(remote)) ??
+      (remotes.length === 1 ? remotes[0]! : null)
+    );
+  });
 
 /** One fetch in progress, and how many threads wait for it. */
 interface SharedFetch {
@@ -55,7 +73,7 @@ const askRemote = (args: {
   readonly git: string;
   readonly repoRoot: string;
   readonly remote: string;
-  readonly savedDefaultBranch: string | null;
+  readonly defaultBranch: string | null;
   readonly timeoutMillis: number;
 }): Effect.Effect<RemoteAnswer> =>
   Effect.gen(function* () {
@@ -83,10 +101,10 @@ const askRemote = (args: {
 
     const head = yield* run(["ls-remote", "--symref", "--", remote, "HEAD"]);
     const named = /^ref: refs\/heads\/(.+)\tHEAD$/u.exec(firstOutputLine(head))?.[1] ?? null;
-    const branch = named ?? args.savedDefaultBranch;
+    const branch = named ?? args.defaultBranch;
     // One it names but Zeke can't use fails here, so the saved one never passes for the latest.
     if (!head.ok || branch === null || !isGitRefName(branch)) {
-      return { namedBranch: null, fetchedBranch: null, timedOut: head.timedOut };
+      return { fetchedBranch: null, timedOut: head.timedOut };
     }
     const fetch = run([
       "fetch",
@@ -104,41 +122,43 @@ const askRemote = (args: {
     let fetched = yield* fetch;
     if (!fetched.ok && !fetched.timedOut) {
       // Another fetch of this ref (the person's, or a thread with another saved branch) makes
-      // Git refuse to write it; once that one is done there is nothing left to refuse.
+      // Git refuse to write it, and leaves nothing to write the second time.
       fetched = yield* fetch;
     }
-    return {
-      namedBranch: named,
-      fetchedBranch: fetched.ok ? branch : null,
-      timedOut: fetched.timedOut,
-    };
+    return { fetchedBranch: fetched.ok ? branch : null, timedOut: fetched.timedOut };
   });
 
-const refExists = (git: string, repoRoot: string, ref: string): Effect.Effect<boolean> =>
-  runStudioGitCommand(git, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
-    cwd: repoRoot,
-    timeoutMillis: localReadTimeoutMillis,
-    readOnly: true,
-  }).pipe(Effect.map((result) => result.ok));
-
 /** The local default branch, else the remote's as last fetched, else whatever is checked out. */
-const resolveKnownBase = (
+const resolveLocalBase = (
   git: string,
   repoRoot: string,
   remote: string | null,
-  branches: ReadonlyArray<string | null>,
+  defaultBranch: string | null,
 ): Effect.Effect<WorktreeBase> =>
   Effect.gen(function* () {
-    for (const branch of branches) {
-      if (branch === null) {
-        continue;
-      }
-      if (yield* refExists(git, repoRoot, `refs/heads/${branch}`)) {
-        return { ref: `refs/heads/${branch}`, label: `local ${branch}` };
-      }
-      const tracked = `refs/remotes/${remote}/${branch}`;
-      if (remote !== null && (yield* refExists(git, repoRoot, tracked))) {
-        return { ref: tracked, label: `the last known ${remote}/${branch}` };
+    const copies =
+      defaultBranch === null
+        ? []
+        : [
+            { ref: `refs/heads/${defaultBranch}`, label: `local ${defaultBranch}` },
+            ...(remote === null
+              ? []
+              : [
+                  {
+                    ref: `refs/remotes/${remote}/${defaultBranch}`,
+                    label: `the last known ${remote}/${defaultBranch}`,
+                  },
+                ]),
+          ];
+    for (const copy of copies) {
+      const found = yield* localRead(git, repoRoot, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `${copy.ref}^{commit}`,
+      ]);
+      if (found.ok) {
+        return copy;
       }
     }
     return { ref: "HEAD", label: "this folder's current commit" };
@@ -197,54 +217,36 @@ export const makeStudioWorktreeBases = (options?: { readonly timeoutMillis?: num
     readonly repoRoot: string;
     /** Names the repository, however many codebases it is attached as. */
     readonly repoKey: string;
-    readonly savedDefaultBranch: string | null;
-    /** The remote saved with that name, if any. */
-    readonly savedRemote: string | null;
-  }): Effect.Effect<ResolvedWorktreeBase> =>
+    /** The default branch saved when the codebase was attached. */
+    readonly defaultBranch: string | null;
+  }): Effect.Effect<WorktreeBase> =>
     Effect.gen(function* () {
-      const { git, repoRoot, savedDefaultBranch } = args;
-      const remote = yield* defaultBranchRemote({
-        git,
-        folder: repoRoot,
-        defaultBranch: savedDefaultBranch,
-        savedRemote: args.savedRemote,
-      });
+      const { git, repoRoot, defaultBranch } = args;
+      const remote = yield* remoteToAsk(git, repoRoot, defaultBranch);
       if (remote === null) {
-        return {
-          base: yield* resolveKnownBase(git, repoRoot, remote, [savedDefaultBranch]),
-          remoteDefault: null,
-        };
+        return yield* resolveLocalBase(git, repoRoot, remote, defaultBranch);
       }
-      const { namedBranch, fetchedBranch, timedOut } = yield* sharedFetch(
+      const { fetchedBranch, timedOut } = yield* sharedFetch(
         // Everything the answer depends on: two attachments of one repository may differ.
-        JSON.stringify([args.repoKey, remote, savedDefaultBranch]),
+        JSON.stringify([args.repoKey, remote, defaultBranch]),
         askRemote({
           git,
           repoRoot,
           remote,
-          savedDefaultBranch,
+          defaultBranch,
           timeoutMillis: options?.timeoutMillis ?? remoteTimeoutMillis,
         }),
       );
       if (fetchedBranch !== null) {
         return {
-          base: {
-            ref: `refs/remotes/${remote}/${fetchedBranch}`,
-            label: `the latest ${remote}/${fetchedBranch}`,
-          },
-          remoteDefault: namedBranch === null ? null : { branch: namedBranch, remote },
+          ref: `refs/remotes/${remote}/${fetchedBranch}`,
+          label: `the latest ${remote}/${fetchedBranch}`,
         };
       }
-      const known = yield* resolveKnownBase(git, repoRoot, remote, [
-        namedBranch,
-        savedDefaultBranch,
-      ]);
+      const local = yield* resolveLocalBase(git, repoRoot, remote, defaultBranch);
       return {
-        base: {
-          ref: known.ref,
-          label: `${known.label}, because fetching from ${remote} ${timedOut ? "took too long" : "failed"}`,
-        },
-        remoteDefault: null,
+        ref: local.ref,
+        label: `${local.label}, because fetching from ${remote} ${timedOut ? "took too long" : "failed"}`,
       };
     });
 

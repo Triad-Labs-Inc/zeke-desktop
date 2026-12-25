@@ -5,7 +5,6 @@ import type {
   StudioScope,
 } from "@zeke/shared";
 import { Effect } from "effect";
-import { existsSync } from "node:fs";
 import { isWithinDirectoryCaseInsensitive } from "../../studio/pathContainment.ts";
 import type { StudioPatch } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
@@ -18,9 +17,8 @@ import {
 } from "./studioCodebases.ts";
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
 import type { QueuedRunEntry } from "./studioScheduler.ts";
-import { makeStudioWorktreeBases, type WorktreeBase } from "./studioWorktreeBase.ts";
+import { makeStudioWorktreeBases } from "./studioWorktreeBase.ts";
 import {
-  chatWorktreeDir,
   checkoutLeaseKey,
   type OwnedWorktree,
   provisionChatWorktree,
@@ -270,49 +268,6 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       };
     });
 
-  /** What the thread's worktree starts from, saving the remote's default branch when it changed. */
-  const resolveBase = (
-    entry: QueuedRunEntry,
-    codebase: StudioProjectCodebase,
-    git: string,
-  ): Effect.Effect<WorktreeBase, StudioCodebaseError> =>
-    Effect.gen(function* () {
-      // A queued run may start long after its folder was last checked.
-      yield* requireTrustedRepository({ git, codebase, guard: directories, scope: entry.scope });
-      const savedRemote = yield* store
-        .getCodebaseDefaultRemote(entry.scope, codebase.codebaseId)
-        .pipe(Effect.orElseSucceed(() => null));
-      const { base, remoteDefault } = yield* worktreeBases.resolve({
-        git,
-        repoRoot: codebase.rootPath,
-        repoKey: checkoutLeaseKey(codebase),
-        savedDefaultBranch: codebase.defaultBranch,
-        savedRemote,
-      });
-      if (
-        remoteDefault !== null &&
-        (remoteDefault.branch !== codebase.defaultBranch ||
-          // Kept even when only config says so: deleting the local branch deletes that config.
-          remoteDefault.remote !== (savedRemote ?? "origin"))
-      ) {
-        yield* store
-          .setCodebaseDefaultBranch(entry.scope, {
-            codebaseId: codebase.codebaseId,
-            defaultBranch: remoteDefault.branch,
-            defaultRemote: remoteDefault.remote,
-          })
-          .pipe(
-            Effect.flatMap((saved) =>
-              projection.emitScopePatches(entry.scope, [
-                { kind: "project_codebase_upserted", codebase: saved },
-              ]),
-            ),
-            Effect.orElseSucceed(() => undefined),
-          );
-      }
-      return base;
-    });
-
   const prepareWorktree = (
     entry: QueuedRunEntry,
     chat: StudioChat,
@@ -324,7 +279,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       if (git === null) {
         return failed(
           "git_unavailable",
-          "Git isn't installed, so this thread can't get its own worktree. Install Git or the Xcode Command Line Tools, then try again.",
+          "Git isn't installed, so this thread can't get its own copy. Install Git or the Xcode Command Line Tools, then try again.",
         );
       }
       const scopeDir = directories.scopeDir(entry.scope);
@@ -347,10 +302,16 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       }
 
       const provision = Effect.gen(function* () {
-        // One left by a setup that failed is adopted, whatever it started from.
-        const isMade = existsSync(chatWorktreeDir(scopeDir, entry.chatId, codebase.codebaseId));
-        const base = isMade ? null : yield* resolveBase(entry, codebase, git);
-        return yield* leases.withCheckoutLease(
+        // A queued run may start long after its folder was last checked.
+        yield* requireTrustedRepository({ git, codebase, guard: directories, scope: entry.scope });
+        // Before the lease, so a remote that hangs never holds up a commit or undo.
+        const base = yield* worktreeBases.resolve({
+          git,
+          repoRoot: codebase.rootPath,
+          repoKey: checkoutLeaseKey(codebase),
+          defaultBranch: codebase.defaultBranch,
+        });
+        const worktree = yield* leases.withCheckoutLease(
           checkoutLeaseKey(codebase),
           provisionChatWorktree({
             git,
@@ -358,13 +319,13 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
             scopeDir,
             chatId: entry.chatId,
             title: chat.title,
-            base,
+            baseRef: base.ref,
           }),
         );
+        return { ok: true as const, worktree, base };
       });
       const provisioned = yield* Effect.raceFirst(
         provision.pipe(
-          Effect.map((worktree) => ({ ok: true as const, worktree })),
           Effect.catch((error: StudioWorktreeError | StudioCodebaseError) =>
             Effect.succeed(
               failed(
@@ -384,14 +345,14 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       if (!provisioned.ok) {
         return provisioned;
       }
-      const { worktree } = provisioned;
+      const { worktree, base } = provisioned;
       if (worktree.created && worktree.branch !== null) {
         yield* emitActivity(
           entry,
           activity(entry, "branch", {
             kind: "note",
             title: `Created isolated branch ${worktree.branch}`,
-            detail: worktree.base !== null ? `From ${worktree.base.label}` : null,
+            detail: `From ${base.label}`,
             status: "completed",
           }),
         );

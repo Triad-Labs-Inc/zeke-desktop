@@ -499,7 +499,7 @@ describe("Studio service: codebases end to end", () => {
           if (!switched.ok) {
             assert.strictEqual(
               switched.message,
-              "Threads in a Git repository always work in their own worktree.",
+              "Threads in a Git repository always work in their own copy.",
             );
           }
           const inMain = yield* studio.createChat({

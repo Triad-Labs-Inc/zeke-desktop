@@ -197,7 +197,7 @@ describe("Project Home: codebases and folders", () => {
     // Where threads work is no choice: always their own worktree.
     expect(within(drawer).queryByRole("radio")).toBeNull();
     expect(within(drawer).queryByText(/Main folder/)).toBeNull();
-    expect(within(drawer).getByText(/Each new thread works in its own worktree/)).toBeTruthy();
+    expect(within(drawer).getByText(/Each new thread works in its own copy/)).toBeTruthy();
     expect(within(drawer).getByText("Trust & safety boundary")).toBeTruthy();
 
     await user.type(

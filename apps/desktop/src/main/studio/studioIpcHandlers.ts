@@ -51,7 +51,6 @@ import {
   studioPrMergeMethods,
   studioPrTitleMaxLength,
 } from "@zeke/shared/studioPrLoop";
-import { studioBranchNameMaxLength } from "@zeke/shared/studioState";
 import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
 import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { Effect, Option, Schema } from "effect";
@@ -581,7 +580,7 @@ const decodeCreateChatPr = Schema.decodeUnknownOption(
       Schema.isMaxLength(studioPrBodyMaxLength),
       Schema.makeFilter((value) => !value.includes("\0"), { title: "PrBody" }),
     ),
-    baseBranch: Schema.optionalKey(nonBlankText(studioBranchNameMaxLength, "BaseBranch")),
+    baseBranch: Schema.optionalKey(nonBlankText(255, "BaseBranch")),
     draft: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
