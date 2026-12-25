@@ -360,6 +360,32 @@ describe("a settled thread", () => {
     expect(button("Commit & PR")).toBeNull();
   });
 
+  it("leads back to the thread it was inside, while that one is there to go to", async () => {
+    const { user } = await mount();
+    expect(button(/^Back to/)).toBeNull();
+    const inside = (parentChatId: string, rootChatId: string) =>
+      act(() =>
+        studioStore.setState(({ chatPages }) => ({
+          chatPages: {
+            ...chatPages,
+            Pricing: {
+              ...chatPages["Pricing"]!,
+              chat: { ...settledPricing, parentChatId, rootChatId },
+            },
+          },
+        })),
+      );
+    // Settled or gone with its main thread.
+    inside("Research", "Launch");
+    expect(button(/^Back to/)).toBeNull();
+    // Its parent is, but not its main thread.
+    inside("Research", "Notes");
+    expect(button("Back to Notes")).toBeTruthy();
+    inside("Notes", "Notes");
+    await user.click(screen.getByRole("button", { name: "Back to Notes" }));
+    expect(studioStore.getState().selectedChatId).toBe("Notes");
+  });
+
   it("gets no work from a whiteboard beside it", async () => {
     const asked: Array<string | null> = [];
     const Ask = () => {
