@@ -12,8 +12,9 @@ import {
   storedInstant,
 } from "./studioRows.ts";
 import { StudioNotFoundError } from "./studioStoreErrors.ts";
-import { waitsForRunSql } from "./studioThreadMessageOps.ts";
-import type { ReadThreads } from "./studioThreadStates.ts";
+import { isOpenQuestionSql, waitsForRunSql } from "./studioThreadMessageOps.ts";
+import type { ReadThread, ReadThreads } from "./studioThreadStates.ts";
+import { holdsUpSenderSql } from "./studioThreadTalkOps.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
 /**
@@ -120,6 +121,22 @@ export const makeStopOps = (args: {
     `SELECT 1 FROM thread_messages
       WHERE to_chat_id = ? AND kind <> 'report' AND ${waitsForRunSql} LIMIT 1`,
   );
+  const isAfterSeenSql = "later.rowid > COALESCE((SELECT rowid FROM runs WHERE run_id = ?2), 0)";
+  const cameSinceStmt = db.prepare(
+    `SELECT 1 FROM runs later WHERE later.run_id = ?1 AND ${isAfterSeenSql}`,
+  );
+  const waitsSinceStmt = db.prepare(
+    `SELECT 1 FROM thread_messages m JOIN runs later ON later.run_id = m.from_run_id
+      WHERE m.from_chat_id = ?1 AND ${isAfterSeenSql}
+        AND ((m.kind = 'question' AND ${isOpenQuestionSql("m")}) OR ${holdsUpSenderSql("m")})
+      LIMIT 1`,
+  );
+  /** Whether something that came after `runId`, the task the person saw, keeps a thread open. */
+  const isOpenSince = (thread: ReadThread, runId: string): boolean =>
+    (thread.lastRunStatus === "interrupted" &&
+      cameSinceStmt.get(thread.lastRunId, runId) !== undefined) ||
+    hasMoreThanReportsStmt.get(thread.chatId) !== undefined ||
+    waitsSinceStmt.get(thread.chatId, runId) !== undefined;
 
   return {
     /**
@@ -159,11 +176,7 @@ export const makeStopOps = (args: {
           if (isPast && !seen.withInside) return stoppedNothing;
           /** The thread goes on with something the person did not see, or waits with it. */
           const isSpared =
-            isPast &&
-            wasOpen &&
-            (firstOfTop !== undefined ||
-              top.lastRunId !== seen.runId ||
-              hasMoreThanReportsStmt.get(input.chatId) !== undefined);
+            isPast && wasOpen && (firstOfTop !== undefined || isOpenSince(top, seen.runId));
           if (isSpared) threads.delete(input.chatId);
           const toStop = unfinished.filter((run) =>
             run.chatId === input.chatId

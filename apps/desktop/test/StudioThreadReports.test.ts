@@ -984,6 +984,47 @@ describe("stopping a thread with everything inside it", () => {
     ),
   );
 
+  it.effect(
+    "takes back what the task it was aimed at asked, though a wake came and went since",
+    () =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          yield* start(store, "a", "seen");
+          yield* start(store, "a1", "run-a1");
+          yield* store.askQuestion(scopeA, {
+            id: "asked",
+            fromRunId: "seen",
+            onlyPerson: true,
+            body: "?",
+          });
+          yield* end(store, "seen");
+          yield* start(store, "a", "wake");
+          yield* end(store, "wake");
+          assert.lengthOf(yield* store.listOpenQuestionsForPerson(scopeA), 1);
+          for (const { runId } of (yield* stopSeen(store, true)).runs) {
+            yield* end(store, runId, "cancelled");
+          }
+          assert.deepStrictEqual(yield* store.listOpenQuestionsForPerson(scopeA), []);
+          assert.deepStrictEqual(yield* store.listChatsWithPendingThreadMessages(scopeA), ["main"]);
+        }),
+      ),
+  );
+
+  it.effect("leaves a task that came since and was interrupted to be continued", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* passTask(store);
+        yield* start(store, "a", "later");
+        yield* end(store, "later", "interrupted");
+        assert.isFalse((yield* stopSeen(store, true)).wasOpen);
+        const status = (yield* store.describeThreads(scopeA, ["a"])).get("a")?.status;
+        assert.strictEqual(status, "interrupted");
+        assert.isFalse(yield* store.isHeldByStop(scopeA, "a"));
+      }),
+    ),
+  );
+
   it.effect("keeps what a task that came and went since asked the person", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {
