@@ -557,7 +557,8 @@ const makeStudio = Effect.gen(function* () {
 
   /**
    * Goes by the number of the workspace open in the window, for the runs of all
-   * of them. With none open, the last one's number stays.
+   * of them. With none open, the last one's number stays, or a lower one
+   * (`lowerRunningLimitWithout`).
    */
   const followRunningLimit = (scope: StudioScope): Effect.Effect<void> =>
     Effect.suspend(() =>
@@ -569,6 +570,30 @@ const makeStudio = Effect.gen(function* () {
             Effect.catch(() => Effect.void),
           ),
     );
+
+  /**
+   * Before the workspace whose number counts is closed. Its runs that end let those of other
+   * workspaces start, before it is known which one comes next. So the lowest number of those
+   * still open counts until then, if it is lower.
+   */
+  const lowerRunningLimitWithout = (closing: StudioScope): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (runningLimitScopeKey !== scopeKeyOf(closing)) return;
+      const others = Array.from(knownOpenScopes.values()).filter(
+        (scope) => !sameStudioScope(scope, closing),
+      );
+      yield* Effect.forEach(
+        others,
+        (scope) =>
+          store.getSettings(scope).pipe(
+            Effect.map((settings) =>
+              scheduler.lowerMaxRunning(resolveStudioSettings(settings).maxRunningThreads),
+            ),
+            Effect.catch(() => Effect.void),
+          ),
+        { discard: true },
+      );
+    });
 
   /** Must be called while holding `scopeSyncMutex` so open/close never races teardown. */
   const ensureScopeOpenLocked = (scope: StudioScope): Effect.Effect<boolean> =>
@@ -626,6 +651,7 @@ const makeStudio = Effect.gen(function* () {
   const closeAndTeardownScope = (scope: StudioScope, reason: string): Effect.Effect<void> =>
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
+      yield* lowerRunningLimitWithout(scope);
       yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
       yield* mailbox.dropUnstarted(scope);
       yield* fileOps.closeScopeWatchersAndAwait(sKey);
@@ -637,7 +663,7 @@ const makeStudio = Effect.gen(function* () {
       knownOpenScopes.delete(sKey);
       scopeNotices.delete(sKey);
       if (runningLimitScopeKey === sKey) {
-        // The number stays, and is read again if this workspace is opened again.
+        // Its number is read again if this workspace is opened again.
         runningLimitScopeKey = null;
       }
       projection.resetScope(scope);

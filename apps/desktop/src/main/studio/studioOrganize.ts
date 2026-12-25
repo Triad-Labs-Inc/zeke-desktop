@@ -359,10 +359,11 @@ export const makeStudioOrganizeOps = (deps: {
             }),
           );
           if (updated.ok) {
+            // First: telling the window can wait, and meanwhile a run that ends lets others start.
+            yield* deps.onSettingsSaved?.(scope, updated.data) ?? Effect.void;
             yield* projection.emitScopePatches(scope, [
               { kind: "settings_changed", settings: updated.data },
             ]);
-            yield* deps.onSettingsSaved?.(scope, updated.data) ?? Effect.void;
           }
           return updated;
         }),

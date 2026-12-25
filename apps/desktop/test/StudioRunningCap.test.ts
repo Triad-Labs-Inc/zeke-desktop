@@ -152,6 +152,12 @@ describe("Threads running at once", () => {
           .flatMap(({ patches }) => patches)
           .filter((patch) => patch.kind === "run_waits_changed");
         assert.deepStrictEqual(waitPatches.at(-1)?.runWaits, { [third.runId]: "slot" });
+        // The number counted before the window heard of it.
+        const kinds = harness.changed.flatMap(({ patches }) => patches.map(({ kind }) => kind));
+        assert.isBelow(
+          kinds.lastIndexOf("run_waits_changed"),
+          kinds.lastIndexOf("settings_changed"),
+        );
 
         yield* setMaxRunning(1);
         assert.strictEqual(yield* statusOf(first.runId), "running");
@@ -465,6 +471,29 @@ describe("Threads running at once, with several workspaces open", () => {
         assert.strictEqual(yield* statusOf(second.runId, scopeOtherAccount), "queued");
         yield* end(first.runId, scopeOtherAccount);
         yield* waitForStatus(second.runId, "running", scopeOtherAccount);
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
+
+  it.effect(
+    "never starts more than another workspace allows when the open one is signed out",
+    () => {
+      const { harness, open } = makeGatedHarness();
+      return Effect.gen(function* () {
+        yield* setMaxRunning(2);
+        const working = [yield* startThread("one", "normal"), yield* startThread("two", "normal")];
+        for (const { runId } of working) yield* waitForStatus(runId, "running");
+        yield* open(scopeOtherAccount);
+        yield* setMaxRunning(1);
+        const first = yield* startThread("first", "normal");
+        const second = yield* startThread("second", "normal");
+        yield* open(scopeA);
+        assert.isTrue((yield* (yield* Studio).getSettings()).ok);
+
+        yield* harness.signOutAccount(scopeA.accountId);
+        yield* waitForStatus(first.runId, "running", scopeOtherAccount);
+        yield* open(scopeOtherAccount);
+        assert.strictEqual(yield* statusOf(second.runId, scopeOtherAccount), "queued");
       }).pipe(Effect.provide(harness.layer));
     },
   );

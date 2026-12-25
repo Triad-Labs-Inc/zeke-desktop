@@ -98,6 +98,11 @@ export class StudioRunScheduler {
     this.maxRunning = maxRunning;
   }
 
+  /** The same, but only if it is lower than the limit now. */
+  lowerMaxRunning(maxRunning: number): void {
+    this.maxRunning = Math.min(this.maxRunning, maxRunning);
+  }
+
   enqueue(entry: QueuedRunEntry): void {
     this.queuedOrder.push({ entry, timesPassed: 0 });
   }
