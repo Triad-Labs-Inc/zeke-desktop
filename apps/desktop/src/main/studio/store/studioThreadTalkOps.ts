@@ -44,9 +44,11 @@ import { assertNonEmptyId } from "./studioValidation.ts";
  *   pairs keep up together.
  *
  * Only the person's own word takes these numbers down (`personSpokeInTx`).
- * Deleting or moving a thread hands its share on. Stop is a fact of its own: it is
- * noted on every thread it was for, and holds until the person writes in that very
- * thread, or in either of a pair. Letting others go on never lifts it.
+ * Deleting or moving a thread hands its share on. Stop is a fact of its own, noted on
+ * every thread it was for. A tree's holds until the person writes in that thread or one
+ * above it, since they speak to a thread and what is under it; that of separate threads
+ * until they write in that very one, and a pair's in either. Letting others go on never
+ * lifts it.
  */
 
 export interface SendThreadMessageInput extends Pick<AddThreadMessageInput, "body" | "payload"> {
@@ -233,8 +235,17 @@ export const makeThreadTalkRules = (args: {
   const resetGroupStmt = db.prepare(
     `UPDATE thread_wakes SET outside_runs = 0 WHERE chat_id IN ${idsSql}`,
   );
-  const liftStopStmt = db.prepare(
-    "UPDATE thread_wakes SET is_tree_stopped = 0, is_group_stopped = 0 WHERE chat_id = ?",
+  const liftTreeStopStmt = db.prepare(
+    `WITH RECURSIVE inside(chat_id) AS (
+       SELECT ?
+       UNION
+       SELECT c.chat_id FROM inside JOIN chats c ON c.parent_chat_id = inside.chat_id
+     )
+     UPDATE thread_wakes SET is_tree_stopped = 0
+      WHERE is_tree_stopped = 1 AND chat_id IN (SELECT chat_id FROM inside)`,
+  );
+  const liftGroupStopStmt = db.prepare(
+    "UPDATE thread_wakes SET is_group_stopped = 0 WHERE chat_id = ?",
   );
   const selectNotStoppedInTreeStmt = db.prepare(
     `SELECT 1 FROM chats c LEFT JOIN thread_wakes w ON w.chat_id = c.chat_id
@@ -287,7 +298,7 @@ export const makeThreadTalkRules = (args: {
     runsInGroup(group) >= studioTalkLimits.runsInGroup;
   const isStopped = (chatId: string, what: "tree" | "group"): boolean =>
     selectWakesStmt.get(chatId)?.[`is_${what}_stopped`] === 1;
-  /** Whether the person said Stop to every thread of a tree and has written in none since. */
+  /** Whether the person's Stop still holds for every thread of a tree. */
   const isTreeStopped = (root: string): boolean =>
     selectNotStoppedInTreeStmt.get(root) === undefined;
 
@@ -416,10 +427,16 @@ export const makeThreadTalkRules = (args: {
 
     /** The person wrote, answered or went on in a thread: what it takes part in counts from new. */
     personSpokeInTx: (chatId: string): void => {
-      liftStopStmt.run(chatId);
+      liftTreeStopStmt.run(chatId);
+      liftGroupStopStmt.run(chatId);
       resetTalksOfStmt.run(chatId);
       resetTreeInTx(rootOf(chatId));
       resetGroupInTx(chatId, false);
+    },
+
+    /** A thread just started inside another is part of what the person said Stop to there. */
+    takeOverStopInTx: (parentChatId: string, chatId: string): void => {
+      if (isStopped(parentChatId, "tree")) stopStmt.run(chatId, 1, 0);
     },
 
     /**

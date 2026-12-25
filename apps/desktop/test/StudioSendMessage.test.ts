@@ -1625,6 +1625,41 @@ describe("threads that go back and forth", () => {
   );
 
   it.live(
+    "of one tree stay stopped until the person writes in them, or above them",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const root = yield* makeChat("Root");
+          const [left, right] = [
+            yield* makeChat("Left", { inside: root }),
+            yield* makeChat("Right", { inside: root }),
+          ];
+          const deep = yield* makeChat("Deep", { inside: left });
+          for (let count = 0; count < studioTalkLimits.runsInTree; count += 1) {
+            yield* quietRun(right, () => Effect.void);
+          }
+          yield* quietSend(right, left);
+          assert.isTrue(yield* decideOn("tree", [root], "stop"));
+          const late = yield* makeChat("Started since", { inside: right });
+
+          const inLeft = yield* begin(agent, left);
+          assert.strictEqual(errorOf(yield* write(agent, inLeft, deep, {})), "ok");
+          for (const thread of [root, right, late]) {
+            const answer = yield* write(agent, inLeft, thread, {});
+            assert.include(messageOf(answer), "the person stopped other threads from writing");
+          }
+          const inRoot = yield* begin(agent, root);
+          for (const thread of [right, late]) {
+            assert.strictEqual(errorOf(yield* write(agent, inRoot, thread, {})), "ok");
+          }
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
     "stay stopped as a pair when the person lets others beside them go on",
     () => {
       const agent = makeAgent();

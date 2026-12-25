@@ -329,10 +329,12 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
         assert.isTrue(yield* isFull(store, "alone"));
         assert.strictEqual(stateOf(yield* talk.send("deep", "alone")), "paused");
         assert.deepStrictEqual(yield* talk.talks, [["tree", "alone"]]);
-        yield* talk.personIn("alone");
+        yield* talk.chat("beside", "alone");
+        yield* talk.personIn("beside");
         assert.isFalse(yield* isFull(store, "last"));
         assert.strictEqual(stateOf(yield* talk.send("alone", "last")), "talk_stopped");
-        yield* talk.personIn("last");
+        // What the person says in the main thread is for all that is in it now.
+        yield* talk.personIn("alone");
         assert.strictEqual(stateOf(yield* talk.send("alone", "last")), "pending");
       }),
     ),
@@ -539,7 +541,7 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
   );
 
   it.effect(
-    "stay stopped until the person writes in that very thread, whatever else goes on",
+    "stay stopped until the person writes there, or above it in a tree, whatever else goes on",
     () =>
       withTalkers((store, talk) =>
         Effect.gen(function* () {
@@ -548,13 +550,34 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
             seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
             return items[Math.floor((seed / 2_147_483_648) * items.length)]!;
           };
-          const seen = { pair: 0, tree: 0, group: 0, goneOnBeside: 0, checked: 0 };
+          const seen = {
+            pair: 0,
+            tree: 0,
+            group: 0,
+            goneOnBeside: 0,
+            checked: 0,
+            startedStopped: 0,
+            liftedFromAbove: 0,
+          };
           for (let round = 0; round < 8; round += 1) {
-            const live = Array.from({ length: 7 }, (_, index) => `r${round}-${index}`);
-            for (const [index, name] of live.entries()) {
-              yield* talk.chat(name, index < 3 ? undefined : pick([live[0], live[1]]));
+            const live: Array<string> = [];
+            const parentOf = new Map<string, string>();
+            const start = (parent: string | undefined) =>
+              Effect.gen(function* () {
+                const name = `r${round}-${live.length}`;
+                yield* talk.chat(name, parent);
+                if (parent !== undefined) parentOf.set(name, parent);
+                live.push(name);
+                return name;
+              });
+            for (let index = 0; index < 7; index += 1) {
+              // Two trees, some of it deep, and one thread alone.
+              const inTrees = live.filter((_, place) => place !== 2);
+              yield* start(index < 3 ? undefined : pick(inTrees));
             }
-            /** What the person said Stop to and did not write in since. */
+            const isUnder = (chatId: string | undefined, above: string): boolean =>
+              chatId !== undefined && (chatId === above || isUnder(parentOf.get(chatId), above));
+            /** What the person said Stop to and has not spoken to since. */
             const stopped = {
               pair: new Set<string>(),
               tree: new Set<string>(),
@@ -566,7 +589,17 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
                 .pipe(Effect.map((tree) => tree.map((chat) => chat.chatId)));
             for (let step = 0; step < 40; step += 1) {
               const [one, other] = [pick(live), pick(live)];
-              const what = pick(["talk", "talk", "talk", "wake", "wake", "run", "speak"]);
+              const what = pick([
+                "talk",
+                "talk",
+                "talk",
+                "wake",
+                "wake",
+                "run",
+                "speak",
+                "start",
+                "start",
+              ]);
               if (what === "talk" && one !== other) {
                 yield* talk.untilPaused(one, other);
               } else if (what === "wake") {
@@ -591,10 +624,22 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
                 yield* runs(talk, one, 100);
               } else if (what === "speak") {
                 yield* talk.personIn(one);
-                stopped.tree.delete(one);
+                for (const chatId of stopped.tree) {
+                  if (!isUnder(chatId, one)) continue;
+                  stopped.tree.delete(chatId);
+                  if (chatId !== one) seen.liftedFromAbove += 1;
+                }
                 stopped.group.delete(one);
                 for (const pair of stopped.pair) {
                   if (pair.split(" ").includes(one)) stopped.pair.delete(pair);
+                }
+              } else if (what === "start" && live.length < 14) {
+                // Under a stopped one whenever there is any, which is rare enough.
+                const parent = stopped.tree.size > 0 ? pick([...stopped.tree]) : one;
+                const started = yield* start(parent);
+                if (stopped.tree.has(parent)) {
+                  stopped.tree.add(started);
+                  seen.startedStopped += 1;
                 }
               }
               const asking = yield* store.listPausedTalks(scopeA);

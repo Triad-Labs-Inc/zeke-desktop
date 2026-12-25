@@ -243,6 +243,7 @@ export const makeThreadOps = (args: {
   ) => ReadonlyArray<StudioThreadMessage>;
   readonly placeInTx: ReturnType<typeof makeThreadTreeWrites>["placeInTx"];
   readonly keepTreeCountInTx: (chatId: string) => () => void;
+  readonly takeOverStopInTx: (parentChatId: string, chatId: string) => void;
 }) => {
   const { db, dbPath, runOp, getChat, addThreadMessageInTx, placeInTx } = args;
 
@@ -440,6 +441,7 @@ export const makeThreadOps = (args: {
               readsChatId,
             },
           );
+          args.takeOverStopInTx(parent.chatId, chat.chatId);
           const brief =
             input.brief === undefined
               ? null
