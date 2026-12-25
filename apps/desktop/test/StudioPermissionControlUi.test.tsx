@@ -167,8 +167,31 @@ describe("StudioPermissionControl UI", () => {
     );
     const fullTrigger = screen.getByRole("button", { name: "Permissions: Full access" });
     expect(fullTrigger.getAttribute("data-full-access")).toBe("true");
-    expect(fullTrigger.className).toContain("border-away");
+    expect(fullTrigger.className).toContain("bg-away");
   });
+
+  it.each([false, true])(
+    "says which permission is on in a tooltip, for an icon alone (off: %s)",
+    async (disabled) => {
+      const user = userEvent.setup();
+      render(
+        <StudioPermissionControl
+          mode="full_access"
+          provider="claude-code"
+          supportedModes={studioProviderPermissionModes["claude-code"]}
+          fullAccessAcknowledged={true}
+          disabled={disabled}
+          onSelect={() => undefined}
+          onAcknowledgeFullAccess={() => undefined}
+        />,
+      );
+      const trigger = screen.getByRole("button", { name: "Permissions: Full access" });
+      await user.hover(trigger);
+      expect(await screen.findByText("Permissions: Full access")).toBeTruthy();
+      await user.click(trigger);
+      expect(screen.queryByRole("menu") === null).toBe(disabled);
+    },
+  );
 
   it("resets pending Full access confirmation if disabled while open so it never spontaneously reopens", async () => {
     const user = userEvent.setup();

@@ -292,7 +292,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
 
     const trigger = screen.getByRole("button", { name: /GPT-5\.4/ });
     expect(trigger.textContent).toContain("GPT-5.4");
-    expect(trigger.textContent).toContain("· Medium");
+    expect(trigger.textContent).toContain("GPT-5.4 Medium");
     expect(trigger.getAttribute("data-fast-mode")).toBe("false");
 
     await user.click(trigger);
@@ -331,7 +331,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
     await user.click(within(reasoningGroup).getByRole("radio", { name: /Extra High/ }));
     await user.click(fastButton);
     expect(screen.getByRole("dialog")).toBeTruthy();
-    expect(trigger.textContent).toContain("· Extra High");
+    expect(trigger.textContent).toContain("GPT-5.4 Extra High Fast");
     expect(trigger.getAttribute("data-fast-mode")).toBe("true");
 
     // Overflow disclosure reads "Show 1 more".

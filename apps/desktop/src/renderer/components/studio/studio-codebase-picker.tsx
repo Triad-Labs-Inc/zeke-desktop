@@ -1,11 +1,12 @@
 import type { StudioProjectCodebase } from "@zeke/shared";
 import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
-import { CheckIcon, ChevronDownIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, FolderIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
   activeProjectIdOf,
   studioCodebasesIn,
   studioExecutionModeLabel,
+  studioFilesIn,
   studioPersonalCodebases,
 } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
@@ -13,17 +14,12 @@ import type { StudioExecutionTarget } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip.tsx";
+import { studioQuietTriggerClass } from "./studio-chat-layout.ts";
 
-const pillShape =
-  "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border border-input bg-quiet-button px-2 text-xs text-foreground";
-const pillButtonClass = cn(
-  pillShape,
-  "transition-colors hover:bg-muted dark:hover:bg-quiet-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-  "disabled:pointer-events-none disabled:opacity-50",
-);
+const placeClass = "flex min-w-0 items-center gap-1.5";
 
 const codebaseDetail = (codebase: StudioProjectCodebase, inMainFolder: boolean): string =>
-  codebase.isGitRepo ? `Git · ${inMainFolder ? "Main folder" : "Isolated worktree"}` : "Folder";
+  codebase.isGitRepo ? `Git · ${inMainFolder ? "Main folder" : "Own copy"}` : "Folder";
 
 /** Where the open thread works (or the new-thread draft): its project, codebase and mode. */
 const useExecutionContext = () => {
@@ -64,24 +60,64 @@ const useExecutionContext = () => {
         };
   // A thread stays in the worktree it was given; Main refuses any other target.
   const hasWorktree = (selectedChat?.worktreePath ?? null) !== null;
-  return { isPersonal, project, codebases, target, hasWorktree };
+  const worktreeBranch = hasWorktree ? (selectedChat?.worktreeBranch ?? null) : null;
+  return { isPersonal, project, codebases, target, hasWorktree, worktreeBranch };
 };
 
+const nameClass = "min-w-0 truncate text-foreground/87";
+
+function Dot() {
+  return (
+    <span aria-hidden="true" className="shrink-0">
+      ·
+    </span>
+  );
+}
+
+/** "2 files in project", or "No repo", beside the name of a project with no folders attached. */
+function ProjectFileCount({ projectId }: { readonly projectId: string }) {
+  const libraryFiles = useStudioStore((s) => s.libraryFiles);
+  const count = useMemo(
+    () => studioFilesIn(libraryFiles, projectId).length,
+    [libraryFiles, projectId],
+  );
+  const words = count === 0 ? "No repo" : `${count === 1 ? "1 file" : `${count} files`} in project`;
+  return (
+    <>
+      <Dot />
+      <span className="shrink-0">{words}</span>
+    </>
+  );
+}
+
 /**
- * The composer's codebase pill and, for a Git codebase, where in it the thread
- * works. Shown when the open project (or Personal) has codebases attached;
- * anywhere else the composer has no folder controls at all.
+ * Where the thread works, quietly under the message box: its project, or the
+ * codebase it works in and whether that is its own copy. The codebase is a
+ * choice only when the open project (or Personal) has some attached.
  */
-export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean }) {
+export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) {
   const actions = useStudioStore((s) => s.actions);
-  const { isPersonal, project, codebases, target, hasWorktree } = useExecutionContext();
+  const { isPersonal, project, codebases, target, hasWorktree, worktreeBranch } =
+    useExecutionContext();
   const [codebaseOpen, setCodebaseOpen] = useState(false);
 
-  if ((!isPersonal && project === null) || codebases.length === 0) {
+  if (!isPersonal && project === null) {
     return null;
   }
 
-  const noCodebaseLabel = isPersonal ? "Personal only" : "Project only";
+  const projectName = project?.name ?? "Personal";
+  const icon = <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />;
+  if (codebases.length === 0) {
+    return (
+      <span className={placeClass}>
+        {icon}
+        <span className={nameClass}>{projectName}</span>
+        {project === null ? null : <ProjectFileCount projectId={project.projectId} />}
+      </span>
+    );
+  }
+
+  const noCodebaseLabel = isPersonal ? "Personal only" : "No repo";
   const selected =
     target.codebaseId === null
       ? undefined
@@ -95,18 +131,15 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
     void actions.setExecutionTarget(next);
   };
 
-  const codebasePill =
+  const codebaseName =
     selected !== undefined && hasWorktree ? (
       <Tooltip>
         <TooltipTrigger
           type="button"
           aria-label={`Thread codebase: ${selected.name}`}
-          className={cn(
-            pillShape,
-            "cursor-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-          )}
+          className="flex min-h-6 min-w-0 cursor-default items-center rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
         >
-          <span className="max-w-40 truncate">{selected.name}</span>
+          <span className={nameClass}>{selected.name}</span>
         </TooltipTrigger>
         <TooltipContent className="max-w-64">{studioWorktreeBoundMessage}</TooltipContent>
       </Tooltip>
@@ -118,12 +151,12 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
               type="button"
               disabled={disabled}
               aria-label={`Thread codebase: ${selected?.name ?? noCodebaseLabel}`}
-              className={pillButtonClass}
+              className={cn(studioQuietTriggerClass, "-mx-1.5 h-6 gap-1")}
             />
           }
         >
-          <span className="max-w-40 truncate">{selected?.name ?? noCodebaseLabel}</span>
-          <ChevronDownIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+          <span className={nameClass}>{selected?.name ?? noCodebaseLabel}</span>
+          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0" />
         </PopoverTrigger>
         <PopoverContent
           aria-label="Thread codebase"
@@ -190,20 +223,29 @@ export function StudioCodebasePicker({ disabled }: { readonly disabled: boolean 
     );
 
   return (
-    <>
-      {codebasePill}
-      {selected !== undefined && selected.isGitRepo ? (
-        <span
-          className={cn(
-            pillShape,
-            target.executionMode === "worktree" &&
-              "border-transparent bg-pill-connected text-pill-connected-foreground",
-          )}
-        >
-          <span className="sr-only">Thread works in: </span>
-          {studioExecutionModeLabel(target.executionMode)}
-        </span>
+    <span className={placeClass}>
+      {icon}
+      {selected === undefined && project !== null ? (
+        <>
+          <span className={nameClass}>{projectName}</span>
+          <Dot />
+        </>
       ) : null}
-    </>
+      {codebaseName}
+      {selected !== undefined && selected.isGitRepo ? (
+        <>
+          <Dot />
+          <span className="shrink-0">
+            <span className="sr-only">Thread works in: </span>
+            {studioExecutionModeLabel(target.executionMode)}
+          </span>
+          {worktreeBranch === null ? null : (
+            <span title={worktreeBranch} className="min-w-0 truncate font-mono @max-md:hidden">
+              {worktreeBranch}
+            </span>
+          )}
+        </>
+      ) : null}
+    </span>
   );
 }

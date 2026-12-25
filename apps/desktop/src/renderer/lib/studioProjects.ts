@@ -98,13 +98,13 @@ export const studioRepoCountLabel = (count: number): string =>
   count === 1 ? "1 repo" : `${count} repos`;
 
 const executionModeLabels: Readonly<Record<StudioExecutionMode, string>> = {
-  worktree: "Worktree",
+  worktree: "Own copy",
   main: "Main folder",
   folder: "Folder",
   project_only: "Project only",
 };
 
-/** The composer's words for where a thread works. */
+/** The words under the message box for where in a codebase a thread works. */
 export const studioExecutionModeLabel = (mode: StudioExecutionMode): string =>
   executionModeLabels[mode];
 

@@ -289,6 +289,9 @@ describe("Composer: codebase selector", () => {
       await studioStore.getState().actions.selectChat(memoThread.chatId);
     });
     expect(screen.queryByRole("button", { name: /^Thread codebase/ })).toBeNull();
+    // Under the message box, only where the thread belongs and who sees it.
+    const footer = screen.getByText("Private to you").parentElement!;
+    expect(within(footer).getByText(board.name)).toBeTruthy();
   });
 
   it("shows the thread's codebase and mode, and switches to Project only", async () => {
@@ -298,13 +301,13 @@ describe("Composer: codebase selector", () => {
     });
     const pill = await screen.findByRole("button", { name: "Thread codebase: zeke-desktop" });
     expect(screen.getByText("Thread works in:").parentElement?.textContent).toBe(
-      "Thread works in: Worktree",
+      "Thread works in: Own copy",
     );
     expect(screen.queryByRole("button", { name: /^Thread works in/ })).toBeNull();
 
     await user.click(pill);
     const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
-    expect(within(popover).getByText("Git · Isolated worktree")).toBeTruthy();
+    expect(within(popover).getByText("Git · Own copy")).toBeTruthy();
     expect(within(popover).getByText("Docs, Slides & Sheets · reads project repos")).toBeTruthy();
     await user.click(within(popover).getByRole("button", { name: /Project only \(no codebase\)/ }));
 
@@ -317,9 +320,7 @@ describe("Composer: codebase selector", () => {
         executionMode: "project_only",
       }),
     );
-    expect(
-      await screen.findByRole("button", { name: "Thread codebase: Project only" }),
-    ).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Thread codebase: No repo" })).toBeTruthy();
     expect(screen.queryByText("Thread works in:")).toBeNull();
   });
 
@@ -338,6 +339,9 @@ describe("Composer: codebase selector", () => {
     expect(await screen.findByText(studioWorktreeBoundMessage)).toBeTruthy();
     await user.click(pill);
     expect(screen.queryByRole("dialog", { name: /^Thread codebase/ })).toBeNull();
+    expect(screen.getByTitle("feat/fix-sidebar-scroll-jump").textContent).toBe(
+      "feat/fix-sidebar-scroll-jump",
+    );
 
     await user.click(screen.getByRole("button", { name: `Actions for ${bound.title}` }));
     const move = await screen.findByRole("menuitem", { name: "Move to project" });

@@ -167,7 +167,8 @@ describe.each([
     },
   );
 
-  it.each(["background", "sidebar", "accent", "sidebar-accent"])(
+  // Also the words of work under way in Studio, on the page and on its cards.
+  it.each(["background", "card", "sidebar", "accent", "sidebar-accent"])(
     "keeps how many are here now at 4.5:1 on --%s",
     (surface) => {
       expect(ratio("pill-connected-foreground", surface)).toBeGreaterThanOrEqual(4.5);
@@ -198,6 +199,12 @@ describe.each([
             ];
       expect(contrast(channels(token("foreground")), ground)).toBeGreaterThanOrEqual(4.5);
     }
+  });
+
+  it("keeps the icon of a doc's tile at 4.5:1 on its fill, and the tile apart from a card", () => {
+    expect(ratio("doc-tile-icon", "doc-tile")).toBeGreaterThanOrEqual(4.5);
+    expect(ratio("doc-tile", "card")).toBeGreaterThan(1.05);
+    expect(ratio("doc-tile-edge", "doc-tile")).toBeGreaterThan(1.05);
   });
 
   it("keeps a mention chip's words at 4.5:1 on its own tint", () => {

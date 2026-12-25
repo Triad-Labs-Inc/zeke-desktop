@@ -188,7 +188,119 @@ const makeChatPage = (
   ...overrides,
 });
 
+/** Studio with one open thread, whose task is in this state (`null`: none has run). */
+const mountThread = async (
+  status: StudioRun["status"] | null,
+  options: Parameters<typeof stubZeke>[0] = {},
+) => {
+  const chat1 = makeChat("chat-1", "Daily brief");
+  const run = status === null ? null : makeRun("run-1", "chat-1", status);
+  const zeke = stubZeke({
+    studioSnapshot: {
+      ...emptyStudioSnapshot(scopeA),
+      scopeRevision: 1,
+      chats: [makeSummary(chat1, { activeRunStatus: status })],
+      activeRuns: run === null ? [] : [run],
+    },
+    studioHandlers: {
+      getStudioChatPage: () =>
+        Promise.resolve({
+          ok: true,
+          data: makeChatPage(chat1, 1, {
+            messages: [makeMessage("m-1", "chat-1", "user", "Go", { runId: run?.runId ?? null })],
+            runs: run === null ? [] : [run],
+          }),
+        }),
+      ...options.studioHandlers,
+    },
+  });
+  render(<StudioPage />);
+  act(() => {
+    studioStore.getState().actions.setScope(scopeA);
+    studioStore.getState().actions.setVisible(true);
+  });
+  await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+  await act(async () => {
+    await studioStore.getState().actions.selectChat("chat-1");
+  });
+  await screen.findByText("Go");
+  return zeke;
+};
+
 describe("Studio private chat UI", () => {
+  it.each([
+    ["Send message", null, "running"],
+    ["Queue message", "running", "queued"],
+  ] as const)(
+    "a double-click on %s sends once and never stops the task",
+    async (name, before, after) => {
+      const started = makeRun("run-2", "chat-1", after);
+      const zeke = await mountThread(before, {
+        studioHandlers: {
+          startStudioRun: () =>
+            Promise.resolve({ ok: true, data: { run: started, replayed: false } }),
+        },
+      });
+      const user = userEvent.setup();
+      await user.type(screen.getByRole("textbox", { name: "Message Studio" }), "And then this");
+      const button = screen.getByRole("button", { name });
+      await user.click(button);
+      act(() => {
+        studioStore.getState().actions.applyChangedEvent({
+          accountId: scopeA.accountId,
+          workspaceId: scopeA.workspaceId,
+          stream: "scope",
+          baseRevision: 1,
+          nextRevision: 2,
+          patches: [{ kind: "run_upserted", run: started }],
+        });
+      });
+      const stop = await screen.findByRole("button", { name: "Stop task" });
+
+      // The same element is still where the pointer is, off, with Stop before it.
+      expect(button.isConnected).toBe(true);
+      expect(button.getAttribute("aria-label")).toBe("Queue message");
+      expect(stop.nextElementSibling).toBe(button);
+      await user.click(button);
+      const calls = zeke.studioCalls.map((call) => call.name);
+      expect(calls.filter((call) => call === "startStudioRun")).toHaveLength(1);
+      expect(calls).not.toContain("cancelStudioRun");
+
+      await user.click(stop);
+      expect(zeke.studioCalls.map((call) => call.name)).toContain("cancelStudioRun");
+    },
+  );
+
+  it("focuses the text from the message box's empty space, but not from its controls", async () => {
+    await mountThread(null);
+    const user = userEvent.setup();
+    const box = screen.getByRole("textbox", { name: "Message Studio" });
+    await user.click(box.parentElement!);
+    expect(document.activeElement).toBe(box);
+    await user.click(screen.getByRole("button", { name: "Permissions: Supervised" }));
+    expect(document.activeElement).not.toBe(box);
+  });
+
+  it.each([
+    ["waiting_approval", "Waiting for your approval", false],
+    ["queued", "Queued…", false],
+    ["running", "Thinking…", true],
+  ] as const)(
+    "the scrolled-up pill of a %s task says so, turning only while it works",
+    async (status, words, turns) => {
+      await mountThread(status);
+      const viewport = document.querySelector("[data-studio-scroll-viewport]")!;
+      Object.defineProperty(viewport, "clientHeight", { value: 400 });
+      Object.defineProperty(viewport, "scrollHeight", { value: 2000 });
+      act(() => {
+        viewport.dispatchEvent(new Event("scroll"));
+      });
+      const pill = document.querySelector<HTMLElement>("[data-studio-live-pill]")!;
+      expect(within(pill).getByText(words)).toBeTruthy();
+      expect(pill.querySelector("[data-studio-working-mark]") !== null).toBe(turns);
+    },
+  );
+
   it("supports keyboard send, double-send protection, streaming text deltas without wiping drafts, cancel, approval, and interrupted recovery", async () => {
     const chat1 = makeChat("chat-1", "Daily brief");
     const activeRun = makeRun("run-1", "chat-1", "running");

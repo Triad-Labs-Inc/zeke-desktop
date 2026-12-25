@@ -26,6 +26,7 @@ import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
 import { Button } from "../ui/button.tsx";
@@ -34,17 +35,19 @@ import { modalDialogIsOpen } from "../../lib/modalDialog.ts";
 import {
   StudioActiveBurstCard,
   StudioBurstReceipt,
+  StudioLiveMark,
   StudioPlanCard,
   StudioRunFailure,
   studioBurstSpan,
   studioLiveHeadline,
+  studioLiveTextClass,
   studioRunStartMs,
 } from "./studio-activity-and-plan.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
+import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioRunCodebaseReceipts } from "./studio-codebase-receipt.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
-import { StudioClayScanner } from "./studio-clay-scanner.tsx";
 import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { studioAskStudioShortcut, studioExpandPreviewShortcut } from "./studio-focus-controls.tsx";
@@ -191,7 +194,8 @@ function StudioTurn({
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
               after={last ? caret : null}
-              className="text-reading"
+              surface="chat"
+              className="gap-2.5 text-reading text-foreground/87"
             />
           );
         }
@@ -242,7 +246,7 @@ function StudioTurn({
       ))}
       {run !== undefined ? <StudioRunFailure run={run} /> : null}
       {run?.status === "cancelled" ? (
-        <p className="text-xs text-muted-foreground">Task stopped.</p>
+        <p className="text-detail text-muted-foreground">Task stopped.</p>
       ) : null}
     </>
   );
@@ -404,7 +408,7 @@ function StudioMessageTimeline({
   const latestRun = runs.at(-1);
 
   return (
-    <div className="mx-auto flex w-full max-w-[720px] flex-col gap-4">
+    <div className={cn(studioColumnClass, "flex flex-col gap-4.5")}>
       {messages.map((message) => {
         const run = message.runId !== null ? runsById.get(message.runId) : undefined;
         const handoff = switches.handoffByMessageId.get(message.messageId);
@@ -415,12 +419,12 @@ function StudioMessageTimeline({
           const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
           const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
           return (
-            <div key={message.messageId} className="flex min-w-0 flex-col gap-3">
+            <div key={message.messageId} className="flex min-w-0 flex-col gap-4.5">
               {handoff !== undefined ? (
                 <div
                   role="separator"
                   aria-label={`Switched from ${handoff.fromLabel} to ${handoff.toLabel}`}
-                  className="flex items-center gap-2 text-xs text-muted-foreground"
+                  className="flex items-center gap-3 text-xs text-muted-foreground"
                 >
                   <span className="h-px flex-1 bg-border" />
                   <span className="min-w-0 truncate">
@@ -437,7 +441,7 @@ function StudioMessageTimeline({
                 <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
               ) : null}
               <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-reading text-foreground dark:border-transparent dark:bg-muted">
+                <div className="max-w-[min(520px,90%)] min-w-0 rounded-2xl bg-muted px-4.5 py-3 text-reading text-foreground">
                   {message.content.trim().length > 0 ? (
                     <MarkdownContent
                       text={message.content}
@@ -527,7 +531,7 @@ function StudioMessageTimeline({
         <div
           role="separator"
           aria-label={`Next message will switch from ${switches.pendingHandoff.fromLabel} to ${switches.pendingHandoff.toLabel}`}
-          className="flex items-center gap-2 text-xs text-muted-foreground"
+          className="flex items-center gap-3 text-xs text-muted-foreground"
         >
           <span className="h-px flex-1 bg-border" />
           <span className="min-w-0 truncate">
@@ -671,12 +675,15 @@ function StudioChatViewportInner({
   };
 
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="@container relative flex min-h-0 min-w-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         data-studio-scroll-viewport="true"
         onScroll={updateFollowing}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6"
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pt-6.5 pb-6",
+          studioGutterClass,
+        )}
       >
         {loadingSnapshot && !snapshotLoaded ? (
           <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
@@ -719,8 +726,8 @@ function StudioChatViewportInner({
             data-studio-live-pill=""
             className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-popover py-1 pr-1 pl-3 text-xs shadow-xs"
           >
-            <StudioClayScanner size="sm" />
-            <span className="min-w-0 truncate text-foreground/90">
+            <StudioLiveMark status={liveRun.status} />
+            <span className={cn("min-w-0 truncate", studioLiveTextClass(liveRun.status))}>
               {studioLiveHeadline(
                 liveRun.status,
                 liveRunActivities,
@@ -736,7 +743,7 @@ function StudioChatViewportInner({
             />
             <Button
               type="button"
-              variant="secondary"
+              variant="outline"
               size="sm"
               onClick={jumpToLatest}
               className="shrink-0 gap-1 rounded-full"
@@ -750,10 +757,10 @@ function StudioChatViewportInner({
         <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center">
           <Button
             type="button"
-            variant="secondary"
+            variant="outline"
             size="sm"
             onClick={jumpToLatest}
-            className="pointer-events-auto rounded-full border border-border shadow-xs"
+            className="pointer-events-auto rounded-full shadow-xs"
           >
             <ArrowDownIcon aria-hidden="true" className="size-3.5" />
             Jump to latest
@@ -886,7 +893,7 @@ const StudioProviderSetupSlot = memo(function StudioProviderSetupSlot() {
     return null;
   }
   return (
-    <div className="shrink-0 px-4 pb-3 sm:px-6">
+    <div className={cn("shrink-0 overflow-hidden pb-3", studioGutterClass)}>
       <StudioProviderSetupCard
         provider={selectedProvider}
         capability={cap}
@@ -1075,7 +1082,7 @@ export function StudioPage({
           ) : homeProjectId !== null ? (
             <StudioProjectHome projectId={homeProjectId} />
           ) : (
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <StudioChatViewport coveredBySettings={coveredBySettings} />
 
               <StudioProviderSetupSlot />

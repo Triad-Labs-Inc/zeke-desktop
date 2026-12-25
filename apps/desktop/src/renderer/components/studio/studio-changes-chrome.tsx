@@ -9,7 +9,14 @@ import {
   selectGitBackedChatId,
 } from "../../lib/studioGitReview.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
+import { studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
+import {
+  studioColumnClass,
+  studioGutterClass,
+  studioQuietTriggerClass,
+} from "./studio-chat-layout.ts";
 import { StudioDiffCounts } from "./studio-diff-pane.tsx";
 
 /**
@@ -114,12 +121,18 @@ export function StudioChangesSummaryBar() {
     return null;
   }
   return (
-    <div className="shrink-0 px-4 pb-2 sm:px-6">
+    <div className={cn("shrink-0 overflow-hidden pb-2", studioGutterClass)}>
       <div
         data-studio-changes-bar=""
-        className="mx-auto flex max-w-3xl items-center gap-3 rounded-md border border-border bg-card px-3 py-1.5 text-detail"
+        className={cn(
+          studioCardClass,
+          studioColumnClass,
+          "flex items-center gap-2.5 py-2 pr-2.5 pl-4 text-detail",
+        )}
       >
-        <span className="text-foreground">{changedFilesLabel(summary)}</span>
+        <span className="min-w-0 truncate font-medium text-foreground">
+          {changedFilesLabel(summary)}
+        </span>
         <StudioDiffCounts
           additions={summary.totalAdditions}
           deletions={summary.totalDeletions}
@@ -128,7 +141,10 @@ export function StudioChangesSummaryBar() {
         <button
           type="button"
           onClick={() => (showing ? actions.closeDiffPane() : actions.openDiffPane(chatId))}
-          className="ml-auto rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className={cn(
+            studioQuietTriggerClass,
+            "ml-auto min-h-6 shrink-0 text-muted-foreground hover:text-foreground",
+          )}
         >
           {showing ? "Showing →" : "Review diff →"}
         </button>
@@ -231,7 +247,10 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         role="group"
         aria-label="Confirm undo turn"
         data-studio-undo-turn="confirm"
-        className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-detail"
+        className={cn(
+          studioStrongCardClass,
+          "flex flex-wrap items-center gap-3 px-4 py-3 text-detail",
+        )}
       >
         <span className="text-foreground">
           {count === 1 ? "1 file changed" : `${count} files changed`} after this turn. Undoing puts
@@ -262,7 +281,7 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         size="sm"
         disabled={phase.kind === "working" || working}
         onClick={() => void undo(false)}
-        className="text-muted-foreground hover:text-foreground"
+        className="-ml-2.5 text-muted-foreground hover:text-foreground"
       >
         <RotateCcwIcon aria-hidden="true" />
         {phase.kind === "working" ? "Undoing…" : "Undo turn"}

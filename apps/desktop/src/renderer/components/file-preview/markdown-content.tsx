@@ -99,12 +99,16 @@ const trimBareUrlCandidate = (raw: string): string => {
   return raw.slice(0, end);
 };
 
-export type MarkdownSurface = "default" | "muted";
+/**
+ * What the text sits on: `default` is a file's own page, `chat` is Studio's
+ * answer on the bare page, and `muted` is a message's filled bubble.
+ */
+export type MarkdownSurface = "default" | "chat" | "muted";
 
 const inlineCodeClassFor = (surface: MarkdownSurface): string =>
-  surface === "muted"
-    ? "rounded border border-border/70 bg-background/75 px-1.5 py-0.5 font-mono text-detail text-foreground"
-    : "rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-detail text-foreground";
+  surface === "default"
+    ? "rounded border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-detail text-foreground"
+    : "font-mono text-detail text-foreground";
 
 export interface MarkdownLocalLinkResolution {
   readonly label?: string;
@@ -1012,13 +1016,21 @@ const renderParagraphLines = (
     </Fragment>
   ));
 
+/** The box of a code block or a table. */
+const blockBoxClass: Readonly<Record<MarkdownSurface, string>> = {
+  default: "rounded-lg border border-border bg-muted/40",
+  chat: "rounded-xl border border-border bg-card",
+  muted: "rounded-lg border border-border bg-background/80",
+};
+
 const codeBlockClassFor = (surface: MarkdownSurface): string =>
-  surface === "muted"
-    ? "overflow-x-auto rounded-lg border border-border bg-background/80 p-3 font-mono text-xs/5 whitespace-pre text-foreground"
-    : "overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs/5 whitespace-pre text-foreground";
+  cn(
+    blockBoxClass[surface],
+    "overflow-x-auto p-3 font-mono text-xs/5 whitespace-pre text-foreground",
+  );
 
 const codeCopyButtonClass =
-  "h-[22px] rounded-sm border border-border bg-background px-2 font-sans text-xs font-medium text-muted-foreground select-none hover:border-border-strong hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none";
+  "h-6 rounded-sm border border-input bg-quiet-button px-2 font-sans text-xs font-medium text-muted-foreground select-none hover:bg-quiet-button-hover hover:text-foreground focus-visible:border-ring focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none";
 
 function CopyableMarkdownCodeBlock({
   code,
@@ -1033,13 +1045,13 @@ function CopyableMarkdownCodeBlock({
   const copied = result === "copied";
   if (language !== null) {
     return (
-      <div
-        className={cn(
-          "min-w-0 overflow-hidden rounded-lg border border-border",
-          surface === "muted" ? "bg-background/80" : "bg-muted/40",
-        )}
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/40 px-3 py-1.5">
+      <div className={cn("min-w-0 overflow-hidden", blockBoxClass[surface])}>
+        <div
+          className={cn(
+            "flex items-center justify-between gap-2 border-b border-border/70 px-3 py-1.5",
+            surface === "chat" ? "bg-card-fill" : "bg-muted/40",
+          )}
+        >
           <span className="truncate font-mono text-xs text-muted-foreground select-none">
             {language}
           </span>
@@ -1088,35 +1100,45 @@ const renderMarkdownHeading = (
   switch (level) {
     case 1:
       return (
-        <h2 key={key} className="mt-2 text-xl font-semibold">
+        <h2
+          key={key}
+          className="mt-2 text-xl font-semibold tracking-tight text-foreground first:mt-0"
+        >
           {content}
           {trailing}
         </h2>
       );
     case 2:
       return (
-        <h3 key={key} className="mt-2 text-lg font-semibold">
+        <h3
+          key={key}
+          className={cn(
+            "mt-2 font-semibold tracking-tight text-foreground first:mt-0",
+            // An agent opens a section with `##` far more often than `#`.
+            inlineOptions?.surface === "chat" ? "text-xl" : "text-lg",
+          )}
+        >
           {content}
           {trailing}
         </h3>
       );
     case 3:
       return (
-        <h4 key={key} className="mt-1 text-base font-semibold">
+        <h4 key={key} className="mt-1 text-base font-semibold text-foreground first:mt-0">
           {content}
           {trailing}
         </h4>
       );
     case 4:
       return (
-        <h5 key={key} className="mt-1 text-reading font-semibold">
+        <h5 key={key} className="mt-1 text-reading font-semibold text-foreground first:mt-0">
           {content}
           {trailing}
         </h5>
       );
     default:
       return (
-        <h6 key={key} className="mt-1 text-reading font-semibold text-muted-foreground">
+        <h6 key={key} className="mt-1 text-reading font-semibold text-muted-foreground first:mt-0">
           {content}
           {trailing}
         </h6>
@@ -1213,7 +1235,10 @@ export const MarkdownContent = memo(function MarkdownContent({
           return (
             <blockquote
               key={idx}
-              className="rounded-md border border-border bg-muted/30 px-3.5 py-2 whitespace-pre-wrap text-muted-foreground italic"
+              className={cn(
+                blockBoxClass[surface],
+                "px-3.5 py-2 whitespace-pre-wrap text-muted-foreground italic",
+              )}
             >
               {renderParagraphLines(block.lines, inlineOptions)}
               {trailing}
@@ -1225,13 +1250,19 @@ export const MarkdownContent = memo(function MarkdownContent({
             <div
               key={idx}
               className={cn(
-                "min-w-0 overflow-x-auto rounded-lg border border-border",
-                surface === "muted" ? "bg-background/70" : "bg-background",
+                blockBoxClass[surface],
+                "min-w-0 overflow-x-auto",
+                surface === "default" && "bg-background",
               )}
             >
               <table className="w-full border-collapse text-detail">
                 <thead>
-                  <tr className="border-b border-border bg-muted/40">
+                  <tr
+                    className={cn(
+                      "border-b border-border",
+                      surface === "chat" ? "bg-card-fill" : "bg-muted/40",
+                    )}
+                  >
                     {block.headers.map((header, colIdx) => (
                       <th
                         key={colIdx}

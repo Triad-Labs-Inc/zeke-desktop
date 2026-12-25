@@ -58,13 +58,13 @@ export const studioFileKindLabel: Readonly<Record<StudioFileDisplayKind, string>
 
 const tileTint: Readonly<Record<StudioFileDisplayKind, string>> = {
   slides: "bg-clay/15 text-clay",
-  sheets: "bg-muted text-foreground/80",
-  doc: "bg-muted text-foreground/80",
+  sheets: "bg-card-fill text-foreground/80",
+  doc: "border border-doc-tile-edge bg-doc-tile text-doc-tile-icon",
   whiteboard: "bg-kind-whiteboard-tile",
-  pdf: "bg-muted text-foreground/80",
-  image: "bg-muted text-foreground/80",
-  code: "bg-muted text-foreground/80",
-  file: "bg-muted text-muted-foreground",
+  pdf: "bg-card-fill text-foreground/80",
+  image: "bg-card-fill text-foreground/80",
+  code: "bg-card-fill text-foreground/80",
+  file: "bg-card-fill text-muted-foreground",
 };
 
 const KindIcon = ({ kind, className }: { kind: StudioFileDisplayKind; className: string }) => {
@@ -93,7 +93,8 @@ export function StudioFileKindTile({
   size = "md",
 }: {
   readonly kind: StudioFileDisplayKind;
-  readonly size?: "sm" | "md";
+  /** `lg` is a card's in the conversation; `md` and `sm` are a list's. */
+  readonly size?: "sm" | "md" | "lg";
 }) {
   return (
     <span
@@ -101,11 +102,18 @@ export function StudioFileKindTile({
       data-file-kind={kind}
       className={cn(
         "flex shrink-0 items-center justify-center",
-        size === "sm" ? "size-6 rounded-md" : "size-8 rounded-lg",
+        size === "sm"
+          ? "size-6 rounded-md"
+          : size === "md"
+            ? "size-8 rounded-lg"
+            : "size-10 rounded-lg",
         tileTint[kind],
       )}
     >
-      <KindIcon kind={kind} className={size === "sm" ? "size-3.5" : "size-4"} />
+      <KindIcon
+        kind={kind}
+        className={size === "sm" ? "size-3.5" : size === "md" ? "size-4" : "size-5"}
+      />
     </span>
   );
 }

@@ -44,6 +44,7 @@ import { SearchInput } from "../ui/search-input.tsx";
 import { useShortcut, useShortcutHint } from "../ui/shortcuts.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip.tsx";
+import { studioQuietTriggerClass } from "./studio-chat-layout.ts";
 import { StudioProviderIcon, StudioProviderStatusDot } from "./studio-provider-icons.tsx";
 
 type PickerTab = "favorites" | StudioProvider;
@@ -695,25 +696,32 @@ export function StudioModelPicker({
             disabled={disabled}
             aria-keyshortcuts={shortcutHint.ariaKeyshortcuts}
             data-fast-mode={fastModeActive ? "true" : "false"}
-            className={cn(
-              "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-input bg-quiet-button px-2.5 text-detail font-medium text-foreground transition-colors",
-              "hover:bg-muted dark:hover:bg-quiet-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-              "disabled:pointer-events-none disabled:opacity-50",
-            )}
+            className={cn(studioQuietTriggerClass, "h-7 text-detail font-medium text-foreground")}
           />
         }
       >
         <StudioProviderIcon provider={target.provider} className="size-3.5 shrink-0" />
-        <span className="max-w-[180px] truncate">{currentModelLabel}</span>
+        <span className="max-w-[220px] min-w-0 truncate">{currentModelLabel}</span>
+        {/* The spaces are for the button's name; between flex items they draw nothing. */}
         {activeThinkingLabel !== null ? (
-          <span className="shrink-0 text-muted-foreground">· {activeThinkingLabel}</span>
+          <>
+            {" "}
+            <span className="shrink-0 font-normal text-muted-foreground @max-sm:sr-only">
+              {activeThinkingLabel}
+            </span>
+          </>
         ) : null}
-        {fastModeActive ? <span className="shrink-0 text-muted-foreground">· Fast</span> : null}
+        {fastModeActive ? (
+          <>
+            {" "}
+            <span className="shrink-0 font-normal text-muted-foreground @max-sm:sr-only">Fast</span>
+          </>
+        ) : null}
         <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
       </PopoverTrigger>
 
       <PopoverContent
-        align="start"
+        align="end"
         side="top"
         collisionPadding={8}
         aria-label="Choose model"
