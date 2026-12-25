@@ -21,6 +21,7 @@ type CodebaseActionKeys =
   | "pickCodebaseFolder"
   | "attachProjectCodebase"
   | "updateProjectCodebase"
+  | "findPrivateFiles"
   | "moveCodebaseToProject"
   | "detachProjectCodebase"
   | "inspectCodebaseRemoval"
@@ -178,6 +179,7 @@ export const createStudioCodebaseActions = (
               rootPath: input.rootPath,
               setupCommand: input.setupCommand,
               setupApproved: input.setupApproved,
+              ...(input.privateFiles !== undefined ? { privateFiles: input.privateFiles } : {}),
               trustConfirmed: true,
               expectedScope: scope,
             }),
@@ -192,6 +194,11 @@ export const createStudioCodebaseActions = (
             api.updateStudioProjectCodebase({ codebaseId, ...patch, expectedScope: scope }),
           (codebase) =>
             set((prev) => ({ codebases: upsertStudioCodebase(prev.codebases, codebase) })),
+        ),
+
+      findPrivateFiles: (where) =>
+        call("Could not look for private files.", (api, scope) =>
+          api.findStudioPrivateFiles({ ...where, expectedScope: scope }),
         ),
 
       moveCodebaseToProject: (codebaseId, projectId) =>

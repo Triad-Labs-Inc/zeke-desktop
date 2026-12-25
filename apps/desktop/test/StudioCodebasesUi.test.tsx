@@ -199,10 +199,12 @@ describe("Project Home: codebases and folders", () => {
     expect(within(drawer).queryByRole("radio")).toBeNull();
     expect(within(drawer).queryByText(/Main folder/)).toBeNull();
     expect(within(drawer).getByText(/Each new thread works in its own copy/)).toBeTruthy();
-    expect(within(drawer).getByText("Trust & safety boundary")).toBeTruthy();
+    expect(within(drawer).getByRole("region", { name: "What you’re allowing" })).toBeTruthy();
+    // Nothing private in that folder, so nothing is asked.
+    expect(within(drawer).queryByText(/private files/i)).toBeNull();
 
     await user.type(
-      within(drawer).getByRole("textbox", { name: "Worktree setup command" }),
+      within(drawer).getByRole("textbox", { name: "Setup command" }),
       "pnpm install --frozen-lockfile",
     );
     await user.click(within(drawer).getByRole("button", { name: "Trust & attach" }));
@@ -250,7 +252,7 @@ describe("Project Home: codebases and folders", () => {
     const drawer = await screen.findByRole("dialog", { name: "Attach codebase" });
     // A plain folder has no worktrees or setup command.
     expect(within(drawer).queryByText(/Each new thread works/)).toBeNull();
-    expect(within(drawer).queryByRole("textbox", { name: "Worktree setup command" })).toBeNull();
+    expect(within(drawer).queryByRole("textbox", { name: "Setup command" })).toBeNull();
     await user.click(within(drawer).getByRole("button", { name: "Trust & attach" }));
     expect((await within(drawer).findByRole("alert")).textContent).toBe(
       "That folder is already attached to this project.",
@@ -264,8 +266,7 @@ describe("Project Home: codebases and folders", () => {
     await user.click(within(section).getByRole("button", { name: "Configure" }));
     const drawer = await screen.findByRole("dialog", { name: "zeke-desktop" });
     expect(
-      within(drawer).getByRole<HTMLInputElement>("textbox", { name: "Worktree setup command" })
-        .value,
+      within(drawer).getByRole<HTMLInputElement>("textbox", { name: "Setup command" }).value,
     ).toBe("pnpm install --frozen-lockfile");
     await user.click(within(drawer).getByRole("button", { name: "Detach" }));
     await waitFor(() =>

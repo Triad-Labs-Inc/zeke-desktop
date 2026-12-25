@@ -16,6 +16,8 @@ import {
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
+import type { StudioCommitResult } from "../../../studioIpc.ts";
+import { listStudioPrivateFileNames } from "@zeke/shared/studioPrivateFiles";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -72,6 +74,20 @@ const checkWords: Readonly<Record<StudioPrCheck["status"], string>> = {
   failed: "failed",
   pending: "running",
   skipped: "skipped",
+};
+
+/** What a commit did with the private files Zeke had copied into the worktree. */
+const privateFilesNotice = ({
+  leftOut,
+  addedByHook,
+}: Pick<StudioCommitResult, "leftOut" | "addedByHook">): string | null => {
+  if (addedByHook.length > 0) {
+    const it = addedByHook.length === 1 ? "it" : "them";
+    return `This commit holds ${listStudioPrivateFileNames(addedByHook, 5)}, private and copied here by Zeke, because one of the repo's Git hooks added ${it}. Zeke won't push the commit until you take ${it} out.`;
+  }
+  return leftOut.length > 0
+    ? `Committed without ${listStudioPrivateFileNames(leftOut, 5)}. Private files Zeke copied into this worktree stay out of commits.`
+    : null;
 };
 
 const prStateLabel = (pr: StudioChatPullRequest): string =>
@@ -421,6 +437,9 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ readonly chatId: string; readonly text: string } | null>(
+    null,
+  );
   const [message, setMessage] = useState("");
   const readSeqRef = useRef(0);
 
@@ -510,6 +529,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
     (work: () => Promise<string | null>) => {
       setBusy(true);
       setError(null);
+      setNotice(null);
       void work()
         .then((failure) => {
           setError(failure);
@@ -575,6 +595,14 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             {error}
           </p>
         ) : null}
+        {notice?.chatId === chatId ? (
+          <p
+            role="status"
+            className="border-b border-border bg-muted/40 px-4 py-2 text-detail wrap-anywhere text-foreground"
+          >
+            {notice.text}
+          </p>
+        ) : null}
 
         {status === undefined ? (
           <div className="flex items-center justify-center p-8 text-detail text-muted-foreground">
@@ -607,6 +635,10 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                       const committed = await actions.commitChatChanges(chatId, text);
                       if (committed.ok) {
                         setMessage("");
+                        const told = privateFilesNotice(committed.data);
+                        if (told !== null) {
+                          setNotice({ chatId, text: told });
+                        }
                         return null;
                       }
                       return committed.message;

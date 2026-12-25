@@ -15,6 +15,7 @@ import type {
   StudioPermissionMode,
   StudioPickedCodebaseFolder,
   StudioProject,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
   StudioProvider,
   StudioReasoningEffort,
@@ -29,6 +30,7 @@ import type {
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
+import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import { sameStudioScope } from "@zeke/shared/studioState";
 import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import type {
@@ -487,14 +489,20 @@ export interface StudioStoreActions {
     readonly rootPath: string;
     readonly setupCommand: string | null;
     readonly setupApproved: boolean;
+    readonly privateFiles?: StudioPrivateFilesChoice;
   }) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
   readonly updateProjectCodebase: (
     codebaseId: string,
     patch: {
       readonly setupCommand?: string | null;
       readonly setupApproved?: boolean;
+      readonly privateFiles?: StudioPrivateFilesChoice;
     },
   ) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
+  /** The private files new worktrees of a just-picked folder or an attached codebase could get. */
+  readonly findPrivateFiles: (
+    where: { readonly rootPath: string } | { readonly codebaseId: string },
+  ) => Promise<StudioCodebaseResult<StudioPrivateFilesFound>>;
   readonly moveCodebaseToProject: (
     codebaseId: string,
     projectId: string | null,
