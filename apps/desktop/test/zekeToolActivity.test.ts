@@ -228,6 +228,11 @@ const readStep = (step: string, status: StudioActivityItem["status"]): StudioAct
 });
 const readCall = (thread: string) => ({ name: "zeke_read_thread", input: { thread } });
 
+const startStep = (status: "running" | "completed"): StudioActivityItem => ({
+  ...readStep("call", status),
+  title: "zeke_start_thread",
+});
+
 describe("a call to a Zeke tool in the conversation", () => {
   it.each(harnesses)("reads plainly from %s", (_name, harness) => {
     const read = stepsOf(harness, "zeke_read_thread", { thread: id }, pricing);
@@ -367,6 +372,26 @@ describe("a call to a Zeke tool in the conversation", () => {
       detail: null,
     });
   });
+
+  it.each(["told of as it began", "told of only once it was done"])(
+    "takes no refusal of a sub-agent's like call for a step's own answer, one %s",
+    (how) => {
+      const activities = makeZekeToolActivities("own");
+      const call = { name: "zeke_start_thread", input: { title: "Landing page" } };
+      // The sub-agent's, which no step is ever told of.
+      const refusal = { ok: false, error: "limit_exceeded", message: "Too many" } as const;
+      activities.answered("zeke_start_thread", call.input, refusal, 0);
+      if (how === "told of as it began") activities.describe(startStep("running"), call);
+      const data = { threadId: "new", title: "Landing page" };
+      activities.answered("zeke_start_thread", call.input, { ok: true, data }, 0);
+      expect(activities.describe(startStep("completed"), call)).toMatchObject({
+        status: "completed",
+        title: "Started “Landing page”",
+        detail: null,
+        startedThread: { chatId: "new", title: "Landing page" },
+      });
+    },
+  );
 
   it("says a refused call failed, also when the harness calls it done", () => {
     const activities = makeZekeToolActivities("own");
