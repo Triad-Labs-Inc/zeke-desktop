@@ -150,17 +150,29 @@ export const listIndexEntries = (
   env?: Readonly<Record<string, string>>,
 ) => listEntries(git, folder, ["ls-files", "--stage", "-z"], env);
 
-/** Parses `--raw -z --no-renames --no-abbrev`; a merge's entry has one more colon per parent. */
-export const parseRawEntries = (output: string): ReadonlyArray<GitFileEntry> => {
+interface RawEntry extends GitFileEntry {
+  /** The commit that adds or changes the file; `""` for what is only staged. */
+  readonly commit: string;
+}
+
+/**
+ * Parses `--raw -z --no-renames --no-abbrev`, each commit's entries after its ID (`%H`); a merge's
+ * entry has one more colon per parent.
+ */
+const parseRawEntries = (output: string): ReadonlyArray<RawEntry> => {
   const fields = output.split("\0");
-  const entries: Array<GitFileEntry> = [];
+  const entries: Array<RawEntry> = [];
+  let commit = "";
   for (let index = 0; index + 1 < fields.length; index += 1) {
-    const meta = /^(:+)(.*)$/u.exec(fields[index]!.trimStart());
-    if (meta !== null) {
+    const field = fields[index]!.trimStart();
+    const meta = /^(:+)(.*)$/u.exec(field);
+    if (meta === null) {
+      commit = field;
+    } else {
       // N parents' modes and the new one, N parents' IDs and the new one, the status.
       const blobId = meta[2]!.split(" ").at(-2);
       index += 1;
-      entries.push({ name: fields[index]!, blobId: blobId ?? "" });
+      entries.push({ name: fields[index]!, blobId: blobId ?? "", commit });
     }
   }
   return entries;
@@ -387,7 +399,8 @@ export const listStagedEntries = (
 
 /**
  * What the commits `range` names add or change, also in a merge's own edits. A
- * commit that takes a file out again names nothing. `null` when Git can't say.
+ * commit that takes a file out again names nothing. `null` when Git can't say, also
+ * where a shallow clone's history ends: a push or a PR has what comes before it.
  */
 export const listCommittedEntries = (
   git: string,
@@ -395,7 +408,7 @@ export const listCommittedEntries = (
   range: ReadonlyArray<string>,
   /** More revisions, one a line, for more than a command line holds. */
   input?: string,
-): Effect.Effect<ReadonlyArray<GitFileEntry> | null> =>
+): Effect.Effect<ReadonlyArray<RawEntry> | null> =>
   runStudioGitCommand(
     git,
     [
@@ -405,7 +418,7 @@ export const listCommittedEntries = (
       "log.showRoot=true",
       "log",
       "-z",
-      "--format=",
+      "--format=%H",
       "--raw",
       "--no-abbrev",
       "--no-renames",
@@ -419,6 +432,7 @@ export const listCommittedEntries = (
       timeoutMillis: 2 * gitTimeoutMillis,
       maxStdoutBytes: maxPathListBytes,
       readOnly: true,
+      env: { GIT_SHALLOW_FILE: "" },
       ...(input !== undefined ? { input } : {}),
     },
   ).pipe(
@@ -440,6 +454,8 @@ export const resolveCommits = (
         timeoutMillis: gitTimeoutMillis,
         maxStdoutBytes: maxPathListBytes,
         readOnly: true,
+        // A partial clone would ask its remote for each one it lacks, one connection at a time.
+        env: { GIT_NO_LAZY_FETCH: "1" },
         input: revisions.map((revision) => `${revision}^{commit}\n`).join(""),
       }).pipe(
         Effect.map((result) =>
@@ -468,17 +484,25 @@ interface PrivateCopiesInCommitsArgs {
   readonly othersBranches?: ReadonlyArray<string>;
 }
 
-/**
- * Copies held by the commits that would be sent: any file with a copy's content, and any at a
- * copy's place or with its name that isn't the repo's own. `null` when Git can't say.
- */
+/** Files in commits that are copies, or look like it. */
+export interface CopiesInCommits {
+  /** With a copy's very content, which nothing but the destination's own history excuses. */
+  readonly byContent: ReadonlyArray<string>;
+  /** At a copy's place or with its name, unless the repo's own history has them. */
+  readonly byName: ReadonlyArray<string>;
+  /** The commits that hold those. */
+  readonly nameCommits: ReadonlyArray<string>;
+}
+
+/** Copies held by the commits that would be sent; `null` when Git can't say. */
 export const privateCopiesInCommits = (
   args: PrivateCopiesInCommitsArgs,
-): Effect.Effect<ReadonlyArray<string> | null> =>
+): Effect.Effect<CopiesInCommits | null> =>
   Effect.gen(function* () {
     const { git, folder, copies } = args;
+    const none = { byContent: [], byName: [], nameCommits: [] };
     if (copies.files.length === 0) {
-      return [];
+      return none;
     }
     const tips = yield* resolveCommits(git, folder, args.tips);
     // One the worktree started from may be gone, after a force push and a clean-up.
@@ -512,34 +536,37 @@ export const privateCopiesInCommits = (
       return null;
     }
     const matcher = copyMatcher(folder, copies);
-    const held = new Set(
+    if (!sent.some(matcher.isCopy)) {
+      return none;
+    }
+    const byContent = new Set(
       sent.filter((entry) => matcher.blobIds.has(entry.blobId)).map((entry) => entry.name),
     );
-    if (sent.some(matcher.isCopy)) {
-      const own = yield* listSent([...start, ...atDestination, ...published, ...others]);
-      if (own === null) {
-        return null;
-      }
-      // A file of the repo that this branch went on to edit. One it never merged is no excuse.
-      const repoNames = new Set<string>();
-      const shared = yield* Effect.forEach(
-        tips.flatMap((tip) => published.map((ref) => [tip, ref] as const)),
-        ([tip, ref]) =>
-          readGit(git, folder, ["merge-base", tip, ref]).pipe(Effect.map(firstOutputLine)),
-      );
-      for (const commit of new Set([...start, ...shared.filter((id) => id !== "")])) {
-        for (const entry of (yield* listTreeEntries(git, folder, commit)) ?? []) {
-          repoNames.add(entry.name);
-        }
-      }
-      const isRepoFile = makeSameFileTest(folder, repoNames);
-      for (const entry of own) {
-        if (matcher.isCopy(entry) && !isRepoFile(entry.name)) {
-          held.add(entry.name);
-        }
+    const own = yield* listSent([...start, ...atDestination, ...published, ...others]);
+    if (own === null) {
+      return null;
+    }
+    // A file of the repo that this branch went on to edit. One it never merged is no excuse.
+    const repoNames = new Set<string>();
+    const shared = yield* Effect.forEach(
+      tips.flatMap((tip) => published.map((ref) => [tip, ref] as const)),
+      ([tip, ref]) =>
+        readGit(git, folder, ["merge-base", tip, ref]).pipe(Effect.map(firstOutputLine)),
+    );
+    for (const commit of new Set([...start, ...shared.filter((id) => id !== "")])) {
+      for (const entry of (yield* listTreeEntries(git, folder, commit)) ?? []) {
+        repoNames.add(entry.name);
       }
     }
-    return [...held];
+    const isRepoFile = makeSameFileTest(folder, repoNames);
+    const named = own.filter(
+      (entry) => matcher.isCopy(entry) && !byContent.has(entry.name) && !isRepoFile(entry.name),
+    );
+    return {
+      byContent: [...byContent],
+      byName: [...new Set(named.map((entry) => entry.name))],
+      nameCommits: [...new Set(named.map((entry) => entry.commit))],
+    };
   });
 
 /** `.env`, or `.env and certs/key.pem`, for a sentence. */

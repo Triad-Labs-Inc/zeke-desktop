@@ -104,14 +104,14 @@ const branchesOf = (bare: string) =>
   git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n");
 
 /** Gives a remote its real address, though Git still finds the bare repository beside `repo`. */
-const addressOnGitHub = (repo: string, remote: string, address = "git@github.com:example/repo") => {
+const addressOnGitHub = (repo: string, remote: string, address: string) => {
   const place = git(repo, "remote", "get-url", remote);
   git(repo, "config", `url.${place}.insteadOf`, address);
   git(repo, "remote", "set-url", remote, address);
 };
 
 /** A stand-in `gh`: answers from files in its folder and records what it was asked. */
-const makeFakeGh = () => {
+const makeFakeGh = (repository = "example/repo") => {
   const dir = realpathSync.native(makeTempDir("zeke-fake-gh-"));
   const script = path.join(dir, "gh");
   writeFileSync(
@@ -129,15 +129,15 @@ case "$1 $2" in
   "pr create")
     for a in "$@"; do printf '%s\\n' "$a"; done > "$dir/create-args"
     cat > "$dir/create-body"
-    echo "https://github.com/example/repo/pull/7"; exit 0;;
+    echo "https://github.com/${repository}/pull/7"; exit 0;;
   "pr merge")
     for a in "$@"; do printf '%s\\n' "$a"; done > "$dir/merge-args"; exit 0;;
 esac
 case "$1 $2" in
   "repo view")
     if [ -f "$dir/api-fail" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
-    echo '{"url":"https://github.com/example/repo"}'; exit 0;;
-  "api repos/example/repo/git/ref/heads/"*)
+    echo '{"url":"https://github.com/${repository}"}'; exit 0;;
+  "api repos/${repository}/git/ref/heads/"*)
     [ "$3" = "--hostname=github.com" ] || exit 1
     branch="\${2#*/git/ref/heads/}"
     if [ -f "$dir/api-fail" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
@@ -174,11 +174,25 @@ exit 1
 const failureOf = <A>(exit: Exit.Exit<A, StudioGitError>): StudioGitError | null =>
   Option.getOrNull(Exit.findErrorOption(exit));
 
-const samplePr = (headSha: string, headRefName = "feat/scroll") => ({
+/** Every one of `sends` is refused over the `.env` it holds. */
+const refusedAll = (sends: ReadonlyArray<Effect.Effect<unknown, StudioGitError>>) =>
+  Effect.forEach(sends, (send) =>
+    Effect.exit(send).pipe(
+      Effect.map((exit) =>
+        assert.include(failureOf(exit)?.message ?? "", "hold .env, a private file"),
+      ),
+    ),
+  );
+
+const samplePr = (
+  headSha: string,
+  headRefName = "feat/scroll",
+  url = "https://github.com/example/repo/pull/7",
+) => ({
   number: 7,
   headRefName,
   title: "Fix the scroll jump",
-  url: "https://github.com/example/repo/pull/7",
+  url,
   state: "OPEN",
   isDraft: false,
   headRefOid: headSha,
@@ -233,8 +247,9 @@ const samplePr = (headSha: string, headRefName = "feat/scroll") => ({
 const makePr = () => {
   const made = makeFork();
   const { repo, fork, start } = made;
-  const fake = makeFakeGh();
+  const fake = makeFakeGh("team/app");
   fake.setGitHub(fork);
+  const page = "https://github.com/team/app/pull/7";
   const copies = secretCopies(repo, start);
   git(repo, "checkout", "--quiet", "-b", "feat/pr", start);
   const args = { git: gitBinary!, gh: fake.gh, folder: repo, defaultBranch: "main" };
@@ -249,7 +264,7 @@ const makePr = () => {
   /** What GitHub does when the branch gets a new commit, whoever pushed it. */
   const publish = (headSha: string, baseRefOid = start) => {
     git(fork, "update-ref", "refs/pull/7/head", headSha);
-    fake.setPr({ ...samplePr(headSha, "feat/pr"), baseRefName: "main", baseRefOid });
+    fake.setPr({ ...samplePr(headSha, "feat/pr", page), baseRefName: "main", baseRefOid });
   };
   const merge = (headSha: string) =>
     mergeStudioPr({
@@ -271,7 +286,7 @@ const makePr = () => {
     git(teammate, "commit", "--quiet", "-m", message);
     return git(teammate, "rev-parse", "HEAD");
   };
-  return { ...made, fake, copies, open, publish, merge, teammate, commitAsTeammate };
+  return { ...made, fake, page, copies, open, publish, merge, teammate, commitAsTeammate };
 };
 
 describe("studioPullRequests: parsing gh output", () => {
@@ -669,6 +684,9 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
         "https://github.com/example/repo.git",
         "ssh://git@ssh.github.com:443/example/repo",
         "git@github.com:Example/Repo.git",
+        // A host of the person's own SSH settings.
+        "git@github-work:example/repo.git",
+        "ssh://git@github-work/example/repo",
       ]) {
         addressOnGitHub(repo, "origin", address);
         assert.strictEqual((yield* openPr).number, 7);
@@ -732,6 +750,12 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
       git(repo, "push", "--quiet", "upstream", "feat/leak-0:main");
       git(repo, "checkout", "--quiet", "feat/leak-0");
       assert.strictEqual(failureOf(yield* Effect.exit(pushOf(repo, copies)))?.code, "push_failed");
+      // Asked about an edited copy, it speaks for that one and not for the other beside it.
+      git(repo, "checkout", "--quiet", "-b", "feat/both", start);
+      commit({ ".env": "TOKEN=edited\n", "config/settings.txt": secret }, "Oops");
+      git(repo, "push", "--quiet", "--force", "upstream", "feat/both:main");
+      const both = failureOf(yield* Effect.exit(pushOf(repo, copies)));
+      assert.include(both?.message ?? "", "hold config/settings.txt, a private file");
       assert.deepStrictEqual(branchesOf(fork), ["main"]);
     }),
   );
@@ -824,7 +848,7 @@ exec '${gitBinary!}' "$@"
 
   it.effect("merges by the PR's own head, whatever mirrors the branch is pushed to have", () =>
     Effect.gen(function* () {
-      const { repo, upstream, start, commit, fake, publish, merge, open } = makePr();
+      const { repo, upstream, start, commit, fake, page, publish, merge, open } = makePr();
       // Another branch of that name, on a mirror and here in the refs of one, holds the copy.
       commit({ ".env": secret }, "Oops");
       git(repo, "push", "--quiet", "upstream", "feat/pr");
@@ -842,7 +866,10 @@ exec '${gitBinary!}' "$@"
       assert.strictEqual(git(repo, "for-each-ref"), before);
       // Nothing is left to push, so opening one asks no mirror either.
       assert.strictEqual((yield* open).number, 7);
-      assert.include(fake.read("create-args") ?? "", "--head=feat/pr");
+      // Both name the repository that was checked, which `GH_REPO` may contradict.
+      const created = (fake.read("create-args") ?? "").split("\n");
+      assert.includeMembers(created, ["--repo=github.com/team/app", "--head=feat/pr"]);
+      assert.include((fake.read("merge-args") ?? "").split("\n"), page);
     }),
   );
 
@@ -850,7 +877,8 @@ exec '${gitBinary!}' "$@"
     "fetches a PR's head that isn't here, from a fork too, and refuses one with a copy",
     () =>
       Effect.gen(function* () {
-        const { repo, fork, start, publish, merge, fake, teammate, commitAsTeammate } = makePr();
+        const { repo, fork, start, publish, merge, fake, teammate, commitAsTeammate, page } =
+          makePr();
         // Only `refs/pull/7/head` has it, as for a PR from somebody else's fork.
         git(teammate, "checkout", "--quiet", "-b", "feat/pr", start);
         const clean = commitAsTeammate({ "b.txt": "b\n" }, "Add b");
@@ -869,7 +897,11 @@ exec '${gitBinary!}' "$@"
 
         // One that nobody can hand over can't be checked.
         const unknown = "d".repeat(40);
-        fake.setPr({ ...samplePr(unknown, "feat/pr"), baseRefName: "main", baseRefOid: start });
+        fake.setPr({
+          ...samplePr(unknown, "feat/pr", page),
+          baseRefName: "main",
+          baseRefOid: start,
+        });
         git(fork, "update-ref", "-d", "refs/pull/7/head");
         const unchecked = failureOf(yield* Effect.exit(merge(unknown)));
         assert.include(unchecked?.message ?? "", "couldn't check");
@@ -896,7 +928,7 @@ exec '${gitBinary!}' "$@"
 
       // GitHub says where its base is, whether or not a remote's address names that repository.
       assert.isTrue((yield* merge(updated)).merged);
-      addressOnGitHub(repo, "origin");
+      addressOnGitHub(repo, "origin", "git@github.com:team/app");
       assert.isTrue((yield* merge(updated)).merged);
       // A clone of a single branch keeps no `refs/remotes` of the base, however often it is
       // fetched. The base has another commit by now, too.
@@ -1062,6 +1094,292 @@ exec '${gitBinary!}' "$@"
     }),
   );
 
+  it.effect("sees a commit that this repository's own settings hide", () =>
+    Effect.gen(function* () {
+      const { repo, start, commit, copies, open, publish, merge } = makePr();
+      const leaked = commit({ ".env": secret }, "Oops");
+      git(repo, "rm", "--quiet", ".env");
+      git(repo, "commit", "--quiet", "-m", "Drop it again");
+      const tip = git(repo, "rev-parse", "HEAD");
+      git(repo, "push", "--quiet", "origin", "HEAD:refs/pull/7/head");
+      publish(tip);
+      const inGit = (name: string, content: string) => {
+        const file = path.join(repo, ".git", name);
+        mkdirSync(path.dirname(file), { recursive: true });
+        return [() => writeFileSync(file, content), () => rmSync(file)] as const;
+      };
+      const ways = [
+        [() => git(repo, "replace", leaked, start), () => git(repo, "replace", "--delete", leaked)],
+        inGit("info/grafts", `${tip} ${start}\n`),
+        inGit("shallow", `${tip}\n`),
+      ] as const;
+      for (const isPushed of [false, true]) {
+        if (isPushed) {
+          git(repo, "push", "--quiet", "--set-upstream", "origin", "feat/pr");
+        }
+        for (const [hide, undo] of ways) {
+          hide();
+          assert.notInclude(git(repo, "log", "--format=", "--name-only"), ".env");
+          for (const send of isPushed ? [open, merge(tip)] : [pushOf(repo, copies)]) {
+            const refused = failureOf(yield* Effect.exit<unknown, StudioGitError, never>(send));
+            assert.include(refused?.message ?? "", "hold .env, a private file");
+          }
+          undo();
+        }
+      }
+    }),
+  );
+
+  it.effect("asks the remote once for a clean push, also in a clone without every object", () =>
+    Effect.gen(function* () {
+      const { fork, teammate, commitAsTeammate } = makePr();
+      git(fork, "config", "uploadpack.allowFilter", "true");
+      const partial = path.join(path.dirname(teammate), "partial");
+      git(
+        teammate,
+        "clone",
+        "--quiet",
+        "--branch",
+        "main",
+        "--filter=blob:none",
+        `file://${fork}`,
+        partial,
+      );
+      git(teammate, "checkout", "--quiet", "-b", "feat/theirs");
+      const theirs = commitAsTeammate({ "b.txt": "b\n" }, "Add b");
+      git(teammate, "push", "--quiet", "origin", "feat/theirs");
+
+      git(partial, "checkout", "--quiet", "-b", "feat/clean");
+      writeFileSync(path.join(partial, "a.txt"), "a\n");
+      git(partial, "add", "a.txt");
+      git(partial, "commit", "--quiet", "-m", "Add a");
+      const log = path.join(path.dirname(partial), "git-calls");
+      const logging = path.join(path.dirname(partial), "git-logging");
+      writeFileSync(
+        logging,
+        `#!/bin/sh\nprintf '%s\\n' "$1" >> '${log}'\nexec '${gitBinary!}' "$@"\n`,
+      );
+      chmodSync(logging, 0o755);
+      yield* pushStudioBranch({
+        git: logging,
+        folder: partial,
+        baseBranch: "main",
+        privateCopies: secretCopies(partial, git(partial, "rev-parse", "main")),
+      });
+      const calls = readFileSync(log, "utf8").split("\n");
+      assert.deepStrictEqual(
+        calls.filter((call) => ["ls-remote", "fetch", "push"].includes(call)),
+        ["ls-remote", "push"],
+      );
+      // Nor did Git fetch by itself the other branches it was asked about.
+      const [there] = execFileSync(gitBinary!, ["cat-file", "--batch-check"], {
+        cwd: partial,
+        encoding: "utf8",
+        input: `${theirs}\n`,
+        env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+      }).split("\n");
+      assert.strictEqual(there, `${theirs} missing`);
+    }),
+  );
+
+  it.effect("takes no ref that was only written here for a branch of the repo", () =>
+    Effect.gen(function* () {
+      const { repo, fork, upstream, commit, copies, open, publish, merge, fake } = makePr();
+      const leaked = commit({ ".env": "TOKEN=edited\n" }, "Oops");
+      for (const remote of ["origin", "upstream"]) {
+        for (const name of ["main", "backup"]) {
+          git(repo, "update-ref", `refs/remotes/${remote}/${name}`, leaked);
+        }
+        git(repo, "symbolic-ref", `refs/remotes/${remote}/HEAD`, `refs/remotes/${remote}/backup`);
+      }
+      yield* refusedAll([pushOf(repo, copies)]);
+      assert.deepStrictEqual(branchesOf(fork), ["main"]);
+
+      // Really on a remote, even as what its HEAD names, but the thread's own branch.
+      git(repo, "push", "--quiet", "upstream", "feat/pr");
+      git(upstream, "symbolic-ref", "HEAD", "refs/heads/feat/pr");
+      yield* refusedAll([pushOf(repo, copies)]);
+      // Pushed without `--set-upstream`, and to the only remote.
+      git(repo, "push", "--quiet", "origin", "feat/pr");
+      git(fork, "symbolic-ref", "HEAD", "refs/heads/feat/pr");
+      git(repo, "remote", "remove", "upstream");
+      publish(leaked);
+      yield* refusedAll([open, merge(leaked)]);
+      assert.isNull(fake.read("create-args"));
+      assert.isNull(fake.read("merge-args"));
+    }),
+  );
+
+  it.effect("asks each remote for its default branch, whatever its name and wherever it is", () =>
+    Effect.gen(function* () {
+      const { repo, fork, upstream, start, commit } = makeFork();
+      const copies = secretCopies(repo, start);
+      const theirs = path.join(path.dirname(repo), "theirs");
+      git(path.dirname(repo), "clone", "--quiet", "--branch", "main", upstream, theirs);
+      git(theirs, "checkout", "--quiet", "-b", "develop");
+      const ship = (name: string) => {
+        writeFileSync(path.join(theirs, name), "PUBLIC=1\n");
+        git(theirs, "add", "--force", "--", name);
+        git(theirs, "commit", "--quiet", "-m", `Ship ${name}`);
+        git(theirs, "push", "--quiet", "origin", "develop");
+      };
+      ship(".env");
+      git(upstream, "symbolic-ref", "HEAD", "refs/heads/develop");
+      git(repo, "checkout", "--quiet", "-b", "feat/fork", start);
+      commit({ "a.txt": "a\n" }, "Own work");
+      git(repo, "fetch", "--quiet", "upstream");
+      git(repo, "merge", "--quiet", "--no-edit", "upstream/develop");
+      commit({ ".env": "PUBLIC=changed\n" }, "Edit the repo's file");
+
+      const place = git(repo, "remote", "get-url", "upstream");
+      git(repo, "remote", "set-url", "upstream", path.join(path.dirname(repo), "gone.git"));
+      const unsure = failureOf(yield* Effect.exit(pushOf(repo, copies)));
+      assert.include(unsure?.message ?? "", "couldn't check with upstream if the repo");
+      assert.include(unsure?.message ?? "", ".env");
+      assert.deepStrictEqual(branchesOf(fork), ["main"]);
+      git(repo, "remote", "set-url", "upstream", place);
+
+      // It moved on, to a commit that isn't here.
+      ship("b.txt");
+      const refs = git(repo, "for-each-ref", "refs/remotes/upstream");
+      yield* pushOf(repo, copies);
+      assert.strictEqual(git(repo, "for-each-ref", "refs/remotes/upstream"), refs);
+      assert.deepStrictEqual(branchesOf(fork), ["feat/fork", "main"]);
+    }),
+  );
+
+  it.effect("finds a teammate's merged branch on GitHub, also in a clone of a single branch", () =>
+    Effect.gen(function* () {
+      const made = makePr();
+      const { repo, start, commit, copies, open, publish, merge, teammate } = made;
+      git(repo, "remote", "remove", "upstream");
+      git(repo, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main");
+      git(teammate, "checkout", "--quiet", "-b", "feat/theirs");
+      made.commitAsTeammate({ ".env": "THEIRS=1\n" }, "Ship env");
+      git(teammate, "push", "--quiet", "origin", "feat/theirs");
+      commit({ "a.txt": "a\n" }, "Add a");
+      git(repo, "fetch", "--quiet", "origin", "feat/theirs");
+      const merged = git(repo, "rev-parse", "FETCH_HEAD");
+      git(repo, "merge", "--quiet", "--no-edit", "FETCH_HEAD");
+      const tip = git(repo, "rev-parse", "HEAD");
+      git(repo, "push", "--quiet", "origin", "HEAD:refs/pull/7/head");
+      publish(tip);
+      assert.isTrue((yield* merge(tip)).merged);
+
+      let step = 0;
+      const goOn = (branches: ReadonlyArray<string>) => {
+        step += 1;
+        const next = made.commitAsTeammate({ "next.txt": `${step}\n` }, "Go on");
+        const refs = branches.map((name) => `HEAD:refs/heads/${name}`);
+        git(teammate, "push", "--quiet", "origin", ...refs);
+        return next;
+      };
+      const isHere = (id: string) =>
+        git(repo, "cat-file", "--batch-all-objects", "--batch-check").includes(id);
+      const next = goOn(["feat/theirs"]);
+      const refs = git(repo, "for-each-ref");
+      assert.isTrue((yield* merge(tip)).merged);
+      assert.isTrue(isHere(next));
+      assert.strictEqual(git(repo, "for-each-ref"), refs);
+
+      // Among more branches than are fetched, the one that had the file when last seen comes first.
+      git(repo, "update-ref", "refs/remotes/origin/feat/theirs", merged);
+      const last = goOn(["feat/theirs"]);
+      git(teammate, "checkout", "--quiet", "--detach", start);
+      const other = goOn(Array.from({ length: 60 }, (_, index) => `a-${index}`));
+      yield* pushOf(repo, copies);
+      assert.isTrue(isHere(last));
+      git(repo, "branch", "--quiet", "--unset-upstream");
+      assert.strictEqual((yield* open).number, 7);
+
+      git(teammate, "checkout", "--quiet", "feat/theirs");
+      goOn(["feat/theirs"]);
+      assert.isTrue(isHere(other));
+      git(repo, "remote", "set-url", "origin", path.join(path.dirname(repo), "gone.git"));
+      const unsure = failureOf(yield* Effect.exit(merge(tip)));
+      assert.include(unsure?.message ?? "", "couldn't check with origin");
+      assert.include(unsure?.message ?? "", "it wasn't merged");
+    }),
+  );
+
+  it.effect("checks the very address it pushes to, whatever rules rewrite addresses", () =>
+    Effect.gen(function* () {
+      const { repo, fork, upstream, start, commit } = makeFork();
+      git(repo, "checkout", "--quiet", "-b", "feat/rewritten", start);
+      commit({ ".env": secret }, "Oops");
+      git(repo, "push", "--quiet", "upstream", "feat/rewritten");
+      // `git push` applies one rule once: `work:app` is the fork, never upstream.
+      git(repo, "config", `url.${upstream}.insteadOf`, fork);
+      git(repo, "config", `url.${fork}.insteadOf`, "work:app");
+      for (const isPushAddress of [false, true]) {
+        git(repo, "remote", "set-url", "origin", isPushAddress ? upstream : "work:app");
+        if (isPushAddress) {
+          git(repo, "remote", "set-url", "--push", "origin", "work:app");
+        }
+        const refused = failureOf(yield* Effect.exit(pushOf(repo, secretCopies(repo, start))));
+        assert.include(refused?.message ?? "", "hold .env, a private file");
+      }
+      git(repo, "reset", "--quiet", "--hard", start);
+      commit({ "a.txt": "a\n" }, "Add a");
+      yield* pushOf(repo, secretCopies(repo, start));
+      assert.deepStrictEqual(branchesOf(fork), ["feat/rewritten", "main"]);
+    }),
+  );
+
+  it.effect("goes by the base commit the PR names, and by GitHub's only if it can get it", () =>
+    Effect.gen(function* () {
+      const { repo, commit, fake, publish, merge, teammate, commitAsTeammate } = makePr();
+      const base = commitAsTeammate({ "sample.txt": secret }, "Ship a sample");
+      git(teammate, "push", "--quiet", "origin", "main");
+      git(repo, "fetch", "--quiet", "origin");
+      commit({ "a.txt": "a\n" }, "Add a");
+      git(repo, "merge", "--quiet", "--no-edit", "origin/main");
+      const updated = git(repo, "rev-parse", "HEAD");
+      git(repo, "push", "--quiet", "origin", "HEAD:refs/pull/7/head");
+      publish(updated, base);
+      const api = path.join(fake.dir, "api-fail");
+      writeFileSync(api, "");
+      assert.isTrue((yield* merge(updated)).merged);
+      rmSync(api);
+
+      // No remote has the base GitHub names now.
+      const elsewhere = path.join(path.dirname(repo), "elsewhere.git");
+      git(path.dirname(repo), "init", "--quiet", "--bare", "elsewhere.git");
+      commitAsTeammate({ "c.txt": "c\n" }, "Go on");
+      git(teammate, "push", "--quiet", elsewhere, "main");
+      fake.setGitHub(elsewhere);
+      const leaked = commit({ ".env": "TOKEN=edited\n" }, "Oops");
+      git(repo, "push", "--quiet", "origin", "HEAD:refs/pull/7/head");
+      publish(leaked, base);
+      const unsure = failureOf(yield* Effect.exit(merge(leaked)));
+      assert.include(unsure?.message ?? "", "couldn't check this branch's commits");
+      assert.include(unsure?.message ?? "", "against main");
+    }),
+  );
+
+  it.effect("sends nothing after an answer of the remote that was cut off", () =>
+    Effect.gen(function* () {
+      const { repo, fork, start, commit } = makeFork();
+      git(repo, "checkout", "--quiet", "-b", "feat/clean", start);
+      commit({ "a.txt": "a\n" }, "Add a");
+      const endless = path.join(path.dirname(repo), "git-endless");
+      writeFileSync(
+        endless,
+        `#!/bin/sh\nif [ "$1" = ls-remote ]; then '${gitBinary!}' "$@"; exec yes; fi\nexec '${gitBinary!}' "$@"\n`,
+      );
+      chmodSync(endless, 0o755);
+      const push = pushStudioBranch({
+        git: endless,
+        folder: repo,
+        baseBranch: "main",
+        privateCopies: secretCopies(repo, start),
+      });
+      const unknown = failureOf(yield* Effect.exit(push));
+      assert.include(unknown?.message ?? "", "couldn't check this branch's commits");
+      assert.deepStrictEqual(branchesOf(fork), ["main"]);
+    }),
+  );
+
   it.effect("says at once when a Git hook puts a copy into the commit, and won't push it", () =>
     Effect.gen(function* () {
       const { repo } = makeRepoWithRemote();
@@ -1221,7 +1539,7 @@ exec '${gitBinary!}' "$@"
       assert.deepStrictEqual(fake.read("merge-args")!.trim().split("\n"), [
         "pr",
         "merge",
-        "7",
+        "https://github.com/example/repo/pull/7",
         "--squash",
         "--match-head-commit=abc1234def",
       ]);
