@@ -375,6 +375,10 @@ describe("work that ends without a run of its own ending", () => {
         assert.deepStrictEqual(yield* reportsTo(store, "a"), [
           ["a1", "settled", "This thread ended without writing a report.", "pending"],
         ]);
+        const told = (yield* store.listThreadMessages(scopeA, "a")).find(
+          ({ kind }) => kind === "report",
+        );
+        assert.isTrue(told !== undefined && readStudioReport(told).wroteNothing);
 
         // `a` waits for `a1x`, which goes on inside a settled thread.
         yield* start(store, "a1x", "goes-on");

@@ -8,8 +8,11 @@ import {
   type LucideIcon,
   XCircleIcon,
 } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, use, useEffect } from "react";
+import { StudioConversationContext } from "../../lib/studioConversationPlace.ts";
 import { changedSummaryOf, isGitBackedChat } from "../../lib/studioGitReview.ts";
+import { useStudioFileCount } from "../../lib/studioLookups.ts";
+import { readStudioChangesSince } from "../../lib/studioReportedChanges.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import {
   openStudioThread,
@@ -45,7 +48,8 @@ const countWords = (count: number, one: string): string =>
   `${count} ${one}${count === 1 ? "" : "s"}`;
 
 /** What the thread worked on, as far as the window knows it, and the way there. */
-const useReportedWork = (node: StudioThreadNode | undefined, reportedBranch: string | null) => {
+const useReportedWork = (node: StudioThreadNode | undefined, report: StudioThreadMessage) => {
+  const { openedAt } = use(StudioConversationContext);
   const chat = node?.summary.chat;
   const chatId = chat?.chatId ?? null;
   const isCoding = useStudioStore((s) => isGitBackedChat(s, chat));
@@ -56,17 +60,16 @@ const useReportedWork = (node: StudioThreadNode | undefined, reportedBranch: str
     chatId === null ? null : (s.prStatuses[chatId]?.pr?.number ?? null),
   );
   const changes = useStudioStore((s) => changedSummaryOf(s, chatId));
-  const libraryFiles = useStudioStore((s) => s.libraryFiles);
-  const fileCount = useMemo(
-    () =>
-      chatId === null
-        ? 0
-        : libraryFiles.filter((file) => file.sourceChatId === chatId && file.deletedAt === null)
-            .length,
-    [libraryFiles, chatId],
-  );
+  const fileCount = useStudioFileCount(isCoding ? null : chatId);
+  // Only for one that arrives while the person is here, never for a history of them.
+  const arrivedAt = Date.parse(report.deliveredAt ?? report.createdAt);
+  useEffect(() => {
+    if (chat !== undefined && isCoding && arrivedAt >= openedAt) {
+      readStudioChangesSince(chat, Date.parse(report.createdAt));
+    }
+  }, [chat, isCoding, arrivedAt, openedAt, report.createdAt]);
   // Its commits stay on their branch, also when the thread is gone.
-  const branch = reportedBranch ?? chat?.worktreeBranch ?? null;
+  const branch = readStudioReport(report).branch ?? chat?.worktreeBranch ?? null;
   const onBranch = {
     Icon: branch === null ? CheckIcon : GitBranchIcon,
     words: branch === null ? [] : [branch],
@@ -78,7 +81,8 @@ const useReportedWork = (node: StudioThreadNode | undefined, reportedBranch: str
       Icon: pullRequest === null ? GitBranchIcon : GitPullRequestIcon,
       words: [
         repo === null ? what : `${what} in ${repo}`,
-        ...(changes === null
+        // Counted before the report, it may be of less than the thread did.
+        ...(changes === null || Date.parse(changes.inspectedAt) <= Date.parse(report.createdAt)
           ? []
           : [
               `${countWords(changes.files.length, "file")} changed${changes.truncated ? " or more" : ""}`,
@@ -99,6 +103,27 @@ const useReportedWork = (node: StudioThreadNode | undefined, reportedBranch: str
     : { ...onBranch, action: { label: "Open", open: () => openStudioThread(chatId) } };
 };
 
+/** Where the part of an answer is that did not fit in its report. */
+function ElsewhereLine({
+  report: { fromChatId, fromLabel },
+  before,
+  gone,
+}: {
+  readonly report: StudioThreadMessage;
+  readonly before: string;
+  /** Instead, once the thread is deleted. */
+  readonly gone: string;
+}) {
+  return fromChatId === null ? (
+    <p className="text-detail text-muted-foreground">{gone}</p>
+  ) : (
+    <p className="flex min-w-0 text-detail whitespace-pre text-muted-foreground">
+      <span className="shrink-0">{before}</span>
+      <StudioOtherThread chatId={fromChatId} label={fromLabel} />
+    </p>
+  );
+}
+
 /**
  * What a thread inside this one told when its work was over: which thread, how
  * it ended, where its work is, and its words, folded when long. The reply below it is this
@@ -118,10 +143,11 @@ export const StudioThreadReport = memo(function StudioThreadReport({
   const node = useStudioStore((s) =>
     fromChatId === null ? undefined : studioThreadForestOf(s).byId.get(fromChatId),
   );
-  const { outcome, branch, more } = readStudioReport(report);
-  const work = useReportedWork(node, branch);
+  const { outcome, more, wroteNothing } = readStudioReport(report);
+  const work = useReportedWork(node, report);
   const ending = outcome === "finished" ? null : endings[outcome];
   const Icon = ending?.Icon ?? work.Icon;
+  const said = [...(wroteNothing === true ? [] : ["Report by its agent"]), ...work.words];
   return (
     <li
       aria-label={`Report from ${name}`}
@@ -146,21 +172,20 @@ export const StudioThreadReport = memo(function StudioThreadReport({
           />
         }
         detail={
-          <>
-            {ending === null ? null : (
-              <>
-                <span className={ending.className}>{ending.words}</span>
-                {" · "}
-              </>
-            )}
-            {["Report by its agent", ...work.words].join(" · ")}
-          </>
+          ending === null && said.length === 0 ? undefined : (
+            <>
+              {ending === null ? null : <span className={ending.className}>{ending.words}</span>}
+              {ending === null || said.length === 0 ? "" : " · "}
+              {said.join(" · ")}
+            </>
+          )
         }
         action={
           work.action === null ? undefined : (
             <Button
               type="button"
               variant="outline"
+              data-studio-leads-to={fromChatId ?? undefined}
               aria-label={
                 work.action.label === "Open" ? `Open ${name}` : `${work.action.label} of ${name}`
               }
@@ -172,7 +197,15 @@ export const StudioThreadReport = memo(function StudioThreadReport({
           )
         }
       />
+      {more?.isEnd === true ? (
+        <ElsewhereLine
+          report={report}
+          before="This is the end of its answer. The beginning is in "
+          gone="This is the end of its answer. The beginning was deleted with the thread."
+        />
+      ) : null}
       <StudioFoldedText
+        id={report.id}
         text={report.body}
         // Only its start: the reply below is what the person came for.
         lines={3}
@@ -180,11 +213,12 @@ export const StudioThreadReport = memo(function StudioThreadReport({
         onOpenLink={onOpenLink}
         resolveLocalLink={resolveLocalLink}
       />
-      {more === null ? null : (
-        <p className="flex min-w-0 text-detail whitespace-pre text-muted-foreground">
-          <span className="shrink-0">The rest of its answer is in </span>
-          <StudioOtherThread chatId={fromChatId} label={fromLabel} />
-        </p>
+      {more === null || more.isEnd === true ? null : (
+        <ElsewhereLine
+          report={report}
+          before="The rest of its answer is in "
+          gone="The rest of its answer was deleted with the thread."
+        />
       )}
     </li>
   );

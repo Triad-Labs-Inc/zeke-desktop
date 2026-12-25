@@ -8,6 +8,7 @@ import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { StudioSidebar } from "../src/renderer/components/studio/studio-sidebar.tsx";
 import { studioSentWords } from "../src/renderer/lib/studioSentMail.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import { resetStudioThreadOpenForTests } from "../src/renderer/lib/studioThreadOpen.ts";
 import {
   type StudioChatPage,
   studioChatStream,
@@ -35,6 +36,7 @@ afterEach(() => {
   place.isWaitedFor = false;
   vi.restoreAllMocks();
   studioStore.getState().actions.resetForTests();
+  resetStudioThreadOpenForTests();
   window.localStorage.clear();
   vi.unstubAllGlobals();
 });
@@ -273,6 +275,8 @@ describe("a message to another thread", () => {
     const got = await screen.findByRole("list", { name: "Messages from other threads" });
     expect(got.textContent).toContain("From thread “Launch plan”· Message by another agent");
     expect(got.textContent).toContain("Because you wrote: “Tell the website thread”");
+    // Two presses this quick would count as one.
+    resetStudioThreadOpenForTests();
     await user.click(within(got).getByRole("button", { name: "Launch plan" }));
     expect(studioStore.getState().selectedChatId).toBe(plan.chatId);
   });

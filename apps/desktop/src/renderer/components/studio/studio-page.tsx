@@ -15,13 +15,30 @@ import { studioBoardJobWords } from "@zeke/shared/studioBoardJobs";
 import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { ArrowDownIcon, Loader2Icon } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   RunnerSupervisorPhase,
   StudioChatPage,
   StudioRecoverMode,
 } from "../../../studioIpc.ts";
 import { splitStudioTurn, studioBurstEndMs } from "../../lib/studioActivityBursts.ts";
+import {
+  focusAfterStudioArrival,
+  keepStudioPlace,
+  restoreStudioPlace,
+  type StudioConversation,
+  StudioConversationContext,
+  takeStudioArrival,
+} from "../../lib/studioConversationPlace.ts";
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
@@ -500,7 +517,8 @@ function StudioMessageTimeline({
     if (message.role === "user") {
       const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
       const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
-      const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
+      const runActivities =
+        run !== undefined ? (activitiesByRun[run.runId] ?? emptyActivities) : emptyActivities;
       const mail = run !== undefined ? threadMessagesByRun?.[run.runId] : undefined;
       // A run other threads' messages started has none of the person's words.
       const isTyped = run?.origin !== "delegation";
@@ -514,7 +532,11 @@ function StudioMessageTimeline({
         return null;
       }
       return (
-        <div key={message.messageId} className="flex min-w-0 flex-col gap-4.5 empty:hidden">
+        <div
+          key={message.messageId}
+          data-studio-part={message.messageId}
+          className="flex min-w-0 flex-col gap-4.5 empty:hidden"
+        >
           {handoff !== undefined ? (
             <div
               role="separator"
@@ -611,12 +633,14 @@ function StudioMessageTimeline({
     }
 
     const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
-    const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
+    const runActivities =
+      run !== undefined ? (activitiesByRun[run.runId] ?? emptyActivities) : emptyActivities;
 
     return (
       <article
         key={message.messageId}
         aria-label="Studio response"
+        data-studio-part={message.messageId}
         className="flex min-w-0 flex-col gap-2.5"
       >
         <StudioTurn
@@ -740,6 +764,13 @@ function StudioChatViewportInner({
   const lastViewHeightRef = useRef<number | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
+  const [conversation] = useState<StudioConversation>(() => ({
+    openedAt: Date.now(),
+    stopFollowing: () => {
+      pinnedRef.current = false;
+    },
+  }));
+
   const lastMessageContentLength = page?.messages.at(-1)?.content.length ?? 0;
   const messageCount = page?.messages.length ?? 0;
   const approvalCount = page?.approvals.length ?? 0;
@@ -784,6 +815,26 @@ function StudioChatViewportInner({
       isNearBottom || (endStart !== null && el.scrollTop >= endStart - autoScrollThresholdPx);
     setShowJumpToLatest(!isAtLatest);
   }, []);
+
+  const showsTimeline =
+    page !== undefined &&
+    (page.messages.length > 0 || page.brief !== undefined) &&
+    (snapshotLoaded || !loadingSnapshot);
+  // Before the scroll to the end above, which is only for one that follows it.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!showsTimeline || el === null || selectedChatId === null) {
+      return undefined;
+    }
+    const arrival = takeStudioArrival(selectedChatId);
+    if (arrival !== null) {
+      if (arrival.kind === "back" && restoreStudioPlace(selectedChatId, el)) {
+        updateFollowing(autoScrollThresholdPx);
+      }
+      focusAfterStudioArrival(arrival, el);
+    }
+    return () => keepStudioPlace(selectedChatId, el, pinnedRef.current);
+  }, [selectedChatId, showsTimeline, updateFollowing]);
 
   const hasMessages = messageCount > 0;
   useEffect(() => {
@@ -866,32 +917,34 @@ function StudioChatViewportInner({
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading conversation…
           </div>
-        ) : page === undefined || (page.messages.length === 0 && page.brief === undefined) ? (
+        ) : !showsTimeline ? (
           <StudioEmptyConversation chatId={selectedChatId} coveredBySettings={coveredBySettings} />
         ) : (
           <div ref={contentRef} className="min-w-0">
-            <StudioMessageTimeline
-              messages={page.messages}
-              runs={page.runs}
-              approvals={page.approvals}
-              activitiesByRun={page.activities}
-              handoffReceipts={page.handoffReceipts}
-              libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
-              filesByRun={page.filesByRun}
-              threadMessagesByRun={page.threadMessagesByRun}
-              stoppedMessagesByRun={page.stoppedMessagesByRun}
-              questions={page.questions}
-              sentThreadMessages={page.sentThreadMessages}
-              brief={page.brief}
-              capabilities={capabilities}
-              composerTarget={composerTarget}
-              busyAction={busyAction}
-              onDecideApproval={onDecideApproval}
-              onRecoverRun={onRecoverRun}
-              onStartNewChatWithFile={onStartNewChatWithFile}
-              onPreviewFile={onPreviewFile}
-              onOpenFilesPanel={onOpenFilesPanel}
-            />
+            <StudioConversationContext value={conversation}>
+              <StudioMessageTimeline
+                messages={page.messages}
+                runs={page.runs}
+                approvals={page.approvals}
+                activitiesByRun={page.activities}
+                handoffReceipts={page.handoffReceipts}
+                libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
+                filesByRun={page.filesByRun}
+                threadMessagesByRun={page.threadMessagesByRun}
+                stoppedMessagesByRun={page.stoppedMessagesByRun}
+                questions={page.questions}
+                sentThreadMessages={page.sentThreadMessages}
+                brief={page.brief}
+                capabilities={capabilities}
+                composerTarget={composerTarget}
+                busyAction={busyAction}
+                onDecideApproval={onDecideApproval}
+                onRecoverRun={onRecoverRun}
+                onStartNewChatWithFile={onStartNewChatWithFile}
+                onPreviewFile={onPreviewFile}
+                onOpenFilesPanel={onOpenFilesPanel}
+              />
+            </StudioConversationContext>
           </div>
         )}
       </div>

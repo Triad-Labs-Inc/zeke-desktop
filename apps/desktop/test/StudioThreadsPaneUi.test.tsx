@@ -536,14 +536,28 @@ describe("stopping", () => {
     await user.keyboard("{Enter}");
     const stopped = zeke.studioCalls.filter((call) => call.name === "stopStudioThread");
     expect(stopped.map(({ args }) => args[0])).toMatchObject([{ chatId: "Launch plan" }]);
-    expect(focused()).toBe("Code review");
+    expect(document.activeElement).toBe(stopAll());
     for (const id of ["Code review", "Access check"]) {
       change(id, { lastRunStatus: "cancelled" });
     }
-    // One thread is still at work.
+    // One thread is still at work, and then only waits for an approval.
+    change("Audience", { activeRunStatus: "waiting_approval", pendingApprovalCount: 1 });
     expect(stopAll()).not.toBeNull();
     change("Audience", { lastRunStatus: "cancelled" });
     expect(stopAll()).toBeNull();
+    expect(focused()).toBe("Code review");
+    await user.keyboard("{Enter}");
+    expect(studioStore.getState().selectedChatId).toBe("Code review");
+  });
+
+  it("opens nothing for the second of two quick presses on a row's Stop", async () => {
+    const { user } = await show("Launch plan");
+    act(() => screen.getByRole("button", { name: "Stop Audience" }).focus());
+    await user.keyboard("{Enter}");
+    change("Audience", { activeRunStatus: "cancelling" });
+    expect(focused()).toBe("Audience");
+    await user.keyboard("{Enter}");
+    expect(studioStore.getState().selectedChatId).toBe("Launch plan");
   });
 
   it("offers Stop all beside the tree only, not beside the changes", async () => {

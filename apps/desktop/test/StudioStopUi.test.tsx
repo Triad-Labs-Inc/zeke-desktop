@@ -121,6 +121,13 @@ describe("Stop in the message box", () => {
     expect(screen.queryByText(/had already ended/u)).toBeNull();
   });
 
+  it("counts a thread inside that waits for an approval", async () => {
+    await mount(completed, [
+      { id: "asks", parent: "main", activeRunStatus: "waiting_approval", pendingApprovalCount: 1 },
+    ]);
+    expect(stopButton()?.getAttribute("aria-label")).toBe("Stop 1 thread inside");
+  });
+
   it("is not there when nothing is at work, nor counts threads that rest", async () => {
     await mount(completed, [{ id: "ready", parent: "main", ...completed }]);
     expect(stopButton()).toBeNull();

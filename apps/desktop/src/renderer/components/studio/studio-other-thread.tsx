@@ -17,32 +17,40 @@ export const useStudioThreadName = (chatId: string | null, label: string): strin
   return title ?? (label.trim() === "" ? "another thread" : label);
 };
 
-/** Another thread's title, which opens it while it is in the list. */
+/** Another thread's title, which opens it while it is in the list. Cut off in a line, or whole. */
 export function StudioOtherThread({
   chatId,
   label,
   className = "font-medium text-foreground",
+  isWhole = false,
 }: {
   readonly chatId: string | null;
   readonly label: string;
   readonly className?: string;
+  /** Goes on to the next line, in running text. */
+  readonly isWhole?: boolean;
 }) {
   const name = useStudioThreadName(chatId, label);
   const isListed = useListedTitle(chatId) !== null;
   return chatId === null || !isListed ? (
-    <span title={name} className={cn("min-w-0 truncate", className)}>
+    <bdi title={name} className={cn(isWhole ? "wrap-anywhere" : "min-w-0 truncate", className)}>
       {name}
-    </span>
+    </bdi>
   ) : (
     <Button
       type="button"
       variant="inline"
       size="inline"
       title={`Open ${name}`}
+      data-studio-leads-to={chatId}
       onClick={() => openStudioThread(chatId)}
-      className={cn("min-w-0 shrink truncate underline-offset-4 hover:underline", className)}
+      className={cn(
+        "underline-offset-4 hover:underline",
+        isWhole ? "text-start wrap-anywhere whitespace-normal" : "min-w-0 shrink",
+        className,
+      )}
     >
-      {name}
+      <bdi className={isWhole ? undefined : "block min-w-0 truncate"}>{name}</bdi>
     </Button>
   );
 }

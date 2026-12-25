@@ -264,6 +264,7 @@ export const makeReportOps = (args: {
       branch: readNullableTextColumn(dbPath, selectBranchStmt.get(thread.chatId)?.worktree_branch),
       // Nobody can read on in a deleted one, but that the beginning is missing must still be said.
       more: outcome === "deleted" && more?.isEnd !== true ? null : more,
+      ...(body === "" ? { wroteNothing: true } : {}),
     };
     const refused = listRefusedSinceStmt
       .all(thread.chatId)

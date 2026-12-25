@@ -2,7 +2,7 @@ import { ArrowLeftIcon, ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
 import { activeProjectIdOf, studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
-import { openStudioThread } from "../../lib/studioThreadOpen.ts";
+import { returnToStudioThread } from "../../lib/studioThreadOpen.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
@@ -27,7 +27,8 @@ function StudioParentButton({
       variant="outline"
       aria-label={`Back to ${title}`}
       title={`Back to ${title}`}
-      onClick={() => openStudioThread(chatId)}
+      data-studio-parent-button=""
+      onClick={() => returnToStudioThread(chatId)}
       className="max-w-56 min-w-9 shrink-[3] justify-start gap-1.5 overflow-hidden px-2.5 text-detail"
     >
       <ArrowLeftIcon aria-hidden="true" className="size-[15px]" />
@@ -143,7 +144,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
 
   const isInside = parentId !== null && parentTitle !== null;
   const heading = (
-    <h1 className={headingClass}>
+    <h1 data-studio-heading="" className={headingClass}>
       {isInside ? null : projectSegment}
       {isInside ? null : separator}
       {renamingChatId === selectedChatId ? (
@@ -158,6 +159,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
         <button
           type="button"
           title="Rename thread"
+          data-studio-thread-title=""
           onClick={() => setRenamingChatId(selectedChatId)}
           className="h-7 min-w-0 truncate rounded-sm px-1 text-left first:-ml-1 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
@@ -167,7 +169,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
     </h1>
   );
   return isInside ? (
-    <div className="flex min-w-0 items-center gap-2">
+    <div data-studio-heading="" className="flex min-w-0 items-center gap-2">
       <StudioParentButton chatId={parentId} title={parentTitle} />
       {heading}
     </div>

@@ -33,6 +33,7 @@ import {
 import { resetStudioQuestionFocusForTests } from "../src/renderer/lib/studioQuestionFocus.ts";
 import { setAnalyticsClient } from "../src/renderer/lib/analyticsClient.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import { resetStudioThreadOpenForTests } from "../src/renderer/lib/studioThreadOpen.ts";
 import {
   type StudioAnswerQuestionRequest,
   type StudioChatPage,
@@ -87,6 +88,7 @@ const closeWindow = () => {
   cleanup();
   studioStore.getState().actions.resetForTests();
   resetStudioQuestionFocusForTests();
+  resetStudioThreadOpenForTests();
   resetQuestionAnsweringForTests();
   vi.unstubAllGlobals();
 };

@@ -5,12 +5,14 @@ import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { isStudioTalkPaused, studioSentWords } from "../../lib/studioSentMail.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { openStudioThread } from "../../lib/studioThreadOpen.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   MarkdownContent,
   type MarkdownLocalLinkResolution,
 } from "../file-preview/markdown-content.tsx";
 import { Button } from "../ui/button.tsx";
+import { StudioOtherThread } from "./studio-other-thread.tsx";
 import { StudioCardRow, studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
 import { studioColumnClass } from "./studio-chat-layout.ts";
 
@@ -20,40 +22,6 @@ const useThread = (chatId: string | null) =>
   useStudioStore((s) =>
     chatId === null ? undefined : s.chats.find(({ chat }) => chat.chatId === chatId),
   );
-
-/** Another thread's name, which opens it while it is there and not settled. */
-export function StudioThreadLink({
-  chatId,
-  label,
-  isOneLine = false,
-}: {
-  readonly chatId: string | null;
-  /** Its title when it is not in the list any more. */
-  readonly label: string;
-  /** Cut off at the title's own end, in a flex row, instead of going on to the next line. */
-  readonly isOneLine?: boolean;
-}) {
-  const thread = useThread(chatId);
-  const actions = useStudioStore((s) => s.actions);
-  const nameClass = isOneLine ? "block min-w-0 truncate text-left" : undefined;
-  if (thread === undefined) return <bdi className={nameClass}>{label}</bdi>;
-  return (
-    <Button
-      type="button"
-      variant="inline"
-      size="inline"
-      className={cn(
-        "font-medium text-foreground underline-offset-4 hover:underline",
-        isOneLine ? "min-w-0 shrink" : "text-start wrap-anywhere whitespace-normal",
-      )}
-      onClick={() => {
-        void actions.selectChat(thread.chat.chatId);
-      }}
-    >
-      <bdi className={nameClass}>{studioThreadTitle(thread.chat)}</bdi>
-    </Button>
-  );
-}
 
 /** What the person said that an agent sent a message for. */
 export function StudioAskedFor({ message }: { readonly message: StudioThreadMessage }) {
@@ -82,7 +50,6 @@ function StudioSentCard({
   const project = useStudioStore((s) =>
     s.projects.find(({ projectId }) => projectId === receiver?.chat.projectId),
   );
-  const actions = useStudioStore((s) => s.actions);
   const title =
     receiver === undefined
       ? (message.toLabel ?? "another thread")
@@ -106,9 +73,8 @@ function StudioSentCard({
               type="button"
               variant="outline"
               aria-label={`Open ${title}`}
-              onClick={() => {
-                void actions.selectChat(receiver.chat.chatId);
-              }}
+              data-studio-leads-to={receiver.chat.chatId}
+              onClick={() => openStudioThread(receiver.chat.chatId)}
             >
               Open
             </Button>
@@ -206,7 +172,7 @@ function StudioPausedTalkNotice({
               {others.slice(0, maxThreadsNamed).map((thread, index) => (
                 <Fragment key={thread.chatId}>
                   {index === 0 ? null : ", "}
-                  <StudioThreadLink chatId={thread.chatId} label={`“${thread.title}”`} />
+                  <StudioOtherThread chatId={thread.chatId} label={`“${thread.title}”`} isWhole />
                 </Fragment>
               ))}
               {more > 0 ? ` and ${more} more` : ""} ·{" "}

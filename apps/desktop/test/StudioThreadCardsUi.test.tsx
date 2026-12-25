@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   ChannelsViewEncoded,
   RunnerProviderCapability,
   StudioActivityItem,
+  StudioChat,
   StudioLibraryFile,
   StudioMessage,
   StudioProjectCodebase,
@@ -15,19 +16,33 @@ import type {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
-import { resetStudioStartedThreadsForTests } from "../src/renderer/lib/studioStartedThreads.ts";
+import { resetStudioConversationPlacesForTests } from "../src/renderer/lib/studioConversationPlace.ts";
+import { resetStudioQuestionFocusForTests } from "../src/renderer/lib/studioQuestionFocus.ts";
+import { resetStudioReportedChangesForTests } from "../src/renderer/lib/studioReportedChanges.ts";
+import {
+  resetStudioStartedThreadsForTests,
+  studioStartedRows,
+} from "../src/renderer/lib/studioStartedThreads.ts";
+import {
+  resetStudioThreadOpenForTests,
+  stepIntoStudioThread,
+} from "../src/renderer/lib/studioThreadOpen.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { resetStudioThreadFoldsForTests } from "../src/renderer/lib/studioThreadFolds.ts";
 import {
   openStudioThreadsPane,
   resetStudioThreadsPaneForTests,
 } from "../src/renderer/lib/studioThreadsPane.ts";
+import { checkGeneratedUi, saveGeneratedUi } from "@zeke/shared/generatedUi";
+import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
 import {
+  type StudioAnswer,
   studioChatStream,
   type StudioChatPage,
   type StudioChatSummary,
   type StudioPatch,
   type StudioSnapshot,
+  type StudioZekeApi,
 } from "../src/studioIpc.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import {
@@ -45,6 +60,7 @@ import {
   type FakeThread,
   fakeThread,
   minuteOf,
+  pausedBetween,
   running,
 } from "./studioThreadFixtures.ts";
 
@@ -52,6 +68,16 @@ import {
  * Threads inside a thread as its conversation shows them: the card where they
  * were started, the report that comes back, and the task at the top of one.
  */
+
+// Counted, for a card that is drawn again though none of its rows are.
+vi.mock("../src/renderer/lib/studioStartedThreads.ts", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("../src/renderer/lib/studioStartedThreads.ts")>();
+  return {
+    ...original,
+    studioStartedRows: vi.fn<typeof original.studioStartedRows>(original.studioStartedRows),
+  };
+});
 
 installDialogShims();
 
@@ -66,6 +92,10 @@ afterEach(() => {
   cleanup();
   studioStore.getState().actions.resetForTests();
   resetStudioStartedThreadsForTests();
+  resetStudioConversationPlacesForTests();
+  resetStudioReportedChangesForTests();
+  resetStudioThreadOpenForTests();
+  resetStudioQuestionFocusForTests();
   resetStudioThreadFoldsForTests();
   resetStudioThreadsPaneForTests();
   window.localStorage.clear();
@@ -247,6 +277,7 @@ interface Setup {
   readonly threads?: ReadonlyArray<FakeThread>;
   readonly pages?: Readonly<Record<string, Partial<StudioChatPage>>>;
   readonly snapshot?: Partial<StudioSnapshot>;
+  readonly handlers?: Partial<StudioZekeApi>;
   /** The settled threads, as Main has them now. */
   readonly settled?: () => ReadonlyArray<StudioChatSummary["chat"]>;
 }
@@ -256,6 +287,7 @@ const zekeWith = ({
   pages = { "Launch plan": launchPage },
   snapshot = {},
   settled = () => [],
+  handlers = {},
 }: Setup): Parameters<typeof stubZeke>[0] => {
   const chats = threads.map(fakeThread);
   return {
@@ -292,11 +324,19 @@ const zekeWith = ({
           },
         });
       },
-      listArchivedStudioChats: () => Promise.resolve({ ok: true, data: settled() }),
+      findStudioChat: (chatId) => {
+        const known = [...settled(), ...chats.map(({ chat }) => chat)];
+        const data = known.find((chat) => chat.chatId === chatId) ?? null;
+        return Promise.resolve({ ok: true, data });
+      },
       getStudioChatDiffSummary: () => new Promise(() => undefined),
+      ...handlers,
     },
   };
 };
+
+/** Long enough for the next press not to count as the second of two quick ones. */
+const pause = () => vi.setSystemTime(Date.now() + 1_000);
 
 const go = (chatId: string) => act(() => studioStore.getState().actions.selectChat(chatId));
 
@@ -425,11 +465,24 @@ describe("the card of the threads a turn started", () => {
     says("Needs approvalStop");
     await push(upsert({ ...rest, ...asksPerson }));
     says("Needs an answer");
+    // Its own part is over, but a message of its waits for "Keep going".
+    await push(upsert({ ...rest, ...pausedBetween }));
+    says("Paused");
+    expect(row("Landing page").textContent).not.toContain("Done");
     await push(upsert({ ...rest, lastRunStatus: "failed" }));
     says("Failed");
     await push(upsert({ ...rest, lastRunStatus: "cancelled" }));
     says("Stopped");
     await push(upsert({ ...rest, lastRunStatus: "interrupted" }));
+    says("Interrupted");
+    // Mail that came for it since doesn't restart it.
+    await push(
+      upsert({
+        ...rest,
+        lastRunStatus: "interrupted",
+        mail: { ...pausedBetween.mail, hasPending: true, hasPausedMessage: false },
+      }),
+    );
     says("Interrupted");
     await push(
       upsert({
@@ -460,43 +513,121 @@ describe("the card of the threads a turn started", () => {
     expect(row("Landing page").textContent).not.toContain("Done");
   });
 
+  it("counts what is inside a settled thread for the row above it, and stops it too", async () => {
+    const { zeke, user } = await show("Launch plan", {
+      threads: [
+        { id: "Launch plan", ...completed },
+        { ...landing, activeRunStatus: null, ...completed },
+        {
+          id: "Contrast",
+          parent: "Review, settled",
+          root: "Launch plan",
+          started: 4,
+          insideChatId: "Landing page",
+          ...running,
+        },
+      ],
+    });
+    expect(row("Landing page").textContent).toContain("1 working inside");
+    await user.click(screen.getByRole("button", { name: "Stop 1 thread inside Landing page" }));
+    expect(stoppedIn(zeke)).toEqual(["Landing page"]);
+  });
+
   it("tells a settled thread, with the way back, from a deleted one", async () => {
-    const settled: Array<StudioChatSummary["chat"]> = [];
-    const { zeke, user } = await show("Launch plan", { settled: () => settled });
     const { chat } = fakeThread({
       ...landing,
       chat: { ...landing.chat, title: "Spring page", status: "archived" },
     });
-    settled.push(chat);
+    const { zeke, user } = await show("Launch plan", {
+      handlers: {
+        findStudioChat: (chatId) =>
+          Promise.resolve({ ok: true, data: chatId === chat.chatId ? chat : null }),
+        // The newest settled threads, which this one is not among.
+        listArchivedStudioChats: () => Promise.resolve({ ok: true, data: [] }),
+      },
+    });
     await push(
       { kind: "chat_deleted", chatId: "Landing page", detachLibraryFiles: false },
-      { kind: "archived_count_changed", archivedChatCount: 1 },
+      { kind: "archived_count_changed", archivedChatCount: 501 },
     );
+    act(() => void studioStore.getState().actions.refreshSettled());
     await waitFor(() => expect(row("Landing page").textContent).toBe("Spring pageSettledReopen"));
 
     await push({ kind: "chat_deleted", chatId: "Audience", detachLibraryFiles: true });
     await waitFor(() => expect(row("Audience").textContent).toBe("AudienceDeleted"));
-    // One read of the settled threads was enough for both.
-    expect(zeke.studioCalls.filter(({ name }) => name === "listArchivedStudioChats").length).toBe(
-      1,
-    );
+    // Asked for once, each by its ID.
+    const asked = () =>
+      zeke.studioCalls.flatMap(({ name, args }) => (name === "findStudioChat" ? [args[0]] : []));
+    expect(asked()).toEqual(["Landing page", "Audience"]);
+
+    // One that is deleted stays so. A settled one may be deleted later.
+    await push({ kind: "archived_count_changed", archivedChatCount: 502 });
+    expect(asked()).toEqual(["Landing page", "Audience", "Landing page"]);
+    expect(row("Landing page").textContent).toBe("Spring pageSettledReopen");
 
     await user.click(within(card()).getByRole("button", { name: "Reopen Spring page" }));
     expect(zeke.studioCalls.some(({ name }) => name === "reopenStudioChat")).toBe(true);
     await push(upsert({ ...landing, activeRunStatus: null, ...completed }));
     expect(row("Landing page").textContent).toContain("Done");
+    // Open took its place, and a second quick press on it is not meant for that.
+    const open = within(row("Landing page")).getByRole("button", { name: "Open Landing page" });
+    fireEvent.click(open);
+    expect(openChatId()).toBe("Launch plan");
+    pause();
+    fireEvent.click(open);
+    expect(openChatId()).toBe("Landing page");
   });
 
-  it("stops one thread and keeps the keyboard in its row", async () => {
+  it("calls no thread deleted until Main has said so, and asks again", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const { chat } = fakeThread(landing);
+    let answer: StudioAnswer<StudioChat | null> = {
+      ok: false,
+      error: "storage_error",
+      message: "No",
+    };
+    await show("Launch plan", {
+      handlers: { findStudioChat: () => Promise.resolve(answer) },
+    });
+    await push({ kind: "chat_deleted", chatId: "Landing page", detachLibraryFiles: false });
+    expect(row("Landing page").textContent).toBe("Landing page");
+    // Still active, for Main: the window hears of it next.
+    answer = { ok: true, data: chat };
+    await act(() => vi.advanceTimersByTimeAsync(1_100));
+    expect(row("Landing page").textContent).toBe("Landing page");
+    answer = { ok: true, data: { ...chat, status: "archived" } };
+    await act(() => vi.advanceTimersByTimeAsync(5_100));
+    expect(row("Landing page").textContent).toBe("Landing pageSettledReopen");
+  });
+
+  it("stops one thread, once however often Enter is pressed, and keeps the keyboard there", async () => {
     const { zeke, user } = await show("Launch plan");
     const stop = within(row("Audience")).getByRole("button", { name: "Stop Audience" });
     act(() => stop.focus());
     await user.keyboard("{Enter}");
-    expect(stoppedIn(zeke)).toEqual(["Audience"]);
+    // The button is there until the thread is being stopped, and holds the focus until then.
+    expect(document.activeElement).toBe(stop);
     await push(upsert({ ...audience, activeRunStatus: "cancelling" }));
-    expect(document.activeElement).toBe(
-      within(row("Audience")).getByRole("button", { name: "Open Audience" }),
-    );
+    expect(document.activeElement).toBe(row("Audience"));
+    await user.keyboard("{Enter}");
+    expect(openChatId()).toBe("Launch plan");
+    expect(stoppedIn(zeke)).toEqual(["Audience"]);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open Audience" }));
+  });
+
+  it("keeps the focus on Stop when the thread could not be stopped", async () => {
+    const { user } = await show("Launch plan", {
+      handlers: {
+        stopStudioThread: () =>
+          Promise.resolve({ ok: false, error: "storage_error", message: "Could not stop it." }),
+      },
+    });
+    const stop = screen.getByRole("button", { name: "Stop Audience" });
+    act(() => stop.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("Could not stop it.")).toBeTruthy();
+    expect(document.activeElement).toBe(stop);
   });
 
   it("stops a thread that only waits for the ones at work inside it", async () => {
@@ -510,12 +641,13 @@ describe("the card of the threads a turn started", () => {
           parent: "Landing page",
           root: "Launch plan",
           started: 4,
-          activeRunStatus: "queued",
-          lastRunStatus: "queued",
+          activeRunStatus: "waiting_approval",
+          lastRunStatus: "waiting_approval",
+          pendingApprovalCount: 1,
         },
       ],
     });
-    expect(row("Landing page").textContent).toContain("1 working insideStop");
+    expect(row("Landing page").textContent).toContain("1 working insideStopOpen");
     await user.click(
       within(card()).getByRole("button", { name: "Stop 2 threads inside Landing page" }),
     );
@@ -529,10 +661,12 @@ describe("the card of the threads a turn started", () => {
     expect(tree()).toBeNull();
     await go("Launch plan");
     act(openStudioThreadsPane);
+    pause();
     // The pane is remembered apart for coding threads, and still comes along.
     await user.click(within(card()).getByRole("button", { name: "Open Landing page" }));
     expect(openChatId()).toBe("Landing page");
     expect(tree()).not.toBeNull();
+    pause();
     await user.click(screen.getByRole("button", { name: "Back to Launch plan" }));
     expect(openChatId()).toBe("Launch plan");
     expect(tree()).not.toBeNull();
@@ -589,6 +723,7 @@ describe("a long conversation with many cards", () => {
     const drawnRows = () => drawn.filter((id) => id !== "Launch plan");
     drawn.length = 0;
 
+    vi.mocked(studioStartedRows).mockClear();
     let chatRevision = 1;
     for (const delta of [" one", " two", " three"]) {
       act(() =>
@@ -612,6 +747,7 @@ describe("a long conversation with many cards", () => {
     }
     await screen.findByText(/Writing one two three/);
     expect(drawnRows()).toEqual([]);
+    expect(studioStartedRows).not.toHaveBeenCalled();
 
     const seen = new Set<string>();
     const watcher = new MutationObserver((records) => {
@@ -668,6 +804,32 @@ const fileOf = (fileId: string, sourceChatId: string): StudioLibraryFile => ({
   deletedAt: null,
 });
 
+const changesAt = (minute: number, count: number): StudioChatDiffSummary => ({
+  hasGitRepo: true,
+  workingFolder: "/wt/page",
+  branch: "feat/page",
+  baseBranch: "main",
+  totalAdditions: count,
+  totalDeletions: 0,
+  files: Array.from({ length: count }, (_, index) => ({
+    path: `${index}.ts`,
+    oldPath: null,
+    status: "modified",
+    additions: 1,
+    deletions: 0,
+    binary: false,
+    staged: false,
+    unstaged: true,
+  })),
+  truncated: false,
+  clean: false,
+  inspectedAt: minuteOf(minute),
+});
+const reportText = (thread = "Landing page") =>
+  screen.getByRole("listitem", { name: `Report from ${thread}` }).textContent;
+const reads = ({ studioCalls }: Awaited<ReturnType<typeof show>>["zeke"]) =>
+  studioCalls.filter(({ name }) => name === "getStudioChatDiffSummary").length;
+
 describe("a report from a thread inside", () => {
   it("names its thread and its branch, and leads to the changes", async () => {
     const { user } = await show("Launch plan", {
@@ -691,6 +853,7 @@ describe("a report from a thread inside", () => {
     expect(openChatId()).toBe("Landing page");
     expect(studioStore.getState().diffPane?.chatId).toBe("Landing page");
     await go("Launch plan");
+    pause();
     await user.click(
       within(screen.getByRole("listitem", { name: "Report from Landing page" })).getByRole(
         "button",
@@ -698,6 +861,63 @@ describe("a report from a thread inside", () => {
       ),
     );
     expect(openChatId()).toBe("Landing page");
+  });
+
+  it("counts the changed files once that is known to be newer than the report", async () => {
+    const { zeke } = await show("Launch plan", {
+      pages: withReports([mailOf("report", "Landing page", "Launch plan", "The page is up.")]),
+    });
+    act(() => studioStore.setState({ diffSummaries: { "Landing page": changesAt(4, 2) } }));
+    expect(reportText()).not.toContain("changed");
+    act(() => studioStore.setState({ diffSummaries: { "Landing page": changesAt(5, 6) } }));
+    expect(reportText()).toContain("feat/page in example-site · 6 files changed");
+    // It was here when the thread was opened: none of a long history is read again.
+    expect(reads(zeke)).toBe(0);
+  });
+
+  it("reads the changes once when a report arrives", async () => {
+    let read = 0;
+    const { zeke } = await show("Launch plan", {
+      handlers: {
+        getStudioChatDiffSummary: () => {
+          read += 1;
+          return Promise.resolve({ ok: true, data: changesAt(nowMinute + 1, 6) });
+        },
+      },
+      pages: {
+        "Launch plan": {
+          ...launchPage,
+          messages: [...(launchPage.messages ?? []), messageOf(readRun, "user", "")],
+          runs: [startRun, { ...readRun, status: "running", finishedAt: null }],
+        },
+      },
+    });
+    // The thread is over first, with its row in the card on screen, and its report follows.
+    await push(upsert({ ...landing, activeRunStatus: null, ...completed }));
+    expect(read).toBe(1);
+    await act(async () =>
+      studioStore.getState().actions.applyChangedEvent({
+        ...scope,
+        stream: studioChatStream("Launch plan"),
+        baseRevision: 1,
+        nextRevision: 2,
+        patches: [
+          {
+            kind: "thread_messages_taken",
+            chatId: "Launch plan",
+            runId: "run-read",
+            messages: [
+              mailOf("report", "Landing page", "Launch plan", "The page is up.", {
+                createdAt: minuteOf(nowMinute),
+                deliveredAt: minuteOf(nowMinute),
+              }),
+            ],
+          },
+        ],
+      }),
+    );
+    expect(reportText()).toContain("6 files changed");
+    expect(reads(zeke)).toBe(1);
   });
 
   it("leads to the files of a thread without a repo", async () => {
@@ -712,6 +932,25 @@ describe("a report from a thread inside", () => {
     await user.click(within(report).getByRole("button", { name: "Show file of Audience" }));
     expect(openChatId()).toBe("Audience");
     expect(studioStore.getState().filesDrawerChatId).toBe("Audience");
+  });
+
+  it("counts the files that are not among the newest the window lists", async () => {
+    const { zeke } = await show("Launch plan", {
+      handlers: {
+        listStudioLibraryFiles: () =>
+          Promise.resolve({
+            ok: true,
+            data: [fileOf("notes", "Audience"), fileOf("older", "Audience")],
+          }),
+      },
+      snapshot: { libraryFiles: [fileOf("notes", "Audience")] },
+      pages: withReports([mailOf("report", "Audience", "Launch plan", "Small teams.")]),
+    });
+    const report = screen.getByRole("listitem", { name: "Report from Audience" });
+    await waitFor(() => expect(report.textContent).toContain("Report by its agent · 2 files"));
+    expect(zeke.studioCalls.filter(({ name }) => name === "listStudioLibraryFiles")).toHaveLength(
+      1,
+    );
   });
 
   it.each([
@@ -750,6 +989,37 @@ describe("a report from a thread inside", () => {
     if (rest === null) throw new Error("No line about the rest");
     await user.click(within(rest).getByRole("button", { name: "Landing page" }));
     expect(openChatId()).toBe("Landing page");
+  });
+
+  it("says first when only the end of a long answer is there", async () => {
+    const more = { from: 2, offset: 0, isEnd: true };
+    const payload = { outcome: "finished", branch: null, more };
+    await show("Launch plan", {
+      pages: withReports([
+        mailOf("report", "Audience", "Launch plan", "All done.", { payload }),
+        mailOf("report", null, "Launch plan", "Done too.", { fromLabel: "Name ideas", payload }),
+      ]),
+    });
+    expect(reportText("Audience")).toContain(
+      "This is the end of its answer. The beginning is in AudienceAll done.",
+    );
+    expect(reportText("Name ideas")).toContain(
+      "This is the end of its answer. The beginning was deleted with the thread.Done too.",
+    );
+    expect(screen.queryByText(/The rest of its answer/)).toBeNull();
+  });
+
+  it("does not say its agent wrote what Zeke says for one that wrote nothing", async () => {
+    await show("Launch plan", {
+      pages: withReports([
+        mailOf("report", "Audience", "Launch plan", "This thread ended without writing a report.", {
+          payload: { outcome: "failed", branch: null, more: null, wroteNothing: true },
+        }),
+      ]),
+    });
+    expect(screen.getByRole("listitem", { name: "Report from Audience" }).textContent).toBe(
+      "AudienceFailed before it was doneOpenThis thread ended without writing a report.",
+    );
   });
 
   it("never shows one that was held back", async () => {
@@ -864,8 +1134,22 @@ const heightOf = (height: number) =>
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(height);
 const folded = () => document.querySelector("[data-studio-folded]");
 
+const linkInTask = () => {
+  const link = folded()?.querySelector<HTMLElement>(":is(a, button)");
+  if (link == null) throw new Error("No link in the folded task");
+  return link;
+};
+/** The browser decides which focus shows, and jsdom has no pointer to tell by. */
+const focusShows = (shows: boolean) => {
+  vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector) {
+    return selector === ":focus-visible"
+      ? shows
+      : [...(this.parentNode ?? document).querySelectorAll(selector)].includes(this);
+  });
+};
+
 describe("a long task", () => {
-  it("is folded until asked for, and a link in it that gets the focus opens it", async () => {
+  it("is folded until asked for", async () => {
     heightOf(900);
     const { user } = await show("Landing page", { pages: { "Landing page": taskPage() } });
     expect(folded()?.textContent).toContain("Then read the notes");
@@ -873,13 +1157,38 @@ describe("a long task", () => {
     expect(more.getAttribute("aria-expanded")).toBe("false");
     await user.click(more);
     expect(folded()).toBeNull();
+    // Another thread and back: it is as it was left.
+    await go("Launch plan");
+    await go("Landing page");
+    expect(folded()).toBeNull();
     await user.click(screen.getByRole("button", { name: "Show less of the task" }));
     expect(folded()).not.toBeNull();
-    const task = screen.getByRole("region", { name: "Task from Launch plan" });
-    const link = task.querySelector<HTMLElement>("[data-studio-folded] :is(a, button)");
-    if (link === null) throw new Error("No link in the task");
-    act(() => link.focus());
+  });
+
+  it("opens for a link in it that the keyboard goes to", async () => {
+    heightOf(900);
+    await show("Landing page", { pages: { "Landing page": taskPage() } });
+    focusShows(true);
+    act(() => linkInTask().focus());
     expect(folded()).toBeNull();
+  });
+
+  it("follows a link that is pressed, and stays folded under the pointer", async () => {
+    heightOf(900);
+    const { zeke } = await show("Landing page", { pages: { "Landing page": taskPage() } });
+    focusShows(false);
+    const link = linkInTask();
+    fireEvent.pointerDown(link);
+    fireEvent.mouseDown(link);
+    act(() => link.focus());
+    expect(folded()?.contains(link)).toBe(true);
+    fireEvent.mouseUp(link);
+    fireEvent.click(link);
+    expect(
+      zeke.messageCalls
+        .filter(({ name }) => name === "openMessageLink")
+        .map((call) => call.arguments),
+    ).toEqual([["https://example.com/notes"]]);
   });
 
   it("is not folded for a line or two, nor while the page is hidden", async () => {
@@ -970,5 +1279,206 @@ describe("the app's Back and Forward in Studio", () => {
     expect(openChatId()).toBe("Launch plan");
     await user.click(forward);
     expect(openChatId()).toBe("Landing page");
+  });
+});
+
+const viewport = () => document.querySelector<HTMLElement>("[data-studio-scroll-viewport]");
+const parts = () => [...document.querySelectorAll<HTMLElement>("[data-studio-part]")];
+
+/** A page of parts, each as high as said, that scrolls: jsdom lays nothing out. */
+const layOut = (heights: { part: number; view: number }) => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const view = viewport();
+    if (this === view) return new DOMRect(0, 0, 700, heights.view);
+    const part = this.closest("[data-studio-part]");
+    const index = parts().findIndex((each) => each === part);
+    return view === null || index === -1
+      ? new DOMRect()
+      : new DOMRect(0, index * heights.part - view.scrollTop, 700, heights.part);
+  });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(heights.view);
+  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this === viewport() ? parts().length * heights.part : 900;
+  });
+  return {
+    top: () => viewport()?.scrollTop ?? -1,
+    scrollTo: (top: number) => {
+      const view = viewport();
+      if (view === null) throw new Error("No conversation");
+      view.scrollTop = top;
+      fireEvent.scroll(view);
+    },
+  };
+};
+
+/** What watches the size of something, told by hand of a new one. */
+const watchSizes = () => {
+  const watching = new Set<ResizeObserverCallback>();
+  const observer: ResizeObserver = {
+    observe: () => undefined,
+    unobserve: () => undefined,
+    disconnect: () => undefined,
+  };
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe() {
+        watching.add(this.callback);
+      }
+      disconnect() {
+        watching.delete(this.callback);
+      }
+    },
+  );
+  return {
+    grow: (height: number) => {
+      const entry: ResizeObserverEntry = {
+        target: document.body,
+        contentRect: new DOMRect(0, 0, 700, height),
+        borderBoxSize: [],
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+      };
+      for (const callback of watching) callback([entry], observer);
+    },
+  };
+};
+
+describe("the end of the conversation", () => {
+  it("is not followed when the person unfolds something near it", async () => {
+    const { grow: tell } = watchSizes();
+    const heights = { part: 500, view: 600 };
+    const page = layOut(heights);
+    const { user } = await show("Launch plan", {
+      pages: withReports([mailOf("report", "Audience", "Launch plan", "Small teams.")]),
+    });
+    const grow = (part: number) => {
+      heights.part = part;
+      act(() => tell(part * 2));
+    };
+    grow(500);
+    page.scrollTo(400);
+    await user.click(screen.getByRole("button", { name: "Show all of the report from Audience" }));
+    grow(1500);
+    expect(page.top()).toBe(400);
+    // Back at the end, it is followed again.
+    page.scrollTo(2400);
+    grow(1600);
+    expect(page.top()).toBe(3200);
+  });
+});
+
+describe("the place in a conversation", () => {
+  const turns = Array.from({ length: 6 }, (_, turn) => runOf(`run-${turn}`, "Launch plan"));
+  const longPage: Setup = {
+    threads: [
+      { id: "Launch plan", ...completed },
+      { ...landing, chat: byRun("run-2", inSite) },
+      { ...audience, chat: byRun("run-4") },
+    ],
+    pages: {
+      "Launch plan": {
+        messages: turns.map((run) => messageOf(run, "assistant", `Turn ${run.runId}`)),
+        runs: turns,
+        activities: {},
+      },
+      "Landing page": taskPage(),
+    },
+  };
+
+  it("is kept on the way back, with the keyboard on what led away", async () => {
+    const page = layOut({ part: 500, view: 600 });
+    const { user } = await show("Launch plan", longPage);
+    expect(page.top()).toBe(3000);
+    page.scrollTo(1040);
+    await user.click(screen.getByRole("button", { name: "Open Landing page" }));
+    expect(openChatId()).toBe("Landing page");
+    // A thread opens at its end, and the keyboard is on the way out of it.
+    expect(page.top()).toBe(1500);
+    const back = screen.getByRole("button", { name: "Back to Launch plan" });
+    expect(document.activeElement).toBe(back);
+    // The second of two quick presses on Open does not go straight back.
+    await user.keyboard("{Enter}");
+    expect(openChatId()).toBe("Landing page");
+    pause();
+    await user.keyboard("{Enter}");
+    expect(openChatId()).toBe("Launch plan");
+    expect(page.top()).toBe(1040);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Open Landing page" }));
+  });
+
+  it("is the end when a thread is opened from the sidebar, or was left at its end", async () => {
+    const page = layOut({ part: 500, view: 600 });
+    const { user } = await show("Launch plan", longPage);
+    page.scrollTo(1040);
+    await go("Landing page");
+    await go("Launch plan");
+    expect(page.top()).toBe(3000);
+    await user.click(screen.getByRole("button", { name: "Open Landing page" }));
+    pause();
+    await user.click(screen.getByRole("button", { name: "Back to Launch plan" }));
+    expect(page.top()).toBe(3000);
+  });
+
+  it("leaves the keyboard where it is in use outside the conversation", async () => {
+    layOut({ part: 500, view: 600 });
+    await show("Launch plan", longPage);
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    act(() => outside.focus());
+    vi.spyOn(outside, "matches").mockReturnValue(true);
+    act(() => stepIntoStudioThread("Landing page"));
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it("is the question of a thread that asks, however it was left", async () => {
+    const check = checkGeneratedUi({ question: "Who first?", options: ["Teams", "Banks"] });
+    if (!check.ok) throw new Error(check.errors.join());
+    const asks = runOf("run-asks", "Audience");
+    const question = mailOf("question", "Audience", "", "Who first?", {
+      toChatId: null,
+      fromRunId: asks.runId,
+      payload: { ui: saveGeneratedUi(check.spec) },
+      state: "pending",
+      deliveredRunId: null,
+      deliveredAt: null,
+    });
+    const sent = mailOf("message", "Audience", "Landing page", "Look at the form.", {
+      fromRunId: asks.runId,
+      toLabel: "Landing page",
+    });
+    const { user } = await show("Launch plan", {
+      ...longPage,
+      snapshot: { questionsForPerson: [question] },
+      pages: {
+        ...longPage.pages,
+        Audience: {
+          messages: [messageOf(asks, "assistant", "I need to know one thing.")],
+          runs: [asks],
+          activities: { [asks.runId]: [startOf("Landing page")] },
+          sentThreadMessages: [sent],
+          questions: [{ question, answer: null, closedBy: null }],
+        },
+      },
+    });
+    await user.click(screen.getByRole("button", { name: "Open Audience" }));
+    const asked = await waitFor(() => {
+      const found = document.querySelector("[data-studio-question]");
+      if (found === null) throw new Error("No question");
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement).toBe(asked));
+    // In the order of the turn: the threads it started, what it sent, what it asks.
+    const order = [card(), screen.getByRole("list", { name: "Messages to other threads" }), asked];
+    for (const [index, part] of order.slice(1).entries()) {
+      expect(order[index]?.compareDocumentPosition(part)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
   });
 });

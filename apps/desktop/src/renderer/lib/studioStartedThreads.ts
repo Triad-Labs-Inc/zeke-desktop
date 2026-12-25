@@ -1,10 +1,9 @@
 import type { StudioActivityItem, StudioChat, StudioProjectCodebase } from "@zeke/shared";
-import { createStore } from "zustand/vanilla";
-import { useStore } from "zustand";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { StudioChatSummary } from "../../studioIpc.ts";
+import { findStudioChat } from "./studioLookups.ts";
 import { studioThreadTitle } from "./studioProjects.ts";
-import { studioStore, useStudioStore } from "./studioStore.ts";
+import { useStudioStore } from "./studioStore.ts";
 import type { StudioStoreSlice } from "./studioStoreTypes.ts";
 
 /**
@@ -96,49 +95,61 @@ export const studioThreadPlaceWords = (
   return words[chat.executionMode];
 };
 
-/** For which state of the window the settled threads were last read, and are therefore known. */
-const settledReadFor = createStore<{ readonly key: string | null }>(() => ({ key: null }));
-let readingFor: string | null = null;
-
-/** `null` before the window has its list, when any thread may still turn up in it. */
-const settledKeyOf = (s: StudioStoreSlice): string | null =>
-  s.snapshotLoaded ? `${s.scopeGeneration}:${s.archivedChatCount}` : null;
-
-const readSettled = async (key: string | null): Promise<void> => {
-  if (key === null || readingFor === key || settledReadFor.getState().key === key) return;
-  readingFor = key;
-  await studioStore.getState().actions.refreshSettled();
-  if (readingFor !== key) return;
-  readingFor = null;
-  if (studioStore.getState().settledChats !== null) settledReadFor.setState({ key });
-};
-
 /** What became of a started thread that is not in the list. */
 export type StudioMissingThread =
   | { readonly kind: "settled"; readonly title: string }
   | { readonly kind: "deleted" }
-  /** The settled threads are being read. */
+  /** Main has not said yet. */
   | { readonly kind: "unknown" };
 
 const unknown: StudioMissingThread = { kind: "unknown" };
 const deleted: StudioMissingThread = { kind: "deleted" };
 
-/** The window lists no settled threads, so they are read once somebody asks after one. */
+/** What Main last said, so that a card which comes back says it at once. */
+const lastFound = new Map<string, StudioMissingThread>();
+
+/** `null` before the window has its list, when any thread may still turn up in it. */
+const settledKeyOf = (s: StudioStoreSlice): string | null =>
+  s.snapshotLoaded ? `${s.scopeGeneration}:${s.archivedChatCount}` : null;
+
+const retryDelays: ReadonlyArray<number> = [1_000, 5_000, 30_000];
+
+/**
+ * Asks Main about this one thread, and again when the number of settled ones
+ * changes. The window's own list of those holds only the newest, so a thread
+ * that is not in it may still be there.
+ */
 export const useMissingStudioThread = (chatId: string): StudioMissingThread => {
   const key = useStudioStore(settledKeyOf);
-  const settledTitle = useStudioStore((s) => {
-    const chat = s.settledChats?.find((entry) => entry.chatId === chatId);
-    return chat === undefined ? null : studioThreadTitle(chat);
-  });
-  const isKnown = useStore(settledReadFor, (state) => key !== null && state.key === key);
+  const [found, setFound] = useState(() => lastFound.get(chatId) ?? unknown);
   useEffect(() => {
-    void readSettled(key);
-  }, [key]);
-  if (settledTitle !== null) return { kind: "settled", title: settledTitle };
-  return isKnown ? deleted : unknown;
+    if (key === null || lastFound.get(chatId) === deleted) return undefined;
+    let isAsking = true;
+    const ask = async () => {
+      // Without an answer nothing is known. One that is not settled is on its way into the list.
+      for (const delay of [0, ...retryDelays]) {
+        if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!isAsking) return;
+        const answer = await findStudioChat(chatId);
+        if (!isAsking) return;
+        if (answer === null || answer.data?.status === "active") continue;
+        const now: StudioMissingThread =
+          answer.data === null
+            ? deleted
+            : { kind: "settled", title: studioThreadTitle(answer.data) };
+        lastFound.set(chatId, now);
+        setFound(now);
+        return;
+      }
+    };
+    void ask();
+    return () => {
+      isAsking = false;
+    };
+  }, [chatId, key]);
+  return found;
 };
 
 export const resetStudioStartedThreadsForTests = (): void => {
-  settledReadFor.setState({ key: null });
-  readingFor = null;
+  lastFound.clear();
 };

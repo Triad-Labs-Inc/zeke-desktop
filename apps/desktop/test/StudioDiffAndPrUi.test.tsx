@@ -279,7 +279,7 @@ describe("Diff viewer", () => {
     expect(table.querySelectorAll('[data-diff-line="del"]')).toHaveLength(2);
     expect(calls(zeke, "getStudioChatFileDiff")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Showing →" })).toBeTruthy();
-    expect(within(pane).getByText("Own copy")).toBeTruthy();
+    expect(within(pane).getByText("Own copy, main is unchanged")).toBeTruthy();
 
     await user.click(within(pane).getByRole("radio", { name: "Split" }));
     const split = within(pane).getByRole("table", { name: "Changes in src/sidebar.tsx" });

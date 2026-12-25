@@ -388,7 +388,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       }
       return Promise.resolve<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>({
         ok: true,
-        data: currentSnapshot.libraryFiles ?? [],
+        data: (currentSnapshot.libraryFiles ?? []).filter(
+          (file) =>
+            request?.sourceChatId === undefined || file.sourceChatId === request.sourceChatId,
+        ),
       });
     },
     searchStudioLibraryFiles: (request) => {
@@ -706,6 +709,16 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       const renamed: StudioChat = { ...existing, title: request.title.trim(), titleSource: "user" };
       changedChats.set(renamed.chatId, renamed);
       return Promise.resolve<StudioAnswer<StudioChat>>({ ok: true, data: renamed });
+    },
+    findStudioChat: (chatId, expectedScope) => {
+      record("findStudioChat", chatId, expectedScope);
+      if (options.studioHandlers?.findStudioChat !== undefined) {
+        return options.studioHandlers.findStudioChat(chatId, expectedScope);
+      }
+      return Promise.resolve<StudioAnswer<StudioChat | null>>({
+        ok: true,
+        data: chatNow(chatId) ?? null,
+      });
     },
     reopenStudioChat: (chatId, expectedScope) => {
       record("reopenStudioChat", chatId, expectedScope);

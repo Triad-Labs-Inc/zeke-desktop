@@ -112,6 +112,7 @@ export const StudioIpcChannel = {
   createStudioProject: "studio:create-project",
   updateStudioProject: "studio:update-project",
   archiveStudioProject: "studio:archive-project",
+  findStudioChat: "studio:find-chat",
   renameStudioChat: "studio:rename-chat",
   reopenStudioChat: "studio:reopen-chat",
   listArchivedStudioChats: "studio:list-archived-chats",
@@ -205,6 +206,7 @@ export const studioChannels = [
   StudioIpcChannel.createStudioProject,
   StudioIpcChannel.updateStudioProject,
   StudioIpcChannel.archiveStudioProject,
+  StudioIpcChannel.findStudioChat,
   StudioIpcChannel.renameStudioChat,
   StudioIpcChannel.reopenStudioChat,
   StudioIpcChannel.listArchivedStudioChats,
@@ -1471,6 +1473,11 @@ export interface StudioZekeApi {
     projectId: string,
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioProject>>;
+  /** One thread by its ID, settled or not, however many the window lists; `null` once it is deleted. */
+  readonly findStudioChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<StudioChat | null>>;
   readonly renameStudioChat: (
     request: StudioRenameChatRequest,
   ) => Promise<StudioAnswer<StudioChat>>;

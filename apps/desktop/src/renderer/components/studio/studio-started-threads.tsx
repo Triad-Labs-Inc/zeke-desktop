@@ -1,10 +1,12 @@
 import type { StudioActivityItem, StudioProvider } from "@zeke/shared";
+import { isStudioThreadStateOpen } from "@zeke/shared/studioThreadProgress";
 import { CheckIcon } from "lucide-react";
-import { memo, type ReactNode, useMemo, useRef } from "react";
+import { memo, type ReactNode, useEffect, useMemo, useRef } from "react";
 import { studioMinuteWords, studioTimeMs } from "../../lib/studioActivityBursts.ts";
 import { studioProviderLabels } from "../../lib/studioModels.ts";
 import { studioTargetLabel } from "../../lib/studioModelSwitch.ts";
 import { studioNeedsAnything, studioThreadTitle } from "../../lib/studioProjects.ts";
+import { readStudioChangesSince } from "../../lib/studioReportedChanges.ts";
 import {
   studioStartedRows,
   studioThreadPlaceWords,
@@ -12,12 +14,8 @@ import {
   useMissingStudioThread,
 } from "../../lib/studioStartedThreads.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
-import { openStudioThread } from "../../lib/studioThreadOpen.ts";
-import {
-  canStopStudioThread,
-  stopStudioThread,
-  studioStopThreadLabel,
-} from "../../lib/studioThreadStop.ts";
+import { holdStudioThreadOpen, openStudioThread } from "../../lib/studioThreadOpen.ts";
+import { canStopStudioThread, studioStopThreadLabel } from "../../lib/studioThreadStop.ts";
 import {
   isStudioThreadDone,
   studioThreadForestOf,
@@ -32,6 +30,7 @@ import {
   studioCardTitleClass,
   studioStrongCardClass,
 } from "./studio-card.tsx";
+import { StudioStopButton } from "./studio-stop-button.tsx";
 import { StudioNeedsYouMark } from "./studio-sidebar-parts.tsx";
 import { studioLineToneClass, StudioWorkingRing } from "./studio-thread-row.tsx";
 
@@ -124,6 +123,9 @@ function RowFrame({
   );
 }
 
+/** Where the keyboard goes from a Stop that is gone: Tab goes on to the row's Open. */
+const rowOf = (button: HTMLElement) => button.closest<HTMLElement>("[data-studio-started-thread]");
+
 /** A thread in the list: live, with the way to stop it and to open it. */
 const LiveRow = memo(function LiveRow({
   node,
@@ -140,8 +142,15 @@ const LiveRow = memo(function LiveRow({
     lastTarget === null ? null : studioTargetLabel(lastTarget, s.capabilities),
   );
   const place = useStudioStore((s) => studioThreadPlaceWords(chat, s.codebases));
-  const open = useRef<HTMLButtonElement>(null);
   const title = studioThreadTitle(chat);
+  // Its report counts what it changed, and may come only once this thread's own turn is over.
+  const isOver =
+    node.state !== "none" && !isStudioThreadStateOpen(node.state) && node.inside.open === 0;
+  const wasOver = useRef(isOver);
+  useEffect(() => {
+    if (isOver && !wasOver.current) readStudioChangesSince(chat, Date.now());
+    wasOver.current = isOver;
+  }, [isOver, chat]);
   const agent =
     lastTarget === null || model === null
       ? null
@@ -166,25 +175,20 @@ const LiveRow = memo(function LiveRow({
       buttons={
         <>
           {canStopStudioThread(node) ? (
-            <Button
-              type="button"
-              variant="ghost"
+            <StudioStopButton
+              chatId={chat.chatId}
+              next={rowOf}
               aria-label={studioStopThreadLabel(node)}
-              onClick={() => {
-                stopStudioThread(chat.chatId);
-                // This button goes with the work; the keyboard keeps its place in the row.
-                open.current?.focus();
-              }}
               className={cn(buttonTextClass, "px-2 text-muted-foreground")}
             >
               Stop
-            </Button>
+            </StudioStopButton>
           ) : null}
           <Button
-            ref={open}
             type="button"
             variant="outline"
             aria-label={`Open ${title}`}
+            data-studio-leads-to={chat.chatId}
             onClick={() => openStudioThread(chat.chatId)}
             className={buttonTextClass}
           >
@@ -230,6 +234,7 @@ function MissingRow({
             disabled={busyAction}
             aria-label={`Reopen ${title}`}
             onClick={() => {
+              holdStudioThreadOpen();
               void actions.reopenChat(chatId);
             }}
             className={buttonTextClass}
@@ -255,7 +260,8 @@ function StartedRow({
   return (
     <li
       data-studio-started-thread={chatId}
-      className="flex min-w-0 border-t border-border first:border-t-0"
+      tabIndex={-1}
+      className="flex min-w-0 border-t border-border outline-none first:border-t-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
     >
       {node === undefined ? (
         <MissingRow chatId={chatId} startedAs={startedAs} />

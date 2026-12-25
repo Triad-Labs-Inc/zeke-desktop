@@ -295,7 +295,7 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
 export function StudioQuestionCards({ group }: { readonly group: StudioQuestionGroup }) {
   return (
     // As close to the reply above it as the reply's own parts are to each other.
-    <div className="-mt-2 flex min-w-0 flex-col gap-2.5">
+    <div data-studio-part={group.key} className="-mt-2 flex min-w-0 flex-col gap-2.5">
       {group.entries.map((entry) => (
         <StudioQuestionCard key={entry.question.id} entry={entry} />
       ))}

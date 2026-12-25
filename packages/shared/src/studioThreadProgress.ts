@@ -224,6 +224,8 @@ export interface StudioReportPayload {
     /** `body` is the end of what it wrote, and `offset` where that begins. */
     readonly isEnd?: boolean;
   } | null;
+  /** Its agent wrote nothing to report, so `body` is Zeke's own words; missing otherwise. */
+  readonly wroteNothing?: true;
 }
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -240,6 +242,7 @@ export const readStudioReport = (message: { readonly payload: unknown }): Studio
       typeof from === "number" && typeof offset === "number"
         ? { from, offset, ...(isEnd === true ? { isEnd } : {}) }
         : null,
+    ...(payload["wroteNothing"] === true ? { wroteNothing: true } : {}),
   };
 };
 

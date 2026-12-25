@@ -22,6 +22,7 @@ import {
 import { useStudioStore } from "../../lib/studioStore.ts";
 import {
   canStopStudioThread,
+  isRightAfterStudioStop,
   stopStudioThread,
   studioStopThreadLabel,
 } from "../../lib/studioThreadStop.ts";
@@ -132,7 +133,6 @@ const looksTheSame = (one: StudioThreadNode, other: StudioThreadNode): boolean =
     one.isPaused === other.isPaused &&
     one.inside.open === other.inside.open &&
     one.inside.running === other.inside.running &&
-    one.inside.queued === other.inside.queued &&
     one.needs.approvals === other.needs.approvals &&
     one.needs.questions === other.needs.questions &&
     one.needs.interrupted === other.needs.interrupted &&
@@ -448,6 +448,7 @@ function TreeRows({
   }, [mainId, openChatId, placeRef]);
 
   const open = useCallback((chatId: string, row: HTMLElement) => {
+    if (isRightAfterStudioStop(chatId)) return;
     // Too narrow for both, the pane lies over the thread it would open.
     const coversThread = row.closest('[data-preview-layout="compact"]') !== null;
     if (coversThread) leaveStudioWorkPane();

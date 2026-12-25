@@ -19,7 +19,7 @@ import {
   selectShownDiffChatId,
   useStudioThreadsPaneShows,
 } from "../../lib/studioThreadsPane.ts";
-import { canStopStudioThread, stopStudioThread } from "../../lib/studioThreadStop.ts";
+import { canStopStudioThread } from "../../lib/studioThreadStop.ts";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { studioThreadLine } from "../../lib/studioThreadTree.ts";
 import { cn } from "../../lib/utils.ts";
@@ -33,6 +33,7 @@ import {
 import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
 import type { StudioPreviewFocus } from "./studio-preview-pane.tsx";
 import { isStudioPageCompact, StudioSidePane } from "./studio-side-pane.tsx";
+import { StudioStopButton } from "./studio-stop-button.tsx";
 import { studioLineToneClass } from "./studio-thread-row.tsx";
 import { StudioThreadTree, type StudioTreePlace } from "./studio-thread-tree.tsx";
 
@@ -128,29 +129,27 @@ function WorkTabs() {
   );
 }
 
-/** Stops every thread of the open thread's tree, while any is at work. */
+/** The tree's own tab stop, the open thread: pressed again, it stays open. */
+const openRowOf = (button: HTMLElement) =>
+  button
+    .closest("[data-studio-work-pane]")
+    ?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
+
+/** Stops every thread of the open thread's tree, while any has work to stop. */
 function StopAll() {
   const main = useStudioStore(openStudioTree);
   if (main === null || !canStopStudioThread(main)) return null;
   const { chat } = main.summary;
   return (
-    <Button
-      type="button"
-      variant="ghost"
+    <StudioStopButton
       size="sm"
+      chatId={chat.chatId}
+      next={openRowOf}
       aria-label={`Stop all threads in ${studioThreadTitle(chat)}`}
-      onClick={(event) => {
-        stopStudioThread(chat.chatId);
-        // This button goes with the work; the keyboard goes on in the tree.
-        event.currentTarget
-          .closest("[data-studio-work-pane]")
-          ?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
-          ?.focus();
-      }}
       className="text-muted-foreground"
     >
       Stop all
-    </Button>
+    </StudioStopButton>
   );
 }
 

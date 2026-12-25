@@ -7,7 +7,8 @@ import {
   type MarkdownLocalLinkResolution,
 } from "../file-preview/markdown-content.tsx";
 import { studioCardClass } from "./studio-card.tsx";
-import { StudioAskedFor, StudioThreadLink } from "./studio-sent-mail.tsx";
+import { StudioOtherThread } from "./studio-other-thread.tsx";
+import { StudioAskedFor } from "./studio-sent-mail.tsx";
 import { studioColumnClass } from "./studio-chat-layout.ts";
 import { StudioThreadReport } from "./studio-thread-report.tsx";
 
@@ -114,12 +115,7 @@ export function StudioThreadMail({
                 ) : (
                   <>
                     <span className="shrink-0 whitespace-pre">From thread “</span>
-                    <StudioThreadLink
-                      chatId={message.fromChatId}
-                      label={message.fromLabel}
-                      isOneLine
-                    />
-                    ”
+                    <StudioOtherThread chatId={message.fromChatId} label={message.fromLabel} />”
                   </>
                 )}
               </span>

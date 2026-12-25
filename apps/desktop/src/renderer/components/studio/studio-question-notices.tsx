@@ -8,7 +8,6 @@ import {
   insideKey,
   isFirstHeard,
   keepWantedStudioQuestionIn,
-  wantStudioQuestion,
 } from "../../lib/studioQuestionFocus.ts";
 import {
   type StudioQuestionInside,
@@ -16,6 +15,7 @@ import {
   studioQuestionTitle,
 } from "../../lib/studioQuestionView.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { openStudioThread } from "../../lib/studioThreadOpen.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { studioCardClass } from "./studio-card.tsx";
@@ -38,7 +38,6 @@ const fromWords = (count: number) => (count === 1 ? "Question from" : `${count} 
 /** In a main thread: which threads inside it need the person, each with the way there. */
 export function StudioQuestionsInsideNotice({ chatId }: { readonly chatId: string }) {
   const inside = useQuestionsInside(chatId);
-  const actions = useStudioStore((s) => s.actions);
   if (inside.length === 0) {
     return null;
   }
@@ -61,11 +60,7 @@ export function StudioQuestionsInsideNotice({ chatId }: { readonly chatId: strin
               variant="outline"
               size="sm"
               aria-label={`Open ${thread.title} to answer`}
-              onClick={() => {
-                const [first] = thread.questions;
-                if (first !== undefined) wantStudioQuestion(first.id, thread.chatId);
-                void actions.selectChat(thread.chatId);
-              }}
+              onClick={() => openStudioThread(thread.chatId)}
             >
               Open
             </Button>

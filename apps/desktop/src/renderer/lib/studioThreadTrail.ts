@@ -2,7 +2,7 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { studioStore, useStudioStore } from "./studioStore.ts";
 import type { StudioStoreSlice } from "./studioStoreTypes.ts";
-import { openStudioThread } from "./studioThreadOpen.ts";
+import { stepBackToStudioThread, stepIntoStudioThread } from "./studioThreadOpen.ts";
 import { studioThreadForestOf } from "./studioThreadTree.ts";
 
 /**
@@ -58,7 +58,8 @@ const go = (step: 1 | -1): void => {
   if (index === null || chatId === undefined) return;
   // First, so that arriving there is no new visit.
   trail.setState({ ...current, at: index }, true);
-  openStudioThread(chatId);
+  if (step === -1) stepBackToStudioThread(chatId);
+  else stepIntoStudioThread(chatId);
 };
 
 const goBack = () => go(-1);

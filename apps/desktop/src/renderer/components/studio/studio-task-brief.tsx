@@ -24,6 +24,7 @@ export const StudioTaskBrief = memo(function StudioTaskBrief({
     <section
       aria-label={`Task from ${name}`}
       data-studio-task-brief=""
+      data-studio-part={brief.id}
       className={cn(studioCardClass, "flex flex-col gap-1.5 px-4 py-3.5")}
     >
       <p className="flex min-w-0 text-detail whitespace-pre text-muted-foreground">
@@ -32,6 +33,7 @@ export const StudioTaskBrief = memo(function StudioTaskBrief({
         <span className="shrink-0"> · Written by its agent</span>
       </p>
       <StudioFoldedText
+        id={brief.id}
         text={brief.body}
         what="the task"
         onOpenLink={onOpenLink}

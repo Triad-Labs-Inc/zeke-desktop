@@ -1,4 +1,10 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { use, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  hasKeyboardFocus,
+  keepStudioFold,
+  readStudioFold,
+  StudioConversationContext,
+} from "../../lib/studioConversationPlace.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   MarkdownContent,
@@ -14,15 +20,20 @@ const linesWorthHiding = 2;
 /**
  * An agent's Markdown, cut off after a few lines when it is long, with
  * "Show all" under it. What is cut off is still in the page, so a screen
- * reader reads all of it, and a link in it that gets the focus opens it.
+ * reader reads all of it, and the keyboard going to a link in it opens it. A
+ * press on a link in the lines that show does not: the link would move from
+ * under the pointer before the press is over.
  */
 export function StudioFoldedText({
+  id,
   text,
   what,
   lines = 6,
   onOpenLink,
   resolveLocalLink,
 }: {
+  /** The message it is from: the window remembers what was unfolded. */
+  readonly id: string;
   readonly text: string;
   /** What the button shows all of, for a screen reader: "the task". */
   readonly what: string;
@@ -31,8 +42,9 @@ export function StudioFoldedText({
   readonly onOpenLink: (url: string) => void;
   readonly resolveLocalLink: (filePath: string) => MarkdownLocalLinkResolution | null;
 }) {
-  const [isLong, setIsLong] = useState(false);
-  const [isOpen, setIsOpen] = useState(false);
+  const { stopFollowing } = use(StudioConversationContext);
+  const [isLong, setIsLong] = useState(() => readStudioFold(id).isLong);
+  const [isOpen, setIsOpen] = useState(() => readStudioFold(id).isOpen);
   const box = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const boxId = useId();
@@ -52,6 +64,27 @@ export function StudioFoldedText({
     return () => observer.disconnect();
   }, [lines]);
 
+  useLayoutEffect(() => keepStudioFold(id, { isLong, isOpen }), [id, isLong, isOpen]);
+
+  const wasOpen = useRef(isOpen);
+  useLayoutEffect(() => {
+    if (wasOpen.current === isOpen) return;
+    wasOpen.current = isOpen;
+    const focused = document.activeElement;
+    if (!isOpen) {
+      // Its start may be far above by now.
+      box.current?.scrollIntoView?.({ block: "nearest" });
+    } else if (focused !== null && box.current?.contains(focused) === true) {
+      // The link the keyboard went to was further down than the box reached.
+      focused.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [isOpen]);
+
+  const unfold = () => {
+    // It grows below its first line, so the page stays where it is: also near its end.
+    stopFollowing();
+    setIsOpen(true);
+  };
   const isFolded = isLong && !isOpen;
   return (
     <div className="flex min-w-0 flex-col items-start gap-1.5">
@@ -60,7 +93,9 @@ export function StudioFoldedText({
         id={boxId}
         data-studio-folded={isFolded ? "" : undefined}
         style={isFolded ? { maxHeight: lines * lineHeightPx } : undefined}
-        onFocus={() => setIsOpen(true)}
+        onFocus={(event) => {
+          if (isFolded && hasKeyboardFocus(event.target)) unfold();
+        }}
         className={cn(
           "w-full min-w-0",
           isFolded &&
@@ -84,11 +119,7 @@ export function StudioFoldedText({
           aria-expanded={isOpen}
           aria-controls={boxId}
           aria-label={isOpen ? `Show less of ${what}` : `Show all of ${what}`}
-          onClick={() => {
-            setIsOpen(!isOpen);
-            // Its start may be far above by now.
-            if (isOpen) box.current?.scrollIntoView?.({ block: "nearest" });
-          }}
+          onClick={isOpen ? () => setIsOpen(false) : unfold}
           className="text-detail text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
         >
           {isOpen ? "Show less" : "Show all"}

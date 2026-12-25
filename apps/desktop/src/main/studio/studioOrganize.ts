@@ -60,6 +60,10 @@ export interface StudioOrganizeService {
     projectId: string,
     expectedScope?: StudioScope,
   ) => Effect.Effect<StudioAnswer<StudioProject>>;
+  readonly findChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Effect.Effect<StudioAnswer<StudioChat | null>>;
   readonly renameChat: (
     request: StudioRenameChatRequest,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -218,6 +222,18 @@ export const makeStudioOrganizeOps = (deps: {
           ]);
           return archived;
         }),
+      ),
+
+    findChat: (chatId, expectedScope) =>
+      withActiveScope(expectedScope, (scope) =>
+        runStoreAnswer(
+          scope,
+          store
+            .getChat(scope, chatId)
+            .pipe(
+              Effect.map((chat) => (chat === undefined || chat.deletedAt !== null ? null : chat)),
+            ),
+        ),
       ),
 
     renameChat: (request) =>
