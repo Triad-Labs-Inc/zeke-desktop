@@ -24,6 +24,7 @@ import {
 } from "./studioRows.ts";
 import { quoteFtsQuery } from "./studioFtsQuery.ts";
 import { StudioNotFoundError } from "./studioStoreErrors.ts";
+import { isOpenQuestionSql } from "./studioThreadMessageOps.ts";
 import {
   assertBoundedString,
   assertGuard,
@@ -375,6 +376,17 @@ export const makeLibraryOps = (args: {
     `DELETE FROM library_file_versions
       WHERE file_id = ? AND version_id = ?
       RETURNING *`,
+  );
+  // A picture of an open question is one version of a file, whatever became of the file since.
+  const isShownInQuestionStmt = db.prepare(
+    `SELECT 1
+       FROM library_file_versions v
+       JOIN thread_messages q ON q.kind = 'question'
+       JOIN json_tree(q.payload_json, '$.ui.spec.elements') preview
+      WHERE v.file_id = ? AND v.version_id = ? AND ${isOpenQuestionSql("q")}
+        AND preview.key = 'fileId' AND preview.value = v.file_id
+        AND json_extract(q.payload_json, preview.path || '.versionNumber') = v.version_number
+      LIMIT 1`,
   );
   const softDeleteFileStmt = db.prepare(
     `UPDATE library_files
@@ -860,6 +872,7 @@ export const makeLibraryOps = (args: {
         listVersionsStmt.all(fileId).map((row) => decodeLibraryFileVersionRow(dbPath, row)),
       ),
 
+    /** Deletes versions, but never the latest, nor one an open question shows. Answers those deleted. */
     deleteLibraryFileVersions: (
       fileId: string,
       versionIds: ReadonlyArray<string>,
@@ -880,7 +893,10 @@ export const makeLibraryOps = (args: {
               : null;
           const deleted: Array<StudioLibraryFileVersion> = [];
           for (const versionId of versionIds) {
-            if (versionId === latestVersionId) {
+            if (
+              versionId === latestVersionId ||
+              isShownInQuestionStmt.get(fileId, versionId) !== undefined
+            ) {
               continue;
             }
             const row = deleteVersionStmt.get(fileId, versionId);

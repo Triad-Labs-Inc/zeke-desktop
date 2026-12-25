@@ -71,6 +71,7 @@ import {
   type StudioMailbox,
   type StudioMailboxDelays,
 } from "./studioMailbox.ts";
+import { makeStudioNamedPictures } from "./studioNamedPictures.ts";
 import { makeStudioQuestionFeed } from "./studioQuestionFeed.ts";
 import { makeStudioQuestions } from "./studioQuestions.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
@@ -490,6 +491,12 @@ const makeStudio = Effect.gen(function* () {
     store,
     mailbox,
     feed: questionFeed,
+    pictures: makeStudioNamedPictures({
+      store,
+      directories,
+      takeWorkFile: fileCapture.takeWorkFile,
+      workDirOf: dispatcher.workDirOf,
+    }),
     isChatDeleting: (scope, chatId) =>
       deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
   });

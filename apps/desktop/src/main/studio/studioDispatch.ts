@@ -294,8 +294,11 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
   const pendingBackgroundFinalizations = new Set<string>();
   const pendingFallbackReceipts = new Map<string, PendingFallbackReceipt>();
   const runInputsDirs = new Map<string, string>();
+  /** Where each run the runner has works: the checkout as it was checked right before. */
+  const runWorkDirs = new Map<string, string>();
 
   const cleanupRunInputsDir = (runId: string): void => {
+    runWorkDirs.delete(runId);
     const dir = runInputsDirs.get(runId);
     if (dir !== undefined) {
       runInputsDirs.delete(runId);
@@ -806,6 +809,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       };
 
       handedToRunner.add(entry.runId);
+      runWorkDirs.set(entry.runId, checkout.workDir);
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
         chatId: entry.chatId,
@@ -1580,6 +1584,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     onProviderSessionBound,
     clearPendingFallbackReceipt,
     cleanupAllRunInputs,
+    workDirOf: (runId: string): string | undefined => runWorkDirs.get(runId),
     pumpScheduler,
     prepareCancelMatchingRuns,
     completeCancelMatchingRuns,

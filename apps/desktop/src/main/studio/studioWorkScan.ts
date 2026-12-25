@@ -516,6 +516,116 @@ export const collectWorkFiles = (
   return { workReal, files: discovered, truncated, skippedRegularFiles, retryableWalkErrors };
 };
 
+export type LocatedWorkFile =
+  | { readonly kind: "found"; readonly workReal: string; readonly file: DiscoveredWorkFile }
+  /** No such file, or not a regular one. */
+  | { readonly kind: "none" }
+  | { readonly kind: "outside" }
+  | { readonly kind: "symlink" }
+  | { readonly kind: "too_large" }
+  /** There, but in a place or of a kind `collectWorkFiles` leaves out; `part` is what it goes by. */
+  | { readonly kind: "left_out"; readonly part: string };
+
+/** `given` as the parts of a path below the folder, or `null` when it leads out of it. */
+const partsBelow = (roots: ReadonlyArray<string>, given: string): ReadonlyArray<string> | null => {
+  const root = roots.find((each) => given === each || given.startsWith(`${each}${path.sep}`));
+  if (path.isAbsolute(given) && root === undefined) {
+    return null;
+  }
+  const parts = path
+    .normalize(root === undefined ? given : given.slice(root.length + 1))
+    .split(path.sep)
+    .filter((part) => part !== "" && part !== ".");
+  return parts.includes("..") ? null : parts;
+};
+
+/**
+ * One file of a run's folder by the path its agent gave, relative or whole, under
+ * the very rules `collectWorkFiles` scans by, without scanning: a checkout may
+ * hold any number of files.
+ */
+export const locateWorkFile = (workDir: string, given: string): LocatedWorkFile => {
+  let workReal: string;
+  try {
+    if (!lstatSync(workDir).isDirectory()) {
+      return { kind: "none" };
+    }
+    workReal = realpathSync.native(workDir);
+  } catch {
+    return { kind: "none" };
+  }
+  const parts = partsBelow([workReal, path.resolve(workDir)], given);
+  if (parts === null) {
+    return { kind: "outside" };
+  }
+  let dir = workReal;
+  let relPrefix = "";
+  let rules: ReadonlyArray<GitignoreRule> = [];
+  for (const [depth, part] of parts.entries()) {
+    let names: ReadonlyArray<string>;
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return { kind: "none" };
+    }
+    if (depth > studioMaxScanDepth || (depth > 0 && isClonedGitRepository(dir, names))) {
+      return { kind: "left_out", part: relPrefix };
+    }
+    if (names.includes(".gitignore")) {
+      rules = [...rules, ...loadGitignoreRules(dir, relPrefix)];
+    }
+    // The name as it is on disk, or a disk that ignores case would give one file two names.
+    const name =
+      names.find((each) => each === part) ??
+      names.find((each) => each.normalize("NFC") === part.normalize("NFC"));
+    const stat = name === undefined ? undefined : lstatIfExists(path.join(dir, name));
+    if (name === undefined || stat === undefined) {
+      return { kind: "none" };
+    }
+    if (stat.isSymbolicLink()) {
+      return { kind: "symlink" };
+    }
+    const fullPath = path.join(dir, name);
+    const rel = relPrefix.length > 0 ? `${relPrefix}/${name}` : name;
+    const isLast = depth === parts.length - 1;
+    if (isLast ? !stat.isFile() : !stat.isDirectory()) {
+      return { kind: "none" };
+    }
+    if (
+      alwaysIgnoredEntryNames.has(name) ||
+      isIgnoredFileName(name) ||
+      (!isLast && ignoredDirNames.has(name)) ||
+      isIgnoredByGitignore(rel, name, !isLast, rules)
+    ) {
+      return { kind: "left_out", part: rel };
+    }
+    if (!isLast) {
+      dir = fullPath;
+      relPrefix = rel;
+      continue;
+    }
+    if (stat.size > studioMaxFileBytes) {
+      return { kind: "too_large" };
+    }
+    if (rel.length > 1024) {
+      return { kind: "left_out", part: rel };
+    }
+    return {
+      kind: "found",
+      workReal,
+      file: {
+        absolutePath: fullPath,
+        relativePath: rel,
+        displayName: sanitizeAttachmentName(name),
+        sizeBytes: stat.size,
+        dev: stat.dev,
+        ino: stat.ino,
+      },
+    };
+  }
+  return { kind: "none" };
+};
+
 /**
  * Whether `workDir` holds a cloned repository `collectWorkFiles` leaves out, so
  * the delete dialog can say its files have no library copy.

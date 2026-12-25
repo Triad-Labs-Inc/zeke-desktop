@@ -35,6 +35,12 @@ import {
 } from "./store/StudioStore.ts";
 import type { StudioMailbox } from "./studioMailbox.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
+import {
+  type LibraryPicture,
+  nameLayoutPictures,
+  type StudioNamedPictures,
+  withLibraryPictures,
+} from "./studioNamedPictures.ts";
 import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
@@ -50,6 +56,7 @@ export interface StudioQuestionsDeps {
   readonly store: StudioStoreService;
   readonly mailbox: Pick<StudioMailbox, "send" | "saved">;
   readonly feed: Pick<StudioQuestionFeed, "changed">;
+  readonly pictures: StudioNamedPictures;
   readonly isChatDeleting: (scope: StudioScope, chatId: string) => boolean;
 }
 
@@ -147,11 +154,16 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
         ),
       );
 
-  /** What is wrong with the pictures of a layout, for the agent that wrote it. */
-  const missingImages = (scope: StudioScope, spec: GeneratedUiSpec) =>
+  /** What is wrong with the pictures a layout gives by ID, for the agent that wrote it. */
+  const missingImages = (
+    scope: StudioScope,
+    spec: GeneratedUiSpec,
+    named: ReadonlyMap<string, string>,
+  ) =>
     Effect.gen(function* () {
       const problems: Array<string> = [];
       for (const { fileId, versionNumber } of imagesIn(spec)) {
+        if (named.has(fileId)) continue;
         const file = yield* findImage(scope, fileId);
         const versions =
           file === undefined ? [] : yield* store.listLibraryFileVersions(scope, fileId);
@@ -177,7 +189,14 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
           "Send either `question`, with `options` if there are any, or `layout`, and not both.",
         );
       }
-      const check = checkGeneratedUi(layout ?? simple);
+      const named = nameLayoutPictures(layout);
+      if (named.problems.length > 0) {
+        return refuse(
+          "invalid_payload",
+          `The question was not asked. Fix this and call again:\n- ${named.problems.join("\n- ")}`,
+        );
+      }
+      const check = checkGeneratedUi(named.layout ?? simple);
       if (!check.ok) {
         const help =
           layout === undefined ? "" : " zeke_question_guide lists the components and limits.";
@@ -186,18 +205,29 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
           `The question was not asked. Fix this and call again:\n- ${check.errors.join("\n- ")}${help}`,
         );
       }
-      const { spec } = check;
-      const problems = yield* missingImages(scope, spec);
-      if (problems.length > 0) {
-        return refuse("not_found", `The question was not asked. ${problems.join(" ")}`);
-      }
-      const body = generatedUiQuestionText(spec);
+      const body = generatedUiQuestionText(check.spec);
       if (!fitsInMail(body)) {
         return refuse(
           "limit_exceeded",
           "The question was not asked: it has too many words. Shorten its texts, or ask for less at once.",
         );
       }
+      if (!call.canStillAct()) {
+        return refuse("storage_error", tooLate);
+      }
+      // A retry is answered as the first try was, whatever became of its pictures.
+      const isRetry = (yield* store.getThreadQuestion(scope, call.callKey)) !== undefined;
+      const problems = isRetry ? [] : yield* missingImages(scope, check.spec, named.names);
+      const pictures = new Map<string, LibraryPicture>();
+      for (const [placeholder, name] of isRetry || problems.length > 0 ? [] : named.names) {
+        const found = yield* deps.pictures.find(call, name);
+        if (found.ok) pictures.set(placeholder, found.picture);
+        else problems.push(found.message);
+      }
+      if (problems.length > 0) {
+        return refuse("not_found", `The question was not asked. ${problems.join(" ")}`);
+      }
+      const spec = withLibraryPictures(check.spec, pictures);
       if (!call.canStillAct()) {
         return refuse("storage_error", tooLate);
       }

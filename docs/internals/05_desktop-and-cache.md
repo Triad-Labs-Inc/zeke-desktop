@@ -133,7 +133,8 @@
   A thread working in one runs with that folder as its working directory, but its chat folder
   stays the managed one: attachments stage there (passed to the run as its inputs folder), and
   file capture and every clean-up only ever read or trash managed paths, so a codebase never
-  enters the library and detaching or removing an account never touches it. Paths are
+  enters the library, but for a picture its agent shows in a question
+  ([studioNamedPictures.ts](../../apps/desktop/src/main/studio/studioNamedPictures.ts)), and detaching or removing an account never touches it. Paths are
   canonicalized and checked again right before each run, and a folder inside, or holding,
   Studio's own storage is refused ([studioCodebases.ts](../../apps/desktop/src/main/studio/studioCodebases.ts)).
   A repository an agent clones into the chat folder is treated the same: capture skips any
@@ -199,7 +200,9 @@
   ([studioQuestions.ts](../../apps/desktop/src/main/studio/studioQuestions.ts)): the question is
   saved and the answer starts the thread's next run, so a question holds no run slot and survives a
   restart. Main checks an answer against the layout it saved, never against what the window drew, and
-  an answer is data: it widens no permission.
+  an answer is data: it widens no permission. A picture in a question is saved as one version of a
+  library file, and that version stays as long as the question is open, although only a file's
+  latest is kept otherwise.
 - **Whoever may have opened or closed a question calls the feed**
   ([studioQuestionFeed.ts](../../apps/desktop/src/main/studio/studioQuestionFeed.ts)): most questions
   move or close inside the transaction that ends a run, so it compares the store with what the window

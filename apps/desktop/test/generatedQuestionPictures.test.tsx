@@ -41,7 +41,8 @@ beforeAll(async () => {
   // Not typed by its path: this file is checked without Node's types.
   const { openTempLibrary } = await vi.importActual<TempLibraryModule>("./studioTempLibrary.ts");
   library = await openTempLibrary();
-});
+  // The first to need main loads all of it, beside every other test's own loading.
+}, 30_000);
 afterAll(() => library.close());
 
 let read = vi.fn<TempLibrary["read"]>();
