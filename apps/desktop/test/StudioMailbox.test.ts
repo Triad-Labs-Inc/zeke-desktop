@@ -627,6 +627,72 @@ describe("StudioMailbox", () => {
     });
   }
 
+  it.live("goes on after Continue though the run could not be saved at first", () => {
+    const agent = makeAgent();
+    let failures = 0;
+    return withApp(
+      agent,
+      () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const chatId = yield* makeChat("Mine");
+          yield* say(chatId, "Work");
+          yield* waitForPrompts(agent, 1);
+          agent.inputs[0]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
+          yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
+          yield* send(chatId, "Waiting mail", { from: yield* makeChat("Other") });
+          failures = 2;
+          yield* studio.continueWithMail({ chatId });
+          yield* waitForPrompts(agent, 2);
+          assert.strictEqual(failures, 0);
+          assert.include(agent.prompts()[1], "Waiting mail");
+        }),
+      {
+        wrapStore: (real) => ({
+          startRun: (scope, input) =>
+            Effect.suspend(() => {
+              if (failures === 0) return real.startRun(scope, input);
+              failures -= 1;
+              return Effect.fail(new StudioStoreIOError({ dbPath: "/x", operation: "start_run" }));
+            }),
+        }),
+      },
+    );
+  });
+
+  it.live("shows waiting mail when neither its run nor the reason can be saved", () => {
+    const agent = makeAgent();
+    let isFull = false;
+    return withApp(
+      agent,
+      () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const other = yield* makeChat("Other");
+          const chatId = yield* makeChat("Unread");
+          isFull = true;
+          yield* send(chatId, "Keep me", { from: other });
+          yield* waitForHeld(chatId, 1);
+          assert.deepStrictEqual(yield* runsOf(chatId), []);
+          isFull = false;
+          yield* studio.continueWithMail({ chatId });
+          yield* waitForPrompts(agent, 1);
+          assert.include(agent.prompts()[0], "Keep me");
+          assert.strictEqual(yield* heldIn(chatId), 0);
+        }),
+      {
+        wrapStore: (real) => ({
+          startRun: (scope, input) =>
+            Effect.suspend(() =>
+              isFull
+                ? Effect.fail(new StudioStoreIOError({ dbPath: "/x", operation: "start_run" }))
+                : real.startRun(scope, input),
+            ),
+        }),
+      },
+    );
+  });
+
   it.live("rests between failed reads, gives up after a few, and looks at the next chance", () => {
     const agent = makeAgent();
     const failing = makeFailingReads();

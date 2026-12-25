@@ -236,11 +236,15 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         ),
       );
 
-  /** Records why the thread cannot be woken as an interrupted run, which waits for the person. */
+  /**
+   * Records why the thread cannot be woken as an interrupted run, which waits for the person.
+   * When not even that can be saved, the notice of waiting messages asks for them instead.
+   */
   const askForPerson = (
     chat: WaitingChat,
     target: RunTarget,
     reason: string,
+    count: number,
   ): Effect.Effect<void> =>
     deps.dispatcher
       .recordUnstartedRun(chat.scope, {
@@ -249,7 +253,14 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         errorCode: messagesWaitingErrorCode,
         errorMessage: `Messages from other threads are waiting. ${reason}`,
       })
-      .pipe(Effect.andThen(Effect.sync(() => forget(chat))));
+      .pipe(
+        Effect.flatMap((isRecorded) => {
+          chat.isAsked = false;
+          if (!isRecorded) return setHeld(chat.scope, chat.chatId, count);
+          forget(chat);
+          return Effect.void;
+        }),
+      );
 
   /** What a woken run would run on; `null` when nothing says, so the person has to choose. */
   const usualTarget = (
@@ -310,6 +321,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           chat,
           target,
           runs.at(-1)?.errorMessage ?? "This thread could not start to read them.",
+          pending.length,
         );
         return;
       }
@@ -323,10 +335,13 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           recoveryOfRunId: goesOnFrom,
         },
       );
-      chat.isAsked = false;
-      if (started.ok) return;
+      if (started.ok) {
+        chat.isAsked = false;
+        return;
+      }
+      // Tried again as it was asked for: the person's Continue holds until a run took it.
       if (started.error === "storage_error" && (yield* tryLater(chat))) return;
-      yield* askForPerson(chat, target, started.message);
+      yield* askForPerson(chat, target, started.message, pending.length);
     });
 
   /** Rests a thread the store failed for, then looks at it again; `false` once that was enough. */

@@ -932,6 +932,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
   /**
    * Saves a run that is not going to start, already interrupted, so a thread
    * whose messages cannot be delivered asks for the person like any other.
+   * `false` when the store failed, so nothing asks for them.
    */
   const recordUnstartedRun = (
     scope: StudioScope,
@@ -941,7 +942,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       readonly errorCode: string;
       readonly errorMessage: string;
     },
-  ): Effect.Effect<void> =>
+  ): Effect.Effect<boolean> =>
     Effect.gen(function* () {
       const saved = yield* runStoreAnswer(
         store.startRun(scope, {
@@ -954,7 +955,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         }),
         (err) => onStoreError(scope, err),
       );
-      if (!saved.ok) return;
+      if (!saved.ok) return false;
       yield* emitStartedRun(scope, saved.data);
       yield* finalizeWithRetry(scope, input.chatId, {
         runId: saved.data.run.runId,
@@ -962,6 +963,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         errorCode: input.errorCode,
         errorMessage: input.errorMessage,
       });
+      return true;
     });
 
   /** The person's own message takes what waits, so a wake still in the queue has nothing left to do. */
