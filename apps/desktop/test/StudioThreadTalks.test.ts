@@ -637,6 +637,39 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
     ),
   );
 
+  it.effect(
+    "go on in one tree by the person's word there, and leave its main one's own talks",
+    () =>
+      withTalkers((store, talk) =>
+        Effect.gen(function* () {
+          const start = startsSeparate(store, talk);
+          yield* talk.chat("root");
+          for (const chatId of ["one", "two"]) yield* talk.chat(chatId, "root");
+          for (let count = 0; count < 5; count += 1) yield* start("one");
+          // As many others as it takes for no two to be asked about by themselves.
+          for (let count = 5; count < runsInGroup; count += 1) {
+            const from = `outside-${Math.floor((count - 5) / (rounds - 1))}`;
+            if ((count - 5) % (rounds - 1) === 0) yield* talk.chat(from);
+            assert.strictEqual(stateOf(yield* talk.send(from, "root")), "pending", `${count}`);
+            yield* talk.inWake("root");
+          }
+          assert.strictEqual(stateOf(yield* talk.send("root", "outside-0")), "paused");
+          const asked = yield* talk.talks;
+          assert.deepStrictEqual(
+            asked.map(([kind]) => kind),
+            ["group"],
+          );
+          yield* talk.personIn("two");
+          assert.deepStrictEqual(yield* store.releasePausedMessages(scopeA), []);
+          assert.strictEqual(stateOf(yield* talk.send("root", "outside-1")), "paused");
+          assert.strictEqual(yield* start("two"), "group_full");
+          yield* talk.personIn("root");
+          assert.lengthOf(yield* store.releasePausedMessages(scopeA), 2);
+          assert.strictEqual(yield* start("two"), "started");
+        }),
+      ),
+  );
+
   it.effect("count only runs that began, and one about to begin while it is", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {
@@ -677,6 +710,37 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
         assert.isTrue(yield* isFull(store, "root"));
       }),
     ),
+  );
+
+  it.effect.each(["b", "other", null])(
+    "take back a run that began and never reached its agent, moved meanwhile under %s",
+    (parentChatId) =>
+      withTalkers((store, talk) =>
+        Effect.gen(function* () {
+          for (const chatId of ["root", "other"]) yield* talk.chat(chatId);
+          for (const chatId of ["a", "b"]) yield* talk.chat(chatId, "root");
+          yield* talk.chat("child", "a");
+          yield* runs(talk, "a", runsInTree - 1);
+          const { run } = yield* store.startRun(scopeA, {
+            chatId: "child",
+            clientRequestId: "refused",
+            prompt: "",
+            target: makeBaseTarget(),
+            origin: "delegation",
+          });
+          yield* store.transitionRun(scopeA, { runId: run.runId, to: "starting" });
+          assert.isTrue(yield* isFull(store, "child"));
+          yield* store.reparentChat(scopeA, "child", parentChatId);
+          assert.isTrue(yield* isFull(store, "child"));
+          yield* store.finishRun(scopeA, {
+            runId: run.runId,
+            status: "failed",
+            errorCode: "refused",
+            neverReachedAgent: true,
+          });
+          assert.isFalse(yield* isFull(store, "child"));
+        }),
+      ),
   );
 
   it.effect("take back no run that only waited, whoever ends it", () =>

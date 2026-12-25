@@ -233,7 +233,7 @@ const refusedStarts: Readonly<Record<string, readonly [ZekeToolFailureCode, stri
   ],
   group_full: [
     "limit_exceeded",
-    "Nothing was started: these threads have started as much as they may without the person. Tell them what you wanted to start; it works again once they write in this thread.",
+    "Nothing was started: these threads have started as much as they may without the person. Tell them what you wanted to start; it works again once they write in this thread, or in the main thread above it.",
   ],
   talk_stopped: [
     "not_allowed",

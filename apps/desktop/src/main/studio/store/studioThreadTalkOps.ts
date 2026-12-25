@@ -62,10 +62,10 @@ import { assertNonEmptyId } from "./studioValidation.ts";
 const talkStop = 1;
 const workStop = 2;
 
-/** `is_group_stopped`, the larger one kept: what a main thread took over from one it had, or gave up. */
-const takenGroupStop = 1;
-/** The person said Stop to this very thread. */
-const ownGroupStop = 2;
+/** `is_group_stopped`, the smaller one kept: the person said Stop to this very thread. */
+const ownGroupStop = 1;
+/** A main thread took it over from one it had, or gave up. */
+const takenGroupStop = 3;
 
 export interface SendThreadMessageInput extends Pick<AddThreadMessageInput, "body" | "payload"> {
   /** The same for every try of one call: it is saved once. */
@@ -222,11 +222,28 @@ export const makeThreadTalkRules = (args: {
         AND ${rootSql("low_chat_id")} <> ${rootSql("high_chat_id")}`,
   );
   const unlinkStmt = db.prepare(
-    `UPDATE thread_talks SET is_linked = 0 WHERE low_chat_id IN ${idsSql} AND is_linked = 1`,
+    `UPDATE thread_talks SET is_linked = 0
+      WHERE low_chat_id IN ${idsSql} AND high_chat_id IN ${idsSql} AND is_linked = 1`,
   );
   const linkStmt = db.prepare(
     `INSERT INTO thread_talks (low_chat_id, high_chat_id, is_linked) VALUES (?, ?, 1)
      ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET is_linked = 1`,
+  );
+  // Two that also wrote to each other are a group of their own, whoever started one of them.
+  const listStartsStmt = db.prepare(
+    `SELECT s.chat_id FROM runs r JOIN chats s ON s.spawned_by_run_id = r.run_id
+       JOIN thread_talks t ON t.low_chat_id = min(?1, s.chat_id) AND t.high_chat_id = max(?1, s.chat_id)
+      WHERE r.chat_id IN ${treeSql} AND COALESCE(s.root_chat_id, s.chat_id) <> ?1
+        AND t.is_linked = 1 AND t.low_runs = 0 AND t.high_runs = 0 AND t.state = 'open'`,
+  );
+  const asksInGroupStmt = db.prepare(
+    `SELECT 1 FROM thread_messages
+      WHERE ${isPausedSql} AND from_chat_id IN ${idsSql} AND to_chat_id IN ${idsSql}
+        AND ${rootSql("from_chat_id")} <> ${rootSql("to_chat_id")}
+      LIMIT 1`,
+  );
+  const forgetStartStmt = db.prepare(
+    "UPDATE thread_wakes SET outside_runs = max(0, outside_runs - 1) WHERE chat_id = ?",
   );
   const listLinkedStmt = db.prepare(
     `SELECT high_chat_id AS chat_id FROM thread_talks WHERE low_chat_id = ?1 AND is_linked = 1
@@ -243,9 +260,6 @@ export const makeThreadTalkRules = (args: {
   );
   const sumRunsStmt = db.prepare(
     `SELECT COALESCE(SUM(runs), 0) AS runs FROM thread_wakes WHERE chat_id IN ${idsSql}`,
-  );
-  const forgetRunsStmt = db.prepare(
-    `UPDATE thread_wakes SET runs = 0 WHERE chat_id IN ${idsSql} AND runs > 0`,
   );
   const listChildrenStmt = db.prepare("SELECT chat_id FROM chats WHERE parent_chat_id = ?");
   const addWakesStmt = db.prepare(
@@ -320,7 +334,9 @@ export const makeThreadTalkRules = (args: {
     `INSERT INTO thread_wakes AS w (chat_id, is_tree_stopped, is_group_stopped) VALUES (?, ?, ?)
      ON CONFLICT (chat_id) DO UPDATE SET
        is_tree_stopped = w.is_tree_stopped | excluded.is_tree_stopped,
-       is_group_stopped = max(w.is_group_stopped, excluded.is_group_stopped)`,
+       is_group_stopped = CASE WHEN 0 IN (w.is_group_stopped, excluded.is_group_stopped)
+         THEN max(w.is_group_stopped, excluded.is_group_stopped)
+         ELSE min(w.is_group_stopped, excluded.is_group_stopped) END`,
   );
 
   const idIn = (row: SqlRow, column = "chat_id"): string =>
@@ -351,10 +367,17 @@ export const makeThreadTalkRules = (args: {
   };
 
   /** The separate threads these wrote to or heard from since the person took part, themselves included. */
-  const groupOf = (...chatIds: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const groupOf = (...chatIds: ReadonlyArray<string>): ReadonlyArray<string> =>
+    groupBut(undefined, ...chatIds);
+  const groupBut = (
+    but: string | undefined,
+    ...chatIds: ReadonlyArray<string>
+  ): ReadonlyArray<string> => {
     const group = new Set(chatIds);
     for (const chatId of group) {
-      for (const row of listLinkedStmt.all(chatId)) group.add(idIn(row));
+      for (const linked of listLinkedStmt.all(chatId).map((row) => idIn(row))) {
+        if (linked !== but) group.add(linked);
+      }
     }
     return [...group];
   };
@@ -397,11 +420,23 @@ export const makeThreadTalkRules = (args: {
     isStopped(pair.to, "tree") ||
     (!isOneTree(pair) && isStopped(pair.to, "group"));
 
-  const resetGroupInTx = (chatId: string, withTalks: boolean): void => {
-    const group = JSON.stringify(groupOf(chatId));
+  /** `but` is left as it is, with those that only it links to this one. */
+  const resetGroupInTx = (chatId: string, withTalks: boolean, but?: string): void => {
+    const group = JSON.stringify(groupBut(but, chatId));
     resetGroupStmt.run(group);
     unlinkStmt.run(group);
     if (withTalks) resetTalksAmongStmt.run(group);
+  };
+  /**
+   * What the threads of a tree started outside it counts from new. Not while others there wait to
+   * go on: the room it makes is theirs too, and the person said nothing to them.
+   */
+  const forgetStartsInTx = (root: string): void => {
+    if (asksInGroupStmt.get(JSON.stringify(groupOf(root))) !== undefined) return;
+    for (const row of listStartsStmt.all(root)) {
+      forgetStartStmt.run(idIn(row));
+      unlinkStmt.run(JSON.stringify([root, idIn(row)]));
+    }
   };
   const resetTreeInTx = (root: string): void => {
     resetTreeStmt.run(root);
@@ -538,8 +573,12 @@ export const makeThreadTalkRules = (args: {
     /** Its agent never got anything after all. Call it while the run still holds its messages. */
     noteRunForgottenInTx: (runId: string): void => {
       const run = selectWakeRunStmt.get(runId);
-      if (run?.origin === "delegation")
-        takeBackWakeStmt.run(Number(run.is_from_outside), idIn(run));
+      if (run?.origin !== "delegation") return;
+      const chatId = idIn(run);
+      const hasOwn = Number(selectWakesStmt.get(chatId)?.runs ?? 0) > 0;
+      takeBackWakeStmt.run(Number(run.is_from_outside), chatId);
+      // Moved since it began, its count can be with another thread of the tree it is in now.
+      if (!hasOwn) takeOffTreeStmt.run(JSON.stringify(treeOf(rootOf(chatId))), 1);
     },
 
     /** The person wrote, answered or went on in a thread: what it takes part in counts from new. */
@@ -549,8 +588,10 @@ export const makeThreadTalkRules = (args: {
       resetTalksOfStmt.run(chatId);
       const root = rootOf(chatId);
       resetTreeInTx(root);
-      // What any thread of the tree started outside it counts at the main thread.
-      for (const each of new Set([chatId, root])) resetGroupInTx(each, false);
+      // What any thread of the tree started outside it counts at the main thread. That one's own
+      // talks with others go on only by the person's word there.
+      resetGroupInTx(chatId, false, chatId === root ? undefined : root);
+      forgetStartsInTx(root);
     },
 
     /** A thread just started or moved inside another is part of whatever the person stopped there. */
@@ -580,10 +621,11 @@ export const makeThreadTalkRules = (args: {
         );
         for (const [next, came] of membersIn) {
           const theirs = JSON.stringify(came);
-          const others =
-            Number(sumTreeStmt.get(next)?.runs) - Number(sumRunsStmt.get(theirs)?.runs);
-          forgetRunsStmt.run(theirs);
-          if (runs > others) addWakesStmt.run(next, runs - others, 0);
+          const now = Number(sumTreeStmt.get(next)?.runs);
+          const more = Math.max(runs, now - Number(sumRunsStmt.get(theirs)?.runs)) - now;
+          // As far as it can each keeps its own, which a run that never began is taken back from.
+          if (more > 0) addWakesStmt.run(next, more, 0);
+          else takeOffTreeStmt.run(theirs, -more);
         }
         const now = findRoot(chatId);
         if (now === undefined || now === root) return;
