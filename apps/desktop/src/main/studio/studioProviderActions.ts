@@ -367,12 +367,8 @@ const runSetupStep = (deps: {
     return problem !== null && result.outcome !== "done" ? setupFailed(problem) : result;
   });
 
-/**
- * Orchestrates a scoped provider setup action, holding `scopeSyncMutex` only
- * for auth/scope checks and fast state mutations while running slow run
- * cancellations, CLI probes, and browser/clipboard operations outside the lock.
- */
-export const runScopedStudioProviderAction = (deps: {
+/** `beginSignOut` closes the provider to runs until this action ends. */
+const runProviderAction = (deps: {
   readonly request: StudioProviderActionRequest;
   readonly enabled: boolean;
   readonly scopeSyncMutex: Semaphore.Semaphore;
@@ -391,9 +387,9 @@ export const runScopedStudioProviderAction = (deps: {
   readonly signInPages: OpenSignInPages;
   /** The tools being signed out; the dispatcher starts no run for one of them. */
   readonly signingOut: Set<StudioProvider>;
-}): Effect.Effect<StudioAnswer<StudioProviderActionResult>> => {
-  let holdsSignOut = false;
-  return Effect.gen(function* () {
+  readonly beginSignOut: () => void;
+}): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
+  Effect.gen(function* () {
     const {
       request,
       enabled,
@@ -409,6 +405,7 @@ export const runScopedStudioProviderAction = (deps: {
       clipboard,
       signInPages,
       signingOut,
+      beginSignOut,
     } = deps;
 
     type ActionPhase =
@@ -539,8 +536,7 @@ export const runScopedStudioProviderAction = (deps: {
               };
             }
             // Closed before its runs are listed, so none can start in between and be missed.
-            signingOut.add(request.provider);
-            holdsSignOut = true;
+            beginSignOut();
           }
           return {
             kind: "setup" as const,
@@ -633,13 +629,32 @@ export const runScopedStudioProviderAction = (deps: {
       connectProvider: () => Effect.succeed(phase.cachedCapabilities),
       recheckProvider: () => Effect.succeed(phase.cachedCapabilities),
     });
-  }).pipe(
-    Effect.ensuring(
-      Effect.sync(() => {
-        if (holdsSignOut) {
-          deps.signingOut.delete(deps.request.provider);
-        }
-      }),
-    ),
-  );
-};
+  });
+
+/**
+ * Orchestrates a scoped provider setup action, holding `scopeSyncMutex` only
+ * for auth/scope checks and fast state mutations while running slow run
+ * cancellations, CLI probes, and browser/clipboard operations outside the lock.
+ */
+export const runScopedStudioProviderAction = (
+  deps: Omit<Parameters<typeof runProviderAction>[0], "beginSignOut">,
+): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
+  // Suspended, so each run of this Effect ends only a sign-out it began itself.
+  Effect.suspend(() => {
+    let began = false;
+    return runProviderAction({
+      ...deps,
+      beginSignOut: () => {
+        began = true;
+        deps.signingOut.add(deps.request.provider);
+      },
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (began) {
+            deps.signingOut.delete(deps.request.provider);
+          }
+        }),
+      ),
+    );
+  });

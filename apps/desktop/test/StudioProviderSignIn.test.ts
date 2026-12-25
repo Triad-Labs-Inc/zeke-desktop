@@ -160,11 +160,12 @@ describe("Signing in to a provider from Studio", () => {
 
           const run = yield* store.getRun(scopeA, running.data.run.runId);
           assert.strictEqual(run?.status, "cancelled");
-          // Codex still has the old login here, so nothing may start with it.
+          // Codex still has the old login here, so nothing may start with it, and a second
+          // sign-out is turned down without opening the way again.
+          assert.isFalse((yield* signOut).ok);
           const during = yield* start("req-during");
           assert.isFalse(during.ok);
           if (!during.ok) assert.include(during.message, "being signed out");
-          assert.isFalse((yield* signOut).ok);
 
           seen.signOut();
           const answer = yield* Fiber.join(signingOut);
