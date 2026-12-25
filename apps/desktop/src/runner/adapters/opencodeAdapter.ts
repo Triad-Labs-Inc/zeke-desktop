@@ -1509,6 +1509,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               ? { docMcpServer, studioToolNames: openCodeStudioToolNames(input) }
               : {}),
             readOnly: input.readOnly === true,
+            withoutOwnSetup: input.withoutOwnSetup === true,
           });
 
           serverHandle = await spawnServer({

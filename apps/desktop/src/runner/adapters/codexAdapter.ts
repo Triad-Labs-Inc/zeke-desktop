@@ -1,4 +1,5 @@
 import type { RunnerProviderCapability } from "@zeke/shared";
+import { canonicalJsonStringify } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
@@ -150,7 +151,12 @@ interface PooledCodexServer {
    * thread's server stays open, for Codex will only ever call this same address.
    */
   readonly toolServers: Map<string, StudioDocumentMcpHttpServerHandle>;
+  /** The config each thread this daemon loaded was opened with (`threadConfigKeyOf`). */
+  readonly threadConfigs: Map<string, string>;
 }
+
+const threadConfigKeyOf = (config: Readonly<Record<string, unknown>> | undefined): string =>
+  canonicalJsonStringify(config ?? null);
 
 interface PoolEntry {
   readonly canonicalCodexHome: string;
@@ -320,6 +326,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         poolEntry: entryRef,
         retirePromise: undefined,
         toolServers: new Map(),
+        threadConfigs: new Map(),
       };
       serverInstance = server;
       liveServers.add(server);
@@ -973,19 +980,33 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             threadConfig = held.value.config;
           }
 
+          const loadedConfig =
+            input.nativeSessionRef === null
+              ? undefined
+              : server.threadConfigs.get(input.nativeSessionRef);
+          const threadConfigKey = threadConfigKeyOf(threadConfig);
+          const reopen = loadedConfig !== undefined && loadedConfig !== threadConfigKey;
+
           if (hasStudioTools(input) && input.nativeSessionRef !== null) {
-            const threadId = input.nativeSessionRef;
-            docMcpServer = await serveThreadTools(
-              server,
-              threadId,
-              input,
-              cancelController.signal,
-              async (meta) => {
-                // Codex can call before its answer to `turn/start` has been read here.
-                await turnStartSettled;
-                return codexToolCallRefusal(meta, threadId, activeController?.turnId);
-              },
-            );
+            const resumedId = input.nativeSessionRef;
+            const refusalFor: StudioCallRefusal = async (meta) => {
+              // Codex can call before its answer to `turn/start` has been read here.
+              await turnStartSettled;
+              return codexToolCallRefusal(
+                meta,
+                (reopen ? activeController?.threadId : undefined) ?? resumedId,
+                activeController?.turnId,
+              );
+            };
+            docMcpServer = reopen
+              ? await startStudioDocumentMcpHttpServer(input, cancelController.signal, refusalFor)
+              : await serveThreadTools(
+                  server,
+                  resumedId,
+                  input,
+                  cancelController.signal,
+                  refusalFor,
+                );
           }
           const resumeConfig =
             docMcpServer !== undefined
@@ -1003,7 +1024,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             rpcTimeoutMillis,
             ...(resumeConfig !== undefined ? { resumeConfig } : {}),
             ...(threadConfig !== undefined ? { threadConfig } : {}),
+            reopen,
           });
+          if (opened !== null) {
+            server.threadConfigs.set(opened.threadId, threadConfigKey);
+          }
           if (opened === null || isCancelled()) {
             if (server.retirePromise !== undefined) await server.retirePromise;
             emitTerminalOnce({ status: "cancelled" });
@@ -1014,9 +1039,11 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             docMcpServer !== undefined &&
             input.nativeSessionRef !== null
           ) {
-            server.toolServers.delete(input.nativeSessionRef);
+            if (!reopen) server.toolServers.delete(input.nativeSessionRef);
             await docMcpServer.close().catch(() => undefined);
             docMcpServer = undefined;
+          } else if (reopen && docMcpServer !== undefined && server.retirePromise === undefined) {
+            server.toolServers.set(opened.threadId, docMcpServer);
           }
 
           const sessionStillValid = await bindCodexSessionIfValid({
@@ -1309,6 +1336,13 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         } finally {
           input.abortSignal.removeEventListener("abort", onOuterAbort);
           docMcpServer?.endRun(input);
+          if (
+            docMcpServer !== undefined &&
+            ![...(activeServer?.toolServers.values() ?? [])].includes(docMcpServer)
+          ) {
+            // Made for a thread that never opened, so nobody has its address.
+            await docMcpServer.close().catch(() => undefined);
+          }
           resolveTurnStartSettled();
         }
       })();

@@ -1,6 +1,6 @@
 import type { StudioProvider } from "@zeke/shared/studioState";
 import semver from "semver";
-import { antigravityLetsThrough, codexHomeFolders, hasCodexAllowRules } from "./ownPermissions.ts";
+import { codexHomeFolders, hasCodexAllowRules } from "./ownPermissions.ts";
 
 /**
  * Which agents may review: work in another thread's folder and change nothing.
@@ -54,14 +54,13 @@ export const whyCantOnlyRead = (agent: AgentOnThisComputer): string | null => {
  * about, although Zeke loads none of the agent's own setup (`withoutOwnSetup`); `null` when it
  * can't. Else an agent that must ask could get round it by handing its work to another.
  *
- * Claude Code is always run without any. For `agy` Zeke has only its settings to go by.
+ * Claude Code is always run without any. `agy` can't be: it runs the hooks and plugins in a
+ * folder's `.agents`, which an agent or a commit can bring, and has no switch against them.
  */
 export const whyItMightNotAsk = (agent: AgentOnThisComputer): string | null => {
   if (agent.provider === "claude-code") return null;
   if (agent.provider === "antigravity") {
-    return antigravityLetsThrough(agent.configDir)
-      ? "Antigravity's own settings let some things run without asking, which this thread may not do."
-      : null;
+    return "Antigravity runs the hooks and plugins in a folder without asking, which this thread may not do.";
   }
   if (!isChecked(agent)) {
     return `Zeke can keep ${agent.provider} from running things unasked in versions ${checkedVersions[agent.provider]}, and this computer has ${agent.version ?? "an unknown one"}.`;

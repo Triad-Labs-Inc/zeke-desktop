@@ -30,6 +30,13 @@ export const gitFoldersOf = (folder: string): ReadonlyArray<string> => {
   const own = isFile ? readPath(dotGit, "gitdir:", path.dirname(dotGit)) : dotGit;
   if (own === null) throw new Error("This folder's Git files can't be read.");
   const shared = readPath(path.join(own, "commondir"), "", own);
-  const folders = [dotGit, own, ...(shared === null ? [] : [shared])];
+  // An agent goes by the place too: `<shared>/worktrees/<name>`, whatever `commondir` says.
+  const above = path.dirname(own);
+  const folders = [
+    dotGit,
+    own,
+    ...(shared === null ? [] : [shared]),
+    ...(isFile && path.basename(above) === "worktrees" ? [path.dirname(above)] : []),
+  ];
   return [...new Set([...folders, ...folders.map(canonical)])];
 };

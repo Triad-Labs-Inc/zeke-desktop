@@ -9,9 +9,6 @@ import path from "node:path";
  * the runner. What can't be read counts as a yes.
  */
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 /** A file or folder that isn't there says nothing. */
 const readOr = <A>(read: () => A, missing: A): A | null => {
   try {
@@ -101,32 +98,4 @@ export const foldersUpFrom = (folder: string): ReadonlyArray<string> => {
     folders.push(path.dirname(at));
   }
   return folders;
-};
-
-/** `agy`'s settings: any allow rule, or a tool permission that asks less than its usual one. */
-export const antigravityLetsThrough = (
-  antigravityHome: string | null,
-  home = homedir(),
-): boolean => {
-  const folders = [
-    path.join(home, ".gemini", "antigravity-cli"),
-    ...(antigravityHome === null
-      ? []
-      : [antigravityHome, path.join(antigravityHome, "antigravity-cli")]),
-  ];
-  return folders.some((folder) => {
-    const text = readOr(() => readFileSync(path.join(folder, "settings.json"), "utf8"), "{}");
-    try {
-      const settings: unknown = text === null ? null : JSON.parse(text);
-      if (!isRecord(settings)) return true;
-      const { permissions, toolPermission } = settings;
-      const allow = isRecord(permissions) ? permissions.allow : undefined;
-      return (
-        (allow !== undefined && !(Array.isArray(allow) && allow.length === 0)) ||
-        ![undefined, "request-review", "strict"].some((usual) => usual === toolPermission)
-      );
-    } catch {
-      return true;
-    }
-  });
 };

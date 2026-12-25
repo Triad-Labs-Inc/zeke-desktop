@@ -266,13 +266,12 @@
 - **A sub-thread keeps the commit it was started for in its brief**
   ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)), since its
   worktree is made at its first run, maybe with the parent gone.
-- **A reviewer (`access = 'read_only'`) works in the folder of the thread it reads, and an agent that
-  can't be kept to reading there is refused**
-  ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)). Denying its approvals is
-  not enough: an agent never asks about its own allow rules, or about the hooks, plugins and MCP
-  servers in the folder, which the builder can write. So an agent or version is listed only once its
-  real CLI held against them. A sub-thread on another harness than its parent's runs without that
-  setup too (`withoutOwnSetup`), or its parent could do through it what it must ask for itself.
+- **An agent that can't be kept to reading may not review**
+  ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow
+  rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
+  agent or version is listed only once its real CLI held against them. A sub-thread on another harness
+  than its parent's runs without that setup too (`withoutOwnSetup`), or its parent could do through it
+  what it must ask for itself.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode

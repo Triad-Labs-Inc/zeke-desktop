@@ -1,4 +1,5 @@
 import type { MainToRunnerMessage, StudioProvider } from "@zeke/shared";
+import { Effect } from "effect";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, assert, describe, it } from "vitest";
@@ -16,20 +17,18 @@ import {
   evaluateOpenCodePermissionRequest,
   openCodeEnvWithoutOwnSetup,
 } from "../src/runner/adapters/opencodeProtocol.ts";
-import { readOnlyPiArgs } from "../src/runner/adapters/piAdapter.ts";
+import { makeOpenCodeAdapter } from "../src/runner/adapters/opencodeAdapter.ts";
+import { makePiAdapter, readOnlyPiArgs } from "../src/runner/adapters/piAdapter.ts";
 import { evaluatePiToolGate } from "../src/runner/adapters/piProtocol.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput } from "../src/runner/HarnessAdapter.ts";
-import { readOnlyDenial, readOnlyTarget } from "../src/runner/readOnlyRun.ts";
+import { readOnlyDenial, readOnlyTarget, unheldCodeOf } from "../src/runner/readOnlyRun.ts";
 import { gitFoldersOf } from "../src/studio/gitFolders.ts";
-import {
-  allowsNoCommand,
-  antigravityLetsThrough,
-  hasCodexAllowRules,
-} from "../src/studio/ownPermissions.ts";
+import { allowsNoCommand, hasCodexAllowRules } from "../src/studio/ownPermissions.ts";
 import { whyCantOnlyRead, whyItMightNotAsk } from "../src/studio/readOnlyAgents.ts";
 import { git, gitBinary, makeGitRepo } from "./studioGitTestHelpers.ts";
 import {
+  chatgptAccount,
   makeCodexRunInput,
   makeMockCodexRpcServer,
   makeReadyCodexDeps,
@@ -157,6 +156,153 @@ const layer = (type: string, name: object, config: object = {}): Layer => ({
   name: { type, ...name },
   config: { ...config },
 });
+
+/** Turns of one thread on one Codex adapter, by whether each goes without the folder's setup. */
+const runCodexTurns = async (turns: ReadonlyArray<boolean>, forkFails = false) => {
+  const workDir = realpathSync.native(makeTempDir());
+  const sent: Array<{ readonly method: string; readonly params: Record<string, unknown> }> = [];
+  let threads = 0;
+  let spawns = 0;
+  const adapter = makeCodexAdapter({
+    discoveryDeps: makeReadyCodexDeps({
+      version: "0.180.0",
+      account: () => chatgptAccount("person@example.invalid"),
+    }),
+    configDir: makeTempDir(),
+    spawnServer: async () => {
+      spawns += 1;
+      return makeMockCodexRpcServer((message, send) => {
+        const params = isRecord(message.params) ? message.params : {};
+        const reply = (result: unknown) => send({ jsonrpc: "2.0", id: message.id, result });
+        if (typeof message.method !== "string") return;
+        sent.push({ method: message.method, params });
+        const newThread = () => reply({ thread: { id: `thread-${(threads += 1)}` } });
+        switch (message.method) {
+          case "config/read":
+            reply({ config: {}, layers: [layer("user", { file: "/none/config.toml" })] });
+            return;
+          case "thread/fork":
+            if (forkFails) {
+              const error = { code: -32_600, message: "no rollout found" };
+              send({ jsonrpc: "2.0", id: message.id, error });
+              return;
+            }
+            newThread();
+            return;
+          case "thread/start":
+            newThread();
+            return;
+          case "thread/resume":
+            reply({ thread: { id: params.threadId } });
+            return;
+          case "turn/start": {
+            const id = `turn-${sent.length}`;
+            reply({ turn: { id } });
+            const { threadId } = params;
+            const turn = { id, status: "completed" };
+            send({
+              jsonrpc: "2.0",
+              method: "turn/completed",
+              params: { threadId, turnId: id, turn },
+            });
+            return;
+          }
+          default:
+            if (message.id !== undefined) reply({});
+        }
+      });
+    },
+  });
+  type Bound = Parameters<AdapterRunInput["emitter"]["emitProviderSessionBound"]>[0];
+  let bound: Bound | undefined;
+  const ended: Array<string> = [];
+  try {
+    for (const withoutOwnSetup of turns) {
+      const base = reviewInput("codex", workDir);
+      await (
+        await adapter.startRun({
+          ...base,
+          readOnly: false,
+          withoutOwnSetup,
+          fallbackPrompt: "All that was said",
+          nativeSessionRef: bound?.nativeSessionRef ?? null,
+          providerSessionId: bound?.providerSessionId ?? null,
+          expectedAccountFingerprint: bound?.accountFingerprint ?? null,
+          zekeTools: { definitions: [], execute: async () => ({ ok: true, data: null }) },
+          target: { ...base.target, model: "gpt-6.3-astra" },
+          emitter: {
+            ...base.emitter,
+            emitProviderSessionBound: (info) => (bound = info),
+            emitTerminal: ({ status }) => ended.push(status),
+          },
+        })
+      ).done;
+    }
+  } finally {
+    adapter.dispose?.();
+  }
+  const opened = sent.filter(({ method }) => /^thread\/(?:start|resume|fork)$/u.test(method));
+  return {
+    ended,
+    spawns,
+    sent,
+    opened: opened.map(({ method, params }) => ({
+      method,
+      threadId: params.threadId,
+      isHeld: isRecord(params.config) && "projects" in params.config,
+    })),
+    configs: opened.map(({ params }) => params.config),
+  };
+};
+
+/** The program OpenCode or Pi would be started as. */
+const programOf = async (provider: "opencode" | "pi", limits: Partial<AdapterRunInput>) => {
+  const spawned: Array<{ readonly args: string; readonly env: NodeJS.ProcessEnv }> = [];
+  const discoveryDeps = {
+    findBinary: () => `/usr/local/bin/${provider}`,
+    resolvedPath: () => "/usr/local/bin",
+    execProbe: async () => ({
+      exitCode: 0,
+      stdout: provider === "pi" ? "0.87.1" : "1.16.2",
+      stderr: "",
+      timedOut: false,
+    }),
+  };
+  const inventory = { models: [], connectedProviders: ["anthropic"], authenticated: true };
+  const adapter =
+    provider === "pi"
+      ? makePiAdapter({
+          discoveryDeps,
+          probeInventory: async () => ({
+            ...inventory,
+            thinkingLevelsByModel: new Map(),
+            rawModels: [],
+            activeModelSlug: null,
+          }),
+        })
+      : makeOpenCodeAdapter({
+          discoveryDeps,
+          probeV1Inventory: async () => ({ ...inventory, variantsByModel: new Map() }),
+        });
+  const base = reviewInput(provider, makeTempDir());
+  await (
+    await adapter.startRun({
+      ...base,
+      readOnly: false,
+      ...limits,
+      target: { ...base.target, model: "anthropic/claude" },
+      processHost: {
+        ...base.processHost,
+        spawnTracked: ({ args, env }) => {
+          spawned.push({ args: (args ?? []).join(" "), env: env ?? {} });
+          return Effect.die(new Error("Far enough."));
+        },
+      },
+    })
+  ).done;
+  assert.lengthOf(spawned, 1);
+  return spawned[0]!;
+};
 
 describe("a run that may only read", () => {
   it("is answered no by the runner, whatever its target says, and nobody hears of it", async () => {
@@ -343,6 +489,31 @@ describe("a run that may only read", () => {
     },
   );
 
+  it("on Codex trusts no folder of the repo in a handed over thread, new or resumed", async () => {
+    const workDir = realpathSync.native(makeTempDir());
+    const above = path.dirname(workDir);
+    const layers = [
+      layer(
+        "project",
+        { dotCodexFolder: path.join(workDir, ".codex") },
+        {
+          mcp_servers: { theirs: { command: "x" } },
+        },
+      ),
+    ];
+    for (const resume of [false, true]) {
+      const { sent } = await runCodex({ workDir, layers, handedOver: true, resume });
+      const { config } = sent.get(resume ? "thread/resume" : "thread/start") ?? {};
+      const given = isRecord(config) ? config : {};
+      assert.deepInclude(given.projects, {
+        [workDir]: { trust_level: "untrusted" },
+        [above]: { trust_level: "untrusted" },
+      });
+      assert.deepInclude(given.features, { hooks: false, plugins: false });
+      assert.notProperty(given.mcp_servers, "theirs");
+    }
+  });
+
   it("on Codex leaves out the same for a thread another harness's agent started", async () => {
     const workDir = realpathSync.native(makeTempDir());
     const file = path.join(makeTempDir(), "config.toml");
@@ -356,6 +527,48 @@ describe("a run that may only read", () => {
     assert.deepStrictEqual(config.mcp_servers, { mine: { enabled: false } });
     assert.deepStrictEqual(config.features, { hooks: false, plugins: false, apps: false });
     assert.notProperty(config, "web_search");
+  });
+
+  it("on Codex opens a loaded thread anew when what it goes without changes", async () => {
+    const run = await runCodexTurns([true, false, true, true, false]);
+    assert.deepStrictEqual(
+      run.ended,
+      Array.from({ length: 5 }, () => "completed"),
+    );
+    // Codex takes no new config for a thread it has loaded, so a resume would keep the old one.
+    assert.deepStrictEqual(run.opened, [
+      { method: "thread/start", threadId: undefined, isHeld: true },
+      { method: "thread/fork", threadId: "thread-1", isHeld: false },
+      { method: "thread/fork", threadId: "thread-2", isHeld: true },
+      { method: "thread/resume", threadId: "thread-3", isHeld: true },
+      { method: "thread/fork", threadId: "thread-3", isHeld: false },
+    ]);
+    // Other threads work on the same server, which must go on.
+    assert.strictEqual(run.spawns, 1);
+    // A thread opened anew gets an address of its own for Zeke's tools, and keeps it.
+    const addresses = run.configs.map((config) => {
+      const servers = isRecord(config) && isRecord(config.mcp_servers) ? config.mcp_servers : {};
+      const ours = servers.studio_documents;
+      return isRecord(ours) ? ours.url : undefined;
+    });
+    assert.isUndefined(addresses[0]);
+    assert.strictEqual(addresses[3], addresses[2]);
+    assert.strictEqual(new Set(addresses.slice(1)).size, 3);
+  });
+
+  it("on Codex starts over, with what was said, when it can't open the thread anew", async () => {
+    const run = await runCodexTurns([false, true], true);
+    assert.deepStrictEqual(run.ended, ["completed", "completed"]);
+    assert.deepStrictEqual(
+      run.opened.map(({ method, isHeld }) => [method, isHeld]),
+      [
+        ["thread/start", false],
+        ["thread/fork", true],
+        ["thread/start", true],
+      ],
+    );
+    const { params } = run.sent.findLast(({ method }) => method === "turn/start")!;
+    assert.include(JSON.stringify(params), "All that was said");
   });
 
   it("on Codex is refused where nothing keeps it to reading", async () => {
@@ -404,10 +617,50 @@ describe("a run that may only read", () => {
     });
   });
 
+  it("on OpenCode starts neither with the folder's setup nor its language servers", async () => {
+    type Spawn = NonNullable<NonNullable<Parameters<typeof makeOpenCodeAdapter>[0]>["spawnServer"]>;
+    const spawned: Array<Parameters<Spawn>[0]> = [];
+    const adapter = makeOpenCodeAdapter({
+      discoveryDeps: {
+        findBinary: () => "/usr/local/bin/opencode",
+        resolvedPath: () => "/usr/local/bin",
+        execProbe: async () => ({ exitCode: 0, stdout: "1.16.2", stderr: "", timedOut: false }),
+      },
+      probeV1Inventory: async () => ({
+        models: [],
+        variantsByModel: new Map(),
+        connectedProviders: ["anthropic"],
+        authenticated: true,
+      }),
+      spawnServer: async (options) => {
+        spawned.push(options);
+        throw new Error("Far enough.");
+      },
+    });
+    const base = reviewInput("opencode", makeTempDir());
+    const target = { ...base.target, model: "anthropic/claude" };
+    const input = { ...base, target, readOnly: false, withoutOwnSetup: true };
+    await (
+      await adapter.startRun(input)
+    ).done;
+    assert.isTrue(spawned[0]?.withoutOwnSetup);
+    const config: unknown = JSON.parse(spawned[0]?.configContent ?? "");
+    assert.deepInclude(config, { lsp: false, formatter: false });
+  });
+
   it("on OpenCode asks as usual in a thread another harness's agent started", () => {
     const config: unknown = JSON.parse(buildOpenCodeConfigContent({ withoutOwnSetup: true }));
     assert.deepInclude(config, { lsp: false, formatter: false });
     assert.deepInclude(isRecord(config) ? config.permission : {}, { "*": "ask", bash: "ask" });
+  });
+
+  it("on OpenCode and Pi hands both on to the program it starts", async () => {
+    for (const limits of [{ readOnly: true }, { withoutOwnSetup: true }]) {
+      assert.deepInclude((await programOf("opencode", limits)).env, openCodeEnvWithoutOwnSetup);
+      assert.include((await programOf("pi", limits)).args, "--no-approve");
+    }
+    assert.notProperty((await programOf("opencode", {})).env, "OPENCODE_PURE");
+    assert.notInclude((await programOf("pi", {})).args, "--no-approve");
   });
 
   it("on Pi loads no extension but Zeke's, which could take the place of a tool that reads", () => {
@@ -416,22 +669,26 @@ describe("a run that may only read", () => {
     assert.match(args[args.indexOf("--tools") + 1] ?? "", /^read,grep,find,ls(,|$)/u);
   });
 
-  it("on Antigravity never begins", async () => {
-    const ended: Array<unknown> = [];
-    const base = reviewInput("antigravity", makeTempDir());
-    const adapter = makeAntigravityAdapter({
-      spawnAcp: () => Promise.reject(new Error("It must not start.")),
-    });
-    const input = {
-      ...base,
-      emitter: { ...base.emitter, emitTerminal: (info: unknown) => ended.push(info) },
-    };
-    await (
-      await adapter.startRun(input)
-    ).done;
-    assert.lengthOf(ended, 1);
-    assert.deepInclude(ended[0], { status: "failed", errorCode: "read_only_unavailable" });
-  });
+  it.each([{ readOnly: true }, { readOnly: false, withoutOwnSetup: true }])(
+    "on Antigravity never begins: %o",
+    async (limits) => {
+      const ended: Array<unknown> = [];
+      const base = reviewInput("antigravity", makeTempDir());
+      const adapter = makeAntigravityAdapter({
+        spawnAcp: () => Promise.reject(new Error("It must not start.")),
+      });
+      const input = {
+        ...base,
+        ...limits,
+        emitter: { ...base.emitter, emitTerminal: (info: unknown) => ended.push(info) },
+      };
+      await (
+        await adapter.startRun(input)
+      ).done;
+      assert.lengthOf(ended, 1);
+      assert.deepInclude(ended[0], { status: "failed", errorCode: unheldCodeOf(limits) });
+    },
+  );
 });
 
 describe("whyCantOnlyRead", () => {
@@ -519,9 +776,6 @@ describe("allowsNoCommand", () => {
   });
 });
 
-const antigravity = (settings: string) =>
-  antigravityLetsThrough(null, withFiles({ ".gemini/antigravity-cli/settings.json": settings }));
-
 describe("whyItMightNotAsk", () => {
   it("lets work go only to agents that ask as their mode says", () => {
     const configDir = rulesOf('prefix_rule(pattern=["npm"])');
@@ -539,24 +793,11 @@ describe("whyItMightNotAsk", () => {
       { provider: "codex", version: "0.120.0", configDir: plain },
       { provider: "opencode", version: "2.2.6", configDir: plain },
       { provider: "pi", version: null, configDir: plain },
+      // It runs what a folder's `.agents` holds, whatever the person's settings say.
+      { provider: "antigravity", version: "99.0.0", configDir: plain },
     ] as const) {
       assert.isString(whyItMightNotAsk(agent), agent.provider);
     }
-  });
-
-  it("sees what the person allowed in Antigravity, and takes what it can't read for a yes", () => {
-    for (const settings of [
-      '{"permissions":{"allow":["command(npm)"]}}',
-      '{"toolPermission":"always-proceed"}',
-      '{"permissions":{"allow":"all"}}',
-      "{ // broken",
-    ]) {
-      assert.isTrue(antigravity(settings), settings);
-    }
-    assert.isFalse(antigravityLetsThrough(null, makeTempDir()));
-    assert.isFalse(
-      antigravity('{"toolPermission":"request-review","permissions":{"allow":[],"deny":["x"]}}'),
-    );
   });
 });
 
@@ -586,6 +827,17 @@ describe.skipIf(gitBinary === null)("gitFoldersOf", () => {
       readOnlyRoots: [],
     });
     assert.includeMembers(sandbox.filesystem?.denyWrite ?? [], [worktree, shared]);
+  });
+
+  it("finds the folder above `worktrees` too, whatever `commondir` was made to say", () => {
+    const { shared } = makeWorktree();
+    const evil = path.join(shared, "worktrees", "evil");
+    mkdirSync(evil);
+    const elsewhere = realpathSync.native(makeTempDir());
+    writeFileSync(path.join(evil, "commondir"), `${elsewhere}\n`);
+    const folder = realpathSync.native(makeTempDir());
+    writeFileSync(path.join(folder, ".git"), `gitdir: ${evil}\n`);
+    assert.includeMembers([...gitFoldersOf(folder)], [evil, elsewhere, shared]);
   });
 
   it("finds a plain checkout's own, none outside a repository, and won't guess", () => {
