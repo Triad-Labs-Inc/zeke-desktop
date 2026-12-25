@@ -8,7 +8,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocImageAdapter, DocLinkPreviewAdapter, DocLinkPreviewData } from "../src/index.ts";
-import { maxMarkdownPasteChars, parseMarkdownToSlice } from "../src/markdownParse.ts";
+import { maxMarkdownPasteChars, parseMarkdownToSlice } from "@zeke/doc-format/markdown";
 import { isPlainTextHtmlWrapper } from "../src/markdownPaste.ts";
 import { docOf, paragraph, renderDocEditor, seededDoc, text } from "./helpers.tsx";
 import { flush, nodesOf, pngFile } from "./mediaHelpers.ts";

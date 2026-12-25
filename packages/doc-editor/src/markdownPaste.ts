@@ -4,7 +4,7 @@ import { Plugin, PluginKey, Selection, TextSelection, type EditorState } from "@
 import { CellSelection, findTable, handlePaste as handleTablePaste } from "@tiptap/pm/tables";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import { filesOf } from "./imageUploads.ts";
-import { maxMarkdownPasteChars, parseMarkdownToSlice } from "./markdownParse.ts";
+import { maxMarkdownPasteChars, parseMarkdownToSlice } from "@zeke/doc-format/markdown";
 
 /**
  * Automatic Markdown paste for Zeke Docs.

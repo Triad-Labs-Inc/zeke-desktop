@@ -32,6 +32,7 @@ import {
   studioMaxFileBytes,
 } from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
+import { isStudioMarkdownFile } from "../../studioPublishKinds.ts";
 import type {
   StudioAnswer,
   StudioLibraryFilePreviewPayload,
@@ -470,6 +471,7 @@ export const readStudioLibraryFilePreview = (args: {
         mimeType: safeMimeType,
         sizeBytes: read.bytes.byteLength,
         bytes: read.bytes,
+        ...(isStudioMarkdownFile(file) ? { contentSha256: sha256HexBytes(read.bytes) } : {}),
         ...(companionPdfBytes !== undefined ? { companionPdfBytes } : {}),
       },
     };

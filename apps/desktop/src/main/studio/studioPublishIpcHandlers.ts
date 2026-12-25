@@ -25,6 +25,7 @@ const decodePublish = Schema.decodeUnknownOption(
     spaceId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
     title: Schema.String.check(Schema.isMaxLength(studioMaxDocumentTitleLength)),
     expectedScope: Schema.optionalKey(ExpectedScope),
+    contentSha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
   }),
 );
 
