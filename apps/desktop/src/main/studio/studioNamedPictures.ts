@@ -1,8 +1,4 @@
-import {
-  type StudioLibraryFile,
-  studioMimeTypeForPath,
-  type StudioThreadMessage,
-} from "@zeke/shared";
+import { studioMimeTypeForPath, type StudioThreadMessage } from "@zeke/shared";
 import { docImageKindOf, docImageProblem } from "@zeke/shared/docImageRules";
 import { type GeneratedUiSpec, readSavedGeneratedUi } from "@zeke/shared/generatedUi";
 import { savedStudioQuestion } from "@zeke/shared/studioQuestions";
@@ -35,6 +31,8 @@ const isObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const maxNameLength = 1_024;
+/** How many files of one name an agent is given to choose from. */
+const maxChoices = 5;
 
 /**
  * A layout with a stand-in ID for each picture it names by `file`, so it can be
@@ -295,22 +293,21 @@ export const makeStudioNamedPictures = (deps: {
   ): Effect.Effect<FoundPicture, StudioStoreError> =>
     Effect.gen(function* () {
       const chat = yield* store.getChat(scope, chatId);
-      const wantedName = name.normalize("NFC");
-      const isNamed = ({ displayName, relativePath }: StudioLibraryFile) =>
-        [displayName, relativePath].some((each) => each.normalize("NFC") === wantedName);
       const places = [
         { sourceChatId: chatId },
         ...(chat === undefined || chat.projectId === null ? [] : [{ projectId: chat.projectId }]),
       ];
       for (const place of places) {
-        const files = (yield* store.listLibraryFiles(scope, { ...place, limit: 1_000 })).filter(
-          isNamed,
-        );
+        const files = yield* store.listLibraryFiles(scope, {
+          ...place,
+          named: name,
+          limit: maxChoices + 1,
+        });
         const [file, ...others] = files;
         if (file === undefined) continue;
         if (others.length > 0) {
           const choices: Array<string> = [];
-          for (const each of files.slice(0, 5)) {
+          for (const each of files.slice(0, maxChoices)) {
             const [latest] = yield* store.listLibraryFileVersions(scope, each.fileId);
             if (latest !== undefined) {
               const { fileId, versionNumber } = latest;
@@ -320,7 +317,9 @@ export const makeStudioNamedPictures = (deps: {
             }
           }
           return no(
-            `The library has ${files.length} files named ${quoted(name)}. Instead of \`file\`, give one of: ${choices.join("; ")}.`,
+            files.length > maxChoices
+              ? `The library has more than ${maxChoices} files named ${quoted(name)}. Instead of \`file\`, give one of the newest: ${choices.join("; ")}; or save a copy in your working folder and name that.`
+              : `The library has ${files.length} files named ${quoted(name)}. Instead of \`file\`, give one of: ${choices.join("; ")}.`,
           );
         }
         const [latest] = yield* store.listLibraryFileVersions(scope, file.fileId);

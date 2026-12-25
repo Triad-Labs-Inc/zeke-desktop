@@ -8,7 +8,12 @@ import { createHash } from "node:crypto";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { studioQuestionLimits } from "../src/main/studio/store/studioQuestionOps.ts";
-import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import {
+  StudioStore,
+  type StudioStoreError,
+  StudioStoreIOError,
+  type StudioStoreService,
+} from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
 import { maxFailedWakes, messagesWaitingErrorCode } from "../src/main/studio/studioWakeRules.ts";
@@ -104,6 +109,32 @@ const withApp = <A, E>(
     return yield* work(harness);
   }).pipe(Effect.provide(harness.layer));
 };
+/** A store whose next reads fail where `next` says so, by name. */
+const makeFailingReads = () => {
+  const failing = {
+    next: {} as Record<string, Array<boolean>>,
+  };
+  const flaky =
+    <Args extends ReadonlyArray<unknown>, A>(
+      name: string,
+      read: (...args: Args) => Effect.Effect<A, StudioStoreError>,
+    ) =>
+    (...args: Args): Effect.Effect<A, StudioStoreError> =>
+      Effect.suspend(() =>
+        failing.next[name]?.shift() === true
+          ? Effect.fail(new StudioStoreIOError({ dbPath: "/x", operation: name }))
+          : read(...args),
+      );
+  const wrapStore = (real: StudioStoreService): Partial<StudioStoreService> => {
+    return {
+      getThreadMessage: flaky("getThreadMessage", real.getThreadMessage),
+      getThreadQuestion: flaky("getThreadQuestion", real.getThreadQuestion),
+      listOpenQuestions: flaky("listOpenQuestions", real.listOpenQuestions),
+    };
+  };
+  return Object.assign(failing, { wrapStore });
+};
+
 const makeDirs = () => ({
   storageRoot: makeTempDir("zeke-questions-db-"),
   studioRoot: makeTempDir("zeke-questions-root-"),
@@ -196,6 +227,13 @@ const openByPatches = (harness: StudioServiceHarness): ReadonlyArray<string> => 
   }
   return [...open];
 };
+/** The questions whose own thread the window was told something about. */
+const toldOf = (harness: StudioServiceHarness): ReadonlyArray<string> =>
+  harness.changed
+    .flatMap(({ patches }) => patches)
+    .flatMap((patch) =>
+      patch.kind === "thread_question_changed" ? [patch.question.question.id] : [],
+    );
 const statusesOf = (chatId: string) =>
   Effect.gen(function* () {
     const page = yield* (yield* Studio).getChatPage(chatId);
@@ -275,6 +313,91 @@ describe("asking the person", () => {
         assert.include(agent.inputs[1]!.prompt, JSON.stringify(answers));
         assert.include(agent.inputs[1]!.prompt, "goLive: Go live on");
       }),
+    );
+  });
+
+  it.live("is shown and taken away right, though a read of the questions failed", () => {
+    const agent = makeAgent();
+    const failing = makeFailingReads();
+    return withApp(
+      agent,
+      (harness) =>
+        Effect.gen(function* () {
+          const chatId = yield* makeChat("Launch");
+          yield* (yield* Studio).setVisibleChat(chatId);
+          yield* say(chatId, "Go");
+          yield* waitForPrompts(agent, 1);
+          // The first is asking's own look for an earlier try, the second is the window's.
+          failing.next = { getThreadQuestion: [false, true] };
+          const first = yield* ask(agent, 0);
+          assert.deepStrictEqual(failing.next, { getThreadQuestion: [] });
+          const second = yield* ask(agent, 0, { question: "Another?" });
+          yield* waitForEffect(() => Effect.sync(() => toldOf(harness).includes(first)));
+          assert.include(toldOf(harness), second);
+        }),
+      { wrapStore: failing.wrapStore },
+    );
+  });
+
+  it.live("has the window read all again when what it was first given can't be known", () => {
+    const agent = makeAgent();
+    const dirs = makeDirs();
+    const failing = makeFailingReads();
+    return Effect.gen(function* () {
+      const questionId = yield* withApp(
+        agent,
+        () =>
+          Effect.gen(function* () {
+            const chatId = yield* makeChat("Launch");
+            yield* say(chatId, "Go");
+            yield* waitForPrompts(agent, 1);
+            const asked = yield* ask(agent, 0);
+            yield* finish(agent, 0, chatId);
+            return asked;
+          }),
+        dirs,
+      );
+      failing.next = { listOpenQuestions: [true] };
+      yield* withApp(
+        agent,
+        (harness) =>
+          Effect.gen(function* () {
+            assert.deepStrictEqual(yield* openIds, [questionId]);
+            assert.deepStrictEqual(failing.next, { listOpenQuestions: [] });
+            const before = harness.invalidated.length;
+            assert.isTrue((yield* reply(questionId, { kind: "skip" })).ok);
+            assert.deepStrictEqual(
+              harness.invalidated
+                .slice(before)
+                .flatMap(({ stream, reason }) => (stream === "scope" ? [reason] : [])),
+              ["reconciled"],
+            );
+          }),
+        { ...dirs, wrapStore: failing.wrapStore },
+      );
+    });
+  });
+
+  it.live("says that a question could not be read, rather than give an answer to nothing", () => {
+    const agent = makeAgent();
+    const failing = makeFailingReads();
+    return withApp(
+      agent,
+      () =>
+        Effect.gen(function* () {
+          const chatId = yield* makeChat("Launch");
+          yield* say(chatId, "Go");
+          yield* waitForPrompts(agent, 1);
+          const questionId = yield* ask(agent, 0, { layout });
+          yield* finish(agent, 0, chatId);
+          failing.next = { getThreadMessage: [true] };
+          const answers = { goLive: "2027-01-02", goal: 50 };
+          assert.isTrue((yield* reply(questionId, { kind: "answers", answers })).ok);
+          yield* waitForPrompts(agent, 2);
+          assert.include(agent.inputs[1]!.prompt, JSON.stringify(answers));
+          assert.include(agent.inputs[1]!.prompt, "could not read the question just now");
+        }),
+      { wrapStore: failing.wrapStore },
     );
   });
 

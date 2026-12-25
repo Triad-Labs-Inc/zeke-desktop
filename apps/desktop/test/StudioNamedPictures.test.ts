@@ -472,6 +472,69 @@ describe("a picture of the library", () => {
   );
 });
 
+/** Another thread of the project with pictures of these names, newer than all there is. */
+const addPictures = (projectId: string, names: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    const sourceChatId = yield* makeThread("Pictures", projectId);
+    const at = new Date(Date.now() + 60_000).toISOString();
+    for (const [index, name] of names.entries()) {
+      const { fileId } = yield* store.upsertLibraryFile(scopeA, {
+        sourceChatId,
+        projectId,
+        displayName: name,
+        relativePath: `${index}/${name}`,
+        storagePath: `none/${index}`,
+        origin: "generated",
+        mimeType: "image/png",
+        sizeBytes: 1,
+        at,
+      });
+      yield* store.recordLibraryFileVersion(scopeA, {
+        fileId,
+        versionNumber: 1,
+        snapshotPath: `none/${fileId}`,
+        sha256: "0".repeat(64),
+        sizeBytes: 1,
+      });
+    }
+  });
+
+describe("a picture of a large library", () => {
+  it.live(
+    "is found, and told apart from its namesakes, however many newer files there are",
+    () =>
+      withApp((agent) =>
+        Effect.gen(function* () {
+          const project = yield* (yield* Studio).createProject({ name: "Launch" });
+          assert.isTrue(project.ok);
+          if (!project.ok) return;
+          const { projectId } = project.data;
+          const first = yield* makeThread("First", projectId);
+          const made = yield* begin(agent, first);
+          // As a Mac names it, with the accent apart.
+          const hero = "h\u00e9ro.png";
+          writeFileSync(path.join(made.workDir, hero.normalize("NFD")), redPng);
+          yield* end(agent, made.index, first);
+          const newer = Array.from({ length: 1_001 }, (_, index) => `other-${index}.png`);
+          yield* addPictures(projectId, newer);
+
+          const { index } = yield* begin(agent, yield* makeThread("Asks", projectId));
+          const { picture } = yield* askAndSee(agent, index, hero, redPng);
+          yield* addPictures(projectId, [hero, ...newer]);
+          const unclear = messageOf(yield* askWith(agent, index, { file: hero }, { repeat: 2 }));
+          assert.include(unclear, "has 2 files named");
+          assert.include(unclear, JSON.stringify(picture));
+          yield* addPictures(projectId, [hero, hero, hero, hero]);
+          const many = messageOf(yield* askWith(agent, index, { file: hero }, { repeat: 3 }));
+          assert.include(many, "has more than 5 files named");
+          assert.lengthOf(many.match(/"versionNumber":1/g) ?? [], 5);
+        }),
+      ),
+    30_000,
+  );
+});
+
 describe.skipIf(gitBinary === null)("a picture in a coding thread's worktree", () => {
   it.live(
     "is taken from there, but never a private file copied into it",

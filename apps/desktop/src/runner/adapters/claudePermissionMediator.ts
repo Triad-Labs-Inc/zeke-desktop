@@ -5,7 +5,7 @@ import type {
   SpawnedProcess,
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
-import { type StudioApprovalKind, type StudioPermissionMode, zekeAskUserTool } from "@zeke/shared";
+import type { StudioApprovalKind, StudioPermissionMode } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
   studioProviderPermissionModes,
@@ -33,11 +33,7 @@ import { killProcessGroup } from "../ProcessHost.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
 import { clampStudioTitle, requestMediatedApproval } from "./adapterUtils.ts";
-import {
-  isStudioMcpToolOf,
-  isStudioToolOf,
-  studioDocumentMcpServerName,
-} from "./documentOpsTools.ts";
+import { isStudioMcpToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   claudeFileCreateOrWriteTools,
   claudeFileEditTools,
@@ -614,13 +610,6 @@ export const evaluateClaudeToolPermission = async (
     mcpServer.name === studioDocumentMcpServerName;
   if (isVerifiedStudioMcp) {
     return { behavior: "allow", updatedInput: toolInput };
-  }
-  if (toolName === "AskUserQuestion" && isStudioToolOf(input, zekeAskUserTool.name)) {
-    // Studio can only allow or refuse this one, never give its answers.
-    return {
-      behavior: "deny",
-      message: `Nobody can answer this here. Ask with ${zekeAskUserTool.name} instead.`,
-    };
   }
 
   // Claude Code has no Studio-safe `auto`: anything it cannot enforce narrows

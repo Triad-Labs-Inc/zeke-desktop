@@ -32,7 +32,10 @@ const isPersons = (known: KnownQuestion | undefined): boolean => known?.toChatId
 
 export const makeStudioQuestionFeed = (deps: {
   readonly store: Pick<StudioStoreService, "listOpenQuestions" | "getThreadQuestion">;
-  readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopePatches">;
+  readonly projection: Pick<
+    StudioProjection,
+    "emitChatPatchesOrInvalidate" | "emitScopeInvalidated" | "emitScopePatches"
+  >;
   readonly isScopeOpen: (scopeKey: string) => boolean;
   /** Questions that showed versions of these files are gone, so the versions may go too. */
   readonly onPicturesFreed: (
@@ -47,8 +50,6 @@ export const makeStudioQuestionFeed = (deps: {
 
   const read = (scope: StudioScope) =>
     Effect.gen(function* () {
-      const scopeKey = scopeKeyOf(scope);
-      const before = knownByScope.get(scopeKey) ?? new Map<string, KnownQuestion>();
       const open = yield* store.listOpenQuestions(scope);
       const now = new Map<string, KnownQuestion>(
         open.map((question) => [
@@ -60,8 +61,7 @@ export const makeStudioQuestionFeed = (deps: {
           },
         ]),
       );
-      knownByScope.set(scopeKey, now);
-      return { before, open, now };
+      return { open, now };
     });
 
   const locked = (scope: StudioScope, work: Effect.Effect<void, { readonly _tag: string }>) =>
@@ -79,7 +79,15 @@ export const makeStudioQuestionFeed = (deps: {
       locked(
         scope,
         Effect.gen(function* () {
-          const { before, open, now } = yield* read(scope);
+          const scopeKey = scopeKeyOf(scope);
+          const before = knownByScope.get(scopeKey);
+          const { open, now } = yield* read(scope);
+          if (before === undefined) {
+            // Nobody could read what the window was given, so it reads all of it again.
+            knownByScope.set(scopeKey, now);
+            yield* projection.emitScopeInvalidated(scope, "reconciled");
+            return;
+          }
           const opened = open.filter(
             ({ id, toChatId }) => toChatId === null && !isPersons(before.get(id)),
           );
@@ -110,10 +118,16 @@ export const makeStudioQuestionFeed = (deps: {
               { kind: "thread_question_changed", chatId: fromChatId, question },
             ]);
           }
+          // Only now: what a failed read kept from the window is sent with the next change.
+          knownByScope.set(scopeKey, now);
         }),
       ),
 
-    scopeOpened: (scope) => locked(scope, read(scope).pipe(Effect.asVoid)),
+    scopeOpened: (scope) =>
+      locked(
+        scope,
+        read(scope).pipe(Effect.map(({ now }) => void knownByScope.set(scopeKeyOf(scope), now))),
+      ),
 
     scopeClosed: (scope) => {
       knownByScope.delete(scopeKeyOf(scope));

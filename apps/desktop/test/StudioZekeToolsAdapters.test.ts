@@ -1,7 +1,6 @@
 import {
   type StudioProvider,
   studioDocumentToolSchemas,
-  zekeAskUserTool,
   zekeCurrentThreadTool,
   zekeToolDefinitions,
 } from "@zeke/shared";
@@ -73,9 +72,9 @@ interface ToolCall {
   readonly arguments: Readonly<Record<string, unknown>>;
 }
 const plainCall: ToolCall = { name: tool, arguments: {} };
-/** A question laid out as an agent sends it, nested as deep as arguments get. */
+/** The arguments of a question an agent lays out, nested as deep as arguments get. */
 const askCall: ToolCall = {
-  name: zekeAskUserTool.name,
+  name: tool,
   arguments: {
     layout: {
       root: "card",

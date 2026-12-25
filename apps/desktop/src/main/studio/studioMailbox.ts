@@ -178,6 +178,10 @@ const logged = <A>(
     ),
   );
 
+/** Given for a question that is there, so its answer is not taken for one to something else. */
+const unreadQuestion =
+  "[Zeke could not read the question just now. Say so if you need it to understand the answer.]";
+
 /** What an answer was to. An answer by ids needs each one's words, more than the options. */
 const askedAs = (question: StudioThreadMessage, answer: StudioThreadMessage): string => {
   const reading = readSavedGeneratedUi(savedStudioQuestion(question));
@@ -567,12 +571,15 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     Effect.forEach(messages, (message) =>
       message.kind !== "answer" || message.inReplyTo === null
         ? Effect.succeed({ message })
-        : logged("read a question", store.getThreadMessage(scope, message.inReplyTo)).pipe(
-            Effect.map((question) => ({
-              message,
-              question: question === undefined ? undefined : askedAs(question, message),
-            })),
-          ),
+        : logged(
+            "read a question",
+            store.getThreadMessage(scope, message.inReplyTo).pipe(
+              Effect.map((question) => ({
+                message,
+                question: question === undefined ? undefined : askedAs(question, message),
+              })),
+            ),
+          ).pipe(Effect.map((item) => item ?? { message, question: unreadQuestion })),
     );
 
   const runHooks: StudioMailboxRunHooks = {

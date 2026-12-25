@@ -82,6 +82,8 @@ export interface ListLibraryFilesOptions {
   readonly projectId?: string | null;
   readonly origin?: StudioLibraryFileOrigin;
   readonly filter?: StudioLibraryFileFilter;
+  /** Only files of this name, or at this path, however its accents are put together. */
+  readonly named?: string;
   readonly includeDeleted?: boolean;
   readonly limit?: number;
   readonly after?: { readonly updatedAt: string; readonly fileId: string };
@@ -809,6 +811,13 @@ export const makeLibraryOps = (args: {
         const filter = options?.filter ?? "all";
         if (filter !== "all") {
           conditions.push(sqlFilterClause(filter));
+        }
+        if (options?.named !== undefined) {
+          const { named } = options;
+          const forms = JSON.stringify([named, named.normalize("NFC"), named.normalize("NFD")]);
+          const isNamed = "IN (SELECT value FROM json_each(?))";
+          conditions.push(`(f.display_name ${isNamed} OR f.relative_path ${isNamed})`);
+          params.push(forms, forms);
         }
         if (options?.after !== undefined) {
           conditions.push("(f.updated_at < ? OR (f.updated_at = ? AND f.file_id > ?))");
