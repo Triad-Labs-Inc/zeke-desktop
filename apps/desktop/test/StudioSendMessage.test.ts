@@ -454,6 +454,47 @@ const reasons = (agent: Agent, index: number, thread: string) => (extra: Record<
     Effect.map((answer) => (answer.ok ? "ok" : `${answer.error}: ${answer.message}`)),
   );
 
+describe("a message to a thread deeper inside", () => {
+  it.live("lets its sender hear, through the one between them, when nothing comes of it", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const top = yield* makeChat("Top");
+        const between = yield* makeChat("Between", { inside: top });
+        const deep = yield* makeChat("Deep", { inside: between });
+        // Both are done, and what they reported was read.
+        for (const chatId of [deep, between]) {
+          const { run } = yield* store.startRun(scopeA, {
+            chatId,
+            clientRequestId: `done-${chatId}`,
+            prompt: "",
+            target: targetWith(),
+            origin: "delegation",
+          });
+          yield* store.claimThreadMessages(scopeA, run.runId);
+          yield* store.transitionRun(scopeA, { runId: run.runId, to: "running" });
+          yield* store.finishRun(scopeA, { runId: run.runId, status: "completed" });
+        }
+        yield* say(top);
+        yield* waitForPrompts(agent, 1);
+        yield* say(deep);
+        yield* waitForPrompts(agent, 2);
+        const answer = yield* agent.call(0, "zeke_send_message", {
+          thread: deep,
+          message: "Then this.",
+        });
+        assert.include(JSON.stringify(answer), "is working and reads this next");
+        const reports = (yield* store.listThreadMessages(scopeA, top)).filter(
+          ({ kind }) => kind === "report",
+        );
+        assert.lengthOf(reports, 1);
+        assert.deepInclude(reports[0]?.payload, { awaitedBy: top });
+      }),
+    );
+  });
+});
+
 describe("the person's words", () => {
   const unknown = "Zeke has no such words of theirs";
   it.live("are needed to write out of its tree, in whatever dress, from there or above", () => {

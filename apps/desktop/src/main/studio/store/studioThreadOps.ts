@@ -148,7 +148,11 @@ export const makeThreadOps = (args: {
   readonly runSummaryOf: (
     runId: string,
   ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
-  readonly noteToldInTx: (threads: ReturnType<ReadThreads>, chatIds: ReadonlyArray<string>) => void;
+  readonly noteToldInTx: (
+    toldId: string,
+    threads: ReturnType<ReadThreads>,
+    chatIds: ReadonlyArray<string>,
+  ) => void;
   readonly addThreadMessageInTx: (input: AddThreadMessageInput) => StudioThreadMessage;
   readonly handQuestionsToPersonInTx: (
     askedChatId: string,
@@ -429,12 +433,12 @@ export const makeThreadOps = (args: {
       }),
 
     /**
-     * Each of these threads' own status, with how the ones inside it are doing. `tellsParent`
-     * when the thread above is told of it, and so waits for those that are not done.
+     * Each of these threads' own status, with how the ones inside it are doing. `tells` is the
+     * thread whose agent is given them, and so may wait for those inside it that are not done.
      */
     describeThreads: (
       chatIds: ReadonlyArray<string>,
-      options?: { readonly tellsParent?: boolean },
+      options?: { readonly tells: string },
     ): ReadonlyMap<string, StudioThreadSituation> => {
       const describe = () => {
         const threads = readThreads(chatIds);
@@ -457,11 +461,11 @@ export const makeThreadOps = (args: {
             inside: thread.inside,
           });
         }
-        if (options?.tellsParent === true) args.noteToldInTx(threads, chatIds);
+        if (options !== undefined) args.noteToldInTx(options.tells, threads, chatIds);
         return situations;
       };
       return runOp("describe_threads", () =>
-        options?.tellsParent === true ? inStudioTransaction(db, describe) : describe(),
+        options === undefined ? describe() : inStudioTransaction(db, describe),
       );
     },
   };

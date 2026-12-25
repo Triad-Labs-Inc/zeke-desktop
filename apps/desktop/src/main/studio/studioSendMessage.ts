@@ -120,6 +120,10 @@ export const makeStudioSendMessage = ({
           why: "That thread was settled. It reads this if the person reopens it.",
         };
       }
+      if (message.fromChatId !== null) {
+        // Its sender is told that it has work now, wherever inside the sender's own it is.
+        yield* store.describeThreads(scope, [chat.chatId], { tells: message.fromChatId });
+      }
       const { when } = yield* mailbox.outlookOf(scope, chat);
       return when === "with_person"
         ? {

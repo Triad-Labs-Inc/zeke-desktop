@@ -843,7 +843,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         const situations = yield* store.describeThreads(
           scope,
           heard.map((child) => child.chatId),
-          { tellsParent: true },
+          { tells: chatId },
         );
         return formatSubThreads({
           standing: heard.flatMap((child) => {

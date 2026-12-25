@@ -200,8 +200,9 @@
   So a new way to end or remove work must look for due reports too, or a parent waits forever.
   Work can also be over without a run: a message is taken back or refused as it is delivered, or the
   thread is put away. A parent once told that it waits for a thread hears of any such end, for that
-  is noted on what the thread reported (`noteAwaitedInTx`). So whatever tells an agent to wait for a
-  thread must note it too, and one that was told nothing is not woken for nothing.
+  is noted on what the thread reported (`noteAwaitedInTx`). So whatever gives an agent the status of
+  a thread, a tool's answer too, must say whom it tells (`describeThreads`), and one that was told
+  nothing is not woken for nothing.
 - **Stop closes a whole tree in one transaction before it ends any run**
   ([studioStopOps.ts](../../apps/desktop/src/main/studio/store/studioStopOps.ts)). From then on its
   runs can end only as stopped, start no thread and send nothing, so nothing slips past while they

@@ -627,6 +627,52 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
     ),
   );
 
+  it.effect("leave one alone that was stopped before, and is at work again, when others stop", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        yield* talk.chat("top");
+        yield* talk.chat("before", "top");
+        yield* talk.chat("inside", "before");
+        for (const chatId of ["b", "c"]) yield* talk.chat(chatId);
+        const fill = Effect.gen(function* () {
+          for (let count = 0; count < runsInGroup; count += 1) {
+            const [from, to] = count % 2 === 0 ? ["b", "c"] : ["c", "b"];
+            yield* store.addThreadMessage(scopeA, {
+              fromChatId: from,
+              toChatId: to,
+              kind: "message",
+              body: "More",
+            });
+            yield* talk.inWake(to);
+          }
+        });
+        yield* talk.send("b", "before");
+        yield* talk.inWake("before");
+        yield* fill;
+        yield* talk.send("b", "c");
+        const [first] = yield* store.listPausedTalks(scopeA);
+        const shown = (first?.threads ?? []).map(({ chatId }) => chatId);
+        assert.sameMembers(shown, ["b", "before", "c"]);
+        yield* store.decideTalk(scopeA, { kind: "group", chatIds: shown, decision: "stop" });
+
+        // They go on above it, and in the others.
+        yield* talk.personIn("top");
+        assert.strictEqual(stateOf(yield* talk.send("c", "before")), "talk_stopped");
+        for (const chatId of ["b", "c"]) yield* talk.personIn(chatId);
+        yield* talk.send("before", "b");
+        yield* talk.inWake("b");
+        yield* fill;
+        yield* talk.send("b", "c");
+        assert.deepStrictEqual(yield* talk.talks, [["group", "b", "c"]]);
+        yield* store.decideTalk(scopeA, { kind: "group", chatIds: ["b", "c"], decision: "stop" });
+        const areHeld = yield* Effect.forEach(["before", "b", "c"], (chatId) =>
+          store.isHeldByStop(scopeA, chatId),
+        );
+        assert.deepStrictEqual(areHeld, [false, true, true]);
+      }),
+    ),
+  );
+
   it.effect("keep two of them stopped when the person lets the group go on", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {

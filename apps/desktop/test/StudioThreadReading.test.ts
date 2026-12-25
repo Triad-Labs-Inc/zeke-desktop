@@ -350,6 +350,50 @@ describe("zeke_list_projects and zeke_list_threads", () => {
   );
 });
 
+describe("an agent that is told a thread under its own is at work", () => {
+  /** How it can learn of `child`, or of one inside that; the last two tell it of no such thing. */
+  const asks: Readonly<Record<string, readonly [tool: string, args: Row, hears: number]>> = {
+    "reads that thread": ["zeke_read_thread", { thread: "child" }, 1],
+    "reads the one inside it": ["zeke_read_thread", { thread: "deep" }, 1],
+    "reads its own": ["zeke_read_thread", { thread: "me" }, 1],
+    "lists them": ["zeke_list_threads", { parent: "me" }, 1],
+    "lists those at work": ["zeke_list_threads", { status: "working" }, 1],
+    "searches for it": ["zeke_search_threads", { query: "marigold" }, 1],
+    "lists those that are done": ["zeke_list_threads", { status: "done" }, 0],
+    "reads what was said there": ["zeke_read_thread", { thread: "child", view: "messages" }, 0],
+  };
+  it.effect.each(Object.entries(asks))(
+    "hears once when that is over without a run, as it %s",
+    ([, [tool, args, hears]]) =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* store.openScope(scopeA);
+          yield* addThread(store, "me");
+          yield* addThread(store, "child", { parentChatId: "me", title: "marigold" });
+          yield* addThread(store, "deep", { parentChatId: "child" });
+          yield* addRun(store, "deep", "completed");
+          // `child` reads what `deep` reported, and is done as well.
+          const reads = yield* addRun(store, "child", "queued");
+          yield* store.claimThreadMessages(scopeA, reads);
+          yield* store.transitionRun(scopeA, { runId: reads, to: "running" });
+          yield* store.finishRun(scopeA, { runId: reads, status: "completed" });
+          const typed = yield* addRun(store, "deep", "queued");
+          yield* agentIn(store).ok(tool, args);
+          const { reports } = yield* store.finishRun(scopeA, {
+            runId: typed,
+            status: "cancelled",
+            errorCode: "user_stop",
+            neverReachedAgent: true,
+          });
+          const toMe = reports.filter(({ toChatId }) => toChatId === "me");
+          // "working" is of `deep` alone: `child` waits for it.
+          assert.lengthOf(toMe, hears);
+          assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "me"), []);
+        }),
+      ),
+  );
+});
+
 describe("what an agent can reach", () => {
   it.effect("is its own account's own workspace, whatever ID it gives", () =>
     withStudioStore(makeTempRoot(), (store) =>

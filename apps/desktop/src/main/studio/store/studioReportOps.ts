@@ -86,6 +86,10 @@ const refusedNote = (senders: ReadonlyArray<string>): string =>
 const hasWork = (thread: ReadThread): boolean =>
   thread.lastRunId !== null || thread.hasPending || thread.hasOpenQuestion;
 
+/** Whether more is to come of a thread before it reports. */
+const isOpen = (thread: ReadThread | undefined): boolean =>
+  thread !== undefined && isStudioThreadUnfinished(thread.state, thread.inside.open);
+
 const readStoppedBy = (row: SqlRow | undefined): StoppedBy =>
   row?.held_back_for === "thread" ? "thread" : "person";
 
@@ -104,6 +108,19 @@ export const makeReportOps = (args: {
   );
   const listParentsStmt = db.prepare(
     "SELECT DISTINCT parent_chat_id AS chat_id FROM chats WHERE parent_chat_id IS NOT NULL",
+  );
+  const listDirectlyUnderStmt = db.prepare(
+    `WITH RECURSIVE above(chat_id, parent_chat_id) AS (
+       SELECT c.chat_id, c.parent_chat_id
+         FROM json_each(?2) told CROSS JOIN chats c ON c.chat_id = told.value
+       UNION
+       SELECT c.chat_id, c.parent_chat_id
+         FROM above CROSS JOIN chats c ON c.chat_id = above.parent_chat_id
+     )
+     SELECT chat_id FROM above WHERE parent_chat_id = ?1`,
+  );
+  const selectLastRunStmt = db.prepare(
+    "SELECT run_id FROM runs WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1",
   );
   const selectReportedStmt = db.prepare(
     `SELECT count(*) AS told,
@@ -299,13 +316,28 @@ export const makeReportOps = (args: {
     helpers: {
       saveDueReportsInTx,
 
-      /** The threads above these are told how they are doing, and wait for those that are not done. */
-      noteToldInTx: (threads: ReturnType<ReadThreads>, chatIds: ReadonlyArray<string>): void => {
-        for (const chatId of chatIds) {
-          const thread = threads.get(chatId);
-          if (thread === undefined || thread.parentId === null) continue;
-          if (!isStudioThreadUnfinished(thread.state, thread.inside.open)) continue;
-          args.noteAwaitedInTx({ from: thread.parentId, to: chatId });
+      /**
+       * The agent of `toldId` is told how these threads are doing. Of one inside it that is not
+       * done it hears through the thread directly under it, so that is what it waits for. Not for
+       * one that sends no report of its Stop, though it may look at work until that is over.
+       */
+      noteToldInTx: (
+        toldId: string,
+        threads: ReturnType<ReadThreads>,
+        chatIds: ReadonlyArray<string>,
+      ): void => {
+        const open = chatIds.filter((chatId) => isOpen(threads.get(chatId)));
+        if (open.length === 0) return;
+        const under = listDirectlyUnderStmt
+          .all(toldId, JSON.stringify(open))
+          .map((row) => readTextColumn(dbPath, row.chat_id, "corrupt_chat_id"));
+        if (under.length === 0) return;
+        const lastRunId = selectLastRunStmt.get(toldId)?.run_id ?? null;
+        const silent = new Set(listHeldBackStmt.all(lastRunId).map((row) => row.from_chat_id));
+        const awaited = under.every((chatId) => threads.has(chatId)) ? threads : readThreads(under);
+        for (const chatId of under) {
+          if (silent.has(chatId) || !isOpen(awaited.get(chatId))) continue;
+          args.noteAwaitedInTx({ from: toldId, to: chatId });
         }
       },
 

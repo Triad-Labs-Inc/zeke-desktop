@@ -838,7 +838,10 @@ export const makeThreadTalkOps = (args: {
       if (isStop) rules.stopInTx(rules.treeOf(root), "tree");
       else rules.resetTreeInTx(root);
     } else if (isStop) {
-      rules.stopInTx(rules.groupOf(from), "group");
+      // One they said Stop to before is not asked about. It may be at work again since, on what
+      // they wrote above it, and this is no Stop of that.
+      const asked = rules.groupOf(from).filter((each) => !rules.isStopped(each, "group"));
+      rules.stopInTx(asked, "group");
     } else {
       rules.resetGroupInTx(from, true);
     }

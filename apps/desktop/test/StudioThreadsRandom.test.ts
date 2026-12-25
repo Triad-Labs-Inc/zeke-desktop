@@ -32,6 +32,7 @@ import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
 import { makeStudioSendMessage } from "../src/main/studio/studioSendMessage.ts";
 import { makeStopThreads } from "../src/main/studio/studioStopThreads.ts";
 import { growStudioThreadForest } from "../src/renderer/lib/studioThreadTree.ts";
+import { listAsAgent } from "./studioListAsAgent.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 import { runStudioSqlForTests } from "./studioStoreTestHelpers.ts";
@@ -78,6 +79,9 @@ const steps = [
   "fail",
   "ask",
   "reply",
+  "look around",
+  "look around",
+  "take back",
   "send",
   "send inside",
   "write",
@@ -163,6 +167,11 @@ const meetings: ReadonlyArray<ReadonlyArray<Step>> = [
     ],
   ),
   ["send to the other tree", "start a thread", "send to main", "start a thread", "write across"],
+  // One sees by itself that another is about to work, which then never does.
+  ...(["finish", "look around"] as const).map((next): ReadonlyArray<Step> => [
+    ...(["send to main", "start a thread", "finish inside", "fill the slots"] as const),
+    ...(["send inside", "look around", "take back", next] as const),
+  ]),
   // The person writes in one inside, and it is stopped as that goes on.
   ...(["stop all", "stop all", "stop", "agent stops"] as const).map(
     (stops): ReadonlyArray<Step> => [
@@ -370,6 +379,7 @@ const seen = {
   written: 0,
   refused: 0,
   toldAgain: 0,
+  lookedAt: 0,
   asked: 0,
   /** Steps that did not wait for the one before to be over. */
   hurried: 0,
@@ -842,6 +852,36 @@ it.effect.each(seeds)(
                   );
                 return;
               }
+              case "take back": {
+                const queued = (yield* store.listActiveRuns(scopeA)).filter(
+                  ({ status, origin }) => status === "queued" && origin === "studio",
+                );
+                if (queued.length === 0) return;
+                yield* app.dispatcher.cancelRun(scopeA, { runId: pick(queued).runId });
+                return;
+              }
+              case "look around": {
+                // What it reads by itself, it goes by as much as by what it is given.
+                if (run === undefined) return;
+                const [runId, chatId] = run;
+                if ((yield* store.getRun(scopeA, runId))?.status === "cancelling") return;
+                const heldBack = yield* store.listHeldBackThreads(scopeA, runId);
+                const isSilent = new Set(heldBack.map((each) => each.chatId));
+                const children = yield* store.listChatChildren(scopeA, chatId);
+                const read = new Date().toISOString();
+                const listed = yield* listAsAgent(store, chatId);
+                for (const child of children) {
+                  const status = listed.find(({ id }) => id === child.chatId)?.status;
+                  const isOpen =
+                    status !== undefined &&
+                    !["done", "settled", "stopped", "failed", "not_started"].includes(status);
+                  if (!isOpen || isSilent.has(child.chatId)) continue;
+                  seen.lookedAt += 1;
+                  waits.push({ by: chatId, on: child.title, at: read });
+                  everWaited.push({ by: chatId, on: child.title, at: read });
+                }
+                return;
+              }
               case "reply":
                 yield* replyAll;
                 return;
@@ -1063,7 +1103,13 @@ it.effect.each(seeds)(
                 .findLast((each) => each.kind === "report" && each.fromRunId === fromRunId);
               if (earlier !== undefined) {
                 seen.toldAgain += 1;
-                const since = (when: string) => when >= earlier.createdAt && when <= createdAt;
+                // One held back has the time of the last Stop, which may be after what it was given.
+                const begun = yield* store.getRun(scopeA, fromRunId);
+                const from =
+                  earlier.state === "cancelled" && begun !== undefined
+                    ? begun.createdAt
+                    : earlier.createdAt;
+                const since = (when: string) => when >= from && when <= createdAt;
                 const isAwaited =
                   everWaited.some(
                     ({ by, on, at: when }) => by === chatId && on === fromLabel && since(when),
@@ -1228,6 +1274,7 @@ it("came to what it is about", () => {
   assert.isAbove(seen.written, 8);
   assert.isAbove(seen.refused, 3);
   assert.isAbove(seen.toldAgain, 1);
+  assert.isAbove(seen.lookedAt, 8);
   assert.isAbove(seen.asked, 1);
   assert.isAbove(seen.hurried, 100);
   assert.isAbove(seen.waitedFor, 8);
