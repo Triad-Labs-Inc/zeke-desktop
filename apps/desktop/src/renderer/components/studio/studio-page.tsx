@@ -230,6 +230,7 @@ function StudioTurn({
     run === undefined ? null : (
       <StudioStartedThreads
         key="threads"
+        chatId={run.chatId}
         runId={run.runId}
         ownProvider={run.target.provider}
         items={activities}

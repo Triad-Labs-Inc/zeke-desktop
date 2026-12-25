@@ -435,6 +435,8 @@ export interface StudioChatPage {
   readonly questions?: ReadonlyArray<StudioThreadQuestion>;
   /** What its agent sent to other threads, oldest first; `fromRunId` is the run that did. */
   readonly sentThreadMessages?: ReadonlyArray<StudioThreadMessage>;
+  /** The settled threads each run started, oldest first: the list of threads has none of them. */
+  readonly settledThreadsByRun?: Readonly<Record<string, ReadonlyArray<string>>>;
 }
 
 export type StudioPatch =
@@ -953,6 +955,8 @@ export interface StudioStopThreadRequest extends StudioExpectedScopeGuard {
     /** The button said that threads inside stop as well, so they do either way. */
     readonly withInside: boolean;
   };
+  /** Stop all: also what the person has queued in the thread itself, which goes next otherwise. */
+  readonly isForAll?: boolean;
 }
 
 /** What Stop stopped, so the window can say it. */

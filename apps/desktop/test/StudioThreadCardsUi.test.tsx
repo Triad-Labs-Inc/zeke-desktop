@@ -27,6 +27,7 @@ import {
   resetStudioThreadOpenForTests,
   stepIntoStudioThread,
 } from "../src/renderer/lib/studioThreadOpen.ts";
+import { resetStudioThreadStopForTests } from "../src/renderer/lib/studioThreadStop.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { resetStudioThreadFoldsForTests } from "../src/renderer/lib/studioThreadFolds.ts";
 import {
@@ -98,6 +99,7 @@ afterEach(() => {
   resetStudioQuestionFocusForTests();
   resetStudioThreadFoldsForTests();
   resetStudioThreadsPaneForTests();
+  resetStudioThreadStopForTests();
   window.localStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -398,6 +400,9 @@ const stoppedIn = ({ studioCalls }: Awaited<ReturnType<typeof show>>["zeke"]) =>
   );
 const openChatId = () => studioStore.getState().selectedChatId;
 
+const settledOne = (thread: FakeThread) =>
+  fakeThread({ ...thread, chat: { ...thread.chat, status: "archived" } }).chat;
+
 describe("the card of the threads a turn started", () => {
   it("has a row for each, in place of the steps that started them", async () => {
     await show("Launch plan");
@@ -429,6 +434,32 @@ describe("the card of the threads a turn started", () => {
       },
     });
     expect(screen.getAllByRole("list", { name: "Threads started here" })).toHaveLength(1);
+    expect(rowTexts()).toHaveLength(2);
+  });
+
+  it("keeps a thread no step told of once it is settled, also after a restart", async () => {
+    const chats = [settledOne(landing), settledOne(audience)];
+    await show("Launch plan", {
+      threads: plan.filter(({ id }) => id !== "Landing page"),
+      pages: {
+        "Launch plan": {
+          ...launchPage,
+          activities: {},
+          settledThreadsByRun: { "run-start": ["Landing page"] },
+        },
+      },
+      handlers: {
+        findStudioChat: (chatId) =>
+          Promise.resolve({ ok: true, data: chats.find((chat) => chat.chatId === chatId) ?? null }),
+      },
+    });
+    await waitFor(() => expect(row("Landing page").textContent).toBe("Landing pageSettledReopen"));
+    // This one is settled while the card shows.
+    await push(
+      { kind: "chat_deleted", chatId: "Audience", detachLibraryFiles: false },
+      { kind: "archived_count_changed", archivedChatCount: 2 },
+    );
+    await waitFor(() => expect(row("Audience").textContent).toBe("AudienceSettledReopen"));
     expect(rowTexts()).toHaveLength(2);
   });
 
@@ -652,6 +683,23 @@ describe("the card of the threads a turn started", () => {
       within(card()).getByRole("button", { name: "Stop 2 threads inside Landing page" }),
     );
     expect(stoppedIn(zeke)).toEqual(["Landing page"]);
+  });
+
+  it("stops a thread that has no task and waits for the person, but no main thread", async () => {
+    const waits = { activeRunStatus: null, lastRunStatus: "interrupted" } as const;
+    const { zeke, user } = await show("Launch plan", {
+      threads: [
+        { id: "Launch plan", ...waits },
+        { ...landing, ...waits },
+        { ...audience, activeRunStatus: null, ...completed },
+      ],
+    });
+    expect(screen.queryByRole("button", { name: "Stop Audience" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Stop Landing page" }));
+    expect(stoppedIn(zeke)).toEqual(["Landing page"]);
+    await push(upsert({ ...landing, activeRunStatus: null, ...completed }));
+    act(openStudioThreadsPane);
+    expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
   });
 
   it("opens a thread with the Threads pane as it was: open or closed", async () => {

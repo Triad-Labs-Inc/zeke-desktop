@@ -272,22 +272,28 @@ function StartedRow({
   );
 }
 
+const noThreads: ReadonlyArray<string> = [];
+
 /**
  * The card in the place of the steps that started the threads. Text that
  * streams in changes none of its props, and each row reads its own thread.
  */
 export const StudioStartedThreads = memo(function StudioStartedThreads({
+  chatId: startedIn,
   runId,
   ownProvider,
   items,
 }: {
+  readonly chatId: string;
   readonly runId: string;
   readonly ownProvider: StudioProvider;
   /** The run's steps. */
   readonly items: ReadonlyArray<StudioActivityItem>;
 }) {
   const listed = useStudioStore((s) => studioThreadsStartedBy(s.chats, runId));
-  const rows = useMemo(() => studioStartedRows(items, listed), [items, listed]);
+  const settled =
+    useStudioStore((s) => s.chatPages[startedIn]?.settledThreadsByRun?.[runId]) ?? noThreads;
+  const rows = useMemo(() => studioStartedRows(items, settled, listed), [items, settled, listed]);
   return rows.length === 0 ? null : (
     <ul
       aria-label="Threads started here"

@@ -221,6 +221,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       createChildChat: lift((db) => db.createChildChat),
       reparentChat: lift((db) => db.reparentChat),
       listChatChildren: lift((db) => db.listChatChildren),
+      listSettledThreadsStartedIn: lift((db) => db.listSettledThreadsStartedIn),
       listChatAncestors: lift((db) => db.listChatAncestors),
       listProvidersAbove: lift((db) => db.listProvidersAbove),
       listChatDescendants: lift((db) => db.listChatDescendants),

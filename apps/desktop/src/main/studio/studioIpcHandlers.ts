@@ -464,6 +464,7 @@ const decodeStopThread = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
     seen: Schema.optionalKey(Schema.Struct({ runId: StudioRunId, withInside: Schema.Boolean })),
+    isForAll: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );

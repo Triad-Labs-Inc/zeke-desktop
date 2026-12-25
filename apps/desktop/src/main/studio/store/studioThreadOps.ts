@@ -177,6 +177,12 @@ export const makeThreadOps = (args: {
     `SELECT * FROM chats WHERE parent_chat_id = ? AND deleted_at IS NULL
       ORDER BY created_at ASC, chat_id ASC`,
   );
+  const listSettledStartedStmt = db.prepare(
+    `SELECT spawned_by_run_id AS run_id, chat_id FROM chats
+      WHERE spawned_by_run_id IN (SELECT run_id FROM runs WHERE chat_id = ?)
+        AND status = 'archived' AND deleted_at IS NULL
+      ORDER BY created_at ASC, chat_id ASC`,
+  );
   const selectWithAncestorsStmt = db.prepare(
     `WITH RECURSIVE above(chat_id, parent_chat_id) AS (
        SELECT chat_id, parent_chat_id FROM chats WHERE chat_id = ?
@@ -388,6 +394,19 @@ export const makeThreadOps = (args: {
     /** The threads directly inside one, settled ones too, oldest first. */
     listChatChildren: (chatId: string): ReadonlyArray<StudioChat> =>
       runOp("list_chat_children", () => decodeChats(listChildrenStmt.all(chatId))),
+
+    /** The settled threads that a thread's runs started, by run, oldest first. */
+    listSettledThreadsStartedIn: (
+      chatId: string,
+    ): Readonly<Record<string, ReadonlyArray<string>>> =>
+      runOp("list_settled_threads_started_in", () => {
+        const byRun: Record<string, Array<string>> = {};
+        for (const row of listSettledStartedStmt.all(chatId)) {
+          const runId = readTextColumn(dbPath, row.run_id, "corrupt_run_id");
+          (byRun[runId] ??= []).push(readTextColumn(dbPath, row.chat_id, "corrupt_chat_id"));
+        }
+        return byRun;
+      }),
 
     /** The threads above one: its parent first, the top-level thread last. */
     listChatAncestors: (chatId: string): ReadonlyArray<StudioChat> =>

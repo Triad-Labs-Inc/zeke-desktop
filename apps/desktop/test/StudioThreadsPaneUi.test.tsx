@@ -5,6 +5,7 @@ import type { StudioProjectCodebase, StudioScope } from "@zeke/shared";
 import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
+import { resetStudioThreadStopForTests } from "../src/renderer/lib/studioThreadStop.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { resetStudioThreadFoldsForTests } from "../src/renderer/lib/studioThreadFolds.ts";
 import {
@@ -33,6 +34,7 @@ afterEach(() => {
   studioStore.getState().actions.resetForTests();
   resetStudioThreadFoldsForTests();
   resetStudioThreadsPaneForTests();
+  resetStudioThreadStopForTests();
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -506,6 +508,7 @@ describe("the tree", () => {
   });
 });
 
+const pressStop = () => fireEvent.click(screen.getByRole("button", { name: "Stop Audience" }));
 const stopAll = () => screen.queryByRole("button", { name: "Stop all threads in Launch plan" });
 
 describe("stopping", () => {
@@ -525,6 +528,27 @@ describe("stopping", () => {
       { chatId: "Landing page", expectedScope: scope },
     ]);
     expect(studioStore.getState().selectedChatId).toBe("Launch plan");
+  });
+
+  it("takes two quick presses for one, so what goes next is not stopped as well", async () => {
+    const { zeke } = await show("Launch plan");
+    const stops = () => zeke.studioCalls.filter((call) => call.name === "stopStudioThread").length;
+    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    pressStop();
+    // The next task in its queue is up by now.
+    act(() =>
+      studioStore.setState((state) => ({
+        activeRuns: state.activeRuns.map((run) =>
+          run.chatId === "Audience" ? { ...run, runId: "run-next" } : run,
+        ),
+      })),
+    );
+    now.mockReturnValue(10_300);
+    pressStop();
+    expect(stops()).toBe(1);
+    now.mockReturnValue(10_600);
+    pressStop();
+    expect(stops()).toBe(2);
   });
 
   it("is offered only where something can be stopped", async () => {
@@ -553,7 +577,7 @@ describe("stopping", () => {
         seen: { runId: "run-Landing page", withInside: true },
         expectedScope: scope,
       },
-      { chatId: "Launch plan", expectedScope: scope },
+      { chatId: "Launch plan", isForAll: true, expectedScope: scope },
     ]);
   });
 

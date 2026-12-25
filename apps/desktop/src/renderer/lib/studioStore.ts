@@ -1313,7 +1313,7 @@ export const createStudioStore = (
         });
       },
 
-      stopThread: async (chatId, seen) => {
+      stopThread: async (chatId, seen, isForAll = false) => {
         let result: StudioStopThreadResult | null = null;
         await runScopedAction({
           fallbackError: "Could not stop this thread.",
@@ -1321,6 +1321,7 @@ export const createStudioStore = (
             api.stopStudioThread({
               chatId,
               ...(seen === undefined ? {} : { seen }),
+              ...(isForAll ? { isForAll } : {}),
               expectedScope: scope,
             }),
           onSuccess: (stopped) => {

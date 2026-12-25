@@ -363,6 +363,7 @@ export interface StudioStoreActions {
     chatId: string,
     /** The task it is aimed at, when it is; past that by now, the person is told so. */
     seen?: StudioStopThreadRequest["seen"],
+    isForAll?: boolean,
   ) => Promise<StudioStopThreadResult | null>;
   readonly decideApproval: (
     runId: string,

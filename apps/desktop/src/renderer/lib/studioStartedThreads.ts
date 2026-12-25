@@ -11,7 +11,8 @@ import type { StudioStoreSlice } from "./studioStoreTypes.ts";
  *
  * A thread names the run that started it, so the card needs no step and is
  * right after a restart. The step names the thread too, which is all that is
- * left of one that was deleted, and leads to one that was settled.
+ * left of one that was deleted. A settled one is in no list: the page names
+ * those, and one that is settled while the window looks keeps its row.
  */
 
 const noIds: ReadonlyArray<string> = [];
@@ -21,13 +22,10 @@ let latest: {
   readonly byRun: ReadonlyMap<string, ReadonlyArray<string>>;
 } | null = null;
 
-const isSameList = (one: ReadonlyArray<string>, other: ReadonlyArray<string>): boolean =>
-  one.length === other.length && one.every((id, index) => id === other[index]);
-
 /**
- * The listed threads a run started, the first at the top. Worked out once for
- * each list however many cards ask, and the same array while they stay the
- * same, so a card redraws only when it gets a row or loses one.
+ * The threads a run started that are or were listed, the first at the top.
+ * Worked out once for each list however many cards ask, and the same array
+ * while they stay the same, so a card redraws only when it gets a row.
  */
 export const studioThreadsStartedBy = (
   chats: ReadonlyArray<StudioChatSummary>,
@@ -39,7 +37,7 @@ export const studioThreadsStartedBy = (
       chats.map(({ chat }) => chat).filter((chat) => chat.spawnedByRunId !== null),
       (chat) => chat.spawnedByRunId ?? "",
     );
-    const byRun = new Map<string, ReadonlyArray<string>>();
+    const byRun = new Map(before);
     for (const [run, threads] of started) {
       const ids = threads
         .toSorted((one, other) =>
@@ -48,8 +46,9 @@ export const studioThreadsStartedBy = (
             : one.createdAt.localeCompare(other.createdAt),
         )
         .map(({ chatId }) => chatId);
-      const known = before?.get(run);
-      byRun.set(run, known !== undefined && isSameList(known, ids) ? known : ids);
+      const known = before?.get(run) ?? noIds;
+      const added = ids.filter((id) => !known.includes(id));
+      if (added.length > 0) byRun.set(run, [...known, ...added]);
     }
     latest = { chats, byRun };
   }
@@ -65,13 +64,14 @@ export interface StudioStartedThread {
 /** A card's rows: what the run's steps say, then any thread no step told of. */
 export const studioStartedRows = (
   items: ReadonlyArray<StudioActivityItem>,
+  settled: ReadonlyArray<string>,
   listed: ReadonlyArray<string>,
 ): ReadonlyArray<StudioStartedThread> => {
   const rows = new Map<string, StudioStartedThread>();
   for (const { startedThread } of items) {
     if (startedThread !== undefined) rows.set(startedThread.chatId, startedThread);
   }
-  for (const chatId of listed) {
+  for (const chatId of [...settled, ...listed]) {
     if (!rows.has(chatId)) rows.set(chatId, { chatId, title: null });
   }
   return [...rows.values()];
@@ -152,4 +152,5 @@ export const useMissingStudioThread = (chatId: string): StudioMissingThread => {
 
 export const resetStudioStartedThreadsForTests = (): void => {
   lastFound.clear();
+  latest = null;
 };
