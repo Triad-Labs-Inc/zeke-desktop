@@ -107,7 +107,7 @@ export function SeekBar({
       onKeyDown={onKeyDown}
       className={cn(
         // A taller box than the track, so the bar is easy to hit.
-        "group/seek flex h-3 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-full outline-none",
+        "group/seek flex h-3 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-full",
         "focus-visible:outline-2 focus-visible:outline-offset-2",
         card ? "focus-visible:outline-ring" : "focus-visible:outline-white",
         !known && "cursor-default",

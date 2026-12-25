@@ -287,7 +287,7 @@ function StartedRow({
     <li
       data-studio-started-thread={chatId}
       tabIndex={-1}
-      className="flex min-w-0 border-t border-border outline-none first:border-t-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+      className="flex min-w-0 border-t border-border first:border-t-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
     >
       {node === undefined ? (
         <MissingRow chatId={chatId} startedAs={startedAs} />

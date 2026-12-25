@@ -302,7 +302,7 @@ export default function StudioBoardEditor({
                   onChange={(event) => session.setTitle(event.target.value)}
                   onBlur={() => void session.save()}
                   onKeyDown={onTitleKey}
-                  className="-mx-1 field-sizing-content max-w-full min-w-0 truncate rounded-sm bg-transparent px-1 outline-none placeholder:text-muted-foreground hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring"
+                  className="-mx-1 field-sizing-content max-w-full min-w-0 truncate rounded-sm bg-transparent px-1 placeholder:text-muted-foreground hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring"
                 />
               ) : (
                 <span className="truncate">{shownTitle}</span>

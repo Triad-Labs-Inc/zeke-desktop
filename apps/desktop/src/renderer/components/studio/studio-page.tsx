@@ -386,7 +386,7 @@ function StudioBoardAskLine({
       <button
         type="button"
         onClick={() => onPreviewFile(fileId)}
-        className="rounded-sm text-left outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        className="rounded-sm text-left hover:underline focus-visible:outline-2 focus-visible:outline-ring"
       >
         {title}
       </button>

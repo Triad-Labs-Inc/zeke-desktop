@@ -305,7 +305,7 @@ export function StudioBoardAskBox({
         <button
           type="button"
           onClick={goBack}
-          className="mx-2 mt-2 flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-left text-detail text-muted-foreground outline-none hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="mx-2 mt-2 flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-left text-detail text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronLeftIcon aria-hidden="true" className="size-4" />
           Turn it into…
