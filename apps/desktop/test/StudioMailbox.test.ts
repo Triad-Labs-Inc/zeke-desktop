@@ -660,6 +660,48 @@ describe("StudioMailbox", () => {
     );
   });
 
+  it.live("forgets a Continue that still rested when its workspace was closed", () => {
+    const agent = makeAgent();
+    let failures = 0;
+    const restMillis = 800;
+    return withApp(
+      agent,
+      (harness) =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const chatId = yield* makeChat("Mine");
+          yield* say(chatId, "Work");
+          yield* waitForPrompts(agent, 1);
+          agent.inputs[0]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
+          yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
+          yield* send(chatId, "Waiting mail", { from: yield* makeChat("Other") });
+          failures = 1;
+          yield* studio.continueWithMail({ chatId });
+          yield* waitForEffect(() => Effect.sync(() => failures === 0));
+          yield* harness.signOutAccount(scopeA.accountId);
+          yield* harness.signInAccount(scopeA.accountId, scopeA.workspaceId);
+          yield* Effect.promise(
+            () => new Promise((resolve) => setTimeout(resolve, restMillis + 200)),
+          );
+          assert.lengthOf(agent.inputs, 1);
+          yield* studio.continueWithMail({ chatId });
+          yield* waitForPrompts(agent, 2);
+          assert.include(agent.prompts()[1], "Waiting mail");
+        }),
+      {
+        mailboxDelays: { ...delays, retryMillis: [restMillis, restMillis] },
+        wrapStore: (real) => ({
+          startRun: (scope, input) =>
+            Effect.suspend(() => {
+              if (failures === 0) return real.startRun(scope, input);
+              failures -= 1;
+              return Effect.fail(new StudioStoreIOError({ dbPath: "/x", operation: "start_run" }));
+            }),
+        }),
+      },
+    );
+  });
+
   it.live("shows waiting mail when neither its run nor the reason can be saved", () => {
     const agent = makeAgent();
     let isFull = false;

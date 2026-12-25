@@ -189,8 +189,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     waiting.set(key, chat);
     return chat;
   };
+  const keyOf = ({ scopeKey, chatId }: Pick<WaitingChat, "scopeKey" | "chatId">): string =>
+    `${scopeKey}:${chatId}`;
   const forget = (chat: Pick<WaitingChat, "scopeKey" | "chatId">): void => {
-    waiting.delete(`${chat.scopeKey}:${chat.chatId}`);
+    waiting.delete(keyOf(chat));
   };
 
   const emitTaken = (
@@ -369,6 +371,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           deps.withScopeLock(
             Effect.suspend(() => {
               chat.isScheduled = false;
+              // Its scope was closed as it rested, and maybe opened again: what was asked for is over.
+              if (waiting.get(keyOf(chat)) !== chat) return Effect.void;
               // Past the last try it stays in `waiting`, for whatever wakes threads next.
               return logged("wake a thread", wake(chat), tryLater(chat));
             }),
