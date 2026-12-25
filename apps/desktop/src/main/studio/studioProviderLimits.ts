@@ -109,6 +109,15 @@ const isOfModel = (model: string, name: string): boolean =>
     .split(/[^a-z0-9.]+/)
     .includes(name.toLowerCase());
 
+/** Whether a limit would hold a run on this target, were it on the same account. */
+export const isAboutTarget = (
+  limit: Pick<SavedProviderLimit, "provider" | "upstream" | "model">,
+  target: RunTarget,
+): boolean =>
+  limit.provider === target.provider &&
+  (limit.upstream === null || limit.upstream === studioUpstreamOf(target)) &&
+  (limit.model === null || isOfModel(target.model, limit.model));
+
 const isoOf = (millis: number): string => new Date(millis).toISOString();
 
 export class StudioProviderLimits {
@@ -152,13 +161,10 @@ export class StudioProviderLimits {
   private limitsOn(run: LimitedRun): ReadonlyArray<ProviderLimit> {
     const { target } = run;
     const account = this.accountOfRun(run);
-    const upstream = studioUpstreamOf(target);
     return Array.from(this.limits.values()).filter(
       (limit) =>
-        limit.provider === target.provider &&
-        (limit.account === null || account === null || limit.account === account) &&
-        (limit.upstream === null || limit.upstream === upstream) &&
-        (limit.model === null || isOfModel(target.model, limit.model)),
+        isAboutTarget(limit, target) &&
+        (limit.account === null || account === null || limit.account === account),
     );
   }
 

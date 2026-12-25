@@ -1347,6 +1347,44 @@ describe("Usage limits across a restart", () => {
     },
   );
 
+  it.live(
+    "waits for no limit that a message of the person's showed to be over before the quit",
+    () => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(
+          before,
+          Effect.gen(function* () {
+            const thread = yield* wakeThread("cut off");
+            before.fail(yield* workingRun(before, thread), anHour());
+            yield* waitForStatuses(thread, ["interrupted"]);
+            const other = yield* makeChat("other");
+            const typed = yield* say(other, "Does it work again?");
+            yield* workingRun(before, other);
+            before.say(typed, "Yes");
+            before.finish(typed);
+            yield* waitForStatuses(other, ["completed"]);
+            return thread;
+          }),
+          { ...dirs, ...notQueued(before) },
+        );
+        yield* withApp(
+          after,
+          Effect.gen(function* () {
+            yield* waitForStatuses(chatId, ["interrupted", "queued"]);
+            assert.strictEqual(yield* waitOf(chatId), "claude-code");
+            // Only its short rest is left, as for any thread after a restart.
+            yield* after.pass(2);
+            yield* workingRun(after, chatId);
+          }),
+          dirs,
+        );
+      });
+    },
+  );
+
   it.live("still waits, for the same reason, and then goes on one at a time", () => {
     const dirs = makeDirs();
     const before = makeAgents();

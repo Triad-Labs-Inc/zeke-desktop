@@ -1,4 +1,4 @@
-import type { StudioProvider, StudioRun } from "@zeke/shared";
+import type { RunTarget, StudioProvider, StudioRun } from "@zeke/shared";
 import { studioProviderLimitErrorCode } from "@zeke/shared/studioState";
 import type { DatabaseSync } from "node:sqlite";
 import { decodeRunRow, inStudioTransaction, readTextColumn, type SqlRow } from "./studioRows.ts";
@@ -112,6 +112,12 @@ export const makeHeldRunOps = (args: {
     `SELECT r.*, ${limitColumns} FROM held_runs h JOIN runs r ON r.run_id = h.run_id
       WHERE r.run_id = ? AND r.status = 'interrupted'`,
   );
+  const listAnsweredStmt = db.prepare(
+    `SELECT * FROM runs
+      WHERE started_at > ? AND (status = 'completed' OR assistant_message_id IS NOT NULL)
+        AND error_code IS NOT '${studioProviderLimitErrorCode}'
+      GROUP BY target_json`,
+  );
   const decodeHeld = (row: SqlRow): HeldRun => {
     const run = decodeRunRow(dbPath, row);
     return {
@@ -153,6 +159,12 @@ export const makeHeldRunOps = (args: {
         const row = selectCutOffStmt.get(runId);
         return row === undefined ? undefined : decodeHeld(row).limit;
       }),
+
+    /** What runs that began after `since` ran on, of those whose agent answered. */
+    listAnsweredTargets: (since: string): ReadonlyArray<RunTarget> =>
+      runOp("list_answered_targets", () =>
+        listAnsweredStmt.all(since).map((row) => decodeRunRow(dbPath, row).target),
+      ),
 
     /** These wait for no limit any more, though they may still wait for their turn. */
     releaseHeldRuns: (runIds: ReadonlyArray<string>): void =>

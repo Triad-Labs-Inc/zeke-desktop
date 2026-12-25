@@ -308,6 +308,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       releaseHeldRuns: lift((db) => db.releaseHeldRuns),
       listHeldRuns: lift((db) => db.listHeldRuns),
       getCutOffLimit: lift((db) => db.getCutOffLimit),
+      listAnsweredTargets: lift((db) => db.listAnsweredTargets),
       listCutOffChats: lift((db) => db.listCutOffChats),
       deleteChat: lift((db) => db.deleteChat),
       appendUserMessage: lift((db) => db.appendUserMessage),

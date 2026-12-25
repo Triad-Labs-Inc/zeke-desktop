@@ -19,7 +19,11 @@ import type {
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDispatcher } from "./studioDispatch.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
-import type { ProviderLimitTiming, StudioProviderLimits } from "./studioProviderLimits.ts";
+import {
+  isAboutTarget,
+  type ProviderLimitTiming,
+  type StudioProviderLimits,
+} from "./studioProviderLimits.ts";
 import { chatKeyOf } from "./studioRunOrder.ts";
 import type { QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
 import {
@@ -492,7 +496,13 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
               }
               yield* supervise(run);
               const limit = yield* store.getCutOffLimit(scope, run.runId);
-              if (limit !== undefined) limits.restore(limit, { scopeKey, chatId });
+              // Unlike that of a queued run, it is not saved again once the limit is known to be over.
+              const isOver =
+                limit !== undefined &&
+                (yield* store.listAnsweredTargets(scope, limit.limitedAt)).some((target) =>
+                  isAboutTarget(limit, target),
+                );
+              if (limit !== undefined && !isOver) limits.restore(limit, { scopeKey, chatId });
               limits.rest({ scopeKey, chatId });
               lookAtPaused(scope, chatId);
             }),
