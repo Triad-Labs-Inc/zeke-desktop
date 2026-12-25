@@ -16,6 +16,8 @@ export const summaryFields = (doc: DocSummary) => ({
   hasPublicLink: doc.hasPublicLink,
   role: doc.role,
   folderId: doc.folderId,
+  spaceFolderId: doc.spaceFolderId,
+  position: doc.position,
   sharedChannelIds: doc.sharedChannelIds,
   sharedChannels: doc.sharedChannels.map((channel) => ({ ...channel })),
   sharedPeople: doc.sharedPeople.map((person) => ({ ...person })),
