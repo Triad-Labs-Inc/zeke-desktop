@@ -15,6 +15,7 @@ import { resolveStudioSettings } from "@zeke/shared/studioTitles";
 import { Context, Effect, Layer, Semaphore } from "effect";
 import type {
   StudioAnswer,
+  StudioBoardRun,
   StudioAnswerQuestionRequest,
   StudioAnswerQuestionResult,
   StudioCancelRunRequest,
@@ -48,6 +49,7 @@ import type {
   StudioUpdateDraftRequest,
   StudioListBoardRunsRequest,
   StudioStopBoardRunsResult,
+  StudioStopThreadRequest,
   StudioStopThreadResult,
 } from "../../studioIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
@@ -248,7 +250,7 @@ export interface StudioService
   ) => Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>>;
   /** Stops a thread with everything inside it (`studioStopThreads.ts`). */
   readonly stopThread: (
-    request: StudioChatFolderRequest,
+    request: StudioStopThreadRequest,
   ) => Effect.Effect<StudioAnswer<StudioStopThreadResult>>;
   readonly stopBoardRuns: (
     request: StudioListBoardRunsRequest,
@@ -1201,12 +1203,12 @@ const makeStudio = Effect.gen(function* () {
       return yield* dispatcher.finishCancelledStartingRun(scope, step.chatId, step.runId);
     });
 
-  const stopThread: StudioService["stopThread"] = ({ chatId, expectedScope }) =>
+  const stopThread: StudioService["stopThread"] = ({ chatId, seen, expectedScope }) =>
     withActiveScope(expectedScope, (scope) =>
       runStoreAnswer(
         scope,
         stopThreads
-          .stop(scope, chatId, "person")
+          .stop(scope, chatId, "person", seen)
           .pipe(Effect.map(({ stopped, stoppedInside }) => ({ stopped, stoppedInside }))),
       ),
     );
@@ -1665,14 +1667,25 @@ const makeStudio = Effect.gen(function* () {
         if (!listed.ok) return listed;
         const guard = expectedScope === undefined ? {} : { expectedScope };
         const working = listed.data.filter(({ isActive }) => isActive);
+        // Each by the run that is listed: its chat may be at something else by now.
+        const stopListed = ({ chatId, runId }: StudioBoardRun) =>
+          stopThread({ chatId, seen: { runId, withInside: false }, ...guard });
         // Those that wait first: stopping one at work would let the next begin.
         const waiting = yield* Effect.forEach(
           working.filter(({ status }) => status === "queued"),
-          ({ runId }) => cancelRun({ runId, ...guard }),
+          (run) =>
+            stopListed(run).pipe(
+              Effect.flatMap((answer): Effect.Effect<StudioAnswer<unknown>> =>
+                // Behind another task of its chat it is only taken back.
+                answer.ok && !answer.data.stopped
+                  ? cancelRun({ runId: run.runId, ...guard })
+                  : Effect.succeed(answer),
+              ),
+            ),
         );
         const others = yield* Effect.forEach(
           working.filter(({ status }) => status !== "queued"),
-          ({ chatId }) => stopThread({ chatId, ...guard }),
+          stopListed,
           { concurrency: "unbounded" },
         );
         const left = [...waiting, ...others].filter(({ ok }) => !ok).length;

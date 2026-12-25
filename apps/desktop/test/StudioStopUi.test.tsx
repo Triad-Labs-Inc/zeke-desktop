@@ -93,12 +93,32 @@ describe("Stop in the message box", () => {
     await waitFor(() => expect(screen.queryByText(/^Stopped this thread/u)).toBeNull());
   });
 
+  it("names the task that was shown, and says so when that had ended already", async () => {
+    const zeke = await mount(running, children, { stopped: false, stoppedInside: 2 });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Stop task and 2 threads inside" }));
+    const [call] = zeke.studioCalls.filter(({ name }) => name === "stopStudioThread");
+    expect(call?.args[0]).toEqual({
+      chatId: "main",
+      seen: { runId: "run-main", withInside: true },
+      expectedScope: scope,
+    });
+    expect(await screen.findByText("Stopped 2 threads inside.")).toBeTruthy();
+    expect(
+      screen.getByText("That task had already ended. Nothing that came after it was stopped."),
+    ).toBeTruthy();
+  });
+
   it("is there while only threads inside are at work, beside Send", async () => {
-    await mount(completed, children, { stopped: false, stoppedInside: 2 });
+    const zeke = await mount(completed, children, { stopped: false, stoppedInside: 2 });
     const user = userEvent.setup();
     expect(screen.getByRole("button", { name: "Send message" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop 2 threads inside" }));
     expect(await screen.findByText("Stopped 2 threads inside.")).toBeTruthy();
+    // Aimed at no task, so there is none to have missed.
+    const [call] = zeke.studioCalls.filter(({ name }) => name === "stopStudioThread");
+    expect(call?.args[0]).toEqual({ chatId: "main", expectedScope: scope });
+    expect(screen.queryByText(/had already ended/u)).toBeNull();
   });
 
   it("is not there when nothing is at work, nor counts threads that rest", async () => {

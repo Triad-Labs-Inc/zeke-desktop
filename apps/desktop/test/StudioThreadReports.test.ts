@@ -737,6 +737,21 @@ describe("work that ends without a run of its own ending", () => {
   );
 });
 
+/** `a` had a task the person saw, which is over, while `a1` and `a1x` inside it are at work. */
+const passTask = (store: StudioStoreService) =>
+  Effect.gen(function* () {
+    yield* makeChain(store);
+    yield* start(store, "a", "seen");
+    for (const chatId of ["a1", "a1x"]) yield* start(store, chatId, `run-${chatId}`);
+    yield* end(store, "seen");
+  });
+const stopSeen = (store: StudioStoreService, withInside: boolean) =>
+  store.stopThreads(scopeA, {
+    chatId: "a",
+    by: "person",
+    seen: { runId: "seen", withInside },
+  });
+
 describe("stopping a thread with everything inside it", () => {
   type Setup = (store: StudioStoreService, chatId: string) => Effect.Effect<unknown, unknown>;
   const setups: Readonly<Record<string, Setup>> = {
@@ -826,6 +841,126 @@ describe("stopping a thread with everything inside it", () => {
           yield* store.transitionRun(scopeA, { runId, to: "running" });
           yield* end(store, runId);
         }
+      }),
+    ),
+  );
+
+  it.effect("counts no approval of a run that has ended, though that is settled only after", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "asks", "waiting_approval");
+        const { approvalId } = yield* store.createApproval(scopeA, {
+          runId: "asks",
+          kind: "command",
+          title: "Run a command",
+          plainSummary: "It wants to run one.",
+          technicalDetails: {},
+          targetPath: null,
+        });
+        const open = Effect.gen(function* () {
+          const [pending, question] = [
+            yield* store.listApprovals(scopeA, { chatId: "a", pendingOnly: true }),
+            yield* store.getOpenQuestion(scopeA, "a", 100),
+          ];
+          return [pending.length, question?.kind];
+        });
+        assert.deepStrictEqual(yield* open, [1, "approval"]);
+        yield* stop(store, "a", "person");
+        const reports = yield* end(store, "asks", "cancelled");
+        assert.strictEqual((yield* store.getApproval(scopeA, approvalId))?.status, "pending");
+        assert.deepStrictEqual(
+          reports.map((report) => [report.fromLabel, readStudioReport(report).outcome]),
+          [["a", "stopped"]],
+        );
+        assert.deepStrictEqual(yield* open, [0, undefined]);
+      }),
+    ),
+  );
+
+  const cameAfter = {
+    "the next in the queue": (store: StudioStoreService) => mine(store, "a"),
+    "one at work": (store: StudioStoreService) =>
+      mine(store, "a").pipe(
+        Effect.andThen(store.transitionRun(scopeA, { runId: "mine-a", to: "running" })),
+      ),
+  };
+  it.effect.each(
+    Object.entries(cameAfter).flatMap(([what, begin]) =>
+      [true, false].map((withInside) => ({ what, begin, withInside })),
+    ),
+  )(
+    "leaves $what alone when it was aimed at the task before, threads inside too: $withInside",
+    ({ begin, withInside }) =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* passTask(store);
+          yield* begin(store);
+          const before = yield* store.getRun(scopeA, "mine-a");
+          const stopped = yield* stopSeen(store, withInside);
+          assert.isFalse(stopped.wasOpen);
+          assert.deepStrictEqual(yield* store.getRun(scopeA, "mine-a"), before);
+          assert.isFalse(yield* store.isHeldByStop(scopeA, "a"));
+          if (!withInside) {
+            assert.strictEqual(stopped.openInside, 0);
+            for (const chatId of ["a1", "a1x"]) {
+              yield* isStatusOf(store, `run-${chatId}`, "running");
+            }
+            return;
+          }
+          assert.strictEqual(stopped.openInside, 2);
+          assert.sameMembers(
+            stopped.runs.map(({ runId }) => runId),
+            ["run-a1", "run-a1x"],
+          );
+          for (const { runId } of stopped.runs) yield* end(store, runId, "cancelled");
+          // It goes on, so it hears that what it waited for was stopped, and not along with it.
+          assert.deepStrictEqual(
+            (yield* reportsTo(store, "a")).map(([from, outcome, , state]) => [
+              from,
+              outcome,
+              state,
+            ]),
+            [["a1", "stopped", "pending"]],
+          );
+          assert.strictEqual(yield* openInside(store, "a1"), 0);
+          assert.deepStrictEqual(yield* reportsTo(store, "main"), []);
+        }),
+      ),
+  );
+
+  it.effect("stops the threads inside as ever when the task it was aimed at just ended", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* passTask(store);
+        assert.lengthOf((yield* stopSeen(store, false)).runs, 0);
+        const { runs, openInside: inside } = yield* stopSeen(store, true);
+        assert.strictEqual(inside, 2);
+        for (const { runId } of runs) yield* end(store, runId, "cancelled");
+        // Nothing starts `a` again: the person stopped what was left of its work.
+        assert.deepStrictEqual(yield* store.listChatsWithPendingThreadMessages(scopeA), ["main"]);
+        for (const chatId of chain) {
+          const status = (yield* store.describeThreads(scopeA, [chatId])).get(chatId)?.status;
+          assert.strictEqual(status, "stopped", chatId);
+        }
+      }),
+    ),
+  );
+
+  it.effect("stops the task it was aimed at with everything inside, seen or not", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "seen");
+        yield* start(store, "a1", "run-a1");
+        yield* mine(store, "a");
+        const stopped = yield* stopSeen(store, false);
+        assert.isTrue(stopped.wasOpen);
+        assert.sameMembers(
+          stopped.runs.map(({ runId }) => runId),
+          ["seen", "run-a1"],
+        );
+        yield* isStatusOf(store, "mine-a", "queued");
       }),
     ),
   );

@@ -25,7 +25,16 @@ export interface StopThreadsInput {
   readonly chatId: string;
   /** `thread` when the agent of the thread above stops it, which needs no report of it. */
   readonly by: StoppedBy;
+  /** What the person saw as they pressed Stop; missing when it was not aimed at one task. */
+  readonly seen?: SeenTask;
   readonly at?: string;
+}
+
+/** The task a Stop is aimed at, as the window showed it. */
+export interface SeenTask {
+  readonly runId: string;
+  /** The button said that threads inside stop as well. */
+  readonly withInside: boolean;
 }
 
 export interface StopThreadsResult {
@@ -56,6 +65,16 @@ const isUnsent = (run: StudioRun): boolean =>
  */
 const leavesNoTrace = (run: StudioRun): boolean =>
   run.origin !== "delegation" && run.startedAt === null;
+
+const stoppedNothing: StopThreadsResult = {
+  wasOpen: false,
+  openInside: 0,
+  runs: [],
+  recorded: [],
+  messages: [],
+  reports: [],
+  stillReports: false,
+};
 
 const isEnding = (run: StudioRun): boolean => run.status === "cancelling";
 
@@ -103,6 +122,12 @@ export const makeStopOps = (args: {
      * on its way to them and what they asked. In the thread itself, what the
      * person has queued behind the task at work still goes next, as with any Stop;
      * they take it back beside it.
+     *
+     * Aimed at a task that is not the thread's current one any more (`seen`), it leaves what
+     * came after that alone: the person never saw it. The threads inside still stop if the
+     * button said so, since that is as true as it was. While the thread goes on with something
+     * else, they stop as if each was stopped by itself, so that it hears of it; otherwise as by
+     * any Stop for the threads inside alone, or their reports would start the thread again.
      */
     stopThreads: (input: StopThreadsInput): StopThreadsResult =>
       runOp("stop_threads", () => {
@@ -113,7 +138,7 @@ export const makeStopOps = (args: {
             throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
           }
           const at = storedInstant(input.at);
-          const threads = readThreads([input.chatId]);
+          const threads = new Map(readThreads([input.chatId]));
           const top = threads.get(input.chatId);
           const openInside = top?.inside.open ?? 0;
           const wasOpen = top !== undefined && isStudioThreadStateOpen(top.state);
@@ -122,10 +147,18 @@ export const makeStopOps = (args: {
             .all(JSON.stringify([...threads.keys()]))
             .map((row) => decodeRunRow(dbPath, row));
           const firstOfTop = unfinished.find((run) => run.chatId === input.chatId);
-          const toStop = unfinished.filter(
-            (run) => run.chatId !== input.chatId || run === firstOfTop || !isUnsent(run),
+          const { seen } = input;
+          const isPast = seen !== undefined && seen.runId !== firstOfTop?.runId;
+          if (isPast && !seen.withInside) return stoppedNothing;
+          /** The thread goes on with something the person did not see. */
+          const isSpared = isPast && wasOpen;
+          if (isSpared) threads.delete(input.chatId);
+          const toStop = unfinished.filter((run) =>
+            run.chatId === input.chatId
+              ? !isSpared && (run === firstOfTop || !isUnsent(run))
+              : true,
           );
-          const goesOn = unfinished.length > toStop.length;
+          const goesOn = !isSpared && unfinished.length > toStop.length;
           const runs = stopRunsStmt
             .all(JSON.stringify(toStop.map(({ runId }) => runId)), at, input.by)
             .map((row) => decodeRunRow(dbPath, row));
@@ -147,7 +180,9 @@ export const makeStopOps = (args: {
           for (const thread of threads.values()) {
             // A main thread owes nobody a report, and its own Continue stays of use.
             if (thread.parentId === null || thread.state === "settled") continue;
-            const isTop = thread.chatId === input.chatId;
+            const isTop = isSpared
+              ? thread.parentId === input.chatId
+              : thread.chatId === input.chatId;
             if (!isTop || input.by === "thread") args.forgetAwaitedInTx(thread.chatId);
             const ending = toStop.filter((run) => run.chatId === thread.chatId);
             /** Stopped before, and that has yet to end. */
@@ -187,7 +222,15 @@ export const makeStopOps = (args: {
             });
           }
           const reports = args.saveDueReportsInTx({ treeOf: input.chatId }, at);
-          return { wasOpen, openInside, runs, recorded, messages, reports, stillReports };
+          return {
+            wasOpen: wasOpen && !isSpared,
+            openInside,
+            runs,
+            recorded,
+            messages,
+            reports,
+            stillReports,
+          };
         });
       }),
   };

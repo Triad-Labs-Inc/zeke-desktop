@@ -66,6 +66,7 @@ import type {
   StudioSavedExport,
   StudioSettledChatsView,
   StudioSlidesImageImport,
+  StudioStopThreadRequest,
   StudioStopThreadResult,
   StudioZekeApi,
   StudioQuestionReply,
@@ -355,7 +356,11 @@ export interface StudioStoreActions {
   /** Ends one run, such as a message still in the queue. */
   readonly cancelRun: (runId: string) => Promise<void>;
   /** Stops a thread with everything inside it, and says how much that was; `null` when it could not. */
-  readonly stopThread: (chatId: string) => Promise<StudioStopThreadResult | null>;
+  readonly stopThread: (
+    chatId: string,
+    /** The task it is aimed at, when it is; past that by now, the person is told so. */
+    seen?: StudioStopThreadRequest["seen"],
+  ) => Promise<StudioStopThreadResult | null>;
   readonly decideApproval: (
     runId: string,
     approvalId: string,

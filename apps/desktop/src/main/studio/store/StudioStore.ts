@@ -457,6 +457,7 @@ export type {
   StartRunInput,
   StartRunResult,
   StartupReconciliationReport,
+  SeenTask,
   StopThreadsInput,
   StopThreadsResult,
   TransitionRunInput,

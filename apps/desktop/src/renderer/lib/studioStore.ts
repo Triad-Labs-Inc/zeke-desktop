@@ -92,6 +92,8 @@ export {
  */
 type StudioWindowApiProvider = () => (StudioZekeApi & SlidesPresenterZekeApi) | undefined;
 
+/** Stop came too late for the task it was aimed at. */
+const taskOverText = "That task had already ended. Nothing that came after it was stopped.";
 const talkChangedText =
   "These threads changed just now, so nothing was decided. Check and press again.";
 
@@ -1311,13 +1313,19 @@ export const createStudioStore = (
         });
       },
 
-      stopThread: async (chatId) => {
+      stopThread: async (chatId, seen) => {
         let result: StudioStopThreadResult | null = null;
         await runScopedAction({
           fallbackError: "Could not stop this thread.",
-          run: (api, scope) => api.stopStudioThread({ chatId, expectedScope: scope }),
+          run: (api, scope) =>
+            api.stopStudioThread({
+              chatId,
+              ...(seen === undefined ? {} : { seen }),
+              expectedScope: scope,
+            }),
           onSuccess: (stopped) => {
             result = stopped;
+            if (seen !== undefined && !stopped.stopped) set({ actionError: taskOverText });
           },
         });
         return result;

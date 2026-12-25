@@ -441,6 +441,14 @@ const decodeCancelRun = Schema.decodeUnknownOption(
   }),
 );
 
+const decodeStopThread = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    seen: Schema.optionalKey(Schema.Struct({ runId: StudioRunId, withInside: Schema.Boolean })),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeDecideApproval = Schema.decodeUnknownOption(
   Schema.Struct({
     runId: StudioRunId,
@@ -1072,7 +1080,7 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       studio.cancelRun(req),
     ),
 
-    [StudioIpcChannel.stopStudioThread]: onValid(decodeChatIdRequest, "stop request", (req) =>
+    [StudioIpcChannel.stopStudioThread]: onValid(decodeStopThread, "stop request", (req) =>
       studio.stopThread(req),
     ),
 

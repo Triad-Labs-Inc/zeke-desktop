@@ -36,8 +36,10 @@ export interface StudioThreadStop {
 
 export const useStudioThreadStop = (
   chatId: string | null,
-  isWorking: boolean,
+  /** The task at work in the thread itself, or next to be; `null` when there is none. */
+  runId: string | null,
 ): StudioThreadStop => {
+  const isWorking = runId !== null;
   const atWorkInside = useStudioStore((s) => {
     const inside = chatId === null ? undefined : studioThreadForestOf(s).byId.get(chatId)?.inside;
     return inside === undefined ? 0 : inside.running + inside.queued;
@@ -57,7 +59,8 @@ export const useStudioThreadStop = (
     label: isWorking || atWorkInside > 0 ? stopLabel(isWorking, atWorkInside) : null,
     stop: async () => {
       if (chatId === null) return;
-      const result = await stopThread(chatId);
+      const seen = runId === null ? undefined : { runId, withInside: atWorkInside > 0 };
+      const result = await stopThread(chatId, seen);
       if (result === null || result.stoppedInside === 0) return;
       clearTimer();
       setLast({ chatId, words: stoppedWords(result) });

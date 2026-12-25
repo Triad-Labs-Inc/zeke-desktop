@@ -895,6 +895,20 @@ export interface StudioCancelRunRequest extends StudioExpectedScopeGuard {
   readonly runId: string;
 }
 
+export interface StudioStopThreadRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  /**
+   * The task the window showed as the person pressed Stop. Once the thread is past it, what came
+   * after is left alone. Missing for a Stop that is not aimed at a task: of the threads inside
+   * alone, or of all there is.
+   */
+  readonly seen?: {
+    readonly runId: string;
+    /** The button said that threads inside stop as well, so they do either way. */
+    readonly withInside: boolean;
+  };
+}
+
 /** What Stop stopped, so the window can say it. */
 export interface StudioStopThreadResult {
   /** Whether the thread itself was at work, or waiting to be. */
@@ -1298,7 +1312,7 @@ export interface StudioZekeApi {
   ) => Promise<StudioAnswer<{ readonly cancelled: boolean }>>;
   /** Stops a thread with every thread inside it. */
   readonly stopStudioThread: (
-    request: StudioChatFolderRequest,
+    request: StudioStopThreadRequest,
   ) => Promise<StudioAnswer<StudioStopThreadResult>>;
   readonly decideStudioApproval: (
     request: StudioDecideApprovalRequest,

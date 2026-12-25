@@ -88,7 +88,7 @@ export const StudioComposer = memo(function StudioComposer() {
   );
   const activeRunId = chatRuns[0]?.runId ?? null;
   const queuedRuns = useMemo(() => chatRuns.slice(1), [chatRuns]);
-  const threadStop = useStudioThreadStop(selectedChatId, activeRunId !== null);
+  const threadStop = useStudioThreadStop(selectedChatId, activeRunId);
   const heldMailCount = useStudioStore((s) =>
     selectedChatId === null ? 0 : (s.heldMailByChat[selectedChatId] ?? 0),
   );

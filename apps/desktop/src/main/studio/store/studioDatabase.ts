@@ -115,7 +115,12 @@ import {
   makeThreadTreeWrites,
   type ReparentChatResult,
 } from "./studioThreadOps.ts";
-import { makeStopOps, type StopThreadsInput, type StopThreadsResult } from "./studioStopOps.ts";
+import {
+  makeStopOps,
+  type SeenTask,
+  type StopThreadsInput,
+  type StopThreadsResult,
+} from "./studioStopOps.ts";
 import { makeReadThreads } from "./studioThreadStates.ts";
 import {
   type ActivityCursor,
@@ -214,6 +219,7 @@ export type {
   StartRunInput,
   StartRunResult,
   StartupReconciliationReport,
+  SeenTask,
   StopThreadsInput,
   StopThreadsResult,
   TransitionRunInput,

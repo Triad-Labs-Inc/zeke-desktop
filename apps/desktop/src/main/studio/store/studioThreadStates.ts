@@ -12,7 +12,7 @@ import {
 import type { DatabaseSync } from "node:sqlite";
 import {
   decodeRunStatus,
-  nonTerminalApprovalSql,
+  isOpenApprovalSql,
   nonTerminalRunSql,
   readNullableTextColumn,
   readTextColumn,
@@ -89,7 +89,7 @@ export const makeReadThreads = (args: {
             r.status AS last_run_status, r.error_code AS last_run_error_code,
             EXISTS (
               SELECT 1 FROM approvals a
-               WHERE a.chat_id = t.chat_id AND a.status IN (${nonTerminalApprovalSql})
+               WHERE a.chat_id = t.chat_id AND ${isOpenApprovalSql("a")}
             ) AS has_open_approval,
             EXISTS (
               SELECT 1 FROM thread_messages p

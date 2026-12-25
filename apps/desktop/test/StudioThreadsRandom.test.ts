@@ -857,7 +857,11 @@ it.effect.each(seeds)(
                   ({ status, origin }) => status === "queued" && origin === "studio",
                 );
                 if (queued.length === 0) return;
-                yield* app.dispatcher.cancelRun(scopeA, { runId: pick(queued).runId });
+                const { runId, chatId } = pick(queued);
+                // One that is getting ready is stopped, with what waits for its thread.
+                const isBegun = app.scheduler.getActive(runId) !== undefined;
+                yield* app.dispatcher.cancelRun(scopeA, { runId });
+                if (isBegun) stopAt.set(chatId, (moment += 1));
                 return;
               }
               case "look around": {

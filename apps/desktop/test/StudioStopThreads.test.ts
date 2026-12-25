@@ -8,6 +8,7 @@ import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { StudioBoardRun } from "../src/studioIpc.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { gitBinary, makeGitRepo } from "./studioGitTestHelpers.ts";
 import {
@@ -937,6 +938,150 @@ const checkRead = (agent: Agent, outer: string, count: number) =>
     assert.include(agent.promptOf(outer), "The thread above stopped the work");
     assert.strictEqual(yield* statusOf(outer), "working");
   });
+
+/** The board lists the runs of these chats as they were, and then `meanwhile` happens. */
+const makeBoard = (agent: Agent) => {
+  const board: { listed: ReadonlyArray<StudioBoardRun>; meanwhile: Effect.Effect<void> } = {
+    listed: [],
+    meanwhile: Effect.void,
+  };
+  const list = (runs: ReadonlyArray<readonly [chatId: string, runId: string]>) =>
+    Effect.gen(function* () {
+      const store = yield* StudioStore;
+      board.listed = yield* Effect.forEach(runs, ([chatId, runId]) =>
+        Effect.map(store.getRun(scopeA, runId), (run): StudioBoardRun => ({
+          runId,
+          chatId,
+          provider: "claude-code",
+          status: run!.status,
+          asked: null,
+          problem: null,
+          wasRefused: false,
+          made: [],
+          isActive: true,
+          summary: { added: {}, moved: {}, changed: {}, deleted: {}, renamed: false },
+          shownIds: [],
+        })),
+      );
+    });
+  const stopAll = Effect.gen(function* () {
+    const answer = yield* (yield* Studio).stopBoardRuns({ fileId: "board" });
+    assert.deepStrictEqual(answer, { ok: true, data: { left: 0 } });
+  });
+  const run = <A, E>(work: Effect.Effect<A, E, App>) =>
+    withApp(agent, work, {
+      wrapStore: () => ({
+        listBoardRuns: () =>
+          Effect.suspend(() => board.meanwhile).pipe(
+            Effect.andThen(Effect.sync(() => board.listed)),
+          ),
+      }),
+    });
+  return { board, list, stopAll, run };
+};
+const queue = (chatId: string, clientRequestId: string) =>
+  Effect.gen(function* () {
+    const started = yield* (yield* Studio).startRun({
+      chatId,
+      clientRequestId,
+      prompt: "Then this",
+      target: makeBaseTarget(),
+    });
+    if (!started.ok) return yield* Effect.die(new Error(started.message));
+    return started.data.run.runId;
+  });
+const runIdIn = (agent: Agent, chatId: string) => agent.inputOf(chatId)!.runId;
+
+describe("Stop all on a whiteboard", () => {
+  it.live("stops the listed run with everything inside, and not what came after it", () => {
+    const agent = makeAgent();
+    const { board, list, stopAll, run } = makeBoard(agent);
+    return run(
+      Effect.gen(function* () {
+        const [past, inPast] = yield* makeMain(agent).pipe(
+          Effect.flatMap((main) =>
+            startIn(agent, main, "Inside").pipe(Effect.map((inside) => [main, inside] as const)),
+          ),
+        );
+        const { main: current, outer, inner } = yield* makeThree(agent);
+        const next = yield* queue(past, "next");
+        yield* list([
+          [past, runIdIn(agent, past)],
+          [current, runIdIn(agent, current)],
+        ]);
+        board.meanwhile = Effect.sync(() => agent.finish(past, "Sorted.")).pipe(
+          Effect.andThen(waitForRun(agent, past, 2)),
+        );
+        yield* stopAll;
+        for (const chatId of [current, outer, inner]) yield* waitForStatus(chatId, "stopped");
+        yield* settle;
+        assert.strictEqual(runIdIn(agent, past), next);
+        assert.strictEqual(yield* statusOf(past), "working");
+        assert.strictEqual(yield* statusOf(inPast), "working");
+      }),
+    );
+  });
+
+  it.live("only takes back one that waits behind a task that is not listed", () => {
+    const agent = makeAgent();
+    const { list, stopAll, run } = makeBoard(agent);
+    return run(
+      Effect.gen(function* () {
+        const main = yield* makeMain(agent);
+        const inside = yield* startIn(agent, main, "Inside");
+        const waits = yield* queue(main, "waits");
+        yield* list([[main, waits]]);
+        yield* stopAll;
+        assert.strictEqual(
+          (yield* (yield* StudioStore).getRun(scopeA, waits))?.status,
+          "cancelled",
+        );
+        assert.strictEqual(yield* statusOf(main), "working");
+        assert.strictEqual(yield* statusOf(inside), "working");
+      }),
+    );
+  });
+});
+
+describe("a task that finishes anyway as it is stopped", () => {
+  const stops = {
+    "it, by the person": { ends: 2, wakes: true },
+    "all, by the person": { ends: 1, wakes: false },
+    "it, by its parent": { ends: 1, wakes: false },
+  } as const;
+  it.live.each(Object.entries(stops))(
+    "wakes the thread above only if that is still at it (%s)",
+    ([what, { ends, wakes }]) => {
+      const agent = makeAgent();
+      return withApp(
+        agent,
+        Effect.gen(function* () {
+          const main = yield* makeMain(agent);
+          const outer = yield* startIn(agent, main, "Outer");
+          const gate = Promise.withResolvers<void>();
+          agent.control.cancelling = gate.promise;
+          if (what === "it, by its parent") yield* stopFrom(agent, main, outer);
+          else yield* stop(what === "it, by the person" ? outer : main);
+          agent.finish(outer, "I was done already.");
+          yield* waitForStatus(outer, "done");
+          if (what !== "all, by the person") agent.finish(main, "Waiting.");
+          gate.resolve();
+          if (wakes) {
+            yield* waitForRun(agent, main, ends);
+            assert.match(
+              agent.promptOf(main),
+              /kind="report" from_thread="Outer"[^>]* outcome="finished"/,
+            );
+            assert.include(agent.promptOf(main), "I was done already.");
+          }
+          yield* settle;
+          assert.strictEqual(agent.runsOf(main), ends);
+          assert.strictEqual(agent.runsOf(outer), 1);
+        }),
+      );
+    },
+  );
+});
 
 describe("while stopped runs still end", () => {
   it.live("a thread reads what its parent sends it then", () => {
