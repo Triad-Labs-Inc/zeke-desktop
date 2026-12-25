@@ -22,24 +22,68 @@ const readOr = <A>(read: () => A, missing: A): A | null => {
   }
 };
 
-const hasAllowRule = (rules: string): boolean => {
-  const code = rules.replace(/^\s*#.*$/gmu, "");
-  // A rule allows unless it says otherwise.
-  const others = code.match(/\bdecision\s*=\s*["'](?:prompt|forbidden)["']/gu)?.length ?? 0;
-  return (code.match(/\bprefix_rule\s*\(/gu)?.length ?? 0) > others;
+/** What a rules file may be made of; a string is one token, whatever it says. */
+const ruleToken =
+  /[ \t\n]+|#[^\r\n]*|(?<text>"(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*')|(?<word>[A-Za-z_]\w*)|(?<mark>[()[\],=])/uy;
+const ruleArguments: ReadonlySet<string> = new Set([
+  "pattern",
+  "decision",
+  "justification",
+  "match",
+  "not_match",
+]);
+
+/**
+ * Whether a Codex rules file surely allows nothing: every statement is a plain
+ * `prefix_rule(...)` of literals that says `prompt` or `forbidden` itself. A rule allows
+ * unless it says otherwise, and the files are programs (Starlark), so anything else counts
+ * as allowing. `codex execpolicy check` can't tell instead: it answers for one command.
+ */
+export const allowsNoCommand = (rules: string): boolean => {
+  // Codex and this may not agree on where a line with a lone `\r` ends.
+  const source = rules.replaceAll("\r\n", "\n");
+  if (/"""|'''/u.test(source)) return false;
+  const tokens: Array<string> = [];
+  for (let at = 0; at < source.length; at = ruleToken.lastIndex) {
+    ruleToken.lastIndex = at;
+    const groups = ruleToken.exec(source)?.groups;
+    if (groups === undefined) return false;
+    const token = groups.text ?? groups.word ?? groups.mark;
+    if (token !== undefined) tokens.push(token);
+  }
+  for (let at = 0; at < tokens.length; at += 1) {
+    if (tokens[at] !== "prefix_rule" || tokens[at + 1] !== "(") return false;
+    let lists = 0;
+    let decision: string | undefined;
+    for (at += 2; tokens[at] !== ")"; at += 1) {
+      const token = tokens[at];
+      if (token === undefined || token === "(") return false;
+      if (token === "[") lists += 1;
+      if (token === "]") lists -= 1;
+      if (/^\w/u.test(token)) {
+        if (lists !== 0 || !ruleArguments.has(token) || tokens[at + 1] !== "=") return false;
+        if (token === "decision") {
+          if (decision !== undefined || !/^[,)]$/u.test(tokens[at + 3] ?? "")) return false;
+          decision = tokens[at + 2]?.slice(1, -1);
+        }
+      }
+    }
+    if (lists !== 0 || (decision !== "prompt" && decision !== "forbidden")) return false;
+  }
+  return true;
 };
 
-/** Whether the `rules` folder in a Codex config folder allows any command. */
+/** Whether the `rules` folder in a Codex config folder may allow any command. */
 export const hasCodexAllowRules = (codexFolder: string): boolean => {
   const folder = path.join(codexFolder, "rules");
   const names = readOr(() => readdirSync(folder), []);
   return (
     names === null ||
     names
-      .filter((name) => name.endsWith(".rules"))
+      .filter((name) => name.toLowerCase().endsWith(".rules"))
       .some((name) => {
         const rules = readOr(() => readFileSync(path.join(folder, name), "utf8"), "");
-        return rules === null || hasAllowRule(rules);
+        return rules === null || !allowsNoCommand(rules);
       })
   );
 };
@@ -59,23 +103,11 @@ export const foldersUpFrom = (folder: string): ReadonlyArray<string> => {
   return folders;
 };
 
-const codexLetsThrough = (codexHome: string | null, workDir: string | null): boolean =>
-  [
-    ...codexHomeFolders(codexHome),
-    ...(workDir === null
-      ? []
-      : foldersUpFrom(workDir).map((folder) => path.join(folder, ".codex"))),
-  ].some((folder) => {
-    const config = readOr(() => readFileSync(path.join(folder, "config.toml"), "utf8"), "");
-    return (
-      config === null ||
-      /approval_mode\s*=\s*["']approve["']/u.test(config) ||
-      hasCodexAllowRules(folder)
-    );
-  });
-
 /** `agy`'s settings: any allow rule, or a tool permission that asks less than its usual one. */
-const antigravityLetsThrough = (antigravityHome: string | null, home: string): boolean => {
+export const antigravityLetsThrough = (
+  antigravityHome: string | null,
+  home = homedir(),
+): boolean => {
   const folders = [
     path.join(home, ".gemini", "antigravity-cli"),
     ...(antigravityHome === null
@@ -98,17 +130,3 @@ const antigravityLetsThrough = (antigravityHome: string | null, home: string): b
     }
   });
 };
-
-/**
- * Whether a thread on this agent could do things unasked in a mode that says
- * the person is asked. Claude Code, OpenCode and Pi are run without the
- * person's own rules, or with Zeke's after them.
- */
-export const letsThingsThrough = (
-  agent: { readonly provider: string; readonly configDir: string | null },
-  workDir: string | null,
-  home = homedir(),
-): boolean =>
-  agent.provider === "codex"
-    ? codexLetsThrough(agent.configDir, workDir)
-    : agent.provider === "antigravity" && antigravityLetsThrough(agent.configDir, home);

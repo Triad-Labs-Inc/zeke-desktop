@@ -65,6 +65,7 @@ import {
   scopeKeyOf,
   type StudioProjection,
 } from "./studioProjection.ts";
+import { runsWithoutOwnSetup } from "./studioThreadStart.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
 import {
   computeAdmissionEffectiveTarget,
@@ -171,6 +172,10 @@ export interface PreparedRunCancellation {
 }
 
 const maxProjectInstructionsChars = 8_000;
+
+/** Codex and OpenCode leave the folder's own guide out along with the rest of its setup. */
+const folderGuideNote =
+  "If the folder you work in has an AGENTS.md or CLAUDE.md that you were not given, read it first: it says how work is done there.";
 
 /**
  * Instructions are user text placed inside our own delimiter: strip control
@@ -807,10 +812,17 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return;
       }
 
+      const withoutOwnSetup = yield* runsWithoutOwnSetup(
+        store,
+        entry.scope,
+        entry.chatId,
+        effectiveTarget.options.permissionMode,
+      );
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
       const runNotes = [
         ...(dispatchedInputsDir === null ? [] : [codebaseRunNote(dispatchedInputsDir)]),
         ...(checkout.contextNote === null ? [] : [checkout.contextNote]),
+        ...(withoutOwnSetup || checkout.readOnly === true ? [folderGuideNote] : []),
       ];
       const withRunNote = (prompt: string): string =>
         runNotes.length === 0 ? prompt : `${runNotes.join("\n\n")}\n\n${prompt}`;
@@ -836,6 +848,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         extraWritableRoots: checkout.extraWritableRoots,
         readOnlyRoots: checkout.readOnlyRoots,
         ...(checkout.readOnly === true ? { readOnly: true } : {}),
+        ...(withoutOwnSetup ? { withoutOwnSetup } : {}),
         inputsDir: dispatchedInputsDir,
         attachments: entry.attachments,
         target: effectiveTarget,

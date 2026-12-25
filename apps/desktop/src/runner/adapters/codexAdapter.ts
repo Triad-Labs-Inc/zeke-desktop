@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
-import { readOnlyUnavailableCode, refuseUnlessReadOnly } from "../readOnlyRun.ts";
+import { refuseUnheldRun, unheldCodeOf } from "../readOnlyRun.ts";
 import {
   clampStudioId,
   clampStudioTitle,
@@ -50,7 +50,7 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { readOnlyCodexConfig, readOnlyCodexPolicy } from "./codexReadOnly.ts";
+import { codexConfigWithoutOwnSetup, readOnlyCodexPolicy } from "./codexReadOnly.ts";
 import { hasStudioTools, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   startStudioDocumentMcpHttpServer,
@@ -748,7 +748,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
-      if (refuseUnlessReadOnly(input, capability)) {
+      if (refuseUnheldRun(input, capability)) {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 
@@ -953,24 +953,24 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           activeServer = server;
 
           let threadConfig: Readonly<Record<string, unknown>> | undefined;
-          if (input.readOnly === true) {
-            const readOnly = await raceWithAbort(
-              readOnlyCodexConfig(server.transport, input.workDir, rpcTimeoutMillis),
+          if (input.readOnly === true || input.withoutOwnSetup === true) {
+            const held = await raceWithAbort(
+              codexConfigWithoutOwnSetup(server.transport, input, rpcTimeoutMillis),
               cancelController.signal,
             );
-            if (readOnly.aborted || isCancelled()) {
+            if (held.aborted || isCancelled()) {
               emitTerminalOnce({ status: "cancelled" });
               return;
             }
-            if (!readOnly.value.ok) {
+            if (!held.value.ok) {
               emitTerminalOnce({
                 status: "failed",
-                errorCode: readOnlyUnavailableCode,
-                errorMessage: readOnly.value.message,
+                errorCode: unheldCodeOf(input),
+                errorMessage: held.value.message,
               });
               return;
             }
-            threadConfig = readOnly.value.config;
+            threadConfig = held.value.config;
           }
 
           if (hasStudioTools(input) && input.nativeSessionRef !== null) {

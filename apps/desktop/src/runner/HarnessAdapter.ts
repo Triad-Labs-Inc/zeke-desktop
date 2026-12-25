@@ -248,6 +248,12 @@ export interface AdapterRunInput {
    * adapter only has to see that its harness asks before anything that isn't a read.
    */
   readonly readOnly?: boolean;
+  /**
+   * An agent on another harness started this thread, and may only do unasked what that one
+   * may. So nothing loads that the folder or the person set up for this harness and it
+   * would use without asking: rules, hooks, plugins, tools, MCP servers.
+   */
+  readonly withoutOwnSetup?: boolean;
   readonly inputsDir: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly target: RunTarget;

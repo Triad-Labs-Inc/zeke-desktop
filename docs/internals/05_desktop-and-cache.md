@@ -271,7 +271,8 @@
   ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)). Denying its approvals is
   not enough: an agent never asks about its own allow rules, or about the hooks, plugins and MCP
   servers in the folder, which the builder can write. So an agent or version is listed only once its
-  real CLI held against them.
+  real CLI held against them. A sub-thread on another harness than its parent's runs without that
+  setup too (`withoutOwnSetup`), or its parent could do through it what it must ask for itself.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode

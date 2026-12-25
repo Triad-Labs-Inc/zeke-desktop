@@ -28,7 +28,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
-import { refuseUnlessReadOnly } from "../readOnlyRun.ts";
+import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
   clampStudioId,
   clampStudioTitle,
@@ -578,7 +578,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
-      if (refuseUnlessReadOnly(input, capability)) {
+      if (refuseUnheldRun(input, capability)) {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 

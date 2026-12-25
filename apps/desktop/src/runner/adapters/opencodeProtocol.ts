@@ -134,11 +134,18 @@ export interface OpenCodePermissionRule {
  * still run code as it loads, so nothing in the reviewed folder is loaded, and no
  * language server or formatter is started from there.
  */
-export const readOnlyOpenCodeEnv: Readonly<Record<string, string>> = {
+const openCodeConfigWithoutOwnSetup = { lsp: false, formatter: false };
+const readOnlyOpenCodeConfig = {
+  ...openCodeConfigWithoutOwnSetup,
+  snapshot: false,
+  share: "disabled",
+};
+
+/** Also what a thread `withoutOwnSetup` gets: a plugin or tool of the folder's asks nobody. */
+export const openCodeEnvWithoutOwnSetup: Readonly<Record<string, string>> = {
   OPENCODE_DISABLE_PROJECT_CONFIG: "1",
   OPENCODE_PURE: "1",
 };
-const readOnlyOpenCodeConfig = { lsp: false, formatter: false, snapshot: false, share: "disabled" };
 
 const readOnlyOpenCodeRules = (
   studioToolNames: ReadonlyArray<string>,
@@ -200,9 +207,14 @@ export const buildOpenCodeConfigContent = (options: {
   readonly docMcpServer?: StudioDocumentMcpHttpServerHandle;
   readonly studioToolNames?: ReadonlyArray<string>;
   readonly readOnly?: boolean;
+  readonly withoutOwnSetup?: boolean;
 }): string => {
   const config: Record<string, unknown> = {
-    ...(options.readOnly === true ? readOnlyOpenCodeConfig : {}),
+    ...(options.readOnly === true
+      ? readOnlyOpenCodeConfig
+      : options.withoutOwnSetup === true
+        ? openCodeConfigWithoutOwnSetup
+        : {}),
     permission:
       options.readOnly === true
         ? Object.fromEntries(

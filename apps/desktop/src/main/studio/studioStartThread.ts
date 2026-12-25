@@ -11,8 +11,7 @@ import {
 } from "@zeke/shared";
 import { readStudioReference, studioLinkOf } from "@zeke/shared/studioLinks";
 import { Effect } from "effect";
-import { letsThingsThrough } from "../../studio/ownPermissions.ts";
-import { whyCantOnlyRead } from "../../studio/readOnlyAgents.ts";
+import { whyCantOnlyRead, whyItMightNotAsk } from "../../studio/readOnlyAgents.ts";
 import {
   type CreateChildChatInput,
   type CreateChildChatResult,
@@ -87,8 +86,6 @@ interface Workplace {
     CreateChildChatInput,
     "codebaseId" | "executionMode" | "access" | "readsChatId" | "startsFromParentCommit"
   >;
-  /** The folder whose files it gets to work on; `null` for none. */
-  readonly folder: string | null;
 }
 
 const workplaceWords: Readonly<Record<ThreadStart["workplace"], string>> = {
@@ -101,7 +98,6 @@ const workplaceWords: Readonly<Record<ThreadStart["workplace"], string>> = {
 const noRepository: Workplace = {
   start: { workplace: "no_repository", base: null, notes: [] },
   chat: { codebaseId: null, executionMode: "project_only" },
-  folder: null,
 };
 
 /** The thread a call makes, as a uuid because its link and its folders need one. */
@@ -195,7 +191,6 @@ export const makeStartThread = (deps: StartThreadDeps) => {
             ],
           },
           chat: { codebaseId: codebase.codebaseId, executionMode: "folder" },
-          folder: codebase.rootPath,
         };
       }
       const git = yield* deps.gitBinary;
@@ -268,7 +263,6 @@ export const makeStartThread = (deps: StartThreadDeps) => {
           executionMode: "worktree",
           startsFromParentCommit: true,
         },
-        folder,
       };
     });
 
@@ -319,7 +313,6 @@ export const makeStartThread = (deps: StartThreadDeps) => {
           access: "read_only",
           readsChatId: context.chat.chatId,
         },
-        folder,
       };
     });
 
@@ -381,10 +374,8 @@ export const makeStartThread = (deps: StartThreadDeps) => {
           readOnly
             ? whyCantOnlyRead(agent)
             : // Else a thread that must ask could get round it by handing its work to an agent that doesn't.
-              agent.provider !== run.target.provider &&
-                permissionMode !== "full_access" &&
-                letsThingsThrough(agent, workplace.folder)
-              ? `${agent.provider}'s own settings let some things run without asking, which this thread may not do.`
+              agent.provider !== run.target.provider && permissionMode !== "full_access"
+              ? whyItMightNotAsk(agent)
               : null,
       });
       if (!chosen.ok) return refuse("not_found", chosen.message).refused;
@@ -396,8 +387,10 @@ export const makeStartThread = (deps: StartThreadDeps) => {
         ).refused;
       }
 
+      const above = yield* readThreadStart(store, scope, parent.chatId);
       const threadStart: ThreadStart = {
         ...workplace.start,
+        withoutOwnSetup: target.provider !== run.target.provider || above?.withoutOwnSetup === true,
         notes: [...workplace.start.notes, ...chosen.notes],
       };
       return yield* Effect.suspend(

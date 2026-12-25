@@ -1,6 +1,6 @@
 import type { StudioProvider } from "@zeke/shared/studioState";
 import semver from "semver";
-import { codexHomeFolders, hasCodexAllowRules } from "./ownPermissions.ts";
+import { antigravityLetsThrough, codexHomeFolders, hasCodexAllowRules } from "./ownPermissions.ts";
 
 /**
  * Which agents may review: work in another thread's folder and change nothing.
@@ -22,23 +22,51 @@ const checkedVersions: Partial<Record<StudioProvider, string>> = {
   pi: ">=0.87.1",
 };
 
-export interface ReadOnlyCandidate {
+export interface AgentOnThisComputer {
   readonly provider: StudioProvider;
   readonly version: string | null;
   readonly configDir: string | null;
 }
 
+const isChecked = ({ provider, version }: AgentOnThisComputer): boolean =>
+  version !== null && semver.satisfies(version, checkedVersions[provider] ?? "<0.0.0-0");
+
+const hasOwnCodexRules = (agent: AgentOnThisComputer): boolean =>
+  agent.provider === "codex" && codexHomeFolders(agent.configDir).some(hasCodexAllowRules);
+
 /** Why this agent can't be kept to reading here, for its parent and the person; `null` when it can. */
-export const whyCantOnlyRead = (agent: ReadOnlyCandidate): string | null => {
+export const whyCantOnlyRead = (agent: AgentOnThisComputer): string | null => {
   const range = checkedVersions[agent.provider];
   if (range === undefined) {
     return `Zeke can't keep ${agent.provider} to only reading, so it can't review.`;
   }
-  if (agent.version === null || !semver.satisfies(agent.version, range)) {
+  if (!isChecked(agent)) {
     return `Zeke can keep ${agent.provider} to only reading in versions ${range}, and this computer has ${agent.version ?? "an unknown one"}.`;
   }
-  if (agent.provider === "codex" && codexHomeFolders(agent.configDir).some(hasCodexAllowRules)) {
+  if (hasOwnCodexRules(agent)) {
     return "Codex can't be kept to only reading here: its own rules let some commands run outside its sandbox without asking.";
   }
   return null;
+};
+
+/**
+ * Why a thread on this agent could do things unasked that its mode says the person is asked
+ * about, although Zeke loads none of the agent's own setup (`withoutOwnSetup`); `null` when it
+ * can't. Else an agent that must ask could get round it by handing its work to another.
+ *
+ * Claude Code is always run without any. For `agy` Zeke has only its settings to go by.
+ */
+export const whyItMightNotAsk = (agent: AgentOnThisComputer): string | null => {
+  if (agent.provider === "claude-code") return null;
+  if (agent.provider === "antigravity") {
+    return antigravityLetsThrough(agent.configDir)
+      ? "Antigravity's own settings let some things run without asking, which this thread may not do."
+      : null;
+  }
+  if (!isChecked(agent)) {
+    return `Zeke can keep ${agent.provider} from running things unasked in versions ${checkedVersions[agent.provider]}, and this computer has ${agent.version ?? "an unknown one"}.`;
+  }
+  return hasOwnCodexRules(agent)
+    ? "Codex's own rules let some commands run without asking, which this thread may not do."
+    : null;
 };

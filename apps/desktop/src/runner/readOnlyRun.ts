@@ -3,7 +3,11 @@ import {
   type StudioDocumentToolSchema,
   studioDocumentWriteTools,
 } from "@zeke/shared";
-import { type ReadOnlyCandidate, whyCantOnlyRead } from "../studio/readOnlyAgents.ts";
+import {
+  type AgentOnThisComputer,
+  whyCantOnlyRead,
+  whyItMightNotAsk,
+} from "../studio/readOnlyAgents.ts";
 import type { AdapterApprovalOutcome, AdapterRunInput } from "./HarnessAdapter.ts";
 
 /**
@@ -28,16 +32,25 @@ export const readOnlyTarget = (target: RunTarget): RunTarget => ({
   options: { ...target.options, permissionMode: "supervised" },
 });
 
-/** Ends a run that must only read when this agent can't be kept to it; `true` when it did. */
-export const refuseUnlessReadOnly = (
-  input: Pick<AdapterRunInput, "readOnly" | "emitter">,
-  agent: ReadOnlyCandidate,
+/** The code of a run that can't be kept to asking, or to reading, on this agent. */
+export const unheldCodeOf = (input: Pick<AdapterRunInput, "readOnly">): string =>
+  input.readOnly === true ? readOnlyUnavailableCode : "own_setup_allows_too_much";
+
+/** Ends a run this agent can't be kept to the limits of; `true` when it did. */
+export const refuseUnheldRun = (
+  input: Pick<AdapterRunInput, "readOnly" | "withoutOwnSetup" | "emitter">,
+  agent: AgentOnThisComputer,
 ): boolean => {
-  const reason = input.readOnly === true ? whyCantOnlyRead(agent) : null;
+  const reason =
+    input.readOnly === true
+      ? whyCantOnlyRead(agent)
+      : input.withoutOwnSetup === true
+        ? whyItMightNotAsk(agent)
+        : null;
   if (reason === null) return false;
   input.emitter.emitTerminal({
     status: "failed",
-    errorCode: readOnlyUnavailableCode,
+    errorCode: unheldCodeOf(input),
     errorMessage: reason,
   });
   return true;

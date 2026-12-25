@@ -1,4 +1,9 @@
-import type { StudioChat, StudioProjectCodebase, StudioScope } from "@zeke/shared";
+import type {
+  StudioChat,
+  StudioPermissionMode,
+  StudioProjectCodebase,
+  StudioScope,
+} from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { WorktreeBase } from "./studioWorktreeBase.ts";
@@ -17,6 +22,11 @@ const ThreadStart = Schema.Struct({
   ),
   /** What its parent was told besides, so a repeated call hears the same. */
   notes: Schema.Array(Schema.String),
+  /**
+   * An agent on another harness is above it, so below Full access it is run without what
+   * the folder or the person set up for its own (`whyItMightNotAsk`).
+   */
+  withoutOwnSetup: Schema.optionalKey(Schema.Boolean),
 });
 export type ThreadStart = typeof ThreadStart.Type;
 
@@ -40,6 +50,26 @@ export const readThreadStart = (
           }),
     ),
   );
+
+/** Whether a run in this mode goes without its harness's own setup; yes when Zeke can't tell. */
+export const runsWithoutOwnSetup = (
+  store: Pick<StudioStoreService, "getThreadMessage" | "getChat">,
+  scope: StudioScope,
+  chatId: string,
+  permissionMode: StudioPermissionMode,
+): Effect.Effect<boolean> =>
+  permissionMode === "full_access"
+    ? Effect.succeed(false)
+    : store.getChat(scope, chatId).pipe(
+        Effect.flatMap((chat) =>
+          chat?.createdBy === "agent"
+            ? readThreadStart(store, scope, chatId).pipe(
+                Effect.map((start) => start?.withoutOwnSetup === true),
+              )
+            : Effect.succeed(false),
+        ),
+        Effect.orElseSucceed(() => true),
+      );
 
 /** The commit a thread's new worktree in `codebase` was started for, if one was named. */
 export const threadStartBase = (

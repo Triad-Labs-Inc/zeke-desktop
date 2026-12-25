@@ -60,7 +60,7 @@ const versions: Readonly<Record<StudioProvider, string>> = {
   codex: "99.0.0",
   antigravity: "99.0.0",
   opencode: "2.0.0",
-  pi: "0.1.0",
+  pi: "0.87.1",
 };
 
 const makeAgent = (codexHome = makeTempDir()) => {
@@ -458,7 +458,7 @@ describe("an agent that hands work to another provider", () => {
       Effect.gen(function* () {
         const asked = yield* makeParent(agent);
         const answer = refusal(yield* call(agent, asked, { provider: "codex" }));
-        assert.include(answer, "codex's own settings let some things run without asking");
+        assert.include(answer, "Codex's own rules let some commands run without asking");
         assert.notMatch(answer, /Ready here:.*codex/u);
         assert.include(
           refusal(yield* call(agent, asked, { provider: "codex", reviewOf: asked })),
@@ -474,6 +474,41 @@ describe("an agent that hands work to another provider", () => {
       }),
     );
   });
+
+  it.live(
+    "has it run without that one's own setup, and so does all it starts, unless in Full access",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const goesWithout = (chatId: string) => agent.inputOf(chatId)!.withoutOwnSetup;
+          const parent = yield* makeParent(agent);
+          assert.isFalse(goesWithout(parent));
+          const same = yield* start(agent, parent);
+          yield* waitForWork(agent, same.threadId);
+          assert.isFalse(goesWithout(same.threadId));
+
+          const other = yield* start(agent, parent, { provider: "pi", title: "Other" });
+          yield* waitForWork(agent, other.threadId);
+          assert.isTrue(goesWithout(other.threadId));
+          assert.include(agent.inputOf(other.threadId)!.prompt, "AGENTS.md");
+          assert.notInclude(agent.inputOf(same.threadId)!.prompt, "AGENTS.md");
+          // No switch here, and still not something the first agent could do unasked.
+          const inner = yield* start(agent, other.threadId, { title: "Inner" });
+          assert.strictEqual(inner.provider, "pi");
+          yield* waitForWork(agent, inner.threadId);
+          assert.isTrue(goesWithout(inner.threadId));
+
+          agent.finish(other.threadId);
+          yield* waitForEffect(() =>
+            lastRunOf(other.threadId).pipe(Effect.map((run) => run?.status === "completed")),
+          );
+          yield* say(agent, other.threadId, targetOf("pi", "full_access"));
+          assert.isFalse(goesWithout(other.threadId));
+        }),
+      );
+    },
+  );
 });
 
 describe.skipIf(gitBinary === null)("where a started thread works", () => {
@@ -595,6 +630,7 @@ describe.skipIf(gitBinary === null)("where a started thread works", () => {
             });
             assert.strictEqual(input.target.options.permissionMode, "supervised");
             assert.include(input.prompt, "may only read");
+            assert.include(input.prompt, "AGENTS.md");
             assert.deepStrictEqual(readdirSync(worktreesRootDir(directories.scopeDir(scopeA))), [
               parent,
             ]);
@@ -664,10 +700,10 @@ describe.skipIf(gitBinary === null)("where a started thread works", () => {
           assert.include(yield* ask(hidden), "knows no thread");
           assert.include(yield* ask("nothing"), "knows no thread");
           assert.include(yield* ask(parent, { repository: "none" }), "not both");
-          for (const provider of ["antigravity", "opencode", "pi"]) {
+          for (const provider of ["antigravity", "opencode"]) {
             assert.match(
               yield* ask(parent, { provider }),
-              /to only reading.*Agents that can review here: claude-code, codex\. Name one/u,
+              /to only reading.*Agents that can review here: claude-code, codex, pi\. Name one/u,
             );
           }
           const waiting = yield* store.createChildChat(scopeA, {

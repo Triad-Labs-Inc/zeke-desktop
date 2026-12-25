@@ -13,7 +13,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
-import { refuseUnlessReadOnly } from "../readOnlyRun.ts";
+import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
   buildProviderChildEnv,
   clampStudioTitle,
@@ -503,7 +503,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
-      if (refuseUnlessReadOnly(input, capability)) {
+      if (refuseUnheldRun(input, capability)) {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
       if (
@@ -703,7 +703,12 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
               ...(sessionFile !== null ? ["--session", sessionFile] : []),
               "--extension",
               materializedExt!.extensionPath,
-              ...(input.readOnly === true ? readOnlyPiArgs(input) : []),
+              ...(input.readOnly === true
+                ? readOnlyPiArgs(input)
+                : // The person's own extensions stay: what they add is asked about at the gate.
+                  input.withoutOwnSetup === true
+                  ? ["--no-approve"]
+                  : []),
             ];
             const spawnPromise = spawnPi({
               runId: input.runId,

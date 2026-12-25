@@ -1,5 +1,6 @@
 import path from "node:path";
 import { foldersUpFrom, hasCodexAllowRules } from "../../studio/ownPermissions.ts";
+import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { canonicalizeFsPath, isRecord } from "./adapterUtils.ts";
 import type { CodexPermissionPolicy } from "./codexProtocol.ts";
 import type { JsonRpcTransport } from "./jsonRpcTransport.ts";
@@ -31,10 +32,14 @@ export type CodexReadOnlyConfig =
 
 const refuse = (message: string): CodexReadOnlyConfig => ({ ok: false, message });
 
-/** The thread config such a run needs, from what Codex says it would load for `workDir`. */
-export const readOnlyCodexConfig = async (
+/**
+ * The thread config such a run needs, from what Codex says it would load for `workDir`.
+ * A thread on Codex that an agent on another harness started (`withoutOwnSetup`) needs it
+ * too, but for its sub-agents and web search: they ask no less than Codex itself does.
+ */
+export const codexConfigWithoutOwnSetup = async (
   transport: Pick<JsonRpcTransport, "request">,
-  workDir: string,
+  { workDir, readOnly }: Pick<AdapterRunInput, "workDir" | "readOnly">,
   timeoutMillis: number,
 ): Promise<CodexReadOnlyConfig> => {
   const cwd = canonicalizeFsPath(workDir);
@@ -43,13 +48,17 @@ export const readOnlyCodexConfig = async (
     .catch(() => undefined);
   const layers = isRecord(answer) && Array.isArray(answer.layers) ? answer.layers : [];
   if (layers.length === 0) {
-    return refuse("Codex didn't say which settings it uses, so it can't be kept to only reading.");
+    return refuse(
+      "Codex didn't say which settings it uses, so Zeke can't keep it to what this thread may do.",
+    );
   }
   const untrusted = new Set([...foldersUpFrom(cwd), ...foldersUpFrom(workDir)]);
   const servers = new Set<string>();
   for (const layer of layers) {
     if (!isRecord(layer) || !isRecord(layer.name) || !isRecord(layer.config)) {
-      return refuse("Codex uses settings Zeke can't read, so it can't be kept to only reading.");
+      return refuse(
+        "Codex uses settings Zeke can't read, so Zeke can't keep it to what this thread may do.",
+      );
     }
     const { type, dotCodexFolder, file } = layer.name;
     if (type === "project") {
@@ -58,7 +67,7 @@ export const readOnlyCodexConfig = async (
     }
     if (typeof file === "string" && hasCodexAllowRules(path.dirname(file))) {
       return refuse(
-        "Codex can't be kept to only reading here: its own rules let some commands run outside its sandbox without asking.",
+        "Codex's own rules let some commands run outside its sandbox without asking, which this thread may not do.",
       );
     }
     // One that only an untrusted folder names must not be named here: Codex refuses half a server.
@@ -78,10 +87,10 @@ export const readOnlyCodexConfig = async (
         hooks: false,
         plugins: false,
         apps: false,
-        multi_agent: false,
-        multi_agent_v2: false,
+        ...(readOnly === true ? { multi_agent: false, multi_agent_v2: false } : {}),
       },
-      web_search: "disabled",
+      ...(readOnly === true ? { web_search: "disabled" } : {}),
+      // Asking about each call instead comes to the same: Studio declines what Codex asks that way.
       mcp_servers: Object.fromEntries([...servers].map((name) => [name, { enabled: false }])),
     },
   };

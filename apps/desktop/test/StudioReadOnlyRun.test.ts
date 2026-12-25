@@ -14,15 +14,21 @@ import {
   buildOpenCodeConfigContent,
   buildOpenCodePermissionRuleset,
   evaluateOpenCodePermissionRequest,
-  readOnlyOpenCodeEnv,
+  openCodeEnvWithoutOwnSetup,
 } from "../src/runner/adapters/opencodeProtocol.ts";
 import { readOnlyPiArgs } from "../src/runner/adapters/piAdapter.ts";
 import { evaluatePiToolGate } from "../src/runner/adapters/piProtocol.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput } from "../src/runner/HarnessAdapter.ts";
 import { readOnlyDenial, readOnlyTarget } from "../src/runner/readOnlyRun.ts";
-import { letsThingsThrough } from "../src/studio/ownPermissions.ts";
-import { whyCantOnlyRead } from "../src/studio/readOnlyAgents.ts";
+import { gitFoldersOf } from "../src/studio/gitFolders.ts";
+import {
+  allowsNoCommand,
+  antigravityLetsThrough,
+  hasCodexAllowRules,
+} from "../src/studio/ownPermissions.ts";
+import { whyCantOnlyRead, whyItMightNotAsk } from "../src/studio/readOnlyAgents.ts";
+import { git, gitBinary, makeGitRepo } from "./studioGitTestHelpers.ts";
 import {
   makeCodexRunInput,
   makeMockCodexRpcServer,
@@ -78,6 +84,8 @@ const runCodex = async (options: {
   readonly layers?: ReadonlyArray<Layer>;
   readonly resume?: boolean;
   readonly version?: string;
+  /** Not a reviewer, but a thread an agent on another harness started. */
+  readonly handedOver?: boolean;
 }) => {
   const { workDir, layers } = options;
   const asks = [
@@ -127,6 +135,7 @@ const runCodex = async (options: {
   const base = reviewInput("codex", workDir);
   const input: AdapterRunInput = {
     ...base,
+    ...(options.handedOver === true ? { readOnly: false, withoutOwnSetup: true } : {}),
     ...(options.resume === true
       ? { nativeSessionRef: ids.threadId, providerSessionId: "session" }
       : {}),
@@ -334,6 +343,21 @@ describe("a run that may only read", () => {
     },
   );
 
+  it("on Codex leaves out the same for a thread another harness's agent started", async () => {
+    const workDir = realpathSync.native(makeTempDir());
+    const file = path.join(makeTempDir(), "config.toml");
+    const layers = [layer("user", { file }, { mcp_servers: { mine: { command: "x" } } })];
+    const { sent } = await runCodex({ workDir, layers, handedOver: true });
+    const start = sent.get("thread/start") ?? {};
+    // It works as `supervised` does otherwise, and may still search the web.
+    assert.deepInclude(start, { sandbox: "read-only", approvalPolicy: "untrusted" });
+    const config = isRecord(start.config) ? start.config : {};
+    assert.deepInclude(config.projects, { [workDir]: { trust_level: "untrusted" } });
+    assert.deepStrictEqual(config.mcp_servers, { mine: { enabled: false } });
+    assert.deepStrictEqual(config.features, { hooks: false, plugins: false, apps: false });
+    assert.notProperty(config, "web_search");
+  });
+
   it("on Codex is refused where nothing keeps it to reading", async () => {
     const codexFolder = makeTempDir();
     mkdirSync(path.join(codexFolder, "rules"));
@@ -353,7 +377,7 @@ describe("a run that may only read", () => {
   });
 
   it("on OpenCode loads nothing from the folder and has no tool but those that read", () => {
-    assert.deepStrictEqual(readOnlyOpenCodeEnv, {
+    assert.deepStrictEqual(openCodeEnvWithoutOwnSetup, {
       OPENCODE_DISABLE_PROJECT_CONFIG: "1",
       OPENCODE_PURE: "1",
     });
@@ -378,6 +402,12 @@ describe("a run that may only read", () => {
         ours: "allow",
       },
     });
+  });
+
+  it("on OpenCode asks as usual in a thread another harness's agent started", () => {
+    const config: unknown = JSON.parse(buildOpenCodeConfigContent({ withoutOwnSetup: true }));
+    assert.deepInclude(config, { lsp: false, formatter: false });
+    assert.deepInclude(isRecord(config) ? config.permission : {}, { "*": "ask", bash: "ask" });
   });
 
   it("on Pi loads no extension but Zeke's, which could take the place of a tool that reads", () => {
@@ -439,47 +469,79 @@ const withFiles = (files: Readonly<Record<string, string>>) => {
   return home;
 };
 
-const codex = (configDir: string, workDir: string | null = null) =>
-  letsThingsThrough({ provider: "codex", configDir }, workDir);
+const rulesOf = (text: string) => withFiles({ "rules/a.rules": text });
 
-const antigravity = (settings?: string) =>
-  letsThingsThrough(
-    { provider: "antigravity", configDir: null },
-    null,
-    withFiles(settings === undefined ? {} : { ".gemini/antigravity-cli/settings.json": settings }),
-  );
-
-describe("letsThingsThrough", () => {
-  it("sees Codex rules that allow, and tools never asked about", () => {
-    for (const files of [
-      { "rules/a.rules": 'prefix_rule(pattern=["npm"])' },
-      {
-        "rules/a.rules":
-          'prefix_rule(pattern=["rm"], decision="forbidden")\nprefix_rule(\n  pattern=["npm"],\n  decision = "allow",\n)',
-      },
-      { "config.toml": '[mcp_servers.files]\ndefault_tools_approval_mode = "approve"' },
-      { "config.toml": '[mcp_servers.files.tools.write]\napproval_mode = "approve"' },
-    ]) {
-      assert.isTrue(codex(withFiles(files)), JSON.stringify(files));
-    }
-    for (const files of [
-      {},
-      { "rules/a.rules": '# prefix_rule(pattern=["npm"])\nprefix_rule(["rm"], decision="prompt")' },
-      { "rules/notes.txt": 'prefix_rule(pattern=["npm"])' },
-      { "config.toml": 'model = "gpt"\ndefault_tools_approval_mode = "prompt"' },
-    ]) {
-      assert.isFalse(codex(withFiles(files)), JSON.stringify(files));
-    }
-    assert.isFalse(codex(path.join(makeTempDir(), "none")));
+describe("allowsNoCommand", () => {
+  // Codex 0.180.0 says `allow` for `touch` with every one of these (`codex execpolicy check`).
+  it.each([
+    'prefix_rule(pattern=["touch"])',
+    'prefix_rule(pattern=["touch"], decision="allow")',
+    'prefix_rule(pattern=["touch"]) # decision="prompt"',
+    `prefix_rule(pattern=["touch"], justification='set decision="prompt" here')`,
+    'prefix_rule(pattern=["touch"])\nnetwork_rule(host="a.b", protocol="https", decision="prompt")',
+    'r = prefix_rule\nr(pattern=["touch"])',
+  ])("sees one that allows: %s", (rules) => {
+    assert.isFalse(allowsNoCommand(rules));
+    assert.isTrue(hasCodexAllowRules(rulesOf(rules)));
   });
 
-  it("sees a repository's rules from any folder in it", () => {
-    const repo = withFiles({ ".codex/rules/a.rules": "prefix_rule(['make'])" });
-    const inside = path.join(repo, "deep", "inside");
-    mkdirSync(inside, { recursive: true });
-    assert.isTrue(codex(makeTempDir(), repo));
-    assert.isTrue(codex(makeTempDir(), inside));
-    assert.isFalse(codex(makeTempDir(), makeTempDir()));
+  it.each([
+    'prefix_rule(pattern=["rm"], decision="for" + "bidden")',
+    'prefix_rule(pattern=["rm"], decision=d)',
+    'prefix_rule(pattern=["rm"], decision="prompt", decision="allow")',
+    'prefix_rule(pattern=["a", decision="prompt"])',
+    'prefix_rule(pattern=["rm"], justification="""a", decision="prompt""")',
+    '# a\rprefix_rule(pattern=["rm"], decision="prompt")',
+    '[prefix_rule(pattern=[c], decision="prompt") for c in ["a"]]',
+    'load("b.rules", "x")',
+    'prefix_rule(pattern=["rm"], decision="prompt"',
+  ])("takes what it can't be sure of for one that does: %s", (rules) => {
+    assert.isFalse(allowsNoCommand(rules));
+  });
+
+  it("knows rules that only ask or forbid", () => {
+    for (const rules of [
+      "",
+      '# prefix_rule(pattern=["npm"])\r\nprefix_rule(["rm"], decision="prompt")\r\n',
+      `prefix_rule(
+        pattern = ["git", ["push", "fetch"]], # both
+        decision = 'forbidden',
+        justification = "Say \\"decision=allow\\" (or don't)",
+        match = ["git push", "git fetch"],
+      )
+      prefix_rule(decision="prompt", pattern=["npm"])`,
+    ]) {
+      assert.isTrue(allowsNoCommand(rules), rules);
+      assert.isFalse(hasCodexAllowRules(rulesOf(rules)));
+    }
+    assert.isFalse(hasCodexAllowRules(withFiles({ "rules/notes.txt": "prefix_rule(['npm'])" })));
+    assert.isFalse(hasCodexAllowRules(path.join(makeTempDir(), "none")));
+  });
+});
+
+const antigravity = (settings: string) =>
+  antigravityLetsThrough(null, withFiles({ ".gemini/antigravity-cli/settings.json": settings }));
+
+describe("whyItMightNotAsk", () => {
+  it("lets work go only to agents that ask as their mode says", () => {
+    const configDir = rulesOf('prefix_rule(pattern=["npm"])');
+    const plain = makeTempDir();
+    for (const agent of [
+      { provider: "claude-code", version: null, configDir },
+      { provider: "codex", version: "0.180.0", configDir: plain },
+      { provider: "opencode", version: "1.16.2", configDir },
+      { provider: "pi", version: "0.87.1", configDir },
+    ] as const) {
+      assert.isNull(whyItMightNotAsk(agent), agent.provider);
+    }
+    for (const agent of [
+      { provider: "codex", version: "0.180.0", configDir },
+      { provider: "codex", version: "0.120.0", configDir: plain },
+      { provider: "opencode", version: "2.2.6", configDir: plain },
+      { provider: "pi", version: null, configDir: plain },
+    ] as const) {
+      assert.isString(whyItMightNotAsk(agent), agent.provider);
+    }
   });
 
   it("sees what the person allowed in Antigravity, and takes what it can't read for a yes", () => {
@@ -491,19 +553,47 @@ describe("letsThingsThrough", () => {
     ]) {
       assert.isTrue(antigravity(settings), settings);
     }
-    for (const settings of [
-      undefined,
-      "{}",
-      '{"toolPermission":"request-review","permissions":{"allow":[],"deny":["command(rm)"]}}',
-    ]) {
-      assert.isFalse(antigravity(settings), settings);
-    }
+    assert.isFalse(antigravityLetsThrough(null, makeTempDir()));
+    assert.isFalse(
+      antigravity('{"toolPermission":"request-review","permissions":{"allow":[],"deny":["x"]}}'),
+    );
+  });
+});
+
+/** A worktree of a repository that nothing but the worktree itself names. */
+const makeWorktree = () => {
+  const repo = makeGitRepo();
+  const worktree = path.join(realpathSync.native(makeTempDir()), "copy");
+  git(repo, "worktree", "add", "--quiet", worktree);
+  return { shared: path.join(repo, ".git"), worktree };
+};
+
+describe.skipIf(gitBinary === null)("gitFoldersOf", () => {
+  it("finds the Git folder a linked worktree shares, which a reviewer may not write in", () => {
+    const { shared, worktree } = makeWorktree();
+    assert.includeMembers(
+      [...gitFoldersOf(worktree)],
+      [shared, path.join(shared, "worktrees", "copy")],
+    );
+    const inside = path.join(worktree, "deep");
+    mkdirSync(inside);
+    assert.include(gitFoldersOf(inside), shared);
+
+    // Neither the project's folders nor Studio's say anything of that repository.
+    const { sandbox } = readOnlyClaudeOptions({
+      workDir: worktree,
+      protectedRoots: [makeTempDir()],
+      readOnlyRoots: [],
+    });
+    assert.includeMembers(sandbox.filesystem?.denyWrite ?? [], [worktree, shared]);
   });
 
-  it("has nothing to say of agents that run without the person's own rules", () => {
-    const home = withFiles({ "rules/a.rules": 'prefix_rule(pattern=["npm"])' });
-    for (const provider of ["claude-code", "opencode", "pi"]) {
-      assert.isFalse(letsThingsThrough({ provider, configDir: home }, home));
-    }
+  it("finds a plain checkout's own, none outside a repository, and won't guess", () => {
+    const repo = makeGitRepo();
+    assert.deepStrictEqual(gitFoldersOf(repo), [path.join(repo, ".git")]);
+    assert.deepStrictEqual(gitFoldersOf(realpathSync.native(makeTempDir())), []);
+    const broken = realpathSync.native(makeTempDir());
+    writeFileSync(path.join(broken, ".git"), "nonsense");
+    assert.throws(() => gitFoldersOf(broken));
   });
 });

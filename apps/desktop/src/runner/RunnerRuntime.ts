@@ -596,6 +596,7 @@ const startAdapterRun = (args: {
         extraWritableRoots: command.extraWritableRoots ?? [],
         readOnlyRoots: command.readOnlyRoots ?? [],
         readOnly: isReadOnly,
+        withoutOwnSetup: command.withoutOwnSetup === true,
         inputsDir: command.inputsDir ?? null,
         attachments: command.attachments,
         target: clampRunTargetToDescriptor(target, adapter.descriptor),

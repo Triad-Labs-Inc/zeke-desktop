@@ -14,7 +14,7 @@ import type {
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
-import { refuseUnlessReadOnly } from "../readOnlyRun.ts";
+import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
   buildProviderChildEnv,
   isRecord,
@@ -34,7 +34,7 @@ import {
   buildOpenCodeBasicAuth,
   buildOpenCodeConfigContent,
   buildOpenCodePermissionRuleset,
-  readOnlyOpenCodeEnv,
+  openCodeEnvWithoutOwnSetup,
   classifyOpenCodeCliVersion,
   consumeOpenCodeSseStream,
   createOpenCodeStreamState,
@@ -138,7 +138,7 @@ export interface OpenCodeAdapterOptions {
     readonly configDir: string | null;
     readonly password: string;
     readonly configContent: string;
-    readonly readOnly?: boolean;
+    readonly withoutOwnSetup?: boolean;
     readonly processHost: AdapterRunInput["processHost"];
     readonly signal: AbortSignal;
   }) => Promise<SpawnedOpenCodeServer>;
@@ -381,7 +381,7 @@ const defaultSpawnOpenCodeServer = async (options: {
   readonly configDir: string | null;
   readonly password: string;
   readonly configContent: string;
-  readonly readOnly?: boolean;
+  readonly withoutOwnSetup?: boolean;
   readonly processHost: AdapterRunInput["processHost"];
   readonly signal: AbortSignal;
 }): Promise<SpawnedOpenCodeServer> => {
@@ -403,8 +403,8 @@ const defaultSpawnOpenCodeServer = async (options: {
           if (dir !== null) {
             env[opencodeConfigDirEnvKey] = dir;
           }
-          if (options.readOnly === true) {
-            Object.assign(env, readOnlyOpenCodeEnv);
+          if (options.withoutOwnSetup === true) {
+            Object.assign(env, openCodeEnvWithoutOwnSetup);
           }
           return env;
         })();
@@ -854,7 +854,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
-      if (refuseUnlessReadOnly(input, capability)) {
+      if (refuseUnheldRun(input, capability)) {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
       if (
@@ -1519,7 +1519,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             configDir: opencodeConfigDir,
             password,
             configContent,
-            readOnly: input.readOnly === true,
+            withoutOwnSetup: input.readOnly === true || input.withoutOwnSetup === true,
             processHost: input.processHost,
             signal: cancelController.signal,
           });
