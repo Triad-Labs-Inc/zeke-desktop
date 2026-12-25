@@ -617,7 +617,7 @@ describe.skipIf(gitBinary === null)("where a started thread works", () => {
 
             assert.include(
               refusal(yield* call(agent, clean.threadId, { repository: "other-repo" })),
-              "another repository yet",
+              "No repository with that name",
             );
             const named = yield* start(agent, clean.threadId, { repository: "zeke-desktop" });
             assert.include(named.worksIn, "own copy");
@@ -1192,6 +1192,10 @@ describe("when a thread can't be started", () => {
                 workingFolderOfContext: () => Effect.succeed(null),
               },
               gitBinary: Effect.succeed(options.git === undefined ? gitBinary : options.git),
+              directories: {
+                isInsideManagedOrDeniedRoot: () => false,
+                enclosesManagedOrDeniedRoot: () => false,
+              },
               capabilities: () => [],
               mayStart: () => Effect.succeed(true),
               showThread: () => Effect.void,

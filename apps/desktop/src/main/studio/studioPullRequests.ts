@@ -45,7 +45,7 @@ import {
  */
 
 const gitReadTimeoutMillis = 15_000;
-const gitWriteTimeoutMillis = 120_000;
+export const gitWriteTimeoutMillis = 120_000;
 const ghReadTimeoutMillis = 30_000;
 const ghWriteTimeoutMillis = 120_000;
 const maxGhOutputBytes = 8 * 1024 * 1024;
@@ -95,7 +95,7 @@ const redactSecrets = (text: string): string =>
     .replace(/\b(https?:\/\/)[^@\s/]+@/giu, "$1***@")
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)\b/gu, "***");
 
-const shortDetail = (stderr: string): string => {
+export const shortDetail = (stderr: string): string => {
   const line = redactSecrets(
     stderr
       .split("\n")
@@ -201,7 +201,7 @@ const hasUncommittedChanges = (
     return (yield* withoutPrivateCopies(git, folder, copies, entries)).length > 0;
   });
 
-const ghAuthenticated = (gh: string, folder: string): Effect.Effect<boolean> =>
+export const ghAuthenticated = (gh: string, folder: string): Effect.Effect<boolean> =>
   runStudioGitCommand(gh, ["auth", "status"], {
     cwd: folder,
     timeoutMillis: ghReadTimeoutMillis,

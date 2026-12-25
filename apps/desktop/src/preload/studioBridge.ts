@@ -198,6 +198,12 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.pickStudioCodebaseStorageFolder, request ?? {}),
   getStudioCodebaseStorageUsage: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.getStudioCodebaseStorageUsage, request ?? {}),
+  getNewStudioRepositoryOptions: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.getNewStudioRepositoryOptions, request ?? {}),
+  pickNewStudioRepositoryPlace: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.pickNewStudioRepositoryPlace, request ?? {}),
+  createStudioRepository: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.createStudioRepository, request),
   findStudioPrivateFiles: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.findStudioPrivateFiles, request),
   setStudioChatExecutionTarget: (request) =>

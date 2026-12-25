@@ -32,8 +32,11 @@ const makeAgent = () => {
   const endings = new Map<string, (status: "completed" | "failed", words: string) => void>();
   /** What a stopped run waits for before it ends. */
   const control: { cancelling: Promise<void> | undefined } = { cancelling: undefined };
+  const fake = makeFakeAdapter({ provider: "claude-code", generateTitle: null });
   const adapter: HarnessAdapter = {
-    ...makeFakeAdapter({ provider: "claude-code", generateTitle: null }),
+    ...fake,
+    // One that may work in a repository its parent has nothing to do with (`readOnlyAgents.ts`).
+    probeCapability: async () => ({ ...(await fake.probeCapability()), version: "2.1.358" }),
     startRun: async (input) => {
       inputs.push(input);
       input.emitter.emitStarted();
@@ -139,10 +142,19 @@ const Started = Schema.Struct({ threadId: Schema.String });
 const idOf = (answer: ZekeToolResponse) =>
   Schema.decodeUnknownSync(Started)(answer.ok ? answer.data : answer).threadId;
 /** A thread the agent at work in `chatId` starts, at work once this ends. */
-const startIn = (agent: Agent, chatId: string, title: string) =>
+const startIn = (
+  agent: Agent,
+  chatId: string,
+  title: string,
+  args: Readonly<Record<string, unknown>> = {},
+) =>
   Effect.gen(function* () {
     const id = idOf(
-      yield* callTool(agent, chatId, "zeke_start_thread", { title, brief: `Do ${title}.` }),
+      yield* callTool(agent, chatId, "zeke_start_thread", {
+        title,
+        brief: `Do ${title}.`,
+        ...args,
+      }),
     );
     yield* waitForRun(agent, id);
     return id;
@@ -400,40 +412,77 @@ describe("a parent and its sub-threads", () => {
   });
 
   it.live.skipIf(gitBinary === null)(
-    "says which branch has the work, and what is not in it",
+    "says where the work is, in its own repository or another, which stops and wakes the same",
     () => {
       const agent = makeAgent();
-      const repo = makeGitRepo("site");
+      const [site, api] = [makeGitRepo("site"), makeGitRepo("api")];
+      let picked = site;
       return withApp(
         agent,
         Effect.gen(function* () {
           const studio = yield* Studio;
-          const project = yield* studio.createProject({ name: "Site" });
+          const project = yield* studio.createProject({ name: "Launch" });
           if (!project.ok) return yield* Effect.die(new Error(project.message));
-          assert.isTrue((yield* studio.pickCodebaseFolder({ expectedScope: scopeA })).ok);
-          const attached = yield* studio.attachProjectCodebase({
-            projectId: project.data.projectId,
-            rootPath: repo,
-            trustConfirmed: true,
-          });
-          if (!attached.ok) return yield* Effect.die(new Error(attached.message));
-          const main = yield* makeMain(agent, {
-            projectId: project.data.projectId,
-            codebaseId: attached.data.codebaseId,
-          });
-          const child = yield* startIn(agent, main, "Footer");
-          writeFileSync(path.join(agent.inputOf(child)!.workDir, "footer.md"), "Foot\n");
+          const { projectId } = project.data;
+          const linked: Array<string> = [];
+          for (const folder of [site, api]) {
+            picked = folder;
+            assert.isTrue((yield* studio.pickCodebaseFolder({ expectedScope: scopeA })).ok);
+            const attached = yield* studio.attachProjectCodebase({
+              projectId,
+              rootPath: folder,
+              trustConfirmed: true,
+            });
+            if (!attached.ok) return yield* Effect.die(new Error(attached.message));
+            linked.push(attached.data.codebaseId);
+          }
+          const main = yield* makeMain(agent, { projectId, codebaseId: linked[0]! });
+          const own = yield* startIn(agent, main, "Footer");
+          const other = yield* startIn(agent, main, "Endpoint", { repository: "api" });
+          writeFileSync(path.join(agent.inputOf(own)!.workDir, "footer.md"), "Foot\n");
+          agent.finish(own, "The footer is written.");
+          agent.finish(other, "The endpoint is there.");
+          yield* waitForStatus(own, "done");
+          yield* waitForStatus(other, "done");
           agent.finish(main, "Waiting.");
-          agent.finish(child, "The footer is written.");
           yield* waitForRun(agent, main, 2);
-          return assert.match(
-            agent.promptOf(main),
-            /outcome="finished" branch="feat\/footer" uncommitted_files="1"/,
+          const prompt = agent.promptOf(main);
+          assert.match(
+            prompt,
+            /outcome="finished" repository="site" branch="feat\/footer" uncommitted_files="1"/,
           );
+          assert.match(
+            prompt,
+            /outcome="finished" repository="api" branch="feat\/endpoint" uncommitted_files="0"/,
+          );
+
+          const send = (body: string) =>
+            studio.mailbox.send(scopeA, {
+              fromChatId: main,
+              toChatId: other,
+              kind: "message",
+              body,
+            });
+          yield* send("Now test it.");
+          yield* waitForRun(agent, other, 2);
+          assert.isTrue((yield* callTool(agent, main, "zeke_stop_thread", { thread: other })).ok);
+          yield* waitForStatus(other, "stopped");
+          yield* send("Document it instead.");
+          yield* waitForRun(agent, other, 3);
+          assert.include(agent.promptOf(other), "The thread above stopped the work");
+          assert.strictEqual(
+            agent.inputOf(other)?.workDir,
+            agent.inputs.find(({ chatId }) => chatId === other)?.workDir,
+          );
+          agent.finish(main, "Waiting again.");
+          agent.finish(other, "It is documented.");
+          yield* waitForRun(agent, main, 3);
+          return assert.include(agent.promptOf(main), "It is documented.");
         }),
-        { pickFolder: () => Effect.succeed(repo) },
+        { pickFolder: () => Effect.succeed(picked) },
       );
     },
+    30_000,
   );
 });
 

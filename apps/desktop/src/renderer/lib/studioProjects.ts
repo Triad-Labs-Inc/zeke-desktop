@@ -72,7 +72,7 @@ export const studioFilesIn = (
 
 export { studioThreadTitle } from "../../studio/threadTitles.ts";
 
-/** The folders attached to one project, oldest first. */
+/** The folders linked to one project, oldest first. */
 export const studioCodebasesIn = (
   codebases: ReadonlyArray<StudioProjectCodebase>,
   projectId: string | null,

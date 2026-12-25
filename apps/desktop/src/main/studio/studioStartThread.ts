@@ -2,6 +2,7 @@ import {
   type RunnerProviderCapability,
   type RunTarget,
   type StudioChat,
+  type StudioProjectCodebase,
   type StudioProvider,
   type StudioScope,
   type StudioThreadMessage,
@@ -22,11 +23,24 @@ import {
 } from "./store/StudioStore.ts";
 import { cleanAgentText } from "./studioAgentText.ts";
 import type { makeStudioChatWorktree } from "./studioChatWorktree.ts";
+import {
+  requireTrustedRepository,
+  requireTrustedRoot,
+  type StudioCodebaseRootGuard,
+} from "./studioCodebases.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
 import { parsePorcelainStatusZ, withoutPrivateCopies } from "./studioGitDiff.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
+import {
+  type ChatRepositories,
+  chooseRepository,
+  readChatRepositories,
+  repositoryFolder,
+  repositoryName,
+} from "./studioRepositories.ts";
 import { chooseThreadTarget } from "./studioThreadTarget.ts";
 import { readThreadStart, threadBriefId, type ThreadStart } from "./studioThreadStart.ts";
+import { hasWorktreeBase } from "./studioWorktreeBase.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**
@@ -56,6 +70,7 @@ export interface StartThreadDeps {
     "readContext" | "gitFolderOfContext" | "workingFolderOfContext"
   >;
   readonly gitBinary: Effect.Effect<string | null>;
+  readonly directories: StudioCodebaseRootGuard;
   readonly capabilities: (scope: StudioScope) => ReadonlyArray<RunnerProviderCapability>;
   /** Whether a thread in this one's tree may start on `provider` without the person (`mayWake`). */
   readonly mayStart: (
@@ -80,6 +95,9 @@ const refuse = (error: ZekeToolFailureCode, message: string): Refusal => ({
 });
 const isRefusal = (value: object): value is Refusal => "refused" in value;
 
+const noGit =
+  "Git isn't installed on this computer, so a thread can't get its own copy of the repository.";
+
 /** Where the thread will work, as the store and its first run need it. */
 interface Workplace {
   readonly start: ThreadStart;
@@ -91,7 +109,9 @@ interface Workplace {
 
 const workplaceWords: Readonly<Record<ThreadStart["workplace"], string>> = {
   own_copy: "its own copy and branch of the repository",
+  other_copy: "its own copy and branch of the repository you named",
   folder: "the same folder as this thread, once this turn has ended",
+  other_folder: "the folder you named, directly: it isn't a Git repository",
   review: "the folder of the thread it reviews, where it can only read",
   no_repository: "an empty folder of its own, with no repository",
 };
@@ -131,31 +151,45 @@ const answerFor = (
   },
 });
 
-/**
- * Which repository the call names. Another one than the parent's is refused
- * for now; letting an agent pick one belongs here.
- */
+const askWhich =
+  'Ask the person with zeke_ask_user and `about: "repository"`: they can link one there. Then end your turn.';
+
+/** Which repository the call names: the parent's own, one linked to its project, or none. */
 const pickRepository = (
   parent: StudioChat,
-  ownName: string | undefined,
+  repositories: ChatRepositories,
   wanted: string | undefined,
-): "own" | "none" | Refusal => {
-  const isInRepository = parent.codebaseId !== null && parent.executionMode !== "project_only";
+): "own" | "none" | StudioProjectCodebase | Refusal => {
+  const ownId = parent.executionMode === "project_only" ? null : parent.codebaseId;
   const name = wanted?.trim();
-  if (name === undefined) return isInRepository ? "own" : "none";
+  if (name === undefined) return ownId === null ? "none" : "own";
   if (name.toLowerCase() === "none") return "none";
-  if (
-    isInRepository &&
-    (name === parent.codebaseId || name.toLowerCase() === ownName?.toLowerCase())
-  ) {
-    return "own";
+  if (name === ownId) return "own";
+  const choice = chooseRepository(repositories, name);
+  switch (choice.kind) {
+    case "linked":
+      return choice.codebase.codebaseId === ownId ? "own" : choice.codebase;
+    case "several":
+      return refuse(
+        "invalid_payload",
+        `More than one linked repository has that name. Name one by its ID: ${choice.codebases
+          .map(
+            (codebase) =>
+              `${codebase.codebaseId} (${repositoryFolder(codebase, repositories.linked)})`,
+          )
+          .join(", ")}. If you can't tell which is meant, ask the person.`,
+      );
+    case "elsewhere":
+      return refuse(
+        "not_found",
+        `${repositoryName(choice.codebase)} isn't linked to this thread's project, and only the person can link it. ${askWhich}`,
+      );
+    default:
+      return refuse(
+        "not_found",
+        `No repository with that name or ID is linked to this thread's project. zeke_list_repositories has those that are. ${askWhich}`,
+      );
   }
-  return refuse(
-    "invalid_payload",
-    isInRepository
-      ? `A thread can't be started in another repository yet. Leave \`repository\` out to work in ${ownName ?? "this thread's own"}, or pass "none".`
-      : "This thread works in no repository, and a thread can't be started in another one yet. Leave `repository` out.",
-  );
 };
 
 export const makeStartThread = (deps: StartThreadDeps) => {
@@ -196,10 +230,7 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       }
       const git = yield* deps.gitBinary;
       if (git === null) {
-        return refuse(
-          "not_found",
-          "Git isn't installed on this computer, so a thread can't get its own copy of the repository.",
-        );
+        return refuse("not_found", noGit);
       }
       const checkout = yield* chatWorktree.gitFolderOfContext(context);
       if (checkout === null) {
@@ -272,6 +303,65 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       };
     });
 
+  /** Another repository of the project, where the thread starts from the latest and not from its parent's work. */
+  const otherRepository = (
+    scope: StudioScope,
+    codebase: StudioProjectCodebase,
+  ): Effect.Effect<Workplace | Refusal> =>
+    Effect.gen(function* () {
+      const guard = deps.directories;
+      const name = repositoryName(codebase);
+      const place = { codebaseId: codebase.codebaseId };
+      if (!codebase.isGitRepo) {
+        yield* requireTrustedRoot(codebase, guard, scope);
+        return {
+          start: {
+            workplace: "other_folder" as const,
+            base: null,
+            notes: [`${name} isn't a Git repository, so its work changes that folder directly.`],
+          },
+          chat: { ...place, executionMode: "folder" as const },
+        };
+      }
+      const git = yield* deps.gitBinary;
+      if (git === null) return refuse("not_found", noGit);
+      yield* requireTrustedRepository({ git, codebase, guard, scope });
+      const hasBase = yield* hasWorktreeBase({
+        git,
+        repoRoot: codebase.rootPath,
+        defaultBranch: codebase.defaultBranch,
+      });
+      if (hasBase !== true) {
+        return refuse(
+          "not_found",
+          hasBase === "unknown"
+            ? `${name} has no commit on this computer, and Zeke could not reach its remote to get one. Try again later.`
+            : `${name} has no commit to start from yet. The person has to make the first one.`,
+        );
+      }
+      return {
+        start: {
+          workplace: "other_copy" as const,
+          base: null,
+          notes: [
+            `It starts from the latest default branch of ${name}. Nothing you changed in this thread is there.`,
+          ],
+        },
+        chat: { ...place, executionMode: "worktree" as const },
+      };
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.succeed(
+          refuse(
+            "not_found",
+            error.code === "changed"
+              ? `${repositoryName(codebase)} isn't where the person linked it any more. Tell them: they can link it again.`
+              : `Zeke could not read ${repositoryName(codebase)}. Try again.`,
+          ),
+        ),
+      ),
+    );
+
   /** The folder of the thread to review: the caller's own, one inside it, or the one it reads itself. */
   const review = (
     scope: StudioScope,
@@ -339,11 +429,14 @@ export const makeStartThread = (deps: StartThreadDeps) => {
           "This thread may only read, so the threads it starts may too. Pass `reviewOf`.",
         );
       }
-      const own =
-        parent.codebaseId === null ? undefined : yield* store.getCodebase(scope, parent.codebaseId);
-      const repository = pickRepository(parent, own?.name, args.repository);
-      if (typeof repository !== "string") return repository;
-      return repository === "none" ? noRepository : yield* ownCopy(scope, parent);
+      const repository = pickRepository(
+        parent,
+        yield* readChatRepositories(store, scope, parent),
+        args.repository,
+      );
+      if (repository === "none") return noRepository;
+      if (repository === "own") return yield* ownCopy(scope, parent);
+      return isRefusal(repository) ? repository : yield* otherRepository(scope, repository);
     });
 
   const start = (
@@ -379,6 +472,8 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       const workplace = yield* findWorkplace(scope, parent, args);
       if (isRefusal(workplace)) return workplace.refused;
       const readOnly = workplace.start.workplace === "review";
+      const isInOtherRepository =
+        workplace.start.workplace === "other_copy" || workplace.start.workplace === "other_folder";
       const chosen = chooseThreadTarget(run.target, deps.capabilities(scope), {
         ...args,
         readOnly,
@@ -386,7 +481,9 @@ export const makeStartThread = (deps: StartThreadDeps) => {
           readOnly
             ? whyCantOnlyRead(agent)
             : // Else a thread that must ask could get round it by handing its work to an agent that doesn't.
-              agent.provider !== run.target.provider && permissionMode !== "full_access"
+              // The same goes for work in another repository, which brings a setup of its own.
+              (agent.provider !== run.target.provider || isInOtherRepository) &&
+                permissionMode !== "full_access"
               ? whyItMightNotAsk(agent)
               : null,
       });
@@ -402,7 +499,10 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       const above = yield* readThreadStart(store, scope, parent.chatId);
       const threadStart: ThreadStart = {
         ...workplace.start,
-        withoutOwnSetup: target.provider !== run.target.provider || above?.withoutOwnSetup === true,
+        withoutOwnSetup:
+          target.provider !== run.target.provider ||
+          isInOtherRepository ||
+          above?.withoutOwnSetup === true,
         byFullAccess: run.target.options.permissionMode === "full_access",
         notes: [...workplace.start.notes, ...chosen.notes],
       };

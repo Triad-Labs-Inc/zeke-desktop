@@ -44,6 +44,9 @@ import type {
   StudioChatWorktreeInfo,
   StudioCodebaseRemovalInfo,
   StudioCodebaseStorageUsage,
+  StudioCreateRepositoryRequest,
+  StudioCreateRepositoryResult,
+  StudioNewRepositoryOptions,
   StudioCommitResult,
   StudioCreatePrResult,
   StudioTurnSnapshotSummary,
@@ -539,9 +542,17 @@ export interface StudioStoreActions {
   /** Sets the sticky mode new threads start in, as the composer's pill does. */
   readonly setDefaultPermissionMode: (mode: StudioPermissionMode) => void;
   /** Opens the system folder picker; answers what Main found, or `null` when closed. */
-  readonly pickCodebaseFolder: () => Promise<
-    StudioCodebaseResult<StudioPickedCodebaseFolder | null>
+  /** Asks the person for a folder, or takes the one of a repo linked to another project. */
+  readonly pickCodebaseFolder: (
+    linkedCodebaseId?: string,
+  ) => Promise<StudioCodebaseResult<StudioPickedCodebaseFolder | null>>;
+  readonly newRepositoryOptions: () => Promise<StudioCodebaseResult<StudioNewRepositoryOptions>>;
+  readonly pickNewRepositoryPlace: () => Promise<
+    StudioCodebaseResult<{ readonly parentPath: string } | null>
   >;
+  readonly createRepository: (
+    input: Omit<StudioCreateRepositoryRequest, "expectedScope">,
+  ) => Promise<StudioCodebaseResult<StudioCreateRepositoryResult>>;
   readonly attachProjectCodebase: (input: {
     readonly projectId: string | null;
     readonly rootPath: string;

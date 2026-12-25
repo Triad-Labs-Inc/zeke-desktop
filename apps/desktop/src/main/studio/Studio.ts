@@ -82,7 +82,12 @@ import {
 } from "./studioMailbox.ts";
 import { makeStudioNamedPictures } from "./studioNamedPictures.ts";
 import { makeStudioQuestionFeed } from "./studioQuestionFeed.ts";
+import {
+  makeStudioNewRepositories,
+  type StudioNewRepositoryService,
+} from "./studioNewRepositories.ts";
 import { makeStudioQuestions } from "./studioQuestions.ts";
+import { repositoryName } from "./studioRepositories.ts";
 import { makeStudioSendMessage } from "./studioSendMessage.ts";
 import { makeStudioTalkFeed } from "./studioThreadTalks.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
@@ -174,7 +179,11 @@ export class StudioConfig extends Context.Service<
 >()("@zeke/desktop/StudioConfig") {}
 
 export interface StudioService
-  extends StudioFileOperationsService, StudioOrganizeService, StudioCodebaseService {
+  extends
+    StudioFileOperationsService,
+    StudioOrganizeService,
+    StudioCodebaseService,
+    StudioNewRepositoryService {
   readonly getSnapshot: Effect.Effect<StudioSnapshot>;
   readonly getChatPage: (
     chatId: string,
@@ -534,6 +543,8 @@ const makeStudio = Effect.gen(function* () {
                 Effect.map((found) =>
                   found.ok && found.data.hasWorktree
                     ? {
+                        repository:
+                          ctx.codebase === undefined ? null : repositoryName(ctx.codebase),
                         branch: found.data.branch,
                         uncommitted: found.data.couldNotCheck ? null : found.data.modifiedCount,
                       }
@@ -544,7 +555,7 @@ const makeStudio = Effect.gen(function* () {
         ),
         Effect.timeoutOrElse({
           duration: reportedFolderTimeoutMillis,
-          orElse: () => Effect.succeed({ branch: null, uncommitted: null }),
+          orElse: () => Effect.succeed({ repository: null, branch: null, uncommitted: null }),
         }),
       ),
     ...(config.mailboxDelays !== undefined ? { delays: config.mailboxDelays } : {}),
@@ -562,6 +573,8 @@ const makeStudio = Effect.gen(function* () {
       takeWorkFile: fileCapture.takeWorkFile,
       workDirOf: dispatcher.workDirOf,
     }),
+    directories,
+    gitBinary: resolveGitBinary(),
     isChatDeleting: (scope, chatId) =>
       deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
   });
@@ -1013,6 +1026,7 @@ const makeStudio = Effect.gen(function* () {
         store,
         chatWorktree,
         gitBinary: resolveGitBinary(),
+        directories,
         capabilities: (scope) => capabilities.cached(scope),
         mayStart: mailbox.mayStart,
         mailSaved: mailbox.saved,
@@ -1058,6 +1072,17 @@ const makeStudio = Effect.gen(function* () {
     withActiveScope,
     runStoreAnswer,
     hasActiveRunForChat,
+  });
+
+  const newRepositories = makeStudioNewRepositories({
+    enabled: config.enabled,
+    store,
+    directories,
+    projection,
+    resolveActiveScope,
+    withActiveScope,
+    runStoreAnswer,
+    ...(config.ghBinary !== undefined ? { ghBinary: config.ghBinary } : {}),
   });
 
   const organize = makeStudioOrganizeOps({
@@ -1790,6 +1815,7 @@ const makeStudio = Effect.gen(function* () {
     ...fileOps.publicApi,
     ...organize,
     ...codebaseService,
+    ...newRepositories,
     mailbox: { send: mailbox.send, saved: mailbox.saved, deliveryOf: mailbox.deliveryOf },
     inActiveScope: withActiveScope,
     activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),

@@ -656,7 +656,7 @@ describe("Studio service: worktree threads end to end", () => {
           );
           const run = yield* lastRun;
           assert.strictEqual(run?.errorCode, "codebase_changed");
-          assert.include(run?.errorMessage ?? "", "moved since it was attached");
+          assert.include(run?.errorMessage ?? "", "moved since it was linked");
           assert.lengthOf(remote.calls(), 0);
           assert.lengthOf(runs, 0);
         }).pipe(Effect.provide(harness.layer));

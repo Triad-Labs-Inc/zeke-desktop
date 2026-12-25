@@ -1528,6 +1528,7 @@ export {
   zekeThreadPageSize,
   zekePassQuestionTool,
   zekeQuestionGuideTool,
+  zekeListRepositoriesTool,
   zekeStartThreadTool,
   zekeStopThreadTool,
   type ZekeTool,

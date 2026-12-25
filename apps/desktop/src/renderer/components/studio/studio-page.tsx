@@ -1069,7 +1069,7 @@ export function StudioPage({
       return "Private files";
     }
     if (s.activeView === "codebases") {
-      return "Codebases";
+      return "Repos";
     }
     if (s.activeView === "project") {
       return s.projects.find((p) => p.projectId === s.selectedProjectId)?.name ?? "Studio";
@@ -1144,7 +1144,7 @@ export function StudioPage({
         activeView === "files"
           ? "Back to files"
           : activeView === "codebases"
-            ? "Back to codebases"
+            ? "Back to repos"
             : homeProjectId !== null
               ? "Back to project"
               : "Back to chat",

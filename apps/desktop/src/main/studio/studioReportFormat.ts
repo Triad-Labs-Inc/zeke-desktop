@@ -19,6 +19,8 @@ export const threadLabel = (label: string): string =>
 
 /** The folder a thread worked in, as it is when its report is read. */
 export interface ReportedFolder {
+  /** The repository it is a copy of; `null` when Zeke could not tell in time. */
+  readonly repository: string | null;
   readonly branch: string | null;
   /** How many files hold changes it did not commit; `null` when Git could not tell. */
   readonly uncommitted: number | null;
@@ -33,6 +35,7 @@ export const reportAttributes = (
   const branch = folder?.branch ?? savedBranch;
   return {
     outcome,
+    repository: folder?.repository ? threadLabel(folder.repository) : null,
     branch: branch === null ? null : threadLabel(branch),
     uncommitted_files:
       folder === undefined
@@ -81,7 +84,7 @@ export const reportRules = (reports: ReadonlyArray<StudioThreadMessage>): Readon
     ...[...outcomes].flatMap((outcome) => outcomeRules[outcome] ?? []),
     ...(read.some(({ branch }) => branch !== null)
       ? [
-          "Its commits are on its `branch`, in the same repository. What it left uncommitted is only in its own folder.",
+          "Its commits are on its `branch` in its `repository`, which may not be the one this thread works in. What it left uncommitted is only in its own folder.",
         ]
       : []),
   ];

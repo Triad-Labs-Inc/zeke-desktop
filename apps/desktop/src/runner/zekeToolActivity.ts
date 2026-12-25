@@ -39,7 +39,8 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
     return query === undefined ? "Searched threads" : `Searched threads for “${query}”`;
   },
   zeke_read_thread: (_args, data) => `Read ${textAt(data, "thread", "title") ?? "a thread"}`,
-  zeke_ask_user: (_args, data) => {
+  zeke_ask_user: (args, data) => {
+    if (textAt(args, "about") === "repository") return "Asked you which repo this is for";
     const parent = textAt(data, "asked", "title");
     return parent === undefined ? "Asked you a question" : `Asked ${parent}`;
   },
@@ -50,6 +51,7 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
     `Passed you a question from ${textAt(data, "askedBy", "title") ?? "another thread"}`,
   zeke_send_message: (_args, data) =>
     `Wrote to ${textAt(data, "thread", "title") ?? "another thread"}`,
+  zeke_list_repositories: () => "Looked at linked repos",
   zeke_start_thread: (args) => {
     const title = textAt(args, "title");
     return title === undefined ? "Started a thread" : `Started “${title}”`;

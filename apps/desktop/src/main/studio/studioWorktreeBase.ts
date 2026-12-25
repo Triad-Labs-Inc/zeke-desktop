@@ -67,6 +67,11 @@ const remoteToAsk = (
     );
   });
 
+/** For a command that asks a remote: no askpass window, and no clean-up of the person's repository left running. */
+const unattendedConfig = ["core.askPass=", "gc.auto=0", "maintenance.auto=false"].flatMap(
+  (option) => ["-c", option],
+);
+
 /** One fetch in progress, and how many threads wait for it. */
 interface SharedFetch {
   readonly result: Deferred.Deferred<RemoteAnswer>;
@@ -86,22 +91,11 @@ const askRemote = (args: {
     const deadline = Date.now() + args.timeoutMillis;
     const run = (command: ReadonlyArray<string>) =>
       Effect.suspend(() =>
-        runStudioGitCommand(
-          git,
-          // No askpass window, and no clean-up of the person's repository left running.
-          [
-            ...["core.askPass=", "gc.auto=0", "maintenance.auto=false"].flatMap((option) => [
-              "-c",
-              option,
-            ]),
-            ...command,
-          ],
-          {
-            cwd: repoRoot,
-            timeoutMillis: Math.max(1, deadline - Date.now()),
-            unattended: true,
-          },
-        ),
+        runStudioGitCommand(git, [...unattendedConfig, ...command], {
+          cwd: repoRoot,
+          timeoutMillis: Math.max(1, deadline - Date.now()),
+          unattended: true,
+        }),
       );
 
     const head = yield* run(["ls-remote", "--symref", "--", remote, "HEAD"]);
@@ -167,6 +161,44 @@ const resolveLocalBase = (
       }
     }
     return { ref: "HEAD", label: "this folder's current commit", isClean: false };
+  });
+
+/**
+ * Whether `resolve` below would find a commit to start from. An empty clone has none on this
+ * computer though its remote may have some by now, so that is asked only then. `unknown` when the
+ * remote gave no answer.
+ */
+export const hasWorktreeBase = (args: {
+  readonly git: string;
+  readonly repoRoot: string;
+  readonly defaultBranch: string | null;
+}): Effect.Effect<boolean | "unknown"> =>
+  Effect.gen(function* () {
+    const { git, repoRoot, defaultBranch } = args;
+    const remote = yield* remoteToAsk(git, repoRoot, defaultBranch);
+    const { ref } = yield* resolveLocalBase(git, repoRoot, remote, defaultBranch);
+    const local = yield* localRead(git, repoRoot, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `${ref}^{commit}`,
+    ]);
+    if (local.ok) return true;
+    if (local.timedOut) return "unknown";
+    if (remote === null) return false;
+    const heads = yield* runStudioGitCommand(
+      git,
+      [
+        ...unattendedConfig,
+        "ls-remote",
+        "--",
+        remote,
+        "HEAD",
+        ...(defaultBranch === null ? [] : [`refs/heads/${defaultBranch}`]),
+      ],
+      { cwd: repoRoot, timeoutMillis: remoteTimeoutMillis, unattended: true },
+    );
+    return heads.ok ? firstOutputLine(heads) !== "" : "unknown";
   });
 
 export const makeStudioWorktreeBases = (options?: { readonly timeoutMillis?: number }) => {

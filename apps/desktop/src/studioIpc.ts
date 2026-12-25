@@ -130,6 +130,9 @@ export const StudioIpcChannel = {
   openStudioCodebaseInTerminal: "studio:open-codebase-in-terminal",
   pickStudioCodebaseStorageFolder: "studio:pick-codebase-storage-folder",
   getStudioCodebaseStorageUsage: "studio:get-codebase-storage-usage",
+  getNewStudioRepositoryOptions: "studio:new-repository-options",
+  pickNewStudioRepositoryPlace: "studio:pick-new-repository-place",
+  createStudioRepository: "studio:create-repository",
   findStudioPrivateFiles: "studio:find-private-files",
   setStudioChatExecutionTarget: "studio:set-chat-execution-target",
   inspectStudioChatWorktree: "studio:inspect-chat-worktree",
@@ -220,6 +223,9 @@ export const studioChannels = [
   StudioIpcChannel.openStudioCodebaseInTerminal,
   StudioIpcChannel.pickStudioCodebaseStorageFolder,
   StudioIpcChannel.getStudioCodebaseStorageUsage,
+  StudioIpcChannel.getNewStudioRepositoryOptions,
+  StudioIpcChannel.pickNewStudioRepositoryPlace,
+  StudioIpcChannel.createStudioRepository,
   StudioIpcChannel.findStudioPrivateFiles,
   StudioIpcChannel.setStudioChatExecutionTarget,
   StudioIpcChannel.inspectStudioChatWorktree,
@@ -336,6 +342,8 @@ export type StudioQuestionReply =
   | { readonly kind: "answers"; readonly answers: GeneratedUiAnswers }
   /** Typed under a question that could only be shown as plain words. */
   | { readonly kind: "words"; readonly text: string }
+  /** A repository linked to the thread's project, for the question Zeke asks about one. */
+  | { readonly kind: "repository"; readonly codebaseId: string }
   | { readonly kind: "skip" };
 
 export interface StudioAnswerQuestionRequest {
@@ -627,7 +635,39 @@ export interface StudioCreateChatRequest extends StudioExpectedScopeGuard {
   readonly executionMode?: StudioExecutionMode;
 }
 
-export type StudioPickCodebaseFolderRequest = StudioExpectedScopeGuard;
+export interface StudioPickCodebaseFolderRequest extends StudioExpectedScopeGuard {
+  /** Takes the folder of a repo linked to another project, instead of asking for one. */
+  readonly linkedCodebaseId?: string;
+}
+
+export interface StudioNewRepositoryOptions {
+  /** Whether a private repository can be made on GitHub, or what is missing. */
+  readonly github: "ready" | "no_gh" | "not_authenticated";
+}
+
+export interface StudioCreateRepositoryRequest extends StudioExpectedScopeGuard {
+  /** `null` links it outside any project. */
+  readonly projectId: string | null;
+  /** Of its folder, and on GitHub. */
+  readonly name: string;
+  /** The folder it goes in, as `pickNewStudioRepositoryPlace` returned it. */
+  readonly parentPath: string;
+  /** Private on GitHub too, or on this computer only. The person chose it and pressed the button that says so. */
+  readonly publishTo: "github_private" | "nowhere";
+}
+
+export interface StudioCreateRepositoryResult {
+  readonly codebase: StudioProjectCodebase;
+  /** What went wrong on the way to GitHub, when that was asked for; the repo itself is here and linked. */
+  readonly publishProblem: StudioPublishProblem | null;
+}
+
+export interface StudioPublishProblem {
+  /** It isn't on GitHub, it is there without the files, or Zeke can't tell. */
+  readonly kind: "not_there" | "not_sent" | "unknown";
+  /** What GitHub or Git said, if anything. */
+  readonly detail: string | null;
+}
 
 export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeGuard {
   /** `null` attaches as a Personal (unscoped) codebase outside any project. */
@@ -639,7 +679,7 @@ export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeG
   readonly setupApproved?: boolean;
   /** The private files the person ticked, or saw listed, for new worktrees. */
   readonly privateFiles?: StudioPrivateFilesChoice;
-  /** The person read the trust note and chose Trust & attach. */
+  /** The person read the trust note and chose Trust and link. */
   readonly trustConfirmed: true;
 }
 
@@ -1457,6 +1497,16 @@ export interface StudioZekeApi {
   readonly pickStudioCodebaseFolder: (
     request?: StudioPickCodebaseFolderRequest,
   ) => Promise<StudioAnswer<StudioPickedCodebaseFolder | null>>;
+  readonly getNewStudioRepositoryOptions: (
+    request?: StudioExpectedScopeGuard,
+  ) => Promise<StudioAnswer<StudioNewRepositoryOptions>>;
+  /** Asks the person where a new repository goes; `null` when they cancel. */
+  readonly pickNewStudioRepositoryPlace: (
+    request?: StudioExpectedScopeGuard,
+  ) => Promise<StudioAnswer<{ readonly parentPath: string } | null>>;
+  readonly createStudioRepository: (
+    request: StudioCreateRepositoryRequest,
+  ) => Promise<StudioAnswer<StudioCreateRepositoryResult>>;
   readonly attachStudioProjectCodebase: (
     request: StudioAttachProjectCodebaseRequest,
   ) => Promise<StudioAnswer<StudioProjectCodebase>>;

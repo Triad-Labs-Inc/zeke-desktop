@@ -51,14 +51,21 @@ const step = (status: "running" | "completed" | "failed") =>
 
 describe("what a parent agent is told of a report", () => {
   it("says on its tag how it ended, and what its folder holds now", () => {
-    const folder = { branch: "feat/footer-2", uncommitted: 2 };
+    const folder = { repository: "site", branch: "feat/footer-2", uncommitted: 2 };
     const prompt = promptOf(report({ branch: "feat/footer" }, { folder }));
     expect(tagOf(prompt)).toMatch(
-      / outcome="finished" branch="feat\/footer-2" uncommitted_files="2">$/u,
+      / outcome="finished" repository="site" branch="feat\/footer-2" uncommitted_files="2">$/u,
     );
     expect(prompt).toContain("Its commits are on its `branch`");
     expect(
-      tagOf(promptOf(report({ branch: "b" }, { folder: { branch: null, uncommitted: null } }))),
+      tagOf(
+        promptOf(
+          report(
+            { branch: "b" },
+            { folder: { repository: null, branch: null, uncommitted: null } },
+          ),
+        ),
+      ),
     ).toMatch(/ branch="b" uncommitted_files="unknown">$/u);
   });
 

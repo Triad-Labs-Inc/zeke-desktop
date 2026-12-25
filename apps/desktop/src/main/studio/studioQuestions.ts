@@ -1,4 +1,4 @@
-import type { StudioScope, StudioThreadMessage, ZekeToolResponse } from "@zeke/shared";
+import type { StudioChat, StudioScope, StudioThreadMessage, ZekeToolResponse } from "@zeke/shared";
 import {
   checkGeneratedUi,
   generatedUiLimits,
@@ -12,9 +12,12 @@ import {
 } from "@zeke/shared/generatedUiAnswers";
 import { generatedUiGuide } from "@zeke/shared/generatedUiGuide";
 import {
+  isStudioRepositoryQuestion,
   savedStudioQuestion,
   type StudioAnswerPayload,
   studioQuestionPayload,
+  studioRepositoryQuestionPayload,
+  studioRepositoryQuestionText,
   type StudioThreadQuestion,
 } from "@zeke/shared/studioQuestions";
 import { Effect } from "effect";
@@ -32,6 +35,11 @@ import {
   type StudioStoreError,
   type StudioStoreService,
 } from "./store/StudioStore.ts";
+import {
+  requireTrustedRepository,
+  requireTrustedRoot,
+  type StudioCodebaseRootGuard,
+} from "./studioCodebases.ts";
 import type { StudioMailboxService } from "./studioMailbox.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
 import {
@@ -43,6 +51,7 @@ import {
   withLibraryPictures,
 } from "./studioNamedPictures.ts";
 import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
+import { readChatRepositories, repositoryName } from "./studioRepositories.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
@@ -59,6 +68,8 @@ export interface StudioQuestionsDeps {
   readonly mailbox: Pick<StudioMailboxService, "saved" | "outlookOf">;
   readonly feed: Pick<StudioQuestionFeed, "changed">;
   readonly pictures: StudioNamedPictures;
+  readonly directories: StudioCodebaseRootGuard;
+  readonly gitBinary: Effect.Effect<string | null>;
   readonly isChatDeleting: (scope: StudioScope, chatId: string) => boolean;
 }
 
@@ -67,13 +78,18 @@ export interface AskUserArgs {
   readonly options?: ReadonlyArray<string | { readonly label: string; readonly note?: string }>;
   readonly multiple?: boolean;
   readonly other?: boolean;
+  /** Asks Zeke's own question instead, which takes no words or choices from the agent. */
+  readonly about?: "repository";
   readonly layout?: { readonly root: string; readonly elements: Readonly<Record<string, unknown>> };
   readonly onlyPerson?: boolean;
   readonly repeat?: number;
 }
 
 type ToolError = Extract<ZekeToolResponse, { readonly ok: false }>["error"];
-const refuse = (error: ToolError, message: string): ZekeToolResponse => ({
+const refuse = (
+  error: ToolError,
+  message: string,
+): Extract<ZekeToolResponse, { readonly ok: false }> => ({
   ok: false,
   error,
   message,
@@ -116,7 +132,14 @@ const readReply = (question: StudioThreadMessage, reply: StudioQuestionReply): R
     return { ok: true, body: "Skipped this question.", payload: { outcome: "skipped" } };
   }
   const reading = readSavedGeneratedUi(savedStudioQuestion(question));
-  if (reading.status === "plain" && (reply.kind === "answers" || !reading.words.complete)) {
+  const isAboutRepository = isStudioRepositoryQuestion(question);
+  if (reply.kind === "repository" || (isAboutRepository && reply.kind === "answers")) {
+    return { ok: false, message: "That answer doesn't fit the question." };
+  }
+  if (
+    reading.status === "plain" &&
+    (reply.kind === "answers" || !(reading.words.complete || isAboutRepository))
+  ) {
     return { ok: false, message: "This question can't be answered here. You can skip it." };
   }
   if (reply.kind === "words") {
@@ -139,6 +162,37 @@ const readReply = (question: StudioThreadMessage, reply: StudioQuestionReply): R
         payload: { outcome: "answered", answers: check.answers },
       }
     : { ok: false, message: `That answer doesn't fit the question. ${check.errors.join(" ")}` };
+};
+
+/** A question the agent wrote, checked, or why it can't be asked. */
+const readWritten = ({
+  layout,
+  ...simple
+}: Pick<AskUserArgs, "layout" | "question" | "options" | "multiple" | "other">) => {
+  const hasSimple = Object.values(simple).some((value) => value !== undefined);
+  if ((layout === undefined) !== hasSimple) {
+    return refuse(
+      "invalid_payload",
+      "Send either `question`, with `options` if there are any, or `layout`, and not both.",
+    );
+  }
+  const named = nameLayoutPictures(layout);
+  if (named.problems.length > 0) {
+    return refuse(
+      "invalid_payload",
+      `The question was not asked. Fix this and call again:\n- ${named.problems.join("\n- ")}`,
+    );
+  }
+  const check = checkGeneratedUi(named.layout ?? simple);
+  if (!check.ok) {
+    const help =
+      layout === undefined ? "" : " zeke_question_guide lists the components and limits.";
+    return refuse(
+      "invalid_payload",
+      `The question was not asked. Fix this and call again:\n- ${check.errors.join("\n- ")}${help}`,
+    );
+  }
+  return { ok: true as const, spec: check.spec, pictureNames: named.names };
 };
 
 const no = (
@@ -200,34 +254,23 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
 
   const askUser = (
     call: ZekeToolCall,
-    { layout, onlyPerson = false, repeat: _repeat, ...simple }: AskUserArgs,
+    { about, onlyPerson = false, repeat: _repeat, ...given }: AskUserArgs,
   ): Effect.Effect<ZekeToolResponse, StudioStoreError> =>
     Effect.gen(function* () {
       const { scope, runId } = call;
-      const hasSimple = Object.values(simple).some((value) => value !== undefined);
-      if ((layout === undefined) !== hasSimple) {
+      const isAboutRepository = about === "repository";
+      if (isAboutRepository && Object.values(given).some((value) => value !== undefined)) {
         return refuse(
           "invalid_payload",
-          "Send either `question`, with `options` if there are any, or `layout`, and not both.",
+          "`about` asks in Zeke's own words, with the repositories the person can choose. Send it without `question`, `options` or `layout`.",
         );
       }
-      const named = nameLayoutPictures(layout);
-      if (named.problems.length > 0) {
-        return refuse(
-          "invalid_payload",
-          `The question was not asked. Fix this and call again:\n- ${named.problems.join("\n- ")}`,
-        );
+      const written = isAboutRepository ? null : readWritten(given);
+      if (written?.ok === false) {
+        return written;
       }
-      const check = checkGeneratedUi(named.layout ?? simple);
-      if (!check.ok) {
-        const help =
-          layout === undefined ? "" : " zeke_question_guide lists the components and limits.";
-        return refuse(
-          "invalid_payload",
-          `The question was not asked. Fix this and call again:\n- ${check.errors.join("\n- ")}${help}`,
-        );
-      }
-      const body = generatedUiQuestionText(check.spec);
+      const body =
+        written === null ? studioRepositoryQuestionText : generatedUiQuestionText(written.spec);
       if (!fitsInMail(body)) {
         return refuse(
           "limit_exceeded",
@@ -239,13 +282,13 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       }
       // A retry is answered as the first try was, whatever became of its pictures.
       const isRetry = (yield* store.getThreadQuestion(scope, call.callKey)) !== undefined;
-      let { spec } = check;
-      if (!isRetry) {
+      let spec = written?.spec;
+      if (written !== null && !isRetry) {
         // Everything is looked at before anything is taken in, or a refused question would
         // leave its pictures in the library.
-        const problems = yield* problemsOfImages(scope, spec, named.names);
+        const problems = yield* problemsOfImages(scope, written.spec, written.pictureNames);
         const found = new Map<string, Extract<FoundPicture, { readonly ok: true }>>();
-        for (const [placeholder, name] of named.names) {
+        for (const [placeholder, name] of written.pictureNames) {
           const picture = yield* deps.pictures.find(call, name);
           if (picture.ok) found.set(placeholder, picture);
           else problems.push(picture.message);
@@ -268,21 +311,22 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
           }
           pictures.set(placeholder, taken.picture);
         }
-        spec = withLibraryPictures(spec, pictures);
+        spec = withLibraryPictures(written.spec, pictures);
       }
       if (!call.canStillAct()) {
         return refuse("storage_error", tooLate);
       }
-      const pictures = picturesIn(spec);
+      const pictures = spec === undefined ? [] : picturesIn(spec);
       const chat = yield* store.getChat(scope, call.chatId);
       const passesAbove =
         pictures.length > 0 && !onlyPerson && (chat?.parentChatId ?? null) !== null;
       const asked = yield* store.askQuestion(scope, {
         id: call.callKey,
         fromRunId: runId,
-        onlyPerson: onlyPerson || pictures.length > 0,
+        // Linking a repository is the person's to do, so no thread above can answer for them.
+        onlyPerson: onlyPerson || isAboutRepository || pictures.length > 0,
         body,
-        payload: studioQuestionPayload(spec),
+        payload: spec === undefined ? studioRepositoryQuestionPayload : studioQuestionPayload(spec),
         pictures,
       });
       if (asked.kind !== "asked" && asked.kind !== "asked_before") {
@@ -439,6 +483,53 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       ),
     );
 
+  /** The repository the person chose, if their thread can still work in it: it may have gone since the window drew it. */
+  const readRepositoryReply = (
+    scope: StudioScope,
+    chat: StudioChat,
+    codebaseId: string,
+  ): Effect.Effect<ReadReply, StudioStoreError> =>
+    Effect.gen(function* () {
+      const { linked } = yield* readChatRepositories(store, scope, chat);
+      const codebase = linked.find((each) => each.codebaseId === codebaseId);
+      if (codebase === undefined) {
+        return {
+          ok: false,
+          message: "That repo is no longer linked to this project. Choose another one.",
+        };
+      }
+      const name = repositoryName(codebase);
+      const guard = deps.directories;
+      const git = codebase.isGitRepo ? yield* deps.gitBinary : null;
+      if (codebase.isGitRepo && git === null) {
+        return {
+          ok: false,
+          message: `Git isn't installed on this computer, so no thread can work in ${name}.`,
+        };
+      }
+      // As when a thread starts there, or its agent would be given one that is refused.
+      return yield* (
+        git === null
+          ? requireTrustedRoot(codebase, guard, scope)
+          : requireTrustedRepository({ git, codebase, guard, scope })
+      ).pipe(
+        Effect.as<ReadReply>({
+          ok: true,
+          body: name,
+          payload: { outcome: "repository", codebaseId },
+        }),
+        Effect.catch((error) =>
+          Effect.succeed<ReadReply>({
+            ok: false,
+            message:
+              error.code === "changed"
+                ? `${name} isn't where it was linked any more. Link it again, or choose another one.`
+                : `Zeke could not read ${name}. Try again, or choose another one.`,
+          }),
+        ),
+      );
+    });
+
   /** The person's answer, or Skip. The caller holds the scope lock; the store lets one answer in. */
   const answerAsPerson = (
     scope: StudioScope,
@@ -468,7 +559,10 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       if (chat.status !== "active") {
         return no("invalid_state", "This thread is settled. Reopen it to answer.");
       }
-      const read = readReply(found.question, reply);
+      const read =
+        reply.kind === "repository" && isStudioRepositoryQuestion(found.question)
+          ? yield* readRepositoryReply(scope, chat, reply.codebaseId)
+          : readReply(found.question, reply);
       if (!read.ok) {
         return no("invalid_request", read.message);
       }

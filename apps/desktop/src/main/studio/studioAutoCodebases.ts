@@ -163,7 +163,7 @@ const buildStorageGuidanceNote = (managed: ResolvedManagedRoot): string => {
   return [
     "<studio_codebase_storage>",
     `Place ${managedKinds} in their own dedicated subfolder in your working folder (for example ./<name>/).`,
-    `After your turn finishes, Studio automatically moves them to ${safeRoot} and registers them in Codebases so the file Library stays focused on deliverables.`,
+    `After your turn finishes, Studio automatically moves them to ${safeRoot} and registers them in Repos so the file Library stays focused on deliverables.`,
     "Keep documents, reports, and single throwaway helper scripts in your working folder.",
     "</studio_codebase_storage>",
   ].join("\n");
@@ -184,7 +184,7 @@ const buildThreadManagedCodebasesNote = (
   });
   return [
     "<thread_managed_codebases>",
-    "Codebases created or cloned in this thread (registered in Studio Codebases; continue working in these paths):",
+    "Repos created or cloned in this thread (registered in Studio's Repos; continue working in these paths):",
     ...lines,
     "</thread_managed_codebases>",
   ].join("\n");

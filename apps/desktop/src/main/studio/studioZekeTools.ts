@@ -7,6 +7,7 @@ import {
   zekeToolArgumentOptions,
   zekeCurrentThreadTool,
   zekeListProjectsTool,
+  zekeListRepositoriesTool,
   zekeListThreadsTool,
   zekeMaxToolArgumentsBytes,
   zekeMaxToolMessageLength,
@@ -28,6 +29,7 @@ import type { ZekeToolCaller, ZekeToolCallHandler } from "./runnerSupervisorType
 import type { StudioStoreError } from "./store/StudioStore.ts";
 import type { SendMessageArgs } from "./studioSendMessage.ts";
 import type { StudioQuestions } from "./studioQuestions.ts";
+import { makeListRepositories } from "./studioRepositories.ts";
 import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioThreadReading.ts";
 import type { StartThreadArgs } from "./studioStartThread.ts";
 import type { StopThreadArgs } from "./studioStopThreads.ts";
@@ -191,6 +193,7 @@ export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHand
     zeke_answer_question: answerWith(zekeAnswerQuestionTool, deps.questions.answerQuestion),
     zeke_pass_question_to_person: answerWith(zekePassQuestionTool, deps.questions.passQuestion),
     zeke_send_message: answerWith(zekeSendMessageTool, deps.sendMessage),
+    zeke_list_repositories: answerWith(zekeListRepositoriesTool, makeListRepositories(deps.store)),
     zeke_start_thread: answerWith(zekeStartThreadTool, deps.startThread),
     zeke_stop_thread: answerWith(zekeStopThreadTool, deps.stopThread),
   };

@@ -98,6 +98,9 @@ const answerText = (message: StudioThreadMessage): string => {
   if (answer.outcome === "skipped") {
     return "The person skipped this and gave no answer. Do not ask it again. Go on without it, and say what you assumed or could not do.";
   }
+  if (answer.outcome === "repository") {
+    return `The person chose this one. Pass its ID as \`repository\` to zeke_start_thread: ${JSON.stringify({ repository: answer.codebaseId, name: message.body })}`;
+  }
   return answer.outcome === "answered" ? JSON.stringify(answer.answers) : message.body;
 };
 

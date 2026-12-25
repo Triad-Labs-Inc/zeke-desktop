@@ -116,7 +116,7 @@ export const formatStudioStoreError = (
       error: "not_found",
       message:
         error.entity === "project_codebase"
-          ? "That folder is no longer attached to this project."
+          ? "That folder is no longer linked to this project."
           : `Studio ${error.entity} was not found.`,
     };
   }

@@ -10,9 +10,19 @@ import {
   within,
 } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
-import type { StudioChat, StudioMessage, StudioRun, StudioThreadMessage } from "@zeke/shared";
+import type {
+  StudioChat,
+  StudioMessage,
+  StudioProjectCodebase,
+  StudioRun,
+  StudioThreadMessage,
+} from "@zeke/shared";
 import { checkGeneratedUi, saveGeneratedUi } from "@zeke/shared/generatedUi";
-import type { StudioAnswerPayload, StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import {
+  type StudioAnswerPayload,
+  studioRepositoryQuestionPayload,
+  type StudioThreadQuestion,
+} from "@zeke/shared/studioQuestions";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
@@ -228,6 +238,7 @@ interface Scene {
   readonly page?: Partial<StudioChatPage>;
   readonly answer?: StudioZekeApi["answerStudioQuestion"];
   readonly openScope?: typeof scope;
+  readonly codebases?: ReadonlyArray<StudioProjectCodebase>;
   readonly readPicture?: StudioZekeApi["readStudioLibraryFilePreview"];
   /** Main can read nothing for the first snapshot. */
   readonly isUnreadable?: boolean;
@@ -278,6 +289,7 @@ const openWindow = async (scene: Scene = {}) => {
       hasInterruptedRun: false,
     })),
     questionsForPerson: forPerson.map(({ question }) => question),
+    codebases: scene.codebases ?? [],
   };
   const zeke = stubZeke({
     studioHandlers: {
@@ -522,6 +534,92 @@ describe("a press meant for one question", () => {
     setClockAhead(1200);
     await skip(second);
     expect(calls.map(({ questionId }) => questionId)).toEqual(["q1", "q2"]);
+  });
+});
+
+const pickSite = (inside: HTMLElement) =>
+  within(inside).getByRole("button", { name: "triad-site, main" });
+
+describe("Zeke's own question about a repo", () => {
+  const which = "Which repo is this for?";
+  const site: StudioProjectCodebase = {
+    codebaseId: "site",
+    projectId: null,
+    name: "triad-site",
+    rootPath: "/Users/ada/Code/triad-site",
+    isGitRepo: true,
+    defaultBranch: "main",
+    gitCommonDir: "/Users/ada/Code/triad-site/.git",
+    defaultMode: "worktree",
+    setupCommand: null,
+    setupApprovedAt: null,
+    trustedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const about = open("repo", { body: which, payload: studioRepositoryQuestionPayload });
+
+  it("is one card among the others: answered, it leaves the focus to the next", async () => {
+    const next = open("q2", { payload: { ui: name } });
+    const { user, calls, changed } = await openWindow({
+      questions: [about, next],
+      codebases: [site],
+    });
+    const one = await card(which);
+    expect(screen.getAllByText(which)).toHaveLength(1);
+    expect(within(one).getByText("Needs your answer")).toBeTruthy();
+    await user.click(pickSite(one));
+    expect(calls[0]).toMatchObject({
+      questionId: "repo",
+      reply: { kind: "repository", codebaseId: "site" },
+    });
+    expect(within(one).getByRole("status").textContent).toBe("Sending your answer…");
+    // No second answer while the first is on its way.
+    await user.click(pickSite(one));
+    expect(calls).toHaveLength(1);
+    changed(answered(about, "triad-site", { outcome: "repository", codebaseId: "site" }));
+    expect(one.textContent).toBe(`You answered · ${which}triad-site`);
+    expect(document.activeElement).toBe(await card("Who signs it off?"));
+  });
+
+  it("keeps why it failed while another thread is open, and takes the answer again", async () => {
+    const sending = Promise.withResolvers<void>();
+    const { user, calls } = await openWindow({
+      questions: [about],
+      codebases: [site],
+      answer: async () => {
+        await sending.promise;
+        return { ok: false, error: "invalid_request", message: "That repo is gone." };
+      },
+    });
+    const { actions } = studioStore.getState();
+    await user.click(pickSite(await card(which)));
+    await act(() => actions.selectChat("other"));
+    await act(() => actions.selectChat("main"));
+    const again = await card(which);
+    expect(within(again).getByRole("status").textContent).toBe("Sending your answer…");
+    expect(pickSite(again).getAttribute("aria-disabled")).toBe("true");
+    await act(() => actions.selectChat("other"));
+    await act(async () => sending.resolve());
+    await act(() => actions.selectChat("main"));
+    const back = await card(which);
+    expect(within(back).getByRole("alert").textContent).toBe("That repo is gone.");
+    await user.click(pickSite(back));
+    expect(calls).toHaveLength(2);
+  });
+
+  it("is said once, says how it closed, and keeps the focus where it was", async () => {
+    const { changed } = await openWindow({ codebases: [site] });
+    await screen.findByText("Reply");
+    act(() => box().focus());
+    changed(about);
+    const one = await card(which);
+    expect(voice()).toBe(`Needs your answer: ${which}`);
+    act(() => pickSite(one).focus());
+    const { question } = about;
+    changed({ question: { ...question, state: "cancelled" }, answer: null, closedBy: "went_on" });
+    expect(one.textContent).toBe(`Closed when you went on without answering · ${which}`);
+    expect(document.activeElement).toBe(one);
   });
 });
 

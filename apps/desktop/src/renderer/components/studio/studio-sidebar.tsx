@@ -560,7 +560,7 @@ export function StudioSidebar({
                   )}
                   {codebases.length > 0
                     ? viewRow(
-                        "Codebases",
+                        "Repos",
                         <FolderGit2Icon aria-hidden="true" />,
                         activeView === "codebases",
                         codebases.length,
