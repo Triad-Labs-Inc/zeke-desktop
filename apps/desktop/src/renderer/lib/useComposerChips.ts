@@ -137,11 +137,14 @@ export function useComposerChips(input: ComposerChipsInput): ComposerChipsContro
     event.clipboardData.setData("text/plain", value.slice(selectionStart, selectionEnd));
     event.clipboardData.setData(mentionsClipboardType, data);
     if (mode === "cut") {
-      edits.apply({
-        text: value.slice(0, selectionStart) + value.slice(selectionEnd),
-        selectionStart,
-        selectionEnd: selectionStart,
-      });
+      edits.apply(
+        {
+          text: value.slice(0, selectionStart) + value.slice(selectionEnd),
+          selectionStart,
+          selectionEnd: selectionStart,
+        },
+        { start: selectionStart, end: selectionEnd },
+      );
     }
   };
 
@@ -165,7 +168,7 @@ export function useComposerChips(input: ComposerChipsInput): ComposerChipsContro
     }
     event.preventDefault();
     const next = insertText(current, plain);
-    if (!edits.apply(next)) {
+    if (!edits.apply(next, { start: current.selectionStart, end: current.selectionEnd })) {
       return;
     }
     const { pickAt = withPickAt } = input;

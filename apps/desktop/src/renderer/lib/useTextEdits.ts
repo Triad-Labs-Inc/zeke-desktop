@@ -12,8 +12,14 @@ export interface TextEdits {
    * returned) in the text area, as one step of the browser's undo where
    * the browser allows it. Says whether it did: nothing is applied to a
    * read-only box or during an input method's composition.
+   *
+   * `replaced` is the stretch of the text now that a paste or a cut takes the place of. Without
+   * it the texts alone say what changed, and of a name written twice that can be the other one.
    */
-  readonly apply: (next: TextSelection) => boolean;
+  readonly apply: (
+    next: TextSelection,
+    replaced?: { readonly start: number; readonly end: number },
+  ) => boolean;
 }
 
 /**
@@ -35,7 +41,8 @@ export interface TextEdits {
  */
 export function useTextEdits(
   textarea: RefObject<HTMLTextAreaElement | null>,
-  setText: (text: string) => void,
+  /** `caret` is where the change ends in `text`. */
+  setText: (text: string, caret: number) => void,
   isComposing: () => boolean,
 ): TextEdits {
   const [selection, setSelection] = useState({ start: 0, end: 0 });
@@ -101,14 +108,23 @@ export function useTextEdits(
     };
   };
 
-  const apply = (next: TextSelection) => {
+  const apply: TextEdits["apply"] = (next, replaced) => {
     const element = textarea.current;
     // During an input method's composition the text area's text is the
     // input method's: an edit then would mix with what it confirms.
     if (element === null || element.readOnly || isComposing()) {
       return false;
     }
-    const { start, end, inserted } = replacementOf(element.value, next.text);
+    const { start, end, inserted } =
+      replaced === undefined
+        ? replacementOf(element.value, next.text)
+        : {
+            ...replaced,
+            inserted: next.text.slice(
+              replaced.start,
+              next.text.length - (element.value.length - replaced.end),
+            ),
+          };
     element.focus();
     if (start !== end || inserted !== "") {
       element.setSelectionRange(start, end);
@@ -119,7 +135,7 @@ export function useTextEdits(
           ? document.execCommand("delete")
           : document.execCommand("insertText", false, inserted));
       if (!done || element.value !== next.text) {
-        setText(next.text);
+        setText(next.text, start + inserted.length);
       }
     }
     element.setSelectionRange(next.selectionStart, next.selectionEnd);

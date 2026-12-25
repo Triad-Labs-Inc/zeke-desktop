@@ -8,6 +8,7 @@ import { studioMentionText } from "@zeke/shared/studioMentions";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
+import { mentionsClipboardType } from "../src/renderer/lib/mentionChips.ts";
 import {
   offeredStudioMentions,
   studioMentionChoicesOf,
@@ -32,6 +33,7 @@ afterEach(() => {
   resetStudioStartedThreadsForTests();
   resetStudioThreadOpenForTests();
   window.localStorage.clear();
+  Reflect.deleteProperty(document, "execCommand");
   vi.unstubAllGlobals();
 });
 
@@ -242,6 +244,31 @@ const options = async () =>
 const offeredTitles = () =>
   screen.queryAllByRole("option").map((option) => option.querySelector("bdi")?.textContent);
 const chips = () => [...document.querySelectorAll("[data-chip]")].map((chip) => chip.textContent);
+/** A draft that comes from elsewhere. */
+const write = (text: string) =>
+  act(() => studioStore.setState({ draftsByChat: { [plan.chatId]: text } }));
+const clipboard = () => {
+  const held = new Map<string, string>();
+  return {
+    get types() {
+      return [...held.keys()];
+    },
+    getData: (kind: string) => held.get(kind) ?? "",
+    setData: (kind: string, data: string) => void held.set(kind, data),
+  };
+};
+/** `document.execCommand`, which jsdom has not: the text goes in the selection, the caret after it. */
+const editAsBrowser = (command: string, _: boolean, inserted = ""): boolean => {
+  const { value, selectionStart: start, selectionEnd: end } = box();
+  const written = command === "delete" ? "" : inserted;
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+    box(),
+    value.slice(0, start) + written + value.slice(end),
+  );
+  box().setSelectionRange(start + written.length, start + written.length);
+  box().dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  return true;
+};
 const draft = () => studioStore.getState().draftsByChat[plan.chatId] ?? "";
 
 describe("@ in Studio's message box", () => {
@@ -296,18 +323,8 @@ describe("@ in Studio's message box", () => {
 
   it("pastes a chip with its thread beside the same words and another thread's", async () => {
     await open();
-    await type("@pricing");
-    await waitFor(async () => expect(await options()).toHaveLength(3));
-    await press("Enter");
-    // Copied while it is there alone, and taken away again.
-    const copied = new Map<string, string>();
-    const clipboardData = {
-      get types() {
-        return [...copied.keys()];
-      },
-      getData: (kind: string) => copied.get(kind) ?? "",
-      setData: (kind: string, data: string) => void copied.set(kind, data),
-    };
+    write(`${mention(otherPricing)} `);
+    const clipboardData = clipboard();
     box().setSelectionRange(0, "@Pricing ideas".length);
     fireEvent.copy(box(), { clipboardData });
     await userEvent.setup().clear(box());
@@ -323,6 +340,40 @@ describe("@ in Studio's message box", () => {
     expect(draft()).toBe(`${mention(otherPricing)}${saved}`);
     expect(chips()).toHaveLength(2);
   });
+
+  it.each(["with the browser's own edits", "without them"])(
+    "pastes and cuts the one of two links by one name that was meant, %s",
+    async (way) => {
+      const [first, second] = [mention(pricing), mention(otherPricing)];
+      const site = studioMentionText({ kind: "project", id: website.projectId }, website.name);
+      await open();
+      write(`${first} ${site}`);
+      if (way !== "without them") {
+        Object.defineProperty(document, "execCommand", {
+          configurable: true,
+          value: editAsBrowser,
+        });
+      }
+      const words = "@Pricing ideas ";
+      const clipboardData = clipboard();
+      clipboardData.setData("text/plain", words);
+      clipboardData.setData(
+        mentionsClipboardType,
+        JSON.stringify({
+          text: words,
+          chips: [{ start: 0, end: words.length - 1, userId: `thread_${otherPricing.chatId}` }],
+        }),
+      );
+      act(() => box().focus());
+      box().setSelectionRange(0, 0);
+      act(() => void fireEvent.paste(box(), { clipboardData }));
+      expect(draft()).toBe(`${second} ${first} ${site}`);
+
+      box().setSelectionRange(0, words.length);
+      act(() => void fireEvent.cut(box(), { clipboardData: clipboard() }));
+      expect(draft()).toBe(`${first} ${site}`);
+    },
+  );
 
   it("takes Enter only for what is typed by then", async () => {
     await open();

@@ -195,19 +195,20 @@ export function useStudioMentions({
     keep({ draft: next, text: nextText });
     setDraft(next);
   };
-  const changeText = (next: string) => {
+  const change = (next: string, caret?: number) => {
     const { text: before, picked: pickedBefore } = boxNow.current;
     const picks = history.picksFor(before, next, () =>
       studioPicksAfterChange(
         before,
         next,
         pickedBefore,
-        textarea.current?.value === next ? textarea.current.selectionEnd : undefined,
+        caret ?? (textarea.current?.value === next ? textarea.current.selectionEnd : undefined),
       ),
     );
     save(next, pickedStillIn(next, picks));
   };
-  const edits = useTextEdits(textarea, changeText, isComposing);
+  const changeText = (next: string) => change(next);
+  const edits = useTextEdits(textarea, change, isComposing);
 
   const chips = useMemo(() => studioBoxChips(text, picked), [text, picked]);
   const controls = useComposerChips({
