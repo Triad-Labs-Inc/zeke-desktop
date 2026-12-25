@@ -138,20 +138,20 @@ describe("Project Home: codebases and folders", () => {
     await mountStudio();
     act(() => studioStore.getState().actions.openProjectHome(board.projectId));
     expect(await screen.findByRole("button", { name: "Add folder" })).toBeTruthy();
-    expect(screen.queryByRole("region", { name: "Codebases and folders" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Linked repos" })).toBeNull();
     expect(screen.queryByText(/Git/)).toBeNull();
     expect(screen.queryByText(/worktree/i)).toBeNull();
   });
 
-  it("lists attached codebases and starts a thread bound to one", async () => {
+  it("lists linked repos and starts a thread bound to one", async () => {
     const { zeke, user } = await mountStudio();
     act(() => studioStore.getState().actions.openProjectHome(payments.projectId));
-    const section = await screen.findByRole("region", { name: "Codebases and folders" });
+    const section = await screen.findByRole("region", { name: "Linked repos" });
     expect(within(section).getByText("zeke-desktop")).toBeTruthy();
     expect(within(section).getByText("Git · main")).toBeTruthy();
     expect(within(section).getByText("Setup approved")).toBeTruthy();
     expect(within(section).getByText(repo.rootPath)).toBeTruthy();
-    expect(within(section).getByRole("button", { name: "Add codebase" })).toBeTruthy();
+    expect(within(section).getByRole("button", { name: "Link repo" })).toBeTruthy();
 
     await user.click(within(section).getByRole("button", { name: "New thread in zeke-desktop" }));
     const state = studioStore.getState();
@@ -172,7 +172,7 @@ describe("Project Home: codebases and folders", () => {
     );
   });
 
-  it("keeps the drawer when a project's first folder is attached but Always isn't saved", async () => {
+  it("keeps the drawer when a project's first repo is linked but Always isn't saved", async () => {
     const { zeke, user } = await mountStudio(snapshotWith({ codebases: [] }), {
       pickStudioCodebaseFolder: () =>
         Promise.resolve({
@@ -197,12 +197,12 @@ describe("Project Home: codebases and folders", () => {
     });
     act(() => studioStore.getState().actions.openProjectHome(payments.projectId));
     await user.click(await screen.findByRole("button", { name: "Add folder" }));
-    const drawer = await screen.findByRole("dialog", { name: "Attach codebase" });
+    const drawer = await screen.findByRole("dialog", { name: `Link ${repo.name}` });
     await user.click(
       await within(drawer).findByRole("checkbox", { name: "Always do this for repos I link" }),
     );
-    await user.click(within(drawer).getByRole("button", { name: "Trust & attach" }));
-    expect(await within(drawer).findByText(/is attached, but Zeke couldn't save/)).toBeTruthy();
+    await user.click(within(drawer).getByRole("button", { name: "Trust and link" }));
+    expect(await within(drawer).findByText(/is linked, but Zeke couldn't save/)).toBeTruthy();
     // The page behind it lists the folder by now.
     expect(studioStore.getState().codebases).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Try again" }));
@@ -211,7 +211,7 @@ describe("Project Home: codebases and folders", () => {
     ).toHaveLength(1);
   });
 
-  it("picks a folder, shows what Git found, and attaches it after Trust & attach", async () => {
+  it("picks a folder, shows what Git found, and links it after Trust and link", async () => {
     const { zeke, user } = await mountStudio(snapshotWith({ codebases: [] }), {
       pickStudioCodebaseFolder: () =>
         Promise.resolve({
@@ -228,7 +228,7 @@ describe("Project Home: codebases and folders", () => {
     act(() => studioStore.getState().actions.openProjectHome(payments.projectId));
     await user.click(await screen.findByRole("button", { name: "Add folder" }));
 
-    const drawer = await screen.findByRole("dialog", { name: "Attach codebase" });
+    const drawer = await screen.findByRole("dialog", { name: "Link checkout-api" });
     const folderBox = within(drawer).getByRole("region", { name: "Folder on this computer" });
     expect(within(folderBox).getByText("checkout-api")).toBeTruthy();
     expect(within(drawer).getByText(/Git repository detected/).textContent).toContain(
@@ -246,7 +246,7 @@ describe("Project Home: codebases and folders", () => {
       within(drawer).getByRole("textbox", { name: "Setup command" }),
       "pnpm install --frozen-lockfile",
     );
-    await user.click(within(drawer).getByRole("button", { name: "Trust & attach" }));
+    await user.click(within(drawer).getByRole("button", { name: "Trust and link" }));
 
     await waitFor(() =>
       expect(
@@ -260,9 +260,9 @@ describe("Project Home: codebases and folders", () => {
       }),
     );
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Attach codebase" })).toBeNull(),
+      expect(screen.queryByRole("dialog", { name: "Link checkout-api" })).toBeNull(),
     );
-    const section = await screen.findByRole("region", { name: "Codebases and folders" });
+    const section = await screen.findByRole("region", { name: "Linked repos" });
     expect(within(section).getByText("checkout-api")).toBeTruthy();
   });
 
@@ -283,31 +283,31 @@ describe("Project Home: codebases and folders", () => {
         Promise.resolve({
           ok: false,
           error: "invalid_request",
-          message: "That folder is already attached to this project.",
+          message: "That folder is already linked to this project.",
         }),
     });
     act(() => studioStore.getState().actions.openProjectHome(payments.projectId));
     await user.click(await screen.findByRole("button", { name: "Add folder" }));
-    const drawer = await screen.findByRole("dialog", { name: "Attach codebase" });
+    const drawer = await screen.findByRole("dialog", { name: "Link notes" });
     // A plain folder has no worktrees or setup command.
     expect(within(drawer).queryByText(/Each new thread works/)).toBeNull();
     expect(within(drawer).queryByRole("textbox", { name: "Setup command" })).toBeNull();
-    await user.click(within(drawer).getByRole("button", { name: "Trust & attach" }));
+    await user.click(within(drawer).getByRole("button", { name: "Trust and link" }));
     expect((await within(drawer).findByRole("alert")).textContent).toBe(
-      "That folder is already attached to this project.",
+      "That folder is already linked to this project.",
     );
   });
 
-  it("configures and detaches an attached codebase", async () => {
+  it("configures and unlinks a linked repo", async () => {
     const { zeke, user } = await mountStudio();
     act(() => studioStore.getState().actions.openProjectHome(payments.projectId));
-    const section = await screen.findByRole("region", { name: "Codebases and folders" });
+    const section = await screen.findByRole("region", { name: "Linked repos" });
     await user.click(within(section).getByRole("button", { name: "Configure" }));
     const drawer = await screen.findByRole("dialog", { name: "zeke-desktop" });
     expect(
       within(drawer).getByRole<HTMLInputElement>("textbox", { name: "Setup command" }).value,
     ).toBe("pnpm install --frozen-lockfile");
-    await user.click(within(drawer).getByRole("button", { name: "Detach" }));
+    await user.click(within(drawer).getByRole("button", { name: "Unlink" }));
     await waitFor(() =>
       expect(
         zeke.studioCalls.find((c) => c.name === "detachStudioProjectCodebase")?.args[0],
@@ -325,12 +325,12 @@ describe("Composer: codebase selector", () => {
     await mountStudio();
     act(() => studioStore.getState().actions.startNewChat(null));
     await screen.findByRole("textbox", { name: "Message Studio" });
-    expect(screen.queryByRole("button", { name: /^Thread codebase/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Thread repo/ })).toBeNull();
 
     await act(async () => {
       await studioStore.getState().actions.selectChat(memoThread.chatId);
     });
-    expect(screen.queryByRole("button", { name: /^Thread codebase/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Thread repo/ })).toBeNull();
     // Under the message box, only where the thread belongs and who sees it.
     expect(footerText()).toBe(`${board.name}Private to you`);
   });
@@ -359,7 +359,7 @@ describe("Composer: codebase selector", () => {
     });
     expect(studioStore.getState().chatErrors["chat-elsewhere"]).toBe("Could not open this thread.");
     expect(footerText()).toBe("Private to you");
-    expect(screen.queryByRole("button", { name: /^Thread codebase/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Thread repo/ })).toBeNull();
     expect(zeke.studioCalls.map((call) => call.name)).not.toContain("setStudioChatExecutionTarget");
   });
 
@@ -373,19 +373,19 @@ describe("Composer: codebase selector", () => {
     expect(footerText()).toBe("Private to you");
   });
 
-  it("shows the thread's codebase and mode, and switches to No repo", async () => {
+  it("shows the thread's repo and mode, and switches to No repo", async () => {
     const { zeke, user } = await mountStudio();
     await act(async () => {
       await studioStore.getState().actions.selectChat(fixThread.chatId);
     });
-    const pill = await screen.findByRole("button", { name: "Thread codebase: zeke-desktop" });
+    const pill = await screen.findByRole("button", { name: "Thread repo: zeke-desktop" });
     expect(screen.getByText("Thread works in:").parentElement?.textContent).toBe(
       "Thread works in: Own copy",
     );
     expect(screen.queryByRole("button", { name: /^Thread works in/ })).toBeNull();
 
     await user.click(pill);
-    const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
+    const popover = await screen.findByRole("dialog", { name: /^Thread repo/ });
     expect(within(popover).getByText("Git · Own copy")).toBeTruthy();
     expect(within(popover).getByText("Docs, Slides & Sheets · reads project repos")).toBeTruthy();
     await user.click(within(popover).getByRole("button", { name: /^No repo/ }));
@@ -399,7 +399,7 @@ describe("Composer: codebase selector", () => {
         executionMode: "project_only",
       }),
     );
-    expect(await screen.findByRole("button", { name: "Thread codebase: No repo" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Thread repo: No repo" })).toBeTruthy();
     expect(screen.queryByText("Thread works in:")).toBeNull();
   });
 
@@ -413,11 +413,11 @@ describe("Composer: codebase selector", () => {
     await act(async () => {
       await studioStore.getState().actions.selectChat(bound.chatId);
     });
-    const pill = await screen.findByRole("button", { name: "Thread codebase: zeke-desktop" });
+    const pill = await screen.findByRole("button", { name: "Thread repo: zeke-desktop" });
     act(() => pill.focus());
     expect(await screen.findByText(studioWorktreeBoundMessage)).toBeTruthy();
     await user.click(pill);
-    expect(screen.queryByRole("dialog", { name: /^Thread codebase/ })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: /^Thread repo/ })).toBeNull();
     expect(screen.getByTitle("feat/fix-sidebar-scroll-jump").textContent).toBe(
       "feat/fix-sidebar-scroll-jump",
     );
@@ -437,8 +437,8 @@ describe("Composer: codebase selector", () => {
     expect((await screen.findByText("Thread works in:")).parentElement?.textContent).toBe(
       "Thread works in: Main folder",
     );
-    await user.click(screen.getByRole("button", { name: "Thread codebase: zeke-desktop" }));
-    const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
+    await user.click(screen.getByRole("button", { name: "Thread repo: zeke-desktop" }));
+    const popover = await screen.findByRole("dialog", { name: /^Thread repo/ });
     await user.click(within(popover).getByRole("button", { name: /zeke-desktop/ }));
     expect(zeke.studioCalls.some((c) => c.name === "setStudioChatExecutionTarget")).toBe(false);
   });
@@ -521,7 +521,7 @@ describe("Sidebar: repo counts and thread captions", () => {
 describe("Codebases view, conditional sidebar tab, safe removal, and Settings › Studio", () => {
   it("hides the Codebases sidebar tab when there are no codebases", async () => {
     await mountStudio(snapshotWith({ codebases: [] }));
-    expect(screen.queryByRole("button", { name: /^Codebases/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Repos/ })).toBeNull();
   });
 
   it("shows Personal + Managed codebases in Codebases view with safe Remove to Trash confirmation", async () => {
@@ -555,10 +555,10 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings �
       }),
     });
 
-    const codebasesNav = await screen.findByRole("button", { name: /Codebases.*2/ });
+    const codebasesNav = await screen.findByRole("button", { name: /Repos.*2/ });
     await user.click(codebasesNav);
 
-    const personalSection = await screen.findByRole("region", { name: "Personal codebases" });
+    const personalSection = await screen.findByRole("region", { name: "Personal repos" });
     expect(within(personalSection).getByText("freefall")).toBeTruthy();
     expect(within(personalSection).getByText("Cloned by Studio")).toBeTruthy();
 
@@ -623,10 +623,8 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings �
     expect(screen.getByText("Default permissions")).toBeTruthy();
 
     // New Codebases & storage card renders below with disk usage and toggles.
-    const storageSection = screen.getByRole("region", { name: "Codebases and storage" });
-    expect(
-      await within(storageSection).findByText(/2 managed codebases · 5(?:\.0)? MB/),
-    ).toBeTruthy();
+    const storageSection = screen.getByRole("region", { name: "Repos and storage" });
+    expect(await within(storageSection).findByText(/2 managed repos · 5(?:\.0)? MB/)).toBeTruthy();
 
     await user.click(within(storageSection).getByRole("button", { name: "Choose folder…" }));
     await waitFor(() =>
@@ -682,10 +680,10 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings �
       }),
     );
 
-    const pickerTrigger = await screen.findByRole("button", { name: "Thread codebase: freefall" });
+    const pickerTrigger = await screen.findByRole("button", { name: "Thread repo: freefall" });
     await user.click(pickerTrigger);
-    const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
-    expect(within(popover).getByText("Thread codebase · Personal")).toBeTruthy();
+    const popover = await screen.findByRole("dialog", { name: /^Thread repo/ });
+    expect(within(popover).getByText("Thread repo · Personal")).toBeTruthy();
     expect(within(popover).getByRole("button", { name: /^No repo/ })).toBeTruthy();
     await user.click(pickerTrigger);
 
@@ -721,7 +719,7 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings �
     await studioStore.getState().actions.loadSnapshot();
 
     render(<StudioSettings />);
-    const storageSection = screen.getByRole("region", { name: "Codebases and storage" });
+    const storageSection = screen.getByRole("region", { name: "Repos and storage" });
     expect(await within(storageSection).findByText("Could not calculate storage")).toBeTruthy();
   });
 
@@ -756,8 +754,8 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings �
       }),
     });
 
-    await user.click(await screen.findByRole("button", { name: /Codebases/ }));
-    const personalSection = await screen.findByRole("region", { name: "Personal codebases" });
+    await user.click(await screen.findByRole("button", { name: /Repos/ }));
+    const personalSection = await screen.findByRole("region", { name: "Personal repos" });
     await user.click(within(personalSection).getByRole("button", { name: "Actions for freefall" }));
     await user.click(await screen.findByRole("menuitem", { name: "Remove…" }));
 

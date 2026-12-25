@@ -179,6 +179,12 @@ export const zekeAskUserTool = defineZekeTool({
     other: Schema.optionalKey(
       Schema.Boolean.annotate({ description: 'false takes away "Something else".' }),
     ),
+    about: Schema.optionalKey(
+      Schema.Literal("repository").annotate({
+        description:
+          "Instead of `question`: Zeke's own question for which repository work belongs in. The person can pick a linked one, link another, or create one. Only for zeke_start_thread, and only when it is truly unclear.",
+      }),
+    ),
     layout: Schema.optionalKey(
       Schema.Struct({
         root: Schema.String,
@@ -266,6 +272,13 @@ const text = (maxLength: number, description: string) =>
     description,
   });
 
+export const zekeListRepositoriesTool = defineZekeTool({
+  name: "zeke_list_repositories",
+  description:
+    "List the repositories and folders the person linked to this thread's project, to choose one for zeke_start_thread: ID, name, folder, whether it is a Git repository, and default branch. `elsewhere` names those linked only to the person's other projects: no thread here can work in one until the person links it. Being listed gives you no access to any of them.",
+  args: noArguments,
+});
+
 export const zekeStartThreadTool = defineZekeTool({
   name: "zeke_start_thread",
   description:
@@ -285,7 +298,7 @@ export const zekeStartThreadTool = defineZekeTool({
     repository: Schema.optionalKey(
       text(
         200,
-        'Leave it out to work in the repository this thread works in. "none" gives the thread an empty folder of its own and no repository.',
+        'Which repository it works in, by an ID or name from zeke_list_repositories. Leave it out to work in the one this thread works in; if this thread has none, coding work needs one named. In another repository it starts from the latest default branch, not from your work. Pick the one the request or the project makes clear; when it is truly unclear, ask with zeke_ask_user and `about: "repository"` first, never guess. "none" gives the thread an empty folder of its own and no repository.',
       ),
     ),
     provider: Schema.optionalKey(
@@ -330,6 +343,7 @@ export const zekeTools = [
   zekeAnswerQuestionTool,
   zekePassQuestionTool,
   zekeSendMessageTool,
+  zekeListRepositoriesTool,
   zekeStartThreadTool,
   zekeStopThreadTool,
 ] as const;

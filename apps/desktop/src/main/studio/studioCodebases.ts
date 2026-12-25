@@ -139,7 +139,7 @@ export const canonicalizeCodebaseFolder = (
   ) {
     throw new StudioCodebaseError({
       code: "containment",
-      message: "Zeke's own folders can't be attached. Choose a project folder.",
+      message: "Zeke's own folders can't be linked. Choose a project folder.",
     });
   }
   return canonical;
@@ -425,11 +425,11 @@ export type StudioExecutionDirectory =
 const movedCodebase = (codebase: StudioProjectCodebase) =>
   new StudioCodebaseError({
     code: "changed",
-    message: `${codebase.name} moved since it was attached. Attach it again to keep working in it.`,
+    message: `${codebase.name} moved since it was linked. Link it again to keep working in it.`,
   });
 
 /** The codebase's folder, refused unless it is still exactly where it was trusted. */
-const requireTrustedRoot = (
+export const requireTrustedRoot = (
   codebase: StudioProjectCodebase,
   guard: StudioCodebaseRootGuard,
   scope: StudioScope | undefined,
@@ -446,7 +446,7 @@ const requireTrustedRoot = (
     catch: () =>
       new StudioCodebaseError({
         code: "changed",
-        message: `${codebase.name} could not be found where it was attached. Attach it again to keep working in it.`,
+        message: `${codebase.name} could not be found where it was linked. Link it again to keep working in it.`,
       }),
   }).pipe(
     Effect.flatMap((root) =>
@@ -507,7 +507,7 @@ export const resolveExecutionDirectory = (args: {
       return yield* new StudioCodebaseError({
         code: "changed",
         message:
-          "This thread's folder is no longer attached to its project. Choose another folder or No repo.",
+          "This thread's folder is no longer linked to its project. Choose another folder or No repo.",
       });
     }
     if (chat.executionMode === "worktree") {
@@ -542,7 +542,7 @@ export const codebaseRunNote = (managedWorkDir: string): string =>
 
 /** Plain words for the store's refusals about codebases and execution targets. */
 const codebaseRefusalMessages: Readonly<Record<string, string>> = {
-  already_attached: "That folder is already attached to this project.",
+  already_attached: "That folder is already linked to this project.",
   codebase_not_in_chat_project: "That folder belongs to another project.",
   codebase_required: "Choose a folder for this thread, or No repo.",
   mode_not_allowed_for_codebase: "That folder can't be used that way.",
@@ -912,7 +912,29 @@ export const makeStudioCodebaseService = (deps: {
             };
           }
         }
-        const picked = yield* directories.pickFolder.pipe(
+        const linkedCodebaseId = request?.linkedCodebaseId;
+        const linked =
+          linkedCodebaseId === undefined
+            ? undefined
+            : yield* withActiveScope(request?.expectedScope ?? preScope ?? undefined, (scope) =>
+                answerOf<StudioProjectCodebase | undefined>(scope)(
+                  store.getCodebase(scope, linkedCodebaseId),
+                ),
+              );
+        if (linked?.ok === false) {
+          return linked;
+        }
+        // A folder Zeke manages is moved between projects, never linked to a second one.
+        if (
+          linked !== undefined &&
+          (linked.data === undefined || isManagedStudioCodebaseOrigin(linked.data.origin))
+        ) {
+          return { ok: false as const, error: "not_found" as const, message: "Repo not found." };
+        }
+        const known = linked?.data;
+        const picked = yield* (
+          known === undefined ? directories.pickFolder : Effect.succeed(known.rootPath)
+        ).pipe(
           Effect.map((folder) => ({ ok: true as const, folder })),
           Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
         );
@@ -935,6 +957,13 @@ export const makeStudioCodebaseService = (deps: {
         );
         if (!inspected.ok || inspected.data === null) {
           return inspected;
+        }
+        if (
+          known !== undefined &&
+          (inspected.data.rootPath !== known.rootPath ||
+            inspected.data.gitCommonDir !== known.gitCommonDir)
+        ) {
+          return codebaseErrorAnswer(movedCodebase(known));
         }
         const targetGuard = request?.expectedScope ?? preScope ?? undefined;
         const verified = yield* withActiveScope(targetGuard, (scope) => {
@@ -995,7 +1024,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "invalid_request" as const,
-                message: "That folder changed while attaching. Pick it again.",
+                message: "That folder changed while linking. Pick it again.",
               };
             }
             if (!consumePickedFolder(scope, folder.rootPath)) {
@@ -1018,7 +1047,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "invalid_request" as const,
-                message: `This folder overlaps with "${overlapping.name}" in this project. Attach separate folders rather than nested ones.`,
+                message: `This folder overlaps with "${overlapping.name}" in this project. Link separate folders rather than nested ones.`,
               };
             }
             const setupCommand = folder.isGitRepo ? (request.setupCommand ?? null) : null;
@@ -1085,7 +1114,7 @@ export const makeStudioCodebaseService = (deps: {
             return {
               ok: false as const,
               error: "not_found" as const,
-              message: "Codebase not found.",
+              message: "Repo not found.",
             };
           }
           if (existing.projectId !== request.projectId) {
@@ -1126,7 +1155,7 @@ export const makeStudioCodebaseService = (deps: {
             return {
               ok: false as const,
               error: "invalid_state" as const,
-              message: "A thread is working in this codebase. Stop it before moving it.",
+              message: "A thread is working in this repo. Stop it before moving it.",
             };
           }
           const moved = yield* answerOf<MoveCodebaseToProjectResult>(scope)(
@@ -1165,7 +1194,7 @@ export const makeStudioCodebaseService = (deps: {
             return {
               ok: false as const,
               error: "invalid_state" as const,
-              message: "A thread is working in this folder. Stop it, then detach.",
+              message: "A thread is working in this folder. Stop it, then unlink it.",
             };
           }
           const detached = yield* answerOf<DetachCodebaseResult>(scope)(
@@ -1205,7 +1234,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "not_found" as const,
-                message: "Codebase not found.",
+                message: "Repo not found.",
               };
             }
             const chats = yield* store
@@ -1312,15 +1341,14 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "not_found" as const,
-                message: "Codebase not found.",
+                message: "Repo not found.",
               };
             }
             if (!isManagedStudioCodebaseOrigin(codebase.origin)) {
               return {
                 ok: false as const,
                 error: "invalid_request" as const,
-                message:
-                  "Folders you attached stay on your computer. Use Detach instead of Remove.",
+                message: "Folders you linked stay on your computer. Use Unlink instead of Remove.",
               };
             }
             return { ok: true as const, data: codebase };
@@ -1368,15 +1396,14 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "not_found" as const,
-                message: "Codebase not found.",
+                message: "Repo not found.",
               };
             }
             if (!isManagedStudioCodebaseOrigin(codebase.origin)) {
               return {
                 ok: false as const,
                 error: "invalid_request" as const,
-                message:
-                  "Folders you attached stay on your computer. Use Detach instead of Remove.",
+                message: "Folders you linked stay on your computer. Use Unlink instead of Remove.",
               };
             }
             if (
@@ -1386,7 +1413,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "invalid_state" as const,
-                message: "This codebase changed while removing it. Try again.",
+                message: "This repo changed while removing it. Try again.",
               };
             }
             const chatsAnswer = yield* answerOf<ReadonlyArray<StudioChat>>(scope)(
@@ -1404,7 +1431,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "invalid_state" as const,
-                message: "A thread is working in this codebase. Stop it, then remove.",
+                message: "A thread is working in this repo. Stop it, then remove.",
               };
             }
             // Check overlap against EVERY codebase in the scope (including archived projects)
@@ -1515,7 +1542,7 @@ export const makeStudioCodebaseService = (deps: {
             return {
               ok: false as const,
               error: "not_found" as const,
-              message: "Codebase not found.",
+              message: "Repo not found.",
             };
           }
           if (lstatOrNull(codebase.rootPath) === null) {
@@ -1548,7 +1575,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "not_found" as const,
-                message: "Codebase not found.",
+                message: "Repo not found.",
               };
             }
             return { ok: true as const, data: { scope, codebase } };
@@ -1638,7 +1665,7 @@ export const makeStudioCodebaseService = (deps: {
               return answer;
             }
             return answer.data === undefined || !answer.data.isGitRepo
-              ? { ok: false as const, error: "not_found" as const, message: "Codebase not found." }
+              ? { ok: false as const, error: "not_found" as const, message: "Repo not found." }
               : {
                   ok: true as const,
                   data: {

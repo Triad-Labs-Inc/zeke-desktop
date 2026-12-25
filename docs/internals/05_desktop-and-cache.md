@@ -308,6 +308,11 @@
   there or moved it, and neither does a worktree that a failed setup left behind.
   Otherwise the sub-thread's agent is told the command and runs it within its own access. `git worktree add` runs hooks too, also committed ones
   (`core.hooksPath`), so they are off for a sub-thread below Full access.
+- **Only the person links a repo to a project**
+  ([studioRepositories.ts](../../apps/desktop/src/main/studio/studioRepositories.ts)): an agent picks
+  among those linked, hears only the names of others, and asks for "Which repo is this for?" when it
+  can't tell. The words and choices are Zeke's, never an agent's, and linking or creating a repo
+  starts nothing: the answer goes to the agent, so a thread is never started twice.
 - **An agent that can't be kept to reading may not review**
   ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An

@@ -20,6 +20,14 @@ export const studioQuestionPayload = (spec: GeneratedUiSpec): StudioQuestionPayl
   ui: saveGeneratedUi(spec),
 });
 
+/** What `about: "repository"` asks. The words and the choices are Zeke's, so no agent can dress up a question as this one. */
+export const studioRepositoryQuestionText = "Which repo is this for?";
+
+const repositoryQuestionKind = "repository";
+
+/** Only main saves this, and it holds nothing an agent wrote. */
+export const studioRepositoryQuestionPayload = { app: repositoryQuestionKind } as const;
+
 const fieldOf = (value: unknown, key: string): unknown =>
   typeof value === "object" && value !== null && Object.hasOwn(value, key)
     ? Reflect.get(value, key)
@@ -29,11 +37,18 @@ const fieldOf = (value: unknown, key: string): unknown =>
 export const savedStudioQuestion = (question: Pick<StudioThreadMessage, "payload">): unknown =>
   fieldOf(question.payload, "ui");
 
+/** Whether a question is Zeke's own for a repository, which the app draws itself (`savedStudioQuestion` has nothing for it). */
+export const isStudioRepositoryQuestion = (
+  question: Pick<StudioThreadMessage, "payload">,
+): boolean => fieldOf(question.payload, "app") === repositoryQuestionKind;
+
 export type StudioAnswerPayload =
   /** By the question's own ids, each fitting it. */
   | { readonly outcome: "answered"; readonly answers: GeneratedUiAnswers }
   /** In words only, which are the message's `body`: another thread's answer, or the person's to a question that could not be drawn. */
   | { readonly outcome: "words" }
+  /** The linked repository the person chose; its name is the message's `body`. */
+  | { readonly outcome: "repository"; readonly codebaseId: string }
   | { readonly outcome: "skipped" };
 
 export const readStudioAnswer = (
@@ -42,6 +57,10 @@ export const readStudioAnswer = (
   const outcome = fieldOf(answer.payload, "outcome");
   if (outcome === "skipped") {
     return { outcome };
+  }
+  const codebaseId = fieldOf(answer.payload, "codebaseId");
+  if (outcome === "repository" && typeof codebaseId === "string") {
+    return { outcome, codebaseId };
   }
   const answers = fieldOf(answer.payload, "answers");
   return outcome === "answered" && typeof answers === "object" && answers !== null

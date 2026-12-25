@@ -13,12 +13,15 @@ import type {
 
 /**
  * Folders attached to projects, and which one a thread works in. Unlike the
- * other organize actions these answer their outcome, so the Attach codebase
- * drawer can say what went wrong next to the choice that caused it.
+ * other organize actions these answer their outcome, so the drawer
+ * that links one can say what went wrong next to the choice that caused it.
  */
 
 type CodebaseActionKeys =
   | "pickCodebaseFolder"
+  | "newRepositoryOptions"
+  | "pickNewRepositoryPlace"
+  | "createRepository"
   | "attachProjectCodebase"
   | "updateProjectCodebase"
   | "findPrivateFiles"
@@ -165,14 +168,39 @@ export const createStudioCodebaseActions = (
   return {
     resetTrackers,
     actions: {
-      pickCodebaseFolder: () =>
+      pickCodebaseFolder: (linkedCodebaseId) =>
+        call(
+          linkedCodebaseId === undefined
+            ? "Could not open the folder picker."
+            : "Could not read this folder.",
+          (api, scope) =>
+            api.pickStudioCodebaseFolder({
+              ...(linkedCodebaseId === undefined ? {} : { linkedCodebaseId }),
+              expectedScope: scope,
+            }),
+        ),
+
+      newRepositoryOptions: () =>
+        call("Could not ask GitHub CLI.", (api, scope) =>
+          api.getNewStudioRepositoryOptions({ expectedScope: scope }),
+        ),
+
+      pickNewRepositoryPlace: () =>
         call("Could not open the folder picker.", (api, scope) =>
-          api.pickStudioCodebaseFolder({ expectedScope: scope }),
+          api.pickNewStudioRepositoryPlace({ expectedScope: scope }),
+        ),
+
+      createRepository: (input) =>
+        call(
+          "Could not create this repo.",
+          (api, scope) => api.createStudioRepository({ ...input, expectedScope: scope }),
+          ({ codebase }) =>
+            set((prev) => ({ codebases: upsertStudioCodebase(prev.codebases, codebase) })),
         ),
 
       attachProjectCodebase: (input) =>
         call(
-          "Could not attach this folder.",
+          "Could not link this folder.",
           (api, scope) =>
             api.attachStudioProjectCodebase({
               projectId: input.projectId,
@@ -203,7 +231,7 @@ export const createStudioCodebaseActions = (
 
       moveCodebaseToProject: (codebaseId, projectId) =>
         call(
-          "Could not move this codebase.",
+          "Could not move this repo.",
           (api, scope) =>
             api.moveStudioCodebaseToProject({ codebaseId, projectId, expectedScope: scope }),
           (codebase) =>
@@ -251,7 +279,7 @@ export const createStudioCodebaseActions = (
 
       detachProjectCodebase: async (codebaseId) => {
         const result = await call(
-          "Could not detach this folder.",
+          "Could not unlink this folder.",
           (api, scope) => api.detachStudioProjectCodebase({ codebaseId, expectedScope: scope }),
           () => removeCodebaseFromState(codebaseId),
         );
@@ -259,13 +287,13 @@ export const createStudioCodebaseActions = (
       },
 
       inspectCodebaseRemoval: (codebaseId) =>
-        call("Could not inspect this codebase.", (api, scope) =>
+        call("Could not inspect this repo.", (api, scope) =>
           api.inspectStudioCodebaseRemoval({ codebaseId, expectedScope: scope }),
         ),
 
       removeManagedCodebase: (codebaseId) =>
         call(
-          "Could not remove this codebase.",
+          "Could not remove this repo.",
           (api, scope) => api.removeStudioManagedCodebase({ codebaseId, expectedScope: scope }),
           () => removeCodebaseFromState(codebaseId),
         ),
@@ -290,7 +318,7 @@ export const createStudioCodebaseActions = (
         ),
 
       getCodebaseStorageUsage: () =>
-        call("Could not read Studio codebase storage usage.", (api, scope) =>
+        call("Could not read Studio's repo storage usage.", (api, scope) =>
           api.getStudioCodebaseStorageUsage({ expectedScope: scope }),
         ),
 

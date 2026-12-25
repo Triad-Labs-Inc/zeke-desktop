@@ -310,7 +310,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
     summary === undefined || !summary.hasGitRepo
       ? null
       : executionMode === "worktree"
-        ? `Isolated worktree · ${summary.baseBranch ?? "main"} unchanged`
+        ? `Own copy · ${summary.baseBranch ?? "main"} unchanged`
         : `Main folder · ${summary.branch ?? "no branch"}`;
 
   return (

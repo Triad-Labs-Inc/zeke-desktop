@@ -157,10 +157,10 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
 
   return (
     <>
-      <section aria-label="Codebases and folders" className="flex flex-col gap-2">
+      <section aria-label="Linked repos" className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-medium text-muted-foreground">
-            Codebases & folders · {codebases.length}
+            Linked repos · {codebases.length}
           </h3>
           <Button
             type="button"
@@ -173,7 +173,7 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
             className="gap-1"
           >
             <PlusIcon aria-hidden="true" className="size-3.5" />
-            Add codebase
+            Link repo
           </Button>
         </div>
         {errorView}

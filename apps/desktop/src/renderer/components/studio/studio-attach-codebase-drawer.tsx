@@ -18,7 +18,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dia
 import { Input } from "../ui/input.tsx";
 import { StudioPrivateFilesSection } from "./studio-private-files-section.tsx";
 
-/** What the drawer works on: a folder just picked, or a codebase already attached. */
+/** What the drawer works on: a folder just picked, or one already linked. */
 export type StudioCodebaseDrawerTarget =
   | { readonly kind: "attach"; readonly folder: StudioPickedCodebaseFolder }
   | { readonly kind: "configure"; readonly codebase: StudioProjectCodebase };
@@ -30,19 +30,22 @@ type PrivateFilesSearch = { readonly rootPath: string } & (
 );
 
 /**
- * The right-side drawer that attaches a folder to a project after the person
- * trusts it, or changes an attached folder's settings. It names exactly what
+ * The right-side drawer that links a folder to a project after the person
+ * trusts it, or changes a linked folder's settings. It names exactly what
  * agents may touch; the folder itself is never moved, copied or deleted.
  */
 export function StudioAttachCodebaseDrawer({
   projectId,
   projectName,
   target,
+  onLinked,
   onClose,
 }: {
   readonly projectId: string | null;
   readonly projectName: string;
   readonly target: StudioCodebaseDrawerTarget;
+  /** Called once with the folder this drawer linked, right before it closes. */
+  readonly onLinked?: (codebase: StudioProjectCodebase) => void;
   readonly onClose: () => void;
 }) {
   const actions = useStudioStore((s) => s.actions);
@@ -57,7 +60,8 @@ export function StudioAttachCodebaseDrawer({
   const [setupCommand, setSetupCommand] = useState(editing?.setupCommand ?? "");
   const [pending, setPending] = useState(false);
   /** The folder is saved, and only the "Always" setting is left to save. */
-  const [isFolderSaved, setIsFolderSaved] = useState(false);
+  const [savedFolder, setSavedFolder] = useState<StudioProjectCodebase | null>(null);
+  const isFolderSaved = savedFolder !== null;
   const [error, setError] = useState<string | null>(null);
   const setupId = useId();
   const setupHelpId = useId();
@@ -104,7 +108,7 @@ export function StudioAttachCodebaseDrawer({
           setting: alwaysCopies,
         }
       : null;
-  // Attaching waits for the search, or the person would never be asked about what it finds.
+  // Linking waits for the search, or the person would never be asked about what it finds.
   const isSearching = editing === null && folder.isGitRepo && privateFiles === null;
 
   const changeFolder = async () => {
@@ -132,7 +136,7 @@ export function StudioAttachCodebaseDrawer({
           projectId,
           rootPath: folder.rootPath,
           setupCommand: command,
-          // Trust & attach with a command filled in is the approval to run it.
+          // Trust and link with a command filled in is the approval to run it.
           setupApproved: command !== null,
           ...chosen,
         })
@@ -143,35 +147,48 @@ export function StudioAttachCodebaseDrawer({
         });
   };
 
-  /** What went wrong, or `null` once everything is saved. */
-  const save = async (): Promise<string | null> => {
-    if (!isFolderSaved) {
+  const close = (saved: StudioProjectCodebase | null) => {
+    if (saved !== null && editing === null) {
+      onLinked?.(saved);
+    }
+    onClose();
+  };
+
+  /** Everything is saved, or what went wrong. */
+  const save = async (): Promise<
+    { readonly saved: StudioProjectCodebase } | { readonly problem: string }
+  > => {
+    let saved = savedFolder;
+    if (saved === null) {
       const result = await saveFolder();
       if (!result.ok) {
-        return result.message;
+        return { problem: result.message };
       }
+      saved = result.data;
     }
     const { always } = privateFilesEdits;
     if (always === null || always === alwaysCopies) {
-      return null;
+      return { saved };
     }
     if (await actions.updateStudioSettings({ copyPrivateFiles: always })) {
-      return null;
+      return { saved };
     }
-    // Attached already, which can't be done twice: only the setting is tried again.
-    setIsFolderSaved(true);
-    return `${folder.name} is ${editing === null ? "attached" : "saved"}, but Zeke couldn't save "Always do this for repos I link". Try again, or change it later in Settings › Studio.`;
+    // Linked already, which can't be done twice: only the setting is tried again.
+    setSavedFolder(saved);
+    return {
+      problem: `${folder.name} is ${editing === null ? "linked" : "saved"}, but Zeke couldn't save "Always do this for repos I link". Try again, or change it later in Settings › Studio.`,
+    };
   };
 
   const submit = async () => {
     setPending(true);
     setError(null);
-    const problem = await save();
+    const result = await save();
     setPending(false);
-    if (problem === null) {
-      onClose();
+    if ("saved" in result) {
+      close(result.saved);
     } else {
-      setError(problem);
+      setError(result.problem);
     }
   };
 
@@ -197,17 +214,17 @@ export function StudioAttachCodebaseDrawer({
       open
       onOpenChange={(open) => {
         if (!open) {
-          onClose();
+          close(savedFolder);
         }
       }}
     >
       {/* `ph-no-capture`: folder paths never reach session replay (`lib/analytics.ts`). */}
       <DialogContent layout="sheet" className="ph-no-capture max-w-[480px] gap-0 p-0">
         <div className="flex flex-col gap-0.5 px-7 pt-6 pb-5">
-          <DialogTitle>{editing === null ? "Attach codebase" : editing.name}</DialogTitle>
+          <DialogTitle>{editing === null ? `Link ${folder.name}` : editing.name}</DialogTitle>
           <DialogDescription className="text-detail">
             {editing === null
-              ? `One-time trust and setup for ${projectName}`
+              ? `One-time setup for ${projectName}`
               : `Folder settings for ${projectName}`}
           </DialogDescription>
         </div>
@@ -314,8 +331,8 @@ export function StudioAttachCodebaseDrawer({
             </h3>
             <p className="text-detail text-muted-foreground">
               {folder.isGitRepo
-                ? "Agents can read this repo and change their own copies of it. Your folder stays as it is, and you can detach it at any time."
-                : "Agents can read and change the files in this folder, as far as each thread's permissions allow. You can detach it at any time."}
+                ? "Agents can read this repo and change their own copies of it. Your folder stays as it is, and you can unlink it at any time."
+                : "Agents can read and change the files in this folder, as far as each thread's permissions allow. You can unlink it at any time."}
             </p>
           </section>
 
@@ -329,7 +346,7 @@ export function StudioAttachCodebaseDrawer({
         <div className="flex items-center gap-2 border-t border-border px-7 py-4">
           {editing === null ? (
             <span role="status" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-              {isSearching ? "Looking for private files…" : "Can be detached anytime"}
+              {isSearching ? "Looking for private files…" : null}
             </span>
           ) : editingManaged ? (
             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
@@ -347,11 +364,17 @@ export function StudioAttachCodebaseDrawer({
                 }}
                 className="text-muted-foreground hover:text-destructive"
               >
-                Detach
+                Unlink
               </Button>
             </div>
           )}
-          <Button type="button" variant="outline" size="sm" disabled={pending} onClick={onClose}>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={pending}
+            onClick={() => close(savedFolder)}
+          >
             {isFolderSaved ? "Close" : "Cancel"}
           </Button>
           <Button
@@ -362,7 +385,7 @@ export function StudioAttachCodebaseDrawer({
               void submit();
             }}
           >
-            {isFolderSaved ? "Try again" : editing === null ? "Trust & attach" : "Save"}
+            {isFolderSaved ? "Try again" : editing === null ? "Trust and link" : "Save"}
           </Button>
         </div>
       </DialogContent>

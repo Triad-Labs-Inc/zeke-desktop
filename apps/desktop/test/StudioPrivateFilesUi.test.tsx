@@ -138,7 +138,7 @@ describe("Attach drawer: private files", () => {
     });
 
     await user.click(screen.getByRole("checkbox", { name: "apps/web/.env.local" }));
-    await user.click(screen.getByRole("button", { name: "Trust & attach" }));
+    await user.click(screen.getByRole("button", { name: "Trust and link" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(callsTo("attachStudioProjectCodebase")[0]).toMatchObject({
       privateFiles: { files: [".env"], skipped: ["apps/web/.env.local"], addsNew: false },
@@ -146,12 +146,12 @@ describe("Attach drawer: private files", () => {
     expect(callsTo("updateStudioSettings")).toEqual([]);
   });
 
-  it("saves Always as the setting itself, once the repo is attached", async () => {
+  it("saves Always as the setting itself, once the repo is linked", async () => {
     const { user, callsTo } = await setUp({ found: foundOf(envFiles) });
     const onClose = openAttach();
     await user.click(await screen.findByRole("checkbox", { name: alwaysName }));
     expect(callsTo("updateStudioSettings")).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "Trust & attach" }));
+    await user.click(screen.getByRole("button", { name: "Trust and link" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(callsTo("attachStudioProjectCodebase")[0]).toMatchObject({
       privateFiles: { files: envFiles, skipped: [], addsNew: true },
@@ -181,17 +181,17 @@ describe("Attach drawer: private files", () => {
     });
     const onClose = openAttach();
     await user.click(await screen.findByRole("checkbox", { name: alwaysName }));
-    await user.click(screen.getByRole("button", { name: "Trust & attach" }));
+    await user.click(screen.getByRole("button", { name: "Trust and link" }));
     await waitFor(() => expect(answers).toHaveLength(1));
-    expect([isOff("Trust & attach"), isOff("Cancel")]).toEqual([true, true]);
+    expect([isOff("Trust and link"), isOff("Cancel")]).toEqual([true, true]);
 
     await act(async () => answers[0]?.(false));
     expect(screen.getByRole("alert").textContent).toContain(
-      "launch-site is attached, but Zeke couldn't save",
+      "launch-site is linked, but Zeke couldn't save",
     );
     expect(onClose).not.toHaveBeenCalled();
     expect(isOff("Close")).toBe(false);
-    // What the folder was attached with can't change here any more.
+    // What the folder was linked with can't change here any more.
     expect(isOff("Change…")).toBe(true);
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(answers).toHaveLength(2));
@@ -200,21 +200,21 @@ describe("Attach drawer: private files", () => {
     expect(callsTo("attachStudioProjectCodebase")).toHaveLength(1);
   });
 
-  it("changes nothing when attaching fails", async () => {
+  it("changes nothing when linking fails", async () => {
     const { user, callsTo } = await setUp({
       found: foundOf(envFiles),
       handlers: {
         attachStudioProjectCodebase: async () => ({
           ok: false,
           error: "invalid_request",
-          message: "That folder is already attached to this project.",
+          message: "That folder is already linked to this project.",
         }),
       },
     });
     const onClose = openAttach();
     await user.click(await screen.findByRole("checkbox", { name: alwaysName }));
-    await user.click(screen.getByRole("button", { name: "Trust & attach" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("already attached");
+    await user.click(screen.getByRole("button", { name: "Trust and link" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("already linked");
     expect(onClose).not.toHaveBeenCalled();
     expect(callsTo("updateStudioSettings")).toEqual([]);
   });
@@ -230,7 +230,7 @@ describe("Attach drawer: private files", () => {
     expect(section.textContent).toContain(".worktreeinclude");
     expect(within(section).getByText("certs/key.pem")).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "Trust & attach" }));
+    await user.click(screen.getByRole("button", { name: "Trust and link" }));
     await waitFor(() =>
       expect(callsTo("attachStudioProjectCodebase")[0]).toMatchObject({
         privateFiles: { files: [".env", "certs/key.pem"], skipped: [], addsNew: false },
@@ -250,7 +250,7 @@ describe("Attach drawer: private files", () => {
       },
     });
     openAttach();
-    const attach = screen.getByRole<HTMLButtonElement>("button", { name: "Trust & attach" });
+    const attach = screen.getByRole<HTMLButtonElement>("button", { name: "Trust and link" });
     expect(attach.disabled).toBe(true);
     expect(screen.getByRole("status").textContent).toBe("Looking for private files…");
     await act(async () => searches[0]?.(foundOf([])));
@@ -426,7 +426,7 @@ describe("Settings › Studio: new worktrees", () => {
     await user.click(screen.getByRole("button", { name: "Change one" }));
     await screen.findByRole("checkbox", { name: ".env" });
     expect(searched()).toHaveLength(6);
-    await user.click(screen.getByRole("button", { name: "Detach" }));
+    await user.click(screen.getByRole("button", { name: "Unlink" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Change one" })).toBeNull());
     expect(screen.queryByRole("dialog")).toBeNull();
     // Long enough for a search that shouldn't start.

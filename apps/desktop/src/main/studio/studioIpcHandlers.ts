@@ -55,12 +55,15 @@ import {
 } from "@zeke/shared/studioPrLoop";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import { generatedUiLimits } from "@zeke/shared/generatedUi";
+import { isNewStudioRepositoryName } from "@zeke/shared/studioState";
 import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
 import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
   type StudioAnswerQuestionResult,
+  type StudioCreateRepositoryResult,
+  type StudioNewRepositoryOptions,
   type StudioBoardRun,
   type StudioDecideTalkResult,
   type StudioSettleBoardRunResult,
@@ -177,7 +180,22 @@ const decodeCreateChat = Schema.decodeUnknownOption(
 );
 
 const decodePickCodebaseFolder = Schema.decodeUnknownOption(
-  Schema.Struct({ expectedScope: Schema.optionalKey(ExpectedScope) }),
+  Schema.Struct({
+    linkedCodebaseId: Schema.optionalKey(SafeStudioCodebaseId),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeCreateRepository = Schema.decodeUnknownOption(
+  Schema.Struct({
+    projectId: Schema.NullOr(SafeStudioProjectId),
+    name: Schema.String.check(
+      Schema.makeFilter(isNewStudioRepositoryName, { title: "NewRepositoryName" }),
+    ),
+    parentPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+    publishTo: Schema.Literals(["github_private", "nowhere"]),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
 );
 
 const decodeAttachProjectCodebase = Schema.decodeUnknownOption(
@@ -301,6 +319,7 @@ const decodeAnswerQuestion = Schema.decodeUnknownOption(
         kind: Schema.Literal("words"),
         text: Schema.String.check(Schema.isMaxLength(generatedUiLimits.answerLength)),
       }),
+      Schema.Struct({ kind: Schema.Literal("repository"), codebaseId: SafeStudioCodebaseId }),
       Schema.Struct({ kind: Schema.Literal("skip") }),
     ]),
     expectedScope: Schema.optionalKey(ExpectedScope),
@@ -947,6 +966,15 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.getStudioCodebaseStorageUsage]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioCodebaseStorageUsage>>;
+  readonly [StudioIpcChannel.getNewStudioRepositoryOptions]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioNewRepositoryOptions>>;
+  readonly [StudioIpcChannel.pickNewStudioRepositoryPlace]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly parentPath: string } | null>>;
+  readonly [StudioIpcChannel.createStudioRepository]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioCreateRepositoryResult>>;
   readonly [StudioIpcChannel.findStudioPrivateFiles]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioPrivateFilesFound>>;
@@ -1371,7 +1399,7 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.attachStudioProjectCodebase]: onValid(
       decodeAttachProjectCodebase,
-      "attach folder request",
+      "link folder request",
       (req) => studio.attachProjectCodebase(req),
     ),
 
@@ -1383,37 +1411,37 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.moveStudioCodebaseToProject]: onValid(
       decodeMoveCodebaseToProject,
-      "move codebase request",
+      "move repo request",
       (req) => studio.moveCodebaseToProject(req),
     ),
 
     [StudioIpcChannel.detachStudioProjectCodebase]: onValid(
       decodeDetachProjectCodebase,
-      "detach folder request",
+      "unlink folder request",
       (req) => studio.detachProjectCodebase(req),
     ),
 
     [StudioIpcChannel.inspectStudioCodebaseRemoval]: onValid(
       decodeDetachProjectCodebase,
-      "inspect codebase removal request",
+      "inspect repo removal request",
       (req) => studio.inspectCodebaseRemoval(req),
     ),
 
     [StudioIpcChannel.removeStudioManagedCodebase]: onValid(
       decodeDetachProjectCodebase,
-      "remove codebase request",
+      "remove repo request",
       (req) => studio.removeManagedCodebase(req),
     ),
 
     [StudioIpcChannel.revealStudioCodebaseFolder]: onValid(
       decodeDetachProjectCodebase,
-      "reveal codebase folder request",
+      "reveal repo folder request",
       (req) => studio.revealCodebaseFolder(req),
     ),
 
     [StudioIpcChannel.openStudioCodebaseInTerminal]: onValid(
       decodeDetachProjectCodebase,
-      "open codebase in terminal request",
+      "open repo in terminal request",
       (req) => studio.openCodebaseInTerminal(req),
     ),
 
@@ -1427,6 +1455,24 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodePickCodebaseFolder,
       "storage usage request",
       (req) => studio.getCodebaseStorageUsage(req),
+    ),
+
+    [StudioIpcChannel.getNewStudioRepositoryOptions]: onValid(
+      decodeScopeOnly,
+      "new repo options request",
+      (req) => studio.newRepositoryOptions(req),
+    ),
+
+    [StudioIpcChannel.pickNewStudioRepositoryPlace]: onValid(
+      decodeScopeOnly,
+      "new repo place request",
+      (req) => studio.pickNewRepositoryPlace(req),
+    ),
+
+    [StudioIpcChannel.createStudioRepository]: onValid(
+      decodeCreateRepository,
+      "create repo request",
+      (req) => studio.createRepository(req),
     ),
 
     [StudioIpcChannel.findStudioPrivateFiles]: onValid(

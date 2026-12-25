@@ -686,6 +686,10 @@ export const isManagedStudioCodebaseOrigin = (
   origin: StudioCodebaseOrigin | undefined,
 ): origin is "cloned" | "created" => origin === "cloned" || origin === "created";
 
+/** A name both a folder and a GitHub repository can have, and that never reads as a flag. */
+export const isNewStudioRepositoryName = (name: string): boolean =>
+  /^[a-z0-9_][a-z0-9._-]{0,99}$/iu.test(name) && !/\.(?:git)?$/iu.test(name);
+
 /** Longest worktree setup command a codebase may keep. */
 export const studioCodebaseSetupCommandMaxLength = 1_000;
 

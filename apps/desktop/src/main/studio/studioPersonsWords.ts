@@ -97,7 +97,8 @@ const pieceOf = (text: string, quote: string): string | undefined => {
 const answersIn = ({ answer }: StudioThreadQuestion): ReadonlyArray<string> => {
   if (answer === null || !isThreadMessageFromPerson(answer)) return [];
   const read = readStudioAnswer(answer);
-  if (read.outcome === "skipped") return [];
+  // A repository's name is nobody's request, and an agent may have given it.
+  if (read.outcome === "skipped" || read.outcome === "repository") return [];
   return read.outcome === "words"
     ? [answer.body]
     : Object.values(read.answers)

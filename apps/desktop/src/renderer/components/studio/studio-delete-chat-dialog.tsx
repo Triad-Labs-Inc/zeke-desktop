@@ -71,19 +71,19 @@ const managedCodebasesSafeNote = (
       locationKeys.add("other");
     }
   }
-  let destination = "Codebases";
+  let destination = "Repos";
   if (locationKeys.size === 1) {
     if (locationKeys.has("personal")) {
-      destination = "your Personal codebases";
+      destination = "your Personal repos";
     } else if (singleProjectName !== null) {
-      destination = `${singleProjectName} codebases`;
+      destination = `${singleProjectName} repos`;
     }
   }
   const first = items[0];
   if (items.length === 1 && first !== undefined) {
     return `“${first.name}” stays safe in ${destination}.`;
   }
-  return `${items.length} codebases from this thread stay safe in ${destination}.`;
+  return `${items.length} repos from this thread stay safe in ${destination}.`;
 };
 
 function DeleteWarning({ children }: { readonly children: ReactNode }) {

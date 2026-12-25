@@ -1,14 +1,22 @@
 import type { StudioMessage, StudioThreadMessage } from "@zeke/shared";
 import { generatedUiQuestions, readSavedGeneratedUi } from "@zeke/shared/generatedUi";
-import { savedStudioQuestion, type StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import {
+  isStudioRepositoryQuestion,
+  savedStudioQuestion,
+  studioRepositoryQuestionText,
+  type StudioThreadQuestion,
+} from "@zeke/shared/studioQuestions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import type { StudioChatPage, StudioChatSummary } from "../../studioIpc.ts";
 import { studioThreadTitle } from "./studioProjects.ts";
 
 /** What the window works out about agents' questions. Pure. */
 
-/** A question's title, or its first words when it has none. The agent's own text. */
+/** A question's title, or its first words when it has none. The agent's own text, but for the question about a repo. */
 export const studioQuestionTitle = (question: Pick<StudioThreadMessage, "payload">): string => {
+  if (isStudioRepositoryQuestion(question)) {
+    return studioRepositoryQuestionText;
+  }
   const reading = readSavedGeneratedUi(savedStudioQuestion(question));
   if (reading.status === "plain") {
     return reading.words.lines[0]?.split("\n")[0]?.slice(0, 200) ?? "";

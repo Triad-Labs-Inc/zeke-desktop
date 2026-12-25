@@ -42,7 +42,7 @@ const codebaseLocationLabel = (
       return project.name;
     }
   }
-  return codebase.projectId === null ? "Personal" : "Codebases";
+  return codebase.projectId === null ? "Personal" : "Repos";
 };
 
 /**
@@ -364,7 +364,7 @@ function ThreadCodebaseList({
   readonly onStartCodingThread: (codebase: StudioProjectCodebase) => void;
 }) {
   return (
-    <ul aria-label="Thread codebases" className="flex flex-col gap-1.5">
+    <ul aria-label="Thread repos" className="flex flex-col gap-1.5">
       {codebases.map((codebase) => {
         const Icon = codebase.isGitRepo ? GitBranchIcon : FolderIcon;
         const location = codebaseLocationLabel(codebase, projects);
@@ -541,9 +541,9 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
         ) : null}
 
         {threadCodebases.length > 0 ? (
-          <section aria-label="Codebases used" className="flex flex-col gap-2">
+          <section aria-label="Repos used" className="flex flex-col gap-2">
             <h3 className="text-xs font-medium text-muted-foreground">
-              Codebases used · {threadCodebases.length}
+              Repos used · {threadCodebases.length}
             </h3>
             <ThreadCodebaseList
               codebases={threadCodebases}

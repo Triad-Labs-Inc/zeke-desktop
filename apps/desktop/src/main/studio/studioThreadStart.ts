@@ -10,8 +10,15 @@ import type { WorktreeBase } from "./studioWorktreeBase.ts";
  */
 
 const ThreadStart = Schema.Struct({
-  workplace: Schema.Literals(["own_copy", "folder", "review", "no_repository"]),
-  /** The parent's commit its own copy starts from. */
+  workplace: Schema.Literals([
+    "own_copy",
+    "other_copy",
+    "folder",
+    "other_folder",
+    "review",
+    "no_repository",
+  ]),
+  /** The parent's commit its own copy starts from; `null` in another repository, which it starts from the latest of. */
   base: Schema.NullOr(
     Schema.Struct({
       codebaseId: Schema.String,

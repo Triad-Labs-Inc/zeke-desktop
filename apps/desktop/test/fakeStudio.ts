@@ -825,7 +825,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       return Promise.resolve({
         ok: false as const,
         error: "not_found" as const,
-        message: "That folder is no longer attached to this project.",
+        message: "That folder is no longer linked to this project.",
       });
     },
     moveStudioCodebaseToProject: (request) => {
@@ -838,7 +838,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         return Promise.resolve({
           ok: false as const,
           error: "not_found" as const,
-          message: "Codebase not found.",
+          message: "Repo not found.",
         });
       }
       const updated = { ...existing, projectId: request.projectId };
@@ -867,7 +867,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         return Promise.resolve({
           ok: false as const,
           error: "not_found" as const,
-          message: "Codebase not found.",
+          message: "Repo not found.",
         });
       }
       return Promise.resolve({
@@ -938,6 +938,31 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           byCodebaseId: {},
         },
       });
+    },
+    getNewStudioRepositoryOptions: (request) => {
+      record("getNewStudioRepositoryOptions", request);
+      return (
+        options.studioHandlers?.getNewStudioRepositoryOptions?.(request) ??
+        Promise.resolve({ ok: true as const, data: { github: "not_authenticated" as const } })
+      );
+    },
+    pickNewStudioRepositoryPlace: (request) => {
+      record("pickNewStudioRepositoryPlace", request);
+      return (
+        options.studioHandlers?.pickNewStudioRepositoryPlace?.(request) ??
+        Promise.resolve({ ok: true as const, data: null })
+      );
+    },
+    createStudioRepository: (request) => {
+      record("createStudioRepository", request);
+      return (
+        options.studioHandlers?.createStudioRepository?.(request) ??
+        Promise.resolve({
+          ok: false as const,
+          error: "invalid_request" as const,
+          message: "Choose where the repo goes first.",
+        })
+      );
     },
     findStudioPrivateFiles: (request) => {
       record("findStudioPrivateFiles", request);

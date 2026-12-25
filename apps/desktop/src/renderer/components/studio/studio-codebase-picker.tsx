@@ -121,7 +121,7 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
       <Tooltip>
         <TooltipTrigger
           type="button"
-          aria-label={`Thread codebase: ${selected.name}`}
+          aria-label={`Thread repo: ${selected.name}`}
           className="flex min-h-6 min-w-0 cursor-default items-center rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
         >
           <span className={nameClass}>{selected.name}</span>
@@ -135,7 +135,7 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
             <button
               type="button"
               disabled={disabled}
-              aria-label={`Thread codebase: ${selected?.name ?? studioNoCodebaseLabel}`}
+              aria-label={`Thread repo: ${selected?.name ?? studioNoCodebaseLabel}`}
               className={cn(studioQuietTriggerClass, "-mx-1.5 h-6 gap-1")}
             />
           }
@@ -144,13 +144,13 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
           <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0" />
         </PopoverTrigger>
         <PopoverContent
-          aria-label="Thread codebase"
+          aria-label="Thread repo"
           side="top"
           align="start"
           className="flex w-72 flex-col gap-0.5 p-1.5"
         >
           <p className="truncate px-2 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">
-            Thread codebase · {projectName}
+            Thread repo · {projectName}
           </p>
           {codebases.map((codebase) => {
             const isSelected = codebase.codebaseId === selected?.codebaseId;

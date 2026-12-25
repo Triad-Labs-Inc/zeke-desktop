@@ -177,8 +177,8 @@ export function StudioSettings() {
       : currentUsage.status === "error"
         ? "Could not calculate storage"
         : currentUsage.usage.managedCount === 0
-          ? "No managed codebases yet"
-          : `${currentUsage.usage.managedCount} managed ${currentUsage.usage.managedCount === 1 ? "codebase" : "codebases"} · ${formatFileSize(currentUsage.usage.totalBytes)}`;
+          ? "No managed repos yet"
+          : `${currentUsage.usage.managedCount} managed ${currentUsage.usage.managedCount === 1 ? "repo" : "repos"} · ${formatFileSize(currentUsage.usage.totalBytes)}`;
 
   return (
     <div className="flex flex-col gap-4">
@@ -276,17 +276,17 @@ export function StudioSettings() {
 
       <SettingsCard
         as="section"
-        aria-label="Codebases and storage"
+        aria-label="Repos and storage"
         className="ph-no-capture gap-0 divide-y py-0"
       >
         <div className="flex flex-col gap-3 py-4">
           <div className="flex flex-col gap-0.5">
             <h3 id={storageTitleId} className="text-sm font-medium">
-              Codebases &amp; storage
+              Repos &amp; storage
             </h3>
             <p id={storageDescriptionId} className="text-detail text-muted-foreground">
               Where Studio puts newly cloned repositories and agent-created projects. Changing this
-              applies to new clones and projects only; existing codebases stay where they are.
+              applies to new clones and projects only; existing repos stay where they are.
             </p>
           </div>
           <RadioGroup
@@ -344,7 +344,7 @@ export function StudioSettings() {
           titleId={clonedTitleId}
           descriptionId={clonedDescriptionId}
           title="Auto-manage cloned repositories"
-          description="Keep repositories agents clone out of your Library and add them to Codebases automatically."
+          description="Keep repositories agents clone out of your Library and add them to Repos automatically."
         >
           <Switch
             aria-labelledby={clonedTitleId}
@@ -361,7 +361,7 @@ export function StudioSettings() {
           titleId={createdTitleId}
           descriptionId={createdDescriptionId}
           title="Auto-manage scaffolded projects"
-          description="Keep multi-file code projects agents scaffold out of your Library and add them to Codebases automatically."
+          description="Keep multi-file code projects agents scaffold out of your Library and add them to Repos automatically."
         >
           <Switch
             aria-labelledby={createdTitleId}
@@ -378,7 +378,7 @@ export function StudioSettings() {
           titleId={usageTitleId}
           descriptionId={usageDescriptionId}
           title="Managed storage"
-          description="Disk space used by repositories cloned or created by Studio. Attached folders are not counted."
+          description="Disk space used by repositories cloned or created by Studio. Folders you linked are not counted."
         >
           <span
             aria-labelledby={usageTitleId}

@@ -1,5 +1,6 @@
 import type { StudioThreadMessage } from "@zeke/shared";
 import {
+  isStudioRepositoryQuestion,
   savedStudioQuestion,
   studioQuestionStatus,
   type StudioThreadQuestion,
@@ -16,6 +17,7 @@ import {
   useState,
 } from "react";
 import type { StudioQuestionReply } from "../../../studioIpc.ts";
+import { analyticsException } from "../../lib/analyticsClient.ts";
 import { GeneratedQuestion } from "../../lib/generatedUi/generated-question.tsx";
 import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import {
@@ -39,6 +41,7 @@ import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
+import { StudioRepoQuestion } from "./studio-repo-question.tsx";
 
 /**
  * A question an agent asked, where its thread asked it. The words that say
@@ -119,18 +122,29 @@ function OpenQuestion({
           {saving === null ? null : saving === "skip" ? "Skipping…" : "Sending your answer…"}
         </span>
       </div>
-      <div dir="auto" className="overflow-hidden px-4.5 pt-2.5 pb-4.5">
-        <GeneratedQuestion
-          questionKey={question.id}
-          saved={savedStudioQuestion(question)}
+      {isStudioRepositoryQuestion(question) ? (
+        <StudioRepoQuestion
+          question={question}
           disabled={saving !== null}
-          keptDrafts={keptDrafts}
-          onDraftsChange={keepDrafts}
-          onSend={(answers) => answer({ kind: "answers", answers })}
-          onSendWords={(text) => answer({ kind: "words", text })}
-          onSkip={() => answer({ kind: "skip" })}
+          onReply={(reply) => {
+            // Why it was not saved shows below, as for any answer.
+            answer(reply).catch(analyticsException);
+          }}
         />
-      </div>
+      ) : (
+        <div dir="auto" className="overflow-hidden px-4.5 pt-2.5 pb-4.5">
+          <GeneratedQuestion
+            questionKey={question.id}
+            saved={savedStudioQuestion(question)}
+            disabled={saving !== null}
+            keptDrafts={keptDrafts}
+            onDraftsChange={keepDrafts}
+            onSend={(answers) => answer({ kind: "answers", answers })}
+            onSendWords={(text) => answer({ kind: "words", text })}
+            onSkip={() => answer({ kind: "skip" })}
+          />
+        </div>
+      )}
       {problem === null ? null : (
         <p role="alert" className="px-4.5 pb-4 text-detail wrap-anywhere text-destructive">
           {problem}

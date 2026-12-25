@@ -28,10 +28,10 @@ const addedToLabel = (
   activeProjects: ReadonlyArray<StudioProject>,
 ): string => {
   if (codebase.projectId === null) {
-    return "Added to Personal codebases";
+    return "Added to Personal repos";
   }
   const project = activeProjects.find((entry) => entry.projectId === codebase.projectId);
-  return project !== undefined ? `Added to ${project.name} codebases` : "Added to Codebases";
+  return project !== undefined ? `Added to ${project.name} repos` : "Added to Repos";
 };
 
 /**
@@ -86,7 +86,7 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
 
   return (
     <div className="flex flex-col gap-1.5">
-      <ul aria-label="Codebases from this turn" className="flex flex-col gap-2">
+      <ul aria-label="Repos from this turn" className="flex flex-col gap-2">
         {matching.map((codebase) => {
           const Icon = codebase.isGitRepo ? GitBranchIcon : FolderIcon;
           const managed = isManagedStudioCodebaseOrigin(codebase.origin);
@@ -160,10 +160,7 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
                     </DropdownMenuItem>
                     <DropdownMenuSub>
                       <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
-                      <DropdownMenuSubContent
-                        aria-label="Move codebase to project"
-                        className="w-56"
-                      >
+                      <DropdownMenuSubContent aria-label="Move repo to project" className="w-56">
                         {activeProjects.map((project) => (
                           <DropdownMenuItem
                             key={project.projectId}
@@ -207,7 +204,7 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
                       variant="destructive"
                       onSelect={() => then(() => setRemovingId(codebase.codebaseId))}
                     >
-                      {managed ? "Remove…" : "Detach"}
+                      {managed ? "Remove…" : "Unlink"}
                     </DropdownMenuItem>
                   </>
                 )}

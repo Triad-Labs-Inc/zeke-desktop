@@ -45,6 +45,16 @@ describe("the steps about questions", () => {
     ]);
   });
 
+  it("say that a repo was asked about, or looked up", () => {
+    const asked = done({ asked: { who: "person" } });
+    expect(titlesOf("zeke_ask_user", { about: "repository" }, asked)[1]).toBe(
+      "Asked you which repo this is for",
+    );
+    expect(titlesOf("zeke_list_repositories", {}, done({ linked: [] }))[1]).toBe(
+      "Looked at linked repos",
+    );
+  });
+
   it("say who was asked, answered or passed on", () => {
     const parent = done({ asked: { who: "thread_above", title: "Launch page" } });
     expect(titlesOf("zeke_ask_user", { question: "Who?" }, parent)[1]).toBe("Asked Launch page");
