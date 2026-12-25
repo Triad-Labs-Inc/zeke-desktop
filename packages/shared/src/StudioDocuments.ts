@@ -215,6 +215,10 @@ export const StudioDocumentPatchOpSchema = Schema.Union([
     op: Schema.Literal("replace_body"),
     body: Schema.Record(Schema.String, Schema.Unknown),
   }),
+  Schema.Struct({
+    op: Schema.Literal("merge_body"),
+    body: Schema.Record(Schema.String, Schema.Unknown),
+  }),
 ]);
 export type StudioDocumentPatchOpWire = typeof StudioDocumentPatchOpSchema.Type;
 

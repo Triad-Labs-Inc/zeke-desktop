@@ -85,6 +85,18 @@
   since the agent may save at any moment. It goes one way. A doc cannot hold all of Markdown (deep
   headings, pictures, links to local files), so writing one back would lose words nobody deleted,
   and the agent keeps working on its own copy in the chat folder.
+- **A private doc's saves are merged, not locked:** an editor's save (`merge_body`) says what it
+  holds as Yjs state, and `changeDoc`
+  ([studioDocumentOps.ts](../../apps/desktop/src/main/studio/studioDocumentOps.ts)) merges it into
+  what the file holds by then, so no base version is stale. Everything that writes a doc goes
+  through it. Plain Yjs would drop what one side writes in a block the other deletes or turns into
+  another kind, and can leave a doc the schema refuses;
+  [docMerge.ts](../../packages/doc-format/src/docMerge.ts) puts those words back in a paragraph of
+  their own and repairs the rest, and every merge of a private doc must use it. Bringing back an
+  earlier point is an edit on top of the current state, never the old bytes: an open editor has seen
+  those, and its next save would undo the restore. So a restore replaces all that was saved, and
+  words not saved yet stay. Only a file another app put in the doc's place has no such history; it is
+  opened afresh, or merged when there are unsaved edits.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
@@ -92,7 +104,7 @@
   the only place for content copied from a Space; publishing goes through `withoutFrozenCards`
   ([studioBoards.ts](../../packages/shared/src/studioBoards.ts); see
   [02_auth-and-isolation.md](02_auth-and-isolation.md)). A version saved elsewhere is merged
-  into the open board item by item, so a whiteboard never shows the conflict banner a doc does
+  into the open board item by item, so a whiteboard never shows a conflict banner
   ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)). One in a
   newer app's format makes the open board read-only: this app never writes over it.
 - **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`

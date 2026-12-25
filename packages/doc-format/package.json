@@ -10,6 +10,7 @@
     "./deckMedia": "./src/deckMediaYjs.ts",
     "./deckEditing": "./src/deckEditing.ts",
     "./docMarkdown": "./src/docMarkdown.ts",
+    "./docMerge": "./src/docMerge.ts",
     "./markdown": "./src/markdown.ts",
     "./studioBoardAgents": "./src/studioBoardAgents.ts",
     "./whiteboard": "./src/whiteboard.ts",

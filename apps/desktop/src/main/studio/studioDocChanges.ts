@@ -1,0 +1,105 @@
+import { docUpdateReadingAs } from "@zeke/doc-format/docMerge";
+import type {
+  StudioDocumentAssetRef,
+  StudioDocumentEnvelope,
+  StudioDocumentOpFailureWire,
+  StudioDocumentPatchOp,
+} from "@zeke/shared";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
+import { extractStudioDocBodyFromEnvelope, studioDocBodyOf } from "@zeke/shared/studioDocs";
+import { readPrivateDocSnapshot } from "./studioDocYjs.ts";
+import { applyDocumentPatchOps, failDocOp } from "./studioDocumentValidation.ts";
+
+/**
+ * What a change of a private prose doc makes of it. `changeDoc`
+ * (`studioDocumentOps.ts`) calls it on the doc as the file holds it at that
+ * moment, while no other save can come between, and merges what it answers.
+ */
+
+export interface StudioDocNow {
+  readonly document: StudioDocumentEnvelope;
+  /** The doc's whole Yjs state. */
+  readonly update: Uint8Array;
+}
+
+export type StudioDocChanged =
+  | {
+      readonly ok: true;
+      /**
+       * The doc's state with the change: made from `StudioDocNow.update`, or an
+       * editor's whole state that has not seen the latest saves.
+       */
+      readonly update: Uint8Array;
+      /** Left out, both stay as they are. */
+      readonly title?: string;
+      readonly assets?: ReadonlyArray<StudioDocumentAssetRef>;
+    }
+  | StudioDocumentOpFailureWire;
+
+/** Must have no other effect: it runs again when the file changed on disk meanwhile. */
+export type StudioDocChange = (now: StudioDocNow) => StudioDocChanged;
+
+const isSavedBeside = (op: StudioDocumentPatchOp) =>
+  op.op === "set_title" || op.op === "upsert_asset";
+
+/** A save of the open editor: its whole state, with the title and the pictures it adds. */
+export const docEditsSaved =
+  (ops: ReadonlyArray<StudioDocumentPatchOp>): StudioDocChange =>
+  ({ document }) => {
+    const [merge, ...others] = ops.filter((op) => !isSavedBeside(op));
+    const body =
+      merge?.op === "merge_body" && others.length === 0 ? studioDocBodyOf(merge.body) : null;
+    if (body === null) {
+      return failDocOp(
+        "invalid_payload",
+        "A doc's edits are one merge_body with { snapshot, formatVersion }, beside set_title and upsert_asset.",
+      );
+    }
+    const update = new Uint8Array(Buffer.from(body.snapshot, "base64"));
+    if (update.byteLength > docMaxEncodedBytes) {
+      return failDocOp(
+        "limit_exceeded",
+        `A doc's saved state cannot be over ${docMaxEncodedBytes / 1_000_000} MB.`,
+      );
+    }
+    const beside = ops.filter(isSavedBeside);
+    const applied =
+      beside.length === 0
+        ? { ok: true as const, document }
+        : applyDocumentPatchOps(document, beside);
+    return applied.ok
+      ? { ok: true, update, title: applied.document.title, assets: applied.document.assets }
+      : applied;
+  };
+
+/**
+ * The doc as `earlier` was, as an edit on top of what it is now. All that was
+ * saved since gives way; an open editor that has not saved yet merges it and
+ * keeps its unsaved words. Pictures added since stay declared, since undoing
+ * in that editor can show one again.
+ */
+export const docReadingAs =
+  (earlier: StudioDocumentEnvelope): StudioDocChange =>
+  ({ document, update }) => {
+    const body = extractStudioDocBodyFromEnvelope(earlier);
+    const reading = body === null ? null : readPrivateDocSnapshot(body.snapshot);
+    if (reading === null) {
+      return failDocOp("storage_error", "That point in this file's history does not read.");
+    }
+    const declared = new Set(document.assets.map((asset) => asset.assetId));
+    try {
+      return {
+        ok: true,
+        update: docUpdateReadingAs(update, reading.update),
+        title: earlier.title,
+        assets: [
+          ...document.assets,
+          ...earlier.assets.filter(
+            ({ assetId }) => !declared.has(assetId) && reading.imageIds.includes(assetId),
+          ),
+        ],
+      };
+    } catch {
+      return failDocOp("invalid_payload", "This doc could not be read.");
+    }
+  };

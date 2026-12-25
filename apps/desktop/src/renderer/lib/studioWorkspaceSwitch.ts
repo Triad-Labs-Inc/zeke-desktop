@@ -285,7 +285,26 @@ export const clearPendingDocSavesForAccount = (accountId: string) => {
   }
 };
 
-/** Drops the save held for `fileId` in `scope`, once a newer one of the whole doc replaces it. */
+/** Whether a save of `fileId` is held for `scope`, to be sent once that is active. */
+export const isDocSaveHeld = (scope: StudioScope, fileId: string): boolean =>
+  pendingDocSaves.has(pendingKeyOf(scope, fileId));
+
+/**
+ * The save held for `fileId` in `scope`, no longer held here: the doc's open
+ * editor takes it into its own next one. It may be of an editor that closed,
+ * so nothing else has those edits.
+ */
+export const takePendingDocSave = (
+  scope: StudioScope,
+  fileId: string,
+): StudioDocumentPatchRequest | undefined => {
+  const key = pendingKeyOf(scope, fileId);
+  const held = pendingDocSaves.get(key)?.request;
+  pendingDocSaves.delete(key);
+  return held;
+};
+
+/** Drops the save held for `fileId` in `scope`, once a newer one of the whole file replaces it. */
 export const dropPendingDocSave = (scope: StudioScope, fileId: string) => {
   pendingDocSaves.delete(pendingKeyOf(scope, fileId));
 };

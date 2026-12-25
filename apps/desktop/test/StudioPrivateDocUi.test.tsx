@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { collectDocImageIdsFromYjsUpdate } from "@zeke/doc-format";
+import { docUpdateReadingAs } from "@zeke/doc-format/docMerge";
 import type {
   StudioDocumentAssetRef,
   StudioDocumentEnvelope,
@@ -13,6 +14,7 @@ import { userEvent } from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { mergePrivateDocUpdate } from "../src/main/studio/studioDocYjs.ts";
 import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
@@ -198,7 +200,8 @@ const fakeLibrary = () => {
       patches.push(request);
       const held = versions.get(request.fileId)!;
       const latest = held[held.length - 1]!;
-      if (request.expectedBaseVersionNumber !== latest.version.versionNumber) {
+      const isMerge = request.ops.some((op) => op.op === "merge_body");
+      if (!isMerge && request.expectedBaseVersionNumber !== latest.version.versionNumber) {
         return {
           ok: false,
           error: "version_conflict",
@@ -214,6 +217,13 @@ const fakeLibrary = () => {
         if (op.op === "set_title") next = { ...next, title: op.title };
         if (op.op === "upsert_asset") next = { ...next, assets: [...next.assets, op.asset] };
         if (op.op === "replace_body") next = { ...next, body: op.body };
+        if (op.op === "merge_body") {
+          const merged = mergePrivateDocUpdate(
+            base64ToBytes(studioDocBodyOf(next.body)!.snapshot),
+            base64ToBytes(studioDocBodyOf(op.body)!.snapshot),
+          );
+          next = { ...next, body: { snapshot: bytesToBase64(merged!), formatVersion: 3 } };
+        }
       }
       const { file, version } = addVersion(request.fileId, next);
       return {
@@ -260,6 +270,50 @@ const fakeLibrary = () => {
     docTextOf(base64ToBytes(studioDocBodyOf(latestOf(fileId).document.body)!.snapshot));
   return { handlers, patches, versions, latestOf, latestText };
 };
+
+/** Someone else's edit of the saved doc: `change` made on a copy of it, saved as a new version. */
+const saveElsewhere = async (
+  library: ReturnType<typeof fakeLibrary>,
+  change: (paragraphs: Y.XmlFragment) => void,
+  title?: string,
+) => {
+  const theirs = new Y.Doc();
+  const saved = library.latestOf("doc-1").document;
+  Y.applyUpdate(theirs, base64ToBytes(studioDocBodyOf(saved.body)!.snapshot));
+  theirs.transact(() => change(theirs.getXmlFragment("default")));
+  await library.handlers.patchStudioDocument!({
+    fileId: "doc-1",
+    ops: studioDocSaveOps({
+      title: title ?? saved.title,
+      savedTitle: saved.title,
+      newAssets: [],
+      snapshot: Y.encodeStateAsUpdate(theirs),
+    }),
+    expectedScope: scope,
+  });
+};
+
+/** Adds a paragraph above all others. */
+const addAbove = (words: string) => (fragment: Y.XmlFragment) => {
+  const text = new Y.XmlText();
+  text.insert(0, words);
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [text]);
+  fragment.insert(0, [paragraph]);
+};
+
+/** The app hears of the version just saved, as from main's notice of it. */
+const hearOfIt = () =>
+  act(async () => {
+    await studioStore.getState().actions.refreshLivePreview("doc-1");
+  });
+
+const leaveWindow = () =>
+  act(async () => {
+    window.dispatchEvent(new Event("blur"));
+  });
+
+const saveWord = () => screen.getByTestId("studio-doc-save-word").textContent;
 
 /** Every way a page could reach the network, each recording what was asked. */
 const spyOnNetwork = () => {
@@ -401,7 +455,7 @@ describe("A private doc in Studio", () => {
     const declaring = library.patches.find((patch) =>
       patch.ops.some((op) => op.op === "upsert_asset"),
     )!;
-    expect(declaring.ops.map((op) => op.op)).toEqual(["upsert_asset", "replace_body"]);
+    expect(declaring.ops.map((op) => op.op)).toEqual(["upsert_asset", "merge_body"]);
   }, 20_000);
 
   it("saves what was just typed, then downloads that, from the preview or the file's row", async () => {
@@ -591,28 +645,29 @@ describe("A private doc in Studio", () => {
     expect(library.latestText("doc-1")).toContain("before publishing");
   }, 20_000);
 
-  it("says a change was not saved and offers Reload latest when another version won", async () => {
+  it("saves its edits together with a version saved elsewhere, and shows both", async () => {
     const { library, user } = launch();
     const body = await writeNewDoc(user, library);
-    // Another writer saves first.
-    await library.handlers.patchStudioDocument!({
-      fileId: "doc-1",
-      expectedBaseVersionNumber: library.latestOf("doc-1").version.versionNumber,
-      ops: [{ op: "set_title", title: "Theirs" }],
-      expectedScope: scope,
-    });
+    await saveElsewhere(library, addAbove("Their line"), "Theirs");
+    const before = library.latestOf("doc-1").version.versionNumber;
     await user.click(body);
     await user.keyboard(" mine");
-    await act(async () => {
-      window.dispatchEvent(new Event("blur"));
-    });
-    const banner = await screen.findByTestId("docs-conflict-banner");
-    expect(banner.textContent).toContain("This doc changed while you were editing");
-    expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Not saved");
-    await user.click(within(banner).getByRole("button", { name: "Reload latest" }));
-    await waitFor(() =>
-      expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Theirs"),
-    );
+    await leaveWindow();
+    await waitFor(() => expect(saveWord()).toBe("Saved"));
+    expect(library.latestText("doc-1")).toContain("Their line");
+    expect(library.latestText("doc-1")).toContain("Ship it on Monday mine");
+    // One version holds both sides, and their title stays.
+    expect(library.latestOf("doc-1").version.versionNumber).toBe(before + 1);
+    expect(library.latestOf("doc-1").document.title).toBe("Theirs");
+    expect(body.isConnected).toBe(true);
+    expect(body.textContent).toBe("Their lineShip it on Monday mine");
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Theirs");
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Hearing of that version later changes and saves nothing more.
+    const saves = library.patches.length;
+    await hearOfIt();
+    await leaveWindow();
+    expect(library.patches).toHaveLength(saves);
   }, 20_000);
 
   it("is waited for once it has closed, before the app quits or moves to another workspace", async () => {
@@ -637,25 +692,92 @@ describe("A private doc in Studio", () => {
     await waitFor(() => expect(zeke.askToSaveStudioEdits()).toBeNull());
   }, 20_000);
 
-  it("says so when an edit held for its workspace can no longer be saved", async () => {
+  it("saves an edit held for its workspace on top of what was saved there meanwhile", async () => {
     const { library, user } = launch();
     const body = await writeNewDoc(user, library);
     await user.click(body);
-    await user.keyboard(" never saved");
+    await user.keyboard(" held");
     act(() => {
       studioStore.getState().actions.setScope({ accountId: "ada-id", workspaceId: "w-other" });
     });
     await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
-    await library.handlers.patchStudioDocument!({
-      fileId: "doc-1",
-      expectedBaseVersionNumber: library.latestOf("doc-1").version.versionNumber,
-      ops: [{ op: "set_title", title: "Theirs" }],
-      expectedScope: scope,
-    });
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await saveElsewhere(library, addAbove("Their line"), "Theirs");
     act(() => studioStore.getState().actions.setScope(scope));
-    await waitFor(() => expect(studioStore.getState().actionError).toContain("could not be saved"));
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("Ship it on Monday held"));
+    expect(library.latestText("doc-1")).toContain("Their line");
+    expect(library.latestOf("doc-1").document.title).toBe("Theirs");
     expect(pendingDocSaveCountForTests()).toBe(0);
+    expect(studioStore.getState().actionError).toBeNull();
+  }, 20_000);
+
+  it("takes an edit still held from a doc that closed into its next save", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    await user.click(body);
+    await user.keyboard(" held");
+    const patch = vi.spyOn(window.zeke, "patchStudioDocument");
+    patch.mockResolvedValue({
+      ok: false,
+      error: "scope_mismatch",
+      message: "Another workspace is active.",
+    });
+    act(() => studioStore.getState().actions.closeFilePreview());
+    await waitFor(() => expect(pendingDocSaveCountForTests()).toBe(1));
+    patch.mockRestore();
+    await act(async () => {
+      await studioStore.getState().actions.openFilePreview("doc-1");
+    });
+    const again = await editorBody();
+    expect(again.textContent).toBe("Ship it on Monday");
+    await user.click(again);
+    await user.keyboard("!");
+    await leaveWindow();
+    await waitFor(() => expect(library.latestText("doc-1")).toContain(" held"));
+    expect(library.latestText("doc-1")).toContain("!");
+    expect(again.textContent).toContain(" held");
+    expect(pendingDocSaveCountForTests()).toBe(0);
+  }, 20_000);
+
+  it("keeps the words on screen when a save fails, and sends them with the next one", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const patch = vi.spyOn(window.zeke, "patchStudioDocument");
+    patch.mockResolvedValueOnce({
+      ok: false,
+      error: "storage_error",
+      message: "The disk is full.",
+    });
+    await user.click(body);
+    await user.keyboard(" first");
+    await leaveWindow();
+    expect((await screen.findByRole("alert")).textContent).toContain("The disk is full.");
+    expect(saveWord()).toBe("Not saved");
+    await saveElsewhere(library, addAbove("Their line"));
+    await hearOfIt();
+    expect(body.textContent).toBe("Their lineShip it on Monday first");
+    await user.keyboard(" second");
+    await leaveWindow();
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("first second"));
+    expect(library.latestText("doc-1")).toContain("Their line");
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  }, 20_000);
+
+  it("says so when the last save of a doc that closed failed", async () => {
+    const { library, user } = launch({ strict: true });
+    const body = await writeNewDoc(user, library);
+    vi.spyOn(window.zeke, "patchStudioDocument").mockResolvedValue({
+      ok: false,
+      error: "storage_error",
+      message: "The disk is full.",
+    });
+    await user.click(body);
+    await user.keyboard(" never saved");
+    act(() => studioStore.getState().actions.closeFilePreview());
+    await waitFor(() =>
+      expect(studioStore.getState().actionError).toBe(
+        "Your last changes to “Launch plan” could not be saved.",
+      ),
+    );
   }, 20_000);
 
   it("adds an image to the doc's own workspace, even when the app has moved on", async () => {
@@ -921,7 +1043,7 @@ describe("A private doc in Studio", () => {
     expect(library.latestText("doc-1")).not.toContain("never saved");
   }, 20_000);
 
-  it("shows a version saved elsewhere at once when nothing here is unsaved, and builds on it", async () => {
+  it("opens another file put in the doc's place, when nothing here is unsaved, and builds on it", async () => {
     const { library, user } = launch();
     await writeNewDoc(user, library);
     const before = library.latestOf("doc-1").version.versionNumber;
@@ -950,12 +1072,14 @@ describe("A private doc in Studio", () => {
     await library.handlers.patchStudioDocument!({
       fileId: "doc-1",
       expectedBaseVersionNumber: before,
-      ops: studioDocSaveOps({
-        title: "Theirs",
-        savedTitle: "Launch plan",
-        newAssets: [asset],
-        snapshot: Y.encodeStateAsUpdate(theirs),
-      }),
+      ops: [
+        { op: "set_title", title: "Theirs" },
+        { op: "upsert_asset", asset },
+        {
+          op: "replace_body",
+          body: { snapshot: bytesToBase64(Y.encodeStateAsUpdate(theirs)), formatVersion: 3 },
+        },
+      ],
       expectedScope: scope,
     });
     await act(async () => {
@@ -986,33 +1110,168 @@ describe("A private doc in Studio", () => {
     expect(screen.queryByTestId("docs-conflict-banner")).toBeNull();
   }, 20_000);
 
-  it("says at once that the doc changed when a version saved elsewhere meets an unsaved edit", async () => {
+  it("merges a version saved elsewhere into the open doc: the caret and the undo history stay", async () => {
+    for (const strict of [false, true]) {
+      const { library, user } = launch({ strict });
+      const body = await writeNewDoc(user, library);
+      await user.click(body);
+      await user.keyboard(" mine");
+      const saves = library.patches.length;
+      // The caret stands before "mine", which is not saved yet.
+      const text = body.querySelector("p")!.firstChild!;
+      act(() => {
+        document.getSelection()!.collapse(text, "Ship it on Monday ".length);
+        document.dispatchEvent(new Event("selectionchange"));
+      });
+      await saveElsewhere(library, addAbove("Their line"), "Theirs");
+      await hearOfIt();
+      await waitFor(() => expect(body.textContent).toBe("Their lineShip it on Monday mine"));
+      expect(body.isConnected).toBe(true);
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Theirs");
+      expect(screen.queryByRole("alert")).toBeNull();
+      const selection = document.getSelection()!;
+      expect(selection.anchorNode?.textContent).toBe("Ship it on Monday mine");
+      expect(selection.anchorOffset).toBe("Ship it on Monday ".length);
+
+      // Both are saved as one version, then nothing more is.
+      await leaveWindow();
+      await waitFor(() => expect(library.latestText("doc-1")).toContain("Monday mine"));
+      expect(library.latestText("doc-1")).toContain("Their line");
+      expect(library.patches).toHaveLength(saves + 2);
+
+      // Undo takes back the person's own words only.
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(body.textContent).not.toContain("mine"));
+      expect(body.textContent).toContain("Their line");
+      cleanup();
+      studioStore.getState().actions.resetForTests();
+      resetPendingDocSavesForTests();
+    }
+  }, 40_000);
+
+  it("saves nothing back when a version saved elsewhere meets no edit here", async () => {
     const { library, user } = launch();
     const body = await writeNewDoc(user, library);
-    await user.click(body);
-    await user.keyboard(" mine");
     const saves = library.patches.length;
+    await saveElsewhere(library, addAbove("Their line"));
+    await hearOfIt();
+    await waitFor(() => expect(body.textContent).toBe("Their lineShip it on Monday"));
+    await leaveWindow();
+    expect(saveWord()).toBe("Saved");
+    expect(library.patches).toHaveLength(saves + 1);
+  }, 20_000);
+
+  it("keeps a title being typed when another is saved elsewhere", async () => {
+    const { library, user } = launch();
+    await writeNewDoc(user, library);
+    const title = screen.getByRole("textbox", { name: "Title" });
+    await user.click(title);
+    await user.keyboard(" for May");
+    await saveElsewhere(library, addAbove("Their line"), "Theirs");
+    await hearOfIt();
+    expect(title).toHaveProperty("value", "Launch plan for May");
+    await leaveWindow();
+    await waitFor(() =>
+      expect(library.latestOf("doc-1").document.title).toBe("Launch plan for May"),
+    );
+    expect(library.latestText("doc-1")).toContain("Their line");
+  }, 20_000);
+
+  it("keeps words typed while a save is on its way and another version lands before it", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const patch = window.zeke.patchStudioDocument.bind(window.zeke);
+    const arrive = Promise.withResolvers<void>();
+    vi.spyOn(window.zeke, "patchStudioDocument").mockImplementationOnce(async (request) => {
+      await arrive.promise;
+      return patch(request);
+    });
+    await user.click(body);
+    await user.keyboard(" first");
+    await leaveWindow();
+    // The paragraph being written in goes, as an agent's change could do.
+    await saveElsewhere(library, (fragment) => {
+      fragment.delete(0, 1);
+      addAbove("Their line")(fragment);
+    });
+    await user.keyboard(" second");
+    await act(async () => {
+      arrive.resolve();
+    });
+    await leaveWindow();
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("second"));
+    await waitFor(() => expect(saveWord()).toBe("Saved"));
+    const saved = library.latestText("doc-1");
+    expect(saved).toContain("Their line");
+    expect(saved.match(/first/g)).toHaveLength(1);
+    expect(saved.match(/second/g)).toHaveLength(1);
+    expect(saved).not.toContain("Ship it on Monday");
+    expect(body.textContent).toContain("first");
+    expect(body.textContent).toContain("second");
+  }, 20_000);
+
+  it("goes back with a restore, and keeps what was not saved yet", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const earlier = base64ToBytes(
+      studioDocBodyOf(library.latestOf("doc-1").document.body)!.snapshot,
+    );
+    await user.click(body);
+    await user.keyboard(" or Tuesday");
+    await leaveWindow();
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("or Tuesday"));
+    await user.keyboard(" unsaved");
+    const { document } = library.latestOf("doc-1");
+    const current = base64ToBytes(studioDocBodyOf(document.body)!.snapshot);
+    await library.handlers.patchStudioDocument!({
+      fileId: "doc-1",
+      ops: studioDocSaveOps({
+        title: document.title,
+        savedTitle: document.title,
+        newAssets: [],
+        snapshot: docUpdateReadingAs(current, earlier),
+      }),
+      expectedScope: scope,
+    });
+    await hearOfIt();
+    await waitFor(() => expect(body.textContent).toBe("Ship it on Monday unsaved"));
+    await leaveWindow();
+    await waitFor(() => expect(library.latestText("doc-1")).toContain("Monday unsaved"));
+    expect(library.latestText("doc-1")).not.toContain("Tuesday");
+  }, 20_000);
+
+  it("shows a picture that came with a version its own save was merged with", async () => {
+    const { library, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const imported = await library.handlers.importStudioDocImage!({
+      name: "theirs.png",
+      bytes: pngOf(20, 10),
+      expectedScope: scope,
+    });
+    if (!imported.ok) throw new Error("The image was not imported.");
+    const { libraryFileId } = imported.data;
     await library.handlers.patchStudioDocument!({
       fileId: "doc-1",
       expectedBaseVersionNumber: library.latestOf("doc-1").version.versionNumber,
-      ops: [{ op: "set_title", title: "Theirs" }],
+      ops: [
+        {
+          op: "upsert_asset",
+          asset: { assetId: "a-theirs", libraryFileId, mimeType: "image/png" },
+        },
+      ],
       expectedScope: scope,
     });
-    await act(async () => {
-      await studioStore.getState().actions.refreshLivePreview("doc-1");
+    await saveElsewhere(library, (fragment) => {
+      const image = new Y.XmlElement("docImage");
+      image.setAttribute("imageId", "a-theirs");
+      fragment.push([image]);
     });
-    const banner = await screen.findByTestId("docs-conflict-banner");
-    expect(banner.textContent).toContain("This doc changed while you were editing");
-    expect(banner.textContent).not.toMatch(/\bv\d/);
-    expect(screen.getByTestId("studio-doc-save-word").textContent).toBe("Not saved");
-    // The unsaved edit is kept on screen and never saved over theirs.
-    expect(body.textContent).toContain("mine");
-    expect(screen.getByRole("textbox", { name: "Title" })).toHaveProperty("value", "Launch plan");
-    // Leaving the window would save at once; nothing is saved over theirs.
-    await act(async () => {
-      window.dispatchEvent(new Event("blur"));
-    });
-    expect(library.patches.length).toBe(saves + 1);
+    await user.click(body);
+    await user.keyboard(" mine");
+    await leaveWindow();
+    await waitFor(() =>
+      expect(body.querySelector("img")?.src.startsWith("data:image/png;base64,")).toBe(true),
+    );
   }, 20_000);
 
   it("finds a private doc by search and opens it in the editor", async () => {
@@ -1071,7 +1330,7 @@ describe("A private doc's save", () => {
       studioDocSaveOps({ title: "Plan", savedTitle: "Plan", newAssets: [], snapshot }).map(
         (op) => op.op,
       ),
-    ).toEqual(["replace_body"]);
+    ).toEqual(["merge_body"]);
     const ops = studioDocSaveOps({
       title: "  New   plan ",
       savedTitle: "Plan",
@@ -1080,12 +1339,12 @@ describe("A private doc's save", () => {
     });
     expect(ops[0]).toEqual({ op: "set_title", title: "New plan" });
     expect(ops[1]).toEqual({ op: "upsert_asset", asset });
-    expect(ops.map((op) => op.op)).toEqual(["set_title", "upsert_asset", "replace_body"]);
+    expect(ops.map((op) => op.op)).toEqual(["set_title", "upsert_asset", "merge_body"]);
     // An emptied title keeps the saved one.
     expect(
       studioDocSaveOps({ title: "  ", savedTitle: "Plan", newAssets: [], snapshot })[0]!.op,
-    ).toBe("replace_body");
+    ).toBe("merge_body");
     const body = ops[2]!;
-    expect(body.op === "replace_body" && studioDocBodyOf(body.body)).not.toBeNull();
+    expect(body.op === "merge_body" && studioDocBodyOf(body.body)).not.toBeNull();
   });
 });

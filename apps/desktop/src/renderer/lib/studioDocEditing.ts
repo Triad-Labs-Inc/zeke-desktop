@@ -37,9 +37,9 @@ export const studioDocTitleOf = (title: string): string =>
 
 /**
  * The ops of one save: the title when it changed (and is not empty), each
- * image added since the last save, then the whole body. Every save is
- * written with the newest prose format, which reads every block the editor
- * can make.
+ * image added since the last save, then the whole body, which Main merges
+ * into what the file holds by then. Every save is written with the newest
+ * prose format, which reads every block the editor can make.
  */
 export const studioDocSaveOps = (save: {
   readonly title: string;
@@ -54,7 +54,7 @@ export const studioDocSaveOps = (save: {
       : []),
     ...save.newAssets.map((asset) => ({ op: "upsert_asset" as const, asset })),
     {
-      op: "replace_body" as const,
+      op: "merge_body" as const,
       body: {
         snapshot: bytesToBase64(save.snapshot),
         formatVersion: newestDocFormatVersionOf("doc"),

@@ -53,7 +53,9 @@ import {
   isStudioBoardPath,
   studioBoardVersion,
 } from "@zeke/shared/studioBoards";
+import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
 import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
+import { extractStudioDocBodyFromEnvelope, isStudioDocPath } from "@zeke/shared/studioDocs";
 import { Effect, Option, Schema } from "effect";
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -78,6 +80,8 @@ import {
 } from "./studioBoardAgents.ts";
 import { sanitizeAttachmentName, type StudioDirectoriesService } from "./StudioDirectories.ts";
 import { stripControlAndBidiChars } from "./studioDirectoryPaths.ts";
+import { docEditsSaved, docReadingAs, type StudioDocChange } from "./studioDocChanges.ts";
+import { mergePrivateDocUpdate } from "./studioDocYjs.ts";
 import { resolveScopedDocumentFileId } from "./studioDocumentRef.ts";
 import {
   applyDocumentPatchOps,
@@ -126,7 +130,9 @@ export {
  * - Every operation binds strictly to Main's verified `StudioScope` (never
  *   trusts account/workspace IDs or filesystem paths from renderer/runner).
  * - Serializes per-`(scope, fileId)` via `fileLock` and enforces strict
- *   base-version optimistic concurrency on `patch` (`version_conflict`).
+ *   base-version optimistic concurrency on `patch` (`version_conflict`). A
+ *   prose doc's edits are merged instead (`changeDoc`), so none is refused
+ *   for having been made on an older version.
  * - Authorizes every `libraryFileId` in `assets` and every `assetId` referenced
  *   by an element against active, non-deleted rows in the EXACT SAME scope
  *   (`unauthorized_asset`), rejecting host paths, traversal, and URI schemes.
@@ -195,6 +201,14 @@ export interface StudioDocumentOpsDeps {
   readonly onRestored?: (scope: StudioScope, fileId: string) => void;
 }
 
+export interface StudioDocChangeRequest {
+  /** The doc's file id, or the name or path an agent knows it by. */
+  readonly fileId: string;
+  /** What the file's history calls this change. */
+  readonly checkpointSummary: string;
+  readonly change: StudioDocChange;
+}
+
 export interface StudioDocumentOpsService {
   readonly registry: StudioDocumentHandlerRegistry;
   readonly guideDocument: (
@@ -211,6 +225,16 @@ export interface StudioDocumentOpsService {
   readonly patchDocument: (
     ctx: StudioDocumentExecutionContext,
     rawRequest: unknown,
+  ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult>>;
+  /**
+   * Changes a private prose doc: the one way in for everything that writes
+   * one, the person's editor and a restore alike. `change` gets the doc as the
+   * file holds it, under the file's lock, and what it answers is merged into
+   * that and saved as one version. Main's to call: `ctx.caller` is not checked.
+   */
+  readonly changeDoc: (
+    ctx: StudioDocumentExecutionContext,
+    request: StudioDocChangeRequest,
   ) => Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult>>;
   readonly previewDocument: (
     ctx: StudioDocumentExecutionContext,
@@ -307,6 +331,9 @@ const normalizedTitle = (title: string): string => title.trim().replace(/\s+/g, 
 
 const inactiveCtxError = () =>
   failDocOp("storage_error", "Studio session or scope is no longer active.");
+
+/** How often a doc's change is made again when the file changes on disk under it. */
+const docChangeAttempts = 3;
 
 const isAgentBoard = (ctx: StudioDocumentExecutionContext, kind: StudioDocumentKind) =>
   ctx.caller === "agent" && kind === "whiteboard";
@@ -1018,6 +1045,126 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       );
     });
 
+  /** `changeDoc` under the file's lock. */
+  const changeDocUnlocked = (
+    ctx: StudioDocumentExecutionContext,
+    fileId: string,
+    request: StudioDocChangeRequest,
+    attemptsLeft: number,
+  ): Effect.Effect<StudioDocumentOpResult<StudioDocumentPatchResult>> =>
+    Effect.gen(function* () {
+      const { scope } = ctx;
+      const loaded = yield* readDocumentUnlocked(ctx, fileId);
+      if (!loaded.ok) {
+        return loaded;
+      }
+      const { document: base, file, version: latest } = loaded.data;
+      const body = extractStudioDocBodyFromEnvelope(base);
+      if (body === null) {
+        return failDocOp("invalid_payload", "Only a Zeke doc's edits can be merged in.");
+      }
+      const update = new Uint8Array(Buffer.from(body.snapshot, "base64"));
+      const changed = request.change({ document: base, update });
+      if (!changed.ok) {
+        return changed;
+      }
+      const merged = mergePrivateDocUpdate(update, changed.update);
+      if (merged === null) {
+        return failDocOp("invalid_payload", "The doc's state could not be read.");
+      }
+      const { title = base.title, assets = base.assets } = changed;
+      if (
+        merged === update &&
+        title === base.title &&
+        canonicalJsonStringify(assets) === canonicalJsonStringify(base.assets)
+      ) {
+        // A save that arrives twice, or after one that held it all, makes no version.
+        return {
+          ok: true as const,
+          data: {
+            file,
+            version: latest,
+            document: base,
+            previousVersionNumber: latest.versionNumber,
+          },
+        };
+      }
+      const next: StudioDocumentEnvelope = {
+        ...base,
+        title,
+        assets,
+        body: {
+          snapshot: Buffer.from(merged).toString("base64"),
+          formatVersion: newestDocFormatVersionOf("doc"),
+        },
+      };
+      const prepared = yield* (
+        registry.get("doc")?.prepareEnvelope?.({ scope, document: next, store, directories }) ??
+        Effect.succeed({ ok: true as const, document: next })
+      );
+      if (!prepared.ok) {
+        return prepared;
+      }
+      const checked = yield* validateAndAuthorize(scope, prepared.document, base.assets);
+      if (!checked.ok) {
+        return checked;
+      }
+      if (!isContextActive(ctx)) {
+        return inactiveCtxError();
+      }
+      const nextDisplayName =
+        title === base.title ? undefined : studioDocumentDisplayNameFor(title, base.kind);
+      const committed = yield* commitDocumentUnlocked({
+        scope,
+        fileId,
+        document: checked.document,
+        canonicalJson: checked.canonicalJson,
+        displayName: file.displayName,
+        ...(nextDisplayName !== undefined ? { nextDisplayName } : {}),
+        relativePath: file.relativePath,
+        sourceChatId: file.sourceChatId,
+        runId: ctx.runId ?? null,
+        chatId: ctx.chatId ?? null,
+        expectedLiveSha256: latest.sha256,
+        checkpointSummary: request.checkpointSummary,
+        ...(ctx.caller === "agent" ? { isStillWanted: () => isContextActive(ctx) } : {}),
+      });
+      if (committed.ok) {
+        return {
+          ok: true as const,
+          data: {
+            ...committed.data,
+            document: checked.document,
+            previousVersionNumber: latest.versionNumber,
+          },
+        };
+      }
+      if (committed.error !== "version_conflict") {
+        return committed;
+      }
+      // Another app wrote the file meanwhile: the change goes on top of that.
+      return attemptsLeft > 1
+        ? yield* changeDocUnlocked(ctx, fileId, request, attemptsLeft - 1)
+        : failDocOp("storage_error", "The doc's file changed while it was being saved. Try again.");
+    });
+
+  const changeDoc: StudioDocumentOpsService["changeDoc"] = (ctx, request) =>
+    Effect.gen(function* () {
+      if (!isContextActive(ctx)) {
+        return inactiveCtxError();
+      }
+      const resolved = yield* resolveTargetFileId(ctx, request.fileId);
+      if (!resolved.ok) {
+        return resolved;
+      }
+      const { fileId } = resolved;
+      return yield* fileLock(
+        ctx.scope,
+        fileId,
+        changeDocUnlocked(ctx, fileId, request, docChangeAttempts),
+      );
+    });
+
   const patchDocument: StudioDocumentOpsService["patchDocument"] = (ctx, rawRequest) =>
     Effect.gen(function* () {
       const parsed = decodePatchRequest(rawRequest);
@@ -1025,6 +1172,15 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         return classifyRawDocumentValidationFailure(rawRequest);
       }
       const req = parsed.value;
+      if (req.ops.some((op) => op.op === "merge_body")) {
+        return ctx.caller === "agent"
+          ? agentKindRefused("doc")
+          : yield* changeDoc(ctx, {
+              fileId: req.fileId,
+              checkpointSummary: `Edited in ${documentAppName.doc}`,
+              change: docEditsSaved(req.ops),
+            });
+      }
       if (req.expectedBaseVersionId === undefined && req.expectedBaseVersionNumber === undefined) {
         return failDocOp(
           "invalid_payload",
@@ -1749,6 +1905,51 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       }),
     );
 
+  /**
+   * An earlier point of a doc, brought back as one more edit of it: an open
+   * editor merges that like any other save. `null` when the doc as it is does
+   * not read, so there is nothing to edit and its file is to be replaced.
+   */
+  const restoreDoc = (
+    ctx: StudioDocumentExecutionContext,
+    file: StudioLibraryFile,
+    checkpoint: StudioLibraryCheckpoint,
+  ): Effect.Effect<StudioDocumentOpResult<StudioDocumentHistoryRestoreResult> | null> =>
+    Effect.gen(function* () {
+      const { scope } = ctx;
+      const { fileId } = file;
+      const read = yield* readCheckpointBytes(store, scope, fileId, checkpoint.checkpointId);
+      if (!read.ok) {
+        return null;
+      }
+      const checked = yield* validateRestoredBytes(scope, file, read.bytes);
+      const earlier = decodeEnvelope(parseJsonOrUndefined(read.bytes.toString("utf8")));
+      if (!checked.ok || Option.isNone(earlier)) {
+        return null;
+      }
+      const changed = yield* changeDoc(ctx, {
+        fileId,
+        checkpointSummary: "Restored an earlier version",
+        change: docReadingAs(earlier.value),
+      });
+      if (!changed.ok) {
+        return changed.error === "invalid_payload" ? null : changed;
+      }
+      deps.onRestored?.(scope, fileId);
+      return {
+        ok: true as const,
+        data: {
+          fileId,
+          title: studioDisplayTitle(changed.data.file),
+          restoredCheckpointId: checkpoint.checkpointId,
+          summary: checkpoint.summary,
+          ...(checked.missingAssetCount > 0
+            ? { missingAssetCount: checked.missingAssetCount }
+            : {}),
+        },
+      };
+    });
+
   const settleBoardRun: StudioDocumentOpsService["settleBoardRun"] = (ctx, request) =>
     fileLock(
       ctx.scope,
@@ -1885,6 +2086,12 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
       if (ctx.caller === "agent" && isStudioBoardPath(resolved.file.relativePath)) {
         return yield* restoreBoardForAgent(ctx, resolved.file, checkpoint);
       }
+      if (isStudioDocPath(resolved.file.relativePath)) {
+        const restored = yield* restoreDoc(ctx, resolved.file, checkpoint);
+        if (restored !== null) {
+          return restored;
+        }
+      }
       let missingAssetCount = 0;
       const answer = yield* restoreLibraryCheckpoint(
         {
@@ -2003,6 +2210,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
     createDocument,
     readDocument,
     patchDocument,
+    changeDoc,
     previewDocument,
     prepareExport,
     exportDocument,
