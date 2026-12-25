@@ -32,15 +32,34 @@ export const studioNavRowClass = cn(
 );
 
 /**
+ * What lies between Studio's name and Settled. In a low window it scrolls as
+ * one, or its controls would leave the list below them no height; its edges
+ * then reach out by as much as the controls' focus rings do.
+ */
+export function StudioSidebarPane({ children }: { readonly children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        "flex min-h-0 flex-1 flex-col [scrollbar-width:thin]",
+        "short:-mx-1 short:-mt-1 short:scroll-py-1 short:overflow-y-auto short:px-1 short:pt-1",
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
  * The part that scrolls, under a line. It reaches 4 pixels past the controls
  * above, up to where the column's resize handle starts (`sidebar-resizer.tsx`),
  * so a scrollbar that takes room takes little of the rows'. Without one the
- * rows are exactly as wide as those controls.
+ * rows are exactly as wide as those controls. In a low window the pane
+ * around it scrolls instead.
  */
 export function StudioSidebarScroll({ children }: { readonly children: ReactNode }) {
   return (
-    <div className="@container mt-2 flex min-h-0 flex-1 flex-col border-t border-border">
-      <div className="-mr-1 min-h-0 flex-1 overflow-y-auto [scrollbar-width:thin]">
+    <div className="@container mt-2 flex min-h-0 flex-1 flex-col border-t border-border short:flex-none">
+      <div className="-mr-1 min-h-0 flex-1 scroll-py-1 overflow-y-auto [scrollbar-width:thin] short:mr-0 short:flex-none short:overflow-visible">
         <div className="max-w-[100cqw] py-2">{children}</div>
       </div>
     </div>

@@ -55,7 +55,10 @@ export function StudioSettledDrawer({
   }, [actions, projectId, text, limit, archivedChatCount]);
 
   return (
-    <section aria-label="Settled threads" className="mt-3 flex min-h-0 flex-1 flex-col gap-2">
+    <section
+      aria-label="Settled threads"
+      className="mt-3 flex min-h-0 flex-1 flex-col gap-2 short:flex-none"
+    >
       <div className="flex flex-col gap-2">
         <button
           type="button"

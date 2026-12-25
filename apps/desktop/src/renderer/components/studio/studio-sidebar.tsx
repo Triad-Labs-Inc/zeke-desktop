@@ -41,6 +41,7 @@ import { StudioProjectSwitcher } from "./studio-project-switcher.tsx";
 import { StudioSettledDrawer } from "./studio-settled-drawer.tsx";
 import {
   StudioSectionHeading,
+  StudioSidebarPane,
   StudioSidebarScroll,
   StudioThreadGroup,
   StudioThreadList,
@@ -466,102 +467,104 @@ export function StudioSidebar({
           <SquarePenIcon aria-hidden="true" />
         </Button>
       </div>
-      <StudioProjectSwitcher
-        projects={projects}
-        selectedProject={selectedProject}
-        threadCount={chats.length}
-        fileCounts={fileCounts}
-        onNewProject={() => setNewProjectOpen(true)}
-        onSelect={(projectId) => {
-          pages?.closeSearch();
-          actions.selectProject(projectId);
-        }}
-      />
+      <StudioSidebarPane>
+        <StudioProjectSwitcher
+          projects={projects}
+          selectedProject={selectedProject}
+          threadCount={chats.length}
+          fileCounts={fileCounts}
+          onNewProject={() => setNewProjectOpen(true)}
+          onSelect={(projectId) => {
+            pages?.closeSearch();
+            actions.selectProject(projectId);
+          }}
+        />
 
-      {sidebarMode === "settled" ? (
-        <StudioSettledDrawer project={selectedProject} onDelete={askDelete} />
-      ) : (
-        <>
-          {selectedProject === undefined ? null : (
-            <SegmentedControl<"threads" | "files">
-              aria-label="Project view"
-              value={sidebarPane}
-              onValueChange={(value) => {
-                if (value !== null) {
-                  actions.setSidebarPane(value);
-                }
-              }}
-              className="mt-2.5 shrink-0"
+        {sidebarMode === "settled" ? (
+          <StudioSettledDrawer project={selectedProject} onDelete={askDelete} />
+        ) : (
+          <>
+            {selectedProject === undefined ? null : (
+              <SegmentedControl<"threads" | "files">
+                aria-label="Project view"
+                value={sidebarPane}
+                onValueChange={(value) => {
+                  if (value !== null) {
+                    actions.setSidebarPane(value);
+                  }
+                }}
+                className="mt-2.5 shrink-0"
+              >
+                <SegmentedControlItem value="threads" className="h-[30px]">
+                  Threads
+                </SegmentedControlItem>
+                <SegmentedControlItem value="files" className="h-[30px]">
+                  Files
+                </SegmentedControlItem>
+              </SegmentedControl>
+            )}
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => newThread()}
+              className={cn(
+                studioRowClass,
+                "mt-2.5 h-9.5 shrink-0 gap-2.5 bg-accent px-3 font-medium hover:bg-sidebar-accent disabled:opacity-50 dark:bg-secondary dark:hover:bg-sidebar-accent",
+              )}
             >
-              <SegmentedControlItem value="threads" className="h-[30px]">
-                Threads
-              </SegmentedControlItem>
-              <SegmentedControlItem value="files" className="h-[30px]">
-                Files
-              </SegmentedControlItem>
-            </SegmentedControl>
-          )}
-          <button
-            type="button"
-            disabled={busyAction}
-            onClick={() => newThread()}
-            className={cn(
-              studioRowClass,
-              "mt-2.5 h-9.5 shrink-0 gap-2.5 bg-accent px-3 font-medium hover:bg-sidebar-accent disabled:opacity-50 dark:bg-secondary dark:hover:bg-sidebar-accent",
-            )}
-          >
-            <PlusIcon aria-hidden="true" className="size-4 shrink-0" />
-            New thread
-          </button>
-          <nav aria-label="Studio views" className="mt-1.5 flex shrink-0 flex-col gap-0.5">
-            {selectedProject === undefined ? (
-              <>
-                {viewRow(
-                  "All files",
-                  <FilesIcon aria-hidden="true" />,
-                  activeView === "files",
-                  allFileCount,
-                  () => actions.setActiveView("files"),
-                )}
-                {codebases.length > 0
-                  ? viewRow(
-                      "Codebases",
-                      <FolderGit2Icon aria-hidden="true" />,
-                      activeView === "codebases",
-                      codebases.length,
-                      () => actions.setActiveView("codebases"),
-                    )
-                  : null}
-              </>
-            ) : (
-              viewRow(
-                "Project home",
-                <HomeIcon aria-hidden="true" />,
-                activeView === "project",
-                0,
-                () => actions.openProjectHome(selectedProject.projectId),
-              )
-            )}
-          </nav>
+              <PlusIcon aria-hidden="true" className="size-4 shrink-0" />
+              New thread
+            </button>
+            <nav aria-label="Studio views" className="mt-1.5 flex shrink-0 flex-col gap-0.5">
+              {selectedProject === undefined ? (
+                <>
+                  {viewRow(
+                    "All files",
+                    <FilesIcon aria-hidden="true" />,
+                    activeView === "files",
+                    allFileCount,
+                    () => actions.setActiveView("files"),
+                  )}
+                  {codebases.length > 0
+                    ? viewRow(
+                        "Codebases",
+                        <FolderGit2Icon aria-hidden="true" />,
+                        activeView === "codebases",
+                        codebases.length,
+                        () => actions.setActiveView("codebases"),
+                      )
+                    : null}
+                </>
+              ) : (
+                viewRow(
+                  "Project home",
+                  <HomeIcon aria-hidden="true" />,
+                  activeView === "project",
+                  0,
+                  () => actions.openProjectHome(selectedProject.projectId),
+                )
+              )}
+            </nav>
 
-          <StudioSidebarScroll>
-            {loadingSnapshot && !snapshotLoaded ? (
-              <p className="px-2.5 py-2 text-detail text-muted-foreground">Loading…</p>
-            ) : selectedProject !== undefined ? (
-              projectList(selectedProject)
-            ) : chats.length === 0 && projects.length === 0 ? (
-              <div className="flex flex-col gap-1">
-                <p className="px-2.5 py-2 text-detail text-muted-foreground">
-                  Start a private thread. Studio manages a private folder automatically.
-                </p>
-                {newProjectButton}
-              </div>
-            ) : (
-              allProjectsTree
-            )}
-          </StudioSidebarScroll>
-        </>
-      )}
+            <StudioSidebarScroll>
+              {loadingSnapshot && !snapshotLoaded ? (
+                <p className="px-2.5 py-2 text-detail text-muted-foreground">Loading…</p>
+              ) : selectedProject !== undefined ? (
+                projectList(selectedProject)
+              ) : chats.length === 0 && projects.length === 0 ? (
+                <div className="flex flex-col gap-1">
+                  <p className="px-2.5 py-2 text-detail text-muted-foreground">
+                    Start a private thread. Studio manages a private folder automatically.
+                  </p>
+                  {newProjectButton}
+                </div>
+              ) : (
+                allProjectsTree
+              )}
+            </StudioSidebarScroll>
+          </>
+        )}
+      </StudioSidebarPane>
 
       {/* A 52-pixel strip that ends at the window's edge, in the column's own margin. */}
       <div className="-mb-3.5 flex h-[52px] shrink-0 items-center border-t border-border">

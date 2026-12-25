@@ -27,6 +27,12 @@
 @custom-variant inset-title-bar (&:is([data-title-bar="inset"]:not([data-full-screen]) *));
 
 /*
+ * A low window, such as the smallest one at 200% zoom: a column whose fixed
+ * controls would leave its list no room scrolls as one instead.
+ */
+@custom-variant short (@media (height < 460px));
+
+/*
  * Drag regions, only with an inset title bar: on a native frame nothing on
  * the page moves the window. `window-drag` makes an element move the window
  * (and zoom it on a double click, which Electron does by itself).
