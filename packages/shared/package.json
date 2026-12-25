@@ -29,6 +29,8 @@
     "./docUrls": "./src/docUrls.ts",
     "./draftKeys": "./src/draftKeys.ts",
     "./fileSizes": "./src/fileSizes.ts",
+    "./generatedUi": "./src/generatedUi.ts",
+    "./generatedUiGuide": "./src/generatedUiGuide.ts",
     "./imageSizes": "./src/imageSizes.ts",
     "./inboxFilters": "./src/inboxFilters.ts",
     "./inviteEmails": "./src/inviteEmails.ts",
