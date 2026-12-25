@@ -1,14 +1,6 @@
 import type { StudioPermissionMode, StudioProvider } from "@zeke/shared";
 import { studioProviders } from "@zeke/shared/studioState";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
@@ -85,7 +77,7 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
       ".git-hooks/pre-commit",
       "docs/git/config",
       "src/hooks/config",
-      "objects/HEAD",
+      "objects/refs/header",
     ]) {
       assert.deepStrictEqual(answers(repo, target), ["allow", "allow", "allow"], target);
     }
@@ -125,6 +117,12 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
       assert.deepStrictEqual(answers(folder, target), asksAlways, target);
     }
     expect(answers(folder, "app/main.ts")).toEqual(["allow", "allow", "allow"]);
+  });
+
+  it("asks before a folder becomes a repository", () => {
+    const folder = makeTempDir("zeke-git-write-");
+    expect(answers(folder, "store/HEAD")).toEqual(asksAlways);
+    expect(answers(folder, "store/config")).toEqual(["allow", "allow", "allow"]);
   });
 
   it("asks for a worktree's shared Git folder, and lets the worktree's files through", () => {
@@ -466,6 +464,36 @@ describe.skipIf(gitBinary === null)("What isn't an edit of one named file", () =
   });
 });
 
+describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
+  const write = async (mode: StudioPermissionMode, workDir: string, file: string) => {
+    const { asked, input } = makeRun("pi", mode, workDir, {}, "approved");
+    return [await edits.pi.edit(input, [file]), asked.length];
+  };
+
+  it("asks for Git's folder however it is written", async () => {
+    const repo = makeGitRepo();
+    for (const file of [
+      `file://${repo}/%2Egit/hooks/pre-commit`,
+      `@file://${repo}/.git/config`,
+      "@.git/config",
+      path.join(repo, ".git", "config"),
+    ]) {
+      assert.deepStrictEqual(await write("allow_edits", repo, file), [true, 1], file);
+      assert.deepStrictEqual(await write("full_access", repo, file), [true, 0], file);
+    }
+  });
+
+  it("refuses the home folder and an address that names no file, and lets ordinary ones through", async () => {
+    const repo = makeGitRepo();
+    for (const file of ["~/.gitconfig", "~", "@~/notes.md", "file://%2F", "file:///a%2Fb"]) {
+      assert.deepStrictEqual(await write("allow_edits", repo, file), [false, 0], file);
+    }
+    for (const file of ["notes.md", "@src/a.ts", `file://${repo}/my%20notes.md`, "~notes.md"]) {
+      assert.deepStrictEqual(await write("allow_edits", repo, file), [true, 0], file);
+    }
+  });
+});
+
 describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
   const writableRootsOf = (
     mode: StudioPermissionMode,
@@ -480,29 +508,15 @@ describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
     return sandboxPolicy.writableRoots;
   };
 
-  it("may keep commits and branches in the shared Git folder, not change its settings", () => {
+  it("may not write a worktree's shared Git folder", () => {
     const repo = makeGitRepo();
     const work = realpathSync.native(makeTempDir("zeke-git-write-"));
     const common = path.join(repo, ".git");
-    const kept = ["objects", "refs", "logs"].map((name) => path.join(common, name));
-    expect(kept.every((folder) => existsSync(folder))).toBe(true);
-    expect(writableRootsOf("auto", work, [common])).toEqual([work, ...kept]);
+    expect(writableRootsOf("auto", work, [common])).toEqual([work]);
     // Every command asks in one, and none do in the other.
     expect(writableRootsOf("allow_edits", work, [common])).toEqual([work, common]);
     expect(writableRootsOf("full_access", work, [common], [repo])).toEqual([work, common]);
     // A checkout is not a shared Git folder.
     expect(writableRootsOf("auto", work, [repo])).toEqual([work, repo]);
-  });
-
-  it("leaves out a folder that is a link or not there", () => {
-    const repo = makeGitRepo();
-    const work = realpathSync.native(makeTempDir("zeke-git-write-"));
-    const common = path.join(repo, ".git");
-    const logs = path.join(common, "logs");
-    const kept = [work, path.join(common, "objects"), path.join(common, "refs")];
-    rmSync(logs, { recursive: true });
-    expect(writableRootsOf("auto", work, [common])).toEqual(kept);
-    symlinkSync("hooks", logs);
-    expect(writableRootsOf("auto", work, [common])).toEqual(kept);
   });
 });

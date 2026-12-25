@@ -26,17 +26,24 @@ const isThere = (file: string): boolean => {
 };
 
 /**
- * Whether `target` is or is in a folder Git keeps a repository in, which holds its settings
- * and the hooks it runs by itself, or is the `.git` file that says where that folder is.
- * Looks no higher than `top`, which holds `target`; both canonical. A bare repository or a
- * shared Git folder can have any name, so what is in a folder counts as well.
+ * Whether Git keeps a repository in `folder`, and so its settings and the hooks it runs by
+ * itself. A bare repository or a shared Git folder can have any name, so its files count too.
+ */
+export const isGitFolder = (folder: string): boolean =>
+  path.basename(folder).toLowerCase() === ".git" ||
+  ["HEAD", "objects", "refs"].every((name) => isThere(path.join(folder, name)));
+
+/**
+ * Whether changing `target` changes a Git folder, the `.git` file that says where one is, or
+ * makes one: no folder is a repository before it has a `HEAD`. Looks no higher than `top`,
+ * which holds `target`; both canonical.
  */
 export const isInGitFolder = (target: string, top: string): boolean => {
+  if (path.basename(target).toUpperCase() === "HEAD") {
+    return true;
+  }
   for (let folder = target; ; folder = path.dirname(folder)) {
-    if (
-      path.basename(folder).toLowerCase() === ".git" ||
-      ["HEAD", "objects", "refs"].every((name) => isThere(path.join(folder, name)))
-    ) {
+    if (isGitFolder(folder)) {
       return true;
     }
     if (folder === top || folder === path.dirname(folder)) {

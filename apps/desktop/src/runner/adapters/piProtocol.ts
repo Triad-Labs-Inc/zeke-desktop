@@ -12,9 +12,11 @@ import {
   studioProviderPermissionModes,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
@@ -870,6 +872,18 @@ const piPathFieldKeys = new Set([
   "dir",
 ]);
 
+/**
+ * The path Pi's own tools use for `raw` (`resolveToCwd` in Pi 0.87.1), so what is checked is
+ * what is written. Throws, as Pi does, for a `file:` address that names no path.
+ */
+const resolvePiPath = (raw: string, cwd: string): string => {
+  const typed = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
+  if (typed === "~" || typed.startsWith("~/")) {
+    return path.join(homedir(), typed.slice(1));
+  }
+  return path.resolve(cwd, typed.startsWith("file://") ? fileURLToPath(typed) : typed);
+};
+
 const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
   if (!isRecord(rawInput)) {
     return [];
@@ -878,7 +892,7 @@ const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
   for (const [key, val] of Object.entries(rawInput)) {
     const norm = key.toLowerCase();
     if (piPathFieldKeys.has(norm) && typeof val === "string" && val.trim().length > 0) {
-      paths.push(val.trim().replace(/^@/, ""));
+      paths.push(val);
     }
   }
   return Array.from(new Set(paths));
@@ -953,9 +967,12 @@ export const evaluatePiToolGate = async (options: {
   const isCommand = piCommandToolNames.has(lowerTool);
   const rawTargetPaths = extractPiToolTargetPaths(gate.input);
   const baseCwd = gate.cwd ?? input.workDir;
-  const targetPaths = rawTargetPaths.map((candidate) =>
-    path.isAbsolute(candidate) ? candidate : path.resolve(baseCwd, candidate),
-  );
+  let targetPaths: ReadonlyArray<string>;
+  try {
+    targetPaths = rawTargetPaths.map((raw) => resolvePiPath(raw, baseCwd));
+  } catch {
+    return false;
+  }
   const primaryPath = targetPaths[0] ?? null;
 
   // Read-only tools (`read`, `grep`, `find`, `ls`):
