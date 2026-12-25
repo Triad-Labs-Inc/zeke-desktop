@@ -166,6 +166,8 @@ export function StudioDeleteChatDialog({
   const worktreeCount = hasWorktree ? Math.max(1, worktree?.worktreeCount ?? 1) : 0;
   const hasMultipleWorktrees = worktreeCount > 1;
   const changes = worktree !== null && hasWorktree ? worktreeChangesSummary(worktree) : null;
+  const couldNotCheck = hasWorktree && worktree.couldNotCheck;
+  const losesCommits = hasWorktree && worktree.hasBranchlessCommits;
   const removeWorktree = hasWorktree && choice === "remove";
   const branchNote = hasMultipleWorktrees
     ? ` Its ${worktreeCount} worktree branches stay in their repositories.`
@@ -204,11 +206,25 @@ export function StudioDeleteChatDialog({
 
           {hasWorktree ? (
             <div className="flex flex-col gap-3">
-              {changes !== null ? (
+              {changes !== null || losesCommits || couldNotCheck ? (
                 <DeleteWarning>
-                  {hasMultipleWorktrees
-                    ? `These ${worktreeCount} worktrees have ${changes}.`
-                    : `This worktree has ${changes}.`}
+                  {[
+                    ...(changes !== null
+                      ? [
+                          hasMultipleWorktrees
+                            ? `These ${worktreeCount} worktrees have ${changes}.`
+                            : `This worktree has ${changes}.`,
+                        ]
+                      : []),
+                    ...(losesCommits
+                      ? ["Some commits aren't on any branch, so removing the folder loses them."]
+                      : []),
+                    ...(couldNotCheck
+                      ? [
+                          `Zeke couldn't check for ${changes === null ? "" : "other "}uncommitted changes or unpushed commits. Look in the folder before removing it.`,
+                        ]
+                      : []),
+                  ].join(" ")}
                 </DeleteWarning>
               ) : null}
 

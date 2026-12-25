@@ -6,7 +6,6 @@ import type {
   StudioProjectCodebase,
 } from "@zeke/shared";
 import {
-  isStudioCodebaseDefaultMode,
   isStudioCodebaseOrigin,
   isStudioExecutionMode,
   studioCodebaseSetupCommandMaxLength,
@@ -51,7 +50,6 @@ export interface AttachCodebaseInput {
   readonly hasRemote?: boolean;
   readonly defaultBranch: string | null;
   readonly gitCommonDir: string | null;
-  readonly defaultMode: StudioCodebaseDefaultMode;
   readonly setupCommand?: string | null;
   /** Saves `setupCommand` as approved to run; it never runs unless approved. */
   readonly setupApproved?: boolean;
@@ -62,7 +60,6 @@ export interface AttachCodebaseInput {
 
 export interface UpdateCodebaseInput {
   readonly codebaseId: string;
-  readonly defaultMode?: StudioCodebaseDefaultMode;
   /** `null` clears the command. A changed command needs approving again. */
   readonly setupCommand?: string | null;
   readonly setupApproved?: boolean;
@@ -85,16 +82,10 @@ const invalid = (field: string, reason: string): never => {
   throw new StudioInvalidInputError({ entity: "project_codebase", field, reason });
 };
 
-/** The execution modes a codebase allows: a plain folder runs in place, a Git checkout in place or in a worktree. */
-export const allowedExecutionModesFor = (
+/** The one mode a thread may be given in a codebase: a Git checkout's own worktree, or the plain folder itself. */
+const newThreadModeFor = (
   codebase: Pick<StudioProjectCodebase, "isGitRepo">,
-): ReadonlyArray<StudioExecutionMode> => (codebase.isGitRepo ? ["worktree", "main"] : ["folder"]);
-
-const assertDefaultModeFits = (isGitRepo: boolean, mode: StudioCodebaseDefaultMode): void => {
-  if (!allowedExecutionModesFor({ isGitRepo }).includes(mode)) {
-    invalid("defaultMode", isGitRepo ? "expected_git_mode" : "expected_folder_mode");
-  }
-};
+): StudioCodebaseDefaultMode => (codebase.isGitRepo ? "worktree" : "folder");
 
 const normalizeSetupCommand = (value: string | null | undefined): string | null | undefined => {
   if (value === undefined || value === null) {
@@ -118,8 +109,8 @@ const normalizeSetupCommand = (value: string | null | undefined): string | null 
 };
 
 /**
- * Checks a thread's execution target against the codebase it names: the
- * codebase must be in the thread's own project, and the mode one it allows.
+ * Checks an execution target a thread is about to get: its codebase must be in
+ * the thread's own project, and the mode the one that codebase gives threads.
  */
 export const assertExecutionTarget = (args: {
   readonly chatProjectId: string | null;
@@ -155,11 +146,11 @@ export const assertExecutionTarget = (args: {
       reason: "codebase_not_in_chat_project",
     });
   }
-  if (!allowedExecutionModesFor(codebase).includes(args.executionMode)) {
+  if (args.executionMode !== newThreadModeFor(codebase)) {
     throw new StudioInvalidInputError({
       entity: "chat",
       field: "executionMode",
-      reason: "mode_not_allowed_for_codebase",
+      reason: codebase.isGitRepo ? "worktree_required" : "mode_not_allowed_for_codebase",
     });
   }
 };
@@ -211,7 +202,7 @@ export const makeCodebaseOps = (args: {
   );
   const updateCodebaseStmt = db.prepare(
     `UPDATE project_codebases
-        SET default_mode = ?, setup_command = ?, setup_approved_at = ?, updated_at = ?
+        SET setup_command = ?, setup_approved_at = ?, updated_at = ?
       WHERE codebase_id = ?
       RETURNING *`,
   );
@@ -244,7 +235,7 @@ export const makeCodebaseOps = (args: {
   const selectChatStmt = db.prepare("SELECT * FROM chats WHERE chat_id = ?");
   const setChatTargetStmt = db.prepare(
     `UPDATE chats
-        SET codebase_id = ?, execution_mode = ?, worktree_path = ?, worktree_branch = ?
+        SET codebase_id = ?, execution_mode = ?, worktree_path = NULL, worktree_branch = NULL
       WHERE chat_id = ? AND deleted_at IS NULL
       RETURNING *`,
   );
@@ -315,14 +306,6 @@ export const makeCodebaseOps = (args: {
             1,
             4_096,
           );
-          assertGuard(
-            "project_codebase",
-            "defaultMode",
-            "invalid_default_mode",
-            isStudioCodebaseDefaultMode,
-            input.defaultMode,
-          );
-          assertDefaultModeFits(input.isGitRepo, input.defaultMode);
           const setupCommand = normalizeSetupCommand(input.setupCommand) ?? null;
           return inStudioTransaction(db, () => {
             if (input.projectId !== null) {
@@ -346,7 +329,7 @@ export const makeCodebaseOps = (args: {
               input.isGitRepo && input.hasRemote === true ? 1 : 0,
               input.isGitRepo ? input.defaultBranch : null,
               input.isGitRepo ? input.gitCommonDir : null,
-              input.defaultMode,
+              newThreadModeFor(input),
               setupCommand,
               setupCommand !== null && input.setupApproved === true ? at : null,
               input.sourceChatId ?? null,
@@ -388,15 +371,6 @@ export const makeCodebaseOps = (args: {
         runOp("update_codebase", () => {
           assertNonEmptyId("project_codebase", "codebaseId", input.codebaseId);
           assertOptionalIsoTimestamp("project_codebase", "at", input.at);
-          if (input.defaultMode !== undefined) {
-            assertGuard(
-              "project_codebase",
-              "defaultMode",
-              "invalid_default_mode",
-              isStudioCodebaseDefaultMode,
-              input.defaultMode,
-            );
-          }
           const nextCommand = normalizeSetupCommand(input.setupCommand);
           return inStudioTransaction(db, () => {
             const existing = requireCodebase(input.codebaseId);
@@ -406,8 +380,6 @@ export const makeCodebaseOps = (args: {
             ) {
               throw new StudioNotFoundError({ entity: "project", id: existing.projectId });
             }
-            const defaultMode = input.defaultMode ?? existing.defaultMode;
-            assertDefaultModeFits(existing.isGitRepo, defaultMode);
             const at = input.at ?? nowIso();
             const setupCommand = nextCommand === undefined ? existing.setupCommand : nextCommand;
             const commandChanged = setupCommand !== existing.setupCommand;
@@ -422,13 +394,7 @@ export const makeCodebaseOps = (args: {
                   : commandChanged
                     ? null
                     : existing.setupApprovedAt;
-            const row = updateCodebaseStmt.get(
-              defaultMode,
-              setupCommand,
-              setupApprovedAt,
-              at,
-              input.codebaseId,
-            );
+            const row = updateCodebaseStmt.get(setupCommand, setupApprovedAt, at, input.codebaseId);
             return decodeProjectCodebaseRow(
               dbPath,
               requireRow(dbPath, row, "missing_codebase_after_update"),
@@ -535,8 +501,8 @@ export const makeCodebaseOps = (args: {
         }),
 
       /**
-       * Points a thread at one of its project's codebases, or at none. A
-       * different codebase or mode forgets the thread's old worktree record.
+       * Points a thread at one of its project's codebases, or at none. Once a
+       * thread has its own worktree it stays there: another target is refused.
        */
       setChatExecutionTarget: (input: {
         readonly chatId: string;
@@ -555,6 +521,19 @@ export const makeCodebaseOps = (args: {
               throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
             }
             if (
+              existing.codebaseId === input.codebaseId &&
+              existing.executionMode === input.executionMode
+            ) {
+              return existing;
+            }
+            if (existing.worktreePath !== null) {
+              throw new StudioInvalidInputError({
+                entity: "chat",
+                field: "codebaseId",
+                reason: "worktree_bound",
+              });
+            }
+            if (
               existing.projectId !== null &&
               input.codebaseId !== null &&
               selectActiveProjectStmt.get(existing.projectId) === undefined
@@ -567,17 +546,10 @@ export const makeCodebaseOps = (args: {
               executionMode: input.executionMode,
               getCodebase: getCodebaseSync,
             });
-            const keepsWorktree =
-              existing.codebaseId === input.codebaseId &&
-              existing.executionMode === input.executionMode;
-            if (!keepsWorktree) {
-              retireChatSessionsStmt.run(nowIso(), input.chatId);
-            }
+            retireChatSessionsStmt.run(nowIso(), input.chatId);
             const updated = setChatTargetStmt.get(
               input.codebaseId,
               input.executionMode,
-              keepsWorktree ? existing.worktreePath : null,
-              keepsWorktree ? existing.worktreeBranch : null,
               input.chatId,
             );
             return decodeChatRow(

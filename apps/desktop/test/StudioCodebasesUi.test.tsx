@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { StudioChat, StudioProject, StudioProjectCodebase, StudioScope } from "@zeke/shared";
+import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSettings } from "../src/renderer/components/studio-settings.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
@@ -193,14 +194,12 @@ describe("Project Home: codebases and folders", () => {
     expect(within(drawer).getByText(/Git repository detected/).textContent).toContain(
       "default branch main",
     );
-    expect(
-      within(drawer)
-        .getByRole("radio", { name: /Isolated worktree/ })
-        .getAttribute("aria-checked"),
-    ).toBe("true");
+    // Where threads work is no choice: always their own worktree.
+    expect(within(drawer).queryByRole("radio")).toBeNull();
+    expect(within(drawer).queryByText(/Main folder/)).toBeNull();
+    expect(within(drawer).getByText(/Each new thread works in its own copy/)).toBeTruthy();
     expect(within(drawer).getByText("Trust & safety boundary")).toBeTruthy();
 
-    await user.click(within(drawer).getByRole("radio", { name: /Main folder/ }));
     await user.type(
       within(drawer).getByRole("textbox", { name: "Worktree setup command" }),
       "pnpm install --frozen-lockfile",
@@ -213,7 +212,6 @@ describe("Project Home: codebases and folders", () => {
       ).toMatchObject({
         projectId: payments.projectId,
         rootPath: "/Users/ada/workspace/checkout-api",
-        defaultMode: "main",
         setupCommand: "pnpm install --frozen-lockfile",
         setupApproved: true,
         trustConfirmed: true,
@@ -249,8 +247,8 @@ describe("Project Home: codebases and folders", () => {
     act(() => studioStore.getState().actions.openProjectHome(payments.projectId));
     await user.click(await screen.findByRole("button", { name: "Add folder" }));
     const drawer = await screen.findByRole("dialog", { name: "Attach codebase" });
-    // A plain folder has no Git choices or setup command.
-    expect(within(drawer).queryByRole("radio")).toBeNull();
+    // A plain folder has no worktrees or setup command.
+    expect(within(drawer).queryByText(/Each new thread works/)).toBeNull();
     expect(within(drawer).queryByRole("textbox", { name: "Worktree setup command" })).toBeNull();
     await user.click(within(drawer).getByRole("button", { name: "Trust & attach" }));
     expect((await within(drawer).findByRole("alert")).textContent).toBe(
@@ -297,7 +295,10 @@ describe("Composer: codebase selector", () => {
       await studioStore.getState().actions.selectChat(fixThread.chatId);
     });
     const pill = await screen.findByRole("button", { name: "Thread codebase: zeke-desktop" });
-    expect(screen.getByRole("button", { name: "Thread works in: Worktree" })).toBeTruthy();
+    expect(screen.getByText("Thread works in:").parentElement?.textContent).toBe(
+      "Thread works in: Worktree",
+    );
+    expect(screen.queryByRole("button", { name: /^Thread works in/ })).toBeNull();
 
     await user.click(pill);
     const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
@@ -317,22 +318,80 @@ describe("Composer: codebase selector", () => {
     expect(
       await screen.findByRole("button", { name: "Thread codebase: Project only" }),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /^Thread works in/ })).toBeNull();
+    expect(screen.queryByText("Thread works in:")).toBeNull();
   });
 
-  it("switches a Git thread to Main folder", async () => {
-    const { zeke, user } = await mountStudio();
+  it("shows the codebase as fixed once the thread has its worktree", async () => {
+    const bound: StudioChat = {
+      ...fixThread,
+      worktreePath: "/studio/worktrees/c-fix/cb-zeke",
+      worktreeBranch: "feat/fix-sidebar-scroll-jump",
+    };
+    const { user } = await mountStudio(snapshotWith({ chats: [summaryOf(bound)] }));
     await act(async () => {
-      await studioStore.getState().actions.selectChat(fixThread.chatId);
+      await studioStore.getState().actions.selectChat(bound.chatId);
     });
-    await user.click(await screen.findByRole("button", { name: "Thread works in: Worktree" }));
-    const popover = await screen.findByRole("dialog", { name: /^Thread works in/ });
-    await user.click(within(popover).getByRole("button", { name: "Main folder" }));
-    await waitFor(() =>
-      expect(
-        zeke.studioCalls.find((c) => c.name === "setStudioChatExecutionTarget")?.args[0],
-      ).toMatchObject({ codebaseId: repo.codebaseId, executionMode: "main" }),
+    const pill = await screen.findByRole("button", { name: "Thread codebase: zeke-desktop" });
+    act(() => pill.focus());
+    expect(await screen.findByText(studioWorktreeBoundMessage)).toBeTruthy();
+    await user.click(pill);
+    expect(screen.queryByRole("dialog", { name: /^Thread codebase/ })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: `Actions for ${bound.title}` }));
+    const move = await screen.findByRole("menuitem", { name: "Move to project" });
+    expect(move.getAttribute("aria-disabled")).toBe("true");
+    expect(within(move).getByText(studioWorktreeBoundMessage)).toBeTruthy();
+  });
+
+  it("leaves an older thread in its main folder when its codebase is picked again", async () => {
+    const older: StudioChat = { ...fixThread, executionMode: "main" };
+    const { zeke, user } = await mountStudio(snapshotWith({ chats: [summaryOf(older)] }));
+    await act(async () => {
+      await studioStore.getState().actions.selectChat(older.chatId);
+    });
+    expect((await screen.findByText("Thread works in:")).parentElement?.textContent).toBe(
+      "Thread works in: Main folder",
     );
+    await user.click(screen.getByRole("button", { name: "Thread codebase: zeke-desktop" }));
+    const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
+    await user.click(within(popover).getByRole("button", { name: /zeke-desktop/ }));
+    expect(zeke.studioCalls.some((c) => c.name === "setStudioChatExecutionTarget")).toBe(false);
+  });
+});
+
+describe("Delete thread: work its worktree holds", () => {
+  const worktreeInfo = {
+    hasWorktree: true,
+    codebaseName: repo.name,
+    branch: "feat/fix",
+    worktreePath: "/studio/worktrees/c-fix/cb-zeke",
+    modifiedCount: 0,
+    unpushedCount: 0,
+    hasBranchlessCommits: false,
+    couldNotCheck: false,
+    hasClonedRepository: false,
+  };
+
+  it.each([
+    [
+      "warns when Git couldn't check",
+      { couldNotCheck: true },
+      "Zeke couldn't check for uncommitted changes or unpushed commits. Look in the folder before removing it.",
+    ],
+    [
+      "warns about commits on no branch",
+      { unpushedCount: 2, hasBranchlessCommits: true },
+      "This worktree has 2 unpushed commits. Some commits aren't on any branch, so removing the folder loses them.",
+    ],
+  ])("%s", async (_name, found, warning) => {
+    const { user } = await mountStudio(snapshotWith(), {
+      inspectStudioChatWorktree: () =>
+        Promise.resolve({ ok: true, data: { ...worktreeInfo, ...found } }),
+    });
+    await user.click(screen.getByRole("button", { name: `Actions for ${fixThread.title}` }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(await within(dialog).findByText(warning)).toBeTruthy();
   });
 });
 
@@ -352,7 +411,7 @@ describe("Sidebar: repo counts and thread captions", () => {
     act(() =>
       studioStore.getState().actions.startNewChat(payments.projectId, {
         codebaseId: repo.codebaseId,
-        executionMode: "main",
+        executionMode: "worktree",
       }),
     );
     act(() =>

@@ -10,9 +10,14 @@ import type { StudioPatch } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import type { StudioAutoCodebases } from "./studioAutoCodebases.ts";
-import { resolveGitBinary } from "./studioCodebases.ts";
+import {
+  requireTrustedRepository,
+  resolveGitBinary,
+  type StudioCodebaseError,
+} from "./studioCodebases.ts";
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
 import type { QueuedRunEntry } from "./studioScheduler.ts";
+import { makeStudioWorktreeBases } from "./studioWorktreeBase.ts";
 import {
   checkoutLeaseKey,
   type OwnedWorktree,
@@ -29,9 +34,10 @@ import {
  * other codebases it may only read, and a note telling the agent about them.
  *
  * A thread in `worktree` mode gets its worktree here on its first run: made on
- * a new `feat/<slug>` branch, set up with the codebase's approved command (if
- * any), then saved on the thread. A saved worktree that went missing fails the
- * run with a plain message; the run never falls back to the main checkout.
+ * a new `feat/<slug>` branch from the remote's latest default branch, set up
+ * with the codebase's approved command (if any), then saved on the thread. A
+ * saved worktree that went missing fails the run with a plain message; the run
+ * never falls back to the main checkout.
  */
 
 export type PreparedRunCheckout =
@@ -138,6 +144,7 @@ const waitForCancel = (isCancelled: () => boolean): Effect.Effect<"cancelled"> =
 
 export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
   const { store, directories, projection, leases } = deps;
+  const worktreeBases = makeStudioWorktreeBases();
   let cachedGit: string | null | undefined = deps.gitBinary;
 
   const gitBinary: Effect.Effect<string | null> = Effect.suspend(() =>
@@ -272,7 +279,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       if (git === null) {
         return failed(
           "git_unavailable",
-          "Git isn't installed, so this thread can't get its own worktree. Install Git or the Xcode Command Line Tools, or switch the thread to Project only.",
+          "Git isn't installed, so this thread can't get its own copy. Install Git or the Xcode Command Line Tools, then try again.",
         );
       }
       const scopeDir = directories.scopeDir(entry.scope);
@@ -294,24 +301,42 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         return { ok: false, aborted: true, errorCode: "user_stop", errorMessage: "Cancelled." };
       }
 
+      const provision = Effect.gen(function* () {
+        // A queued run may start long after its folder was last checked.
+        yield* requireTrustedRepository({ git, codebase, guard: directories, scope: entry.scope });
+        // Before the lease, so a remote that hangs never holds up a commit or undo.
+        const base = yield* worktreeBases.resolve({
+          git,
+          repoRoot: codebase.rootPath,
+          repoKey: checkoutLeaseKey(codebase),
+          defaultBranch: codebase.defaultBranch,
+        });
+        const worktree = yield* leases.withCheckoutLease(
+          checkoutLeaseKey(codebase),
+          provisionChatWorktree({
+            git,
+            codebase,
+            scopeDir,
+            chatId: entry.chatId,
+            title: chat.title,
+            baseRef: base.ref,
+          }),
+        );
+        return { ok: true as const, worktree, base };
+      });
       const provisioned = yield* Effect.raceFirst(
-        leases
-          .withCheckoutLease(
-            checkoutLeaseKey(codebase),
-            provisionChatWorktree({
-              git,
-              codebase,
-              scopeDir,
-              chatId: entry.chatId,
-              title: chat.title,
-            }),
-          )
-          .pipe(
-            Effect.map((worktree) => ({ ok: true as const, worktree })),
-            Effect.catch((error: StudioWorktreeError) =>
-              Effect.succeed(failed(`worktree_${error.code}`, error.message)),
+        provision.pipe(
+          Effect.catch((error: StudioWorktreeError | StudioCodebaseError) =>
+            Effect.succeed(
+              failed(
+                error instanceof StudioWorktreeError
+                  ? `worktree_${error.code}`
+                  : "codebase_changed",
+                error.message,
+              ),
             ),
           ),
+        ),
         waitForCancel(isCancelled),
       );
       if (provisioned === "cancelled") {
@@ -320,14 +345,14 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       if (!provisioned.ok) {
         return provisioned;
       }
-      const { worktree } = provisioned;
+      const { worktree, base } = provisioned;
       if (worktree.created && worktree.branch !== null) {
         yield* emitActivity(
           entry,
           activity(entry, "branch", {
             kind: "note",
             title: `Created isolated branch ${worktree.branch}`,
-            detail: worktree.baseRef !== null ? `From ${worktree.baseRef}` : null,
+            detail: `From ${base.label}`,
             status: "completed",
           }),
         );

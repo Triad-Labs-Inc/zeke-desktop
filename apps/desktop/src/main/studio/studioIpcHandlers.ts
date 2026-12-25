@@ -11,7 +11,6 @@ import {
   type StudioChat,
   StudioChatId,
   StudioClientRequestId,
-  StudioCodebaseDefaultMode,
   StudioCodebaseId,
   StudioCodebaseSetupCommand,
   StudioCodebaseStorageSetting,
@@ -178,7 +177,6 @@ const decodeAttachProjectCodebase = Schema.decodeUnknownOption(
   Schema.Struct({
     projectId: Schema.NullOr(SafeStudioProjectId),
     rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
-    defaultMode: StudioCodebaseDefaultMode,
     setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
     setupApproved: Schema.optionalKey(Schema.Boolean),
     trustConfirmed: Schema.Literal(true),
@@ -189,7 +187,6 @@ const decodeAttachProjectCodebase = Schema.decodeUnknownOption(
 const decodeUpdateProjectCodebase = Schema.decodeUnknownOption(
   Schema.Struct({
     codebaseId: SafeStudioCodebaseId,
-    defaultMode: Schema.optionalKey(StudioCodebaseDefaultMode),
     setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
     setupApproved: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),

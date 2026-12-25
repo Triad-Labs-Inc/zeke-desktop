@@ -13,7 +13,7 @@ import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
-import { readCurrentBranch, StudioGitError } from "./studioGitDiff.ts";
+import { countUnpushedCommits, readCurrentBranch, StudioGitError } from "./studioGitDiff.ts";
 
 /**
  * The minimum GitHub loop for a coding thread (`Effect 4`): commit, push, open
@@ -145,11 +145,6 @@ const readUpstream = (git: string, folder: string): Effect.Effect<string | null>
       const upstream = firstOutputLine(result);
       return result.ok && upstream.length > 0 ? upstream : null;
     }),
-  );
-
-const refExists = (git: string, folder: string, ref: string): Effect.Effect<boolean> =>
-  gitRead(git, folder, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).pipe(
-    Effect.map((result) => result.ok && firstOutputLine(result).length > 0),
   );
 
 /** Commits on HEAD not on `ref` (ahead), and on `ref` not on HEAD (behind). */
@@ -396,22 +391,11 @@ export const inspectStudioPrStatus = (
     const remotes = yield* listRemotes(git, folder);
     const upstream = yield* readUpstream(git, folder);
     const dirty = yield* hasUncommittedChanges(git, folder);
-    let counts = { ahead: 0, behind: 0 };
-    if (upstream !== null) {
-      counts = yield* aheadBehind(git, folder, "@{upstream}");
-    } else if (isSafeRefName(baseBranch)) {
-      const remote = remotes.includes("origin") ? "origin" : remotes[0];
-      const remoteBase = remote !== undefined ? `refs/remotes/${remote}/${baseBranch}` : null;
-      const compareRef =
-        remoteBase !== null && (yield* refExists(git, folder, remoteBase))
-          ? remoteBase
-          : (yield* refExists(git, folder, `refs/heads/${baseBranch}`))
-            ? `refs/heads/${baseBranch}`
-            : null;
-      if (compareRef !== null) {
-        counts = yield* aheadBehind(git, folder, compareRef);
-      }
-    }
+    // Before its first push the branch has no copy to be behind.
+    const counts =
+      upstream !== null
+        ? yield* aheadBehind(git, folder, "@{upstream}")
+        : { ahead: (yield* countUnpushedCommits(git, folder, baseBranch)) ?? 0, behind: 0 };
     const base = {
       branch,
       baseBranch,

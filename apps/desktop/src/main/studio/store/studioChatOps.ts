@@ -22,7 +22,11 @@ import {
   readTextColumn,
   requireRow,
 } from "./studioRows.ts";
-import { StudioInvalidTransitionError, StudioNotFoundError } from "./studioStoreErrors.ts";
+import {
+  StudioInvalidInputError,
+  StudioInvalidTransitionError,
+  StudioNotFoundError,
+} from "./studioStoreErrors.ts";
 import {
   assertAttachments,
   assertBoundedString,
@@ -471,6 +475,13 @@ export const makeChatOps = (args: {
             }
             if (existing.projectId === projectId) {
               return { chat: existing, files: [] };
+            }
+            if (existing.worktreePath !== null) {
+              throw new StudioInvalidInputError({
+                entity: "chat",
+                field: "projectId",
+                reason: "worktree_bound",
+              });
             }
             if (existing.codebaseId !== null || existing.executionMode !== "project_only") {
               retireChatSessionsStmt.run(nowIso(), chatId);

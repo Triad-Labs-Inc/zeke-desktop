@@ -304,7 +304,6 @@ describe("Studio auto-managed codebases end to end", () => {
             isGitRepo: false,
             defaultBranch: null,
             gitCommonDir: null,
-            defaultMode: "folder",
           });
 
           const chat = yield* studio.createChat({

@@ -15,6 +15,7 @@ import {
   type StudioSettings,
   upsertStudioActivity,
 } from "@zeke/shared";
+import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
 import { defaultStudioSettings, deriveStudioChatTitle } from "@zeke/shared/studioTitles";
 import { Effect, Option, Schema, Semaphore } from "effect";
 import {
@@ -124,7 +125,10 @@ export const formatStudioStoreError = (
     };
   }
   if (error instanceof StudioInvalidInputError) {
-    return { error: "invalid_request", message: error.message };
+    return {
+      error: "invalid_request",
+      message: error.reason === "worktree_bound" ? studioWorktreeBoundMessage : error.message,
+    };
   }
   if (error instanceof StudioStoreCorruptError) {
     return {

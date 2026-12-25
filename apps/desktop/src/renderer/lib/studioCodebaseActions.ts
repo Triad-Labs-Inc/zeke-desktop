@@ -176,7 +176,6 @@ export const createStudioCodebaseActions = (
             api.attachStudioProjectCodebase({
               projectId: input.projectId,
               rootPath: input.rootPath,
-              defaultMode: input.defaultMode,
               setupCommand: input.setupCommand,
               setupApproved: input.setupApproved,
               trustConfirmed: true,

@@ -419,6 +419,76 @@ export type StudioExecutionDirectory =
       readonly codebase: StudioProjectCodebase;
     };
 
+const movedCodebase = (codebase: StudioProjectCodebase) =>
+  new StudioCodebaseError({
+    code: "changed",
+    message: `${codebase.name} moved since it was attached. Attach it again to keep working in it.`,
+  });
+
+/** The codebase's folder, refused unless it is still exactly where it was trusted. */
+const requireTrustedRoot = (
+  codebase: StudioProjectCodebase,
+  guard: StudioCodebaseRootGuard,
+  scope: StudioScope | undefined,
+): Effect.Effect<string, StudioCodebaseError> =>
+  Effect.try({
+    try: () =>
+      canonicalizeCodebaseFolder(
+        codebase.rootPath,
+        guard,
+        scope !== undefined && isManagedStudioCodebaseOrigin(codebase.origin)
+          ? { allowManagedScope: scope }
+          : undefined,
+      ),
+    catch: () =>
+      new StudioCodebaseError({
+        code: "changed",
+        message: `${codebase.name} could not be found where it was attached. Attach it again to keep working in it.`,
+      }),
+  }).pipe(
+    Effect.flatMap((root) =>
+      root === codebase.rootPath ? Effect.succeed(root) : Effect.fail(movedCodebase(codebase)),
+    ),
+  );
+
+/**
+ * Proves the folder is still the repository that was trusted, before anything
+ * reaches the network with its config: another one put in its place could name
+ * any remote, or run any `core.sshCommand`.
+ */
+export const requireTrustedRepository = (args: {
+  readonly git: string;
+  readonly codebase: StudioProjectCodebase;
+  readonly guard: StudioCodebaseRootGuard;
+  readonly scope: StudioScope;
+}): Effect.Effect<void, StudioCodebaseError> =>
+  Effect.gen(function* () {
+    const { git, codebase } = args;
+    const root = yield* requireTrustedRoot(codebase, args.guard, args.scope);
+    const found = yield* runFileDetailed(
+      git,
+      ["rev-parse", "--show-toplevel", "--git-common-dir"],
+      root,
+    );
+    if (!found.ok && found.timedOut) {
+      return yield* new StudioCodebaseError({
+        code: "git_inspection_failed",
+        message: `Reading ${codebase.name} took too long. Try again.`,
+      });
+    }
+    const [topLevel, commonDir] = found.ok ? found.stdout.split("\n") : [];
+    if (
+      topLevel === undefined ||
+      commonDir === undefined ||
+      realpathOrNull(topLevel) !== root ||
+      codebase.gitCommonDir === null ||
+      realpathOrNull(path.resolve(root, commonDir)) !== codebase.gitCommonDir
+    ) {
+      return yield* movedCodebase(codebase);
+    }
+    return undefined;
+  });
+
 export const resolveExecutionDirectory = (args: {
   readonly chat: StudioChat;
   readonly codebase: StudioProjectCodebase | undefined;
@@ -437,33 +507,16 @@ export const resolveExecutionDirectory = (args: {
           "This thread's folder is no longer attached to its project. Choose another folder or Project only.",
       });
     }
-    const canonicalizeOptions =
-      args.scope !== undefined && isManagedStudioCodebaseOrigin(codebase.origin)
-        ? { allowManagedScope: args.scope }
-        : undefined;
     if (chat.executionMode === "worktree") {
       if (!codebase.isGitRepo) {
         return yield* new StudioCodebaseError({
           code: "changed",
-          message: `Choose how this thread works in ${codebase.name} again.`,
+          message: `This thread can't work in ${codebase.name} any more. Start a new thread there.`,
         });
       }
       // The main checkout must still be where it was trusted; the worktree itself
       // is made or verified by `studioWorktrees.ts` right before the run starts.
-      const root = yield* Effect.try({
-        try: () => canonicalizeCodebaseFolder(codebase.rootPath, args.guard, canonicalizeOptions),
-        catch: () =>
-          new StudioCodebaseError({
-            code: "changed",
-            message: `${codebase.name} could not be found where it was attached. Attach it again to keep working in it.`,
-          }),
-      });
-      if (root !== codebase.rootPath) {
-        return yield* new StudioCodebaseError({
-          code: "changed",
-          message: `${codebase.name} moved since it was attached. Attach it again to keep working in it.`,
-        });
-      }
+      yield* requireTrustedRoot(codebase, args.guard, args.scope);
       return { kind: "worktree" as const, codebase };
     }
     const modeFits = codebase.isGitRepo
@@ -472,24 +525,11 @@ export const resolveExecutionDirectory = (args: {
     if (!modeFits) {
       return yield* new StudioCodebaseError({
         code: "changed",
-        message: `Choose how this thread works in ${codebase.name} again.`,
+        message: `This thread can't work in ${codebase.name} any more. Start a new thread there.`,
       });
     }
     // The folder must still be where it was trusted: never follow a swapped symlink or a moved folder.
-    const dir = yield* Effect.try({
-      try: () => canonicalizeCodebaseFolder(codebase.rootPath, args.guard, canonicalizeOptions),
-      catch: () =>
-        new StudioCodebaseError({
-          code: "changed",
-          message: `${codebase.name} could not be found where it was attached. Attach it again to keep working in it.`,
-        }),
-    });
-    if (dir !== codebase.rootPath) {
-      return yield* new StudioCodebaseError({
-        code: "changed",
-        message: `${codebase.name} moved since it was attached. Attach it again to keep working in it.`,
-      });
-    }
+    const dir = yield* requireTrustedRoot(codebase, args.guard, args.scope);
     return { kind: "codebase" as const, dir, codebase };
   });
 
@@ -503,8 +543,7 @@ const codebaseRefusalMessages: Readonly<Record<string, string>> = {
   codebase_not_in_chat_project: "That folder belongs to another project.",
   codebase_required: "Choose a folder for this thread, or Project only.",
   mode_not_allowed_for_codebase: "That folder can't be used that way.",
-  expected_git_mode: "A Git repository starts threads in a worktree or its main folder.",
-  expected_folder_mode: "A plain folder starts threads in the folder itself.",
+  worktree_required: "Threads in a Git repository always work in their own copy.",
 };
 
 const toCodebaseAnswer =
@@ -974,14 +1013,6 @@ export const makeStudioCodebaseService = (deps: {
                 message: `This folder overlaps with "${overlapping.name}" in this project. Attach separate folders rather than nested ones.`,
               };
             }
-            const defaultMode = folder.isGitRepo ? request.defaultMode : "folder";
-            if (folder.isGitRepo && defaultMode === "folder") {
-              return {
-                ok: false as const,
-                error: "invalid_request" as const,
-                message: codebaseRefusalMessages.expected_git_mode!,
-              };
-            }
             const setupCommand = folder.isGitRepo ? (request.setupCommand ?? null) : null;
             const attached = yield* answerOf<StudioProjectCodebase>(scope)(
               store.attachCodebase(scope, {
@@ -993,7 +1024,6 @@ export const makeStudioCodebaseService = (deps: {
                 hasRemote: folder.hasRemote === true,
                 defaultBranch: folder.defaultBranch,
                 gitCommonDir: folder.gitCommonDir,
-                defaultMode,
                 setupCommand,
                 setupApproved: setupCommand !== null && request.setupApproved === true,
               }),
@@ -1014,7 +1044,6 @@ export const makeStudioCodebaseService = (deps: {
           const updated = yield* answerOf<StudioProjectCodebase>(scope)(
             store.updateCodebase(scope, {
               codebaseId: request.codebaseId,
-              ...(request.defaultMode !== undefined ? { defaultMode: request.defaultMode } : {}),
               ...(request.setupCommand !== undefined ? { setupCommand: request.setupCommand } : {}),
               ...(request.setupApproved !== undefined
                 ? { setupApproved: request.setupApproved }

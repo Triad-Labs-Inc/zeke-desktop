@@ -357,7 +357,6 @@ describe.skipIf(gitBinary === null)("Studio service: diff per thread", () => {
           const attached = yield* studio.attachProjectCodebase({
             projectId,
             rootPath: repo,
-            defaultMode: "worktree",
             trustConfirmed: true,
           });
           assert.isTrue(attached.ok);

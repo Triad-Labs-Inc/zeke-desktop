@@ -216,6 +216,55 @@ export const readCurrentBranch = (git: string, folder: string): Effect.Effect<st
     }),
   );
 
+/** Commits on HEAD and on none of `refs` (such as `--remotes`), or `null` when Git can't say. */
+export const countCommitsNotOn = (
+  git: string,
+  folder: string,
+  refs: ReadonlyArray<string>,
+): Effect.Effect<number | null> =>
+  runStudioGitCommand(git, ["rev-list", "--count", "HEAD", "--not", ...refs, "--"], {
+    cwd: folder,
+    timeoutMillis: gitReadTimeoutMillis,
+    readOnly: true,
+  }).pipe(
+    Effect.map((result) => {
+      const count = firstOutputLine(result);
+      return result.ok && /^\d+$/u.test(count) ? Number(count) : null;
+    }),
+  );
+
+/**
+ * Commits on HEAD that no remote has, whichever remote or branch it started
+ * from. With no remote branch known here, those the local default branch
+ * lacks. `null` when Git can't say.
+ */
+export const countUnpushedCommits = (
+  git: string,
+  folder: string,
+  defaultBranch: string | null,
+): Effect.Effect<number | null> =>
+  Effect.gen(function* () {
+    const known = yield* runStudioGitCommand(
+      git,
+      ["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes"],
+      { cwd: folder, timeoutMillis: gitReadTimeoutMillis, readOnly: true },
+    );
+    if (!known.ok) {
+      return null;
+    }
+    if (firstOutputLine(known).length > 0 || defaultBranch === null) {
+      return yield* countCommitsNotOn(git, folder, ["--remotes"]);
+    }
+    const localDefault = `refs/heads/${defaultBranch}`;
+    const found = yield* runStudioGitCommand(
+      git,
+      ["rev-parse", "--verify", "--quiet", `${localDefault}^{commit}`],
+      { cwd: folder, timeoutMillis: gitReadTimeoutMillis, readOnly: true },
+    );
+    // Renamed or deleted since the repository was attached: then every commit is unpushed.
+    return yield* countCommitsNotOn(git, folder, found.ok ? [localDefault] : ["--remotes"]);
+  });
+
 /** Whether this Git checkout currently has at least one configured remote (`git remote`). */
 const readHasRemote = (git: string, folder: string): Effect.Effect<boolean | undefined> =>
   runStudioGitCommand(git, ["remote"], {
