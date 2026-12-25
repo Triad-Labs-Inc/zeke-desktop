@@ -127,7 +127,7 @@ describe("Settings › Studio: Threads running at once", () => {
     expect(picker().textContent).toContain("6");
     const describedBy = picker().getAttribute("aria-describedby") ?? "";
     expect(document.getElementById(describedBy)?.textContent).toBe(
-      "Threads waiting for you don't count.",
+      "The number of the workspace you have open counts for all your workspaces together. Threads waiting for you don't count.",
     );
     await user.click(picker());
     const options = await screen.findAllByRole("option");
@@ -187,9 +187,11 @@ const renderThread = () =>
         projects={[]}
         codebases={[]}
         modelLabel={null}
+        renaming={false}
         now={Date.parse(now)}
         onOpen={() => {}}
         onDelete={() => {}}
+        onRename={() => {}}
       />
       <li>
         <StudioActiveBurstCard run={run} items={[]} sinceMs={0} />

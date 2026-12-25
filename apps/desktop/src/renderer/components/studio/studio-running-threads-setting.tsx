@@ -22,7 +22,7 @@ export function StudioRunningThreadsSetting() {
       titleId={titleId}
       descriptionId={descriptionId}
       title="Threads running at once"
-      description="Threads waiting for you don't count."
+      description="The number of the workspace you have open counts for all your workspaces together. Threads waiting for you don't count."
     >
       <Select
         value={String(maxRunning)}
