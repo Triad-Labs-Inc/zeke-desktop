@@ -373,22 +373,51 @@ describe("a call to a Zeke tool in the conversation", () => {
     });
   });
 
-  it.each(["told of as it began", "told of only once it was done"])(
-    "takes no refusal of a sub-agent's like call for a step's own answer, one %s",
-    (how) => {
+  it("takes no refusal of a sub-agent's like call from before for a step's own answer", () => {
+    const activities = makeZekeToolActivities("own");
+    const call = { name: "zeke_start_thread", input: { title: "Landing page" } };
+    // The sub-agent's, which no step is ever told of.
+    const refusal = { ok: false, error: "limit_exceeded", message: "Too many" } as const;
+    activities.answered("zeke_start_thread", call.input, refusal, 0);
+    activities.describe(startStep("running"), call);
+    const data = { threadId: "new", title: "Landing page" };
+    activities.answered("zeke_start_thread", call.input, { ok: true, data }, 0);
+    expect(activities.describe(startStep("completed"), call)).toMatchObject({
+      status: "completed",
+      title: "Started “Landing page”",
+      detail: null,
+      startedThread: { chatId: "new", title: "Landing page" },
+    });
+  });
+
+  it.each(["first", "last"])(
+    "claims neither where a step is told of late and only the %s of two calls was refused",
+    (which) => {
       const activities = makeZekeToolActivities("own");
-      const call = { name: "zeke_start_thread", input: { title: "Landing page" } };
-      // The sub-agent's, which no step is ever told of.
-      const refusal = { ok: false, error: "limit_exceeded", message: "Too many" } as const;
-      activities.answered("zeke_start_thread", call.input, refusal, 0);
-      if (how === "told of as it began") activities.describe(startStep("running"), call);
-      const data = { threadId: "new", title: "Landing page" };
-      activities.answered("zeke_start_thread", call.input, { ok: true, data }, 0);
-      expect(activities.describe(startStep("completed"), call)).toMatchObject({
-        status: "completed",
-        title: "Started “Landing page”",
-        detail: null,
-        startedThread: { chatId: "new", title: "Landing page" },
+      const start = (title: string) =>
+        activities.answered(
+          "zeke_start_thread",
+          { title },
+          title === "Pricing"
+            ? { ok: false, error: "limit_exceeded", message: "Too many" }
+            : { ok: true, data: { threadId: "landing", title } },
+          0,
+        );
+      for (const title of which === "first" ? ["Pricing", "Landing"] : ["Landing", "Pricing"]) {
+        start(title);
+      }
+      const call = { name: "zeke_start_thread", input: undefined };
+      const told = activities.describe(startStep("completed"), call);
+      expect(told).toMatchObject({ title: "Tried to start a thread", detail: null });
+      expect(told).not.toHaveProperty("startedThread");
+      // Nor does it take a later call's answer when it is told of again.
+      start("Later");
+      expect(activities.describe(startStep("completed"), call)).toEqual(told);
+      // One the harness calls failed is clear.
+      const failed = { ...startStep("completed"), id: "failed", status: "failed" } as const;
+      expect(activities.describe(failed, call)).toMatchObject({
+        status: "failed",
+        detail: "Too many",
       });
     },
   );

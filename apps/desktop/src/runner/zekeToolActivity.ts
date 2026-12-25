@@ -108,7 +108,7 @@ const otherThreadsIn = (
   return { how: "looked", threads, ...(inside === undefined ? {} : { inside }) };
 };
 
-/** What a failed step says, where the tool's own words would claim it was done. */
+/** What a step says that failed, or may have, where the tool's own words would claim it was done. */
 const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_ask_user: "Tried to ask you a question",
   zeke_answer_question: "Tried to answer another thread",
@@ -203,7 +203,7 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
       /** How many calls were answered when the step was first told of. */
       readonly since: number;
       args: Readonly<Record<string, unknown>> | undefined;
-      answer: ToolAnswer | undefined;
+      answer: ToolAnswer | "unclear" | undefined;
     }
   >();
   const answers: Array<
@@ -252,13 +252,15 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
 
   /**
    * The answer to a step's call. No harness tells which of two like calls was answered, and a
-   * sub-agent's may have no step at all. So it is the first since the step began. A step
-   * told of only once it was answered takes the first one that fits what the harness says of it.
+   * sub-agent's may have no step at all. So it is the first since the step began, or the
+   * first of all for a step told of only once it was answered. Where some of those were refused and
+   * others not, it is `"unclear"`: the step must not claim either. The window shows a started thread
+   * and `unreported` the others all the same.
    */
   const takeAnswer = (
     { tool, args, since }: { tool: ZekeToolName; args: unknown; since: number },
     onlyRefused: boolean,
-  ): ToolAnswer | undefined => {
+  ): ToolAnswer | "unclear" | undefined => {
     const key = args === undefined ? undefined : canonicalJsonStringify(args);
     const like = answers.filter(
       (each) =>
@@ -266,11 +268,13 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
         (key === undefined || each.args === key) &&
         (!onlyRefused || each.refusal !== undefined),
     );
-    const answer =
-      like.find(({ nth }) => nth >= since) ??
-      like.find(({ refusal }) => onlyRefused || refusal === undefined) ??
-      like[0];
-    if (answer !== undefined) answers.splice(answers.indexOf(answer), 1);
+    const answer = like.find(({ nth }) => nth >= since) ?? like[0];
+    if (answer === undefined) return undefined;
+    const wasRefused = answer.refusal !== undefined;
+    if (answer.nth < since && like.some(({ refusal }) => (refusal !== undefined) !== wasRefused)) {
+      return "unclear";
+    }
+    answers.splice(answers.indexOf(answer), 1);
     return answer;
   };
 
@@ -309,15 +313,17 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
       if (item.status === "completed" || item.status === "failed") {
         step.answer ??= takeAnswer(step, item.status === "failed");
       }
-      const refusal = step.answer?.refusal;
+      const isUnclear = step.answer === "unclear";
+      const answer = step.answer === "unclear" ? undefined : step.answer;
+      const refusal = answer?.refusal;
       const status = refusal === undefined ? item.status : "failed";
       return {
         ...item,
         status,
         kind: "tool",
         title: clampStudioTitle(
-          step.answer?.title ??
-            (status === "failed" ? failedTitles[step.tool] : undefined) ??
+          answer?.title ??
+            (status === "failed" || isUnclear ? failedTitles[step.tool] : undefined) ??
             titles[step.tool](step.args, undefined),
           "Used Zeke",
         ),
@@ -328,12 +334,8 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
             : refusal === undefined
               ? item.detail
               : firstSingleLine(refusal, 300),
-        ...(step.answer?.startedThread === undefined
-          ? {}
-          : { startedThread: step.answer.startedThread }),
-        ...(step.answer?.otherThreads === undefined
-          ? {}
-          : { otherThreads: step.answer.otherThreads }),
+        ...(answer?.startedThread === undefined ? {} : { startedThread: answer.startedThread }),
+        ...(answer?.otherThreads === undefined ? {} : { otherThreads: answer.otherThreads }),
       };
     },
 
