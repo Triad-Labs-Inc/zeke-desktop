@@ -283,7 +283,7 @@ export const StudioComposer = memo(function StudioComposer() {
 
   return (
     <div className="@container shrink-0 bg-background">
-      <div className={cn("overflow-hidden pb-4.5", studioGutterClass)}>
+      <div className={cn("overflow-hidden pb-4.5 short:pb-2", studioGutterClass)}>
         {selectedChatId !== null && queuedRuns.length > 0 ? (
           <StudioQueuedNextStrip
             chatId={selectedChatId}
@@ -300,7 +300,7 @@ export const StudioComposer = memo(function StudioComposer() {
           onDrop={handleDrop}
           className={cn(
             studioColumnClass,
-            "flex cursor-text flex-col gap-3.5 rounded-2xl border bg-card px-4.5 py-3.5 @max-sm:px-3.5 shadow-xs transition-colors",
+            "flex cursor-text flex-col gap-3.5 rounded-2xl border bg-card px-4.5 py-3.5 shadow-xs transition-colors short:gap-2 short:py-2.5 @max-sm:px-3.5",
             dragActive
               ? "border-foreground/50"
               : "border-pane-border focus-within:border-border-strong",
@@ -335,10 +335,10 @@ export const StudioComposer = memo(function StudioComposer() {
                 ? "Ask Studio to research, draft, or build…"
                 : "Message this thread…"
             }
-            className="max-h-60 min-h-6 w-full resize-none overflow-y-auto bg-transparent text-reading text-foreground field-sizing-content placeholder:text-muted-foreground focus:outline-none"
+            className="max-h-60 min-h-6 w-full short:max-h-18 resize-none overflow-y-auto bg-transparent text-reading text-foreground field-sizing-content placeholder:text-muted-foreground focus:outline-none"
           />
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 @max-2xs:flex-wrap">
             <Button
               type="button"
               variant="ghost"
@@ -362,7 +362,7 @@ export const StudioComposer = memo(function StudioComposer() {
               onSelect={actions.setPermissionMode}
               onAcknowledgeFullAccess={actions.acknowledgeFullAccess}
             />
-            <div className="ml-auto flex min-w-0 items-center gap-2">
+            <div className="ml-auto flex min-w-0 items-center gap-2 @max-2xs:flex-wrap @max-2xs:justify-end">
               <StudioModelPicker
                 target={currentTarget}
                 capabilities={capabilities}
@@ -412,11 +412,11 @@ export const StudioComposer = memo(function StudioComposer() {
         <div
           className={cn(
             studioColumnClass,
-            "mt-2 flex min-h-6 items-center justify-between gap-3 px-1.5 text-xs text-muted-foreground",
+            "mt-2 flex min-h-6 items-center justify-between gap-3 px-1.5 text-xs text-muted-foreground short:mt-1 @max-2xs:flex-wrap @max-2xs:gap-y-0",
           )}
         >
           <StudioThreadPlace disabled={activeRunId !== null || sending} />
-          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 @max-[14rem]:ml-0 @max-[14rem]:shrink">
             <LockIcon aria-hidden="true" className="size-3" />
             Private to you
           </span>
@@ -478,7 +478,7 @@ function StudioQueuedNextStrip({
                 className="shrink-0 px-1.5 text-muted-foreground hover:text-foreground"
               >
                 <XIcon aria-hidden="true" className="size-3" />
-                Cancel
+                <span className="@max-[14rem]:hidden">Cancel</span>
               </Button>
             </li>
           );

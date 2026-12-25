@@ -71,7 +71,7 @@ const nameClass = "min-w-0 truncate text-foreground/87";
 
 function Dot() {
   return (
-    <span aria-hidden="true" className="shrink-0">
+    <span aria-hidden="true" className="shrink-0 @max-[11rem]:hidden">
       ·
     </span>
   );
@@ -218,7 +218,7 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
       {selected !== undefined && selected.isGitRepo ? (
         <>
           <Dot />
-          <span className="shrink-0">
+          <span className="shrink-0 @max-[11rem]:sr-only">
             <span className="sr-only">Thread works in: </span>
             {studioExecutionModeLabel(target.executionMode)}
           </span>

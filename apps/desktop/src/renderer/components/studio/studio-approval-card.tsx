@@ -71,7 +71,7 @@ export function StudioApprovalCard({
     <section
       aria-label={`Approval: ${approval.title}`}
       className={cn(
-        "flex flex-col gap-3 px-4 py-3.5",
+        "flex flex-col gap-3 px-4 py-3.5 @max-2xs:px-3",
         isPending ? studioStrongCardClass : studioCardClass,
       )}
     >
@@ -100,7 +100,7 @@ export function StudioApprovalCard({
       </div>
 
       {isPending ? (
-        <div className="flex flex-wrap items-center gap-2 pl-7">
+        <div className="flex flex-wrap items-center gap-2 pl-7 @max-2xs:pl-0">
           <Button
             type="button"
             disabled={submitting}
@@ -124,7 +124,11 @@ export function StudioApprovalCard({
       ) : null}
 
       {hasTechnicalDetails ? (
-        <Collapsible open={detailsOpen} onOpenChange={setDetailsOpen} className="pl-7">
+        <Collapsible
+          open={detailsOpen}
+          onOpenChange={setDetailsOpen}
+          className="pl-7 @max-2xs:pl-0"
+        >
           <CollapsibleTrigger className="inline-flex min-h-6 items-center gap-1 self-start rounded-xs text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
             <ChevronRightIcon
               aria-hidden="true"

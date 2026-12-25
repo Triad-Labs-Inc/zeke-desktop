@@ -702,7 +702,7 @@ function StudioChatViewportInner({
         data-studio-scroll-viewport="true"
         onScroll={updateFollowing}
         className={cn(
-          "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pt-6.5 pb-6",
+          "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pt-6.5 pb-6 short:py-3",
           studioGutterClass,
         )}
       >
@@ -742,7 +742,7 @@ function StudioChatViewportInner({
       </div>
 
       {showJumpToLatest && liveRun !== undefined ? (
-        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center px-4">
+        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex short:bottom-1 justify-center px-4">
           <div
             data-studio-live-pill=""
             className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-popover py-1 pr-1 pl-3 text-xs shadow-xs"
@@ -775,7 +775,7 @@ function StudioChatViewportInner({
           </div>
         </div>
       ) : showJumpToLatest ? (
-        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center">
+        <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex short:bottom-1 justify-center">
           <Button
             type="button"
             variant="outline"
@@ -1106,11 +1106,19 @@ export function StudioPage({
             <div className="@container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <StudioChatViewport coveredBySettings={coveredBySettings} />
 
-              <StudioProviderSetupSlot />
+              {/*
+                In a low window what stands under the conversation leaves it a share of the height
+                and scrolls by itself, from its end (`flex-col-reverse`): Send and Stop show first.
+              */}
+              <div className="contents short:flex short:max-h-3/5 short:shrink-0 short:flex-col-reverse short:overflow-y-auto short:[scrollbar-width:thin]">
+                <div className="contents short:block short:shrink-0">
+                  <StudioProviderSetupSlot />
 
-              <StudioChangesSummaryBar />
+                  <StudioChangesSummaryBar />
 
-              <StudioComposer />
+                  <StudioComposer />
+                </div>
+              </div>
             </div>
           )}
         </div>

@@ -702,9 +702,9 @@ export function StudioModelPicker({
       >
         <StudioProviderIcon
           provider={target.provider}
-          className="size-3.5 shrink-0 @max-[22rem]:hidden"
+          className="size-3.5 shrink-0 @min-2xs:@max-[22rem]:hidden"
         />
-        <span className="max-w-[220px] min-w-0 truncate">{currentModelLabel}</span>
+        <span className="max-w-[220px] min-w-0 truncate @max-2xs:sr-only">{currentModelLabel}</span>
         {/*
           In a narrow message box these words go first, Fast before the effort, so the model's name
           stays readable beside Stop. The spaces are for the button's name; between flex items they

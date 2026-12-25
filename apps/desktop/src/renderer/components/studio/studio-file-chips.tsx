@@ -30,7 +30,7 @@ export const StudioPendingAttachmentChips = memo(function StudioPendingAttachmen
         >
           <PaperclipIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
           <span className="max-w-[200px] truncate">{studioDisplayTitle(att.name)}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground @max-[14rem]:hidden">
             {formatFileSize(att.sizeBytes)}
           </span>
           <button

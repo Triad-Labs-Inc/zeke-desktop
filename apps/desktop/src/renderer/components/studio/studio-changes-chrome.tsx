@@ -26,13 +26,9 @@ import { StudioDiffCounts } from "./studio-diff-pane.tsx";
  * re-renders it, and none shows for a thread without a Git checkout.
  */
 
-/**
- * `N changed files +X −Y` and `Commit & PR` (or `PR #N · Open`) in the thread
- * header; a narrow one keeps `+X −Y` and the icon, so neither covers the title.
- */
-export function StudioChangesHeaderPills() {
+/** What opens the open thread's PR panel: `Commit & PR`, or its PR (`PR #N · Open`); `null` for none. */
+export const useStudioPrLabel = (): string | null => {
   const chatId = useStudioStore(selectGitBackedChatId);
-  const summary = useStudioStore((s) => changedSummaryOf(s, chatId));
   const hasRemote = useStudioStore((s) => {
     if (chatId === null) {
       return false;
@@ -64,12 +60,19 @@ export function StudioChangesHeaderPills() {
     const state = pr.state === "merged" ? "Merged" : pr.state === "closed" ? "Closed" : "Open";
     return `PR #${pr.number} · ${state}`;
   });
+  return prLabel ?? (hasRemote ? "Commit & PR" : null);
+};
+
+/**
+ * `N changed files +X −Y` and `Commit & PR` (or `PR #N · Open`) in the thread
+ * header; a narrow one keeps `+X −Y` and the icon, so neither covers the title.
+ */
+export function StudioChangesHeaderPills() {
+  const chatId = useStudioStore(selectGitBackedChatId);
+  const summary = useStudioStore((s) => changedSummaryOf(s, chatId));
+  const prLabel = useStudioPrLabel();
   const actions = useStudioStore((s) => s.actions);
-  if (chatId === null) {
-    return null;
-  }
-  const showPrButton = hasRemote || prLabel !== null;
-  if (summary === null && !showPrButton) {
+  if (chatId === null || (summary === null && prLabel === null)) {
     return null;
   }
   return (
@@ -91,18 +94,18 @@ export function StudioChangesHeaderPills() {
           />
         </Button>
       ) : null}
-      {showPrButton ? (
+      {prLabel !== null ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
-          aria-label={prLabel ?? "Commit & PR"}
-          title={prLabel ?? "Commit & PR"}
+          aria-label={prLabel}
+          title={prLabel}
           onClick={() => actions.openPrPanel(chatId)}
           className="text-muted-foreground hover:text-foreground"
         >
           <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
-          <span className="hidden @[700px]/page-header:inline">{prLabel ?? "Commit & PR"}</span>
+          <span className="hidden @[700px]/page-header:inline">{prLabel}</span>
         </Button>
       ) : null}
     </>
@@ -127,7 +130,7 @@ export function StudioChangesSummaryBar() {
         className={cn(
           studioCardClass,
           studioColumnClass,
-          "flex items-center gap-2.5 py-2 pr-2.5 pl-4 text-detail",
+          "flex items-center gap-2.5 py-2 pr-2.5 pl-4 text-detail @max-2xs:flex-wrap @max-2xs:gap-y-0",
         )}
       >
         <span className="min-w-0 truncate font-medium text-foreground">

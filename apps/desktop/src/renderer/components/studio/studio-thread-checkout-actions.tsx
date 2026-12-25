@@ -1,9 +1,22 @@
-import { CheckIcon, CodeIcon, GitBranchIcon, SquareTerminalIcon } from "lucide-react";
+import {
+  CheckIcon,
+  CodeIcon,
+  EllipsisIcon,
+  GitBranchIcon,
+  GitPullRequestIcon,
+  SquareTerminalIcon,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
-import { StudioChangesHeaderPills } from "./studio-changes-chrome.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "../ui/dropdown-menu.tsx";
+import { StudioChangesHeaderPills, useStudioPrLabel } from "./studio-changes-chrome.tsx";
 
 const copiedResetMillis = 1_500;
 
@@ -34,6 +47,7 @@ export function StudioThreadCheckoutActions() {
     return chat?.executionMode === "worktree" ? chat.worktreeBranch : null;
   });
   const actions = useStudioStore((s) => s.actions);
+  const prLabel = useStudioPrLabel();
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -50,8 +64,12 @@ export function StudioThreadCheckoutActions() {
   // A worktree thread has a folder only once its first message made one.
   const hasFolder = executionMode !== "worktree" || branch !== null;
 
-  return (
-    <div className="flex shrink-0 items-center gap-0.5">
+  const copyBranch = (name: string) => {
+    void copyToClipboard(name, "Could not copy a branch name").then(setCopied);
+  };
+
+  const inRow = (
+    <div className="flex shrink-0 items-center gap-0.5 @max-sm/page-header:hidden">
       <StudioChangesHeaderPills />
       <span aria-hidden="true" className="mx-1.5 h-4 w-px bg-input first:hidden last:hidden" />
       {branch !== null ? (
@@ -61,9 +79,7 @@ export function StudioThreadCheckoutActions() {
           size="sm"
           title={`Copy branch name ${branch}`}
           aria-label={copied ? `Copied ${branch}` : `Copy branch name ${branch}`}
-          onClick={() => {
-            void copyToClipboard(branch, "Could not copy a branch name").then(setCopied);
-          }}
+          onClick={() => copyBranch(branch)}
           className="max-w-56 text-muted-foreground hover:text-foreground"
         >
           {copied ? (
@@ -107,5 +123,62 @@ export function StudioThreadCheckoutActions() {
         </>
       ) : null}
     </div>
+  );
+
+  return (
+    <>
+      {inRow}
+      {/* The bar over the message box says what changed, so that has no item here. */}
+      {hasFolder || prLabel !== null ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="More thread actions"
+                title="More thread actions"
+                className="hidden text-muted-foreground hover:text-foreground @max-sm/page-header:inline-flex"
+              />
+            }
+          >
+            <EllipsisIcon aria-hidden="true" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent aria-label="More thread actions">
+            {prLabel !== null ? (
+              <DropdownMenuItem label={prLabel} onSelect={() => actions.openPrPanel(chatId)}>
+                <GitPullRequestIcon aria-hidden="true" />
+                {prLabel}
+              </DropdownMenuItem>
+            ) : null}
+            {branch !== null ? (
+              <DropdownMenuItem label="Copy branch name" onSelect={() => copyBranch(branch)}>
+                <GitBranchIcon aria-hidden="true" />
+                Copy branch name
+              </DropdownMenuItem>
+            ) : null}
+            {hasFolder ? (
+              <>
+                <DropdownMenuItem
+                  label="Open in Terminal"
+                  onSelect={() => void actions.openChatInTerminal(chatId)}
+                >
+                  <SquareTerminalIcon aria-hidden="true" />
+                  Open in Terminal
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  label="Open in editor"
+                  onSelect={() => void actions.openChatInEditor(chatId)}
+                >
+                  <CodeIcon aria-hidden="true" />
+                  Open in editor
+                </DropdownMenuItem>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : null}
+    </>
   );
 }

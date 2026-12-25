@@ -12,7 +12,8 @@ export const studioColumnClass = "mx-auto w-full max-w-[740px]";
  * what doesn't scroll keeps the same room free; that needs an `overflow` other
  * than visible, so set one beside this class.
  */
-export const studioGutterClass = "px-4 @xl:px-9 [scrollbar-gutter:stable_both-edges]";
+export const studioGutterClass =
+  "px-4 [scrollbar-gutter:stable_both-edges] @xl:px-9 @max-[14rem]:px-2 @max-[14rem]:[scrollbar-gutter:auto]";
 
 /**
  * A choice in or under the message box: words and a chevron, no box. The

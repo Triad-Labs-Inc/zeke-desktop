@@ -63,8 +63,8 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
       <button
         type="button"
         onClick={() => actions.openProjectHome(projectId)}
-        // Gives way before the thread's own title does, down to a few letters.
-        className="-ml-1 h-6 max-w-64 min-w-10 shrink-[3] truncate rounded-sm px-1 text-sm font-medium tracking-normal text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        // Gives way before the thread's own title does, down to a few letters, then altogether.
+        className="-ml-1 h-6 max-w-64 min-w-10 shrink-[3] @max-[14rem]/page-header:hidden truncate rounded-sm px-1 text-sm font-medium tracking-normal text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
         {projectName}
       </button>
@@ -83,7 +83,10 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
 
   const separator =
     projectSegment !== null ? (
-      <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+      <ChevronRightIcon
+        aria-hidden="true"
+        className="size-3.5 shrink-0 text-muted-foreground @max-[14rem]/page-header:hidden"
+      />
     ) : null;
 
   if (selectedChatId === null || chatTitle === null) {

@@ -89,6 +89,9 @@ json-render and our own components. What is easy to undo by accident:
   its breadcrumb shrinks; the actions keep their width. An action added there must drop its words to
   an icon (or go into a menu) at a width where the smallest window (`windowMinimumSize`, with the
   widest sidebar) still leaves the thread's title room.
+- **A low window (`short:`) is the smallest one at 200% zoom.** What stands under Studio's conversation
+  then scrolls by itself, opening at its end so Send and Stop show first. Anything new between the
+  conversation and the window's edge goes inside that part (`studio-page.tsx`), or it pushes Send out.
 - **Studio's sidebar never hides that a thread needs the person:** a new state that does must keep its
   thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`).
 

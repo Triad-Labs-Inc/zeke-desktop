@@ -23,7 +23,7 @@ export function PageHeader({
     <header
       className={cn(
         "flex shrink-0 items-center gap-3 border-b border-pane-border px-6",
-        roomy ? "@container/page-header h-14" : "h-12",
+        roomy ? "@container/page-header h-14 short:h-11 short:px-3" : "h-12",
       )}
     >
       {heading ?? (
@@ -35,7 +35,9 @@ export function PageHeader({
         <p
           className={cn(
             "truncate tabular-nums text-xs text-muted-foreground",
-            roomy ? "shrink-0" : "min-w-0",
+            roomy
+              ? "shrink-0 @max-2xs/page-header:sr-only short:@max-lg/page-header:sr-only"
+              : "min-w-0",
           )}
         >
           {meta}
