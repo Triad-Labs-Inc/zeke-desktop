@@ -1,6 +1,5 @@
 import type { StudioRunStatus, StudioThreadMessage, StudioThreadMessageKind } from "@zeke/shared";
 import {
-  isTerminalRunStatus,
   shortenStudioThreadReport,
   studioThreadMessageBodyMaxLength,
   studioThreadMessagePayloadMaxLength,
@@ -13,7 +12,6 @@ import {
   decodeRunStatus,
   decodeThreadMessageRow,
   inStudioTransaction,
-  readNullableTextColumn,
   readTextColumn,
   requireRow,
   type SqlRow,
@@ -125,14 +123,6 @@ export interface SettledRunMessages {
 
 /** Questions one thread asked, or any thread of the tree this one is in. */
 export type OpenQuestionsFilter = { readonly chatId: string } | { readonly treeOf: string };
-
-export interface ReleaseThreadMessagesOptions {
-  /**
-   * The run was marked as starting, but the caller knows the agent never got
-   * its prompt (the runner refused it, say).
-   */
-  readonly neverReachedAgent?: boolean;
-}
 
 export type CancelThreadMessagesFilter =
   { readonly toChatIds: ReadonlyArray<string> } | { readonly ids: ReadonlyArray<string> };
@@ -259,9 +249,7 @@ export const makeThreadMessageOps = (args: {
   const selectThreadStmt = db.prepare(
     "SELECT title, status FROM chats WHERE chat_id = ? AND deleted_at IS NULL",
   );
-  const selectRunStmt = db.prepare(
-    "SELECT chat_id, status, started_at, assistant_message_id FROM runs WHERE run_id = ?",
-  );
+  const selectRunStmt = db.prepare("SELECT chat_id, status FROM runs WHERE run_id = ?");
   const selectMessageStmt = db.prepare("SELECT * FROM thread_messages WHERE id = ?");
   const selectAnswerStmt = db.prepare(
     `SELECT 1 FROM thread_messages
@@ -290,7 +278,9 @@ export const makeThreadMessageOps = (args: {
       WHERE to_chat_id = ? AND state = 'pending'`,
   );
   const listTakenByRunStmt = db.prepare(
-    `SELECT * FROM thread_messages WHERE delivered_run_id = ? ${oldestFirst}`,
+    // One cancelled since then still names the run, but is not for its agent any more.
+    `SELECT * FROM thread_messages
+      WHERE delivered_run_id = ? AND state = 'delivered' ${oldestFirst}`,
   );
   const prepareSettle = (which: "one" | "all") => {
     const sql = settleSql(which);
@@ -464,12 +454,7 @@ export const makeThreadMessageOps = (args: {
 
   const requireRun = (
     runId: string,
-  ): {
-    readonly chatId: string;
-    readonly status: StudioRunStatus;
-    readonly started: boolean;
-    readonly answered: boolean;
-  } => {
+  ): { readonly chatId: string; readonly status: StudioRunStatus } => {
     const row = selectRunStmt.get(runId);
     if (row === undefined) {
       throw new StudioNotFoundError({ entity: "run", id: runId });
@@ -477,8 +462,6 @@ export const makeThreadMessageOps = (args: {
     return {
       chatId: readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id"),
       status: decodeRunStatus(dbPath, row.status),
-      started: readNullableTextColumn(dbPath, row.started_at) !== null,
-      answered: readNullableTextColumn(dbPath, row.assistant_message_id) !== null,
     };
   };
 
@@ -762,37 +745,6 @@ export const makeThreadMessageOps = (args: {
             }
             claimStmt.run(runId, storedInstant(at), run.chatId);
             return listTakenByRunStmt.all(runId).map(decode);
-          });
-        }),
-
-      /**
-       * Gives back what an ended run took and its agent never got, for a
-       * caller that learns so only after `finishRun`, which does the same by
-       * itself. Answers what it took, as it is now. Refused for a
-       * run that has not ended, or whose agent may have read them.
-       */
-      releaseThreadMessages: (
-        runId: string,
-        options?: ReleaseThreadMessagesOptions,
-      ): ReadonlyArray<StudioThreadMessage> =>
-        runOp("release_thread_messages", () => {
-          assertNonEmptyId("thread_message", "runId", runId);
-          return inStudioTransaction(db, () => {
-            const run = requireRun(runId);
-            const reachedAgent =
-              run.status === "completed" ||
-              run.answered ||
-              (run.started && options?.neverReachedAgent !== true);
-            if (!isTerminalRunStatus(run.status) || reachedAgent) {
-              throw new StudioInvalidTransitionError({
-                entity: "run",
-                id: runId,
-                from: run.status,
-                to: "released",
-                reason: reachedAgent ? "run_started" : "run_not_ended",
-              });
-            }
-            return settleRunInTx(runId, options?.neverReachedAgent === true).returnedThreadMessages;
           });
         }),
 

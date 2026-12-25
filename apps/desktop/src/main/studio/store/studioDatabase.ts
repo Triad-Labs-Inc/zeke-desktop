@@ -88,7 +88,6 @@ import {
   type ListThreadMessagesOptions,
   type OpenQuestionsFilter,
   makeThreadMessageOps,
-  type ReleaseThreadMessagesOptions,
   type SettledRunMessages,
 } from "./studioThreadMessageOps.ts";
 import {
@@ -118,7 +117,6 @@ export type {
   HandQuestionToPersonInput,
   ListThreadMessagesOptions,
   OpenQuestionsFilter,
-  ReleaseThreadMessagesOptions,
   SettledRunMessages,
   ReparentChatResult,
   PruneLibraryCheckpointsOptions,

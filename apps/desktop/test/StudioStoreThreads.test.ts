@@ -757,9 +757,6 @@ describe("StudioStore thread mailbox", () => {
           const sent = yield* sendTo(store, name);
           yield* startTestRun(store, scopeA, name, `req-${name}`, "Go", { runId: name });
           yield* store.claimThreadMessages(scopeA, name);
-          const early = yield* store.releaseThreadMessages(scopeA, name).pipe(Effect.flip);
-          assert.instanceOf(early, StudioInvalidTransitionError);
-          assert.strictEqual(early.reason, "run_not_ended");
           if (reached !== "queued") {
             yield* store.transitionRun(scopeA, { runId: name, to: reached });
           }
@@ -780,49 +777,39 @@ describe("StudioStore thread mailbox", () => {
     ),
   );
 
-  it.effect("releases by hand by the same rule, for a caller that learns late", () =>
+  it.effect("keeps what an agent answered as read, whatever the caller says", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {
-        for (const [name, end, errorCode, expected] of [
-          ["late", "interrupted", null, "pending"],
-          ["late-stopped", "cancelled", "user_stop", "cancelled"],
-          ["late-settled", "cancelled", "chat_archived", "pending"],
-        ] as const) {
-          yield* store.createChat(scopeA, { chatId: name });
-          yield* sendTo(store, name);
-          yield* startTestRun(store, scopeA, name, `req-${name}`, "Go", { runId: name });
-          yield* store.claimThreadMessages(scopeA, name);
-          yield* store.transitionRun(scopeA, { runId: name, to: "starting" });
-          yield* store.transitionRun(scopeA, { runId: name, to: end, errorCode });
-          const refused = yield* store.releaseThreadMessages(scopeA, name).pipe(Effect.flip);
-          assert.instanceOf(refused, StudioInvalidTransitionError);
-          assert.strictEqual(refused.reason, "run_started");
-          const options = { neverReachedAgent: true };
-          const returned = yield* store.releaseThreadMessages(scopeA, name, options);
-          assert.deepStrictEqual(
-            returned.map((m) => [m.state, m.deliveredRunId, m.deliveredAt]),
-            [[expected, null, null]],
-          );
-          assert.deepStrictEqual(yield* store.releaseThreadMessages(scopeA, name, options), []);
-        }
-
-        // An agent that wrote something back read them.
         yield* store.createChat(scopeA, { chatId: "read" });
-        yield* sendTo(store, "read");
+        const sent = yield* sendTo(store, "read");
         yield* startTestRun(store, scopeA, "read", "req-read", "Go", { runId: "read" });
         yield* store.claimThreadMessages(scopeA, "read");
         yield* store.transitionRun(scopeA, { runId: "read", to: "running" });
-        yield* store.finishRun(scopeA, {
+        const { returnedThreadMessages } = yield* store.finishRun(scopeA, {
           runId: "read",
           status: "failed",
           assistantContent: "I read it",
           neverReachedAgent: true,
         });
-        const refused = yield* store
-          .releaseThreadMessages(scopeA, "read", { neverReachedAgent: true })
-          .pipe(Effect.flip);
-        assert.instanceOf(refused, StudioInvalidTransitionError);
-        assert.strictEqual(refused.reason, "run_started");
+        assert.deepStrictEqual(returnedThreadMessages, []);
+        const after = yield* store.getThreadMessage(scopeA, sent.id);
+        assert.strictEqual(after?.state, "delivered");
+      }),
+    ),
+  );
+
+  it.effect("leaves out of a repeated claim what was cancelled since the first", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        const question = yield* askParent(store);
+        const other = yield* sendTo(store, "a");
+        assert.lengthOf(yield* claimFor(store, "a", "run-a"), 2);
+        yield* store.cancelPendingThreadMessages(scopeA, { ids: [question.id] });
+        const again = yield* store.claimThreadMessages(scopeA, "run-a");
+        assert.deepStrictEqual(
+          again.map(({ id }) => id),
+          [other.id],
+        );
       }),
     ),
   );
