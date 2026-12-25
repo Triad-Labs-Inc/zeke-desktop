@@ -33,7 +33,7 @@ import { gitFoldersOf } from "../../studio/gitFolders.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
-import { clampStudioTitle, requestMediatedApproval } from "./adapterUtils.ts";
+import { clampStudioTitle, gitFolderQuestion, requestMediatedApproval } from "./adapterUtils.ts";
 import {
   isStudioMcpToolOf,
   isStudioToolOf,
@@ -597,14 +597,11 @@ const requestInteractiveClaudeApproval = async (
   signal: AbortSignal,
   runsUnsandboxed = false,
   commandTextOverride?: string,
+  question?: { readonly title: string; readonly plainSummary: string },
 ): Promise<PermissionResult> => {
-  const summary = summarizeToolRequest(
-    toolName,
-    toolInput,
-    targetPath,
-    runsUnsandboxed,
-    commandTextOverride,
-  );
+  const summary =
+    question ??
+    summarizeToolRequest(toolName, toolInput, targetPath, runsUnsandboxed, commandTextOverride);
   const mediated = await requestMediatedApproval({
     input,
     signal,
@@ -678,6 +675,7 @@ export const evaluateClaudeToolPermission = async (
     const evaluated: Array<{
       readonly key: string;
       readonly decision: "allow" | "prompt";
+      readonly isInGitFolder: boolean;
       readonly canonicalTarget: string;
     }> = [];
     for (const field of pathFields.all) {
@@ -699,6 +697,8 @@ export const evaluateClaudeToolPermission = async (
       evaluated.push({
         key: field.key,
         decision: policy.decision,
+        isInGitFolder:
+          policy.decision === "prompt" && policy.reason === "git_folder_requires_approval",
         canonicalTarget: policy.canonicalTarget,
       });
     }
@@ -735,6 +735,11 @@ export const evaluateClaudeToolPermission = async (
       canonicalInput,
       primaryEval.canonicalTarget,
       signal,
+      false,
+      undefined,
+      primaryEval.isInGitFolder
+        ? gitFolderQuestion("Claude", primaryEval.canonicalTarget)
+        : undefined,
     );
   }
 

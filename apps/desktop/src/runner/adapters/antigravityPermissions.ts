@@ -17,7 +17,12 @@ import {
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
-import { clampStudioTitle, isRecord, requestMediatedApproval } from "./adapterUtils.ts";
+import {
+  clampStudioTitle,
+  gitFolderQuestion,
+  isRecord,
+  requestMediatedApproval,
+} from "./adapterUtils.ts";
 import { extractAcpTargetPaths, pickAcpOptionId } from "./antigravityProtocol.ts";
 import { isStudioToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
@@ -464,6 +469,7 @@ export const handleAcpPermissionRequest = async (
 
   // Enforce protected-root & directory-grant containment on EVERY non-read-only tool
   // that exposes target paths (`edit`, `write`, `delete`, `move`, `execute`, `other`, etc.).
+  let gitPath: string | null = null;
   if (!isReadOnlyOrNetwork && targetPaths.length > 0) {
     let allAllowed = true;
     const enclosingCheckRoots =
@@ -485,6 +491,9 @@ export const handleAcpPermissionRequest = async (
       }
       if (policy.decision !== "allow") {
         allAllowed = false;
+        if (isFileWrite && policy.reason === "git_folder_requires_approval") {
+          gitPath ??= policy.canonicalTarget;
+        }
       }
     }
     if (isFileWrite && allAllowed) {
@@ -591,7 +600,8 @@ export const handleAcpPermissionRequest = async (
     title,
     plainSummary,
     technicalDetails: params,
-    targetPath: primaryPath,
+    targetPath: gitPath ?? primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("Antigravity", gitPath) : {}),
   });
 
   if (mediated.outcome === "approved") {

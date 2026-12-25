@@ -129,6 +129,18 @@ export const requestMediatedApproval = async (options: {
   }
 };
 
+/**
+ * What to ask before an edit changes `gitPath`, in a repository's Git folder. Never in the
+ * agent's own words, which may come from a file it read.
+ */
+export const gitFolderQuestion = (
+  agentName: string,
+  gitPath: string,
+): { readonly title: string; readonly plainSummary: string } => ({
+  title: "Change a repository's Git folder",
+  plainSummary: `${agentName} wants to change ${gitPath}, in a repository's Git folder. Git reads its settings there and runs scripts from it on its own, for example when you commit. Allow this only if you expected it.`,
+});
+
 /** Selects `fallbackPrompt` when an adapter fell back to a fresh native session after resume failed. */
 export const resolveEffectivePrompt = (
   input: Pick<AdapterRunInput, "prompt" | "fallbackPrompt">,

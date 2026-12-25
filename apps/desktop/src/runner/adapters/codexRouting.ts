@@ -8,6 +8,7 @@ import {
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampStudioTitle,
+  gitFolderQuestion,
   isRecord,
   raceWithAbort,
   requestMediatedApproval,
@@ -311,37 +312,36 @@ const handleFileChangeApproval = async (
 
   // In `allow_edits`, `auto`, and `full_access` (when `readOnlyRoots` keep `workspace-write`),
   // auto-approve file changes strictly verified inside `workDir` (or the worktree's Git dir)
-  // and outside protected and read-only roots; anything else asks the user.
-  const grantRootSafeForAutoApprove =
-    typeof params.grantRoot !== "string" ||
-    params.grantRoot.trim().length === 0 ||
+  // and outside protected and read-only roots; anything else asks the user. `candidatePaths`
+  // holds `grantRoot` too.
+  const policies = candidatePaths.map((targetPath) =>
     evaluateStudioFileWritePolicy({
       workDir: turn.input.workDir,
-      targetPath: params.grantRoot.trim(),
+      targetPath,
       mode: "allow_edits",
       ...writeRootsOf(turn.input),
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
-    }).decision === "allow";
-  if (
-    (mode === "allow_edits" || mode === "auto" || mode === "full_access") &&
-    candidatePaths.length > 0 &&
-    grantRootSafeForAutoApprove
-  ) {
-    const allAllowed = candidatePaths.every(
-      (candidate) =>
-        evaluateStudioFileWritePolicy({
-          workDir: turn.input.workDir,
-          targetPath: candidate,
-          mode: "allow_edits",
-          ...writeRootsOf(turn.input),
-          allowCreateInSupervised: false,
-          canEnforceNewFileOnly: false,
-        }).decision === "allow",
-    );
-    if (allAllowed) {
-      return { decision: "accept" };
+    }),
+  );
+  let gitPath: string | null = null;
+  for (const policy of policies) {
+    if (
+      // Full access never asks about Git's folder.
+      mode !== "full_access" &&
+      policy.decision === "prompt" &&
+      policy.reason === "git_folder_requires_approval"
+    ) {
+      gitPath ??= policy.canonicalTarget;
     }
+  }
+  if (
+    mode !== "supervised" &&
+    gitPath === null &&
+    policies.length > 0 &&
+    policies.every((policy) => policy.decision !== "deny")
+  ) {
+    return { decision: "accept" };
   }
 
   const primaryPath = candidatePaths[0] ?? null;
@@ -360,7 +360,8 @@ const handleFileChangeApproval = async (
           ? `Codex wants permission to modify ${primaryPath}.`
           : "Codex wants permission to modify files.",
     technicalDetails: candidatePaths.length > 0 ? { ...params, candidatePaths } : params,
-    targetPath: primaryPath,
+    targetPath: gitPath ?? primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("Codex", gitPath) : {}),
   });
   if (mediated.outcome === "approved") {
     return { decision: "accept" };

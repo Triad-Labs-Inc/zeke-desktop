@@ -22,9 +22,11 @@ import {
   rootsGrantsMustNotEnclose,
   type StudioWriteRoots,
 } from "../../studio/fileWritePolicy.ts";
+import { isInGitFolder } from "../../studio/gitFolders.ts";
 import {
   canonicalizePathWithMissingTail,
   isWithinDirectoryCaseInsensitive,
+  resolveExistingDirectory,
 } from "../../studio/pathContainment.ts";
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import type {
@@ -152,6 +154,20 @@ export const verifiedCodexExtraWritableRoots = (
   }).filter((canonical) => !isCanonicalDirEnclosingProtectedRoot(canonical, protectedRoots));
 
 /**
+ * What a command may write beside `workDir` in "Auto", where Codex asks about none. Of a
+ * shared Git folder that is only where Git keeps commits and branches, so its settings and
+ * hooks still take the person's say. Codex itself guards the `.git` right in a writable root,
+ * and a worktree's own folder in the shared one, so a commit from a worktree asks either way.
+ */
+const withoutGitSettings = (extraRoot: string): ReadonlyArray<string> =>
+  isInGitFolder(extraRoot, extraRoot)
+    ? ["objects", "refs", "logs"]
+        .map((name) => path.join(extraRoot, name))
+        // Not one that is missing or a link: a command could make it a link to the hooks.
+        .filter((folder) => resolveExistingDirectory(folder) === folder)
+    : [extraRoot];
+
+/**
  * Fail-closed mapping from Zeke permission tiers to Codex v2 `AskForApproval`
  * and `SandboxPolicy`.
  *
@@ -177,10 +193,8 @@ export const mapCodexPermissionPolicy = (
   roots: Pick<StudioWriteRoots, "extraWritableRoots" | "readOnlyRoots"> = {},
 ): CodexPermissionPolicy => {
   const canonicalWork = canonicalizeFsPath(workDir);
-  const writableRoots = [
-    canonicalWork,
-    ...verifiedCodexExtraWritableRoots(canonicalWork, roots, protectedRoots),
-  ];
+  const extraRoots = verifiedCodexExtraWritableRoots(canonicalWork, roots, protectedRoots);
+  const writableRoots = [canonicalWork, ...extraRoots];
   const guardedRoots = [...protectedRoots, ...(roots.readOnlyRoots ?? [])];
   const hasProtectedRoots = protectedRoots.some((root) => root.trim().length > 0);
   const hasReadOnlyRoots = (roots.readOnlyRoots ?? []).some((root) => root.trim().length > 0);
@@ -253,7 +267,7 @@ export const mapCodexPermissionPolicy = (
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
-          writableRoots,
+          writableRoots: [canonicalWork, ...extraRoots.flatMap(withoutGitSettings)],
           networkAccess: false,
           excludeTmpdirEnvVar,
           excludeSlashTmp,

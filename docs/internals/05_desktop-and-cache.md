@@ -334,6 +334,12 @@
   runs without an OS filesystem sandbox, only file operations and commands that name such a folder
   are caught (best effort; scripts remain opaque). A native session is resumed only in the folder
   it was bound in (`provider_sessions.work_dir`).
+- **Git's own folder asks below Full access:** Git runs hooks and settings from it by itself, so the
+  shared write policy never lets an edit there through unasked, whatever the folder is called
+  ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). Codex decides its own edits and
+  commands in Auto and Zeke never hears of them, so there only the sandbox's writable folders keep
+  them out of a worktree's shared Git folder. They don't cover a nested repository's `.git`, or hooks
+  a repository keeps in ordinary files (`core.hooksPath` such as `.husky`).
 
 ## Studio runner, harnesses, and local Git/PR loop
 

@@ -29,6 +29,7 @@ import {
   clampStudioId,
   clampStudioTitle,
   firstSingleLine,
+  gitFolderQuestion,
   isRecord,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
@@ -1024,6 +1025,7 @@ export const evaluatePiToolGate = async (options: {
 
   // File-change tools (`edit`, `write`) and any non-read-only, non-command path-bearing tools:
   // Always enforce `evaluateStudioFileWritePolicy` and directory-grant enclosure.
+  let gitPath: string | null = null;
   if (!isReadOnly && !isCommand) {
     if (gate.cwd !== null && targetPaths.length === 0) {
       const cwdPolicy = evaluateStudioFileWritePolicy({
@@ -1068,6 +1070,9 @@ export const evaluatePiToolGate = async (options: {
         }
         if (policy.decision !== "allow") {
           allAllowed = false;
+          if (policy.reason === "git_folder_requires_approval") {
+            gitPath ??= policy.canonicalTarget;
+          }
         }
       }
       if (isFileChange && allAllowed) {
@@ -1136,7 +1141,8 @@ export const evaluatePiToolGate = async (options: {
     title,
     plainSummary,
     technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
-    targetPath: primaryPath,
+    targetPath: gitPath ?? primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("Pi", gitPath) : {}),
   });
   return mediated.outcome === "approved";
 };
