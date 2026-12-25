@@ -108,7 +108,7 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
             <button
               type="button"
               data-studio-artifact-card=""
-              aria-label={`Open ${title}`}
+              aria-label={`${openWords[kind]}, ${title}`}
               onClick={() => onOpen(file.fileId)}
               className={cardButtonClass}
             >

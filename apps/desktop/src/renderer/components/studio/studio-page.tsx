@@ -84,6 +84,8 @@ const baseNameOf = (normalizedPath: string): string => {
 };
 
 const autoScrollThresholdPx = 80;
+/** Nothing the person scrolled: only an end that is really in view counts, short of rounding. */
+const endInViewPx = 2;
 const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
 const emptyActivities: ReadonlyArray<StudioActivityItem> = [];
 
@@ -623,14 +625,15 @@ function StudioChatViewportInner({
   const liveRunActivities =
     liveRun !== undefined ? (page?.activities[liveRun.runId] ?? emptyActivities) : emptyActivities;
 
-  const updateFollowing = useCallback(() => {
+  /** Follows the newest text while the end is `within` so many pixels of the view. */
+  const updateFollowing = useCallback((within: number) => {
     const el = scrollRef.current;
     // Hidden workspace columns under Settings measure 0px height; never unpin while hidden.
     if (el === null || el.clientHeight === 0) {
       return;
     }
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNearBottom = distanceFromBottom <= autoScrollThresholdPx;
+    const isNearBottom = distanceFromBottom <= within;
     pinnedRef.current = isNearBottom;
     setShowJumpToLatest((prev) => (prev === !isNearBottom ? prev : !isNearBottom));
   }, []);
@@ -656,7 +659,7 @@ function StudioChatViewportInner({
         el.scrollTop = el.scrollHeight;
       } else if (previousHeight !== null && !pinnedRef.current) {
         // Closing a file list can bring the end back into view without a scroll event.
-        updateFollowing();
+        updateFollowing(endInViewPx);
       }
     });
     observer.observe(content);
@@ -669,7 +672,7 @@ function StudioChatViewportInner({
       const lost = (lastViewHeightRef.current ?? view.clientHeight) - view.clientHeight;
       lastViewHeightRef.current = view.clientHeight;
       if (!pinnedRef.current) {
-        updateFollowing();
+        updateFollowing(endInViewPx);
       } else if (lost > 0) {
         // A taller message box covers the end, not what was being read above it.
         view.scrollTop += lost;
@@ -700,7 +703,7 @@ function StudioChatViewportInner({
       <div
         ref={scrollRef}
         data-studio-scroll-viewport="true"
-        onScroll={updateFollowing}
+        onScroll={() => updateFollowing(autoScrollThresholdPx)}
         className={cn(
           "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pt-6.5 pb-6 short:py-3",
           studioGutterClass,

@@ -99,7 +99,7 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
             >
               <button
                 type="button"
-                aria-label={`Open ${codebase.name} folder`}
+                aria-label={`Open folder, ${codebase.name}`}
                 onClick={() => {
                   void runAction(() => actions.revealCodebaseFolder(codebase.codebaseId));
                 }}

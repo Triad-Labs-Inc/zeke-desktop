@@ -390,6 +390,15 @@ describe("Studio private chat UI", () => {
     showAt(100);
     expect(viewport.scrollTop).toBe(900);
     expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+
+    // More room brings the end near, but not into view: that is no wish to follow it.
+    scrollTo(1550);
+    showAt(250);
+    expect(viewport.scrollTop).toBe(1550);
+    showAt(380);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+    showAt(450);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
   });
 
   it("focuses the text from the message box's empty space, but not from its controls", async () => {

@@ -1315,7 +1315,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
 
     const turn = await screen.findByRole("article", { name: "Studio response" });
     const cards = await within(turn).findByRole("list", { name: "Files from this turn" });
-    const deckCard = within(cards).getByRole("button", { name: "Open Q3 Board Deck" });
+    const deckCard = within(cards).getByRole("button", { name: "Open slides, Q3 Board Deck" });
     expect(deckCard.textContent).toContain("Slides");
     // A Studio document reads as its kind and when it was updated: no size, no revision.
     expect(deckCard.textContent).toContain("Updated");
@@ -1337,7 +1337,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
       });
     });
     expect(
-      await within(turn).findByRole("button", { name: "Open Enterprise Variance Model" }),
+      await within(turn).findByRole("button", { name: "Open sheet, Enterprise Variance Model" }),
     ).toBeTruthy();
 
     await user.click(deckCard);
