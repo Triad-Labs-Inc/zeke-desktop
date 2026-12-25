@@ -9,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -126,6 +127,15 @@ case "$1 $2" in
   "pr merge")
     for a in "$@"; do printf '%s\\n' "$a"; done > "$dir/merge-args"; exit 0;;
 esac
+case "$1 $2" in
+  "api repos/{owner}/{repo}/git/ref/heads/"*)
+    branch="\${2#*/git/ref/heads/}"
+    if [ -f "$dir/api-fail" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
+    if [ -f "$dir/github" ]; then sha=$(git -C "$(cat "$dir/github")" rev-parse --verify --quiet "refs/heads/$branch"); fi
+    if [ -z "$sha" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    echo "{\\"url\\":\\"https://api.github.com/repos/example/repo/git/refs/heads/$branch\\",\\"object\\":{\\"sha\\":\\"$sha\\"}}"
+    exit 0;;
+esac
 if [ "$1" = "api" ]; then
   if [ -f "$dir/inline.json" ]; then cat "$dir/inline.json"; else echo "[]"; fi
   exit 0
@@ -142,6 +152,9 @@ exit 1
     setPr: (pr: unknown) => writeFileSync(path.join(dir, "pr.json"), JSON.stringify(pr)),
     setInline: (inline: unknown) =>
       writeFileSync(path.join(dir, "inline.json"), JSON.stringify(inline)),
+    /** The bare repository that stands in for the one on GitHub. */
+    setGitHub: (bare: string) => writeFileSync(path.join(dir, "github"), bare),
+    failApi: () => writeFileSync(path.join(dir, "api-fail"), ""),
     signOut: () => writeFileSync(path.join(dir, "auth-fail"), ""),
     read,
     calls: () => (read("calls.log") ?? "").split("\n").filter((line) => line.length > 0),
@@ -205,6 +218,51 @@ const samplePr = (headSha: string, headRefName = "feat/scroll") => ({
     },
   ],
 });
+
+/** A thread's PR 7 on `origin`, which stands in for GitHub, with the calls to open and merge it. */
+const makePr = () => {
+  const made = makeFork();
+  const { repo, fork, start } = made;
+  const fake = makeFakeGh();
+  fake.setGitHub(fork);
+  const copies = secretCopies(repo, start);
+  git(repo, "checkout", "--quiet", "-b", "feat/pr", start);
+  const args = { git: gitBinary!, gh: fake.gh, folder: repo, defaultBranch: "main" };
+  const open = createStudioPr({
+    ...args,
+    baseBranch: null,
+    title: "Work",
+    body: "",
+    privateCopies: copies,
+    push: pushOf(repo, copies),
+  });
+  /** What GitHub does when the branch gets a new commit, whoever pushed it. */
+  const publish = (headSha: string, baseRefOid = start) => {
+    git(fork, "update-ref", "refs/pull/7/head", headSha);
+    fake.setPr({ ...samplePr(headSha, "feat/pr"), baseRefName: "main", baseRefOid });
+  };
+  const merge = (headSha: string) =>
+    mergeStudioPr({
+      ...args,
+      prNumber: 7,
+      expectedHeadSha: headSha,
+      method: "squash",
+      confirmed: true,
+      privateCopies: copies,
+    });
+  /** A teammate's checkout of the repo, whose commits aren't in the thread's. */
+  const teammate = path.join(path.dirname(repo), "teammate");
+  git(path.dirname(repo), "clone", "--quiet", "--branch", "main", "origin.git", teammate);
+  const commitAsTeammate = (files: Readonly<Record<string, string>>, message: string) => {
+    for (const [name, content] of Object.entries(files)) {
+      writeFileSync(path.join(teammate, name), content);
+      git(teammate, "add", "--force", "--", name);
+    }
+    git(teammate, "commit", "--quiet", "-m", message);
+    return git(teammate, "rev-parse", "HEAD");
+  };
+  return { ...made, fake, copies, open, publish, merge, teammate, commitAsTeammate };
+};
 
 describe("studioPullRequests: parsing gh output", () => {
   it("maps check runs and commit statuses to passed, failed, pending, and skipped", () => {
@@ -735,57 +793,119 @@ exec '${gitBinary!}' "$@"
     }),
   );
 
-  it.effect("opens and merges a PR by what its branch has at the remote too", () =>
+  it.effect("merges by the PR's own head, whatever mirrors the branch is pushed to have", () =>
     Effect.gen(function* () {
-      const { repo, start, commit } = makeFork();
-      const fake = makeFakeGh();
-      const copies = secretCopies(repo, start);
-      git(repo, "checkout", "--quiet", "-b", "feat/pr", start);
+      const { repo, upstream, start, commit, fake, publish, merge, open } = makePr();
+      // Another branch of that name, on a mirror and here in the refs of one, holds the copy.
+      commit({ ".env": secret }, "Oops");
+      git(repo, "push", "--quiet", "upstream", "feat/pr");
+      git(repo, "reset", "--quiet", "--hard", start);
+      const clean = commit({ "a.txt": "a\n" }, "Add a");
+      git(repo, "push", "--quiet", "--set-upstream", "origin", "feat/pr");
+      publish(clean);
+      git(repo, "remote", "set-url", "--push", "origin", upstream);
+      const gone = path.join(path.dirname(repo), "gone.git");
+      git(repo, "remote", "set-url", "--add", "--push", "origin", gone);
+      git(repo, "remote", "add", "broken", gone);
+
+      const before = git(repo, "for-each-ref");
+      assert.isTrue((yield* merge(clean)).merged);
+      assert.strictEqual(git(repo, "for-each-ref"), before);
+      // Nothing is left to push, so opening one asks no mirror either.
+      assert.strictEqual((yield* open).number, 7);
+      assert.include(fake.read("create-args") ?? "", "--head=feat/pr");
+    }),
+  );
+
+  it.effect(
+    "fetches a PR's head that isn't here, from a fork too, and refuses one with a copy",
+    () =>
+      Effect.gen(function* () {
+        const { repo, fork, start, publish, merge, fake, teammate, commitAsTeammate } = makePr();
+        // Only `refs/pull/7/head` has it, as for a PR from somebody else's fork.
+        git(teammate, "checkout", "--quiet", "-b", "feat/pr", start);
+        const clean = commitAsTeammate({ "b.txt": "b\n" }, "Add b");
+        git(teammate, "push", "--quiet", "origin", "HEAD:refs/pull/7/head");
+        publish(clean);
+        assert.isTrue((yield* merge(clean)).merged);
+
+        const leaked = commitAsTeammate({ "config.txt": secret }, "Oops");
+        git(teammate, "push", "--quiet", "--force", "origin", "HEAD:refs/pull/7/head");
+        publish(leaked);
+        rmSync(path.join(fake.dir, "merge-args"));
+        const refused = failureOf(yield* Effect.exit(merge(leaked)));
+        assert.include(refused?.message ?? "", "config.txt");
+        assert.include(refused?.message ?? "", "it wasn't merged");
+        assert.isNull(fake.read("merge-args"));
+
+        // One that nobody can hand over can't be checked.
+        const unknown = "d".repeat(40);
+        fake.setPr({ ...samplePr(unknown, "feat/pr"), baseRefName: "main", baseRefOid: start });
+        git(fork, "update-ref", "-d", "refs/pull/7/head");
+        const unchecked = failureOf(yield* Effect.exit(merge(unknown)));
+        assert.include(unchecked?.message ?? "", "couldn't check");
+        assert.isNull(fake.read("merge-args"));
+        assert.strictEqual(git(repo, "rev-parse", "HEAD"), start);
+      }),
+  );
+
+  it.effect("merges a PR whose base moved on and was merged into it, files and all", () =>
+    Effect.gen(function* () {
+      const { repo, start, commit, publish, merge, open, teammate, commitAsTeammate } = makePr();
+      commit({ "a.txt": "a\n" }, "Add a");
+      git(repo, "push", "--quiet", "--set-upstream", "origin", "feat/pr");
+      // The base now ships its own `.env`, and a file with the copy's very content.
+      commitAsTeammate({ ".env": "PUBLIC=1\n", "sample.txt": secret }, "Ship env files");
+      git(teammate, "push", "--quiet", "origin", "main");
+      git(teammate, "fetch", "--quiet");
+      git(teammate, "checkout", "--quiet", "feat/pr");
+      git(teammate, "merge", "--quiet", "--no-edit", "main");
+      git(teammate, "push", "--quiet", "origin", "feat/pr");
+      const updated = git(teammate, "rev-parse", "HEAD");
+      // GitHub may still name the base's older commit, and the thread knows nothing of all this.
+      publish(updated, start);
+
+      // With a second remote, which one is GitHub is told by its address alone. When none has it,
+      // the copy's content in the base is not taken on trust.
+      const github = path.join(path.dirname(repo), "example", "repo.git");
+      mkdirSync(path.dirname(github));
+      symlinkSync(path.join(path.dirname(repo), "origin.git"), github);
+      git(repo, "remote", "set-url", "origin", github);
+      assert.isTrue((yield* merge(updated)).merged);
+      git(repo, "remote", "set-url", "origin", path.join(path.dirname(repo), "origin.git"));
+      const unsure = failureOf(yield* Effect.exit(merge(updated)));
+      assert.include(unsure?.message ?? "", "hold sample.txt, a private file");
+
+      git(repo, "remote", "set-url", "origin", github);
+      // A copy beside it is found all the same.
+      const leaked = commitAsTeammate({ "config.txt": secret }, "Oops");
+      git(teammate, "push", "--quiet", "origin", "feat/pr");
+      publish(leaked, start);
+      const refused = failureOf(yield* Effect.exit(merge(leaked)));
+      assert.include(refused?.message ?? "", "hold config.txt, a private file");
+      assert.strictEqual(failureOf(yield* Effect.exit(open))?.code, "pr_failed");
+    }),
+  );
+
+  it.effect("opens a PR by what its branch has on GitHub too", () =>
+    Effect.gen(function* () {
+      const { repo, start, commit, fake, open } = makePr();
       commit({ ".env": secret }, "Oops");
       git(repo, "push", "--quiet", "--set-upstream", "origin", "feat/pr");
-      const leaked = git(repo, "rev-parse", "HEAD");
       // Dropped here, still there.
       git(repo, "reset", "--quiet", "--hard", start);
-      const args = { git: gitBinary!, gh: fake.gh, folder: repo, defaultBranch: "main" };
-      const openPr = createStudioPr({
-        ...args,
-        baseBranch: null,
-        title: "Work",
-        body: "",
-        privateCopies: copies,
-        push: pushOf(repo, copies),
-      });
-      assert.strictEqual(failureOf(yield* Effect.exit(openPr))?.code, "pr_failed");
+      const refused = failureOf(yield* Effect.exit(open));
+      assert.include(refused?.message ?? "", "hold .env");
       assert.isNull(fake.read("create-args"));
 
-      const merge = (headSha: string) =>
-        mergeStudioPr({
-          ...args,
-          prNumber: 7,
-          expectedHeadSha: headSha,
-          method: "squash",
-          confirmed: true,
-          privateCopies: copies,
-        });
-      fake.setPr({ ...samplePr(leaked, "feat/pr"), baseRefName: "main" });
-      const refused = failureOf(yield* Effect.exit(merge(leaked)));
-      assert.strictEqual(refused?.code, "pr_failed");
-      assert.include(refused?.message ?? "", ".env");
-      assert.isNull(fake.read("merge-args"));
-
-      // Cleaned up, with a commit of somebody else's on the branch that isn't here yet.
       commit({ "a.txt": "a\n" }, "Add a");
       git(repo, "push", "--quiet", "--force", "origin", "feat/pr");
-      const colleague = path.join(path.dirname(repo), "colleague");
-      git(path.dirname(repo), "clone", "--quiet", "--branch", "feat/pr", "origin.git", colleague);
-      writeFileSync(path.join(colleague, "b.txt"), "b\n");
-      git(colleague, "add", "b.txt");
-      git(colleague, "commit", "--quiet", "-m", "Add b");
-      git(colleague, "push", "--quiet", "origin", "feat/pr");
-      const theirs = git(colleague, "rev-parse", "HEAD");
-      fake.setPr({ ...samplePr(theirs, "feat/pr"), baseRefName: "main" });
-      assert.isTrue((yield* merge(theirs)).merged);
-      assert.strictEqual((yield* openPr).number, 7);
+      assert.strictEqual((yield* open).number, 7);
+      rmSync(path.join(fake.dir, "create-args"));
+      fake.failApi();
+      const unknown = failureOf(yield* Effect.exit(open));
+      assert.include(unknown?.message ?? "", "couldn't check");
+      assert.isNull(fake.read("create-args"));
     }),
   );
 

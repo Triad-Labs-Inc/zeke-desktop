@@ -451,7 +451,7 @@ export const resolveCommits = (
         ),
       );
 
-export interface PrivateCopiesInCommitsArgs {
+interface PrivateCopiesInCommitsArgs {
   readonly git: string;
   readonly folder: string;
   readonly copies: PrivateCopies;
