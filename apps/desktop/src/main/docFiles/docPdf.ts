@@ -69,15 +69,31 @@ td p,th p{margin:0}td p+p,th p+p{margin-top:.4em}
 .doc-image-align-right .doc-image-caption{text-align:right}
 ${widthRules}`;
 
+/** Chromium takes minutes to break one block of very many lines into pages; blocks of so many it does at once. */
+const codeLinesTogether = 50;
+
+/** Code in blocks of lines, looking the same. No tag in here is the doc's: its text is escaped. */
+const inBlocksOfLines = (html: string): string =>
+  html.replace(/<pre><code>([^<]*)<\/code><\/pre>/g, (whole, code: string) => {
+    const lines = code.split("\n");
+    if (lines.length <= codeLinesTogether) return whole;
+    let blocks = "";
+    for (let at = 0; at < lines.length; at += codeLinesTogether) {
+      // A line break at a block's end shows only when another line follows it.
+      const text = lines.slice(at, at + codeLinesTogether).join("\n");
+      blocks += `<div>${text}${text.endsWith("\n") || text === "" ? "\n" : ""}</div>`;
+    }
+    return `<pre><code>${blocks}</code></pre>`;
+  });
+
 export const docPrintHtml = (
   doc: ProseMirrorNode,
   title: string,
   imageUrl: (imageId: string) => string | null,
 ): string => {
   // Printed at once: a picture further down must not wait to be scrolled to.
-  const body = renderPublicDocHtml(doc, { imageUrl, isImageId: () => true }).replaceAll(
-    ' loading="lazy"',
-    "",
+  const body = inBlocksOfLines(
+    renderPublicDocHtml(doc, { imageUrl, isImageId: () => true }).replaceAll(' loading="lazy"', ""),
   );
   const name = escapeSvgText(title);
   const heading = name === "" ? "" : `<h1 class="doc-title">${name}</h1>`;

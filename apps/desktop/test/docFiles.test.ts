@@ -76,6 +76,23 @@ describe("a doc as a PDF", () => {
     expect(renderPublicDocHtml(doc, { imageUrl: (id) => `x:${id}` })).not.toContain("<img");
   });
 
+  it("prints long code in blocks Chromium breaks into pages quickly, every line kept", () => {
+    const code = Array.from({ length: 1_000 }, (_, at) => (at % 7 === 0 ? "" : `<${at}>`)).join(
+      "\n",
+    );
+    const doc = buildDocSchema().nodeFromJSON({
+      type: "doc",
+      content: [{ type: "codeBlock", content: [{ type: "text", text: code }] }],
+    });
+    const html = docPrintHtml(doc, "", () => null);
+    const printed = /<pre><code>(.*)<\/code><\/pre>/s.exec(html)![1]!;
+    const blocks = printed.split("</div>").slice(0, -1);
+    expect(blocks).toHaveLength(20);
+    // As a page shows them: each block ends its last line, and a last line break shows nothing.
+    const shown = blocks.map((block) => block.replace("<div>", "").replace(/\n$/, ""));
+    expect(shown.join("\n").replaceAll("&lt;", "<").replaceAll("&gt;", ">")).toBe(code);
+  });
+
   it("prints a picture that is not here as its caption, and refuses what is not a PDF", async () => {
     const html = docPrintHtml(wholeDoc, "", () => null);
     expect(html).not.toContain("<img");
