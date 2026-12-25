@@ -2,7 +2,6 @@ import {
   isTerminalRunStatus,
   isThreadMessageFromPerson,
   type RunTarget,
-  type StudioRun,
   type StudioScope,
   type StudioThreadMessage,
 } from "@zeke/shared";
@@ -21,6 +20,7 @@ import { formatMailPrompt, type StudioMailItem, studioMailLimit } from "./studio
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
 import type { QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
 import {
+  hadAgent,
   isLastWordStop,
   isStopped,
   maxFailedWakes,
@@ -68,8 +68,6 @@ export interface StudioMailboxRunHooks {
   readonly takeFor: (entry: QueuedRunEntry) => Effect.Effect<StudioMailForRun>;
   /** The runner has the run's prompt, so its agent may read it from here on. */
   readonly handedOver: (runId: string) => void;
-  /** Whether a run holds messages that never left Main, so ending it gives them back. */
-  readonly holdsUnread: (runId: string) => boolean;
   /** A run ended. */
   readonly runEnded: (scope: StudioScope, ended: EndedRun) => Effect.Effect<void>;
   /** The person stopped the thread's run: what waits for it, and what it asked, is cancelled. */
@@ -143,6 +141,8 @@ interface WaitingChat {
   /** Wakes that failed since one last reached the agent, for how long to rest. */
   failures: number;
   isScheduled: boolean;
+  /** The person pressed Continue, so an interruption no longer holds it back. */
+  isAsked: boolean;
 }
 
 /** A run that took messages and has not given its prompt to the runner. */
@@ -178,7 +178,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     const key = `${scopeKey}:${chatId}`;
     const existing = waiting.get(key);
     if (existing !== undefined) return existing;
-    const chat = { scope, scopeKey, chatId, failures: 0, isScheduled: false };
+    const chat = { scope, scopeKey, chatId, failures: 0, isScheduled: false, isAsked: false };
     waiting.set(key, chat);
     return chat;
   };
@@ -265,23 +265,29 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       }
       if (yield* deps.isGitBusy(scope, chatId)) return;
       const runs = yield* store.listRuns(scope, chatId);
-      const delivered = yield* store.listDeliveredThreadMessages(scope, chatId);
-      const history = readWakeHistory(runs, new Set(delivered.map((m) => m.deliveredRunId)));
-      const target = wakeTargetOf(stored, runs);
       if (runs.some((run) => !isTerminalRunStatus(run.status))) return;
-      if (history.waitsForPerson || target === null) {
+      const { interrupted, failedWakes } = readWakeHistory(runs);
+      const madeWith = yield* store.getMadeWithTarget(scope, chatId);
+      const usual = wakeTargetOf({ lastTarget: stored.lastTarget, madeWith }, runs);
+      const mayStart =
+        usual !== null &&
+        (interrupted === null || chat.isAsked) &&
+        mayWake(usual.provider, yield* hasPersonSpokenInTree(scope, chatId));
+      if (!mayStart) {
+        // Looked at again once the person speaks (`personSpoke`). An interrupted last run asks for
+        // them by itself; anything else would leave the messages waiting unseen.
         forget(chat);
-        yield* setHeld(scope, chatId, 0);
-        return;
-      }
-      if (!mayWake(target.provider, yield* hasPersonSpokenInTree(scope, chatId))) {
-        // Looked at again once the person speaks anywhere (`personSpoke`).
-        forget(chat);
-        yield* setHeld(scope, chatId, pending.length);
+        const isAlreadyAsking = runs.at(-1)?.status === "interrupted";
+        yield* setHeld(scope, chatId, isAlreadyAsking ? 0 : pending.length);
         return;
       }
       yield* setHeld(scope, chatId, 0);
-      if (history.failedWakes >= maxFailedWakes) {
+      // Going on from an interruption starts with the least access, as it does from its own button.
+      const target: RunTarget =
+        interrupted === null
+          ? usual
+          : { ...usual, options: { ...usual.options, permissionMode: "supervised" } };
+      if (failedWakes >= maxFailedWakes && !chat.isAsked) {
         yield* askForPerson(
           chat,
           target,
@@ -296,8 +302,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           origin: "delegation",
           parentRunId: pending.find((message) => message.fromRunId !== null)?.fromRunId ?? null,
           clearDraft: false,
+          ...(interrupted === null ? {} : { recoveryOfRunId: interrupted.runId }),
         },
       );
+      chat.isAsked = false;
       if (started.ok) return;
       if (started.error === "storage_error" && chat.failures < maxFailedWakes) {
         chat.failures += 1;
@@ -357,7 +365,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     Effect.suspend(() => {
       const scopeKey = scopeKeyOf(scope);
       spokenIn.add(`${scopeKey}:${chatId}`);
-      return lookAt(scope, Array.from(heldByScope.get(scopeKey)?.keys() ?? []));
+      return lookAt(scope, [chatId, ...(heldByScope.get(scopeKey)?.keys() ?? [])]);
     });
 
   const saved = (
@@ -437,15 +445,13 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       }
       yield* emitForPerson(scope, questionsForPerson);
       yield* noteStopped(scope, run.chatId, run.runId, returned);
-      if (isStopped(run) && (heldUnread || (isWake && run.startedAt === null))) {
+      if (isStopped(run) && (heldUnread || (isWake && !hadAgent(run)))) {
         yield* cancelFor(scope, run.chatId, run.runId);
       }
       const chat = waiting.get(`${scopeKeyOf(scope)}:${run.chatId}`);
       if (chat !== undefined) {
         const wakeFailed =
-          isWake &&
-          (run.status === "failed" || run.status === "interrupted") &&
-          (run.startedAt === null || returned.length > 0);
+          isWake && (run.status === "failed" || run.status === "interrupted") && !hadAgent(run);
         chat.failures = wakeFailed ? chat.failures + 1 : 0;
       }
       yield* wakeWaiting;
@@ -463,25 +469,22 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           ),
     );
 
-  /** What earlier runs took that this one's agent may never have read (`unansweredRunsBefore`). */
-  const givenBefore = (
-    entry: QueuedRunEntry,
-    runs: ReadonlyArray<StudioRun>,
-  ): Effect.Effect<ReadonlyArray<StudioThreadMessage>, StudioStoreError> =>
-    Effect.gen(function* () {
-      const delivered = yield* store.listDeliveredThreadMessages(entry.scope, entry.chatId);
-      const runIds = unansweredRunsBefore(runs, entry.runId);
-      return delivered
-        .filter((message) => message.deliveredRunId !== null && runIds.has(message.deliveredRunId))
-        .slice(-studioMailLimit.maxCount);
-    });
-
   const runHooks: StudioMailboxRunHooks = {
     takeFor: (entry) =>
       Effect.gen(function* () {
         const { scope, chatId, runId } = entry;
+        // Whatever the person asked to go on with, this run is it.
+        const waited = waiting.get(`${entry.scopeKey}:${chatId}`);
+        if (waited !== undefined) waited.isAsked = false;
         const runs = yield* store.listRuns(scope, chatId);
-        const before = yield* givenBefore(entry, runs);
+        const delivered = yield* store.listDeliveredThreadMessages(scope, chatId);
+        const unanswered = unansweredRunsBefore(runs, runId);
+        const before = delivered.filter(
+          ({ deliveredRunId }) => deliveredRunId !== null && unanswered.has(deliveredRunId),
+        );
+        const hearingPerson = new Set(
+          delivered.filter(isThreadMessageFromPerson).map(({ deliveredRunId }) => deliveredRunId),
+        );
         const taken = yield* store.claimThreadMessages(scope, runId, undefined, studioMailLimit);
         if (taken.length > 0) {
           claims.set(runId, { scopeKey: entry.scopeKey, chatId });
@@ -507,7 +510,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
               givenBefore: beforeItems,
               leftWaiting: left.length,
               request: request.trim() === "" ? null : request,
-              isStopped: isLastWordStop(runs, runId),
+              isStopped: isLastWordStop(runs, runId, hearingPerson),
             }),
         };
       }).pipe(
@@ -521,8 +524,6 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     handedOver: (runId) => {
       claims.delete(runId);
     },
-
-    holdsUnread: (runId) => claims.has(runId),
 
     runEnded,
 
@@ -579,7 +580,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
 
     /** The person pressed Continue on messages that wait for them. */
     personContinued: (scope: StudioScope, chatId: string): Effect.Effect<void> =>
-      personSpoke(scope, chatId).pipe(Effect.andThen(lookAt(scope, [chatId]))),
+      Effect.suspend(() => {
+        waitFor(scope, chatId).isAsked = true;
+        return personSpoke(scope, chatId);
+      }),
 
     /**
      * Puts back what runs took that are dropped before they reached the

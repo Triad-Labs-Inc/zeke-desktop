@@ -426,7 +426,6 @@ const makeStudio = Effect.gen(function* () {
     mailbox: {
       takeFor: (entry) => mailbox.takeFor(entry),
       handedOver: (runId) => mailbox.handedOver(runId),
-      holdsUnread: (runId) => mailbox.holdsUnread(runId),
       runEnded: (scope, ended) => mailbox.runEnded(scope, ended),
       threadStopped: (scope, chatId, runId) => mailbox.threadStopped(scope, chatId, runId),
       personSpoke: (scope, chatId) => mailbox.personSpoke(scope, chatId),

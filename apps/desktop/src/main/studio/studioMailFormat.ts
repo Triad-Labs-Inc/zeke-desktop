@@ -24,9 +24,6 @@ const maxQuestionExcerptChars = 600;
  */
 const readInFull = (_messageIds: ReadonlyArray<string>): string => "";
 
-/** Messages an earlier run was given are only a reminder, so they get less room, newest first. */
-const maxGivenBeforeChars = 16_000;
-
 /** The tags Studio writes around parts of a prompt; no message may open or close one. */
 const studioTagNames = [
   "thread_messages?",
@@ -122,14 +119,21 @@ export interface StudioMailPromptInput {
   readonly isStopped?: boolean;
 }
 
+/** Counts as the store does for a claim, so whatever one run took fits in a reminder of it. */
+const sizeOf = (body: string): number =>
+  Math.min(Array.from(body).length, studioMailLimit.maxCharsEach);
+
+/** The newest that fit in what one run may take, and which are left out. */
 const withinReminder = (
   items: ReadonlyArray<StudioMailItem>,
 ): { readonly shown: ReadonlyArray<StudioMailItem>; readonly leftOut: ReadonlyArray<string> } => {
   let start = items.length;
   let chars = 0;
   while (start > 0) {
-    const size = Math.min(items[start - 1]!.message.body.length, studioMailLimit.maxCharsEach);
-    if (start < items.length && chars + size > maxGivenBeforeChars) break;
+    const count = items.length - start;
+    const size = sizeOf(items[start - 1]!.message.body);
+    const isFull = count >= studioMailLimit.maxCount || chars + size > studioMailLimit.maxChars;
+    if (count > 0 && isFull) break;
     chars += size;
     start -= 1;
   }

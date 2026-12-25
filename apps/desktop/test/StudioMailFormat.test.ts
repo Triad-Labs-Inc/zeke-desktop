@@ -111,16 +111,16 @@ describe("what an agent is told about messages from other threads", () => {
     expect(formatMailPrompt({ items, request: "Go", isStopped: true })).not.toContain("stopped");
   });
 
-  it("keeps what an earlier run was given short, newest first", () => {
-    const old = (id: string) => ({ message: mail({ id, body: `${id} ${"z".repeat(9_000)}` }) });
+  it("tells again of as much as one run may take, newest first", () => {
+    const old = (id: string) => ({ message: mail({ id, body: `${id} ${"z".repeat(15_000)}` }) });
     const prompt = formatMailPrompt({
       items: [{ message: mail({ id: "new", body: "Fresh" }) }],
       givenBefore: [old("old-1"), old("old-2"), old("old-3")],
       request: null,
     });
-    expect(prompt).toContain("[2 older ones are not shown.]");
+    expect(prompt).toContain("[1 older ones are not shown.]");
     expect(prompt.indexOf("old-3 zzz")).toBeLessThan(prompt.indexOf("Fresh"));
-    expect(prompt.length).toBeLessThan(12_000);
+    expect(prompt.length).toBeLessThan(studioMailLimit.maxChars + 2_000);
   });
 
   it("cuts a very long message and names it", () => {

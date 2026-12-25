@@ -47,6 +47,8 @@ import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import type { StudioMailboxRunHooks } from "./studioMailbox.ts";
 import {
   deleteFailedErrorCode,
+  hadAgent,
+  isStopped,
   joinedByMessageErrorCode,
   nothingToDeliverErrorCode,
 } from "./studioWakeRules.ts";
@@ -276,17 +278,30 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         errorCode: input.errorCode,
         errorMessage: input.errorMessage,
         finishedAt: nowIso(),
-        neverReachedAgent: deps.mailbox?.holdsUnread(input.runId) === true,
+        neverReachedAgent: !handedToRunner.has(input.runId),
       });
       if (result.detail !== undefined && knownOpenScopes.has(scopeKeyOf(scope))) {
         yield* projection.emitCommittedDetail(scope, chatId, input.runId, result.detail);
         if (result.detail.kind === "run_finished") {
           yield* deps.mailbox?.runEnded(scope, result.detail) ?? Effect.void;
+          if (!hadAgent(result.detail.run) && isStopped(result.detail.run)) {
+            // Its model and access went with it, so the open page goes back to those before it.
+            const summary = yield* buildSingleChatSummary(store, scope, chatId).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (summary !== null) {
+              yield* projection.emitChatPatchesOrInvalidate(scope, chatId, [
+                { kind: "chat_upserted", summary },
+              ]);
+            }
+          }
         }
       }
       return result;
     });
 
+  /** Runs whose prompt the runner was given: how far one got after that, only the runner can say. */
+  const handedToRunner = new Set<string>();
   const pendingBackgroundFinalizations = new Set<string>();
   const pendingFallbackReceipts = new Map<string, PendingFallbackReceipt>();
   const runInputsDirs = new Map<string, string>();
@@ -346,6 +361,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     });
 
   const clearPendingFallbackReceipt = (runId: string): void => {
+    handedToRunner.delete(runId);
     pendingFallbackReceipts.delete(runId);
     cleanupRunInputsDir(runId);
   };
@@ -800,6 +816,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return includeStudioInstructions ? wrapPromptWithStudioInstructions(body) : body;
       };
 
+      handedToRunner.add(entry.runId);
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
         chatId: entry.chatId,
@@ -824,6 +841,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         resumeGeneration: entry.resumeGeneration,
       });
       if (didDispatch) deps.mailbox?.handedOver(entry.runId);
+      else handedToRunner.delete(entry.runId);
 
       if (shouldAbortStartup(entry)) {
         pendingFallbackReceipts.delete(entry.runId);
