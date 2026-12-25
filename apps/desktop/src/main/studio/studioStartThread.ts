@@ -24,6 +24,7 @@ import { cleanAgentText } from "./studioAgentText.ts";
 import type { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
 import { parsePorcelainStatusZ, withoutPrivateCopies } from "./studioGitDiff.ts";
+import { fitsInMail } from "./studioMailFormat.ts";
 import { chooseThreadTarget } from "./studioThreadTarget.ts";
 import { readThreadStart, threadBriefId, type ThreadStart } from "./studioThreadStart.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
@@ -223,6 +224,10 @@ export const makeStartThread = (deps: StartThreadDeps) => {
           `${codebase.name} has no commit to start from yet. Commit your work first.`,
         );
       }
+      const cleanStart = yield* store.getCleanStart(scope, {
+        chatId: parent.chatId,
+        codebaseId: codebase.codebaseId,
+      });
       const status = yield* read([
         "status",
         "--porcelain=v1",
@@ -246,6 +251,7 @@ export const makeStartThread = (deps: StartThreadDeps) => {
             codebaseId: codebase.codebaseId,
             commit,
             label: `the last commit of “${parent.title}” (${short})`,
+            isClean: commit === cleanStart,
           },
           notes: [
             `It starts from your commit ${short}.`,
@@ -357,6 +363,12 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       if (title === "" || brief === "") {
         return refuse("invalid_payload", "A thread needs a title and a brief.").refused;
       }
+      if (!fitsInMail(brief)) {
+        return refuse(
+          "limit_exceeded",
+          "Nothing was started: Zeke marks tags, and paths that look like commands, in a brief, and with that this one is too long to arrive whole. Shorten it: leave out pasted code and lists of paths, and say where to find them. The new thread's agent can read the rest in this thread with zeke_read_thread.",
+        ).refused;
+      }
       const parent = yield* store.getChat(scope, caller.chatId);
       const run = yield* store.getRun(scope, runId);
       if (!isLive(parent) || parent.status !== "active" || run === undefined) {
@@ -391,6 +403,7 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       const threadStart: ThreadStart = {
         ...workplace.start,
         withoutOwnSetup: target.provider !== run.target.provider || above?.withoutOwnSetup === true,
+        byFullAccess: run.target.options.permissionMode === "full_access",
         notes: [...workplace.start.notes, ...chosen.notes],
       };
       return yield* Effect.suspend(

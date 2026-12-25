@@ -16,11 +16,12 @@ import {
   resolveGitBinary,
   type StudioCodebaseError,
 } from "./studioCodebases.ts";
+import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
 import { copyPrivateFiles, describePrivateFilesCopy } from "./studioPrivateFiles.ts";
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
 import { findReviewFolder } from "./studioReviewFolder.ts";
 import type { QueuedRunEntry } from "./studioScheduler.ts";
-import { threadStartBase } from "./studioThreadStart.ts";
+import { leavesSetupToAgent, readWorktreeStart, setupLeftNote } from "./studioThreadStart.ts";
 import { makeStudioWorktreeBases } from "./studioWorktreeBase.ts";
 import {
   checkoutLeaseKey,
@@ -122,6 +123,9 @@ export const projectCodebasesNote = (
     "</project_codebases>",
   ].join("\n");
 };
+
+const shownCommand = (command: string): string =>
+  command.length > 120 ? `${command.slice(0, 117)}…` : command;
 
 /** One step of preparing a run's checkout, shown with the run's other steps. */
 const activity = (
@@ -228,7 +232,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
   ): Effect.Effect<"ok" | "cancelled" | { readonly failure: string }> =>
     Effect.gen(function* () {
       const command = codebase.setupCommand!;
-      const shown = command.length > 120 ? `${command.slice(0, 117)}…` : command;
+      const shown = shownCommand(command);
       const startedAt = new Date().toISOString();
       yield* emitActivity(
         entry,
@@ -324,6 +328,43 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       return true;
     });
 
+  /** Read from the new worktree, as the branch it came from may have moved since. */
+  const recordCleanStart = (
+    entry: QueuedRunEntry,
+    codebase: StudioProjectCodebase,
+    git: string,
+    worktreePath: string,
+  ): Effect.Effect<void> =>
+    runStudioGitCommand(git, ["rev-parse", "--verify", "HEAD^{commit}"], {
+      cwd: worktreePath,
+      readOnly: true,
+    }).pipe(
+      Effect.flatMap((head) =>
+        store.recordCleanStart(entry.scope, {
+          chatId: entry.chatId,
+          codebaseId: codebase.codebaseId,
+          commit: firstOutputLine(head),
+        }),
+      ),
+      // Not noted means not known, and then no thread started from here has its setup run for it.
+      Effect.ignore,
+    );
+
+  /** Until the thread has answered once, so a run that takes up its brief again hears it too. */
+  const setupNoteFor = (
+    entry: QueuedRunEntry,
+    chat: StudioChat,
+    codebase: StudioProjectCodebase,
+  ): Effect.Effect<string | null> =>
+    Effect.gen(function* () {
+      if (!(yield* leavesSetupToAgent(store, entry.scope, chat, codebase))) return null;
+      const runs = yield* store.listRuns(entry.scope, entry.chatId);
+      const isNewCopy = chat.worktreePath === null;
+      return isNewCopy || runs.every(({ status }) => status !== "completed")
+        ? setupLeftNote(codebase.setupCommand!)
+        : null;
+    }).pipe(Effect.orElseSucceed(() => null));
+
   const prepareWorktree = (
     entry: QueuedRunEntry,
     chat: StudioChat,
@@ -361,16 +402,17 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         // A queued run may start long after its folder was last checked.
         yield* requireTrustedRepository({ git, codebase, guard: directories, scope: entry.scope });
         // Before the lease, so a remote that hangs never holds up a commit or undo.
+        const start = yield* readWorktreeStart(store, entry.scope, chat, codebase).pipe(
+          Effect.mapError(
+            () =>
+              new StudioWorktreeError({
+                code: "io_error",
+                message: "Could not read which commit this thread starts from. Try again.",
+              }),
+          ),
+        );
         const base =
-          (yield* threadStartBase(store, entry.scope, chat, codebase).pipe(
-            Effect.mapError(
-              () =>
-                new StudioWorktreeError({
-                  code: "io_error",
-                  message: "Could not read which commit this thread starts from. Try again.",
-                }),
-            ),
-          )) ??
+          start.base ??
           (yield* worktreeBases.resolve({
             git,
             repoRoot: codebase.rootPath,
@@ -386,9 +428,14 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
             chatId: entry.chatId,
             title: chat.title,
             baseRef: base.ref,
+            withoutHooks: start.withoutHooks,
           }),
         );
-        return { ok: true as const, worktree, base };
+        // An agent may move a local branch and then start a thread from it.
+        const isClean =
+          base.isClean &&
+          (chat.createdBy !== "agent" || start.base !== undefined || base.isFetched === true);
+        return { ok: true as const, worktree, base, isClean };
       });
       const provisioned = yield* Effect.raceFirst(
         provision.pipe(
@@ -411,7 +458,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       if (!provisioned.ok) {
         return provisioned;
       }
-      const { worktree, base } = provisioned;
+      const { worktree, base, isClean } = provisioned;
       if (worktree.created && worktree.branch !== null) {
         yield* emitActivity(
           entry,
@@ -422,6 +469,10 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
             status: "completed",
           }),
         );
+      }
+
+      if (worktree.created && isClean) {
+        yield* recordCleanStart(entry, codebase, git, worktree.path);
       }
 
       // Before setup, which may need them. One left by a setup that failed is given only
@@ -438,7 +489,18 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       // Setup never runs unless the person approved this exact command. A
       // worktree is saved on the thread only once its setup finished, so a
       // failed or stopped setup runs again on the next message.
-      if (codebase.setupCommand !== null && codebase.setupApprovedAt !== null) {
+      if (yield* leavesSetupToAgent(store, entry.scope, chat, codebase)) {
+        yield* emitActivity(
+          entry,
+          activity(entry, "setup", {
+            kind: "note",
+            title: `Setup not run · ${shownCommand(codebase.setupCommand!)}`,
+            detail:
+              "This thread starts from an agent's work, which may have changed what setup runs. Its agent can run it if it needs to, and asks you first if this thread's access says so.",
+            status: "completed",
+          }),
+        );
+      } else if (codebase.setupCommand !== null && codebase.setupApprovedAt !== null) {
         const setup = yield* runSetup(entry, codebase, worktree.path, isCancelled);
         if (setup === "cancelled") {
           return {
@@ -575,6 +637,10 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       if (!worktree.ok) {
         return worktree;
       }
+      const notes = [
+        projectCodebasesNote(readable),
+        yield* setupNoteFor(entry, chat, codebase),
+      ].filter((note) => note !== null);
       return {
         ok: true as const,
         workDir: worktree.owned.path,
@@ -582,7 +648,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         // The main checkout is read-only from a worktree thread; its `.git` stays
         // writable through `extraWritableRoots` so commits land on the branch.
         readOnlyRoots: [codebase.rootPath, ...readable.map((item) => item.rootPath)],
-        contextNote: projectCodebasesNote(readable),
+        contextNote: notes.length === 0 ? null : notes.join("\n\n"),
       };
     });
 

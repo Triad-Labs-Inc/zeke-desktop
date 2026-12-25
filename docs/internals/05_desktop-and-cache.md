@@ -266,6 +266,15 @@
 - **A sub-thread keeps the commit it was started for in its brief**
   ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)), since its
   worktree is made at its first run, maybe with the parent gone.
+- **An approved setup command is approved words, not approved scripts**
+  ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)): what it runs
+  comes with the commit, and an agent that must ask could commit its own and start a sub-thread. So
+  Zeke runs it for a sub-thread only on the commit the parent's worktree was made from, if that was
+  the default branch's (`chat_clean_starts`), on a default branch fetched for it right then, or when
+  the run that started it had Full access.
+  Otherwise the sub-thread's agent is told the command and runs it within its own access. Never ask
+  Git instead: an agent may move any branch. `git worktree add` runs hooks too, also committed ones
+  (`core.hooksPath`), so they are off for a sub-thread below Full access.
 - **An agent that can't be kept to reading may not review**
   ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An

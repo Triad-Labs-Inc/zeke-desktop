@@ -2,6 +2,7 @@ import type { StudioProjectCodebase } from "@zeke/shared";
 import { Data, Effect, Semaphore } from "effect";
 import { spawn } from "node:child_process";
 import { lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { devNull } from "node:os";
 import path from "node:path";
 import { buildSanitizedChildEnv, resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { escalateKillProcessGroup, isSafeTargetPgid } from "../../runner/ProcessHost.ts";
@@ -258,6 +259,8 @@ const runGitWorktreeAddProcess = (
         ...process.env,
         GIT_TERMINAL_PROMPT: "0",
         GIT_OPTIONAL_LOCKS: "0",
+        // The commit asked for, never what an agent's `refs/replace` puts in its place.
+        GIT_NO_REPLACE_OBJECTS: "1",
         LC_ALL: "C",
       },
       detached: process.platform !== "win32",
@@ -342,6 +345,8 @@ export const provisionChatWorktree = (args: {
   readonly chatId: string;
   readonly title: string;
   readonly baseRef: string;
+  /** `git worktree add` runs hooks, which with a `core.hooksPath` such as `.husky` come with the commit. */
+  readonly withoutHooks?: boolean;
 }): Effect.Effect<ProvisionedWorktree, StudioWorktreeError> =>
   Effect.gen(function* () {
     if (!isSafeIdSegment(args.chatId) || !isSafeIdSegment(args.codebase.codebaseId)) {
@@ -420,7 +425,17 @@ export const provisionChatWorktree = (args: {
       args.git,
       // Without `--no-track` the branch would follow the default branch it starts
       // from, and count and push its commits against that instead of its own.
-      ["worktree", "add", "--no-track", "-b", branch, "--", target, args.baseRef],
+      [
+        ...(args.withoutHooks === true ? ["-c", `core.hooksPath=${devNull}`] : []),
+        "worktree",
+        "add",
+        "--no-track",
+        "-b",
+        branch,
+        "--",
+        target,
+        args.baseRef,
+      ],
       args.codebase.rootPath,
       worktreeAddTimeoutMillis,
     ).pipe(Effect.onInterrupt(() => cleanupPartialWorktree));

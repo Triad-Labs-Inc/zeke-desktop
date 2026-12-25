@@ -291,6 +291,8 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       setChatWorktree: lift((db) => db.setChatWorktree),
       recordChatPrivateFiles: lift((db) => db.recordChatPrivateFiles),
       listChatPrivateFiles: lift((db) => db.listChatPrivateFiles),
+      recordCleanStart: lift((db) => db.recordCleanStart),
+      getCleanStart: lift((db) => db.getCleanStart),
       getSettings: lift((db) => db.getSettings),
       updateSettings: lift((db) => db.updateSettings),
       deleteChat: lift((db) => db.deleteChat),

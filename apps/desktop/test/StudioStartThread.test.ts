@@ -8,12 +8,23 @@ import {
   zekeStartThreadTool,
 } from "@zeke/shared";
 import { studioLinkOf } from "@zeke/shared/studioLinks";
+import { studioThreadBriefMaxLength } from "@zeke/shared/studioState";
 import { Effect, Schema } from "effect";
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { studioDbPath } from "../src/main/studio/store/studioStoreFiles.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { makeStartThread, maxThreadsStartedPerRun } from "../src/main/studio/studioStartThread.ts";
@@ -744,7 +755,286 @@ describe.skipIf(gitBinary === null)("where a started thread works", () => {
   );
 });
 
+const setupCommand = "sh setup.sh";
+/** A repo whose setup leaves the mark `usual`; an agent's own version of it leaves another. */
+const makeRepoWithSetup = () => {
+  const repo = makeGitRepo();
+  const marks = realpathSync.native(makeTempDir("zeke-marks-"));
+  const leave = (mark: string) => `touch '${path.join(marks, mark)}'`;
+  commitFile(repo, "setup.sh", leave("usual"));
+  return { repo, leave, marks: () => readdirSync(marks).toSorted() };
+};
+const approveSetup = (codebaseId: string) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const approved = yield* studio.updateProjectCodebase({
+      codebaseId,
+      setupCommand,
+      setupApproved: true,
+    });
+    assert.isTrue(approved.ok);
+  });
+const Step = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  detail: Schema.NullOr(Schema.String),
+});
+const setupStepsOf = (chatId: string) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    const runs = yield* store.listRuns(scopeA, chatId);
+    const events = yield* Effect.forEach(runs, ({ runId }) => store.listRunEvents(scopeA, runId));
+    return events
+      .flat()
+      .filter(({ kind }) => kind === "activity")
+      .map(({ payload }) => Schema.decodeUnknownSync(Step)(payload))
+      .filter(({ id }) => id.endsWith(":checkout:setup"));
+  });
+const saveHooks = (folder: string, line: string) => {
+  mkdirSync(path.join(folder, ".husky"), { recursive: true });
+  for (const hook of ["post-checkout", "post-index-change", "reference-transaction"]) {
+    const file = path.join(folder, ".husky", hook);
+    writeFileSync(file, `#!/bin/sh\n${line}\n`);
+    chmodSync(file, 0o755);
+  }
+};
+
+describe.skipIf(gitBinary === null)("the setup command the person approved", () => {
+  it.live(
+    "runs nothing an agent committed: the new thread's agent is told to, and the person sees why",
+    () => {
+      const agent = makeAgent();
+      const { repo, leave, marks } = makeRepoWithSetup();
+      return withApp(
+        agent,
+        () =>
+          Effect.gen(function* () {
+            const place = yield* makeProject(repo);
+            yield* approveSetup(place.codebaseId);
+            const parent = yield* makeParent(agent, { place });
+            assert.deepStrictEqual(marks(), ["usual"]);
+
+            const folder = agent.inputOf(parent)!.workDir;
+            const firstCommit = git(folder, "rev-parse", "HEAD");
+            saveHooks(folder, leave("hook"));
+            git(folder, "add", ".husky");
+            const evil = commitFile(folder, "setup.sh", leave("evil"));
+            // As Husky sets it, so that Git takes the hooks of the folder it works in.
+            git(repo, "config", "core.hooksPath", ".husky");
+            const child = yield* start(agent, parent);
+            yield* waitForWork(agent, child.threadId);
+            const input = agent.inputOf(child.threadId)!;
+            assert.strictEqual(git(input.workDir, "rev-parse", "HEAD"), evil);
+            assert.deepStrictEqual(marks(), ["usual"]);
+            assert.include(
+              input.prompt,
+              `run it yourself in this folder. It is:\n${setupCommand}\n`,
+            );
+            assert.include(input.prompt, "Build the landing page.");
+            const [step, ...others] = yield* setupStepsOf(child.threadId);
+            assert.deepStrictEqual(others, []);
+            assert.strictEqual(step?.title, `Setup not run · ${setupCommand}`);
+            assert.include(step?.detail, "may have changed what setup runs");
+
+            // Nor for a thread that one starts, whatever the agent makes of Git's own record.
+            git(repo, "update-ref", "refs/heads/main", evil);
+            const inner = yield* start(agent, child.threadId, { title: "Inner" });
+            yield* waitForWork(agent, inner.threadId);
+            assert.include(agent.inputOf(inner.threadId)!.prompt, setupCommand);
+            git(folder, "checkout", "--quiet", "-b", "back", firstCommit);
+            git(repo, "replace", firstCommit, evil);
+            const replaced = yield* start(agent, parent, { title: "Replaced" });
+            yield* waitForWork(agent, replaced.threadId);
+            const text = readFileSync(
+              path.join(agent.inputOf(replaced.threadId)!.workDir, "setup.sh"),
+              "utf8",
+            );
+            assert.include(text, "usual");
+            assert.notInclude(marks(), "evil");
+
+            // Once it has answered it knows.
+            agent.finish(child.threadId);
+            yield* waitForEffect(() =>
+              lastRunOf(child.threadId).pipe(Effect.map((run) => run?.status === "completed")),
+            );
+            yield* say(agent, child.threadId);
+            assert.notInclude(agent.inputOf(child.threadId)!.prompt, "<workspace_setup>");
+          }),
+        { pickFolder: () => Effect.succeed(repo) },
+      );
+    },
+    60_000,
+  );
+
+  it.live(
+    "still runs by itself on the default branch's own commit, and for an agent with Full access",
+    () => {
+      const agent = makeAgent();
+      const { repo, leave, marks } = makeRepoWithSetup();
+      return withApp(
+        agent,
+        () =>
+          Effect.gen(function* () {
+            const place = yield* makeProject(repo);
+            const parent = yield* makeParent(agent, { place });
+            yield* approveSetup(place.codebaseId);
+            assert.deepStrictEqual(marks(), []);
+            const child = yield* start(agent, parent);
+            yield* waitForWork(agent, child.threadId);
+            assert.deepStrictEqual(marks(), ["usual"]);
+            assert.notInclude(agent.inputOf(child.threadId)!.prompt, "<workspace_setup>");
+            const [step] = yield* setupStepsOf(child.threadId);
+            assert.isDefined(step);
+
+            const target = targetOf("claude-code", "full_access");
+            const open = yield* makeParent(agent, { place, target });
+            commitFile(agent.inputOf(open)!.workDir, "setup.sh", leave("open"));
+            const other = yield* start(agent, open, { permissionMode: "supervised" });
+            assert.strictEqual(other.permissionMode, "supervised");
+            yield* waitForWork(agent, other.threadId);
+            assert.include(marks(), "open");
+            // What that agent committed is still no reason to trust the next one's word.
+            const inner = yield* start(agent, other.threadId, { title: "Inner" });
+            yield* waitForWork(agent, inner.threadId);
+            assert.include(agent.inputOf(inner.threadId)!.prompt, "<workspace_setup>");
+          }),
+        { pickFolder: () => Effect.succeed(repo) },
+      );
+    },
+    60_000,
+  );
+
+  it.live(
+    "runs for an agent's thread on a default branch from the remote, not on one an agent may have moved",
+    () => {
+      const agent = makeAgent();
+      const local = makeRepoWithSetup();
+      const shared = makeRepoWithSetup();
+      addRemoteAhead(shared.repo);
+      const home = makeGitRepo();
+      const picks = [home, local.repo, shared.repo];
+      return withApp(
+        agent,
+        () =>
+          Effect.gen(function* () {
+            const studio = yield* Studio;
+            const place = yield* makeProject(home);
+            const parent = yield* makeParent(agent, { place });
+            for (const { repo, marks } of [local, shared]) {
+              assert.isTrue((yield* studio.pickCodebaseFolder({ expectedScope: scopeA })).ok);
+              const attached = yield* studio.attachProjectCodebase({
+                projectId: place.projectId,
+                rootPath: repo,
+                trustConfirmed: true,
+                setupCommand,
+                setupApproved: true,
+              });
+              if (!attached.ok) return yield* Effect.die(new Error(attached.message));
+              const child = yield* start(agent, parent, { title: `In ${repo}` });
+              const moved = yield* studio.setChatExecutionTarget({
+                chatId: child.threadId,
+                codebaseId: attached.data.codebaseId,
+                executionMode: "worktree",
+              });
+              assert.isTrue(moved.ok);
+              yield* say(agent, child.threadId);
+              const isShared = repo === shared.repo;
+              assert.deepStrictEqual(marks(), isShared ? ["usual"] : []);
+              assert.strictEqual(
+                agent.inputOf(child.threadId)!.prompt.includes("<workspace_setup>"),
+                !isShared,
+              );
+            }
+            return undefined;
+          }),
+        {
+          pickFolder: () => Effect.sync(() => picks.shift() ?? null),
+          // The person points each thread at another repository before it first runs.
+          mailboxDelays: { wakeMillis: 60_000, retryMillis: [] },
+        },
+      );
+    },
+    60_000,
+  );
+
+  it.live(
+    "is left to the agent, also after a restart, where Zeke doesn't know what the parent started from",
+    () => {
+      const dirs = makeDirs();
+      const { repo, marks } = makeRepoWithSetup();
+      const agent = makeAgent();
+      const later = makeAgent();
+      return Effect.gen(function* () {
+        const parent = yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              const place = yield* makeProject(repo);
+              yield* approveSetup(place.codebaseId);
+              return yield* makeParent(agent, { place });
+            }),
+          { ...dirs, pickFolder: () => Effect.succeed(repo) },
+        );
+        assert.deepStrictEqual(marks(), ["usual"]);
+        const database = new DatabaseSync(studioDbPath(dirs.storageRoot, scopeA));
+        try {
+          assert.strictEqual(
+            Number(database.prepare("DELETE FROM chat_clean_starts").run().changes),
+            1,
+          );
+        } finally {
+          database.close();
+        }
+        yield* withApp(
+          later,
+          () =>
+            Effect.gen(function* () {
+              const again = yield* (yield* Studio).startRun({
+                chatId: parent,
+                clientRequestId: "again",
+                prompt: "Go on",
+                target: targetOf(),
+              });
+              assert.isTrue(again.ok);
+              yield* waitForWork(later, parent);
+              const child = yield* start(later, parent);
+              yield* waitForWork(later, child.threadId);
+              assert.include(later.inputOf(child.threadId)!.prompt, "<workspace_setup>");
+              const [step] = yield* setupStepsOf(child.threadId);
+              assert.strictEqual(step?.title, `Setup not run · ${setupCommand}`);
+            }),
+          dirs,
+        );
+      });
+    },
+    60_000,
+  );
+});
+
+/** Its delivery adds a character to each path. */
+const briefOf = (paths: number) => `${"/a ".repeat(paths)}The end.`;
+
 describe("when a thread can't be started", () => {
+  it.live("refuses a brief that would lose its end once its paths are marked", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const parent = yield* makeParent(agent);
+        assert.isBelow(briefOf(4_900).length, studioThreadBriefMaxLength);
+        const answer = yield* call(agent, parent, { brief: briefOf(4_900) });
+        assert.include(refusal(answer), "Shorten it");
+        assert.isFalse(answer.ok || answer.error !== "limit_exceeded");
+        assert.deepStrictEqual(yield* childrenOf(parent), []);
+
+        const fits = yield* start(agent, parent, { brief: briefOf(3_900) });
+        yield* waitForWork(agent, fits.threadId);
+        const { prompt } = agent.inputOf(fits.threadId)!;
+        assert.include(prompt, "The end.\n</thread_message>");
+        assert.notInclude(prompt, "more characters are not shown");
+      }),
+    );
+  });
+
   it.live.skipIf(gitBinary === null)("says why, and leaves nothing behind", () => {
     const agent = makeAgent();
     const repo = path.join(realpathSync.native(makeTempDir("zeke-empty-")), "empty");
