@@ -66,6 +66,10 @@ export interface StudioThreadForest {
   readonly places: ReadonlyMap<string, StudioThreadPlace>;
 }
 
+/** Whether an agent is at a run now: one that is queued or waits for an approval stands still. */
+export const isStudioRunAtWork = (status: StudioChatSummary["activeRunStatus"]): boolean =>
+  status === "starting" || status === "running" || status === "cancelling";
+
 const stateOf = (summary: StudioChatSummary): StudioThreadState => {
   const { activeRunStatus: active, mail } = summary;
   return studioThreadStateOf({
@@ -74,7 +78,7 @@ const stateOf = (summary: StudioChatSummary): StudioThreadState => {
       active === null ? [] : [active],
       summary.pendingApprovalCount > 0,
     ),
-    isAtWork: active === "starting" || active === "running" || active === "cancelling",
+    isAtWork: isStudioRunAtWork(active),
     hasWorkWaiting:
       active === "queued" || (mail?.hasPending === true && mail.isHeldByStop !== true),
     isHeldByStop: mail?.isHeldByStop === true,
@@ -203,7 +207,8 @@ export const growStudioThreadForest = (
       childrenOf.get(chatId)?.flatMap((child) => byId.get(child.chat.chatId) ?? []) ?? noChildren;
     const before = previous?.byId.get(chatId);
     const heldMail = signals.heldMail[chatId] ?? 0;
-    const isPaused = isStudioTalkPaused(signals.pausedTalks, chatId);
+    const isPaused =
+      summary.mail?.hasPausedMessage === true || isStudioTalkPaused(signals.pausedTalks, chatId);
     const wait = summary.activeRunStatus === "queued" ? (signals.waits.get(chatId) ?? null) : null;
     if (
       before?.summary === summary &&

@@ -1,9 +1,11 @@
 import { ListTreeIcon, XIcon } from "lucide-react";
-import { memo, type ReactNode } from "react";
+import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { changedSummaryOf, selectGitBackedChatId } from "../../lib/studioGitReview.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import {
   closeStudioThreadsPane,
+  closeStudioWorkPane,
+  makeRoomForStudioThread,
   openStudioThreadsPane,
   openStudioTree,
   selectShownDiffChatId,
@@ -16,9 +18,9 @@ import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
 import { StudioChangesView, StudioDiffCounts } from "./studio-diff-pane.tsx";
 import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
 import type { StudioPreviewFocus } from "./studio-preview-pane.tsx";
-import { StudioSidePane } from "./studio-side-pane.tsx";
+import { isStudioPageCompact, StudioSidePane } from "./studio-side-pane.tsx";
 import { studioLineToneClass } from "./studio-thread-row.tsx";
-import { StudioThreadTree } from "./studio-thread-tree.tsx";
+import { StudioThreadTree, type StudioTreePlace } from "./studio-thread-tree.tsx";
 
 /** How many threads of the open thread's tree are at work, itself included; 0 without a tree. */
 const useTreeRunningCount = (): number =>
@@ -112,12 +114,24 @@ function WorkTabs() {
   );
 }
 
-const closeThreads = () => {
-  const isInPane = document.activeElement?.closest("[data-studio-threads-pane]") != null;
-  closeStudioThreadsPane();
-  if (isInPane) {
-    document.querySelector<HTMLElement>("[data-studio-threads-button]")?.focus();
-  }
+/** Too narrow for both, the pane closes when another thread opens (`makeRoomForStudioThread`). */
+const useRoomForThread = (pageRef: RefObject<HTMLElement | null>): void => {
+  const openChatId = useStudioStore((s) => s.selectedChatId);
+  useLayoutEffect(() => {
+    const page = pageRef.current;
+    if (page === null) return undefined;
+    const check = () => {
+      // Hidden under Settings it measures 0: it asks again once it is back.
+      if (page.clientWidth > 0) {
+        makeRoomForStudioThread(openChatId, isStudioPageCompact(page.clientWidth));
+      }
+    };
+    check();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(check);
+    observer.observe(page);
+    return () => observer.disconnect();
+  }, [openChatId, pageRef]);
 };
 
 /**
@@ -128,8 +142,11 @@ const closeThreads = () => {
  */
 export const StudioWorkPane = memo(function StudioWorkPane({
   focus,
+  pageRef,
 }: {
   readonly focus?: StudioPreviewFocus | undefined;
+  /** What the thread and the pane share the width of. */
+  readonly pageRef: RefObject<HTMLElement | null>;
 }) {
   const diffChatId = useStudioStore(selectShownDiffChatId);
   const showsThreads = useStudioThreadsPaneShows();
@@ -138,15 +155,18 @@ export const StudioWorkPane = memo(function StudioWorkPane({
   );
   const gitChatId = useStudioStore(selectGitBackedChatId);
   const actions = useStudioStore((s) => s.actions);
-  if (diffChatId === null && !showsThreads) {
+  const showsDiff = diffChatId !== null;
+  const isOpen = showsDiff || showsThreads;
+  useRoomForThread(pageRef);
+  const treePlaceRef = useRef<StudioTreePlace | null>(null);
+  // Kept from tab to tab; opened anew, the tree starts at the open thread.
+  useEffect(() => {
+    if (!isOpen) treePlaceRef.current = null;
+  }, [isOpen]);
+  if (!isOpen) {
     return null;
   }
 
-  const showsDiff = diffChatId !== null;
-  const close = () => {
-    actions.closeDiffPane();
-    closeThreads();
-  };
   const expandToggle =
     showsDiff && focus !== undefined ? (
       <StudioExpandToggle expanded={focus.expanded} onToggle={focus.onToggleExpand} />
@@ -162,7 +182,7 @@ export const StudioWorkPane = memo(function StudioWorkPane({
           variant="ghost"
           size="icon-sm"
           aria-label={closeLabel}
-          onClick={close}
+          onClick={closeStudioWorkPane}
           className="text-muted-foreground"
         >
           <XIcon aria-hidden="true" />
@@ -174,10 +194,11 @@ export const StudioWorkPane = memo(function StudioWorkPane({
   return (
     <StudioSidePane
       label={showsDiff ? "Changed files" : "Threads"}
-      {...(showsDiff ? { defaultWidthRatio: 0.55 } : { defaultWidthPx: 420 })}
+      // With tabs, one width for both: else the tabs move away from under the pointer.
+      {...(showsDiff && !hasTabs ? { defaultWidthRatio: 0.55 } : { defaultWidthPx: 420 })}
       expanded={showsDiff && focus?.expanded === true}
       onToggleExpand={showsDiff ? focus?.onToggleExpand : undefined}
-      onClose={close}
+      onClose={closeStudioWorkPane}
       focusBanner={
         focus !== undefined ? (
           <StudioFocusBanner
@@ -197,7 +218,7 @@ export const StudioWorkPane = memo(function StudioWorkPane({
             actions.openDiffPane(gitChatId);
           }
         }}
-        data-studio-threads-pane=""
+        data-studio-work-pane=""
         className="min-h-0 flex-1 gap-0"
       >
         {hasTabs
@@ -219,14 +240,14 @@ export const StudioWorkPane = memo(function StudioWorkPane({
           className="flex min-h-0 flex-1 flex-col"
         >
           {diffChatId === null ? (
-            <StudioThreadTree />
+            <StudioThreadTree placeRef={treePlaceRef} />
           ) : (
             <StudioChangesView
               chatId={diffChatId}
               // In tabs, the bar above has its name and these buttons.
               hasOwnBar={!hasTabs}
               expandToggle={expandToggle}
-              onClose={close}
+              onClose={closeStudioWorkPane}
             />
           )}
         </div>

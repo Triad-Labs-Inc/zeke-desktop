@@ -78,6 +78,36 @@ export const openStudioThreadsPane = (): void => {
 
 export const closeStudioThreadsPane = (): void => remember(false);
 
+/** Before the pane goes: the keyboard, if it is in there, moves to the button that opens it. */
+export const leaveStudioWorkPane = (): void => {
+  if (document.activeElement?.closest("[data-studio-work-pane]") != null) {
+    document.querySelector<HTMLElement>("[data-studio-threads-button]")?.focus();
+  }
+};
+
+/** Closes what is beside the thread, whether its changes or its tree show there. */
+export const closeStudioWorkPane = (): void => {
+  leaveStudioWorkPane();
+  studioStore.getState().actions.closeDiffPane();
+  closeStudioThreadsPane();
+};
+
+let threadInSight: string | null = null;
+
+/**
+ * Closes the pane when another thread is opened, from anywhere, and the pane
+ * would lie over it. Call it whenever the thread or the room for both changes;
+ * without a new thread it does nothing, so the pane can still be opened there.
+ */
+export const makeRoomForStudioThread = (chatId: string | null, isCompact: boolean): void => {
+  if (chatId === threadInSight) return;
+  threadInSight = chatId;
+  const { coding, other } = openFor.getState();
+  if (!isCompact || (!coding && !other)) return;
+  leaveStudioWorkPane();
+  openFor.setState({ coding: false, other: false });
+};
+
 /** Goes to another thread of the tree; the pane stays, whatever kind that one is. */
 export const openThreadFromStudioPane = (chatId: string, keepsPane: boolean): void => {
   const { selectedChatId, actions } = studioStore.getState();
@@ -90,4 +120,5 @@ export const openThreadFromStudioPane = (chatId: string, keepsPane: boolean): vo
 
 export const resetStudioThreadsPaneForTests = (): void => {
   openFor.setState({ coding: false, other: false }, true);
+  threadInSight = null;
 };

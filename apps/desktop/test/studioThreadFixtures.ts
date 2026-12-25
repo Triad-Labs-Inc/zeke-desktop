@@ -64,6 +64,12 @@ export const asksPerson = {
   mail: { questionsForPerson: 1, hasPending: false, awaitsThread: false, hasPausedMessage: false },
 } as const;
 
+/** It wrote to another thread, and that waits for the person to say whether to keep going. */
+export const pausedBetween = {
+  lastRunStatus: "completed",
+  mail: { questionsForPerson: 0, hasPending: false, awaitsThread: false, hasPausedMessage: true },
+} as const;
+
 export const fakeRun = (chatId: string, status: StudioRun["status"] = "running"): StudioRun => ({
   runId: `run-${chatId}`,
   chatId,

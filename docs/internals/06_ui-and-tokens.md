@@ -111,15 +111,11 @@ json-render and our own components. What is easy to undo by accident:
   extra read; `StudioThreadSignals.test.ts` fails when only one of the two changes. An unchanged
   thread keeps its node and rows are memoized on it, so what a row is given must stay the same
   object (`StudioThreadRowContext`), or every row redraws with each change.
-- **The Threads pane belongs to a tree, not to a thread,** so `studioThreadsPane.ts` remembers it apart
-  from Studio's scoped store, and going to another thread of the tree must not remount it. That is why
-  Changes and Threads share one frame (`StudioWorkPane`) with the same parts in the same places,
-  whether or not the thread has tabs: anything else drops the keyboard's place and the scroll.
-- **The pane's rows are one flat list** (`studioThreadPaneRows`), keyed by thread, so a row survives
-  a new parent or finishing. Nothing in the markup nests, so a row's depth lives in `aria-level`; past
-  three levels, where the indent stops, the row also names the thread it is under. A change deep
-  inside remakes the node of every thread above it, so what a pane row draws from its node must also be
-  in `looksTheSame`, or it goes stale.
+- **Studio's Changes and Threads share one frame** (`StudioWorkPane`): the Threads pane belongs to a
+  tree, so going to another of its threads must not remount it, or the keyboard's place and the scroll
+  are lost.
+- **What a Threads pane row draws from its node must also be in `looksTheSame`**, or it goes stale: a
+  change deep inside a thread remakes the node of every thread above it.
 
 - **A box the person decides something in goes away, and the next one slides under the pointer:**
   give each `usePressInPlace` (`lib/pressInPlace.ts`), or a double-click decides for two.

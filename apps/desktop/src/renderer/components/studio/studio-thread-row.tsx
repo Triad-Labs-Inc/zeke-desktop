@@ -17,6 +17,7 @@ import {
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { setStudioThreadFold } from "../../lib/studioThreadFolds.ts";
 import {
+  isStudioRunAtWork,
   studioThreadLine,
   type StudioThreadLine,
   type StudioThreadNode,
@@ -448,7 +449,7 @@ export const StudioThreadRow = memo(function StudioThreadRow({
                 menuHidesClass,
               )}
             >
-              {summary.activeRunStatus !== null ? (
+              {isStudioRunAtWork(summary.activeRunStatus) ? (
                 <StudioThreadRunTimer chatId={chat.chatId} />
               ) : changedMs !== null ? (
                 <span id={ageId}>

@@ -1099,6 +1099,7 @@ export function StudioPage({
   const errorText = actionError ?? chatError ?? snapshotError ?? notice;
 
   useStudioDiffAutoRefresh();
+  const paneRowRef = useRef<HTMLDivElement>(null);
 
   // Expanded for one preview open: closing it, reopening the same file, or opening another goes back to split.
   // The diff viewer stays expanded while its files are switched, so it is keyed by its thread.
@@ -1207,7 +1208,7 @@ export function StudioPage({
         </div>
       ) : null}
 
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div ref={paneRowRef} className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {/* Folded away, never unmounted, while a preview is expanded: runs keep streaming in. */}
         <div
           inert={expanded}
@@ -1242,7 +1243,7 @@ export function StudioPage({
         </div>
 
         <StudioPreviewPane focus={focus} />
-        <StudioWorkPane focus={focus} />
+        <StudioWorkPane focus={focus} pageRef={paneRowRef} />
         <StudioPrPanel />
         <StudioThreadFilesPane />
       </div>

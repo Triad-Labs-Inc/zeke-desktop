@@ -9,6 +9,7 @@ import {
   selectGitBackedChatId,
 } from "../../lib/studioGitReview.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { closeStudioWorkPane } from "../../lib/studioThreadsPane.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
@@ -143,7 +144,7 @@ export function StudioChangesSummaryBar() {
         />
         <button
           type="button"
-          onClick={() => (showing ? actions.closeDiffPane() : actions.openDiffPane(chatId))}
+          onClick={() => (showing ? closeStudioWorkPane() : actions.openDiffPane(chatId))}
           className={cn(
             studioQuietTriggerClass,
             "ml-auto min-h-6 shrink-0 text-muted-foreground hover:text-foreground",

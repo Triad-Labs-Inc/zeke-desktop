@@ -29,11 +29,16 @@ import {
   studioThreadRowKey,
 } from "../../lib/studioThreadPaneRows.ts";
 import {
+  isStudioRunAtWork,
   type StudioThreadNode,
   studioThreadOwnLine,
   studioThreadSpokenWords,
 } from "../../lib/studioThreadTree.ts";
-import { openStudioTree, openThreadFromStudioPane } from "../../lib/studioThreadsPane.ts";
+import {
+  leaveStudioWorkPane,
+  openStudioTree,
+  openThreadFromStudioPane,
+} from "../../lib/studioThreadsPane.ts";
 import { useNow } from "../../lib/useNow.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -75,7 +80,7 @@ function RowStatus({
   readonly isMain: boolean;
   readonly isDone: boolean;
 }) {
-  const needs = studioNeedsYou(node.summary, node.heldMail);
+  const needs = studioNeedsYou(node.summary, node.heldMail, node.isPaused);
   const isWorking = isMain ? node.state === "running" : node.isWorking;
   return (
     <span aria-hidden="true" className="flex w-3.5 shrink-0 items-center justify-center">
@@ -126,6 +131,7 @@ const looksTheSame = (one: StudioThreadNode, other: StudioThreadNode): boolean =
   (one.summary === other.summary &&
     one.wait === other.wait &&
     one.heldMail === other.heldMail &&
+    one.isPaused === other.isPaused &&
     one.isWorking === other.isWorking &&
     one.inside.open === other.inside.open &&
     one.inside.running === other.inside.running &&
@@ -133,7 +139,8 @@ const looksTheSame = (one: StudioThreadNode, other: StudioThreadNode): boolean =
     one.needs.questions === other.needs.questions &&
     one.needs.interrupted === other.needs.interrupted &&
     one.needs.failed === other.needs.failed &&
-    one.needs.messages === other.needs.messages);
+    one.needs.messages === other.needs.messages &&
+    one.needs.paused === other.needs.paused);
 
 const drawTheSame = (
   { node: one, ...before }: ThreadRowProps,
@@ -209,12 +216,16 @@ const ThreadRow = memo(function ThreadRow({
   ];
   const isOneLine = isDone && !isHere;
   const changedMs = studioTimeMs(chat.updatedAt);
-  const isActive = summary.activeRunStatus !== null;
-  const canStop = isActive && summary.activeRunStatus !== "cancelling";
+  const isTicking = isStudioRunAtWork(summary.activeRunStatus);
+  const canStop = summary.activeRunStatus !== null && summary.activeRunStatus !== "cancelling";
+  // What it needs, and what its run waits for, `studioThreadSpokenWords` says in full.
+  const isSaid =
+    node.wait !== null ||
+    studioNeedsAnything(studioNeedsYou(summary, node.heldMail, node.isPaused));
   const spoken = [
     title,
     isMain ? "main thread" : null,
-    line?.words.toLowerCase() ?? (isDone ? "done" : null),
+    isSaid ? null : (line?.words.toLowerCase() ?? (isDone ? "done" : null)),
     ...studioThreadSpokenWords(node),
     detail,
     under,
@@ -230,7 +241,7 @@ const ThreadRow = memo(function ThreadRow({
       aria-setsize={setSize}
       aria-current={isHere ? "page" : undefined}
       aria-label={spoken.join(", ")}
-      aria-describedby={isActive || isMain ? undefined : ageId}
+      aria-describedby={isTicking || isMain ? undefined : ageId}
       onClick={(event) => onOpen(chat.chatId, event.currentTarget)}
       className="group/row flex outline-none"
     >
@@ -270,7 +281,7 @@ const ThreadRow = memo(function ThreadRow({
                 "group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 group-focus-visible/row:opacity-0",
             )}
           >
-            {isActive ? (
+            {isTicking ? (
               <StudioThreadRunTimer chatId={chat.chatId} />
             ) : isMain || changedMs === null ? null : (
               <span id={ageId}>{compactRelativeTime(changedMs, now)}</span>
@@ -362,17 +373,28 @@ const useKeptRowFocus = (
   return focusedKeyRef;
 };
 
+/** Where a tree was scrolled to, and with which thread open. */
+export interface StudioTreePlace {
+  readonly mainId: string;
+  readonly openChatId: string;
+  readonly top: number;
+}
+
 /**
  * Every thread of the open thread's tree, the main one at the top, at every
  * depth (`studioThreadPaneRows`). For the keyboard and a screen reader it is
  * a tree with one tab stop; a row's level is its real depth, also where the
  * indent no longer grows.
  */
-export const StudioThreadTree = memo(function StudioThreadTree() {
+export const StudioThreadTree = memo(function StudioThreadTree({
+  placeRef,
+}: {
+  readonly placeRef: RefObject<StudioTreePlace | null>;
+}) {
   const main = useStudioStore(openStudioTree);
   const openChatId = useStudioStore((s) => s.selectedChatId);
   return main === null || openChatId === null ? null : (
-    <TreeRows main={main} openChatId={openChatId} />
+    <TreeRows main={main} openChatId={openChatId} placeRef={placeRef} />
   );
 });
 
@@ -391,10 +413,14 @@ const moveOrOpen = (event: KeyboardEvent<HTMLElement>): void => {
 function TreeRows({
   main,
   openChatId,
+  placeRef,
 }: {
   readonly main: StudioThreadNode;
   readonly openChatId: string;
+  /** Kept by the caller, so that the tree comes back where it was. */
+  readonly placeRef: RefObject<StudioTreePlace | null>;
 }) {
+  const mainId = main.summary.chat.chatId;
   const codebases = useStudioStore((s) => s.codebases);
   const capabilities = useStudioStore((s) => s.capabilities);
   const isDoneOpen = useStudioPaneDoneFolds();
@@ -410,22 +436,34 @@ function TreeRows({
   // Only this list scrolls: `scrollIntoView` would also shift the pane while it slides in.
   useLayoutEffect(() => {
     const box = scroller.current;
+    if (box === null) return;
+    const place = placeRef.current?.mainId === mainId ? placeRef.current : null;
+    placeRef.current = { mainId, openChatId, top: place?.top ?? 0 };
+    if (place !== null) box.scrollTop = place.top;
+    if (place?.openChatId === openChatId) return;
     const row = itemOf(box, studioThreadRowKey(openChatId));
-    if (box === null || row === null) return;
+    if (row === null) return;
     const seen = box.getBoundingClientRect();
     const { top, bottom } = row.getBoundingClientRect();
     if (top < seen.top) box.scrollTop -= seen.top - top;
     else if (bottom > seen.bottom) box.scrollTop += bottom - seen.bottom;
-  }, [openChatId]);
+  }, [mainId, openChatId, placeRef]);
 
   const open = useCallback((chatId: string, row: HTMLElement) => {
     // Too narrow for both, the pane lies over the thread it would open.
     const coversThread = row.closest('[data-preview-layout="compact"]') !== null;
+    if (coversThread) leaveStudioWorkPane();
     openThreadFromStudioPane(chatId, !coversThread);
   }, []);
 
   return (
-    <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto px-3 py-3.5">
+    <div
+      ref={scroller}
+      onScroll={(event) => {
+        placeRef.current = { mainId, openChatId, top: event.currentTarget.scrollTop };
+      }}
+      className="min-h-0 flex-1 overflow-y-auto px-3 py-3.5"
+    >
       <div
         role="tree"
         aria-label={`Threads in ${studioThreadTitle(main.summary.chat)}`}

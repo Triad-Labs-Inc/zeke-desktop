@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { StudioProjectCodebase, StudioScope } from "@zeke/shared";
 import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
@@ -112,8 +112,8 @@ const mount = async (
       codebases: [site],
       chats,
       activeRuns: threads
-        .filter((thread) => thread.activeRunStatus === "running")
-        .map((thread) => fakeRun(thread.id)),
+        .filter((thread) => thread.activeRunStatus != null)
+        .map((thread) => fakeRun(thread.id, thread.activeRunStatus ?? undefined)),
       ...overrides,
     },
     studioHandlers: {
@@ -174,6 +174,11 @@ const items = () => within(screen.getByRole("tree")).getAllByRole("treeitem");
 const item = (name: string | RegExp) => screen.getByRole("treeitem", { name });
 const titleOf = (row: Element | null | undefined) => row?.getAttribute("aria-label")?.split(",")[0];
 const titles = () => items().map(titleOf);
+const treeScroller = () => {
+  const scroller = tree()?.parentElement;
+  if (scroller == null) throw new Error("No list");
+  return scroller;
+};
 const here = () => items().filter((row) => row.getAttribute("aria-current") === "page");
 const focused = () => titleOf(document.activeElement);
 const steps = (row: Element) => row.querySelectorAll("[data-studio-tree-step]").length;
@@ -241,10 +246,70 @@ describe("when the pane shows", () => {
   });
 });
 
+/** Lays the page out at this width, as its panes measure it. */
+const layOut = (width: number) => {
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(width);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      readonly report: (entries: ReadonlyArray<{ contentRect: { width: number } }>) => void;
+      constructor(report: typeof this.report) {
+        this.report = report;
+      }
+      observe() {
+        this.report([{ contentRect: { width } }]);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+};
+
+describe("too narrow for both", () => {
+  it("closes for a thread opened from anywhere, of either kind, and can be opened there", async () => {
+    layOut(500);
+    await show("Launch plan");
+    expect(tree()).toBeTruthy();
+    await go("Audience");
+    expect(tree()).toBeNull();
+    act(openStudioThreadsPane);
+    expect(tree()).toBeTruthy();
+    // By way of a thread that has no tree, or remembers the pane apart.
+    await go("Pricing");
+    await go("Audience");
+    expect(tree()).toBeNull();
+    act(openStudioThreadsPane);
+    await go("Landing page");
+    await go("Audience");
+    expect(tree()).toBeNull();
+  });
+
+  it("closes also when the room went while no pane showed", async () => {
+    layOut(1200);
+    await show("Launch plan");
+    await go("Pricing");
+    layOut(500);
+    await go("Audience");
+    expect(tree()).toBeNull();
+  });
+
+  it("makes way for the thread a row opens, with the focus on the button", async () => {
+    layOut(500);
+    const { user } = await show("Launch plan");
+    act(() => item(/^Landing page/).focus());
+    await user.keyboard("{Enter}");
+    expect(studioStore.getState().selectedChatId).toBe("Landing page");
+    expect(tree()).toBeNull();
+    expect(document.activeElement).toBe(button());
+  });
+});
+
 describe("beside Changes in a coding thread", () => {
   it("is a tab in the same pane, which keeps the focus and its width", async () => {
+    layOut(1200);
     const { user } = await show("Landing page");
     const pane = screen.getByRole("complementary", { name: "Threads" });
+    expect(pane.style.width).toBe("420px");
     const changes = await screen.findByRole("tab", { name: /^Changes\s*\+212\s*−18$/ });
     expect(screen.getByRole("tab", { name: /^Threads/ }).getAttribute("aria-selected")).toBe(
       "true",
@@ -254,6 +319,7 @@ describe("beside Changes in a coding thread", () => {
     expect(tree()).toBeNull();
     expect(screen.getByRole("group", { name: "Changed files" })).toBeTruthy();
     expect(document.activeElement).toBe(changes);
+    expect(pane.style.width).toBe("420px");
     await user.keyboard("{ArrowRight}");
     expect(tree()).toBeTruthy();
     expect(focused()).toBeUndefined();
@@ -265,6 +331,26 @@ describe("beside Changes in a coding thread", () => {
     await user.click(await screen.findByRole("tab", { name: /^Changes/ }));
     await user.click(screen.getByRole("button", { name: "Close changed files" }));
     expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("closes from the bar above the message box too", async () => {
+    const { user } = await show("Landing page");
+    await user.click(await screen.findByRole("tab", { name: /^Changes/ }));
+    await user.click(screen.getByRole("button", { name: "Showing →" }));
+    expect(screen.queryByRole("complementary")).toBeNull();
+  });
+
+  it("brings the tree back where it was scrolled to", async () => {
+    const { user } = await show("Landing page");
+    treeScroller().scrollTop = 80;
+    fireEvent.scroll(treeScroller());
+    await user.click(await screen.findByRole("tab", { name: /^Changes/ }));
+    await user.click(screen.getByRole("tab", { name: /^Threads/ }));
+    expect(treeScroller().scrollTop).toBe(80);
+    // Closed and opened, it starts at the open thread.
+    await user.keyboard("{Escape}");
+    act(openStudioThreadsPane);
+    expect(treeScroller().scrollTop).toBe(0);
   });
 
   it("keeps the changes of a thread without a tree as they were", async () => {
@@ -309,27 +395,6 @@ describe("the tree", () => {
     expect(here().map(titleOf)).toEqual(["Audience"]);
   });
 
-  it("makes way for the thread it opens when it covers it", async () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        readonly report: (entries: ReadonlyArray<{ contentRect: { width: number } }>) => void;
-        constructor(report: typeof this.report) {
-          this.report = report;
-        }
-        observe() {
-          this.report([{ contentRect: { width: 500 } }]);
-        }
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    const { user } = await show("Launch plan");
-    await user.click(item(/^Landing page/));
-    expect(studioStore.getState().selectedChatId).toBe("Landing page");
-    expect(tree()).toBeNull();
-  });
-
   it("stops stepping in after three levels, and says the level in other ways", async () => {
     const chain = Array.from({ length: 6 }, (_, index) => ({
       id: `Step ${index}`,
@@ -367,7 +432,8 @@ describe("the tree", () => {
     async (_, state, words, spoken) => {
       await show("Launch plan");
       change("Code review", state);
-      const row = item(new RegExp(`^Code review, .*${spoken}`));
+      // Said once, whatever the row says beside its title.
+      const row = item(new RegExp(`^Code review, ${spoken}(,|$)`));
       expect(row.textContent).toContain(words);
       expect(item(/^Landing page/).textContent).not.toContain(words);
       const pane = screen.getByRole("complementary", { name: "Threads" });
@@ -537,7 +603,20 @@ describe("live changes", () => {
   });
 
   it("tick only on the rows of threads at work themselves", async () => {
-    await show("Launch plan");
+    await show("Launch plan", [
+      ...plan.map((thread) =>
+        thread.id === "Access check"
+          ? { ...thread, activeRunStatus: "cancelling" as const }
+          : thread,
+      ),
+      { id: "Next", parent: "Launch plan", activeRunStatus: "queued" },
+      {
+        id: "Asks",
+        parent: "Launch plan",
+        activeRunStatus: "waiting_approval",
+        pendingApprovalCount: 1,
+      },
+    ]);
     const ticking = [...document.querySelectorAll("[role=treeitem] [data-studio-elapsed]")].map(
       (timer) => titleOf(timer.closest("[role=treeitem]")),
     );
