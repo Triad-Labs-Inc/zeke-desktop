@@ -130,6 +130,15 @@ export const requestMediatedApproval = async (options: {
 };
 
 /**
+ * A path an agent sent, in each way its CLI may read it: some trim it and some don't, and a
+ * name may end in a space. Every one must pass, so none can stand in for another.
+ */
+export const pathReadings = (value: unknown): ReadonlyArray<string> =>
+  typeof value === "string" && value.trim().length > 0
+    ? Array.from(new Set([value.trim(), value]))
+    : [];
+
+/**
  * What to ask before an edit changes `gitPath`, in a repository's Git folder. Never in the
  * agent's own words, which may come from a file it read.
  */

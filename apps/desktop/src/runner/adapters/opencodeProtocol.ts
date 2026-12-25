@@ -32,6 +32,7 @@ import {
   gitFolderQuestion,
   isRecord,
   normalizePlanStepStatus,
+  pathReadings,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { openCodeLimitOf, openCodeRetryLimitOf } from "./agentLimits.ts";
@@ -926,18 +927,13 @@ export const parseOpenCodePermissionRequest = (
 const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): ReadonlyArray<string> => {
   const paths: Array<string> = [];
   for (const key of ["filepath", "filePath", "file_path", "path", "dir", "directory", "cwd"]) {
-    const val = req.metadata[key];
-    if (typeof val === "string" && val.trim().length > 0) {
-      paths.push(val.trim());
-    }
+    paths.push(...pathReadings(req.metadata[key]));
   }
   // A patch names where it moves a file only here, not in its patterns.
   const files = Array.isArray(req.metadata.files) ? req.metadata.files : [];
   for (const file of files) {
-    for (const val of isRecord(file) ? [file.filePath, file.movePath] : []) {
-      if (typeof val === "string" && val.trim().length > 0) {
-        paths.push(val.trim());
-      }
+    if (isRecord(file)) {
+      paths.push(...pathReadings(file.filePath), ...pathReadings(file.movePath));
     }
   }
   const lowerPerm = req.permission.toLowerCase();
@@ -954,9 +950,11 @@ const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): Readonly
     lowerPerm === "patch"
   ) {
     for (const pattern of req.patterns) {
-      const cleaned = pattern.replace(/\/\*+$/, "").trim();
-      if (cleaned.length > 0 && cleaned !== "*") {
-        paths.push(cleaned);
+      for (const reading of pathReadings(pattern)) {
+        const folder = reading.replace(/\/\*+$/, "");
+        if (folder.trim() !== "*") {
+          paths.push(...pathReadings(folder));
+        }
       }
     }
   }

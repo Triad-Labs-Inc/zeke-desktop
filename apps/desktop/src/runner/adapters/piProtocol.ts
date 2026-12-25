@@ -872,16 +872,27 @@ const piPathFieldKeys = new Set([
   "dir",
 ]);
 
+/** `~` and `file:` addresses as Pi resolves them. Throws for an address that names no path. */
+const expandPiPath = (text: string): string =>
+  text === "~" || text.startsWith("~/")
+    ? path.join(homedir(), text.slice(1))
+    : text.startsWith("file://")
+      ? fileURLToPath(text)
+      : text;
+
 /**
- * The path Pi's own tools use for `raw` (`resolveToCwd` in Pi 0.87.1), so what is checked is
- * what is written. Throws, as Pi does, for a `file:` address that names no path.
+ * Every file `raw` may name to Pi, the likeliest first. Pi's versions differ in what they do
+ * with odd spaces, one leading `@`, `~`, `file:` addresses, and the `..` of an absolute path,
+ * which on disk leads elsewhere behind a link. All must pass, whichever version runs.
  */
-const resolvePiPath = (raw: string, cwd: string): string => {
-  const typed = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-  if (typed === "~" || typed.startsWith("~/")) {
-    return path.join(homedir(), typed.slice(1));
-  }
-  return path.resolve(cwd, typed.startsWith("file://") ? fileURLToPath(typed) : typed);
+const piPathReadings = (raw: string, cwd: string): ReadonlyArray<string> => {
+  const bare = raw.replace(/^@/, "");
+  const plain = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
+  return [plain, bare, raw]
+    .flatMap((text) => [expandPiPath(text), text])
+    .flatMap((file) =>
+      path.isAbsolute(file) ? [path.resolve(file), file] : [path.resolve(cwd, file)],
+    );
 };
 
 const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
@@ -969,7 +980,9 @@ export const evaluatePiToolGate = async (options: {
   const baseCwd = gate.cwd ?? input.workDir;
   let targetPaths: ReadonlyArray<string>;
   try {
-    targetPaths = rawTargetPaths.map((raw) => resolvePiPath(raw, baseCwd));
+    targetPaths = Array.from(
+      new Set(rawTargetPaths.flatMap((raw) => piPathReadings(raw, baseCwd))),
+    );
   } catch {
     return false;
   }

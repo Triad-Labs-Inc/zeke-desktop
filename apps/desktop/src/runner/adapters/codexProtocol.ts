@@ -43,6 +43,7 @@ import {
   isRecord,
   maxStudioActivityInlineChars,
   normalizePlanStepStatus,
+  pathReadings,
   raceWithAbort,
   type SpawnedStdioTransport,
   spawnTrackedStdioChild,
@@ -89,13 +90,11 @@ const createUniqueStringCollector = () => {
   const items: Array<string> = [];
   return {
     push: (val: unknown) => {
-      if (typeof val !== "string") {
-        return;
-      }
-      const trimmed = val.trim();
-      if (trimmed.length > 0 && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        items.push(trimmed);
+      for (const reading of pathReadings(val)) {
+        if (!seen.has(reading)) {
+          seen.add(reading);
+          items.push(reading);
+        }
       }
     },
     values: (): ReadonlyArray<string> => items,

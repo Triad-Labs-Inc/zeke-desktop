@@ -412,6 +412,19 @@ describe.skipIf(gitBinary === null)("An edit that names several files", () => {
     },
   );
 
+  it.each(["codex", "antigravity", "opencode"] as const)(
+    "checks a name that ends in a space as it is: %s",
+    async (provider) => {
+      const repo = makeGitRepo();
+      symlinkSync(path.join(repo, ".git", "config"), path.join(repo, "notes "));
+      const link = makeRun(provider, "allow_edits", repo);
+      expect(await edits[provider].edit(link.input, [path.join(repo, "notes ")])).toBe(false);
+      const plain = makeRun(provider, "allow_edits", repo);
+      expect(await edits[provider].edit(plain.input, [path.join(repo, "other ")])).toBe(true);
+      expect(plain.asked).toHaveLength(0);
+    },
+  );
+
   it("sees where an OpenCode patch moves a file to", async () => {
     const repo = makeGitRepo();
     const moveTo = (movePath: string) => ({
@@ -480,6 +493,27 @@ describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
     ]) {
       assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [true, 1], file);
       assert.deepStrictEqual(await writeWithPi("full_access", repo, file), [true, 0], file);
+    }
+  });
+
+  it("never passes what another version of Pi reads as a different file", async () => {
+    const repo = makeGitRepo();
+    const elsewhere = makeTempDir("zeke-git-write-");
+    mkdirSync(path.join(elsewhere, "deep"));
+    symlinkSync(path.join(elsewhere, "deep"), path.join(repo, "link"));
+    for (const name of ["odd\u00A0name", "@odd"]) {
+      symlinkSync(path.join(repo, ".git", "config"), path.join(repo, name));
+    }
+    const up = "/..".repeat(repo.split("/").length + 1);
+    for (const [file, asked] of [
+      [`file://${repo}/ok?${up}/.git/config`, 1],
+      [`file://${repo}/ok?${up}/../../notes.md`, 0],
+      [`${repo}/link/../notes.md`, 0],
+      ["odd\u00A0name", 0],
+      ["@odd", 0],
+    ] as const) {
+      const answer = await writeWithPi("allow_edits", repo, file);
+      assert.deepStrictEqual(answer, [asked === 1, asked], file);
     }
   });
 
