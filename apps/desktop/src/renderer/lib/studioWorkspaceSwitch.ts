@@ -260,8 +260,8 @@ export const saveStudioFile = async (scope: StudioScope, fileId: string): Promis
     [...saves].filter(([, savedId]) => savedId === fileId).map(([key]) => key);
   const heldKey = pendingKeyOf(scope, fileId);
   const onTheirWay = (): ReadonlyArray<Promise<unknown>> => {
-    const replay = replaying.get(heldKey);
-    return replay === undefined ? of(closingSaves) : [...of(closingSaves), replay];
+    const heldSave = replaying.get(heldKey);
+    return heldSave === undefined ? of(closingSaves) : [...of(closingSaves), heldSave];
   };
   const waited = new Set<Promise<unknown>>();
   let isSaved = true;
