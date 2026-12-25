@@ -889,6 +889,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       waitUntilReady: (timeoutMillis) => waitUntilReadyEffect(timeoutMillis),
       state: currentState,
       activeRunCount: () => activeRuns.size,
+      processGroups: () => pgids.forEpoch(epoch),
 
       dispatchRun: (scope, payload) =>
         Effect.gen(function* () {

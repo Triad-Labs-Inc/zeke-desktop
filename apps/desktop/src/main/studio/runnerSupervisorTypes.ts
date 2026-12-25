@@ -126,6 +126,8 @@ export interface RunnerSupervisorService {
   readonly waitUntilReady: (timeoutMillis?: number) => Effect.Effect<boolean>;
   readonly state: () => RunnerSupervisorState;
   readonly activeRunCount: () => number;
+  /** Process groups by the run, or the shared agent program (`sharedAgentServers.ts`), they serve. */
+  readonly processGroups: () => ReadonlyMap<string, ReadonlyArray<number>>;
   readonly dispatchRun: (scope: StudioScope, payload: StartRunPayload) => Effect.Effect<boolean>;
   readonly cancelRun: (runId: string, reason: string) => Effect.Effect<void>;
   /**

@@ -21,6 +21,7 @@ import {
   type ProviderAuthProber,
   type ProviderCliAuthStatus,
 } from "./cliDiscovery.ts";
+import { sharedAgentServerId } from "../../studio/sharedAgentServers.ts";
 import {
   codexAccountProbeTimeoutMillis,
   codexDidNotAnswer,
@@ -291,7 +292,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
       // Always spawn the shared daemon in `tmpdir()` — never Chat 1's `workDir` —
       // so no chat's workspace leaks across sibling chats/accounts or blocks deletion.
       const proc = await spawnServer({
-        runId: `codex-server-${randomUUID()}`,
+        runId: sharedAgentServerId("codex", randomUUID()),
         binaryPath,
         cwd: tmpdir(),
         codexHome,

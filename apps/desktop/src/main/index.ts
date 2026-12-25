@@ -38,6 +38,7 @@ import {
   studioChannels,
   studioPublishChannels,
   studioPrivateCopyChannels,
+  studioMachineLoadChannels,
   customEmojiChannels,
   docMediaChannels,
   docsChannels,
@@ -236,6 +237,10 @@ import {
   makeStudioPublishIpcHandlers,
   type StudioPublishIpcHandlers,
 } from "./studio/studioPublishIpcHandlers.ts";
+import {
+  makeStudioMachineLoadIpcHandlers,
+  type StudioMachineLoadIpcHandlers,
+} from "./studio/studioMachineLoadIpcHandlers.ts";
 import { StudioPrivateCopy } from "./studio/studioPrivateCopy.ts";
 import {
   makeStudioPrivateCopyIpcHandlers,
@@ -709,6 +714,7 @@ const runApp = (
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     const studioPublishHandlers = Promise.withResolvers<StudioPublishIpcHandlers>();
     const studioPrivateCopyHandlers = Promise.withResolvers<StudioPrivateCopyIpcHandlers>();
+    const studioMachineLoadHandlers = Promise.withResolvers<StudioMachineLoadIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
     // nothing is lost.
@@ -767,6 +773,7 @@ const runApp = (
     answerWindowCalls(studioChannels, studioHandlers.promise);
     answerWindowCalls(studioPublishChannels, studioPublishHandlers.promise);
     answerWindowCalls(studioPrivateCopyChannels, studioPrivateCopyHandlers.promise);
+    answerWindowCalls(studioMachineLoadChannels, studioMachineLoadHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -970,6 +977,7 @@ const runApp = (
       studioHandlers.resolve(yield* makeStudioIpcHandlers);
       studioPublishHandlers.resolve(yield* makeStudioPublishIpcHandlers);
       studioPrivateCopyHandlers.resolve(yield* makeStudioPrivateCopyIpcHandlers);
+      studioMachineLoadHandlers.resolve(yield* makeStudioMachineLoadIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
         Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync

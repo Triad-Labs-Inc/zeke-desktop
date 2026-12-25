@@ -8,17 +8,20 @@ import { electronClipboard } from "../members/electronServices.ts";
 import {
   confirmActiveStudioRuns,
   electronStudioListener,
+  electronStudioMachineLoadListener,
   makeElectronIndexWorkerFactory,
   makeElectronRunnerFactory,
   makeElectronSheetsWorkerFactory,
 } from "./electronRunner.ts";
 import { electronStudioFileShell } from "./electronStudioFileShell.ts";
+import { MachineReadings } from "./MachineReadings.ts";
 import { RunnerSupervisor, type RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import { makeShutdownCoordinator } from "./ShutdownCoordinator.ts";
 import { studioFolderName, StudioStore, type StudioStoreService } from "./store/StudioStore.ts";
 import { isStudioEnabled, Studio, StudioConfig } from "./Studio.ts";
 import { createElectronBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import { makeFileStudioModelCache } from "./studioCapabilityCache.ts";
+import { StudioMachineLoad } from "./StudioMachineLoad.ts";
 import {
   StudioDirectories,
   StudioDirectoriesConfig,
@@ -175,10 +178,12 @@ export const studioServiceLayer = (options: {
   );
   const indexWorkerPath = path.join(import.meta.dirname, "studioIndexWorker.js");
   const sheetsWorkerPath = path.join(import.meta.dirname, "studioSheetsWorker.js");
-  return Studio.layer.pipe(
+  const store = Layer.succeed(StudioStore, options.bootstrap.store);
+  const supervisor = Layer.succeed(RunnerSupervisor, options.bootstrap.supervisor);
+  const studio = Studio.layer.pipe(
     Layer.provide([
-      Layer.succeed(StudioStore, options.bootstrap.store),
-      Layer.succeed(RunnerSupervisor, options.bootstrap.supervisor),
+      store,
+      supervisor,
       Layer.succeed(
         StudioConfig,
         StudioConfig.of({
@@ -194,5 +199,15 @@ export const studioServiceLayer = (options: {
       electronClipboard,
       studioDirectories,
     ]),
+  );
+  return StudioMachineLoad.layer.pipe(
+    Layer.provide([
+      store,
+      supervisor,
+      studioDirectories,
+      MachineReadings.layer,
+      electronStudioMachineLoadListener(options.appPageUrl),
+    ]),
+    Layer.provideMerge(studio),
   );
 };

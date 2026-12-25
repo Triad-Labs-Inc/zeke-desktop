@@ -57,6 +57,10 @@ import {
   StudioPrivateCopyIpcChannel,
   type StudioPrivateCopyZekeApi,
 } from "./studioPrivateCopyIpc.ts";
+import {
+  StudioMachineLoadIpcChannel,
+  type StudioMachineLoadZekeApi,
+} from "./studioMachineLoadIpc.ts";
 import type { SlidesPresenterZekeApi } from "./slidesPresenterIpc.ts";
 import { ThreadsIpcChannel, type ThreadsZekeApi } from "./threadsIpc.ts";
 import { WhiteboardIpcChannel, type WhiteboardZekeApi } from "./whiteboardIpc.ts";
@@ -81,6 +85,10 @@ export {
   studioPrivateCopyChannels,
   type StudioPrivateCopyChannel,
 } from "./studioPrivateCopyIpc.ts";
+export {
+  studioMachineLoadChannels,
+  type StudioMachineLoadChannel,
+} from "./studioMachineLoadIpc.ts";
 export { threadsChannels, type ThreadsChannel } from "./threadsIpc.ts";
 export { workbookChannels, type WorkbookChannel } from "./workbookIpc.ts";
 import type { TitleBar } from "./titleBar.ts";
@@ -330,6 +338,7 @@ export const IpcChannel = {
   ...StudioIpcChannel,
   ...StudioPublishIpcChannel,
   ...StudioPrivateCopyIpcChannel,
+  ...StudioMachineLoadIpcChannel,
   ...WorkbookIpcChannel,
   ...DeckIpcChannel,
   ...WhiteboardIpcChannel,
@@ -737,6 +746,7 @@ export interface ZekeApi
     StudioZekeApi,
     StudioPublishZekeApi,
     StudioPrivateCopyZekeApi,
+    StudioMachineLoadZekeApi,
     SlidesPresenterZekeApi,
     WorkbookZekeApi,
     EditMenuZekeApi,

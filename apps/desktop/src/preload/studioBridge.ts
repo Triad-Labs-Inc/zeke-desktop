@@ -10,6 +10,11 @@ import {
   StudioPrivateCopyIpcChannel,
   type StudioPrivateCopyZekeApi,
 } from "../studioPrivateCopyIpc.ts";
+import {
+  StudioMachineLoadIpcChannel,
+  type StudioMachineLoadZekeApi,
+  type StudioMachineWarning,
+} from "../studioMachineLoadIpc.ts";
 
 const maxDroppedFilesPerImport = 32;
 
@@ -284,4 +289,24 @@ export const createStudioPrivateCopyPreloadApi = (
     ipcRenderer.invoke(StudioPrivateCopyIpcChannel.getStudioCopiedFrom, request),
   listStudioCopiedFrom: (request) =>
     ipcRenderer.invoke(StudioPrivateCopyIpcChannel.listStudioCopiedFrom, request),
+});
+
+/** The window's calls about this computer's memory and disk (`studioMachineLoadIpc.ts`). */
+export const createStudioMachineLoadPreloadApi = (
+  ipcRenderer: StudioPreloadIpc,
+): StudioMachineLoadZekeApi => ({
+  getStudioMachineWarning: () =>
+    ipcRenderer.invoke(StudioMachineLoadIpcChannel.getStudioMachineWarning),
+  dismissStudioMachineWarning: (appearance) =>
+    ipcRenderer.invoke(StudioMachineLoadIpcChannel.dismissStudioMachineWarning, { appearance }),
+  getStudioMachineUse: (request) =>
+    ipcRenderer.invoke(StudioMachineLoadIpcChannel.getStudioMachineUse, request),
+  onStudioMachineWarningChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, warning: StudioMachineWarning | null) =>
+      listener(warning);
+    ipcRenderer.on(StudioMachineLoadIpcChannel.studioMachineWarningChanged, handler);
+    return () => {
+      ipcRenderer.off(StudioMachineLoadIpcChannel.studioMachineWarningChanged, handler);
+    };
+  },
 });

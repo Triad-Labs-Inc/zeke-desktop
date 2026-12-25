@@ -41,6 +41,7 @@ import {
 } from "../ui/dropdown-menu.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import { StudioDeleteChatDialog } from "./studio-delete-chat-dialog.tsx";
+import { StudioMachineWarning } from "./studio-machine-warning.tsx";
 import { StudioNewProjectDialog } from "./studio-new-project-dialog.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 import { StudioProjectSwitcher } from "./studio-project-switcher.tsx";
@@ -599,8 +600,14 @@ export function StudioSidebar({
         )}
       </StudioSidebarPane>
 
-      {/* A 52-pixel strip that ends at the window's edge, in the column's own margin. */}
-      <div className="-mb-3.5 flex h-[52px] shrink-0 items-center border-t border-border">
+      {/* A 52-pixel strip that ends at the window's edge, in the column's own margin; a warning makes it taller. */}
+      <div className="-mb-3.5 flex min-h-[52px] shrink-0 flex-col justify-center border-t border-border py-1">
+        <StudioMachineWarning
+          onOpenThread={(chatId) => {
+            pages?.closeSearch();
+            void actions.selectChat(chatId);
+          }}
+        />
         <button
           type="button"
           aria-current={sidebarMode === "settled" ? "page" : undefined}

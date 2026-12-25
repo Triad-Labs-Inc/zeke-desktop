@@ -159,7 +159,12 @@ const isExecutableFile = (candidate: string): boolean => {
 
 export type RunFileResult =
   | { readonly ok: true; readonly stdout: string }
-  | { readonly ok: false; readonly stderr: string; readonly timedOut: boolean };
+  | {
+      readonly ok: false;
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly timedOut: boolean;
+    };
 
 /** Runs `file` without a shell; never fails, and kills the child when interrupted. */
 export const runFileDetailed = (
@@ -192,6 +197,7 @@ export const runFileDetailed = (
           resume(
             Effect.succeed({
               ok: false,
+              stdout: typeof stdout === "string" ? stdout.trim() : "",
               stderr: typeof stderr === "string" ? stderr.trim() : "",
               timedOut: Boolean((error as { killed?: boolean }).killed),
             }),
