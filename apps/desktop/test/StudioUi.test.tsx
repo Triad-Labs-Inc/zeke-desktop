@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   StudioApproval,
@@ -227,6 +227,25 @@ const mountThread = async (
   return zeke;
 };
 
+/** The thread's tasks as Main reports them, one event each. */
+const reportRuns = (revision: number, ...runs: ReadonlyArray<StudioRun>) =>
+  act(() => {
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: revision,
+      nextRevision: revision + 1,
+      patches: runs.map((run) => ({ kind: "run_upserted" as const, run })),
+    });
+  });
+
+/** Lets fake time pass. */
+const wait = (millis: number) =>
+  act(() => {
+    vi.advanceTimersByTime(millis);
+  });
+
 describe("Studio private chat UI", () => {
   it.each([
     ["Send message", null, "running"],
@@ -270,6 +289,108 @@ describe("Studio private chat UI", () => {
       expect(zeke.studioCalls.map((call) => call.name)).toContain("cancelStudioRun");
     },
   );
+
+  it("a second Stop, by press or Escape, never cancels the queued message", async () => {
+    const zeke = await mountThread("running");
+    const cancelled = () =>
+      zeke.studioCalls
+        .filter((call) => call.name === "cancelStudioRun")
+        .map((call) => call.args[0]);
+    reportRuns(1, makeRun("run-2", "chat-1", "queued", { createdAt: "2026-01-01T00:00:01.000Z" }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const box = screen.getByRole("textbox", { name: "Message Studio" });
+      const stop = screen.getByRole("button", { name: "Stop task" });
+      fireEvent.click(stop);
+      fireEvent.click(stop);
+      // The task takes longer to stop than the guard after the press lasts.
+      wait(600);
+      reportRuns(2, makeRun("run-1", "chat-1", "cancelled"));
+      expect(screen.getByRole("button", { name: "Stop task" })).toBe(stop);
+      fireEvent.click(stop);
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect(cancelled()).toEqual([expect.objectContaining({ runId: "run-1" })]);
+
+      // Later it stops the message that was queued.
+      wait(600);
+      fireEvent.click(stop);
+      expect(cancelled()).toEqual([
+        expect.objectContaining({ runId: "run-1" }),
+        expect.objectContaining({ runId: "run-2" }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Stop keeps its place for a moment after the task, without holding up Send", async () => {
+    await mountThread("running");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stop = screen.getByRole("button", { name: "Stop task" });
+      fireEvent.change(screen.getByRole("textbox", { name: "Message Studio" }), {
+        target: { value: "And then this" },
+      });
+      reportRuns(1, makeRun("run-1", "chat-1", "completed"));
+      expect(stop.isConnected).toBe(true);
+      expect(stop.hasAttribute("disabled")).toBe(true);
+      const send = screen.getByRole("button", { name: "Send message" });
+      expect(stop.nextElementSibling).toBe(send);
+      expect(send.hasAttribute("disabled")).toBe(false);
+      wait(600);
+      expect(stop.isConnected).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a growing message box keeps the end in view, and leaves whoever reads further up alone", async () => {
+    const callbacks = new Set<() => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly #callback: () => void;
+        constructor(callback: (entries: ReadonlyArray<never>) => void) {
+          this.#callback = () => callback([]);
+        }
+        observe() {
+          callbacks.add(this.#callback);
+        }
+        unobserve() {}
+        disconnect() {
+          callbacks.delete(this.#callback);
+        }
+      },
+    );
+    await mountThread(null);
+    const viewport = document.querySelector<HTMLElement>("[data-studio-scroll-viewport]")!;
+    Object.defineProperty(viewport, "scrollHeight", { value: 2000 });
+    const showAt = (height: number) => {
+      Object.defineProperty(viewport, "clientHeight", { value: height, configurable: true });
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+    };
+    const scrollTo = (top: number) => {
+      viewport.scrollTop = top;
+      fireEvent.scroll(viewport);
+    };
+
+    showAt(400);
+    scrollTo(1600);
+    showAt(250);
+    expect(viewport.scrollTop).toBe(1750);
+
+    // Settings hides the page, which then measures nothing.
+    showAt(0);
+    showAt(250);
+    expect(viewport.scrollTop).toBe(1750);
+
+    scrollTo(900);
+    showAt(100);
+    expect(viewport.scrollTop).toBe(900);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+  });
 
   it("focuses the text from the message box's empty space, but not from its controls", async () => {
     await mountThread(null);

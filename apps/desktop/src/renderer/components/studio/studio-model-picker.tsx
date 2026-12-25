@@ -700,13 +700,20 @@ export function StudioModelPicker({
           />
         }
       >
-        <StudioProviderIcon provider={target.provider} className="size-3.5 shrink-0" />
+        <StudioProviderIcon
+          provider={target.provider}
+          className="size-3.5 shrink-0 @max-[22rem]:hidden"
+        />
         <span className="max-w-[220px] min-w-0 truncate">{currentModelLabel}</span>
-        {/* The spaces are for the button's name; between flex items they draw nothing. */}
+        {/*
+          In a narrow message box these words go first, Fast before the effort, so the model's name
+          stays readable beside Stop. The spaces are for the button's name; between flex items they
+          draw nothing.
+        */}
         {activeThinkingLabel !== null ? (
           <>
             {" "}
-            <span className="shrink-0 font-normal text-muted-foreground @max-sm:sr-only">
+            <span className="shrink-0 font-normal text-muted-foreground @max-[38rem]:sr-only">
               {activeThinkingLabel}
             </span>
           </>
@@ -714,10 +721,15 @@ export function StudioModelPicker({
         {fastModeActive ? (
           <>
             {" "}
-            <span className="shrink-0 font-normal text-muted-foreground @max-sm:sr-only">Fast</span>
+            <span className="shrink-0 font-normal text-muted-foreground @max-2xl:sr-only">
+              Fast
+            </span>
           </>
         ) : null}
-        <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+        <ChevronDownIcon
+          aria-hidden="true"
+          className="size-3.5 shrink-0 text-muted-foreground @max-md:hidden"
+        />
       </PopoverTrigger>
 
       <PopoverContent

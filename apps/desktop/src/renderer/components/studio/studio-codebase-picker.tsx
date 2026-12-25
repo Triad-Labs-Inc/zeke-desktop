@@ -6,7 +6,7 @@ import {
   activeProjectIdOf,
   studioCodebasesIn,
   studioExecutionModeLabel,
-  studioFilesIn,
+  studioNoCodebaseLabel,
   studioPersonalCodebases,
 } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
@@ -33,6 +33,9 @@ const useExecutionContext = () => {
         null),
   );
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
+  // Until both are here, a thread's project and codebases would be a guess.
+  const isKnown =
+    useStudioStore((s) => s.snapshotLoaded) && (selectedChatId === null || selectedChat !== null);
   const newChatProjectId = useStudioStore((s) => s.newChatProjectId);
   const newChatCodebaseId = useStudioStore((s) => s.newChatCodebaseId);
   const newChatExecutionMode = useStudioStore((s) => s.newChatExecutionMode);
@@ -61,7 +64,7 @@ const useExecutionContext = () => {
   // A thread stays in the worktree it was given; Main refuses any other target.
   const hasWorktree = (selectedChat?.worktreePath ?? null) !== null;
   const worktreeBranch = hasWorktree ? (selectedChat?.worktreeBranch ?? null) : null;
-  return { isPersonal, project, codebases, target, hasWorktree, worktreeBranch };
+  return { isKnown, isPersonal, project, codebases, target, hasWorktree, worktreeBranch };
 };
 
 const nameClass = "min-w-0 truncate text-foreground/87";
@@ -74,22 +77,6 @@ function Dot() {
   );
 }
 
-/** "2 files in project", or "No repo", beside the name of a project with no folders attached. */
-function ProjectFileCount({ projectId }: { readonly projectId: string }) {
-  const libraryFiles = useStudioStore((s) => s.libraryFiles);
-  const count = useMemo(
-    () => studioFilesIn(libraryFiles, projectId).length,
-    [libraryFiles, projectId],
-  );
-  const words = count === 0 ? "No repo" : `${count === 1 ? "1 file" : `${count} files`} in project`;
-  return (
-    <>
-      <Dot />
-      <span className="shrink-0">{words}</span>
-    </>
-  );
-}
-
 /**
  * Where the thread works, quietly under the message box: its project, or the
  * codebase it works in and whether that is its own copy. The codebase is a
@@ -97,11 +84,11 @@ function ProjectFileCount({ projectId }: { readonly projectId: string }) {
  */
 export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) {
   const actions = useStudioStore((s) => s.actions);
-  const { isPersonal, project, codebases, target, hasWorktree, worktreeBranch } =
+  const { isKnown, isPersonal, project, codebases, target, hasWorktree, worktreeBranch } =
     useExecutionContext();
   const [codebaseOpen, setCodebaseOpen] = useState(false);
 
-  if (!isPersonal && project === null) {
+  if (!isKnown || (!isPersonal && project === null)) {
     return null;
   }
 
@@ -112,12 +99,10 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
       <span className={placeClass}>
         {icon}
         <span className={nameClass}>{projectName}</span>
-        {project === null ? null : <ProjectFileCount projectId={project.projectId} />}
       </span>
     );
   }
 
-  const noCodebaseLabel = isPersonal ? "Personal only" : "No repo";
   const selected =
     target.codebaseId === null
       ? undefined
@@ -150,12 +135,12 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
             <button
               type="button"
               disabled={disabled}
-              aria-label={`Thread codebase: ${selected?.name ?? noCodebaseLabel}`}
+              aria-label={`Thread codebase: ${selected?.name ?? studioNoCodebaseLabel}`}
               className={cn(studioQuietTriggerClass, "-mx-1.5 h-6 gap-1")}
             />
           }
         >
-          <span className={nameClass}>{selected?.name ?? noCodebaseLabel}</span>
+          <span className={nameClass}>{selected?.name ?? studioNoCodebaseLabel}</span>
           <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0" />
         </PopoverTrigger>
         <PopoverContent
@@ -165,7 +150,7 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
           className="flex w-72 flex-col gap-0.5 p-1.5"
         >
           <p className="truncate px-2 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">
-            Thread codebase · {project !== null ? project.name : "Personal"}
+            Thread codebase · {projectName}
           </p>
           {codebases.map((codebase) => {
             const isSelected = codebase.codebaseId === selected?.codebaseId;
@@ -205,9 +190,7 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
             )}
           >
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate text-detail text-foreground">
-                {isPersonal ? "Personal only (no codebase)" : "Project only (no codebase)"}
-              </span>
+              <span className="truncate text-detail text-foreground">{studioNoCodebaseLabel}</span>
               <span className="truncate text-xs text-muted-foreground">
                 {isPersonal
                   ? "Docs, Slides & Sheets · general thread"
@@ -225,7 +208,7 @@ export function StudioThreadPlace({ disabled }: { readonly disabled: boolean }) 
   return (
     <span className={placeClass}>
       {icon}
-      {selected === undefined && project !== null ? (
+      {selected === undefined ? (
         <>
           <span className={nameClass}>{projectName}</span>
           <Dot />

@@ -278,6 +278,9 @@ describe("Project Home: codebases and folders", () => {
   });
 });
 
+/** The line under the message box. */
+const footerText = () => screen.getByText("Private to you").parentElement!.textContent;
+
 describe("Composer: codebase selector", () => {
   it("is hidden outside a project and in a project without folders", async () => {
     await mountStudio();
@@ -290,11 +293,48 @@ describe("Composer: codebase selector", () => {
     });
     expect(screen.queryByRole("button", { name: /^Thread codebase/ })).toBeNull();
     // Under the message box, only where the thread belongs and who sees it.
-    const footer = screen.getByText("Private to you").parentElement!;
-    expect(within(footer).getByText(board.name)).toBeTruthy();
+    expect(footerText()).toBe(`${board.name}Private to you`);
   });
 
-  it("shows the thread's codebase and mode, and switches to Project only", async () => {
+  it("says nothing of where a thread works, nor lets that change, until it is known", async () => {
+    const personalRepo = { ...repo, codebaseId: "cb-personal", projectId: null, name: "freefall" };
+    let answerPage: (page: Awaited<ReturnType<StudioZekeApi["getStudioChatPage"]>>) => void;
+    const { zeke } = await mountStudio(snapshotWith({ codebases: [repo, personalRepo] }), {
+      getStudioChatPage: () =>
+        new Promise((resolve) => {
+          answerPage = resolve;
+        }),
+    });
+    act(() => studioStore.getState().actions.startNewChat(null));
+    expect(footerText()).toBe("Personal路No repoPrivate to you");
+
+    // A thread the snapshot doesn't hold: it may be any project's.
+    let opened: Promise<unknown> = Promise.resolve();
+    act(() => {
+      opened = Promise.resolve(studioStore.getState().actions.selectChat("chat-elsewhere"));
+    });
+    expect(footerText()).toBe("Private to you");
+    await act(async () => {
+      answerPage({ ok: false, error: "storage_error", message: "Could not open this thread." });
+      await opened;
+    });
+    expect(studioStore.getState().chatErrors["chat-elsewhere"]).toBe("Could not open this thread.");
+    expect(footerText()).toBe("Private to you");
+    expect(screen.queryByRole("button", { name: /^Thread codebase/ })).toBeNull();
+    expect(zeke.studioCalls.map((call) => call.name)).not.toContain("setStudioChatExecutionTarget");
+  });
+
+  it("says nothing of where a new thread works before Studio has loaded", () => {
+    stubZeke({ studioHandlers: { getStudioSnapshot: () => new Promise(() => undefined) } });
+    render(<StudioPage />);
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+    });
+    expect(footerText()).toBe("Private to you");
+  });
+
+  it("shows the thread's codebase and mode, and switches to No repo", async () => {
     const { zeke, user } = await mountStudio();
     await act(async () => {
       await studioStore.getState().actions.selectChat(fixThread.chatId);
@@ -309,7 +349,7 @@ describe("Composer: codebase selector", () => {
     const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
     expect(within(popover).getByText("Git 路 Own copy")).toBeTruthy();
     expect(within(popover).getByText("Docs, Slides & Sheets 路 reads project repos")).toBeTruthy();
-    await user.click(within(popover).getByRole("button", { name: /Project only \(no codebase\)/ }));
+    await user.click(within(popover).getByRole("button", { name: /^No repo/ }));
 
     await waitFor(() =>
       expect(
@@ -407,9 +447,9 @@ describe("Sidebar: repo counts and thread captions", () => {
     expect(screen.getByText("1 repo")).toBeTruthy();
     const paymentsThreads = screen.getByRole("list", { name: "Payments Launch threads" });
     expect(within(paymentsThreads).getByText("zeke-desktop 路 worktree")).toBeTruthy();
-    expect(within(paymentsThreads).getByText("Project only")).toBeTruthy();
+    expect(within(paymentsThreads).getByText("No repo")).toBeTruthy();
     const boardThreads = screen.getByRole("list", { name: "Q3 Board Prep threads" });
-    expect(within(boardThreads).queryByText("Project only")).toBeNull();
+    expect(within(boardThreads).queryByText("No repo")).toBeNull();
   });
 
   it("drops a detached codebase from the new-thread draft", async () => {
@@ -607,7 +647,7 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings 鈥
     await user.click(pickerTrigger);
     const popover = await screen.findByRole("dialog", { name: /^Thread codebase/ });
     expect(within(popover).getByText("Thread codebase 路 Personal")).toBeTruthy();
-    expect(within(popover).getByText("Personal only (no codebase)")).toBeTruthy();
+    expect(within(popover).getByRole("button", { name: /^No repo/ })).toBeTruthy();
     await user.click(pickerTrigger);
 
     // Sending creates a Personal chat bound to the Personal codebase.

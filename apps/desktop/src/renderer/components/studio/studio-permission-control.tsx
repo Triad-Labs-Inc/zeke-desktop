@@ -137,7 +137,7 @@ export function StudioPermissionControl({
               strokeWidth={1.75}
             />
             {/* A narrow message box keeps the icon alone; the button's name still says which. */}
-            <span className={cn("truncate", scope === "thread" && "@max-sm:hidden")}>
+            <span className={cn("truncate", scope === "thread" && "@max-lg:hidden")}>
               {activeLabel}
             </span>
             <ChevronDownIcon
@@ -145,6 +145,7 @@ export function StudioPermissionControl({
               className={cn(
                 "size-3.5 shrink-0",
                 isFullAccess ? "text-away" : "text-muted-foreground",
+                scope === "thread" && "@max-md:hidden",
               )}
             />
           </TooltipTrigger>

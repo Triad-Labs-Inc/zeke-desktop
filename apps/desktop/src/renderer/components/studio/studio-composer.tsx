@@ -32,23 +32,14 @@ const roundActionClass = cn(
 const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
 
 /**
- * Calm private-chat Studio composer:
- * - Plain `<textarea>` (never `contenteditable`) with IME composition safety
- *   and keyboard shortcuts (Enter to send, Shift+Enter newline, Escape stops).
- * - Narrow Zustand selectors so streaming text deltas do NOT re-render the
- *   composer.
- * - One raised box: the text, and under it attaching, the four-tier permission
- *   control (non-Full-access choices stick for new threads; Full access applies
- *   to the current thread only), the split model picker (harness rail,
- *   favorites, search, reasoning effort) and a round Send, which queues while a
- *   task runs, with Stop beside it. Below the box, where the thread works
- *   (`studio-codebase-picker.tsx`). No billing or local-machine controls.
+ * Studio's message box.
+ * - A plain `<textarea>`, never `contenteditable`, so undo, IME composition and
+ *   the clipboard stay the system's own.
+ * - Narrow store selectors: streaming text must not re-render it.
  * - Its own `@container`: in a narrow pane the words give way before a control
- *   does.
- * - 500ms post-stop guard prevents accidental sends immediately after Stop.
- * - While a task runs the box stays open: sending queues the message (Main runs
- *   a thread's messages one at a time, in order), and a "Queued next" strip
- *   lists what waits, each with Cancel.
+ *   does, and the model's name last of all.
+ * - It stays open while a task runs, as Main runs a thread's messages one at a
+ *   time, in order.
  */
 export const StudioComposer = memo(function StudioComposer() {
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
@@ -94,6 +85,22 @@ export const StudioComposer = memo(function StudioComposer() {
   const actions = useStudioStore((s) => s.actions);
 
   const [stopGuardActive, setStopGuardActive] = useState(false);
+  // The next task, or none, takes over just as a press meant for the last one lands. So for
+  // a moment Stop keeps its place, where the model picker would slide in, and does nothing.
+  const [lastTask, setLastTask] = useState({ chatId: selectedChatId, runId: activeRunId });
+  const [justEndedRunId, setJustEndedRunId] = useState<string | null>(null);
+  const taskJustEnded = justEndedRunId !== null;
+  if (lastTask.chatId !== selectedChatId || lastTask.runId !== activeRunId) {
+    setLastTask({ chatId: selectedChatId, runId: activeRunId });
+    setJustEndedRunId(lastTask.chatId === selectedChatId ? lastTask.runId : null);
+  }
+  useEffect(() => {
+    if (justEndedRunId === null) {
+      return undefined;
+    }
+    const timer = setTimeout(() => setJustEndedRunId(null), postStopGuardMillis);
+    return () => clearTimeout(timer);
+  }, [justEndedRunId]);
   const [dragActive, setDragActive] = useState(false);
   const composingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -194,13 +201,11 @@ export const StudioComposer = memo(function StudioComposer() {
   };
 
   const handleStop = async () => {
-    if (activeRunId === null) {
+    // A second press must not cancel the queued message that has just become the task.
+    if (activeRunId === null || stopGuardActive || taskJustEnded) {
       return;
     }
     setStopGuardActive(true);
-    if (stopGuardTimerRef.current !== null) {
-      clearTimeout(stopGuardTimerRef.current);
-    }
     stopGuardTimerRef.current = setTimeout(() => {
       stopGuardTimerRef.current = null;
       setStopGuardActive(false);
@@ -295,7 +300,7 @@ export const StudioComposer = memo(function StudioComposer() {
           onDrop={handleDrop}
           className={cn(
             studioColumnClass,
-            "flex cursor-text flex-col gap-3.5 rounded-2xl border bg-card px-4.5 py-3.5 shadow-xs transition-colors",
+            "flex cursor-text flex-col gap-3.5 rounded-2xl border bg-card px-4.5 py-3.5 @max-sm:px-3.5 shadow-xs transition-colors",
             dragActive
               ? "border-foreground/50"
               : "border-pane-border focus-within:border-border-strong",
@@ -374,12 +379,13 @@ export const StudioComposer = memo(function StudioComposer() {
                 onRefreshCapabilities={actions.refreshCapabilities}
               />
               {/* Beside Send, never in its place: a second press on Send or Queue must not stop the task. */}
-              {activeRunId !== null ? (
+              {activeRunId !== null || taskJustEnded ? (
                 <Button
                   type="button"
                   variant={hasDraft ? "outline" : "default"}
                   aria-label="Stop task"
                   title="Stop task"
+                  disabled={activeRunId === null}
                   onClick={() => {
                     void handleStop();
                   }}

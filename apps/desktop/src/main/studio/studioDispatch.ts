@@ -527,7 +527,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
             status: "interrupted",
             errorCode: "codebase_changed",
             errorMessage:
-              "This thread's folder moved or changed. Attach it again, or switch to Project only.",
+              "This thread's folder moved or changed. Attach it again, or switch to No repo.",
           });
         }
         return;

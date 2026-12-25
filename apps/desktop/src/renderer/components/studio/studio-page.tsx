@@ -593,6 +593,7 @@ function StudioChatViewportInner({
   const contentRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
   const lastObservedHeightRef = useRef<number | null>(null);
+  const lastViewHeightRef = useRef<number | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
   const lastMessageContentLength = page?.messages.at(-1)?.content.length ?? 0;
@@ -659,9 +660,29 @@ function StudioChatViewportInner({
       }
     });
     observer.observe(content);
+    const view = scrollRef.current;
+    const viewObserver = new ResizeObserver(() => {
+      // Hidden under Settings it measures 0px; it is compared again once it shows.
+      if (view === null || view.clientHeight === 0) {
+        return;
+      }
+      const lost = (lastViewHeightRef.current ?? view.clientHeight) - view.clientHeight;
+      lastViewHeightRef.current = view.clientHeight;
+      if (!pinnedRef.current) {
+        updateFollowing();
+      } else if (lost > 0) {
+        // A taller message box covers the end, not what was being read above it.
+        view.scrollTop += lost;
+      }
+    });
+    if (view !== null) {
+      viewObserver.observe(view);
+    }
     return () => {
       lastObservedHeightRef.current = null;
+      lastViewHeightRef.current = null;
       observer.disconnect();
+      viewObserver.disconnect();
     };
   }, [hasMessages, updateFollowing]);
 
