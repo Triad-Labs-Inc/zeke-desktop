@@ -1,5 +1,5 @@
 import type { SpacesViewEncoded, StudioScope } from "@zeke/shared";
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type {
   StudioPublishAnswer,
   StudioPublishedCopy,
@@ -193,8 +193,17 @@ export type StudioPublishApi = Pick<
   "publishStudioDocument" | "cancelStudioPublish"
 >;
 
+/** The content a file is shown with, where publishing sends no other (`StudioPublishRequest`). */
+export interface StudioShownContent {
+  readonly sha256: string;
+  /** Shows the newest content instead; ends once it is shown, or could not be read. */
+  readonly refresh: () => Promise<void>;
+}
+
 export interface StudioPublishController {
   readonly state: StudioPublishState;
+  /** The file changed, and its new content is still loading: Back waits for it. */
+  readonly refreshing: boolean;
   readonly chooseSpace: (spaceId: string) => void;
   readonly editTitle: (title: string) => void;
   /** Publishes, or on Try again publishes again under the same request id. */
@@ -215,6 +224,7 @@ export function useStudioPublish(options: {
   readonly title: string;
   readonly spaceId: string | null;
   readonly expectedScope: StudioScope | null;
+  readonly content?: StudioShownContent | undefined;
   readonly onPublished?: (copy: StudioPublishedCopy) => void;
   readonly newRequestId?: () => string;
 }): StudioPublishController {
@@ -226,6 +236,9 @@ export function useStudioPublish(options: {
   useEffect(() => {
     latest.current = { state, options };
   });
+  // What the person has seen: as the dialog opened, and again once told that it changed.
+  const seen = useRef({ title: options.title, sha256: options.content?.sha256 });
+  const [refreshing, setRefreshing] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -251,6 +264,7 @@ export function useStudioPublish(options: {
       spaceId: now.spaceId,
       title: now.title,
       ...(current.expectedScope === null ? {} : { expectedScope: current.expectedScope }),
+      ...(seen.current.sha256 === undefined ? {} : { contentSha256: seen.current.sha256 }),
     };
     current.api.publishStudioDocument(request).then(
       (answer) => {
@@ -258,6 +272,15 @@ export function useStudioPublish(options: {
           return;
         }
         dispatch({ type: "answered", answer, requestId: newRequestId() });
+        const { content } = latest.current.options;
+        if (answer.status === "failed" && answer.reason === "changed" && content !== undefined) {
+          // Asked for here: a file edited on disk may bring no news of a new version.
+          setRefreshing(true);
+          const refreshed = () => {
+            if (mounted.current) setRefreshing(false);
+          };
+          content.refresh().then(refreshed, refreshed);
+        }
         if (answer.status === "published") {
           latest.current.options.onPublished?.(answer.copy);
         }
@@ -289,6 +312,7 @@ export function useStudioPublish(options: {
 
   return {
     state,
+    refreshing,
     chooseSpace: useCallback(
       (spaceId: string) => dispatch({ type: "choose-space", spaceId, requestId: newRequestId() }),
       [newRequestId],
@@ -299,7 +323,21 @@ export function useStudioPublish(options: {
     ),
     publish,
     cancel,
-    back: useCallback(() => dispatch({ type: "back" }), []),
+    back: useCallback(() => {
+      if (refreshing) {
+        return;
+      }
+      // As last drawn: content that arrives after this is not seen yet, and is refused again.
+      const { state: now, options: current } = latest.current;
+      dispatch({ type: "back" });
+      if (now.current.step === "failed" && now.current.reason === "changed") {
+        // A name the person never touched follows the file's title.
+        if (now.title === seen.current.title) {
+          dispatch({ type: "edit-title", title: current.title, requestId: newRequestId() });
+        }
+        seen.current = { title: current.title, sha256: current.content?.sha256 };
+      }
+    }, [newRequestId, refreshing]),
   };
 }
 

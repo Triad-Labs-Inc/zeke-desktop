@@ -78,6 +78,13 @@
   an agent's export tool offers `json` and `svg`. A doc's writers
   ([docFile.ts](../../apps/desktop/src/main/docFiles/docFile.ts)) are the same in Studio and in
   Spaces, never write its comments, and say which pictures they had to leave out.
+- **A Markdown file is shown as a doc but never becomes one:** the preview pane and Publish to a Space
+  both make a doc from the same bytes
+  ([markdownDoc.ts](../../packages/doc-format/src/markdownDoc.ts)), so what a person reads is what
+  arrives. Publishing names the content that was shown by its hash, and Main refuses any other,
+  since the agent may save at any moment. It goes one way. A doc cannot hold all of Markdown (deep
+  headings, pictures, links to local files), so writing one back would lose words nobody deleted,
+  and the agent keeps working on its own copy in the chat folder.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's

@@ -1145,6 +1145,8 @@ export interface StudioLibraryFileBinaryPreviewPayload {
   readonly mimeType: string;
   readonly sizeBytes: number;
   readonly bytes: Uint8Array;
+  /** Of `bytes`, for a Markdown file: publishing sends only what the person was shown. */
+  readonly contentSha256?: string;
   readonly companionPdfBytes?: Uint8Array;
   readonly notice?: string;
 }
