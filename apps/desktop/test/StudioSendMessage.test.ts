@@ -238,14 +238,13 @@ const pausedPairs = Effect.gen(function* () {
 const loopMillis = 30_000;
 const waitForPaused = (count: number) =>
   waitForEffect(() => pausedPairs.pipe(Effect.map((pairs) => pairs.length === count)), loopMillis);
-/** The same, as only the patches the window was sent leave it. */
-const pausedByPatches = (harness: StudioServiceHarness): number =>
+const pausedPatches = (harness: StudioServiceHarness) =>
   harness.changed
     .flatMap(({ patches }) => patches)
-    .reduce(
-      (left, patch) => (patch.kind === "paused_talks_changed" ? patch.talks.length : left),
-      0,
-    );
+    .flatMap((patch) => (patch.kind === "paused_talks_changed" ? [patch.talks] : []));
+/** The same, as only the patches the window was sent leave it. */
+const pausedByPatches = (harness: StudioServiceHarness): number =>
+  pausedPatches(harness).at(-1)?.length ?? 0;
 const decideOn = (
   kind: StudioPausedTalk["kind"],
   chatIds: ReadonlyArray<string>,
@@ -1483,6 +1482,18 @@ describe("threads that go back and forth", () => {
     },
     40_000,
   );
+
+  it.live("are shown as they are when the person pressed on what is not so any more", () => {
+    const agent = makeAgent();
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const [one, two] = [yield* makeChat("One"), yield* makeChat("Two")];
+        assert.deepStrictEqual(pausedPatches(harness), []);
+        assert.isFalse(yield* decide(one, two, "keep_going"));
+        assert.deepStrictEqual(pausedPatches(harness), [[]]);
+      }),
+    );
+  });
 
   it.live("are decided at the window's door, in the workspace that is open", () => {
     const agent = makeAgent();

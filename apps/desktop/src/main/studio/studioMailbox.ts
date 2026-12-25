@@ -153,7 +153,7 @@ export interface StudioMailboxDeps {
   /** Told whenever a question may have opened, moved or closed. */
   readonly questions: Pick<StudioQuestionFeed, "changed">;
   /** Told what became of messages, for the threads that sent them. */
-  readonly talks: Pick<StudioTalkFeed, "changed">;
+  readonly talks: Pick<StudioTalkFeed, "changed" | "tellAgain">;
   readonly serviceScope: Scope.Scope;
   /**
    * Holds off opening, closing and changing scopes. A wake reads the store
@@ -862,7 +862,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     /** Takes up what a store operation saved or let go on, once its transaction committed. */
     goOnWith,
 
-    /** The person said whether two paused threads may go on; answers whether anything waited for it. */
+    /**
+     * The person said whether paused threads may go on. `false` when what they were shown is
+     * not so any more: nothing changed, and the window is shown what is.
+     */
     decideTalk: (
       scope: StudioScope,
       input: DecideTalkInput,
@@ -875,7 +878,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
             : [];
         const held = inTree.filter(({ chatId }) => before?.has(chatId) === true);
         const decided = yield* store.decideTalk(scope, input);
-        if (decided === undefined) return false;
+        if (decided === undefined) {
+          yield* deps.talks.tellAgain(scope);
+          return false;
+        }
         if (input.decision === "keep_going") {
           for (const chatId of input.chatIds) spokenIn.add(`${scopeKeyOf(scope)}:${chatId}`);
           for (const { toChatId } of decided) {

@@ -361,9 +361,11 @@ export const makeThreadMessageOps = (args: {
   };
   const settleOneStmts = prepareSettle("one");
   const settleAllStmts = prepareSettle("all");
+  // One that only waited was never counted as begun, so there is nothing to take back.
   const forgetStartStmt = db.prepare(
     `UPDATE runs SET started_at = NULL
-      WHERE run_id = ? AND status IN ('cancelled', 'failed', 'interrupted')
+      WHERE run_id = ? AND started_at IS NOT NULL
+        AND status IN ('cancelled', 'failed', 'interrupted')
         AND assistant_message_id IS NULL`,
   );
   const askPersonAgainStmt = db.prepare(

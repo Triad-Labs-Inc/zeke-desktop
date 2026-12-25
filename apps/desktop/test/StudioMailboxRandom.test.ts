@@ -244,7 +244,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
       projection,
       supervisor: { state, start: Effect.void },
       questions: { changed: () => Effect.void },
-      talks: { changed: () => Effect.void },
+      talks: { changed: () => Effect.void, tellAgain: () => Effect.void },
       serviceScope,
       withScopeLock: (work) => work,
       isScopeOpen: () => true,

@@ -142,6 +142,8 @@ const open = async (options: {
   readonly paused?: number;
   /** What main answers instead of the usual snapshot. */
   readonly readSnapshot?: () => StudioSnapshot | undefined;
+  /** Whether main finds what was pressed still so. */
+  readonly decided?: () => boolean;
 }) => {
   const pages = {
     [plan.chatId]: pageOf(plan, {
@@ -165,6 +167,8 @@ const open = async (options: {
   } satisfies StudioSnapshot;
   const zeke = stubZeke({
     studioHandlers: {
+      decideStudioTalk: () =>
+        Promise.resolve({ ok: true, data: { decided: options.decided?.() ?? true } }),
       getStudioSnapshot: () => Promise.resolve(options.readSnapshot?.() ?? snapshot),
       getStudioChatPage: (chatId) => {
         const data = pages[chatId];
@@ -384,6 +388,31 @@ describe("two threads that went back and forth", () => {
     setClockAhead(1200);
     await press("Stop");
     expect(decided()).toBe(2);
+  });
+
+  it("are decided by all it names, and say so when that had changed", async () => {
+    let decided = false;
+    const zeke = await open({ paused: 1, decided: () => decided });
+    const threads = [plan, ...["A", "B"].map((name) => ({ chatId: `chat-${name}`, title: name }))];
+    patch("scope", 1, [
+      { kind: "paused_talks_changed", talks: [{ kind: "group", threads, waiting: 1 }] },
+    ]);
+    const user = userEvent.setup();
+    const press = async () => user.click(await screen.findByRole("button", { name: "Keep going" }));
+    const words = /changed just now, so nothing was decided/u;
+    await press();
+    expect(await screen.findByText(words)).toBeTruthy();
+    expect(zeke.studioCalls.findLast(({ name }) => name === "decideStudioTalk")?.args[0]).toEqual({
+      kind: "group",
+      chatIds: [plan.chatId, "chat-A", "chat-B"],
+      decision: "keep_going",
+      expectedScope: scope,
+    });
+    decided = true;
+    await press();
+    await waitFor(() => {
+      expect(screen.queryByText(words)).toBeNull();
+    });
   });
 
   it("are still asked about when main could not read them", async () => {

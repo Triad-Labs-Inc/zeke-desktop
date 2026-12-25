@@ -348,14 +348,14 @@ export type StudioRunWaits = Readonly<Record<string, StudioRunWait>>;
 
 export interface StudioDecideTalkRequest {
   readonly kind: StudioPausedTalk["kind"];
-  /** Both of a pair, the top of a tree, or any one of a group. */
+  /** Every thread the card named, so that the word is on no other (`StudioPausedTalk.threads`). */
   readonly chatIds: ReadonlyArray<string>;
   readonly decision: StudioTalkDecision;
   readonly expectedScope?: StudioScope;
 }
 
 export interface StudioDecideTalkResult {
-  /** `false` when nothing waited for this word any more. */
+  /** `false` when the card was not so any more: nothing changed, and the window is told what is. */
   readonly decided: boolean;
 }
 

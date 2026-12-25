@@ -16,6 +16,11 @@ export interface StudioTalkFeed {
     scope: StudioScope,
     messages: ReadonlyArray<StudioThreadMessage>,
   ) => Effect.Effect<void>;
+  /**
+   * The window acted on talks that are not so any more: it is told them as they are, even if
+   * they are what it was told last, since a snapshot may have told it something else.
+   */
+  readonly tellAgain: (scope: StudioScope) => Effect.Effect<void>;
   /** Notes what the first snapshot of a scope just opened will hold. */
   readonly scopeOpened: (scope: StudioScope) => Effect.Effect<void>;
   readonly scopeClosed: (scope: StudioScope) => void;
@@ -23,6 +28,8 @@ export interface StudioTalkFeed {
 
 const keyOf = (talks: ReadonlyArray<StudioPausedTalk>): string => JSON.stringify(talks);
 const noTalks = keyOf([]);
+/** Not the key of any talks, so whatever they are is told. */
+const unknownTalks = "";
 
 export const makeStudioTalkFeed = (deps: {
   readonly store: Pick<StudioStoreService, "listPausedTalks">;
@@ -42,7 +49,7 @@ export const makeStudioTalkFeed = (deps: {
       ),
     );
 
-  return {
+  const feed: StudioTalkFeed = {
     changed: (scope, messages) =>
       Effect.gen(function* () {
         const scopeKey = scopeKeyOf(scope);
@@ -60,6 +67,12 @@ export const makeStudioTalkFeed = (deps: {
         yield* projection.emitScopePatches(scope, [{ kind: "paused_talks_changed", talks }]);
       }),
 
+    tellAgain: (scope) =>
+      Effect.suspend(() => {
+        shownByScope.set(scopeKeyOf(scope), unknownTalks);
+        return feed.changed(scope, []);
+      }),
+
     scopeOpened: (scope) =>
       read(scope).pipe(
         Effect.map((talks) => {
@@ -71,4 +84,5 @@ export const makeStudioTalkFeed = (deps: {
       shownByScope.delete(scopeKeyOf(scope));
     },
   };
+  return feed;
 };

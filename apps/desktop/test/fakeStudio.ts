@@ -305,7 +305,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
     },
     decideStudioTalk: (request) => {
       record("decideStudioTalk", request);
-      return Promise.resolve({ ok: true, data: { decided: true } });
+      return (
+        options.studioHandlers?.decideStudioTalk?.(request) ??
+        Promise.resolve({ ok: true, data: { decided: true } })
+      );
     },
     continueStudioChatWithMail: (request) => {
       record("continueStudioChatWithMail", request);

@@ -309,7 +309,10 @@ const decodeAnswerQuestion = Schema.decodeUnknownOption(
 const decodeDecideTalk = Schema.decodeUnknownOption(
   Schema.Struct({
     kind: Schema.Literals(["pair", "tree", "group"]),
-    chatIds: Schema.Array(SafeStudioChatId).check(Schema.isMinLength(1), Schema.isMaxLength(2)),
+    chatIds: Schema.Array(SafeStudioChatId).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(10_000),
+    ),
     decision: Schema.Literals(["keep_going", "stop"]),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),

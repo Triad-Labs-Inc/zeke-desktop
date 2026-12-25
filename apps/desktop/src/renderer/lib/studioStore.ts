@@ -87,6 +87,9 @@ export {
  */
 type StudioWindowApiProvider = () => (StudioZekeApi & SlidesPresenterZekeApi) | undefined;
 
+const talkChangedText =
+  "These threads changed just now, so nothing was decided. Check and press again.";
+
 const defaultApiProvider: StudioWindowApiProvider = () =>
   typeof window !== "undefined" ? window.zeke : undefined;
 
@@ -1326,10 +1329,13 @@ export const createStudioStore = (
           run: (api, scope) =>
             api.decideStudioTalk({
               kind,
-              chatIds: threads.slice(0, 2).map(({ chatId }) => chatId),
+              chatIds: threads.map(({ chatId }) => chatId),
               decision,
               expectedScope: scope,
             }),
+          onSuccess: ({ decided }) => {
+            if (!decided) set({ actionError: talkChangedText });
+          },
         });
       },
 
