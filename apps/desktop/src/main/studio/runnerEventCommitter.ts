@@ -73,6 +73,8 @@ export type CommittedRunEventDetail =
       readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
       /** Questions it had closed that are open again, for its agent never got the message. */
       readonly reopenedQuestions: ReadonlyArray<StudioThreadMessage>;
+      /** What sub-threads tell their parents now that it ended (`studioReportOps.ts`). */
+      readonly reports: ReadonlyArray<StudioThreadMessage>;
     };
 
 export type RunScopedRunnerPayload =
@@ -175,6 +177,7 @@ export const finalizeRunInStore = (
           readonly returnedThreadMessages: ReadonlyArray<StudioThreadMessage>;
           readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
           readonly reopenedQuestions: ReadonlyArray<StudioThreadMessage>;
+          readonly reports: ReadonlyArray<StudioThreadMessage>;
         }
       | { readonly kind: "invalid_transition" }
       | { readonly kind: "error"; readonly outcome: CommitOutcome };
@@ -196,6 +199,7 @@ export const finalizeRunInStore = (
           returnedThreadMessages: value.returnedThreadMessages,
           questionsForPerson: value.questionsForPerson,
           reopenedQuestions: value.reopenedQuestions,
+          reports: value.reports,
         })),
         Effect.catch((error): Effect.Effect<FinishAttempt> => {
           if (error instanceof StudioInvalidTransitionError) {
@@ -315,6 +319,7 @@ export const finalizeRunInStore = (
             finishAttempt.kind === "finished" ? finishAttempt.questionsForPerson : [],
           reopenedQuestions:
             finishAttempt.kind === "finished" ? finishAttempt.reopenedQuestions : [],
+          reports: finishAttempt.kind === "finished" ? finishAttempt.reports : [],
         },
       };
     }

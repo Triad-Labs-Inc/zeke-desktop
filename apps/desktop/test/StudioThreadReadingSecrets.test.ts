@@ -257,6 +257,7 @@ describe("what another thread learns of a command or a file", () => {
             sendMessage: noQuestionTools.askUser,
             isScopeOpen: () => true,
             startThread: () => Effect.die(new Error("unused")),
+            stopThread: () => Effect.die(new Error("unused")),
           });
           const caller = {
             scope: scopeA,

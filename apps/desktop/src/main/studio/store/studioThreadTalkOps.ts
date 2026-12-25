@@ -676,7 +676,9 @@ export const makeThreadTalkOps = (args: {
     const runRow = selectRunStmt.get(fromRunId);
     if (runRow === undefined) throw new StudioNotFoundError({ entity: "run", id: fromRunId });
     const run = decodeRunRow(dbPath, runRow);
-    if (isTerminalRunStatus(run.status)) return { kind: "run_ended" };
+    if (isTerminalRunStatus(run.status) || run.status === "cancelling") {
+      return { kind: "run_ended" };
+    }
     const receiverRow = selectChatStmt.get(toChatId);
     if (receiverRow === undefined) throw new StudioNotFoundError({ entity: "chat", id: toChatId });
     const receiver = decodeChatRow(dbPath, receiverRow);

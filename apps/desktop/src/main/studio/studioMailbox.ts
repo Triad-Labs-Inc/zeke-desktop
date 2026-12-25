@@ -19,11 +19,13 @@ import {
   type AddThreadMessageInput,
   type DecideTalkInput,
   StudioNotFoundError,
+  type StopThreadsResult,
   type StudioStoreError,
   type StudioStoreService,
 } from "./store/StudioStore.ts";
 import type { StudioDispatcher } from "./studioDispatch.ts";
 import { formatMailPrompt, type StudioMailItem, studioMailLimit } from "./studioMailFormat.ts";
+import { formatSubThreads, type ReportedFolder } from "./studioReportFormat.ts";
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
 import type { QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
 import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
@@ -98,7 +100,7 @@ export interface StudioMailboxRunHooks {
 
 type EndedRun = Pick<
   Extract<CommittedRunEventDetail, { readonly kind: "run_finished" }>,
-  "run" | "returnedThreadMessages" | "reopenedQuestions"
+  "run" | "returnedThreadMessages" | "reopenedQuestions" | "reports"
 >;
 
 /** What would become of a message saved for a thread now. */
@@ -165,6 +167,11 @@ export interface StudioMailboxDeps {
   readonly isChatDeleting: (scopeKey: string, chatId: string) => boolean;
   /** Whether a Git action in the thread's folder keeps runs out for now. */
   readonly isGitBusy: (scope: StudioScope, chatId: string) => Effect.Effect<boolean>;
+  /** The Git folder of a thread's own, for its report; `undefined` when it has none. */
+  readonly folderOf?: (
+    scope: StudioScope,
+    chatId: string,
+  ) => Effect.Effect<ReportedFolder | undefined>;
   /** Tests wait less. */
   readonly delays?: StudioMailboxDelays;
 }
@@ -409,6 +416,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         if (pending.length === 0) {
           forget(chat);
           yield* setHeld(scope, chatId, 0);
+          yield* lostMail(scope, chatId);
           return;
         }
       }
@@ -438,6 +446,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       pending = pending.filter(({ id }) => !refused.has(id));
       if (pending.length === 0) {
         forget(chat);
+        yield* lostMail(scope, chatId);
         return;
       }
       if (failedWakes >= maxFailedWakes && !chat.isAsked) {
@@ -588,7 +597,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
               state === "cancelled" && toChatId !== null ? [toChatId] : [],
             ),
           ),
-          (chatId) => recountHeld(scope, chatId),
+          (chatId) => recountHeld(scope, chatId).pipe(Effect.andThen(lostMail(scope, chatId))),
           { discard: true },
         ),
       ),
@@ -644,6 +653,15 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       );
     });
 
+  /**
+   * What waited for a thread was cancelled, refused or paused. With nothing left to
+   * read, its work may be over only now, and the thread above has to hear of it.
+   */
+  const lostMail = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
+    logged("save reports", store.saveDueReports(scope, chatId)).pipe(
+      Effect.flatMap((reports = []) => saved(scope, reports)),
+    );
+
   /** Shows under a run the person stopped how many messages went undelivered with it. */
   const noteStopped = (
     scope: StudioScope,
@@ -681,13 +699,35 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         // Another thread's question outlives the thread it was for.
         yield* deps.questions.changed(scope);
         yield* setHeld(scope, chatId, 0);
-        yield* projection.emitChangedThreadMail(scope);
+        yield* lostMail(scope, chatId);
+      }),
+    ).pipe(Effect.asVoid);
+
+  /** What follows from `stopThreads`, once its transaction committed. */
+  const threadsStopped = (scope: StudioScope, stopped: StopThreadsResult): Effect.Effect<void> =>
+    logged(
+      "tell of stopped threads",
+      Effect.gen(function* () {
+        const runOf = new Map(
+          [...stopped.runs, ...stopped.recorded].map(({ chatId, runId }) => [chatId, runId]),
+        );
+        const byChat = Map.groupBy(stopped.messages, ({ toChatId }) => toChatId);
+        for (const [chatId, messages] of byChat) {
+          if (chatId === null) continue;
+          // One that rested says so under its last run.
+          const runId = runOf.get(chatId) ?? (yield* store.listRuns(scope, chatId)).at(-1)?.runId;
+          if (runId !== undefined) yield* noteStopped(scope, chatId, runId, messages);
+          yield* setHeld(scope, chatId, 0);
+        }
+        yield* deps.talks.changed(scope, stopped.messages);
+        yield* deps.questions.changed(scope);
+        yield* saved(scope, stopped.reports);
       }),
     ).pipe(Effect.asVoid);
 
   const runEnded = (
     scope: StudioScope,
-    { run, returnedThreadMessages: returned, reopenedQuestions }: EndedRun,
+    { run, returnedThreadMessages: returned, reopenedQuestions, reports }: EndedRun,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (!deps.isScopeOpen(scopeKeyOf(scope))) return;
@@ -707,6 +747,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       if (isStopped(run) && (heldUnread || (isWake && !hadAgent(run)))) {
         yield* cancelFor(scope, run.chatId, run.runId);
       }
+      if (reports.length > 0) yield* saved(scope, reports);
       const chat = waiting.get(`${scopeKeyOf(scope)}:${run.chatId}`);
       if (chat !== undefined) {
         const wakeFailed =
@@ -725,19 +766,53 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     scope: StudioScope,
     messages: ReadonlyArray<StudioThreadMessage>,
   ): Effect.Effect<ReadonlyArray<StudioMailItem>> =>
-    Effect.forEach(messages, (message) =>
-      message.kind !== "answer" || message.inReplyTo === null
-        ? Effect.succeed({ message })
-        : logged(
-            "read a question",
-            store.getThreadMessage(scope, message.inReplyTo).pipe(
-              Effect.map((question) => ({
-                message,
-                question: question === undefined ? undefined : askedAs(question, message),
-              })),
-            ),
-          ).pipe(Effect.map((item) => item ?? { message, question: unreadQuestion })),
+    Effect.forEach(
+      messages,
+      (message) =>
+        message.kind === "report" && message.fromChatId !== null && deps.folderOf !== undefined
+          ? deps
+              .folderOf(scope, message.fromChatId)
+              .pipe(Effect.map((folder) => ({ message, folder })))
+          : message.kind !== "answer" || message.inReplyTo === null
+            ? Effect.succeed({ message })
+            : logged(
+                "read a question",
+                store.getThreadMessage(scope, message.inReplyTo).pipe(
+                  Effect.map((question) => ({
+                    message,
+                    question: question === undefined ? undefined : askedAs(question, message),
+                  })),
+                ),
+              ).pipe(Effect.map((item) => item ?? { message, question: unreadQuestion })),
+      { concurrency: 4 },
     );
+
+  /** What a run's agent is told of the threads under its own; `null` when there is nothing to. */
+  const readSubThreads = (
+    scope: StudioScope,
+    { chatId, runId }: Pick<QueuedRunEntry, "chatId" | "runId">,
+    hasMail: boolean,
+  ): Effect.Effect<string | null> =>
+    logged(
+      "read the threads under one",
+      Effect.gen(function* () {
+        const children = yield* store.listChatChildren(scope, chatId);
+        const stoppedWith = yield* store.listStoppedWith(scope, runId);
+        // The person's own message needs no news of threads that go on as they did.
+        if (stoppedWith.length === 0 && (children.length === 0 || !hasMail)) return null;
+        const situations = yield* store.describeThreads(
+          scope,
+          children.map((child) => child.chatId),
+        );
+        return formatSubThreads({
+          standing: children.flatMap((child) => {
+            const status = situations.get(child.chatId)?.status;
+            return status === undefined ? [] : [{ title: child.title, status }];
+          }),
+          stoppedWith: stoppedWith.map(({ fromLabel }) => fromLabel),
+        });
+      }),
+    ).pipe(Effect.map((note) => note ?? null));
 
   const runHooks: StudioMailboxRunHooks = {
     takeFor: (entry) =>
@@ -780,7 +855,9 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         const closedQuestions =
           (yield* logged("read closed questions", store.listLostQuestions(scope, runId))) ?? [];
         const hasNoMail = taken.length + before.length === 0;
-        if (hasNoMail && (entry.origin === "delegation" || closedQuestions.length === 0)) {
+        const subThreads = yield* readSubThreads(scope, entry, !hasNoMail);
+        const hasNoNews = closedQuestions.length === 0 && subThreads === null;
+        if (hasNoMail && (entry.origin === "delegation" || hasNoNews)) {
           return entry.origin === "delegation"
             ? { kind: "nothing_to_say" as const }
             : { kind: "none" as const };
@@ -793,6 +870,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           );
         const items = yield* read(taken);
         const beforeItems = yield* read(before);
+        const chat = yield* logged("read a thread", store.getChat(scope, chatId));
         return {
           kind: "mail" as const,
           promptWith: (request: string) =>
@@ -801,6 +879,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
               givenBefore: beforeItems,
               leftWaiting: left.length,
               closedQuestions,
+              subThreads,
+              parentChatId: chat?.parentChatId ?? null,
               request: request.trim() === "" ? null : request,
               isStopped: isLastWordStop(runs, runId, hearingPerson),
             }),
@@ -827,6 +907,11 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
 
     wakeWaiting,
   };
+
+  const lookForAll = (scope: StudioScope): Effect.Effect<void> =>
+    logged("look for messages", store.listChatsWithPendingThreadMessages(scope)).pipe(
+      Effect.flatMap((chatIds) => lookAt(scope, chatIds ?? [])),
+    );
 
   return {
     ...runHooks,
@@ -934,6 +1019,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     mayStart: (scope: StudioScope, chatId: string, provider: StudioProvider) =>
       hasPersonSpokenInTree(scope, chatId).pipe(Effect.map((spoke) => mayWake(provider, spoke))),
 
+    threadsStopped,
+
     /** How many messages wait for the person, by thread; threads with none are left out. */
     heldMail: (scope: StudioScope): Readonly<Record<string, number>> =>
       Object.fromEntries(heldByScope.get(scopeKeyOf(scope)) ?? []),
@@ -942,6 +1029,9 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     scopeOpened: (scope: StudioScope): Effect.Effect<void> =>
       // The app may have gone away between the person's word and what it lets go on.
       releasePaused(scope).pipe(Effect.andThen(lookEverywhere(scope))),
+
+    /** After a change that may have saved reports without saying whose: a thread settled or deleted. */
+    lookForAll,
 
     /** Looks again at a thread that could not be woken for a while: it was settled, or being deleted. */
     lookAgain: (scope: StudioScope, chatId: string): Effect.Effect<void> => lookAt(scope, [chatId]),

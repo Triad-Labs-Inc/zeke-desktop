@@ -74,6 +74,7 @@ export const StudioIpcChannel = {
   previewStudioHandoff: "studio:preview-handoff",
   startStudioRun: "studio:start-run",
   cancelStudioRun: "studio:cancel-run",
+  stopStudioThread: "studio:stop-thread",
   decideStudioApproval: "studio:decide-approval",
   recoverStudioRun: "studio:recover-run",
   continueStudioChatWithMail: "studio:continue-with-mail",
@@ -163,6 +164,7 @@ export const studioChannels = [
   StudioIpcChannel.previewStudioHandoff,
   StudioIpcChannel.startStudioRun,
   StudioIpcChannel.cancelStudioRun,
+  StudioIpcChannel.stopStudioThread,
   StudioIpcChannel.decideStudioApproval,
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.continueStudioChatWithMail,
@@ -884,6 +886,14 @@ export interface StudioCancelRunRequest extends StudioExpectedScopeGuard {
   readonly runId: string;
 }
 
+/** What Stop stopped, so the window can say it. */
+export interface StudioStopThreadResult {
+  /** Whether the thread itself was at work, or waiting to be. */
+  readonly stopped: boolean;
+  /** How many threads inside it were, at any depth. */
+  readonly stoppedInside: number;
+}
+
 export interface StudioDecideApprovalRequest extends StudioExpectedScopeGuard {
   readonly runId: string;
   readonly approvalId: string;
@@ -1277,6 +1287,10 @@ export interface StudioZekeApi {
   readonly cancelStudioRun: (
     request: StudioCancelRunRequest,
   ) => Promise<StudioAnswer<{ readonly cancelled: boolean }>>;
+  /** Stops a thread with every thread inside it. */
+  readonly stopStudioThread: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<StudioStopThreadResult>>;
   readonly decideStudioApproval: (
     request: StudioDecideApprovalRequest,
   ) => Promise<StudioAnswer<StudioApproval>>;

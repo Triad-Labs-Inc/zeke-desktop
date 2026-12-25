@@ -1,4 +1,11 @@
 import type { StudioProject, StudioThreadCounts } from "@zeke/shared";
+import {
+  addStudioThreadToCounts,
+  isStudioThreadDone as isThreadDone,
+  noStudioThreadCounts,
+  type StudioThreadState,
+  studioThreadStateOf,
+} from "@zeke/shared/studioThreadProgress";
 import type { StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
 import type { StudioChatSummary, StudioRunWait } from "../../studioIpc.ts";
 import {
@@ -13,20 +20,14 @@ import { isStudioTalkPaused } from "./studioSentMail.ts";
 import { studioRunWaitText } from "./studioRunWaitWords.ts";
 import type { StudioStoreState } from "./studioStoreTypes.ts";
 
+export type { StudioThreadState };
+
 /**
  * Studio's threads as trees, from the flat list the window already holds.
  * Pure, and safe on any data: a thread whose parent is gone or settled still
  * has a place, a circle of parents is cut open, and nothing recurses, since
  * trees may be any depth.
  */
-
-/**
- * One thread's own state, whatever is inside it. The same rule as the store's
- * (`ownStateOf` in `studioThreadOps.ts`); `studioThreadTree.test.ts` holds
- * the two together.
- */
-export type StudioThreadState =
-  "none" | "running" | "queued" | "waiting" | "interrupted" | "stopped" | "completed";
 
 export interface StudioThreadNode {
   readonly summary: StudioChatSummary;
@@ -65,68 +66,25 @@ export interface StudioThreadForest {
 }
 
 const stateOf = (summary: StudioChatSummary): StudioThreadState => {
-  if (summary.pendingApprovalCount > 0) return "waiting";
-  switch (summary.activeRunStatus) {
-    case "waiting_approval":
-      return "waiting";
-    case "starting":
-    case "running":
-    case "cancelling":
-      return "running";
-    default:
-  }
-  const mail = summary.mail;
-  // Mail never restarts interrupted work: that waits for the person, whatever came for it.
-  const readsMail = mail?.hasPending === true && !summary.hasInterruptedRun;
-  if (summary.activeRunStatus === "queued" || readsMail) return "queued";
-  if (mail !== undefined && (mail.questionsForPerson > 0 || mail.awaitsThread)) return "waiting";
-  if (summary.hasInterruptedRun) return "interrupted";
-  switch (summary.lastRunStatus) {
-    case undefined:
-    case null:
-      return "none";
-    case "completed":
-      return "completed";
-    default:
-      return "stopped";
-  }
-};
-
-const noCounts: StudioThreadCounts = {
-  total: 0,
-  open: 0,
-  running: 0,
-  queued: 0,
-  waiting: 0,
-  interrupted: 0,
-  stopped: 0,
-  finished: 0,
+  const { activeRunStatus: active, mail } = summary;
+  return studioThreadStateOf({
+    isSettled: false,
+    needsApproval: summary.pendingApprovalCount > 0 || active === "waiting_approval",
+    isAtWork: active === "starting" || active === "running" || active === "cancelling",
+    hasWorkWaiting: active === "queued" || mail?.hasPending === true,
+    hasOpenQuestion: mail !== undefined && (mail.questionsForPerson > 0 || mail.awaitsThread),
+    lastRunStatus: summary.hasInterruptedRun ? "interrupted" : (summary.lastRunStatus ?? null),
+  });
 };
 
 /** Whether a thread's own part is done and nothing inside it is still open. */
 export const isStudioThreadDone = (node: Pick<StudioThreadNode, "state" | "inside">): boolean =>
-  node.state === "completed" && node.inside.open === 0;
+  isThreadDone(node.state, node.inside.open);
 
 const countsOf = (children: ReadonlyArray<StudioThreadNode>): StudioThreadCounts => {
-  if (children.length === 0) return noCounts;
-  const sum: { -readonly [K in keyof StudioThreadCounts]: number } = { ...noCounts };
-  for (const child of children) {
-    const { state, inside } = child;
-    sum.total += inside.total + 1;
-    sum.open += inside.open;
-    sum.running += inside.running;
-    sum.queued += inside.queued;
-    sum.waiting += inside.waiting;
-    sum.interrupted += inside.interrupted;
-    sum.stopped += inside.stopped;
-    sum.finished += inside.finished;
-    if (state === "completed") {
-      if (inside.open === 0) sum.finished += 1;
-    } else if (state !== "none") {
-      sum[state] += 1;
-      if (state !== "stopped") sum.open += 1;
-    }
-  }
+  if (children.length === 0) return noStudioThreadCounts;
+  const sum = { ...noStudioThreadCounts };
+  for (const { state, inside } of children) addStudioThreadToCounts(sum, state, inside);
   return sum;
 };
 

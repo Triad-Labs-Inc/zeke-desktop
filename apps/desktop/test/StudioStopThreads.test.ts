@@ -1,0 +1,617 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { StudioThreadStatus, ZekeToolResponse } from "@zeke/shared";
+import { Effect, Schema } from "effect";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach } from "vitest";
+import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
+import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import { Studio } from "../src/main/studio/Studio.ts";
+import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import { gitBinary, makeGitRepo } from "./studioGitTestHelpers.ts";
+import {
+  cleanupTempDirs,
+  makeBaseTarget,
+  makeTempDir,
+  waitForEffect,
+} from "./studioRunnerTestHelpers.ts";
+import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+
+afterEach(cleanupTempDirs);
+
+/**
+ * Sub-threads that report, and Stop, through the whole of Main with a real
+ * store. Every run is held until the test ends it.
+ */
+
+const makeAgent = () => {
+  const inputs: Array<AdapterRunInput> = [];
+  const endings = new Map<string, (status: "completed" | "failed", words: string) => void>();
+  const adapter: HarnessAdapter = {
+    ...makeFakeAdapter({ provider: "claude-code", generateTitle: null }),
+    startRun: async (input) => {
+      inputs.push(input);
+      input.emitter.emitStarted();
+      input.emitter.emitPromptHandedOver();
+      const done = new Promise<void>((resolve) => {
+        endings.set(input.runId, (status, words) => {
+          input.emitter.emitTextDelta(words);
+          input.emitter.emitTerminal({ status, errorCode: null, errorMessage: "Secret detail" });
+          resolve();
+        });
+      });
+      return { cancel: async () => input.emitter.emitTerminal({ status: "cancelled" }), done };
+    },
+  };
+  const inputOf = (chatId: string) => inputs.findLast((input) => input.chatId === chatId);
+  const end = (status: "completed" | "failed") => (chatId: string, words: string) =>
+    endings.get(inputOf(chatId)?.runId ?? "")?.(status, words);
+  return {
+    adapters: [adapter],
+    inputs,
+    inputOf,
+    promptOf: (chatId: string) => inputOf(chatId)?.prompt ?? "",
+    runsOf: (chatId: string) => inputs.filter((input) => input.chatId === chatId).length,
+    finish: end("completed"),
+    fail: end("failed"),
+  };
+};
+type Agent = ReturnType<typeof makeAgent>;
+type App = Studio | StudioStore | RunnerSupervisor;
+
+const withApp = <A, E>(
+  agent: Agent,
+  work: Effect.Effect<A, E, App>,
+  options?: Parameters<typeof makeStudioHarness>[0],
+) =>
+  Effect.gen(function* () {
+    yield* (yield* RunnerSupervisor).waitUntilReady();
+    yield* (yield* Studio).getCapabilities(true);
+    return yield* work;
+  }).pipe(
+    Effect.provide(
+      makeStudioHarness({
+        adapters: () => agent.adapters,
+        mailboxDelays: { wakeMillis: 20, retryMillis: [20, 20] },
+        ...options,
+      }).layer,
+    ),
+  );
+const makeDirs = () => ({
+  storageRoot: makeTempDir("zeke-stop-db-"),
+  studioRoot: makeTempDir("zeke-stop-root-"),
+});
+const pause = (millis: number) =>
+  Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, millis)));
+/** Longer than any wake takes, for what must not happen. */
+const settle = pause(150);
+
+const waitForRun = (agent: Agent, chatId: string, count = 1) =>
+  waitForEffect(() => Effect.sync(() => agent.runsOf(chatId) >= count), 15_000);
+
+const say = (agent: Agent, chatId: string, prompt = "Go") =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const before = agent.runsOf(chatId);
+    const started = yield* studio.startRun({
+      chatId,
+      clientRequestId: `say-${chatId}-${agent.inputs.length}`,
+      prompt,
+      target: makeBaseTarget(),
+    });
+    if (!started.ok) return yield* Effect.die(new Error(started.message));
+    yield* waitForRun(agent, chatId, before + 1);
+    return started.data.run.runId;
+  });
+
+const makeMain = (
+  agent: Agent,
+  place?: { readonly projectId: string; readonly codebaseId: string },
+) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const chat = yield* studio.createChat({ title: "Main", ...place });
+    if (!chat.ok) return yield* Effect.die(new Error(chat.message));
+    yield* say(agent, chat.data.chatId);
+    return chat.data.chatId;
+  });
+
+const callTool = (
+  agent: Agent,
+  chatId: string,
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+) => Effect.promise(() => agent.inputOf(chatId)!.zekeTools!.execute(tool, args));
+const Started = Schema.Struct({ threadId: Schema.String });
+const idOf = (answer: ZekeToolResponse) =>
+  Schema.decodeUnknownSync(Started)(answer.ok ? answer.data : answer).threadId;
+/** A thread the agent at work in `chatId` starts, at work once this ends. */
+const startIn = (agent: Agent, chatId: string, title: string) =>
+  Effect.gen(function* () {
+    const id = idOf(
+      yield* callTool(agent, chatId, "zeke_start_thread", { title, brief: `Do ${title}.` }),
+    );
+    yield* waitForRun(agent, id);
+    return id;
+  });
+
+const statusOf = (chatId: string) =>
+  Effect.gen(function* () {
+    return (yield* (yield* StudioStore).describeThreads(scopeA, [chatId])).get(chatId)?.status;
+  });
+const waitForStatus = (chatId: string, status: StudioThreadStatus) =>
+  waitForEffect(() => statusOf(chatId).pipe(Effect.map((now) => now === status)));
+const openIn = (chatId: string) =>
+  Effect.gen(function* () {
+    const counts = yield* (yield* StudioStore).countThreadsInside(scopeA, [chatId]);
+    return counts.get(chatId)?.open;
+  });
+const stop = (chatId: string) =>
+  Effect.gen(function* () {
+    const stopped = yield* (yield* Studio).stopThread({ chatId });
+    if (!stopped.ok) return yield* Effect.die(new Error(stopped.message));
+    return stopped.data;
+  });
+
+/** Main at work, with `outer` inside it and `inner` inside that, all at work. */
+const makeThree = (agent: Agent) =>
+  Effect.gen(function* () {
+    const main = yield* makeMain(agent);
+    const outer = yield* startIn(agent, main, "Outer");
+    const inner = yield* startIn(agent, outer, "Inner");
+    return { main, outer, inner };
+  });
+
+describe("a parent and its sub-threads", () => {
+  it.live("wakes once for reports that come together, and knows whom it still waits for", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const main = yield* makeMain(agent);
+        const [one, two, three] = [
+          yield* startIn(agent, main, "One"),
+          yield* startIn(agent, main, "Two"),
+          yield* startIn(agent, main, "Three"),
+        ];
+        agent.finish(one, "One is ready.");
+        yield* waitForStatus(one, "done");
+        // It is at work, so it hears of this after its turn.
+        yield* settle;
+        assert.strictEqual(agent.runsOf(main), 1);
+        agent.finish(two, "Two is ready.");
+        yield* waitForStatus(two, "done");
+        agent.finish(main, "I wait for the others.");
+        yield* waitForRun(agent, main, 2);
+
+        const both = agent.promptOf(main);
+        assert.include(both, "One is ready.");
+        assert.include(both, "Two is ready.");
+        assert.match(both, /kind="report" from_thread="One"[^>]* outcome="finished"/);
+        assert.include(both, 'You still wait for 1 thread: "Three" (working).');
+        agent.finish(main, "Two of three.");
+        yield* waitForStatus(main, "waiting_for_threads");
+
+        agent.finish(three, "Three is ready.");
+        yield* waitForRun(agent, main, 3);
+        assert.include(agent.promptOf(main), "Three is ready.");
+        // Its history has the others, and what is new comes after that.
+        const news = agent.promptOf(main).split("<threads_under_this_one>").at(-1);
+        assert.notInclude(news, "One is ready.");
+        assert.include(agent.promptOf(main), "You wait for no thread under this one.");
+        agent.finish(main, "All done.");
+        yield* waitForStatus(main, "done");
+        yield* settle;
+        assert.strictEqual(agent.runsOf(main), 3);
+      }),
+    );
+  });
+
+  it.live("a report climbs one level at a time, and more work is reported again", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        agent.finish(main, "Waiting.");
+        agent.finish(outer, "Waiting too.");
+        yield* waitForStatus(outer, "waiting_for_threads");
+        agent.finish(inner, "Inner is ready.");
+        yield* waitForRun(agent, outer, 2);
+        yield* settle;
+        assert.strictEqual(agent.runsOf(main), 1);
+        agent.finish(outer, "Outer is ready.");
+        yield* waitForRun(agent, main, 2);
+        assert.include(agent.promptOf(main), "Outer is ready.");
+        assert.notInclude(agent.promptOf(main), "Inner is ready.");
+
+        yield* (yield* Studio).mailbox.send(scopeA, {
+          fromChatId: main,
+          toChatId: outer,
+          kind: "message",
+          body: "Now do the footer.",
+        });
+        yield* waitForRun(agent, outer, 3);
+        assert.include(agent.promptOf(outer), "Now do the footer.");
+        assert.include(agent.promptOf(outer), "is more work for you");
+        agent.finish(main, "Waiting again.");
+        agent.finish(outer, "The footer is ready.");
+        yield* waitForRun(agent, main, 3);
+        assert.include(agent.promptOf(main), "The footer is ready.");
+      }),
+    );
+  });
+
+  it.live("hears plainly of one that failed, without the error itself", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        agent.finish(main, "Waiting.");
+        agent.fail(outer, "I got as far as the header.");
+        yield* waitForRun(agent, main, 2);
+        const prompt = agent.promptOf(main);
+        assert.include(prompt, 'outcome="failed"');
+        assert.include(prompt, "I got as far as the header.");
+        assert.include(prompt, "Do not pass over it.");
+        assert.notInclude(prompt, "Secret detail");
+        assert.strictEqual(yield* statusOf(inner), "working");
+      }),
+    );
+  });
+
+  it.live("hears that the person settled or deleted one before it was done", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const main = yield* makeMain(agent);
+        const settled = yield* startIn(agent, main, "Settled one");
+        const deleted = yield* startIn(agent, main, "Deleted one");
+        agent.finish(main, "Waiting.");
+        yield* waitForStatus(main, "waiting_for_threads");
+        assert.isTrue((yield* studio.archiveChat(settled)).ok);
+        yield* waitForRun(agent, main, 2);
+        assert.include(agent.promptOf(main), 'outcome="settled"');
+        assert.include(agent.promptOf(main), "You still wait for 1 thread");
+        agent.finish(main, "Waiting on.");
+        assert.isTrue((yield* studio.deleteChat(deleted)).ok);
+        yield* waitForRun(agent, main, 3);
+        assert.include(agent.promptOf(main), 'from_thread="Deleted one"');
+        assert.include(agent.promptOf(main), 'outcome="deleted"');
+      }),
+    );
+  });
+
+  it.live("goes on without a parent that is gone, and keeps the report of a settled one", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const { main, outer, inner } = yield* makeThree(agent);
+        assert.isTrue((yield* studio.archiveChat(outer)).ok);
+        assert.isTrue((yield* studio.deleteChat(main)).ok);
+        assert.isNull((yield* store.getChat(scopeA, outer))?.parentChatId);
+        agent.finish(inner, "Inner is ready.");
+        yield* waitForStatus(inner, "done");
+        yield* settle;
+        assert.strictEqual(agent.runsOf(outer), 1);
+        assert.isTrue((yield* studio.reopenChat(outer)).ok);
+        yield* waitForRun(agent, outer, 2);
+        assert.include(agent.promptOf(outer), "Inner is ready.");
+      }),
+    );
+  });
+
+  it.live.skipIf(gitBinary === null)(
+    "says which branch has the work, and what is not in it",
+    () => {
+      const agent = makeAgent();
+      const repo = makeGitRepo("site");
+      return withApp(
+        agent,
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const project = yield* studio.createProject({ name: "Site" });
+          if (!project.ok) return yield* Effect.die(new Error(project.message));
+          assert.isTrue((yield* studio.pickCodebaseFolder({ expectedScope: scopeA })).ok);
+          const attached = yield* studio.attachProjectCodebase({
+            projectId: project.data.projectId,
+            rootPath: repo,
+            trustConfirmed: true,
+          });
+          if (!attached.ok) return yield* Effect.die(new Error(attached.message));
+          const main = yield* makeMain(agent, {
+            projectId: project.data.projectId,
+            codebaseId: attached.data.codebaseId,
+          });
+          const child = yield* startIn(agent, main, "Footer");
+          writeFileSync(path.join(agent.inputOf(child)!.workDir, "footer.md"), "Foot\n");
+          agent.finish(main, "Waiting.");
+          agent.finish(child, "The footer is written.");
+          yield* waitForRun(agent, main, 2);
+          return assert.match(
+            agent.promptOf(main),
+            /outcome="finished" branch="feat\/footer" uncommitted_files="1"/,
+          );
+        }),
+        { pickFolder: () => Effect.succeed(repo) },
+      );
+    },
+  );
+});
+
+describe("Stop", () => {
+  it.live("ends everything inside at every level, says how many, and nothing starts again", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const { main, outer, inner } = yield* makeThree(agent);
+        assert.isTrue((yield* studio.updateSettings({ maxRunningThreads: 3 })).ok);
+        // No slot is free for this one.
+        const queued = idOf(
+          yield* callTool(agent, inner, "zeke_start_thread", { title: "Queued", brief: "Later." }),
+        );
+        yield* waitForEffect(() =>
+          store
+            .listRuns(scopeA, queued)
+            .pipe(Effect.map((runs) => runs.at(-1)?.status === "queued")),
+        );
+        assert.deepStrictEqual(yield* stop(main), { stopped: true, stoppedInside: 3 });
+        for (const chatId of [outer, inner, queued]) yield* waitForStatus(chatId, "stopped");
+        yield* waitForStatus(main, "stopped");
+        yield* settle;
+        assert.lengthOf(agent.inputs, 3);
+        assert.strictEqual(yield* openIn(main), 0);
+        assert.deepStrictEqual(yield* store.listChatsWithPendingThreadMessages(scopeA), []);
+        assert.deepStrictEqual(yield* stop(main), { stopped: false, stoppedInside: 0 });
+
+        yield* say(agent, main, "What happened?");
+        const prompt = agent.promptOf(main);
+        assert.include(prompt, 'so they send no report: "Outer".');
+        assert.include(prompt, "What happened?");
+        yield* say(agent, outer, "You go on, though.");
+        agent.finish(outer, "Outer went on.");
+        yield* waitForStatus(outer, "done");
+        agent.finish(main, "I see.");
+        yield* waitForRun(agent, main, 3);
+        assert.include(agent.promptOf(main), "Outer went on.");
+      }),
+    );
+  });
+
+  it.live("of a sub-thread tells the one above it, once, and leaves the others at work", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        const beside = yield* startIn(agent, main, "Beside");
+        agent.finish(main, "Waiting.");
+        agent.finish(outer, "Waiting too.");
+        yield* waitForStatus(outer, "waiting_for_threads");
+        // `outer` has no run of its own now, and is stopped all the same.
+        assert.deepStrictEqual(yield* stop(outer), { stopped: false, stoppedInside: 1 });
+        yield* waitForRun(agent, main, 2);
+        const prompt = agent.promptOf(main);
+        assert.match(prompt, /from_thread="Outer"[^>]* outcome="stopped"/);
+        assert.include(prompt, "Do not start that work again unless they ask you to.");
+        assert.include(prompt, 'You still wait for 1 thread: "Beside" (working).');
+        yield* waitForStatus(inner, "stopped");
+        yield* settle;
+        assert.deepStrictEqual([agent.runsOf(outer), agent.runsOf(main)], [1, 2]);
+        assert.strictEqual(yield* statusOf(beside), "working");
+      }),
+    );
+  });
+
+  it.live("says how many messages went undelivered, also in a thread that rested", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const { main, outer } = yield* makeThree(agent);
+        agent.finish(main, "Waiting.");
+        yield* waitForStatus(main, "waiting_for_threads");
+        // Saved, and nobody was told to deliver it yet.
+        yield* store.addThreadMessage(scopeA, {
+          fromChatId: outer,
+          toChatId: main,
+          kind: "message",
+          body: "Not read yet",
+        });
+        yield* stop(main);
+        const noted = yield* store.countStoppedThreadMessages(scopeA, main);
+        assert.deepStrictEqual(Object.values(noted), [1]);
+        yield* settle;
+        assert.strictEqual(agent.runsOf(main), 1);
+      }),
+    );
+  });
+
+  it.live(
+    "catches a thread started in the very moment of it",
+    () => {
+      const agent = makeAgent();
+      return withApp(
+        agent,
+        Effect.gen(function* () {
+          const main = yield* makeMain(agent);
+          for (const wait of [0, 0, 1, 2, 4, 8, 15, 25]) {
+            const before = agent.runsOf(main);
+            const starting = [0, 1, 2].map((index) =>
+              agent.inputOf(main)!.zekeTools!.execute("zeke_start_thread", {
+                title: `Late ${wait} ${index}`,
+                brief: "Work.",
+              }),
+            );
+            yield* pause(wait);
+            yield* stop(main);
+            yield* Effect.promise(() => Promise.allSettled(starting));
+            yield* waitForStatus(main, "stopped");
+            yield* pause(60);
+            yield* waitForEffect(() => openIn(main).pipe(Effect.map((open) => open === 0)));
+            yield* say(agent, main);
+            assert.strictEqual(agent.runsOf(main), before + 1);
+          }
+        }),
+      );
+    },
+    30_000,
+  );
+
+  it.live("holds while a folder is still being made, also when the app quits meanwhile", () => {
+    const agent = makeAgent();
+    const dirs = makeDirs();
+    const gate = Promise.withResolvers<void>();
+    let isHeld = false;
+    return Effect.gen(function* () {
+      const [main, child] = yield* withApp(
+        agent,
+        Effect.gen(function* () {
+          const store = yield* StudioStore;
+          const id = yield* makeMain(agent);
+          isHeld = true;
+          const started = idOf(
+            yield* callTool(agent, id, "zeke_start_thread", {
+              title: "Setting up",
+              brief: "Work.",
+            }),
+          );
+          yield* waitForEffect(() =>
+            store
+              .listRuns(scopeA, started)
+              .pipe(Effect.map((runs) => runs.at(-1)?.status === "starting")),
+          );
+          // It answers at once, though that run can't end yet.
+          assert.deepStrictEqual(yield* stop(id), { stopped: true, stoppedInside: 1 });
+          assert.strictEqual((yield* store.listRuns(scopeA, started)).at(-1)?.status, "cancelling");
+          yield* waitForStatus(id, "stopped");
+          isHeld = false;
+          gate.resolve();
+          return [id, started] as const;
+        }),
+        {
+          ...dirs,
+          wrapStore: (real) => ({
+            transitionRun: (scope, input) =>
+              real
+                .transitionRun(scope, input)
+                .pipe(
+                  Effect.tap(() =>
+                    isHeld && input.to === "starting"
+                      ? Effect.promise(() => gate.promise)
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        },
+      );
+      yield* withApp(
+        agent,
+        Effect.gen(function* () {
+          yield* settle;
+          assert.strictEqual(agent.runsOf(child), 0);
+          assert.strictEqual(yield* statusOf(child), "stopped");
+          assert.strictEqual(yield* openIn(main), 0);
+        }),
+        dirs,
+      );
+    });
+  });
+
+  it.live("an agent stops what it started, and nothing else, without a report of it", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        const other = yield* makeMain(agent);
+        const stopFrom = (chatId: string, thread: string) =>
+          callTool(agent, chatId, "zeke_stop_thread", { thread });
+        for (const [from, thread] of [
+          [main, inner],
+          [main, main],
+          [main, other],
+          [inner, outer],
+          [outer, main],
+          [main, "missing"],
+        ] as const) {
+          assert.isFalse((yield* stopFrom(from, thread)).ok);
+        }
+        assert.strictEqual(yield* openIn(main), 2);
+
+        const stopped = yield* stopFrom(main, outer);
+        assert.deepInclude(stopped.ok ? stopped.data : {}, {
+          title: "Outer",
+          stopped: true,
+          threadsStoppedInside: 1,
+        });
+        assert.isTrue((yield* stopFrom(main, outer)).ok);
+        yield* waitForStatus(inner, "stopped");
+        yield* waitForStatus(outer, "stopped");
+        agent.finish(main, "Enough.");
+        yield* waitForStatus(main, "done");
+        yield* settle;
+        assert.strictEqual(agent.runsOf(main), 1);
+      }),
+    );
+  });
+});
+
+describe("across a restart", () => {
+  it.live("a report saved as the app went is given once the person is back", () => {
+    const agent = makeAgent();
+    const dirs = makeDirs();
+    return Effect.gen(function* () {
+      const { main, outer, inner } = yield* withApp(
+        agent,
+        Effect.gen(function* () {
+          const three = yield* makeThree(agent);
+          agent.finish(three.main, "Waiting.");
+          yield* waitForStatus(three.main, "waiting_for_threads");
+          agent.finish(three.inner, "Inner is ready.");
+          yield* waitForStatus(three.inner, "done");
+          return three;
+        }),
+        dirs,
+      );
+      yield* withApp(
+        agent,
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          yield* settle;
+          // `outer` was at work, so it waits for the person, and the main thread for it.
+          assert.lengthOf(agent.inputs, 3);
+          assert.strictEqual(yield* statusOf(main), "waiting_for_threads");
+          const cutOff = (yield* store.listRuns(scopeA, outer)).at(-1);
+          assert.strictEqual(cutOff?.status, "interrupted");
+          const going = yield* studio.recoverRun({
+            chatId: outer,
+            runId: cutOff!.runId,
+            clientRequestId: "go-on",
+            mode: "continue",
+          });
+          assert.isTrue(going.ok);
+          yield* waitForRun(agent, outer, 2);
+          assert.include(agent.promptOf(outer), "Inner is ready.");
+          agent.finish(outer, "Outer is ready.");
+          yield* waitForRun(agent, main, 2);
+          assert.include(agent.promptOf(main), "Outer is ready.");
+          assert.strictEqual(yield* statusOf(inner), "done");
+        }),
+        dirs,
+      );
+    });
+  });
+});

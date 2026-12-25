@@ -18,7 +18,8 @@ import { assertIsoTimestamp } from "./studioValidation.ts";
  * from `message_chunks`, orphans unsettled approvals (preserving recorded
  * decisions), and idles `warm`/`busy` provider sessions (preserving
  * `native_session_ref`). Messages taken by a run whose agent never got them are
- * given back as when a run ends (`studioThreadMessageOps.ts`).
+ * given back as when a run ends (`studioThreadMessageOps.ts`), and sub-threads
+ * report what they had not (`studioReportOps.ts`).
  */
 
 export interface StartupReconciliationReport {
@@ -40,13 +41,14 @@ export const makeReconcileOps = (args: {
   readonly runOp: <A>(operation: string, work: () => A) => A;
   readonly readChunksText: (messageId: string) => string;
   readonly settleEndedRunsInTx: () => SettledRunMessages;
+  readonly saveAllDueReportsInTx: (at: string) => unknown;
 }) => {
   const { db, dbPath, runOp, readChunksText, settleEndedRunsInTx } = args;
 
-  // A run that was being stopped still says so, for what it asked and what it took.
+  // A run that was being stopped is stopped: nobody has to go on with it.
   const interruptRunsStmt = db.prepare(
     `UPDATE runs
-        SET status = 'interrupted',
+        SET status = CASE status WHEN 'cancelling' THEN 'cancelled' ELSE 'interrupted' END,
             finished_at = COALESCE(finished_at, ?),
             error_code = COALESCE(
               error_code,
@@ -133,6 +135,7 @@ export const makeReconcileOps = (args: {
 
           // Also for a run that ended just before the app did.
           const { returnedThreadMessages: returned, questionsForPerson } = settleEndedRunsInTx();
+          args.saveAllDueReportsInTx(now);
 
           return {
             interruptedRunIds,

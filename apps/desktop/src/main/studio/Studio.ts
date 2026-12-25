@@ -46,9 +46,9 @@ import type {
   StudioSnapshot,
   StudioStartRunRequest,
   StudioUpdateDraftRequest,
-  StudioBoardRun,
   StudioListBoardRunsRequest,
   StudioStopBoardRunsResult,
+  StudioStopThreadResult,
 } from "../../studioIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
 import { Clipboard } from "../members/Members.ts";
@@ -87,6 +87,7 @@ import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { keepThreadSearchUpToDate } from "./studioThreadSearchBackfill.ts";
 import { refuseWritesOfReaders } from "./studioReaderDocuments.ts";
 import { makeStartThread } from "./studioStartThread.ts";
+import { makeStopThreads } from "./studioStopThreads.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
@@ -240,9 +241,14 @@ export interface StudioService
   readonly startRun: (
     request: StudioStartRunRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  /** Ends one run and nothing else, such as a message still in the queue. */
   readonly cancelRun: (
     request: StudioCancelRunRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>>;
+  /** Stops a thread with everything inside it (`studioStopThreads.ts`). */
+  readonly stopThread: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<StudioStopThreadResult>>;
   readonly stopBoardRuns: (
     request: StudioListBoardRunsRequest,
   ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
@@ -292,6 +298,8 @@ export interface StudioService
 const chatDeleteKey = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
 /** An agent reading a thread waits no longer than this for GitHub. */
 const pullRequestReadTimeoutMillis = 5_000;
+/** An agent that is given a report waits no longer than this for Git. */
+const reportedFolderTimeoutMillis = 5_000;
 const studioStoppedNotice = "Studio stopped after repeated errors.";
 
 const makeStudio = Effect.gen(function* () {
@@ -515,8 +523,31 @@ const makeStudio = Effect.gen(function* () {
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
     isGitBusy,
+    folderOf: (scope, chatId) =>
+      chatWorktree.readContext(scope, chatId).pipe(
+        Effect.flatMap((ctx) =>
+          ctx?.chat.executionMode === "worktree" && ctx.chat.worktreePath !== null
+            ? chatWorktree.inspectWithContext(ctx).pipe(
+                Effect.map((found) =>
+                  found.ok && found.data.hasWorktree
+                    ? {
+                        branch: found.data.branch,
+                        uncommitted: found.data.couldNotCheck ? null : found.data.modifiedCount,
+                      }
+                    : undefined,
+                ),
+              )
+            : Effect.undefined,
+        ),
+        Effect.timeoutOrElse({
+          duration: reportedFolderTimeoutMillis,
+          orElse: () => Effect.succeed({ branch: null, uncommitted: null }),
+        }),
+      ),
     ...(config.mailboxDelays !== undefined ? { delays: config.mailboxDelays } : {}),
   });
+
+  const stopThreads = makeStopThreads({ store, dispatcher, mailbox, projection });
 
   const questions = makeStudioQuestions({
     store,
@@ -992,6 +1023,7 @@ const makeStudio = Effect.gen(function* () {
             ),
           ),
       }),
+      stopThread: stopThreads.stopThread,
     }),
   );
 
@@ -1168,6 +1200,11 @@ const makeStudio = Effect.gen(function* () {
       return yield* dispatcher.finishCancelledStartingRun(scope, step.chatId, step.runId);
     });
 
+  const stopThread: StudioService["stopThread"] = ({ chatId, expectedScope }) =>
+    withActiveScope(expectedScope, (scope) =>
+      runStoreAnswer(scope, stopThreads.stop(scope, chatId, "person")),
+    );
+
   const service: StudioService = {
     getSnapshot: scopeSyncMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -1306,6 +1343,7 @@ const makeStudio = Effect.gen(function* () {
             yield* questionFeed.changed(scope);
             // Its tree may have asked there whether to keep going, and asks elsewhere now.
             yield* talkFeed.changed(scope, []);
+            yield* mailbox.lookForAll(scope);
           }
           return updated;
         }),
@@ -1428,6 +1466,7 @@ const makeStudio = Effect.gen(function* () {
                 }
                 yield* questionFeed.changed(scope);
                 yield* mailbox.threadDeleted(scope, deleted.data.sentToIt);
+                yield* mailbox.lookForAll(scope);
                 return {
                   ok: true as const,
                   data: { deleted: true, trashedFolder, removedWorktree },
@@ -1608,6 +1647,8 @@ const makeStudio = Effect.gen(function* () {
 
     cancelRun,
 
+    stopThread,
+
     stopBoardRuns: ({ fileId, expectedScope }) =>
       Effect.gen(function* () {
         const listed = yield* fileOps.publicApi.listBoardRuns({
@@ -1615,17 +1656,16 @@ const makeStudio = Effect.gen(function* () {
           ...(expectedScope === undefined ? {} : { expectedScope }),
         });
         if (!listed.ok) return listed;
-        const stop = ({ runId }: StudioBoardRun) =>
-          cancelRun({ runId, ...(expectedScope === undefined ? {} : { expectedScope }) });
+        const guard = expectedScope === undefined ? {} : { expectedScope };
         const working = listed.data.filter(({ isActive }) => isActive);
         // Those that wait first: stopping one at work would let the next begin.
         const waiting = yield* Effect.forEach(
           working.filter(({ status }) => status === "queued"),
-          stop,
+          ({ runId }) => cancelRun({ runId, ...guard }),
         );
         const others = yield* Effect.forEach(
           working.filter(({ status }) => status !== "queued"),
-          stop,
+          ({ chatId }) => stopThread({ chatId, ...guard }),
           { concurrency: "unbounded" },
         );
         const left = [...waiting, ...others].filter(({ ok }) => !ok).length;

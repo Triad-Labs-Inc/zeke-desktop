@@ -9,6 +9,7 @@ const promptTagNames = [
   "thread_messages?",
   "from_person",
   "closed_questions",
+  "threads_under_this_one",
   "whiteboard_\\w+",
   "system-reminder",
   "function_results",

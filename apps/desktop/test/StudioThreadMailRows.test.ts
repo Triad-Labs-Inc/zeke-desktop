@@ -262,7 +262,7 @@ describe("the rows a change to the mailbox reaches", () => {
     ),
   );
 
-  it.live("deleting the thread that asked does too", () =>
+  it.live("deleting the thread that asked does too, with a report of that instead", () =>
     setUp(({ studio, thread, run, ask, finish, mail }) =>
       Effect.gen(function* () {
         yield* thread("main");
@@ -273,7 +273,7 @@ describe("the rows a change to the mailbox reaches", () => {
         yield* finish(aRun);
         assert.deepStrictEqual((yield* mail)["main"], pending);
         assert.isTrue((yield* studio.deleteChat("a")).ok);
-        assert.deepStrictEqual(yield* mail, { main: undefined });
+        assert.deepStrictEqual(yield* mail, { main: pending });
       }),
     ),
   );

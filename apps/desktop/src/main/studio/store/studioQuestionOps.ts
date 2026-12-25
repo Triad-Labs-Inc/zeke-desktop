@@ -190,13 +190,15 @@ export const makeQuestionOps = (args: {
     }
     const chatId = readTextColumn(dbPath, asker.chat_id, "corrupt_run_chat_id");
     const counts = countAskedStmt.get(chatId, runId);
-    const refusal: AskRefusal | null = isTerminalRunStatus(decodeRunStatus(dbPath, asker.status))
-      ? "run_ended"
-      : Number(counts?.in_run) >= studioQuestionLimits.perRun
-        ? "too_many_in_run"
-        : Number(counts?.open) >= studioQuestionLimits.open
-          ? "too_many_open"
-          : null;
+    const status = decodeRunStatus(dbPath, asker.status);
+    const refusal: AskRefusal | null =
+      isTerminalRunStatus(status) || status === "cancelling"
+        ? "run_ended"
+        : Number(counts?.in_run) >= studioQuestionLimits.perRun
+          ? "too_many_in_run"
+          : Number(counts?.open) >= studioQuestionLimits.open
+            ? "too_many_open"
+            : null;
     return {
       chatId,
       parentChatId: readNullableTextColumn(dbPath, asker.parent_chat_id),

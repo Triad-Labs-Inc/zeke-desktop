@@ -189,8 +189,19 @@
 - **Messages between threads are delivered at most once**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)):
   once an agent may have read one it is never sent again, even if the app can't tell that it arrived.
-  A report is saved in the transaction that ends its run, and shortened rather than refused, so it
-  can never keep a run from ending.
+  A report is shortened rather than refused, so it can never keep a run from ending.
+- **One rule says when a thread's work is over**
+  ([studioThreadProgress.ts](../../packages/shared/src/studioThreadProgress.ts)), for the store's
+  counts, the window's rows, "done" and reports alike: never work it out from a run's status
+  elsewhere. An interrupted thread, also one its account's limit cut off, is not over.
+- **Nobody decides to send a report**
+  ([studioReportOps.ts](../../apps/desktop/src/main/studio/store/studioReportOps.ts)): whatever may
+  end a thread's work saves the ones that are due in its own transaction, and a run is reported once.
+  So a new way to end or remove work must look for due reports too, or a parent waits forever.
+- **Stop closes a whole tree in one transaction before it ends any run**
+  ([studioStopOps.ts](../../apps/desktop/src/main/studio/store/studioStopOps.ts)). From then on its
+  runs can end only as stopped, start no thread and send nothing, so nothing slips past while they
+  end. A new kind of waiting must be closed there as well.
 - **A question with no receiving thread is for the person**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)),
   and no agent can answer it. An open question never waits on a thread that will not answer: it

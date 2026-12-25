@@ -45,6 +45,7 @@ import {
 } from "./studioValidation.ts";
 import { isStudioTitleSource, topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { assertExecutionTarget } from "./studioCodebaseOps.ts";
+import type { DueReportsScope } from "./studioReportOps.ts";
 
 /**
  * Chat CRUD, atomic chat deletion (detaching scope-owned library files), and
@@ -124,6 +125,8 @@ export const makeChatOps = (args: {
   readonly keepTalksOfDeletedInTx: (chatId: string) => ReadonlyArray<StudioThreadMessage>;
   readonly handQuestionsToPersonInTx: (askedChatId: string, fromChatId: string | null) => unknown;
   readonly settleQuestionsOfDeletedInTx: (chatId: string) => ReadonlyArray<StudioThreadMessage>;
+  readonly reportDeletedInTx: (chatId: string) => unknown;
+  readonly saveDueReportsInTx: (scope: DueReportsScope) => unknown;
 }) => {
   const { db, dbPath, runOp, streamingMessageLengths, getCodebase } = args;
 
@@ -433,6 +436,7 @@ export const makeChatOps = (args: {
             if (input.status === "archived") {
               // A settled thread reads nothing until it is reopened.
               args.handQuestionsToPersonInTx(input.chatId, null);
+              args.saveDueReportsInTx({ treeOf: input.chatId });
             }
             return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_update"));
           });
@@ -574,6 +578,8 @@ export const makeChatOps = (args: {
             detachLibraryFilesStmt.run(chatId);
             detachVersionRunsStmt.run(chatId);
 
+            const parentChatId = getChatSync(chatId)?.parentChatId ?? null;
+            args.reportDeletedInTx(chatId);
             const keepTreeCount = args.keepTreeCountInTx(chatId);
             const sentToIt = args.keepTalksOfDeletedInTx(chatId);
             const movedChats = args.promoteChildrenInTx(chatId);
@@ -590,6 +596,7 @@ export const makeChatOps = (args: {
             deleteChatMessagesStmt.run(chatId);
             deleteChatStmt.run(chatId);
             keepTreeCount();
+            if (parentChatId !== null) args.saveDueReportsInTx({ treeOf: parentChatId });
             return { movedChats, questionsForPerson, sentToIt };
           });
           streamingMessageLengths?.clear();

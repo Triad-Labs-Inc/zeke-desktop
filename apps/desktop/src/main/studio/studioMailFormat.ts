@@ -4,7 +4,15 @@ import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { readStudioAskedFor } from "@zeke/shared/studioThreadTalks";
 import type { ClaimThreadMessagesLimit } from "./store/StudioStore.ts";
 import { cleanAgentText } from "./studioAgentText.ts";
-import { quoteSlashCommands, sanitizeInlineLabel } from "./studioHandoffFormat.ts";
+import { quoteSlashCommands } from "./studioHandoffFormat.ts";
+import {
+  moreWorkRule,
+  reportAttributes,
+  type ReportedFolder,
+  reportReadOn,
+  reportRules,
+  threadLabel,
+} from "./studioReportFormat.ts";
 
 /**
  * What an agent is told about the messages its run took from other threads.
@@ -66,10 +74,6 @@ export const fitsInMail = (body: string): boolean =>
 const cut = (text: string, max: number, note: (left: number) => string): string =>
   text.length <= max ? text : `${text.slice(0, max).trimEnd()}\n${note(text.length - max)}`;
 
-/** A thread's title inside an attribute. */
-const labelAttribute = (label: string): string =>
-  sanitizeInlineLabel(label, 120).replaceAll('"', "'").replaceAll("<", "(").replaceAll(">", ")");
-
 const attributes = (values: Readonly<Record<string, string | null>>): string =>
   Object.entries(values)
     .flatMap(([name, value]) => (value === null ? [] : [` ${name}="${value}"`]))
@@ -81,6 +85,8 @@ export interface StudioMailItem {
   readonly question?: string | undefined;
   /** It came from a thread that may do less than the run that reads it. */
   readonly isFromBelow?: boolean;
+  /** For a report: the folder of the thread it is from, when it has one of its own. */
+  readonly folder?: ReportedFolder | undefined;
 }
 
 /** The person's answer as the agent asked for it: by its questions' own ids, or that they skipped it. */
@@ -99,7 +105,7 @@ const isAskedFromBelow = ({ message, isFromBelow }: StudioMailItem): boolean =>
   isFromBelow === true && message.kind === "question";
 
 const formatItem = (item: StudioMailItem): string => {
-  const { message, question } = item;
+  const { message, question, folder } = item;
   const fromPerson = isThreadMessageFromPerson(message);
   const tag = fromPerson ? "from_person" : "thread_message";
   const body = cut(
@@ -112,11 +118,12 @@ const formatItem = (item: StudioMailItem): string => {
     `<${tag}${attributes({
       id: message.id,
       kind: kindWords[message.kind],
-      from_thread: fromPerson ? null : labelAttribute(message.fromLabel),
+      from_thread: fromPerson ? null : threadLabel(message.fromLabel),
       from_thread_id: message.fromChatId,
       in_reply_to: message.inReplyTo,
       from_less_access: isAskedFromBelow(item) ? "true" : null,
       sent: message.createdAt,
+      ...(message.kind === "report" ? reportAttributes(message, folder) : {}),
     })}>`,
     ...(askedFor === null
       ? []
@@ -139,6 +146,7 @@ const formatItem = (item: StudioMailItem): string => {
           "The answer:",
         ]),
     body,
+    ...(message.kind === "report" ? reportReadOn(message) : []),
     `</${tag}>`,
   ].join("\n");
 };
@@ -153,6 +161,10 @@ export interface StudioMailPromptInput {
   readonly request: string | null;
   /** What this thread asked before and should not wait for (`listLostQuestions`). */
   readonly closedQuestions?: ReadonlyArray<StudioThreadMessage>;
+  /** The thread above this one, whose messages are more work; `null` for a main thread. */
+  readonly parentChatId?: string | null;
+  /** How the threads under this one are doing (`formatSubThreads`). */
+  readonly subThreads?: string | null;
   /** The person's last word in this thread was Stop (`isLastWordStop`). */
   readonly isStopped?: boolean;
 }
@@ -220,13 +232,17 @@ const formatClosedQuestions = (questions: ReadonlyArray<StudioThreadMessage>): s
  * that is closed now, with the person's own words last.
  */
 export const formatMailPrompt = (input: StudioMailPromptInput): string => {
-  const { closedQuestions = [], ...rest } = input;
-  if (closedQuestions.length === 0) {
+  const { closedQuestions = [], subThreads = null, ...rest } = input;
+  const hasMail = rest.items.length + (rest.givenBefore?.length ?? 0) > 0;
+  const notes = [
+    ...(closedQuestions.length === 0 ? [] : [formatClosedQuestions(closedQuestions)]),
+    ...(subThreads === null ? [] : [subThreads]),
+  ];
+  if (hasMail && notes.length === 0) {
     return formatMessages(rest);
   }
-  const hasMail = rest.items.length + (rest.givenBefore?.length ?? 0) > 0;
   return [
-    formatClosedQuestions(closedQuestions),
+    ...notes,
     "",
     ...(hasMail
       ? [formatMessages(rest)]
@@ -234,18 +250,26 @@ export const formatMailPrompt = (input: StudioMailPromptInput): string => {
   ].join("\n");
 };
 
-const formatMessages = (input: Omit<StudioMailPromptInput, "closedQuestions">): string => {
+const formatMessages = (
+  input: Omit<StudioMailPromptInput, "closedQuestions" | "subThreads">,
+): string => {
   const { shown: givenBefore, leftOut } = withinReminder(input.givenBefore ?? []);
   const all = [...givenBefore, ...input.items];
   const fromPerson = all.filter(({ message }) => isThreadMessageFromPerson(message)).length;
   const leftWaiting = input.leftWaiting ?? 0;
   const hasBrief = all.some(({ message }) => message.kind === "brief");
+  const isFromAbove = ({ message }: StudioMailItem): boolean =>
+    message.kind === "message" &&
+    message.fromChatId !== null &&
+    message.fromChatId === input.parentChatId;
   return [
     "<thread_messages>",
     "Zeke Studio delivered these messages to this thread, oldest first.",
     ...(fromPerson < all.length ? [agentRules] : []),
     ...(hasBrief ? [briefRules] : []),
     ...(fromPerson > 0 ? [personRules] : []),
+    ...reportRules(all.flatMap(({ message }) => (message.kind === "report" ? [message] : []))),
+    ...(all.some(isFromAbove) ? [moreWorkRule] : []),
     ...(givenBefore.length === 0
       ? []
       : [
@@ -289,7 +313,7 @@ const formatMessages = (input: Omit<StudioMailPromptInput, "closedQuestions">): 
 export const mailHistorySpeaker = (message: StudioThreadMessage): string =>
   isThreadMessageFromPerson(message)
     ? `User (${kindWords[message.kind]})`
-    : `Another agent, not the user (${kindWords[message.kind]} from thread "${labelAttribute(message.fromLabel)}")`;
+    : `Another agent, not the user (${kindWords[message.kind]} from thread "${threadLabel(message.fromLabel)}")`;
 
 /** An agent's words there: quoted line by line, so none can pass for the next speaker. */
 const quoteAgentText = (text: string): string =>

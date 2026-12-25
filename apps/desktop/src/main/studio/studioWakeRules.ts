@@ -8,6 +8,10 @@ import {
   type StudioThreadMessage,
 } from "@zeke/shared";
 import { isThreadMessageFromPerson, studioUserStopErrorCode } from "@zeke/shared/studioState";
+export {
+  joinedByMessageErrorCode,
+  nothingToDeliverErrorCode,
+} from "@zeke/shared/studioThreadProgress";
 
 /**
  * When a thread may be woken for messages from other threads, on what, and
@@ -29,9 +33,6 @@ export const hadAgent = (run: Pick<StudioRun, "startedAt">): boolean => run.star
 export const maxFailedWakes = 3;
 
 export const messagesWaitingErrorCode = "thread_messages_waiting";
-/** A queued wake the person's own message made needless: that run takes the messages. */
-export const joinedByMessageErrorCode = "joined_by_message";
-export const nothingToDeliverErrorCode = "nothing_to_deliver";
 export const scopeClosedErrorCode = "scope_closed";
 export const deleteFailedErrorCode = "delete_failed";
 

@@ -58,6 +58,7 @@ const agentIn = (
     sendMessage: noQuestionTools.askUser,
     isScopeOpen: () => true,
     startThread: () => Effect.die(new Error("unused")),
+    stopThread: () => Effect.die(new Error("unused")),
     ...extra,
   });
   const caller: ZekeToolCaller = {

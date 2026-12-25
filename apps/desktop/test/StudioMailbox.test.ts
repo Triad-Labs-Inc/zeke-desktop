@@ -1390,7 +1390,6 @@ describe("StudioMailbox", () => {
         const deleted = yield* studio.deleteChat(parent);
         assert.isTrue(deleted.ok);
         yield* settle;
-        assert.lengthOf(agent.inputs, 0);
         assert.deepStrictEqual(yield* runsOf(parent), []);
 
         const moved = harness.changed.flatMap(({ stream, patches }) =>
@@ -1404,9 +1403,10 @@ describe("StudioMailbox", () => {
         assert.deepInclude(moved, [false, child.chatId, null]);
         assert.deepInclude(moved, [true, inner.chatId, child.chatId]);
 
-        // A brief saved with its thread wakes it once Main hears of it.
+        // A brief wakes its thread whatever became of the one it is from, and only once.
         yield* studio.mailbox.saved(scopeA, [brief]);
         yield* waitForPrompts(agent, 1);
+        assert.lengthOf(agent.inputs, 1);
         assert.include(agent.prompts()[0], "Look into it");
         assert.include(agent.prompts()[0], 'kind="brief" from_thread="Parent"');
       }),

@@ -1,0 +1,545 @@
+import { assert, describe, it } from "@effect/vitest";
+import type { StudioRunStatus, StudioTerminalRunStatus } from "@zeke/shared";
+import { readStudioReport, studioReportAnswerMaxLength } from "@zeke/shared/studioThreadProgress";
+import { Effect } from "effect";
+import {
+  type FinishRunInput,
+  StudioInvalidInputError,
+  StudioInvalidTransitionError,
+  type StudioStoreService,
+} from "../src/main/studio/store/StudioStore.ts";
+import {
+  createTempRootTracker,
+  defaultTarget,
+  scopeA,
+  startTestRun,
+  withStudioStore,
+} from "./studioStoreTestHelpers.ts";
+
+const makeTempRoot = createTempRootTracker();
+
+/** main > a > a1 > a1x, each with a target to run on. */
+const chain = ["a", "a1", "a1x"] as const;
+const makeChain = (store: StudioStoreService) =>
+  Effect.gen(function* () {
+    yield* store.createChat(scopeA, { chatId: "main", title: "Main", lastTarget: defaultTarget });
+    let parentChatId = "main";
+    for (const chatId of chain) {
+      yield* store.createChildChat(scopeA, {
+        parentChatId,
+        chatId,
+        title: chatId,
+        lastTarget: defaultTarget,
+      });
+      parentChatId = chatId;
+    }
+  });
+
+/** Starts a run that takes what waits for its thread, as a wake does. */
+const start = (
+  store: StudioStoreService,
+  chatId: string,
+  runId: string,
+  to: "queued" | "starting" | "running" | "waiting_approval" = "running",
+) =>
+  Effect.gen(function* () {
+    yield* startTestRun(store, scopeA, chatId, `req-${runId}`, "", {
+      runId,
+      origin: "delegation",
+    });
+    yield* store.claimThreadMessages(scopeA, runId);
+    if (to === "queued") return;
+    yield* store.transitionRun(scopeA, { runId, to: "starting" });
+    if (to === "starting") return;
+    yield* store.transitionRun(scopeA, { runId, to: "running" });
+    if (to !== "running") yield* store.transitionRun(scopeA, { runId, to });
+  });
+
+const end = (
+  store: StudioStoreService,
+  runId: string,
+  status: StudioTerminalRunStatus = "completed",
+  extra?: Partial<FinishRunInput>,
+) =>
+  store
+    .finishRun(scopeA, {
+      runId,
+      status,
+      ...(status === "completed" ? { assistantContent: `Answer of ${runId}` } : {}),
+      ...extra,
+    })
+    .pipe(Effect.map(({ reports }) => reports));
+
+const reportsTo = (store: StudioStoreService, chatId: string) =>
+  store
+    .listThreadMessages(scopeA, chatId)
+    .pipe(
+      Effect.map((messages) =>
+        messages
+          .filter(({ kind, toChatId }) => kind === "report" && toChatId === chatId)
+          .map((report) => [
+            report.fromLabel,
+            readStudioReport(report).outcome,
+            report.body,
+            report.state,
+          ]),
+      ),
+    );
+
+/** Lets every sub-thread with something to read do so, until none has. */
+const drain = (store: StudioStoreService) =>
+  Effect.gen(function* () {
+    for (let turn = 0; ; turn += 1) {
+      const waiting = (yield* store.listChatsWithPendingThreadMessages(scopeA)).find(
+        (chatId) => chatId !== "main",
+      );
+      if (waiting === undefined) return;
+      assert.isBelow(turn, 20, "Threads keep waking each other");
+      const runId = `drain-${waiting}-${turn}`;
+      yield* start(store, waiting, runId);
+      yield* end(store, runId);
+    }
+  });
+
+const sendWork = (store: StudioStoreService, chatId: string) =>
+  store.addThreadMessage(scopeA, {
+    fromChatId: null,
+    toChatId: chatId,
+    kind: "message",
+    body: "Work",
+  });
+
+const openInside = (store: StudioStoreService, chatId: string) =>
+  store.countThreadsInside(scopeA, [chatId]).pipe(Effect.map((counts) => counts.get(chatId)?.open));
+
+const isStatusOf = (store: StudioStoreService, runId: string, status: StudioRunStatus) =>
+  store.getRun(scopeA, runId).pipe(
+    Effect.map((run) => {
+      assert.strictEqual(run?.status, status, runId);
+    }),
+  );
+
+/** What must hold once everything inside `a`, and itself, was stopped. */
+const checkStopped = (store: StudioStoreService, by: "person" | "thread") =>
+  Effect.gen(function* () {
+    for (const { runId, status } of yield* store.listActiveRuns(scopeA)) {
+      assert.strictEqual(status, "cancelling");
+      yield* end(store, runId, "cancelled");
+    }
+    assert.strictEqual(yield* openInside(store, "main"), 0);
+    assert.deepStrictEqual(yield* store.listOpenQuestionsForPerson(scopeA), []);
+    // Nothing inside has anything to wake for, and only the thread above is told.
+    assert.deepStrictEqual(
+      yield* store.listChatsWithPendingThreadMessages(scopeA),
+      by === "person" ? ["main"] : [],
+    );
+    assert.deepStrictEqual(
+      (yield* reportsTo(store, "main")).map(([from, outcome, , state]) => [from, outcome, state]),
+      [["a", "stopped", by === "person" ? "pending" : "cancelled"]],
+    );
+    for (const chatId of chain) {
+      const status = (yield* store.describeThreads(scopeA, [chatId])).get(chatId)?.status;
+      assert.strictEqual(status, "stopped", chatId);
+    }
+  });
+
+describe("a sub-thread reports to the one directly above it", () => {
+  const orders: ReadonlyArray<ReadonlyArray<string>> = [
+    ["a", "a1", "a1x"],
+    ["a", "a1x", "a1"],
+    ["a1", "a", "a1x"],
+    ["a1", "a1x", "a"],
+    ["a1x", "a", "a1"],
+    ["a1x", "a1", "a"],
+  ];
+  it.effect.each(orders.map((order) => [order.join(", "), order] as const))(
+    "once all inside it is done, three levels deep: %s",
+    ([, order]) =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          for (const chatId of order) yield* start(store, chatId, `first-${chatId}`);
+          for (const chatId of order) {
+            yield* end(store, `first-${chatId}`);
+            assert.deepStrictEqual(yield* reportsTo(store, "main"), []);
+          }
+          yield* drain(store);
+          assert.strictEqual(yield* openInside(store, "main"), 0);
+          for (const [above, inside] of [
+            ["main", "a"],
+            ["a", "a1"],
+            ["a1", "a1x"],
+          ] as const) {
+            const reports = yield* reportsTo(store, above);
+            assert.lengthOf(reports, 1, above);
+            assert.deepStrictEqual(reports[0]?.slice(0, 2), [inside, "finished"]);
+          }
+          assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "a1"), []);
+        }),
+      ),
+  );
+
+  it.effect("in the transaction that ends its run, or not at all", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "run");
+        // The assistant message's id is taken, so the end cannot be saved.
+        const taken = yield* store.appendUserMessage(scopeA, { chatId: "a", content: "x" });
+        yield* end(store, "run", "completed", { assistantMessageId: taken.messageId }).pipe(
+          Effect.flip,
+        );
+        yield* isStatusOf(store, "run", "running");
+        assert.deepStrictEqual(yield* reportsTo(store, "main"), []);
+
+        const [report] = yield* end(store, "run");
+        assert.deepInclude(report, {
+          fromChatId: "a",
+          fromRunId: "run",
+          toChatId: "main",
+          kind: "report",
+          state: "pending",
+          body: "Answer of run",
+          payload: { outcome: "finished", branch: null, more: null },
+        });
+      }),
+    ),
+  );
+
+  it.effect("not while it waits for an answer, and once it had that", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "asks");
+        const asked = yield* store.askQuestion(scopeA, {
+          id: "q",
+          fromRunId: "asks",
+          onlyPerson: true,
+          body: "Which one?",
+        });
+        assert.strictEqual(asked.kind, "asked");
+        assert.deepStrictEqual(yield* end(store, "asks"), []);
+        yield* store.answerQuestionAsPerson(scopeA, { questionId: "q", body: "This one" });
+        assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "a"), []);
+        yield* start(store, "a", "goes-on");
+        assert.lengthOf(yield* end(store, "goes-on"), 1);
+      }),
+    ),
+  );
+
+  it.effect("again after more work, also when that failed first, and never for the same", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        for (const [runId, status, code] of [
+          ["breaks", "failed", "agent_failed"],
+          ["retried", "completed", null],
+          ["paused", "interrupted", "provider_limit"],
+          ["more", "completed", null],
+        ] as const) {
+          yield* start(store, "a", runId);
+          yield* end(store, runId, status, { errorCode: code });
+          assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "a"), []);
+        }
+        // A wake that found nothing to read, and a message taken back, are no work.
+        yield* startTestRun(store, scopeA, "a", "req-spent", "", {
+          runId: "spent",
+          origin: "delegation",
+        });
+        yield* end(store, "spent", "cancelled", { errorCode: "nothing_to_deliver" });
+        yield* startTestRun(store, scopeA, "a", "req-back", "Never mind", { runId: "back" });
+        yield* end(store, "back", "cancelled", { errorCode: "user_stop" });
+        assert.deepStrictEqual(yield* reportsTo(store, "main"), [
+          ["a", "failed", "This thread ended without writing a report.", "pending"],
+          ["a", "finished", "Answer of retried", "pending"],
+          ["a", "finished", "Answer of more", "pending"],
+        ]);
+        assert.strictEqual((yield* store.describeThreads(scopeA, ["a"])).get("a")?.status, "done");
+      }),
+    ),
+  );
+
+  it.effect("with its last words, and where the rest of a long answer is", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "long");
+        const before = "Let me look 🙂. ";
+        const answer = "Ab🙂 ".repeat(3_000);
+        yield* store.appendRunEvent(scopeA, {
+          runId: "long",
+          kind: "activity",
+          payload: { contentOffset: before.length },
+        });
+        const [report] = yield* end(store, "long", "completed", {
+          assistantContent: before + answer,
+        });
+        assert.isAtMost(report!.body.length, studioReportAnswerMaxLength);
+        assert.isTrue(report!.body.startsWith("Ab🙂"));
+        const { more } = readStudioReport(report!);
+        const [rest] = yield* store.readThreadMessages(scopeA, "a", {
+          limit: 1,
+          maxCharacters: 50_000,
+          ...more!,
+        });
+        assert.strictEqual(report!.body + rest!.text, answer);
+      }),
+    ),
+  );
+});
+
+describe("work that ends without a run of its own ending", () => {
+  it.effect("a thread the person puts away reports that, whatever it was at", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        const settle = (chatId: string) => store.updateChat(scopeA, { chatId, status: "archived" });
+        yield* start(store, "a1", "cut-off");
+        yield* end(store, "cut-off", "interrupted", { errorCode: "app_restarted" });
+        yield* settle("a1");
+        yield* settle("a1");
+        assert.deepStrictEqual(yield* reportsTo(store, "a"), [
+          ["a1", "settled", "This thread ended without writing a report.", "pending"],
+        ]);
+
+        // `a` waits for `a1x`, which goes on inside a settled thread.
+        yield* start(store, "a1x", "goes-on");
+        yield* start(store, "a", "reads");
+        assert.deepStrictEqual(yield* end(store, "reads"), []);
+        const reports = yield* end(store, "goes-on");
+        // `a1` reads nothing any more, so `a` is done with this.
+        assert.deepStrictEqual(
+          reports.map(({ fromChatId, toChatId }) => [fromChatId, toChatId]),
+          [
+            ["a1x", "a1"],
+            ["a", "main"],
+          ],
+        );
+        yield* store.reopenChat(scopeA, "a1");
+        assert.deepStrictEqual(yield* store.listChatsWithPendingThreadMessages(scopeA), [
+          "a1",
+          "main",
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("one put away with more work still unread reports again, once", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "first");
+        yield* end(store, "first");
+        yield* store.addThreadMessage(scopeA, {
+          fromChatId: "main",
+          toChatId: "a",
+          kind: "message",
+          body: "Now this",
+        });
+        for (let time = 0; time < 2; time += 1) {
+          yield* store.updateChat(scopeA, { chatId: "a", status: "archived" });
+        }
+        const outcomes = (yield* reportsTo(store, "main")).map(([, outcome]) => outcome);
+        assert.deepStrictEqual(outcomes, ["finished", "settled"]);
+      }),
+    ),
+  );
+
+  it.effect("a deleted thread is told of, and one that waited only for it is done", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a1", "at-work");
+        yield* start(store, "a", "waits");
+        yield* end(store, "waits");
+        yield* store.deleteChat(scopeA, "a1");
+        assert.deepStrictEqual(
+          (yield* reportsTo(store, "a")).map((report) => report.slice(0, 2)),
+          [["a1", "deleted"]],
+        );
+        assert.deepStrictEqual(yield* reportsTo(store, "main"), []);
+        yield* drain(store);
+        assert.lengthOf(yield* reportsTo(store, "main"), 1);
+
+        // One that had reported leaves nobody waiting.
+        yield* store.deleteChat(scopeA, "a");
+        assert.lengthOf(yield* reportsTo(store, "main"), 1);
+      }),
+    ),
+  );
+
+  it.effect("a restart reports what the app had no time to, once", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          for (const chatId of chain) yield* start(store, chatId, `run-${chatId}`);
+          yield* end(store, "run-a");
+          yield* store.transitionRun(scopeA, { runId: "run-a1", to: "cancelling" });
+        }),
+      );
+      for (let opened = 0; opened < 2; opened += 1) {
+        yield* withStudioStore(root, (store) =>
+          Effect.gen(function* () {
+            yield* store.openScope(scopeA);
+            yield* isStatusOf(store, "run-a1", "cancelled");
+            yield* isStatusOf(store, "run-a1x", "interrupted");
+            assert.deepStrictEqual(
+              (yield* reportsTo(store, "a")).map((report) => report.slice(0, 2)),
+              [["a1", "stopped"]],
+            );
+            // `a1x` waits for the person, so nothing else is over.
+            assert.deepStrictEqual(yield* reportsTo(store, "a1"), []);
+            assert.deepStrictEqual(yield* reportsTo(store, "main"), []);
+          }),
+        );
+      }
+    }),
+  );
+});
+
+describe("stopping a thread with everything inside it", () => {
+  type Setup = (store: StudioStoreService, chatId: string) => Effect.Effect<unknown, unknown>;
+  const setups: Readonly<Record<string, Setup>> = {
+    "a message it has not read": sendWork,
+    "a run in the queue": (store, chatId) =>
+      sendWork(store, chatId).pipe(Effect.andThen(start(store, chatId, `run-${chatId}`, "queued"))),
+    "a run getting ready": (store, chatId) => start(store, chatId, `run-${chatId}`, "starting"),
+    "a run at work": (store, chatId) => start(store, chatId, `run-${chatId}`),
+    "an approval": (store, chatId) => start(store, chatId, `run-${chatId}`, "waiting_approval"),
+    "an interruption": (store, chatId) =>
+      start(store, chatId, `run-${chatId}`).pipe(
+        Effect.andThen(end(store, `run-${chatId}`, "interrupted", { errorCode: "provider_limit" })),
+      ),
+    "a question": (store, chatId) =>
+      Effect.gen(function* () {
+        const runId = `run-${chatId}`;
+        yield* start(store, chatId, runId);
+        yield* store.askQuestion(scopeA, {
+          id: runId,
+          fromRunId: runId,
+          onlyPerson: true,
+          body: "?",
+        });
+        yield* end(store, runId);
+      }),
+  };
+  const matrix = Object.keys(setups).flatMap((name) =>
+    (["person", "thread"] as const).flatMap((by) =>
+      ([false, true] as const).map((restarts) => ({ name, by, restarts })),
+    ),
+  );
+
+  it.effect.each(matrix)(
+    "$name at every level, by the $by, with a restart before the runs end: $restarts",
+    ({ name, by, restarts }) =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const setUp = setups[name]!;
+        yield* withStudioStore(root, (store) =>
+          Effect.gen(function* () {
+            yield* makeChain(store);
+            // `a` ended its turn to wait for the others.
+            yield* start(store, "a", "waits");
+            yield* setUp(store, "a1");
+            yield* setUp(store, "a1x");
+            yield* end(store, "waits");
+            const stopped = yield* store.stopThreads(scopeA, { chatId: "a", by });
+            assert.isFalse(stopped.wasOpen);
+            assert.strictEqual(stopped.openInside, 2);
+            if (!restarts) yield* checkStopped(store, by);
+          }),
+        );
+        if (restarts) {
+          yield* withStudioStore(root, (store) =>
+            store.openScope(scopeA).pipe(Effect.andThen(checkStopped(store, by))),
+          );
+        }
+      }),
+  );
+
+  it.effect("again changes nothing, and nor does stopping one that is done", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        for (const chatId of chain) yield* start(store, chatId, `run-${chatId}`);
+        const first = yield* store.stopThreads(scopeA, { chatId: "main", by: "person" });
+        assert.deepStrictEqual([first.wasOpen, first.openInside], [false, 3]);
+        for (const { runId } of first.runs) yield* end(store, runId, "cancelled");
+        const again = yield* store.stopThreads(scopeA, { chatId: "main", by: "person" });
+        assert.deepStrictEqual(again, {
+          wasOpen: false,
+          openInside: 0,
+          runs: [],
+          recorded: [],
+          messages: [],
+          reports: [],
+        });
+        // The main thread went with them, so it is told when it next has a turn.
+        assert.deepStrictEqual(yield* store.listChatsWithPendingThreadMessages(scopeA), []);
+        for (const [runId, expected] of [
+          ["next", ["a"]],
+          ["after", []],
+        ] as const) {
+          yield* startTestRun(store, scopeA, "main", `req-${runId}`, "Go on", { runId });
+          const stoppedWith = yield* store.listStoppedWith(scopeA, runId);
+          assert.deepStrictEqual(
+            stoppedWith.map(({ fromLabel }) => fromLabel),
+            [...expected],
+          );
+          yield* store.transitionRun(scopeA, { runId, to: "running" });
+          yield* end(store, runId);
+        }
+      }),
+    ),
+  );
+
+  it.effect("keeps what the person queued behind the task in the thread itself", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        for (const chatId of ["a", "a1"]) {
+          yield* start(store, chatId, `run-${chatId}`);
+          yield* startTestRun(store, scopeA, chatId, `req-mine-${chatId}`, "Then this", {
+            runId: `mine-${chatId}`,
+          });
+        }
+        const { runs } = yield* store.stopThreads(scopeA, { chatId: "a", by: "person" });
+        assert.sameMembers(
+          runs.map(({ runId }) => runId),
+          ["run-a", "run-a1", "mine-a1"],
+        );
+        for (const { runId } of runs) yield* end(store, runId, "cancelled");
+        assert.deepStrictEqual(yield* reportsTo(store, "main"), []);
+        yield* store.transitionRun(scopeA, { runId: "mine-a", to: "running" });
+        assert.lengthOf(yield* end(store, "mine-a"), 1);
+      }),
+    ),
+  );
+
+  it.effect("lets a run that is being stopped start and send nothing more", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "run-a");
+        yield* store.stopThreads(scopeA, { chatId: "a", by: "person" });
+        const started = yield* store
+          .createChildChat(scopeA, { parentChatId: "a", chatId: "late", spawnedByRunId: "run-a" })
+          .pipe(Effect.flip);
+        assert.instanceOf(started, StudioInvalidInputError);
+        assert.isUndefined(yield* store.getChat(scopeA, "late"));
+        const sent = yield* store
+          .addThreadMessage(scopeA, {
+            fromChatId: "a",
+            fromRunId: "run-a",
+            toChatId: "a1",
+            kind: "message",
+            body: "Go on without me",
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(sent, StudioInvalidTransitionError);
+      }),
+    ),
+  );
+});

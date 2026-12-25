@@ -17,7 +17,12 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import { hasGuidedInstall, hasGuidedSignIn } from "../../studio/providerSetup.ts";
-import type { StudioAnswer, StudioDeleteChatOptions, StudioZekeApi } from "../../studioIpc.ts";
+import type {
+  StudioAnswer,
+  StudioDeleteChatOptions,
+  StudioStopThreadResult,
+  StudioZekeApi,
+} from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
@@ -1304,6 +1309,18 @@ export const createStudioStore = (
           fallbackError: "Could not stop this task.",
           run: (api, scope) => api.cancelStudioRun({ runId, expectedScope: scope }),
         });
+      },
+
+      stopThread: async (chatId) => {
+        let result: StudioStopThreadResult | null = null;
+        await runScopedAction({
+          fallbackError: "Could not stop this thread.",
+          run: (api, scope) => api.stopStudioThread({ chatId, expectedScope: scope }),
+          onSuccess: (stopped) => {
+            result = stopped;
+          },
+        });
+        return result;
       },
 
       decideApproval: async (runId, approvalId, decision) => {

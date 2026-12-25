@@ -17,6 +17,7 @@ import {
   zekePassQuestionTool,
   zekeQuestionGuideTool,
   zekeStartThreadTool,
+  zekeStopThreadTool,
   type ZekeToolFailureCode,
   type ZekeToolName,
   type ZekeToolResponse,
@@ -29,6 +30,7 @@ import type { SendMessageArgs } from "./studioSendMessage.ts";
 import type { StudioQuestions } from "./studioQuestions.ts";
 import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioThreadReading.ts";
 import type { StartThreadArgs } from "./studioStartThread.ts";
+import type { StopThreadArgs } from "./studioStopThreads.ts";
 
 /**
  * Main's answers to the Zeke tools (`zekeTools` in `@zeke/shared`).
@@ -57,6 +59,7 @@ export interface StudioZekeToolsDeps extends StudioThreadReadingDeps {
   readonly sendMessage: ZekeToolHandler<SendMessageArgs>;
   readonly isScopeOpen: (scope: StudioScope) => boolean;
   readonly startThread: ZekeToolHandler<StartThreadArgs>;
+  readonly stopThread: ZekeToolHandler<StopThreadArgs>;
 }
 
 /** What a handler knows of the call it answers. */
@@ -189,6 +192,7 @@ export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHand
     zeke_pass_question_to_person: answerWith(zekePassQuestionTool, deps.questions.passQuestion),
     zeke_send_message: answerWith(zekeSendMessageTool, deps.sendMessage),
     zeke_start_thread: answerWith(zekeStartThreadTool, deps.startThread),
+    zeke_stop_thread: answerWith(zekeStopThreadTool, deps.stopThread),
   };
   return dispatchZekeTools(handlers, deps.isScopeOpen);
 };

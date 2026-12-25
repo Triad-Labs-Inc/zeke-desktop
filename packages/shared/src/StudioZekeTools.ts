@@ -269,7 +269,7 @@ const text = (maxLength: number, description: string) =>
 export const zekeStartThreadTool = defineZekeTool({
   name: "zeke_start_thread",
   description:
-    "Start a sub-thread: another agent that works by itself in a thread inside this one. Do the work yourself. Start a sub-thread only if your task asks for one, or to get an independent check of something you built. It returns at once with the new thread's ID and link; go on, or end your turn, and its final answer comes to this thread as a report. The sub-thread is told only your brief, nothing of this conversation. In a Git repository it gets its own copy and branch, starting from your last commit, so commit what it needs first. For a check, use `reviewOf`. If a call fails without an answer, send the very same call again; it never starts two.",
+    "Start a sub-thread: another agent that works by itself in a thread inside this one. Do the work yourself. Start a sub-thread only if your task asks for one, or to get an independent check of something you built. It returns at once with the new thread's ID and link; go on, or end your turn, and its final answer comes to this thread as a report by itself, which starts your next turn: never wait for it or check on it in a loop. The sub-thread is told only your brief, nothing of this conversation. In a Git repository it gets its own copy and branch, starting from your last commit, so commit what it needs first. For a check, use `reviewOf`. If a call fails without an answer, send the very same call again; it never starts two.",
   args: Schema.Struct({
     title: text(200, "What the thread is for, in a few words. The person sees it."),
     brief: text(
@@ -311,6 +311,13 @@ export const zekeStartThreadTool = defineZekeTool({
   }),
 });
 
+export const zekeStopThreadTool = defineZekeTool({
+  name: "zeke_stop_thread",
+  description:
+    "Stop a thread you started with zeke_start_thread, and every thread inside it, when its work is no longer wanted. Only one directly under your own thread. It then sends no report. Its files, branch and commits stay, and calling this again does no harm.",
+  args: Schema.Struct({ thread: reference("The thread's ID or link.") }),
+});
+
 /** Every Zeke tool, in the order agents see them. */
 export const zekeTools = [
   zekeCurrentThreadTool,
@@ -324,6 +331,7 @@ export const zekeTools = [
   zekePassQuestionTool,
   zekeSendMessageTool,
   zekeStartThreadTool,
+  zekeStopThreadTool,
 ] as const;
 
 export type ZekeToolName = (typeof zekeTools)[number]["name"];

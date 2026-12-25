@@ -88,13 +88,14 @@ export interface AddThreadMessageInput {
   readonly createdAt?: string;
 }
 
-/** A thread's report as its run ends. */
+/** What a sub-thread tells its parent as its work ends (`studioReportOps.ts`). */
 export interface ThreadReportInput extends Pick<
   AddThreadMessageInput,
   "body" | "payload" | "createdAt"
 > {
   readonly fromChatId: string;
-  readonly fromRunId: string;
+  /** The last run of the work; `null` when the thread never had one. */
+  readonly fromRunId: string | null;
   readonly toChatId: string;
 }
 
@@ -607,8 +608,19 @@ export const makeThreadMessageOps = (args: {
     if (input.fromChatId !== null && input.fromChatId === input.toChatId) {
       throw invalidMessage("toChatId", "same_thread");
     }
-    if (fromRunId !== null && requireRun(fromRunId).chatId !== input.fromChatId) {
-      throw new StudioNotFoundError({ entity: "run", id: fromRunId });
+    const run = fromRunId === null ? null : requireRun(fromRunId);
+    if (run !== null && run.chatId !== input.fromChatId) {
+      throw new StudioNotFoundError({ entity: "run", id: fromRunId ?? "" });
+    }
+    // Its last words would wake a thread that Stop has already gone past.
+    if (run?.status === "cancelling" && input.kind !== "report") {
+      throw new StudioInvalidTransitionError({
+        entity: "run",
+        id: fromRunId ?? "",
+        from: run.status,
+        to: "sending",
+        reason: "run_stopping",
+      });
     }
   };
 
@@ -814,6 +826,9 @@ export const makeThreadMessageOps = (args: {
       askPersonInsteadInTx: (questionId: string): void => {
         askPersonAgainStmt.all(JSON.stringify([questionId]));
       },
+      /** `cancelPendingThreadMessages` for stopped threads. */
+      cancelToChatsInTx: (chatIds: ReadonlyArray<string>): ReadonlyArray<StudioThreadMessage> =>
+        decodeByAge(cancelToChatsInTx(chatIds)),
       settleRunInTx,
       /** The same for every run that has ended, when the app starts. */
       settleEndedRunsInTx: (): SettledRunMessages => settleWith(settleAllStmts),

@@ -925,6 +925,7 @@ const finished = (finishedRun: StudioRun): CommittedRunEventDetail => ({
   returnedThreadMessages: [],
   questionsForPerson: [],
   reopenedQuestions: [],
+  reports: [],
 });
 
 describe("Studio's run analytics", () => {

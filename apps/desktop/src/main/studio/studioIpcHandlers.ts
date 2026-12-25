@@ -65,6 +65,7 @@ import {
   type StudioDecideTalkResult,
   type StudioSettleBoardRunResult,
   type StudioStopBoardRunsResult,
+  type StudioStopThreadResult,
   type StudioChannel,
   type StudioChatPage,
   type StudioChatWorktreeInfo,
@@ -772,6 +773,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.cancelStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>>;
+  readonly [StudioIpcChannel.stopStudioThread]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioStopThreadResult>>;
   readonly [StudioIpcChannel.decideStudioApproval]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
@@ -1066,6 +1070,10 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.cancelStudioRun]: onValid(decodeCancelRun, "cancel run request", (req) =>
       studio.cancelRun(req),
+    ),
+
+    [StudioIpcChannel.stopStudioThread]: onValid(decodeChatIdRequest, "stop request", (req) =>
+      studio.stopThread(req),
     ),
 
     [StudioIpcChannel.decideStudioApproval]: onValid(

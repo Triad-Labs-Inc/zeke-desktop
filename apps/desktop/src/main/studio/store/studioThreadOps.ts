@@ -6,17 +6,14 @@ import type {
   StudioThreadCounts,
   StudioThreadMessage,
   StudioThreadSituation,
-  StudioThreadStatus,
 } from "@zeke/shared";
 import { studioChatRootId } from "@zeke/shared/studioState";
+import { studioThreadStatusOf } from "@zeke/shared/studioThreadProgress";
 import type { DatabaseSync } from "node:sqlite";
 import type { CreateChatInput } from "./studioChatOps.ts";
 import {
   decodeChatRow,
-  decodeRunStatus,
   inStudioTransaction,
-  nonTerminalRunSql,
-  readNullableTextColumn,
   readTextColumn,
   requireRow,
   type SqlRow,
@@ -29,6 +26,7 @@ import {
   isStudioChatAccess,
 } from "./studioValidation.ts";
 import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMessageOps.ts";
+import type { ReadThreads } from "./studioThreadStates.ts";
 
 /**
  * Threads inside threads, for one scoped Studio SQLite database. A
@@ -131,120 +129,21 @@ export const makeThreadTreeWrites = (args: {
   };
 };
 
-type MutableThreadCounts = { -readonly [K in keyof StudioThreadCounts]: number };
-
-const noStatuses: ReadonlySet<StudioRunStatus> = new Set();
-
-/** One thread's own state, before what is inside it counts. */
-type OwnThreadState =
-  "settled" | "none" | "running" | "queued" | "waiting" | "interrupted" | "stopped" | "completed";
-
-const noCounts: StudioThreadCounts = {
-  total: 0,
-  open: 0,
-  running: 0,
-  queued: 0,
-  waiting: 0,
-  interrupted: 0,
-  stopped: 0,
-  finished: 0,
-};
-
-/** Counts one thread, with everything inside it, into those of the thread above. */
-const addToCountsAbove = (
-  above: MutableThreadCounts,
-  state: OwnThreadState,
-  inside: StudioThreadCounts,
-): void => {
-  above.total += inside.total;
-  above.open += inside.open;
-  above.running += inside.running;
-  above.queued += inside.queued;
-  above.waiting += inside.waiting;
-  above.interrupted += inside.interrupted;
-  above.stopped += inside.stopped;
-  above.finished += inside.finished;
-  if (state === "settled") return;
-  above.total += 1;
-  if (state === "completed") {
-    if (inside.open === 0) above.finished += 1;
-  } else if (state !== "none") {
-    above[state] += 1;
-    if (state !== "stopped") above.open += 1;
-  }
-};
-
-const ownStateOf = (thread: {
-  readonly settled: boolean;
-  readonly active: ReadonlySet<StudioRunStatus>;
-  readonly hasPending: boolean;
-  readonly hasOpenQuestion: boolean;
-  readonly lastRunStatus: StudioRunStatus | null;
-}): OwnThreadState => {
-  if (thread.settled) return "settled";
-  if (thread.active.has("waiting_approval")) return "waiting";
-  if (
-    thread.active.has("running") ||
-    thread.active.has("starting") ||
-    thread.active.has("cancelling")
-  ) {
-    return "running";
-  }
-  // Mail never restarts interrupted work: that waits for the person, whatever came for it.
-  const readsMail = thread.hasPending && thread.lastRunStatus !== "interrupted";
-  if (thread.active.has("queued") || readsMail) return "queued";
-  if (thread.hasOpenQuestion) return "waiting";
-  if (thread.lastRunStatus === null) return "none";
-  if (thread.lastRunStatus === "completed" || thread.lastRunStatus === "interrupted") {
-    return thread.lastRunStatus;
-  }
-  return "stopped";
-};
-
 const refuseCycle = (): never => {
   throw new StudioInvalidInputError({ entity: "chat", field: "parentChatId", reason: "cycle" });
-};
-
-interface CountedThread {
-  readonly parentId: string | null;
-  readonly state: OwnThreadState;
-  readonly lastRunStatus: StudioRunStatus | null;
-  readonly needsApproval: boolean;
-  readonly inside: MutableThreadCounts;
-  /** Direct sub-threads not counted yet. */
-  childrenLeft: number;
-}
-
-const statusOf = (
-  { state, lastRunStatus, inside }: CountedThread,
-  waitsForParent: boolean,
-): StudioThreadStatus => {
-  switch (state) {
-    case "settled":
-    case "interrupted":
-      return state;
-    case "none":
-      return "not_started";
-    case "running":
-    case "queued":
-      return "working";
-    case "waiting":
-      return waitsForParent ? "waiting_for_parent" : "waiting_for_person";
-    case "completed":
-      return inside.open > 0 ? "waiting_for_threads" : "done";
-    default:
-      return lastRunStatus === "failed" ? "failed" : "stopped";
-  }
 };
 
 export const makeThreadOps = (args: {
   readonly db: DatabaseSync;
   readonly dbPath: string;
   readonly runOp: <A>(operation: string, work: () => A) => A;
+  readonly readThreads: ReadThreads;
   readonly getChat: (chatId: string) => StudioChat | undefined;
   readonly isActiveProject: (projectId: string) => boolean;
   readonly insertChatInTx: (input: CreateChatInput, place: StudioChatPlace) => StudioChat;
-  readonly runSummaryOf: (runId: string) => { readonly chatId: string } | undefined;
+  readonly runSummaryOf: (
+    runId: string,
+  ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
   readonly addThreadMessageInTx: (input: AddThreadMessageInput) => StudioThreadMessage;
   readonly handQuestionsToPersonInTx: (
     askedChatId: string,
@@ -259,7 +158,7 @@ export const makeThreadOps = (args: {
     codebaseId: string,
   ) => void;
 }) => {
-  const { db, dbPath, runOp, getChat, addThreadMessageInTx, placeInTx } = args;
+  const { db, dbPath, runOp, readThreads, getChat, addThreadMessageInTx, placeInTx } = args;
 
   const countFromRunStmt = db.prepare(
     "SELECT count(*) AS count FROM chats WHERE spawned_by_run_id = ?",
@@ -293,41 +192,6 @@ export const makeThreadOps = (args: {
         AND deleted_at IS NULL
       ORDER BY root_chat_id IS NOT NULL, created_at ASC, chat_id ASC`,
   );
-  // The last run is the one of the last message that has one, as in
-  // `listLatestRunStatusByChat`, read from the end of the thread's messages.
-  const listThreadStatesStmt = db.prepare(
-    `WITH RECURSIVE inside(chat_id) AS (
-       SELECT value FROM json_each(?)
-       UNION
-       SELECT c.chat_id FROM inside JOIN chats c ON c.parent_chat_id = inside.chat_id
-     ),
-     threads AS (
-       SELECT c.chat_id, c.parent_chat_id, c.status AS chat_status,
-              (SELECT m.run_id FROM messages m
-                WHERE m.chat_id = c.chat_id AND m.role = 'user' AND m.run_id IS NOT NULL
-                ORDER BY m.seq DESC LIMIT 1) AS last_run_id
-         FROM inside CROSS JOIN chats c ON c.chat_id = inside.chat_id
-        WHERE c.deleted_at IS NULL
-     )
-     SELECT t.chat_id, t.parent_chat_id, t.chat_status,
-            (SELECT r.status FROM runs r WHERE r.run_id = t.last_run_id) AS last_run_status,
-            EXISTS (
-              SELECT 1 FROM thread_messages p
-               WHERE p.to_chat_id = t.chat_id AND p.state = 'pending'
-                 AND p.state_reason IS NULL
-            ) AS has_pending,
-            EXISTS (
-              SELECT 1 FROM thread_messages q
-               WHERE q.from_chat_id = t.chat_id AND q.kind = 'question'
-                 AND ${isOpenQuestionSql("q")}
-            ) AS has_open_question
-       FROM threads t`,
-  );
-  // Few runs are unfinished at once, so all of them are cheaper to read than each thread's.
-  const listUnfinishedRunsStmt = db.prepare(
-    `SELECT DISTINCT chat_id, status FROM runs WHERE status IN (${nonTerminalRunSql})`,
-  );
-
   const selectOpenQuestionStmt = db.prepare(
     `SELECT q.to_chat_id FROM thread_messages q
       WHERE q.from_chat_id = ? AND q.kind = 'question' AND ${isOpenQuestionSql("q")}
@@ -362,55 +226,6 @@ export const makeThreadOps = (args: {
     return ancestors;
   };
 
-  /** The threads asked about and all inside them, each with how the ones inside it are doing. */
-  const readThreads = (chatIds: ReadonlyArray<string>): ReadonlyMap<string, CountedThread> => {
-    const activeByChat = new Map<string, Set<StudioRunStatus>>();
-    for (const row of listUnfinishedRunsStmt.all()) {
-      const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id");
-      const statuses = activeByChat.get(chatId) ?? new Set<StudioRunStatus>();
-      statuses.add(decodeRunStatus(dbPath, row.status));
-      activeByChat.set(chatId, statuses);
-    }
-    const threads = new Map<string, CountedThread>();
-    for (const row of listThreadStatesStmt.all(JSON.stringify(chatIds))) {
-      const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_chat_id");
-      const active = activeByChat.get(chatId) ?? noStatuses;
-      const lastRunStatus =
-        row.last_run_status === null ? null : decodeRunStatus(dbPath, row.last_run_status);
-      threads.set(chatId, {
-        parentId: readNullableTextColumn(dbPath, row.parent_chat_id),
-        state: ownStateOf({
-          settled: row.chat_status === "archived",
-          active,
-          hasPending: row.has_pending === 1,
-          hasOpenQuestion: row.has_open_question === 1,
-          lastRunStatus,
-        }),
-        lastRunStatus,
-        needsApproval: active.has("waiting_approval"),
-        inside: { ...noCounts },
-        childrenLeft: 0,
-      });
-    }
-    const aboveOf = (thread: CountedThread): CountedThread | undefined =>
-      thread.parentId === null ? undefined : threads.get(thread.parentId);
-    for (const thread of threads.values()) {
-      const above = aboveOf(thread);
-      if (above !== undefined) above.childrenLeft += 1;
-    }
-
-    // From the deepest up: a thread counts into its parent once all of its own did.
-    const ready = [...threads.values()].filter((thread) => thread.childrenLeft === 0);
-    for (let thread = ready.pop(); thread !== undefined; thread = ready.pop()) {
-      const above = aboveOf(thread);
-      if (above === undefined) continue;
-      addToCountsAbove(above.inside, thread.state, thread.inside);
-      above.childrenLeft -= 1;
-      if (above.childrenLeft === 0) ready.push(above);
-    }
-    return threads;
-  };
-
   return {
     /**
      * Starts a thread inside another, with its brief when one is given, or
@@ -430,10 +245,8 @@ export const makeThreadOps = (args: {
         return inStudioTransaction(db, () => {
           const parent = requireLiveChat(input.parentChatId);
           const spawnedByRunId = input.spawnedByRunId ?? null;
-          if (
-            spawnedByRunId !== null &&
-            args.runSummaryOf(spawnedByRunId)?.chatId !== parent.chatId
-          ) {
+          const spawnedBy = spawnedByRunId === null ? null : args.runSummaryOf(spawnedByRunId);
+          if (spawnedByRunId !== null && spawnedBy?.chatId !== parent.chatId) {
             throw new StudioNotFoundError({ entity: "run", id: spawnedByRunId });
           }
           const made = input.chatId === undefined ? undefined : getChat(input.chatId);
@@ -443,6 +256,14 @@ export const makeThreadOps = (args: {
             made.spawnedByRunId === spawnedByRunId
           ) {
             return { chat: made, brief: null, replayed: true };
+          }
+          // Stop has already gone through this tree, so a thread added now would escape it.
+          if (spawnedBy?.status === "cancelling") {
+            throw new StudioInvalidInputError({
+              entity: "chat",
+              field: "spawnedByRunId",
+              reason: "run_stopping",
+            });
           }
           if (
             spawnedByRunId !== null &&
@@ -581,7 +402,12 @@ export const makeThreadOps = (args: {
             !thread.needsApproval &&
             typeof selectOpenQuestionStmt.get(chatId)?.to_chat_id === "string";
           situations.set(chatId, {
-            status: statusOf(thread, waitsForParent),
+            status: studioThreadStatusOf({
+              state: thread.state,
+              lastRunStatus: thread.lastRunStatus,
+              openInside: thread.inside.open,
+              waitsForParent,
+            }),
             inside: thread.inside,
           });
         }
