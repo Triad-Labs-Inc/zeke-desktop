@@ -1348,6 +1348,14 @@ export const createStudioStore = (
         });
       },
 
+      tryHeldRunNow: async (runId) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not try this task now.",
+          run: (api, scope) => api.tryHeldStudioRunNow({ runId, expectedScope: scope }),
+        });
+      },
+
       continueWithMail: async (chatId) => {
         await runScopedAction({
           busy: true,

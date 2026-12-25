@@ -14,6 +14,7 @@ import type {
 import { studioBoardJobWords } from "@zeke/shared/studioBoardJobs";
 import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
+import { tellingRunOf } from "@zeke/shared/studioThreadProgress";
 import { ArrowDownIcon, Loader2Icon } from "lucide-react";
 import {
   Fragment,
@@ -66,6 +67,7 @@ import {
   studioRunStartMs,
 } from "./studio-activity-and-plan.tsx";
 import { isSpentStudioWake, StudioStoppedMail, StudioThreadMail } from "./studio-thread-mail.tsx";
+import { isStudioRunCutOff } from "./studio-limit-wait.tsx";
 import { StudioReadThreadsLines } from "./studio-read-threads.tsx";
 import { StudioSentMail } from "./studio-sent-mail.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
@@ -511,7 +513,9 @@ function StudioMessageTimeline({
     };
   }, [libraryFiles, onPreviewFile]);
 
-  const latestRun = runs.at(-1);
+  const newestRun = runs.at(-1);
+  /** What says how the thread is doing, in the sidebar and to the thread above as well. */
+  const tellingRun = useMemo(() => tellingRunOf(runs), [runs]);
   // What only a thread that goes on can do: the next message, and picking up an interrupted task.
   const isSettled = useStudioStore((s) => isStudioThreadSettled(s, s.selectedChatId));
   const asked = useMemo(
@@ -535,8 +539,9 @@ function StudioMessageTimeline({
       const isTyped = run?.origin !== "delegation";
       if (
         run !== undefined &&
-        run !== latestRun &&
+        run !== newestRun &&
         !asked.askingRunIds.has(run.runId) &&
+        runActivities.length === 0 &&
         isSpentStudioWake(run, mail, stoppedCount) &&
         !sentThreadMessages?.some(({ fromRunId }) => fromRunId === run.runId)
       ) {
@@ -577,6 +582,7 @@ function StudioMessageTimeline({
               brief={brief}
               isFirst={run === runs[0]}
               stoppedCount={stoppedCount}
+              isAfterLimit={isStudioRunCutOff(runsById.get(run.recoveryOfRunId ?? ""))}
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
             />
@@ -721,9 +727,9 @@ function StudioMessageTimeline({
         </div>
       ) : null}
 
-      {latestRun?.status === "interrupted" ? (
+      {tellingRun?.status === "interrupted" ? (
         <StudioInterruptedBanner
-          run={latestRun}
+          run={tellingRun}
           busy={busyAction}
           onRecover={isSettled ? undefined : onRecoverRun}
         />

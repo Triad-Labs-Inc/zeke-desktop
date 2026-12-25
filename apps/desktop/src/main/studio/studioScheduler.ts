@@ -10,6 +10,7 @@ import type {
 import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import { Deferred, Effect } from "effect";
 import type { StudioRunWait, StudioRunWaits } from "../../studioIpc.ts";
+import type { StudioProviderLimits } from "./studioProviderLimits.ts";
 import { chatKeyOf, chooseNextRun, firstOfEachChat, type QueuedRun } from "./studioRunOrder.ts";
 
 /**
@@ -22,6 +23,8 @@ import { chatKeyOf, chooseNextRun, firstOfEachChat, type QueuedRun } from "./stu
  * - A run waiting for the person's approval is not counted: it keeps its chat
  *   and its checkout, and goes on when answered even if that takes the count
  *   over the limit for a while.
+ * - A run an agent started waits while its AI account is out of usage
+ *   (`studioProviderLimits.ts`), and takes no slot meanwhile.
  * - Who goes first among those that can start: `studioRunOrder.ts`.
  * - At most 1 active run per shared checkout (`checkoutKey`): another thread's
  *   run in the same attached folder waits its turn instead of racing edits.
@@ -85,6 +88,8 @@ interface ActiveSlot extends ActiveRunEntry {
     cancelReason: StartupCancelReason | null;
     readonly gate: Deferred.Deferred<void>;
   };
+  /** {@link QueuedRunEntry.isFromPerson} */
+  readonly isFromPerson: boolean;
   /** Approvals the person has not answered. An agent can ask for several at once. */
   readonly openApprovalIds: Set<string>;
 }
@@ -94,6 +99,11 @@ export class StudioRunScheduler {
   private readonly activeRunByChat = new Map<string, string>();
   private readonly queuedOrder: Array<QueuedRun> = [];
   private maxRunning = defaultStudioSettings.maxRunningThreads;
+  private readonly limits: StudioProviderLimits | undefined;
+
+  constructor(limits?: StudioProviderLimits) {
+    this.limits = limits;
+  }
 
   /** Applies to the next runs to start: a lower limit never stops one at work. */
   setMaxRunning(maxRunning: number): void {
@@ -107,6 +117,11 @@ export class StudioRunScheduler {
 
   enqueue(entry: QueuedRunEntry): void {
     this.queuedOrder.push({ entry, timesPassed: 0 });
+  }
+
+  /** For work taken up again, which had its turn before the others came. */
+  enqueueFirst(entry: QueuedRunEntry): void {
+    this.queuedOrder.unshift({ entry, timesPassed: 0 });
   }
 
   requeueAt(entry: QueuedRunEntry, index: number): void {
@@ -150,12 +165,17 @@ export class StudioRunScheduler {
       }
     }
     const isFull = working >= this.maxRunning;
-    return ({ checkoutKey }) =>
-      checkoutKey !== undefined && busyCheckouts.has(checkoutKey)
+    return (entry) => {
+      const limit = this.limits?.heldBy(entry) ?? null;
+      if (limit !== null) {
+        return { kind: "limit", ...limit };
+      }
+      return entry.checkoutKey !== undefined && busyCheckouts.has(entry.checkoutKey)
         ? "folder"
         : isFull
           ? "slot"
           : null;
+    };
   }
 
   /** The next run of every chat with none at work, in the order they were queued. */
@@ -190,12 +210,14 @@ export class StudioRunScheduler {
 
   markStarting(entry: QueuedRunEntry): void {
     const cKey = chatKeyOf(entry);
+    this.limits?.began(entry);
     const slot: ActiveSlot = {
       scope: entry.scope,
       scopeKey: entry.scopeKey,
       chatId: entry.chatId,
       runId: entry.runId,
       provider: entry.target.provider,
+      isFromPerson: entry.isFromPerson,
       openApprovalIds: new Set(),
       ...(entry.checkoutKey !== undefined ? { checkoutKey: entry.checkoutKey } : {}),
       starting: {
@@ -269,6 +291,7 @@ export class StudioRunScheduler {
       return undefined;
     }
     this.activeRunsById.delete(runId);
+    this.limits?.released(runId);
     const cKey = chatKeyOf(slot);
     if (this.activeRunByChat.get(cKey) === runId) {
       this.activeRunByChat.delete(cKey);
@@ -293,12 +316,14 @@ export class StudioRunScheduler {
     return released;
   }
 
-  /** Drains and returns all queued entries (used when the runner shuts down). */
-  releaseAllQueued(): ReadonlyArray<QueuedRunEntry> {
-    if (this.queuedOrder.length === 0) {
-      return [];
-    }
-    return this.queuedOrder.splice(0, this.queuedOrder.length).map(({ entry }) => entry);
+  /**
+   * Drains and returns the queued entries when the runner shuts down, but for
+   * those `stays` keeps: they wait here if the app goes on after all.
+   */
+  releaseQueued(stays: (entry: QueuedRunEntry) => boolean): ReadonlyArray<QueuedRunEntry> {
+    const all = this.queuedOrder.splice(0, this.queuedOrder.length);
+    this.queuedOrder.push(...all.filter(({ entry }) => stays(entry)));
+    return all.map(({ entry }) => entry).filter((entry) => !stays(entry));
   }
 
   /** Whether the chat has a run at work or waiting for its turn. */
@@ -309,12 +334,18 @@ export class StudioRunScheduler {
     );
   }
 
+  /** Who asked for a run at work; `undefined` when it is not at work here. */
+  isFromPerson(runId: string): boolean | undefined {
+    return this.activeRunsById.get(runId)?.isFromPerson;
+  }
+
   getActive(runId: string): ActiveRunEntry | undefined {
     return this.activeRunsById.get(runId);
   }
 
-  activeAndQueuedCount(): number {
-    return this.activeRunsById.size + this.queuedOrder.length;
+  /** How many runs end if the app closes now; those `stays` keeps wait on. */
+  countEndedByQuit(stays: (entry: QueuedRunEntry) => boolean): number {
+    return this.activeRunsById.size + this.queuedMatching((entry) => !stays(entry)).length;
   }
 
   queuedMatching(predicate: (entry: QueuedRunEntry) => boolean): ReadonlyArray<QueuedRunEntry> {

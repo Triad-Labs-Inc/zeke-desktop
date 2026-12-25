@@ -98,6 +98,8 @@ export interface StudioCapabilitiesController {
     provider: StudioProvider,
     scope?: StudioScope | null,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
+  /** Who is signed in to a provider's tool now, hashed; `null` when it does not say. */
+  readonly accountOf: (provider: StudioProvider) => string | null;
   readonly clearAccountState: (accountId: string) => Effect.Effect<void>;
   readonly getPolicy: (provider: StudioProvider) => ProviderSessionPolicy;
   readonly ensureRunnerSynced: (provider: StudioProvider) => Effect.Effect<void>;
@@ -546,6 +548,7 @@ export const makeStudioCapabilities = (
 
   return {
     cached: projectedCapabilities,
+    accountOf: (provider) => providerCredentials.get(provider)?.accountFingerprint ?? null,
 
     hasLiveModels: (provider) => liveModelProviders.has(provider),
 

@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import type { RunTarget } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -630,13 +631,16 @@ describe("after Stop", () => {
           const store = yield* StudioStore;
           const id = yield* makeMain(agent);
           const target = makeBaseTarget();
+          const lastTarget: RunTarget = {
+            ...target,
+            options: { ...target.options, permissionMode: "full_access" },
+          };
+          // It is never given more than the thread above it has.
+          yield* store.updateChat(scopeA, { chatId: id, lastTarget });
           const { chat, brief } = yield* store.createChildChat(scopeA, {
             parentChatId: id,
             title: "Outer",
-            lastTarget: {
-              ...target,
-              options: { ...target.options, permissionMode: "full_access" },
-            },
+            lastTarget,
             brief: { body: "Do it." },
           });
           yield* (yield* Studio).mailbox.saved(scopeA, [brief]);

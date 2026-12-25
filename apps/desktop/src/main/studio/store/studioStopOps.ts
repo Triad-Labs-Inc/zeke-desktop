@@ -205,13 +205,21 @@ export const makeStopOps = (args: {
           const recorded: Array<StudioRun> = [];
           let stillReports = false;
           for (const thread of threads.values()) {
-            // A main thread owes nobody a report, and its own Continue stays of use.
-            if (thread.parentId === null || thread.state === "settled") continue;
+            if (thread.state === "settled") continue;
             const isTop = isSpared
               ? thread.parentId === input.chatId
               : thread.chatId === input.chatId;
             if (!isTop || input.by === "thread") args.forgetAwaitedInTx(thread.chatId);
             const ending = toStop.filter((run) => run.chatId === thread.chatId);
+            const target = getChat(thread.chatId)?.lastTarget ?? thread.pausedRun?.target ?? null;
+            if (thread.parentId === null) {
+              // It owes nobody a report, and its own Continue stays of use. But work a usage
+              // limit paused would go on by itself, if no run said that it was stopped.
+              if (thread.pausedRun !== null && ending.length === 0 && target !== null) {
+                recorded.push(args.recordStoppedRunInTx(thread.chatId, target, at));
+              }
+              continue;
+            }
             /** Stopped before, and that has yet to end. */
             const wasEnding = ending.length > 0 && ending.every(isEnding);
             // One that has yet to report must be saved as stopped if no run of its says so.
@@ -222,7 +230,6 @@ export const makeStopOps = (args: {
               endedBy = thread.lastRunId;
             } else if (endedBy === null && !(isTop && goesOn)) {
               // The person's next message in the thread itself will say how it went on.
-              const target = getChat(thread.chatId)?.lastTarget ?? null;
               if (target !== null) {
                 const run = args.recordStoppedRunInTx(thread.chatId, target, at);
                 recorded.push(run);

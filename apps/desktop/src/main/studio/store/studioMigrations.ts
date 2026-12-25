@@ -660,6 +660,23 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
       ) STRICT;
     `);
   },
+  // 15: Queued runs that wait for their account's usage limit to end (`studioHeldRunOps.ts`), so
+  // a restart keeps them waiting, for as long as before, instead of interrupting them.
+  (database) => {
+    database.exec(`
+      CREATE TABLE held_runs (
+        run_id TEXT PRIMARY KEY REFERENCES runs (run_id) ON DELETE CASCADE,
+        provider TEXT NOT NULL,
+        account TEXT,
+        upstream TEXT,
+        model TEXT,
+        limited_at TEXT NOT NULL,
+        wait_until TEXT NOT NULL,
+        resets_at TEXT,
+        tries INTEGER NOT NULL
+      ) STRICT;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -892,6 +909,17 @@ export const studioExpectedSchema: StudioExpectedSchema = {
   chat_private_files: ["chat_id", "codebase_id", "path", "blob_id", "size_bytes", "start_commit"],
   thread_search_changes: ["change_id", "chat_id", "message_id"],
   chat_clean_starts: ["chat_id", "codebase_id", "start_commit"],
+  held_runs: [
+    "run_id",
+    "provider",
+    "account",
+    "upstream",
+    "model",
+    "limited_at",
+    "wait_until",
+    "resets_at",
+    "tries",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -913,6 +941,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   thread_talks: 13,
   thread_wakes: 13,
   chat_clean_starts: 14,
+  held_runs: 15,
 };
 
 /**

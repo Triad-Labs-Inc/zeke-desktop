@@ -1,5 +1,5 @@
 import { AbsolutePath, Form, Model, Permission, Session } from "@opencode/client/effect";
-import type { RunnerModelInfo, RunnerProviderCapability } from "@zeke/shared";
+import type { RunnerModelInfo, RunnerProviderCapability, RunProviderLimit } from "@zeke/shared";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { Effect, Option, Schema } from "effect";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -932,6 +932,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         readonly status: "completed" | "cancelled" | "failed";
         readonly errorCode?: string;
         readonly errorMessage?: string;
+        readonly limit?: RunProviderLimit | null;
       }) => {
         if (terminalEmitted) {
           return;
@@ -1415,9 +1416,13 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                   }
                   return;
                 }
-                const { turnEnded } = handleOpenCode2SseEvent(proseEmitter, event, streamState);
+                const { turnEnded, needsAbort } = handleOpenCode2SseEvent(
+                  proseEmitter,
+                  event,
+                  streamState,
+                );
                 if (turnEnded) {
-                  v2TurnReachedTerminalEvent = true;
+                  v2TurnReachedTerminalEvent = needsAbort !== true;
                   resolveTurn?.("ended");
                 }
               },
@@ -1495,6 +1500,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                 status: "failed",
                 errorCode: "opencode_provider_error",
                 errorMessage: streamState.turnErrorMessage,
+                limit: streamState.turnLimit,
               });
               return;
             }
@@ -1872,6 +1878,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               status: "failed",
               errorCode: "opencode_provider_error",
               errorMessage: streamState.turnErrorMessage,
+              limit: streamState.turnLimit,
             });
             return;
           }

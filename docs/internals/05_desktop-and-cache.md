@@ -205,7 +205,8 @@
 - **One rule says when a thread's work is over**
   ([studioThreadProgress.ts](../../packages/shared/src/studioThreadProgress.ts)), for the store's
   counts, the window's rows, "done" and reports alike: never work it out from a run's status
-  elsewhere. An interrupted thread, also one its account's limit cut off, is not over.
+  elsewhere. An interrupted thread, also one its account's limit cut off, is not over. Which run
+  says so is one rule too (`tellingRunOf`), or a row asks for the person and the open thread doesn't.
 - **Nobody decides to send a report**
   ([studioReportOps.ts](../../apps/desktop/src/main/studio/store/studioReportOps.ts)): whatever may
   end a thread's work saves the ones that are due in its own transaction, and a run is reported once.
@@ -371,6 +372,23 @@
   threads of all workspaces, because they share one computer, so only the open workspace's number
   applies. A run waiting for an approval holds no slot, or threads the person has not answered would
   block the rest.
+- **An AI account out of usage holds the runs agents started, never the person's**
+  ([studioLimitHolds.ts](../../apps/desktop/src/main/studio/studioLimitHolds.ts)): work it cut off is
+  the only work Studio takes up again by itself, since it ended at a known point, and it never moves to
+  another provider, which the person did not choose.
+- **Paused work is read from a thread's saved runs each time** (`pausedRunOf`) and kept nowhere else,
+  and it, not a later message that failed, says how the thread is doing: the thread above would hear of
+  a failure that is none. Whatever ends the wait for good must save a run that says so, or other agents
+  go on counting on it.
+- **A queued run is in `held_runs` only while a limit holds it,** not while it waits for a slot after:
+  the threads around it, the quit and the next start all go by that.
+- **Whatever lets the person's Stop reach more threads must take what agents queued there out of the
+  queue** (`dropWakesKeptByStop` in
+  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), or a thread that waits for
+  a limit says for hours that it goes on, and then does not.
+- **An adapter reports a `limit` only for what waiting ends**
+  ([agentLimits.ts](../../apps/desktop/src/runner/adapters/agentLimits.ts)), never for missing credit,
+  a lost sign-in or an overload, though some agents give those the same error code.
 - **Self-describing harnesses & sticky permissions (`HarnessAdapter.ts`, `studioState.ts`):**
   Five local harnesses plug into the same `HarnessAdapter` registry (`claude-code`, `codex`,
   `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to

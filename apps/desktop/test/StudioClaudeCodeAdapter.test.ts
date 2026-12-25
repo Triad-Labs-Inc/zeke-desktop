@@ -388,6 +388,53 @@ describe("Claude Code SDK Adapter", () => {
     assert.strictEqual(terminal?.errorMessage, "Rate limit exceeded");
   });
 
+  it("tells a usage limit apart, and keeps its notice out of the reply", async () => {
+    const resetsAt = Math.floor(Date.now() / 1_000) + 3_600;
+    const notice = "You've hit your session limit · resets 3:40pm";
+    const messages = [
+      { type: "system", subtype: "init", session_id: "sess-limit" },
+      { type: "assistant", message: { content: [{ type: "text", text: "Half is done." }] } },
+      { type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt } },
+      {
+        type: "assistant",
+        error: "rate_limit",
+        message: { content: [{ type: "text", text: notice }] },
+      },
+    ];
+    // The result says so, or claims all went well.
+    for (const result of [
+      { type: "result", subtype: "success", is_error: true, result: notice },
+      { type: "result", subtype: "success", is_error: false, result: notice },
+    ]) {
+      const deltas: Array<string> = [];
+      const ends: Array<unknown> = [];
+      const adapter = makeClaudeCodeAdapter({
+        discoveryDeps: readyClaudeDeps(),
+        queryRunner: () =>
+          (async function* () {
+            yield* [...messages, result];
+          })(),
+      });
+      const handle = await adapter.startRun(
+        makeBaseInput({
+          workDir: makeTempDir("zeke-claude-limit-"),
+          onDelta: (delta) => deltas.push(delta),
+          onTerminal: (info) => ends.push(info),
+        }),
+      );
+      await handle.done;
+      assert.deepStrictEqual(deltas, ["Half is done."]);
+      assert.deepStrictEqual(ends, [
+        {
+          status: "failed",
+          errorCode: "claude_result_error",
+          errorMessage: notice,
+          limit: { resetsAt: new Date(resetsAt * 1_000).toISOString() },
+        },
+      ]);
+    }
+  });
+
   it("retries fresh with fallbackPrompt when native resume fails with session-not-found, minting a new providerSessionId", async () => {
     const workDir = makeTempDir("zeke-claude-resume-");
     const calls: Array<{ readonly prompt: string; readonly resume: string | undefined }> = [];

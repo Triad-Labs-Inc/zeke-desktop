@@ -304,6 +304,12 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       getCleanStart: lift((db) => db.getCleanStart),
       getSettings: lift((db) => db.getSettings),
       updateSettings: lift((db) => db.updateSettings),
+      holdRuns: lift((db) => db.holdRuns),
+      releaseHeldRuns: lift((db) => db.releaseHeldRuns),
+      listHeldRuns: lift((db) => db.listHeldRuns),
+      getCutOffLimit: lift((db) => db.getCutOffLimit),
+      forgetCutOffLimit: lift((db) => db.forgetCutOffLimit),
+      listCutOffChats: lift((db) => db.listCutOffChats),
       deleteChat: lift((db) => db.deleteChat),
       appendUserMessage: lift((db) => db.appendUserMessage),
       getMessage: lift((db) => db.getMessage),
@@ -394,6 +400,9 @@ export class StudioStore extends Context.Service<StudioStore, StudioStoreService
 
 export type {
   ActivityCursor,
+  HeldRun,
+  EndedProviderLimit,
+  SavedProviderLimit,
   PageThreadsOptions,
   ProjectOverview,
   ReadThreadMessage,

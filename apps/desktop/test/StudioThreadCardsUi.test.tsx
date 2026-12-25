@@ -490,6 +490,13 @@ describe("the card of the threads a turn started", () => {
     expect(within(row("Landing page")).queryByRole("button", { name: /^Stop/ })).toBeNull();
     await push(upsert({ ...landing, activeRunStatus: "queued", lastRunStatus: "queued" }));
     says("QueuedStop");
+    const limit = { kind: "limit", provider: "claude-code", until: null } as const;
+    await push(
+      { kind: "run_upserted", run: fakeRun("Landing page", "queued") },
+      { kind: "run_waits_changed", runWaits: { "run-Landing page": limit } },
+    );
+    says("Waiting for ClaudeStop");
+    await push({ kind: "run_waits_changed", runWaits: {} });
     await push(
       upsert({ ...landing, activeRunStatus: "waiting_approval", pendingApprovalCount: 1 }),
     );

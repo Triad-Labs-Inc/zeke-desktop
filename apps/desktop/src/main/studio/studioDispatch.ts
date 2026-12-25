@@ -5,13 +5,14 @@ import {
   sameStudioScope,
   type StudioApproval,
   type StudioBoardAsk,
+  type StudioChat,
   type StudioProvider,
   type StudioRun,
   type StudioRunOrigin,
   type StudioScope,
 } from "@zeke/shared";
 import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
-import { studioUserStopErrorCode } from "@zeke/shared/studioState";
+import { studioProviderLimitErrorCode, studioUserStopErrorCode } from "@zeke/shared/studioState";
 import { Effect, Schedule, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
 import type {
@@ -45,11 +46,13 @@ import {
   resolveExecutionDirectory,
 } from "./studioCodebases.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
+import type { StudioLimitHolds } from "./studioLimitHolds.ts";
 import { withStudioMentionNote } from "./studioMentionNote.ts";
 import type { StudioMailboxRunHooks } from "./studioMailbox.ts";
 import {
   deleteFailedErrorCode,
   joinedByMessageErrorCode,
+  keptByStopErrorCode,
   nothingToDeliverErrorCode,
 } from "./studioWakeRules.ts";
 import { makeStudioRunCheckout } from "./studioRunCheckout.ts";
@@ -140,6 +143,13 @@ export interface StudioDispatchDeps {
   readonly boardAsks?: StudioBoardAsks;
   /** Messages from other threads: what a run takes, and what is put back when it never started. */
   readonly mailbox?: StudioMailboxRunHooks;
+  /** Usage limits: which runs wait on, and what a held one may do by the time it starts. */
+  readonly limitHolds?: Pick<
+    StudioLimitHolds,
+    "isPausedBeforeStart" | "runEnded" | "isPausedWork" | "narrowedTarget"
+  >;
+  /** Told after the queue was looked through: who waits for an account's limit may have changed. */
+  readonly onPumped?: Effect.Effect<void>;
   /** Called if startup exits before the run is actually dispatched. */
   readonly onStartupAborted?: (runId: string) => void;
 }
@@ -151,6 +161,8 @@ export interface StartRunExtraOptions {
   readonly recoveryOfRunId?: string | null;
   readonly resumeGeneration?: number;
   readonly clearDraft?: boolean;
+  /** Takes up work again, so it goes before what queued up meanwhile. */
+  readonly isFirst?: boolean;
   /**
    * Whether the person asked for it, which puts it before agents' runs in the queue. Say so where
    * `origin` doesn't: they retried a run nobody typed, or answered a question.
@@ -291,10 +303,11 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     },
   ): Effect.Effect<CommitResult> =>
     Effect.gen(function* () {
+      const isPaused = deps.limitHolds?.isPausedBeforeStart(input) === true;
       const result = yield* finalizeRunInStore(store, scope, {
         runId: input.runId,
-        status: input.status,
-        errorCode: input.errorCode,
+        status: isPaused ? "interrupted" : input.status,
+        errorCode: isPaused ? studioProviderLimitErrorCode : input.errorCode,
         errorMessage: input.errorMessage,
         finishedAt: nowIso(),
         neverReachedAgent: !handedToRunner.has(input.runId),
@@ -302,6 +315,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       if (result.detail !== undefined && knownOpenScopes.has(scopeKeyOf(scope))) {
         yield* projection.emitCommittedDetail(scope, chatId, input.runId, result.detail);
         if (result.detail.kind === "run_finished") {
+          deps.limitHolds?.runEnded(scope, result.detail);
           yield* deps.mailbox?.runEnded(scope, result.detail) ?? Effect.void;
         }
       }
@@ -527,6 +541,12 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   const dispatchSingleQueued = (entry: QueuedRunEntry): Effect.Effect<void> =>
     Effect.gen(function* () {
+      const narrowFailed = {
+        runId: entry.runId,
+        status: "interrupted",
+        errorCode: "storage_error",
+        errorMessage: "Could not save narrowed permissions before starting this task.",
+      } as const;
       if (shouldAbortStartup(entry)) {
         yield* finalizeAbortedStartup(entry);
         return;
@@ -623,20 +643,31 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         }
       }
 
-      const mail = yield* deps.mailbox?.takeFor(entry) ?? Effect.succeed({ kind: "none" as const });
+      // First, for what other threads wrote is given only to a run that may do no more than they.
+      const target = yield* deps.limitHolds?.narrowedTarget(entry) ?? Effect.succeed(entry.target);
+      if (target === null) {
+        if (canFinalizeChat(entry))
+          yield* finalizeWithRetry(entry.scope, entry.chatId, narrowFailed);
+        return;
+      }
+      const mail = yield* (
+        deps.mailbox?.takeFor({ ...entry, target }) ?? Effect.succeed({ kind: "none" as const })
+      );
       if (
         mail.kind === "nothing_to_say" ||
+        mail.kind === "kept_by_stop" ||
         (mail.kind === "storage_error" && entry.origin === "delegation")
       ) {
         if (canFinalizeChat(entry)) {
           yield* finalizeWithRetry(
             entry.scope,
             entry.chatId,
-            mail.kind === "nothing_to_say"
+            mail.kind !== "storage_error"
               ? {
                   runId: entry.runId,
                   status: "cancelled",
-                  errorCode: nothingToDeliverErrorCode,
+                  errorCode:
+                    mail.kind === "kept_by_stop" ? keptByStopErrorCode : nothingToDeliverErrorCode,
                   errorMessage: null,
                 }
               : {
@@ -687,7 +718,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         runId: entry.runId,
         prompt: mail.kind === "mail" ? mail.promptWith(asked.prompt) : asked.prompt,
         hasThreadMail: mail.kind === "mail",
-        target: entry.target,
+        target,
         ...(entry.requestedPermissionMode !== undefined
           ? { requestedPermissionMode: entry.requestedPermissionMode }
           : {}),
@@ -701,12 +732,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       if (targetPersistFailed) {
         if (canFinalizeChat(entry)) {
-          yield* finalizeWithRetry(entry.scope, entry.chatId, {
-            runId: entry.runId,
-            status: "interrupted",
-            errorCode: "storage_error",
-            errorMessage: "Could not save narrowed permissions before starting this task.",
-          });
+          yield* finalizeWithRetry(entry.scope, entry.chatId, narrowFailed);
         }
         return;
       }
@@ -958,6 +984,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       yield* Effect.forkIn(dispatchSingleQueued(next), serviceScope);
     }
     yield* deps.mailbox?.wakeWaiting ?? Effect.void;
+    yield* deps.onPumped ?? Effect.void;
     yield* publishRunWaits;
   });
 
@@ -1019,19 +1046,34 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       return true;
     });
 
-  /** The person's own message takes what waits, so a wake still in the queue has nothing left to do. */
-  const dropQueuedWakes = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
+  /**
+   * What the person says in a thread, typed or as an answer, takes what waits,
+   * so a wake still in the queue has nothing left to do. One that waited for a
+   * usage limit is saved as cut off by it: its work is to be done if they fail.
+   */
+  const dropQueuedWakes = (
+    scope: StudioScope,
+    chatId: string,
+    options?: { readonly onlyAgents?: boolean },
+  ): Effect.Effect<void> =>
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
       const queued = scheduler.queuedMatching(
-        (item) => item.scopeKey === sKey && item.chatId === chatId && item.origin === "delegation",
+        (item) =>
+          item.scopeKey === sKey &&
+          item.chatId === chatId &&
+          item.origin === "delegation" &&
+          !(options?.onlyAgents === true && item.isFromPerson),
       );
-      for (const { runId } of queued) {
-        scheduler.removeQueued(runId);
+      for (const entry of queued) {
+        const { runId } = entry;
+        const isPaused = yield* deps.limitHolds?.isPausedWork(entry) ?? Effect.succeed(false);
+        // It may have begun in between.
+        if (scheduler.removeQueued(runId) === undefined) continue;
         yield* finalizeWithRetry(scope, chatId, {
           runId,
-          status: "cancelled",
-          errorCode: joinedByMessageErrorCode,
+          status: isPaused ? "interrupted" : "cancelled",
+          errorCode: isPaused ? studioProviderLimitErrorCode : joinedByMessageErrorCode,
           errorMessage: null,
         });
       }
@@ -1064,6 +1106,86 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           errorMessage: "This thread was not deleted, but its task was stopped.",
         });
       }
+    });
+
+  /** Where a chat's agent works, or why it cannot. Attachments are staged in the managed folder. */
+  const findExecution = (scope: StudioScope, chat: StudioChat) =>
+    Effect.gen(function* () {
+      // Defense-in-depth: never resolve a codebase that belongs to an archived project.
+      const activeProject =
+        chat.projectId === null
+          ? undefined
+          : yield* store
+              .getProject(scope, chat.projectId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+      const projectAvailable =
+        chat.projectId === null ||
+        (activeProject !== undefined && activeProject.archivedAt === null);
+      const codebase =
+        chat.codebaseId === null || !projectAvailable
+          ? undefined
+          : yield* store
+              .getCodebase(scope, chat.codebaseId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+      return yield* resolveExecutionDirectory({ chat, codebase, guard: directories, scope }).pipe(
+        Effect.map((dir) => ({ ok: true as const, dir })),
+        Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+      );
+    });
+
+  /** The part of a queue entry that says where the run works. */
+  const placeOf = (
+    { access }: Pick<StudioChat, "access">,
+    dir: Extract<Effect.Success<ReturnType<typeof findExecution>>, { readonly ok: true }>["dir"],
+    managedWorkDir: string,
+  ) => ({
+    workDir: dir.kind === "codebase" ? dir.dir : managedWorkDir,
+    // A reviewer works in another thread's folder, found when the run begins.
+    inputsDir: dir.kind === "managed" && access !== "read_only" ? null : managedWorkDir,
+    ...(access === "read_only" ? { isReview: true } : {}),
+    ...(dir.kind === "worktree" ? { worktreeCodebaseId: dir.codebase.codebaseId } : {}),
+    ...(dir.kind === "codebase" ? { checkoutKey: dir.dir } : {}),
+  });
+
+  /**
+   * Queues a saved run again after a restart, as it was: one an agent started,
+   * so without words or files of the person's. One that cannot is interrupted.
+   */
+  const requeueRun = (scope: StudioScope, run: StudioRun): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const chat = yield* store
+        .getChat(scope, run.chatId)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      const execution =
+        chat === undefined
+          ? { ok: false as const, message: "Studio conversation was not found." }
+          : yield* findExecution(scope, chat);
+      const folder = yield* directories.ensureChatWorkDir(scope, run.chatId).pipe(
+        Effect.map(({ workDir }) => ({ ok: true as const, workDir })),
+        Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
+      );
+      if (chat === undefined || !execution.ok || !folder.ok) {
+        yield* finalizeWithRetry(scope, run.chatId, {
+          runId: run.runId,
+          status: "interrupted",
+          errorCode: "app_restarted",
+          errorMessage: execution.ok ? (folder.ok ? null : folder.message) : execution.message,
+        });
+        return;
+      }
+      scheduler.enqueue({
+        scope,
+        scopeKey: scopeKeyOf(scope),
+        chatId: run.chatId,
+        runId: run.runId,
+        prompt: "",
+        origin: run.origin,
+        isFromPerson: false,
+        target: run.target,
+        attachments: [],
+        ...placeOf(chat, execution.dir, folder.workDir),
+        resumeGeneration: 0,
+      });
     });
 
   const startRun = (
@@ -1107,32 +1229,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         };
       }
 
-      // Where the agent works. Attachments still stage in the managed chat folder below.
-      // Defense-in-depth: never resolve a codebase that belongs to an archived project.
-      const activeProject =
-        chat.projectId === null
-          ? undefined
-          : yield* store
-              .getProject(scope, chat.projectId)
-              .pipe(Effect.orElseSucceed(() => undefined));
-      const projectAvailable =
-        chat.projectId === null ||
-        (activeProject !== undefined && activeProject.archivedAt === null);
-      const codebase =
-        chat.codebaseId === null || !projectAvailable
-          ? undefined
-          : yield* store
-              .getCodebase(scope, chat.codebaseId)
-              .pipe(Effect.orElseSucceed(() => undefined));
-      const execution = yield* resolveExecutionDirectory({
-        chat,
-        codebase,
-        guard: directories,
-        scope,
-      }).pipe(
-        Effect.map((dir) => ({ ok: true as const, dir })),
-        Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
-      );
+      const execution = yield* findExecution(scope, chat);
       if (!execution.ok) {
         return { ok: false as const, error: "invalid_state" as const, message: execution.message };
       }
@@ -1270,7 +1367,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       yield* emitStartedRun(scope, startedAnswer.data);
 
-      scheduler.enqueue({
+      const entry: QueuedRunEntry = {
         scope,
         scopeKey: sKey,
         chatId: request.chatId,
@@ -1283,16 +1380,11 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         requestedPermissionMode,
         attachments: validatedAttachments ?? [],
         ...(stagedAttachmentPaths !== undefined ? { stagedAttachmentPaths } : {}),
-        workDir: execution.dir.kind === "codebase" ? execution.dir.dir : workDir,
-        // A reviewer works in another thread's folder, found when the run begins.
-        inputsDir: execution.dir.kind === "managed" && chat.access !== "read_only" ? null : workDir,
-        ...(chat.access === "read_only" ? { isReview: true } : {}),
-        ...(execution.dir.kind === "worktree"
-          ? { worktreeCodebaseId: execution.dir.codebase.codebaseId }
-          : {}),
-        ...(execution.dir.kind === "codebase" ? { checkoutKey: execution.dir.dir } : {}),
+        ...placeOf(chat, execution.dir, workDir),
         resumeGeneration: extra?.resumeGeneration ?? 0,
-      });
+      };
+      if (extra?.isFirst === true) scheduler.enqueueFirst(entry);
+      else scheduler.enqueue(entry);
       if (origin !== "delegation") {
         yield* dropQueuedWakes(scope, request.chatId);
         yield* deps.mailbox?.personSpoke(scope, request.chatId) ?? Effect.void;
@@ -1678,7 +1770,9 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   return {
     startRun,
+    requeueRun,
     recordUnstartedRun,
+    dropQueuedWakes,
     endDroppedRuns,
     initiateCancelRun,
     finishCancelledStartingRun,

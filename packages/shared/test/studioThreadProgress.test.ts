@@ -194,7 +194,8 @@ describe("how a thread is doing, and when its parent is told", () => {
     const state = studioThreadStateOf(all);
     expect(state).toBe(expected.state);
     const { lastRunStatus } = all;
-    expect(studioThreadStatusOf({ state, lastRunStatus, openInside, waitsForParent: false })).toBe(
+    const waits = { waitsForParent: false, waitsForLimit: false };
+    expect(studioThreadStatusOf({ state, lastRunStatus, openInside, ...waits })).toBe(
       expected.status,
     );
     expect(studioReportOutcomeOf({ state, lastRunErrorCode: errorCode, openInside })).toBe(
@@ -211,12 +212,26 @@ describe("how a thread is doing, and when its parent is told", () => {
 
   it("asks the thread above only when the question is for it", () => {
     const waiting = { state: "waiting", lastRunStatus: "completed", openInside: 0 } as const;
-    expect(studioThreadStatusOf({ ...waiting, waitsForParent: true })).toBe("waiting_for_parent");
+    const waits = { waitsForParent: true, waitsForLimit: false };
+    expect(studioThreadStatusOf({ ...waiting, ...waits })).toBe("waiting_for_parent");
+  });
+
+  it.each([
+    ["queued", "queued", "waiting_for_usage_limit"],
+    ["interrupted", "interrupted", "waiting_for_usage_limit"],
+    // The person's own message is at work there meanwhile, or asks for them.
+    ["running", "running", "working"],
+    ["waiting", "completed", "waiting_for_person"],
+    ["settled", "interrupted", "settled"],
+  ] as const)("says that a %s thread waits for its account", (state, lastRunStatus, status) => {
+    const waits = { waitsForParent: false, waitsForLimit: true };
+    expect(studioThreadStatusOf({ state, lastRunStatus, openInside: 0, ...waits })).toBe(status);
   });
 
   it.each([
     ["a wake the person's message made needless", "delegation", "joined_by_message", null, true],
     ["a wake with nothing left to read", "delegation", "nothing_to_deliver", null, true],
+    ["a wake the person's Stop kept", "delegation", "kept_by_stop", null, true],
     ["a message taken back", "studio", "user_stop", null, true],
     ["a message stopped at work", "studio", "user_stop", "2026-01-01T00:00:00.000Z", false],
     ["a brief stopped before it was read", "delegation", "user_stop", null, false],

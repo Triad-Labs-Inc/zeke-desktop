@@ -17,7 +17,7 @@ import {
   upsertStudioActivity,
 } from "@zeke/shared";
 import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
-import { isTracelessStudioRun } from "@zeke/shared/studioThreadProgress";
+import { tellingRunOf } from "@zeke/shared/studioThreadProgress";
 import { defaultStudioSettings, deriveStudioChatTitle } from "@zeke/shared/studioTitles";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import type { StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
@@ -243,7 +243,7 @@ export const summarizeChatFromRows = (
   startedInChatId?: string,
 ): StudioChatSummary => {
   const activeRun = runs.find((run) => !isTerminalRunStatus(run.status));
-  const latestRun = runs.findLast((run) => !isTracelessStudioRun(run));
+  const latestRun = tellingRunOf(runs);
   const workedMs = workedMsOf(runs);
   return {
     chat,

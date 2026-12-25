@@ -8,6 +8,7 @@ import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
 import { Studio, StudioConfig, StudioListener } from "../src/main/studio/Studio.ts";
 import type { StudioMailboxDelays } from "../src/main/studio/studioMailbox.ts";
+import type { ProviderLimitTiming } from "../src/main/studio/studioProviderLimits.ts";
 import type { StudioModelCacheStore } from "../src/main/studio/studioCapabilityCache.ts";
 import type { ExtractionWorkerFactory } from "../src/main/studio/studioLibraryIndexer.ts";
 import type { SheetsWorkerFactory } from "../src/main/studio/studioSheetsEngine.ts";
@@ -83,6 +84,7 @@ export const makeStudioHarness = (options?: {
   /** The `gh` Studio's PR loop runs; missing pins none, so tests never reach a real one. */
   readonly ghBinary?: string | null;
   readonly mailboxDelays?: StudioMailboxDelays;
+  readonly providerLimitTiming?: ProviderLimitTiming;
   readonly pickFiles?: () => Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
   readonly pickFolder?: () => Effect.Effect<string | null, StudioDirectoryError>;
   readonly pickSavePath?: (
@@ -392,6 +394,9 @@ export const makeStudioHarness = (options?: {
             ghBinary: options?.ghBinary ?? null,
             ...(options?.mailboxDelays !== undefined
               ? { mailboxDelays: options.mailboxDelays }
+              : {}),
+            ...(options?.providerLimitTiming !== undefined
+              ? { providerLimitTiming: options.providerLimitTiming }
               : {}),
           }),
         ),

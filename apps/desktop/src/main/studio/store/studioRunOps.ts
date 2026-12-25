@@ -33,7 +33,13 @@ import {
 } from "./studioRows.ts";
 import type { DueReportsScope } from "./studioReportOps.ts";
 import type { SettledRunMessages } from "./studioThreadMessageOps.ts";
-import { isTracelessRunSql } from "./studioThreadStates.ts";
+import { makeSaveLimitOf, type SavedProviderLimit } from "./studioHeldRunOps.ts";
+import {
+  isCutOffSql,
+  isTracelessRunSql,
+  makeReadPausedRun,
+  mayLeavePausedWork,
+} from "./studioThreadStates.ts";
 import {
   StudioIdempotencyConflictError,
   StudioInvalidTransitionError,
@@ -127,6 +133,8 @@ export interface FinishRunInput {
    * never started gives them back without this.
    */
   readonly neverReachedAgent?: boolean;
+  /** The limit that cut it off, kept for its work to wait by after a restart. */
+  readonly limit?: SavedProviderLimit;
   readonly at?: string;
 }
 
@@ -220,6 +228,8 @@ export const makeRunOps = (args: {
       WHERE r.status IN (${nonTerminalRunSql})
       ORDER BY COALESCE(m.seq, 0) ASC, r.rowid ASC, r.created_at ASC, r.run_id ASC`,
   );
+  const readPausedRun = makeReadPausedRun({ db, dbPath });
+  const saveLimitInTx = makeSaveLimitOf(db, isCutOffSql);
   const listLatestRunStatusByChatStmt = db.prepare(
     `SELECT chat_id, status
        FROM (
@@ -645,7 +655,9 @@ export const makeRunOps = (args: {
           const result = new Map<string, StudioRunStatus>();
           for (const row of listLatestRunStatusByChatStmt.all()) {
             const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id");
-            result.set(chatId, decodeRunStatus(dbPath, row.status));
+            const status = decodeRunStatus(dbPath, row.status);
+            const paused = mayLeavePausedWork(status) ? readPausedRun(chatId) : null;
+            result.set(chatId, paused?.status ?? status);
           }
           return result;
         }),
@@ -790,6 +802,7 @@ export const makeRunOps = (args: {
               existing.finishedAt ?? at,
               input.runId,
             );
+            if (input.limit !== undefined) saveLimitInTx(input.runId, input.limit);
             updateChatOnFinishStmt.run(at, input.chatStatus ?? null, existing.chatId);
             if (input.status === "completed") {
               closePassedQuestionsInTx(input.runId);
@@ -837,7 +850,12 @@ export const makeRunOps = (args: {
           });
         }),
 
-      updateRunTarget: (runId: string, target: RunTarget): StudioRun =>
+      updateRunTarget: (
+        runId: string,
+        target: RunTarget,
+        /** Leaves the model and access the thread itself is set to. */
+        options?: { readonly keepLastTarget?: boolean },
+      ): StudioRun =>
         runOp("update_run_target", () => {
           assertNonEmptyId("run", "runId", runId);
           assertGuard("run", "target", "invalid_run_target", isRunTarget, target);
@@ -850,6 +868,7 @@ export const makeRunOps = (args: {
             const updated = decodeRunRow(dbPath, row);
             const latestRow = selectLatestRunIdForChatStmt.get(updated.chatId);
             if (
+              options?.keepLastTarget !== true &&
               latestRow !== undefined &&
               readTextColumn(dbPath, latestRow.run_id, "corrupt_latest_run_id") === updated.runId
             ) {

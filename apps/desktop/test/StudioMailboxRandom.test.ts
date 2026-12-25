@@ -24,6 +24,7 @@ import { makeStudioMailbox } from "../src/main/studio/studioMailbox.ts";
 import { makeStudioSendMessage } from "../src/main/studio/studioSendMessage.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
+import { tellingRunOf } from "../src/main/studio/studioWakeRules.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
@@ -276,7 +277,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
     /** Lets everything that goes on by itself come to rest. */
     const rest = Effect.gen(function* () {
       for (let calm = 0; calm < 2;) {
-        const before = `${world.given.length}:${scheduler.activeAndQueuedCount()}`;
+        const before = `${world.given.length}:${scheduler.countEndedByQuit(() => false)}`;
         yield* TestClock.adjust("20 seconds");
         yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
         const next = world.reports.shift();
@@ -287,7 +288,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
         const isCalm =
           next === undefined &&
           isStarting.length === 0 &&
-          before === `${world.given.length}:${scheduler.activeAndQueuedCount()}`;
+          before === `${world.given.length}:${scheduler.countEndedByQuit(() => false)}`;
         calm = isCalm ? calm + 1 : 0;
       }
     });
@@ -335,7 +336,7 @@ it.effect(
       const restart = (isOrderly: boolean) =>
         Effect.gen(function* () {
           if (isOrderly) {
-            const queued = app.scheduler.releaseAllQueued();
+            const queued = app.scheduler.releaseQueued(() => false);
             const working = Array.from(world.working, ([runId, chatId]) => ({
               scope: scopeA,
               runId,
@@ -647,7 +648,7 @@ it.effect(
             }
             if (message.state === "pending") {
               assert.isUndefined(givenWith.get(id), `${id} waits, but was given to an agent`);
-              const isShown = waitingShown > 0 || all.at(-1)?.status === "interrupted";
+              const isShown = waitingShown > 0 || tellingRunOf(all)?.status === "interrupted";
               assert.isTrue(isBusy || isShown, `${id} waits and nothing says so`);
             }
           }

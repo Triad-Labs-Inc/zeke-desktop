@@ -378,6 +378,14 @@ const formatMessages = (
   ].join("\n");
 };
 
+/** Put before the request of a run that goes on where a limit cut the last one off. */
+export const pausedByLimitNote = [
+  "<studio_note>",
+  "Zeke Studio paused this thread because its AI account had reached its usage limit. That is over, so go on with the task you were on.",
+  "The pause may have come in the middle of a step. First check what you already did, such as files, commits, commands and messages you sent, and do not do any of it again.",
+  "</studio_note>",
+].join("\n");
+
 /** How a message is named in the conversation history another model is given. */
 export const mailHistorySpeaker = (message: StudioThreadMessage): string =>
   isThreadMessageFromPerson(message)

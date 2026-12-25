@@ -11,10 +11,13 @@ import {
 } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import {
+  goOnRequestPrefix,
+  isGoingOnForNothing,
   lastWordStop,
   maxFailedWakes,
   mayWake,
   messagesWaitingErrorCode,
+  pausedRunOf,
   readWakeHistory,
   unansweredRunsBefore,
   wakeTargetOf,
@@ -937,33 +940,44 @@ describe("StudioMailbox", () => {
     );
   });
 
-  it.live("shows mail behind an interruption once the person takes back a message", () => {
-    const agent = makeAgent();
-    return withApp(agent, () =>
-      Effect.gen(function* () {
-        const studio = yield* Studio;
-        const chatId = yield* makeChat("Mine");
-        yield* say(chatId, "Work");
-        yield* waitForPrompts(agent, 1);
-        agent.inputs[0]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
-        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
-        yield* send(chatId, "Waiting mail", { from: yield* makeChat("Other") });
-        yield* fillSlots(agent);
-        const runId = yield* say(chatId, "Never mind");
-        yield* studio.cancelRun({ runId });
-        for (const index of [1, 2, 3]) agent.finish(index);
-        yield* waitForHeld(chatId, 1);
-        assert.lengthOf(agent.inputs, 4);
-        // Continue goes on from the interruption, with the least access.
-        yield* studio.continueWithMail({ chatId });
-        yield* waitForPrompts(agent, 5);
-        assert.include(agent.prompts()[4], "Waiting mail");
-        const last = (yield* runsOf(chatId)).at(-1);
-        assert.strictEqual(last?.recoveryOfRunId, (yield* runsOf(chatId))[0]?.runId);
-        assert.strictEqual(yield* heldIn(chatId), 0);
-      }),
-    );
-  });
+  it.live(
+    "leaves mail behind an interruption to its own Continue, also after a message taken back",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const chatId = yield* makeChat("Mine");
+          yield* say(chatId, "Work");
+          yield* waitForPrompts(agent, 1);
+          agent.inputs[0]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
+          yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
+          yield* send(chatId, "Waiting mail", { from: yield* makeChat("Other") });
+          yield* fillSlots(agent);
+          const runId = yield* say(chatId, "Never mind");
+          yield* studio.cancelRun({ runId });
+          for (const index of [1, 2, 3]) agent.finish(index);
+          yield* waitForRuns(chatId, (runs) => runs.at(-1)?.status === "cancelled");
+          yield* settle;
+          assert.lengthOf(agent.inputs, 4);
+          // The thread says that it was interrupted, so it need not ask about the mail beside that.
+          assert.strictEqual(yield* heldIn(chatId), 0);
+          const [interrupted] = yield* runsOf(chatId);
+          yield* studio.recoverRun({
+            chatId,
+            runId: interrupted!.runId,
+            clientRequestId: "continue",
+            mode: "continue",
+          });
+          yield* waitForPrompts(agent, 5);
+          assert.include(agent.prompts()[4], "Waiting mail");
+          const last = (yield* runsOf(chatId)).at(-1);
+          assert.strictEqual(last?.recoveryOfRunId, (yield* runsOf(chatId))[0]?.runId);
+          assert.strictEqual(yield* heldIn(chatId), 0);
+        }),
+      );
+    },
+  );
 
   describe("after work with Full access was interrupted", () => {
     const fullAccess = {
@@ -999,7 +1013,7 @@ describe("StudioMailbox", () => {
           yield* fillSlots(agent);
           yield* studio.cancelRun({ runId: yield* say(chatId, "Never mind") });
           for (const index of [1, 2, 3]) agent.finish(index);
-          yield* waitForHeld(chatId, 1);
+          yield* settle;
           agent.control.refusals = 1;
           const continued = yield* studio.continueWithMail({ chatId });
           assert.isTrue(continued.ok);
@@ -1827,6 +1841,108 @@ const historyOf = (runs: ReadonlyArray<StudioRun>) => {
 const before = (runs: ReadonlyArray<StudioRun>) => [...unansweredRunsBefore(runs, "next")];
 
 describe("waking rules", () => {
+  it("finds work a usage limit paused until something comes of what the person says", () => {
+    const cutOff = makeRun({
+      runId: "cut-off",
+      status: "interrupted",
+      errorCode: "provider_limit",
+      startedAt,
+      finishedAt: "2026-01-01T00:01:00.000Z",
+    });
+    const persons = (fields: Partial<StudioRun>) =>
+      makeRun({
+        runId: "typed",
+        origin: "studio",
+        startedAt,
+        finishedAt: "2026-01-01T00:02:00.000Z",
+        ...fields,
+      });
+    const pausedAfter = (...runs: ReadonlyArray<StudioRun>) =>
+      pausedRunOf([cutOff, ...runs])?.runId ?? null;
+
+    assert.strictEqual(pausedAfter(), "cut-off");
+    assert.strictEqual(pausedAfter(persons({ status: "failed" })), "cut-off");
+    assert.strictEqual(
+      pausedAfter(persons({ status: "cancelled", errorCode: "joined_by_message" })),
+      "cut-off",
+    );
+    assert.isNull(pausedAfter(persons({ status: "completed" })));
+    assert.isNull(pausedAfter(persons({ status: "cancelled", errorCode: "user_stop" })));
+    assert.strictEqual(
+      pausedAfter(
+        persons({
+          status: "cancelled",
+          errorCode: "user_stop",
+          startedAt: null,
+          finishedAt: "2026-01-01T00:00:30.000Z",
+        }),
+      ),
+      "cut-off",
+      "they took it back before the limit",
+    );
+    const interrupted = persons({
+      status: "interrupted",
+      errorCode: "runner_crashed",
+      finishedAt: "2026-01-01T00:02:00.000Z",
+    });
+    assert.isNull(pausedAfter(interrupted), "the thread asks for them");
+    const nextAt = (createdAt: string) => persons({ status: "failed", createdAt });
+    assert.isNull(pausedAfter(interrupted, nextAt("2026-01-01T00:03:00.000Z")), "it did ask");
+    assert.strictEqual(
+      pausedAfter(interrupted, nextAt("2026-01-01T00:01:00.000Z")),
+      "cut-off",
+      "their next message was waiting already",
+    );
+    // The run that went on with it failed, so it is over.
+    assert.isNull(
+      pausedAfter(
+        makeRun({
+          status: "failed",
+          clientRequestId: `${goOnRequestPrefix}cut-off`,
+          finishedAt: "2026-01-01T00:02:00.000Z",
+        }),
+        persons({ status: "failed" }),
+      ),
+    );
+
+    // One that never began, for a Stop kept it, changes nothing; settling the thread ends it all.
+    const goesOn = (fields: Partial<StudioRun>) =>
+      makeRun({
+        runId: "goes-on",
+        clientRequestId: `${goOnRequestPrefix}cut-off`,
+        finishedAt: "2026-01-01T00:02:00.000Z",
+        ...fields,
+      });
+    assert.strictEqual(
+      pausedAfter(goesOn({ status: "cancelled", errorCode: "kept_by_stop" })),
+      "cut-off",
+    );
+    // One with nothing left to tell its agent would end so every time, and at once.
+    assert.isNull(pausedAfter(goesOn({ status: "cancelled", errorCode: "nothing_to_deliver" })));
+    const settled = goesOn({ status: "interrupted", errorCode: "chat_archived" });
+    const waiting = persons({
+      status: "cancelled",
+      errorCode: "chat_archived",
+      createdAt: startedAt,
+    });
+    assert.isNull(pausedAfter(settled, waiting));
+
+    // An agent stopped the thread just before the run that was to go on was saved.
+    const stopped = makeRun({ runId: "stopped", status: "cancelled", errorCode: "user_stop" });
+    const queued = goesOn({ status: "queued", errorCode: null, finishedAt: null });
+    const late = { ...stopped, finishedAt: "2026-01-01T00:01:30.000Z" };
+    assert.isTrue(isGoingOnForNothing([cutOff, late, queued], "goes-on"));
+    assert.isFalse(isGoingOnForNothing([cutOff, queued], "goes-on"));
+
+    // Their failed message may have taken its messages, whatever its agent said.
+    const spoke = persons({ status: "failed", assistantMessageId: "a" });
+    assert.deepStrictEqual(
+      before([cutOff, spoke, makeRun({ runId: "next", recoveryOfRunId: "cut-off" })]),
+      ["cut-off", "typed"],
+    );
+    assert.deepStrictEqual(before([cutOff, spoke, makeRun({ runId: "next" })]), []);
+  });
+
   it("counts wakes that never had an agent, back to the last run that did", () => {
     const done = makeRun({ origin: "studio", status: "completed", startedAt });
     assert.deepStrictEqual(historyOf([]), { waitsForPerson: false, failedWakes: 0 });
@@ -1906,6 +2022,7 @@ describe("waking rules", () => {
       "chat_archived",
       "provider_disconnected",
       "nothing_to_deliver",
+      "kept_by_stop",
     ]) {
       const passed = makeRun({ runId: errorCode, status: "cancelled", errorCode });
       assert.deepStrictEqual(before([failed, passed, next]), ["failed"], errorCode);

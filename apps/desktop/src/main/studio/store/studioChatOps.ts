@@ -32,6 +32,7 @@ import {
   StudioInvalidTransitionError,
   StudioNotFoundError,
 } from "./studioStoreErrors.ts";
+import { makeEndPausedWork } from "./studioThreadStates.ts";
 import {
   assertAttachments,
   assertBoundedString,
@@ -196,6 +197,7 @@ export const makeChatOps = (args: {
       WHERE source_chat_id = ? AND deleted_at IS NULL AND project_id IS ?
       RETURNING *`,
   );
+  const endPausedWorkInTx = makeEndPausedWork({ db, dbPath });
   const updateChatStmt = db.prepare(
     `UPDATE chats
         SET title = ?, status = ?, work_dir = ?, draft_text = ?, last_target_json = ?, updated_at = ?
@@ -436,6 +438,7 @@ export const makeChatOps = (args: {
             if (input.status === "archived") {
               // A settled thread reads nothing until it is reopened.
               args.handQuestionsToPersonInTx(input.chatId, null);
+              endPausedWorkInTx(input.chatId);
               args.saveDueReportsInTx({ treeOf: input.chatId });
             }
             return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_update"));

@@ -7,10 +7,22 @@ import {
   type StudioRun,
   type StudioThreadMessage,
 } from "@zeke/shared";
-import { isThreadMessageFromPerson, studioUserStopErrorCode } from "@zeke/shared/studioState";
+import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
+import {
+  isCutOffByLimit,
+  isGoingOnAfterLimit,
+  isStopped,
+  pausedRunOf,
+} from "@zeke/shared/studioThreadProgress";
 export {
+  goOnRequestPrefix,
+  isCutOffByLimit,
+  isStopped,
   joinedByMessageErrorCode,
+  keptByStopErrorCode,
   nothingToDeliverErrorCode,
+  pausedRunOf,
+  tellingRunOf,
 } from "@zeke/shared/studioThreadProgress";
 
 /**
@@ -50,14 +62,6 @@ const retriedInterruptions: ReadonlySet<string> = new Set([
   "runner_suspended_or_busy",
   "storage_error",
 ]);
-
-/**
- * Stopped on purpose, as against a run Studio ended for reasons of its own.
- * Stops saved before they had a code of their own have none.
- */
-export const isStopped = (run: Pick<StudioRun, "status" | "errorCode">): boolean =>
-  run.errorCode === studioUserStopErrorCode ||
-  (run.status === "cancelled" && run.errorCode === null);
 
 /**
  * Whether a run says that its thread was stopped while no agent was at work: a
@@ -171,6 +175,15 @@ export const hasAnswerSince = (
   );
 };
 
+/**
+ * Where the work a run stands for began: the last run before it, or itself,
+ * that had an agent, or the first that was to have one.
+ */
+export const beginningOf = (runs: ReadonlyArray<StudioRun>, run: StudioRun): StudioRun => {
+  const before = runs.find(({ runId }) => runId === run.recoveryOfRunId);
+  return hadAgent(run) || before === undefined ? run : beginningOf(runs, before);
+};
+
 const runsBefore = (runs: ReadonlyArray<StudioRun>, runId: string): ReadonlyArray<StudioRun> => {
   const at = runs.findIndex((run) => run.runId === runId);
   return runs.slice(0, Math.max(0, at)).toReversed();
@@ -181,7 +194,8 @@ const runsBefore = (runs: ReadonlyArray<StudioRun>, runId: string): ReadonlyArra
  * from after an interruption, and those right before it that ended without a
  * word, unless they were stopped on purpose. Their agent may have read them, so
  * they stay delivered and wake nobody, but nothing in the conversation says
- * what they were.
+ * what they were. A run of the person's that failed while other work was paused
+ * may have taken that work's messages, so those are told again whatever it said.
  */
 export const unansweredRunsBefore = (
   runs: ReadonlyArray<StudioRun>,
@@ -189,20 +203,60 @@ export const unansweredRunsBefore = (
 ): ReadonlySet<string> => {
   const byId = new Map(runs.map((run) => [run.runId, run]));
   const found = new Set<string>();
-  let recovered = byId.get(runId)?.recoveryOfRunId ?? null;
+  const goesOnFrom = byId.get(runId)?.recoveryOfRunId ?? null;
+  let recovered = goesOnFrom;
   while (recovered !== null && !found.has(recovered)) {
     found.add(recovered);
     recovered = byId.get(recovered)?.recoveryOfRunId ?? null;
   }
-  for (const run of runsBefore(runs, runId)) {
+  const earlier = runsBefore(runs, runId);
+  const paused = pausedRunOf(earlier.toReversed());
+  const pausedAt =
+    paused !== null && paused.runId === goesOnFrom ? beginningOf(runs, paused) : undefined;
+  let isSincePaused = pausedAt !== undefined;
+  for (const run of earlier) {
+    if (run === pausedAt) isSincePaused = false;
     if (isStoppedAtRest(run)) break;
     if (!hadAgent(run)) continue;
-    if (run.status === "completed" || run.assistantMessageId !== null || isStopped(run)) {
+    const hasSpoken = run.assistantMessageId !== null && !isSincePaused;
+    if (run.status === "completed" || hasSpoken || isStopped(run)) {
       break;
     }
     found.add(run.runId);
   }
   return found;
+};
+
+/**
+ * Whether a run is to go on with paused work that is over by now: an agent stopped the
+ * thread in the moment between looking at that work and queueing this run.
+ */
+export const isGoingOnForNothing = (runs: ReadonlyArray<StudioRun>, runId: string): boolean => {
+  const at = runs.findIndex((run) => run.runId === runId);
+  const run = runs[at];
+  return run !== undefined && isGoingOnAfterLimit(run) && pausedRunOf(runs.slice(0, at)) === null;
+};
+
+/** What paused work may go on with: what it had, unless the thread was interrupted since. */
+export const pausedAccessOf = (
+  runs: ReadonlyArray<StudioRun>,
+  /** {@link pausedRunOf} */
+  paused: StudioRun,
+): StudioPermissionMode =>
+  runs.slice(runs.indexOf(paused) + 1).some(({ status }) => status === "interrupted")
+    ? "supervised"
+    : paused.target.options.permissionMode;
+
+/**
+ * Whether a run goes on with work a usage limit cut off, however many tries
+ * that never had an agent came between.
+ */
+export const isAfterLimit = (runs: ReadonlyArray<StudioRun>, runId: string): boolean => {
+  const own = runs.find((run) => run.runId === runId);
+  const goesOnFrom = runs.find((run) => run.runId === own?.recoveryOfRunId);
+  if (goesOnFrom === undefined) return false;
+  const began = beginningOf(runs, goesOnFrom);
+  return isCutOffByLimit(began) && hadAgent(began);
 };
 
 /**
@@ -269,6 +323,12 @@ export const nextReaderMode = (
   const queued = runs.find(({ status }) => status === "queued");
   if (queued !== undefined) return queued.target.options.permissionMode;
   const working = runs.findLast(({ status }) => !isTerminalRunStatus(status));
+  const paused = working === undefined ? pausedRunOf(runs) : null;
+  if (paused !== null) {
+    const access = pausedAccessOf(runs, paused);
+    const limit = targets.lastTarget?.options.permissionMode;
+    return limit === undefined ? access : capPermissionMode(access, limit);
+  }
   // As the wake itself does (`needsLeastAccess`).
   if (working === undefined && readWakeHistory(runs).needsLeastAccess) return "supervised";
   const target =

@@ -324,6 +324,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         Promise.resolve({ ok: true, data: { decided: true } })
       );
     },
+    tryHeldStudioRunNow: (request) => {
+      record("tryHeldStudioRunNow", request);
+      return Promise.resolve({ ok: true, data: { tried: true } });
+    },
     continueStudioChatWithMail: (request) => {
       record("continueStudioChatWithMail", request);
       return Promise.resolve({ ok: true, data: { continued: true } });

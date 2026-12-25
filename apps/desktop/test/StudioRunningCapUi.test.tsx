@@ -6,9 +6,13 @@ import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import type { ComponentProps } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSettings } from "../src/renderer/components/studio-settings.tsx";
-import { StudioActiveBurstCard } from "../src/renderer/components/studio/studio-activity-and-plan.tsx";
+import {
+  StudioActiveBurstCard,
+  StudioBurstReceipt,
+} from "../src/renderer/components/studio/studio-activity-and-plan.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { StudioThreadRow } from "../src/renderer/components/studio/studio-thread-row.tsx";
+import { formatUntil } from "../src/renderer/lib/days.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { studioThreadForestOf } from "../src/renderer/lib/studioThreadTree.ts";
 import type { StudioRunWaits, StudioZekeApi } from "../src/studioIpc.ts";
@@ -113,7 +117,9 @@ const setUp = async (options: {
   }
   const saves = () =>
     zeke.studioCalls.filter((call) => call.name === "updateStudioSettings").map(({ args }) => args);
-  return { user: userEvent.setup(), saves };
+  const calls = (name: string) =>
+    zeke.studioCalls.filter((call) => call.name === name).map(({ args }) => args);
+  return { user: userEvent.setup(), saves, calls };
 };
 
 const picker = () => screen.getByRole("combobox", { name: "Threads running at once" });
@@ -211,6 +217,17 @@ const renderThread = () => {
   );
 };
 
+const receiptOf = (errorCode: string) =>
+  render(
+    <StudioBurstReceipt
+      run={{ ...run, status: "interrupted", errorCode }}
+      items={[]}
+      startMs={0}
+      endMs={1_000}
+      last
+    />,
+  ).container.textContent;
+
 /** Changes the run in the open chat's page. */
 const setRun = (change: Partial<StudioRun>) =>
   act(() =>
@@ -246,6 +263,51 @@ describe("a thread that waits its turn", () => {
     expect(screen.getByRole("status").textContent).toBe(
       "Waiting for another thread in this folder",
     );
+  });
+
+  it("says which AI it waits for and until when, and tries now when asked", async () => {
+    const until = new Date();
+    until.setHours(23, 59, 59, 0);
+    const { user, calls } = await setUp({
+      runWaits: {
+        "run-1": { kind: "limit", provider: "claude-code", until: until.toISOString() },
+      },
+    });
+    renderThread();
+    const words = `Waiting for Claude until ${formatUntil(until.toISOString(), Date.now())}`;
+    expect(screen.getByRole("status").textContent).toBe(words);
+    expect(screen.getByTitle(words).textContent).toBe(words);
+    expect(screen.getByRole("button", { name: /Fix the header.*waiting for claude/ })).toBeTruthy();
+    // It came in by itself, so a press meant for what was there before does nothing.
+    const tryNow = screen.getByRole("button", { name: /^Try now/ });
+    await user.click(tryNow);
+    expect(calls("tryHeldStudioRunNow")).toEqual([]);
+    const realNow = performance.now.bind(performance);
+    const later = vi.spyOn(performance, "now").mockImplementation(() => realNow() + 1_000);
+    await user.click(tryNow);
+    later.mockRestore();
+    expect(calls("tryHeldStudioRunNow")).toEqual([[{ runId: "run-1", expectedScope: scope }]]);
+  });
+
+  it("names no time it does not know, or that is past", async () => {
+    for (const until of [null, "2025-01-01T00:00:00.000Z"]) {
+      await setUp({ runWaits: { "run-1": { kind: "limit", provider: "codex", until } } });
+      renderThread();
+      expect(screen.getByRole("status").textContent).toBe("Waiting for Codex");
+      cleanup();
+    }
+  });
+
+  it("offers to try now only for a usage limit", async () => {
+    await setUp({ runWaits: { "run-1": "slot" } });
+    renderThread();
+    expect(screen.queryByRole("button", { name: /^Try now/ })).toBeNull();
+  });
+
+  it("says that a cut-off turn paused, not that it was interrupted", async () => {
+    await setUp({});
+    expect(receiptOf("provider_limit")).toBe("Paused at the usage limit");
+    expect(receiptOf("app_restarted")).toBe("Interrupted");
   });
 
   it("claims no wait for a run that already has its slot and is getting ready", async () => {

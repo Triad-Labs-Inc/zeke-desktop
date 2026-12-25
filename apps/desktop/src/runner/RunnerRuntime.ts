@@ -243,6 +243,7 @@ const startAdapterRun = (args: {
       ...(runEntry.promptHandedOver || info.status === "completed"
         ? {}
         : { neverReachedAgent: true }),
+      ...(info.status === "failed" && info.limit ? { limit: info.limit } : {}),
     });
   };
 

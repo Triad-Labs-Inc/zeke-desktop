@@ -34,6 +34,7 @@ import {
   studioThreadPaneRows,
   studioThreadRowKey,
 } from "../../lib/studioThreadPaneRows.ts";
+import { isStudioLimitWait, sameStudioRunWait } from "../../lib/studioRunWaitWords.ts";
 import {
   isStudioRunAtWork,
   type StudioThreadNode,
@@ -128,7 +129,7 @@ interface ThreadRowProps {
 const looksTheSame = (one: StudioThreadNode, other: StudioThreadNode): boolean =>
   one === other ||
   (one.summary === other.summary &&
-    one.wait === other.wait &&
+    sameStudioRunWait(one.wait, other.wait) &&
     one.heldMail === other.heldMail &&
     one.isPaused === other.isPaused &&
     one.inside.open === other.inside.open &&
@@ -176,7 +177,10 @@ const ThreadRow = memo(function ThreadRow({
   const isMain = level === 1;
   const line = studioThreadOwnLine(node);
   // The header counts what is at work in the main thread's tree, and a turning ring says "Working".
-  const stateLine = (isMain ? line?.isOwn === false : line?.tone === "working") ? null : line;
+  const isSaidElsewhere = isMain
+    ? line?.isOwn === false && !isStudioLimitWait(node.wait)
+    : line?.tone === "working";
+  const stateLine = isSaidElsewhere ? null : line;
   const detail = isMain
     ? null
     : (studioThreadDetail(
@@ -189,6 +193,8 @@ const ThreadRow = memo(function ThreadRow({
   // The line has room for two things: with "under …", what is quiet gives way.
   const shownLine =
     place !== null && under !== null && stateLine?.tone === "quiet" ? null : stateLine;
+  /** Too long to keep whole beside anything: it says which AI, and until when. */
+  const isLimitWait = shownLine !== null && isStudioLimitWait(node.wait) && !shownLine.isOwn;
   const saidCount = [place, shownLine, under].filter((part) => part !== null).length;
   const words = [
     ...(place === null ? [] : [{ text: place, className: "shrink-0" }]),
@@ -198,10 +204,13 @@ const ThreadRow = memo(function ThreadRow({
           {
             text: shownLine.words,
             title: shownLine.title ?? undefined,
-            className: cn("shrink-0", studioLineToneClass[shownLine.tone]),
+            className: cn(
+              isLimitWait ? "truncate" : "shrink-0",
+              studioLineToneClass[shownLine.tone],
+            ),
           },
         ]),
-    ...(detail === null || saidCount > 1
+    ...(detail === null || saidCount > 1 || isLimitWait
       ? []
       : [
           {

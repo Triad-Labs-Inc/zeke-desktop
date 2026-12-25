@@ -1,4 +1,4 @@
-import type { RunnerProviderCapability } from "@zeke/shared";
+import type { RunnerProviderCapability, RunProviderLimit } from "@zeke/shared";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import type {
@@ -34,7 +34,12 @@ import {
   validateGoogleAuthUrl,
 } from "./antigravityProtocol.ts";
 import { installAntigravityCli, signInToAntigravity } from "./antigravitySetup.ts";
-import { findAntigravityTurnFailure, readLastAntigravityStep } from "./antigravityTurnOutcome.ts";
+import {
+  findAntigravityTurnFailure,
+  isAntigravityWork,
+  readAntigravityNotice,
+  readLastAntigravityStep,
+} from "./antigravityTurnOutcome.ts";
 import {
   type CliDiscoveryDeps,
   createCapabilityProber,
@@ -546,6 +551,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         readonly status: "completed" | "cancelled" | "failed";
         readonly errorCode?: string;
         readonly errorMessage?: string;
+        readonly limit?: RunProviderLimit;
       }) => {
         if (terminalEmitted) {
           return;
@@ -617,6 +623,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
       const done = (async () => {
         let acceptingTurnUpdates = false;
+        let lastNotice: string | null = null;
         let activeRunEntry: ActiveAcpRun | undefined;
         try {
           const setup = await credentialLock.withReadLock(
@@ -703,6 +710,16 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
             stdout: proc.stdout,
             onNotification: (notification) => {
               if (!isTurnActiveForParams(notification.params)) return;
+              const notice = readAntigravityNotice(
+                notification,
+                acpSessionId ?? "",
+                options.sessionRecordsDir,
+              );
+              if (notice !== null) {
+                lastNotice = notice;
+                return;
+              }
+              if (isAntigravityWork(notification)) lastNotice = null;
               handleAcpNotification(proseInput, notification, trackedTools);
             },
             onServerRequest: (request) => {
@@ -892,6 +909,7 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
               hasUnansweredRequest: unansweredRequests > 0,
               sessionId: boundSessionId,
               lastStepBefore,
+              notice: lastNotice,
               ...(options.sessionRecordsDir !== undefined
                 ? { recordsDir: options.sessionRecordsDir }
                 : {}),

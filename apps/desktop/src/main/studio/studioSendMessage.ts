@@ -133,9 +133,11 @@ export const makeStudioSendMessage = ({
         : {
             state: "waiting",
             why:
-              when === "next"
-                ? "That thread is working and reads this next."
-                : "That thread is starting to read this.",
+              when === "after_limit"
+                ? "That thread waits for its AI account's usage limit to end. It then goes on by itself, and reads this."
+                : when === "next"
+                  ? "That thread is working and reads this next."
+                  : "That thread is starting to read this.",
           };
     });
 

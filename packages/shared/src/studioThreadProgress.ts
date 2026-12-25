@@ -1,10 +1,11 @@
+import type { StudioRun } from "./DesktopStudio.ts";
 import type {
   StudioRunOrigin,
   StudioRunStatus,
   StudioThreadCounts,
   StudioThreadStatus,
 } from "./studioState.ts";
-import { studioUserStopErrorCode } from "./studioState.ts";
+import { studioProviderLimitErrorCode, studioUserStopErrorCode } from "./studioState.ts";
 
 /**
  * Whether a Studio thread's work is over: the one rule behind the store's
@@ -21,17 +22,20 @@ import { studioUserStopErrorCode } from "./studioState.ts";
 /** A queued wake the person's own message made needless: that run takes the messages. */
 export const joinedByMessageErrorCode = "joined_by_message";
 export const nothingToDeliverErrorCode = "nothing_to_deliver";
+/** The person's Stop reached it before it began, so what it was for waits for them. */
+export const keptByStopErrorCode = "kept_by_stop";
 export const chatArchivedErrorCode = "chat_archived";
 
-/** Ends of a run started only to read messages, that had none left to read. */
+/** Ends of a run that nobody typed and that never began, which say nothing of its thread. */
 export const studioSpentWakeErrorCodes = [
   joinedByMessageErrorCode,
   nothingToDeliverErrorCode,
+  keptByStopErrorCode,
 ] as const;
 
 /**
  * Whether a run says nothing about how its thread is doing: a wake with nothing to
- * read, or a message the person took back before any agent had it. The store asks
+ * read or kept by a Stop, or a message the person took back before any agent had it. The store asks
  * the same in SQL (`isTracelessRunSql`).
  */
 export const isTracelessStudioRun = (run: {
@@ -43,6 +47,69 @@ export const isTracelessStudioRun = (run: {
   (run.origin !== "delegation" &&
     run.startedAt === null &&
     run.errorCode === studioUserStopErrorCode);
+
+/**
+ * Stopped on purpose, as against a run Studio ended for reasons of its own.
+ * Stops saved before they had a code of their own have none.
+ */
+export const isStopped = (run: Pick<StudioRun, "status" | "errorCode">): boolean =>
+  run.errorCode === studioUserStopErrorCode ||
+  (run.status === "cancelled" && run.errorCode === null);
+
+/** Whether its account's usage limit cut a run off, which Studio goes on with by itself. */
+export const isCutOffByLimit = (run: Pick<StudioRun, "status" | "errorCode">): boolean =>
+  run.status === "interrupted" && run.errorCode === studioProviderLimitErrorCode;
+
+/** Starts the request ID of runs Studio queues by itself to go on after a usage limit. */
+export const goOnRequestPrefix = "limit:";
+export const isGoingOnAfterLimit = ({
+  clientRequestId,
+}: Pick<StudioRun, "clientRequestId">): boolean => clientRequestId.startsWith(goOnRequestPrefix);
+
+const endedAt = ({ finishedAt }: Pick<StudioRun, "finishedAt">): number =>
+  finishedAt === null ? Number.POSITIVE_INFINITY : Date.parse(finishedAt);
+
+/**
+ * The work a usage limit paused in a thread and that is still to do, by the run
+ * that was cut off, or that waited and made way for the person. What they say
+ * there meanwhile takes its place only once it comes to something: a message
+ * that failed changes nothing. This is all there is to know of paused work, so
+ * it is read from the saved runs whenever it matters, and kept nowhere else.
+ */
+export const pausedRunOf = (runs: ReadonlyArray<StudioRun>): StudioRun | null => {
+  const at = runs.findLastIndex(isCutOffByLimit);
+  const paused = runs[at];
+  if (paused === undefined) return null;
+  const isOver = runs.slice(at + 1).some((run, index, since) => {
+    // The person put the thread away, whatever it was at.
+    if (run.errorCode === chatArchivedErrorCode) return true;
+    // A message taken back while that work still went on says nothing about it.
+    if (endedAt(run) < endedAt(paused)) return false;
+    if (studioSpentWakeErrorCodes.some((code) => code === run.errorCode)) {
+      // A Stop may have kept that work from going on. But with nothing left to tell its agent
+      // it is over, or it would be tried again at once, for ever.
+      return isGoingOnAfterLimit(run) && run.errorCode === nothingToDeliverErrorCode;
+    }
+    if (run.status === "interrupted") {
+      // The thread asks for the person, unless their next message was waiting already.
+      const next = since[index + 1];
+      return next === undefined || Date.parse(next.createdAt) > endedAt(run);
+    }
+    const cameToNothing =
+      run.status === "failed" || (run.status === "cancelled" && !isStopped(run));
+    // When that work itself fails, it is over like any other.
+    return !cameToNothing || isGoingOnAfterLimit(run);
+  });
+  return isOver ? null : paused;
+};
+
+/**
+ * The run that says how a thread is doing: the work a usage limit paused while that is still to do,
+ * or else its last one that says anything. When it is interrupted, it is what the person goes on
+ * from. The store reads the same in SQL (`makeReadThreads`).
+ */
+export const tellingRunOf = (runs: ReadonlyArray<StudioRun>): StudioRun | undefined =>
+  pausedRunOf(runs) ?? runs.findLast((run) => !isTracelessStudioRun(run));
 
 /** One thread's own state, whatever is inside it. */
 export type StudioThreadState =
@@ -152,8 +219,13 @@ export const studioThreadStatusOf = (thread: {
   readonly openInside: number;
   /** What it waits for is an answer from the thread above. */
   readonly waitsForParent: boolean;
+  /** Its next run, or work that was cut off, waits for its account's usage limit. */
+  readonly waitsForLimit: boolean;
 }): StudioThreadStatus => {
   const { state } = thread;
+  if (thread.waitsForLimit && (state === "queued" || state === "interrupted")) {
+    return "waiting_for_usage_limit";
+  }
   switch (state) {
     case "settled":
     case "interrupted":

@@ -357,6 +357,19 @@ export const ProviderSessionBoundEvent = Schema.TaggedStruct("ProviderSessionBou
   workDir: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
+/**
+ * The account a run works on is out of usage, or was sent too many requests,
+ * and works again after a while. Never set for an overload, a sign-in that
+ * ended, or missing credit: waiting does not help with those.
+ */
+export const RunProviderLimit = Schema.Struct({
+  /** When the provider said it works again; `null` when it did not say. */
+  resetsAt: Schema.NullOr(StudioIsoTimestamp),
+  /** The model or model family it is about. Missing for the whole account, or when unknown. */
+  model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+});
+export type RunProviderLimit = typeof RunProviderLimit.Type;
+
 export const RunTerminalEvent = Schema.TaggedStruct("RunTerminal", {
   runId: StudioRunId,
   status: StudioTerminalRunStatus,
@@ -368,6 +381,8 @@ export const RunTerminalEvent = Schema.TaggedStruct("RunTerminal", {
    * may have been: a crash never gets to say, so nothing is assumed.
    */
   neverReachedAgent: Schema.optionalKey(Schema.Boolean),
+  /** Why a `failed` run failed, when it was its account's limit. */
+  limit: Schema.optionalKey(RunProviderLimit),
 });
 
 export const LivenessReportEvent = Schema.TaggedStruct("LivenessReport", {
