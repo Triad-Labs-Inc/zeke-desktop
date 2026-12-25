@@ -33,7 +33,7 @@ import {
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { parseCliVersion } from "./cliDiscovery.ts";
-import { isStudioDocumentToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import { isStudioToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   buildModelOptionDescriptor,
   finalizeModels,
@@ -136,9 +136,10 @@ export interface OpenCodePermissionRule {
  * `readOnlyRoots` consistently across every permission tier (auto-allowing
  * safe workspace edits in `allow_edits`/`full_access` in < 1ms via `"once"`).
  */
-export const buildOpenCodePermissionRuleset = (options: {
-  readonly studioDocumentMcpActive: boolean;
-}): ReadonlyArray<OpenCodePermissionRule> => {
+export const buildOpenCodePermissionRuleset = (
+  /** This run's own tools (`openCodeStudioToolNames`), by exact name, never a prefix. */
+  studioToolNames: ReadonlyArray<string>,
+): ReadonlyArray<OpenCodePermissionRule> => {
   const rules: Array<OpenCodePermissionRule> = [
     { permission: "*", pattern: "*", action: "ask" },
     { permission: "read", pattern: "*", action: "allow" },
@@ -155,12 +156,8 @@ export const buildOpenCodePermissionRuleset = (options: {
     { permission: "bash", pattern: "*", action: "ask" },
     { permission: "external_directory", pattern: "*", action: "ask" },
   ];
-  if (options.studioDocumentMcpActive) {
-    rules.push({
-      permission: `${studioDocumentMcpServerName}_*`,
-      pattern: "*",
-      action: "allow",
-    });
+  for (const permission of studioToolNames) {
+    rules.push({ permission, pattern: "*", action: "allow" });
   }
   return rules;
 };
@@ -168,8 +165,8 @@ export const buildOpenCodePermissionRuleset = (options: {
 /** Builds the `OPENCODE_CONFIG_CONTENT` JSON string for a run (wiring loopback Studio MCP & permission defaults). */
 export const buildOpenCodeConfigContent = (options: {
   readonly docMcpServer?: StudioDocumentMcpHttpServerHandle;
+  readonly studioToolNames?: ReadonlyArray<string>;
 }): string => {
-  const studioDocActive = options.docMcpServer !== undefined;
   const config: Record<string, unknown> = {
     permission: {
       "*": "ask",
@@ -183,7 +180,7 @@ export const buildOpenCodeConfigContent = (options: {
       write: "ask",
       bash: "ask",
       external_directory: "ask",
-      ...(studioDocActive ? { [`${studioDocumentMcpServerName}_*`]: "allow" } : {}),
+      ...Object.fromEntries((options.studioToolNames ?? []).map((name) => [name, "allow"])),
     },
   };
   if (options.docMcpServer !== undefined) {
@@ -884,15 +881,16 @@ const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): Readonly
   return Array.from(new Set(paths));
 };
 
-const isVerifiedStudioDocPermission = (
+const isStudioToolPermission = (
+  input: AdapterRunInput,
   permission: string,
-  studioDocumentMcpActive: boolean,
+  studioMcpActive: boolean,
 ): boolean => {
-  if (!studioDocumentMcpActive) {
+  if (!studioMcpActive) {
     return false;
   }
   const prefix = `${studioDocumentMcpServerName}_`;
-  return permission.startsWith(prefix) && isStudioDocumentToolName(permission.slice(prefix.length));
+  return permission.startsWith(prefix) && isStudioToolOf(input, permission.slice(prefix.length));
 };
 
 const mapOpenCodeApprovalKind = (permission: string): StudioApprovalKind => {
@@ -924,14 +922,14 @@ export const evaluateOpenCodePermissionRequest = async (options: {
   readonly input: AdapterRunInput;
   readonly signal: AbortSignal;
   readonly request: OpenCodePermissionRequestPayload;
-  readonly studioDocumentMcpActive: boolean;
+  readonly studioMcpActive: boolean;
 }): Promise<"once" | "reject"> => {
-  const { input, signal, request, studioDocumentMcpActive } = options;
+  const { input, signal, request, studioMcpActive } = options;
   if (signal.aborted || input.abortSignal.aborted) {
     return "reject";
   }
 
-  if (isVerifiedStudioDocPermission(request.permission, studioDocumentMcpActive)) {
+  if (isStudioToolPermission(input, request.permission, studioMcpActive)) {
     return "once";
   }
 

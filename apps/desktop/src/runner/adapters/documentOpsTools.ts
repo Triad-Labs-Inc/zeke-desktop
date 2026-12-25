@@ -9,14 +9,20 @@ import {
   studioDocumentToolNames,
   type StudioDocumentToolSchema,
   studioDocumentToolSchemas,
+  type ZekeToolResponse,
 } from "@zeke/shared";
 import type { AdapterDocumentOpsBridge, AdapterRunInput } from "../HarnessAdapter.ts";
 import { isRecord } from "./adapterUtils.ts";
 import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
 
 /**
- * Shared provider-agnostic document-operation tool dispatch used across all
- * Studio harnesses (`claude-code`, `codex`, `antigravity`, `fake`).
+ * The tools Main answers, for every Studio harness: Studio's document tools and
+ * the Zeke tools (`zekeTools` in `@zeke/shared`).
+ *
+ * Both are served by the one `studio_documents` server. Its name is what each
+ * harness's permission check trusts and what OpenCode registers per folder, so
+ * a second server would double all of that for no gain. Studio lets a verified
+ * call to either kind through in every permission mode: Main has the rules.
  */
 
 export const studioDocumentMcpServerName = "studio_documents" as const;
@@ -39,17 +45,80 @@ const toolNameToOperation: Readonly<
 export const isStudioDocumentToolName = (name: unknown): name is StudioDocumentToolName =>
   typeof name === "string" && Object.prototype.hasOwnProperty.call(toolNameToOperation, name);
 
-export const isStudioDocumentMcpToolName = (name: unknown): boolean =>
-  typeof name === "string" &&
+/** What a run gives its harness to offer; either half may be missing. */
+export type StudioToolsInput = Pick<
+  AdapterRunInput,
+  "documentOps" | "documentToolSchemas" | "zekeTools"
+>;
+
+export type StudioToolResponse = StudioDocumentOpResponse | ZekeToolResponse;
+
+export const hasStudioTools = (input: StudioToolsInput): boolean =>
+  input.documentOps !== undefined || input.zekeTools !== undefined;
+
+const isZekeToolOf = (input: Pick<StudioToolsInput, "zekeTools">, name: string): boolean =>
+  input.zekeTools?.definitions.some((tool) => tool.name === name) === true;
+
+/** Whether `name` is a tool this run really offers, by its bare name. */
+export const isStudioToolOf = (
+  input: Pick<StudioToolsInput, "documentOps" | "zekeTools">,
+  name: string,
+): boolean =>
+  (input.documentOps !== undefined && isStudioDocumentToolName(name)) || isZekeToolOf(input, name);
+
+/** The same for the name Claude Code gives a tool of the `studio_documents` server. */
+export const isStudioMcpToolOf = (
+  input: Pick<StudioToolsInput, "documentOps" | "zekeTools">,
+  name: string,
+): boolean =>
   name.startsWith(studioDocumentMcpToolPrefix) &&
-  isStudioDocumentToolName(name.slice(studioDocumentMcpToolPrefix.length));
+  isStudioToolOf(input, name.slice(studioDocumentMcpToolPrefix.length));
 
 export const getStudioDocumentToolSchemas = (
   input?: Pick<AdapterRunInput, "documentToolSchemas">,
 ): ReadonlyArray<StudioDocumentToolSchema> =>
   input?.documentToolSchemas ?? studioDocumentToolSchemas;
 
-export const dispatchStudioDocumentToolCall = async (
+export interface StudioToolListing {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
+export const listStudioTools = (input: StudioToolsInput): ReadonlyArray<StudioToolListing> =>
+  [
+    ...(input.documentOps === undefined ? [] : getStudioDocumentToolSchemas(input)),
+    ...(input.zekeTools?.definitions ?? []),
+  ].map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+
+/** The names OpenCode gives these tools, which it joins to the server's with `_`. */
+export const openCodeStudioToolNames = (input: StudioToolsInput): ReadonlyArray<string> =>
+  listStudioTools(input).map(({ name }) => `${studioDocumentMcpServerName}_${name}`);
+
+/** Sends a call to the bridge its tool belongs to. */
+export const dispatchStudioToolCall = async (
+  input: StudioToolsInput,
+  toolName: string,
+  rawArgs: unknown,
+): Promise<StudioToolResponse> => {
+  if (input.zekeTools === undefined || !isZekeToolOf(input, toolName)) {
+    return dispatchStudioDocumentToolCall(input.documentOps, toolName, rawArgs);
+  }
+  if (!isRecord(rawArgs)) {
+    return {
+      ok: false,
+      error: "invalid_payload",
+      message: `Arguments for "${toolName}" must be a JSON object.`,
+    };
+  }
+  return input.zekeTools.execute(toolName, rawArgs).catch(() => ({
+    ok: false,
+    error: "outcome_unknown",
+    message: `This run ended before Zeke answered "${toolName}". Check whether it went through before you call it again.`,
+  }));
+};
+
+const dispatchStudioDocumentToolCall = async (
   documentOps: AdapterDocumentOpsBridge | undefined,
   toolName: string,
   rawArgs: unknown,
@@ -99,19 +168,22 @@ export interface McpToolCallResult {
 }
 
 const extractPreviewImages = (
-  response: StudioDocumentOpResponse,
+  response: StudioToolResponse,
 ): {
   readonly summaryPayload: unknown;
   readonly images: ReadonlyArray<{ readonly pngBase64: string }>;
 } | null => {
-  if (response.ok && response.operation === "preview" && response.data.kind === "whiteboard") {
+  if (!response.ok || !("operation" in response) || response.operation !== "preview") {
+    return null;
+  }
+  if (response.data.kind === "whiteboard") {
     const { pngBase64, ...rest } = response.data;
     return {
       summaryPayload: { ...response, data: { ...rest, imageAttached: pngBase64 !== undefined } },
       images: pngBase64 === undefined ? [] : [{ pngBase64 }],
     };
   }
-  if (!response.ok || response.operation !== "preview" || response.data.kind !== "slides") {
+  if (response.data.kind !== "slides") {
     return null;
   }
   const images: Array<{ readonly pngBase64: string }> = [];
@@ -136,14 +208,12 @@ const extractPreviewImages = (
 };
 
 /**
- * Formats a `StudioDocumentOpResponse` as an MCP `tools/call` result.
+ * Formats a tool's answer as an MCP `tools/call` result.
  * For Slides and whiteboard previews, moves PNG payloads out of the JSON text summary and
  * emits standard MCP `image` content blocks so multimodal agents see what was
  * rendered without blowing up text token budgets.
  */
-export const formatMcpDocumentToolCallResult = (
-  response: StudioDocumentOpResponse,
-): McpToolCallResult => {
+export const formatMcpToolCallResult = (response: StudioToolResponse): McpToolCallResult => {
   const extracted = extractPreviewImages(response);
   if (extracted === null) {
     return {
@@ -161,12 +231,11 @@ export const formatMcpDocumentToolCallResult = (
 };
 
 /**
- * Builds an in-process Claude Agent SDK MCP server exposing Studio's canonical
- * `studio_document_*` tools without introducing a `zod` dependency.
+ * Builds an in-process Claude Agent SDK MCP server exposing the run's Studio
+ * tools without introducing a `zod` dependency.
  */
 export const makeStudioDocumentSdkMcpServer = (
-  documentOps: AdapterDocumentOpsBridge,
-  schemas: ReadonlyArray<StudioDocumentToolSchema> = studioDocumentToolSchemas,
+  input: StudioToolsInput,
 ): McpSdkServerConfigWithInstance => {
   const mcpServer = createSdkMcpServer({
     name: studioDocumentMcpServerName,
@@ -180,20 +249,14 @@ export const makeStudioDocumentSdkMcpServer = (
   const register = (method: string, handler: (request: unknown) => Promise<unknown>) => {
     Reflect.apply(setHandler, mcpServer.instance.server, [makeMcpMethodSchema(method), handler]);
   };
-  register("tools/list", async () => ({
-    tools: schemas.map((schema) => ({
-      name: schema.name,
-      description: schema.description,
-      inputSchema: schema.inputSchema,
-    })),
-  }));
+  register("tools/list", async () => ({ tools: listStudioTools(input) }));
   register("tools/call", async (rawRequest) => {
     const reqObj = isRecord(rawRequest) ? rawRequest : {};
     const params = isRecord(reqObj.params) ? reqObj.params : {};
     const toolName = typeof params.name === "string" ? params.name : "";
     const toolArgs = params.arguments ?? {};
-    const result = await dispatchStudioDocumentToolCall(documentOps, toolName, toolArgs);
-    return formatMcpDocumentToolCallResult(result);
+    const result = await dispatchStudioToolCall(input, toolName, toolArgs);
+    return formatMcpToolCallResult(result);
   });
   return mcpServer;
 };
@@ -215,21 +278,21 @@ export interface CodexDynamicToolCallResponse {
 }
 
 /**
- * Formats Studio's canonical document tool schemas as Codex `app-server`
- * `DynamicToolSpec` function entries for `thread/start`.
+ * Formats the run's Studio tools as Codex `app-server` `DynamicToolSpec`
+ * function entries for `thread/start`.
  */
-export const buildCodexDynamicDocumentTools = (
-  input?: Pick<AdapterRunInput, "documentToolSchemas">,
+export const buildCodexDynamicTools = (
+  input: StudioToolsInput,
 ): ReadonlyArray<CodexDynamicToolFunctionSpec> =>
-  getStudioDocumentToolSchemas(input).map((schema) => ({
+  listStudioTools(input).map(({ name, description, inputSchema }) => ({
     type: "function" as const,
-    name: schema.name,
-    description: schema.description,
-    inputSchema: schema.inputSchema,
+    name,
+    description,
+    inputSchema,
   }));
 
 export const formatCodexDynamicToolCallResponse = (
-  response: StudioDocumentOpResponse,
+  response: StudioToolResponse,
 ): CodexDynamicToolCallResponse => {
   const extracted = extractPreviewImages(response);
   if (extracted === null) {
@@ -252,12 +315,12 @@ export const formatCodexDynamicToolCallResponse = (
 
 /**
  * Inspects an incoming JSON-RPC server request (used by both Codex `app-server`
- * and Antigravity ACP) and dispatches Studio document operations uniformly
- * through `input.documentOps`. Returns `undefined` for non-document requests so
- * callers preserve existing fail-closed handling.
+ * and Antigravity ACP) and dispatches calls to Studio's tools uniformly through
+ * the run's bridges. Returns `undefined` for any other request so callers
+ * preserve existing fail-closed handling.
  */
-export const tryHandleStudioDocumentRpcRequest = (
-  input: Pick<AdapterRunInput, "documentOps">,
+export const tryHandleStudioToolRpcRequest = (
+  input: StudioToolsInput,
   request: JsonRpcServerRequest,
 ): Promise<unknown> | undefined => {
   const params = isRecord(request.params) ? request.params : {};
@@ -279,11 +342,14 @@ export const tryHandleStudioDocumentRpcRequest = (
         : typeof params.name === "string"
           ? params.name
           : undefined;
-    if (toolName === undefined || !isStudioDocumentToolName(toolName)) {
+    if (
+      toolName === undefined ||
+      !(isStudioDocumentToolName(toolName) || isZekeToolOf(input, toolName))
+    ) {
       return undefined;
     }
     const rawArgs = params.arguments ?? params.input ?? {};
-    return dispatchStudioDocumentToolCall(input.documentOps, toolName, rawArgs).then(
+    return dispatchStudioToolCall(input, toolName, rawArgs).then(
       formatCodexDynamicToolCallResponse,
     );
   }
@@ -294,13 +360,14 @@ export const tryHandleStudioDocumentRpcRequest = (
         : typeof params.tool === "string"
           ? params.tool
           : undefined;
-    if (toolName === undefined || !isStudioDocumentToolName(toolName)) {
+    if (
+      toolName === undefined ||
+      !(isStudioDocumentToolName(toolName) || isZekeToolOf(input, toolName))
+    ) {
       return undefined;
     }
     const rawArgs = params.arguments ?? params.input ?? {};
-    return dispatchStudioDocumentToolCall(input.documentOps, toolName, rawArgs).then(
-      formatMcpDocumentToolCallResult,
-    );
+    return dispatchStudioToolCall(input, toolName, rawArgs).then(formatMcpToolCallResult);
   }
   return undefined;
 };

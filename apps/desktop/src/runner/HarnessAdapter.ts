@@ -28,6 +28,8 @@ import type {
   StudioPlan,
   StudioProvider,
   StudioReasoningEffort,
+  ZekeToolDefinition,
+  ZekeToolResponse,
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
@@ -177,6 +179,15 @@ export interface AdapterDocumentOpsBridge {
   readonly execute: (request: Record<string, unknown>) => Promise<StudioDocumentOpResponse>;
 }
 
+/**
+ * Zeke's own tools for any harness. A call crosses to Main like a document
+ * operation, and Main answers it for the run it came from.
+ */
+export interface AdapterZekeToolsBridge {
+  readonly definitions: ReadonlyArray<ZekeToolDefinition>;
+  readonly execute: (tool: string, args: Record<string, unknown>) => Promise<ZekeToolResponse>;
+}
+
 export interface AdapterRunEmitter {
   readonly emitStarted: () => void;
   readonly emitTextDelta: (delta: string) => void;
@@ -231,6 +242,7 @@ export interface AdapterRunInput {
   readonly emitter: AdapterRunEmitter;
   readonly documentOps?: AdapterDocumentOpsBridge;
   readonly documentToolSchemas?: ReadonlyArray<StudioDocumentToolSchema>;
+  readonly zekeTools?: AdapterZekeToolsBridge;
   readonly abortSignal: AbortSignal;
 }
 

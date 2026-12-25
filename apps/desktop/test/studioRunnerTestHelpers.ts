@@ -514,6 +514,7 @@ export const makeDirectRuntimeHarness = (options: {
   readonly coalesceMillis?: number;
   readonly coalesceMaxBytes?: number;
   readonly cancelSettleTimeoutMillis?: number;
+  readonly mainCallTimeoutMillis?: number;
   readonly maxQueuedBytesPerRun?: number;
   readonly maxQueuedBytesGlobal?: number;
   readonly onOutbound?: (
@@ -551,6 +552,9 @@ export const makeDirectRuntimeHarness = (options: {
       : {}),
     ...(options.cancelSettleTimeoutMillis !== undefined
       ? { cancelSettleTimeoutMillis: options.cancelSettleTimeoutMillis }
+      : {}),
+    ...(options.mainCallTimeoutMillis !== undefined
+      ? { mainCallTimeoutMillis: options.mainCallTimeoutMillis }
       : {}),
     ...(options.maxQueuedBytesPerRun !== undefined
       ? { maxQueuedBytesPerRun: options.maxQueuedBytesPerRun }

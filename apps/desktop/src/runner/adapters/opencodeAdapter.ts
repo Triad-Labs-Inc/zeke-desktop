@@ -27,7 +27,7 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { getStudioDocumentToolSchemas } from "./documentOpsTools.ts";
+import { hasStudioTools, openCodeStudioToolNames } from "./documentOpsTools.ts";
 import { createProbeTracker, type ProbeTracker } from "./modelDiscovery.ts";
 import {
   buildOpenCodeBasicAuth,
@@ -1090,12 +1090,8 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             return;
           }
 
-          if (input.documentOps !== undefined) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(
-              input.documentOps,
-              getStudioDocumentToolSchemas(input),
-              cancelController.signal,
-            );
+          if (hasStudioTools(input)) {
+            docMcpServer = await startStudioDocumentMcpHttpServer(input, cancelController.signal);
           }
 
           const parsedModel = parseOpenCodeModelSlug(input.target.model);
@@ -1119,15 +1115,14 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               : undefined;
 
           if (runGeneration === "v2") {
-            const studioDocumentMcpActive =
-              docMcpServer !== undefined && input.documentOps !== undefined;
+            const studioMcpActive = docMcpServer !== undefined;
             const v2Server = await v2Pool.borrow({
               runId: input.runId,
               binaryPath,
               configDir: opencodeConfigDir,
               credentialGeneration: runCredentialGeneration,
               workDir: input.workDir,
-              needsDocumentMcp: studioDocumentMcpActive,
+              needsDocumentMcp: studioMcpActive,
               processHost: input.processHost,
               signal: cancelController.signal,
               requestTimeoutMillis,
@@ -1139,7 +1134,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               return;
             }
 
-            if (studioDocumentMcpActive && docMcpServer !== undefined) {
+            if (studioMcpActive && docMcpServer !== undefined) {
               const activeDocMcpServer = docMcpServer;
               const setupPromise = attachOpenCode2DocumentMcp({
                 client: v2Server.client,
@@ -1160,9 +1155,9 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               }
             }
 
-            const v2PermissionRules = buildOpenCode2PermissionRuleset({
-              studioDocumentMcpActive,
-            });
+            const v2PermissionRules = buildOpenCode2PermissionRuleset(
+              studioMcpActive ? openCodeStudioToolNames(input) : [],
+            );
             const v2ModelRef =
               parsedModel !== null
                 ? decodeV2ModelRef({
@@ -1333,7 +1328,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                         input,
                         signal: cancelController.signal,
                         request: permReq,
-                        studioDocumentMcpActive,
+                        studioMcpActive,
                       }).catch((): "reject" => "reject");
                       // Passing a message on reject lets OpenCode recover instead of
                       // aborting the entire turn.
@@ -1499,7 +1494,9 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
           const password = randomBytes(32).toString("hex");
           const configContent = buildOpenCodeConfigContent(
-            docMcpServer !== undefined ? { docMcpServer } : {},
+            docMcpServer !== undefined
+              ? { docMcpServer, studioToolNames: openCodeStudioToolNames(input) }
+              : {},
           );
 
           serverHandle = await spawnServer({
@@ -1519,9 +1516,9 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             return;
           }
 
-          const permissionRules = buildOpenCodePermissionRuleset({
-            studioDocumentMcpActive: docMcpServer !== undefined && input.documentOps !== undefined,
-          });
+          const permissionRules = buildOpenCodePermissionRuleset(
+            docMcpServer !== undefined ? openCodeStudioToolNames(input) : [],
+          );
 
           const health = await fetchOpenCodeJson({
             baseUrl: serverHandle.baseUrl,
@@ -1670,8 +1667,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                         input,
                         signal: cancelController.signal,
                         request: permReq,
-                        studioDocumentMcpActive:
-                          docMcpServer !== undefined && input.documentOps !== undefined,
+                        studioMcpActive: docMcpServer !== undefined,
                       }).catch((): "reject" => "reject");
                       const sendReply = () =>
                         fetchOpenCodeJson({

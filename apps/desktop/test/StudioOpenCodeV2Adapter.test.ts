@@ -1,8 +1,9 @@
-import type {
-  RunTarget,
-  StudioActivityItem,
-  StudioDocumentOpResponse,
-  StudioPermissionMode,
+import {
+  type RunTarget,
+  type StudioActivityItem,
+  type StudioDocumentOpResponse,
+  studioDocumentToolSchemas,
+  type StudioPermissionMode,
 } from "@zeke/shared";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -193,6 +194,8 @@ const makeV2InboxUser = (sessionID: string, text: string) => ({
   time: { created: Date.now() },
 });
 
+const isStudioRule = (rule: unknown) => JSON.stringify(rule).includes("studio_documents_");
+
 describe("OpenCode 2.x protocol helpers", () => {
   it("sets OPENCODE_PASSWORD and strips inherited 1.x OPENCODE_SERVER_PASSWORD", () => {
     const env = buildOpenCode2Env({
@@ -208,12 +211,14 @@ describe("OpenCode 2.x protocol helpers", () => {
   });
 
   it("builds v2 { action, resource, effect } permission ruleset with shell/edit mediation", () => {
-    const rules = buildOpenCode2PermissionRuleset({ studioDocumentMcpActive: true });
+    const rules = buildOpenCode2PermissionRuleset(["studio_documents_zeke_current_thread"]);
     expect(rules).toContainEqual({ action: "*", resource: "*", effect: "ask" });
     expect(rules).toContainEqual({ action: "shell", resource: "*", effect: "ask" });
     expect(rules).toContainEqual({ action: "edit", resource: "*", effect: "ask" });
     expect(rules).toContainEqual({ action: "external_directory", resource: "*", effect: "ask" });
-    expect(rules).toContainEqual({ action: "studio_documents_*", resource: "*", effect: "allow" });
+    expect(rules.filter(({ action }) => action.startsWith("studio_documents"))).toEqual([
+      { action: "studio_documents_zeke_current_thread", resource: "*", effect: "allow" },
+    ]);
   });
 
   it("parses /api/model + /api/provider + /api/model/default and skips >200-char IDs", () => {
@@ -669,11 +674,13 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
           : [];
       expect(createdPermissions).toContainEqual({ action: "shell", resource: "*", effect: "ask" });
       expect(createdPermissions).toContainEqual({ action: "edit", resource: "*", effect: "ask" });
-      expect(createdPermissions).toContainEqual({
-        action: "studio_documents_*",
-        resource: "*",
-        effect: "allow",
-      });
+      expect(createdPermissions.filter(isStudioRule)).toEqual(
+        studioDocumentToolSchemas.map(({ name }) => ({
+          action: `studio_documents_${name}`,
+          resource: "*",
+          effect: "allow",
+        })),
+      );
       expect(capturedPromptBody).toMatchObject({ text: "Run checks" });
       const badReply = permReplies.get("per_bad");
       expect(badReply).toMatchObject({ decision: "reject" });
@@ -1300,7 +1307,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
         await evaluateOpenCodePermissionRequest({
           input,
           signal,
-          studioDocumentMcpActive: false,
+          studioMcpActive: false,
           request: {
             id: `req-${command}`,
             sessionID: "ses-1",
@@ -1318,7 +1325,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-prot",
           sessionID: "ses-1",
@@ -1358,7 +1365,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
         await evaluateOpenCodePermissionRequest({
           input,
           signal,
-          studioDocumentMcpActive: false,
+          studioMcpActive: false,
           request: req,
         }),
       ).toBe("reject");
@@ -1370,7 +1377,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-read-inputs",
           sessionID: "ses-1",
@@ -1384,7 +1391,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-read-lib",
           sessionID: "ses-1",
@@ -1401,7 +1408,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-glob-lib",
           sessionID: "ses-1",
@@ -1415,7 +1422,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-ps-prot",
           sessionID: "ses-1",
@@ -1429,7 +1436,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-diff-patterns",
           sessionID: "ses-1",
@@ -1455,7 +1462,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input: externalRun.input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-ext-inputs",
           sessionID: "ses-1",
@@ -1469,7 +1476,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input: externalRun.input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-ext-root",
           sessionID: "ses-1",

@@ -119,9 +119,10 @@ export const buildOpenCode2Env = (options: {
  * `edit`/`write` are included as `"ask"` so Zeke's runner mediates all writes
  * and shell commands fail-closed across OpenCode 2 minor versions.
  */
-export const buildOpenCode2PermissionRuleset = (options: {
-  readonly studioDocumentMcpActive: boolean;
-}): Permission.Ruleset => {
+export const buildOpenCode2PermissionRuleset = (
+  /** This run's own tools (`openCodeStudioToolNames`), by exact name, never a prefix. */
+  studioToolNames: ReadonlyArray<string>,
+): Permission.Ruleset => {
   const rules: Array<Permission.Rule> = [
     { action: "*", resource: "*", effect: "ask" },
     { action: "read", resource: "*", effect: "allow" },
@@ -139,12 +140,8 @@ export const buildOpenCode2PermissionRuleset = (options: {
     { action: "bash", resource: "*", effect: "ask" },
     { action: "external_directory", resource: "*", effect: "ask" },
   ];
-  if (options.studioDocumentMcpActive) {
-    rules.push({
-      action: `${studioDocumentMcpServerName}_*`,
-      resource: "*",
-      effect: "allow",
-    });
+  for (const action of studioToolNames) {
+    rules.push({ action, resource: "*", effect: "allow" });
   }
   return rules;
 };

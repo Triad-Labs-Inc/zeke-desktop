@@ -33,7 +33,7 @@ import { killProcessGroup } from "../ProcessHost.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
 import { clampStudioTitle, requestMediatedApproval } from "./adapterUtils.ts";
-import { isStudioDocumentMcpToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import { isStudioMcpToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   claudeFileCreateOrWriteTools,
   claudeFileEditTools,
@@ -586,18 +586,17 @@ export const evaluateClaudeToolPermission = async (
     return { behavior: "deny", message: "Task was stopped.", interrupt: true };
   }
 
-  // Studio's in-process MCP document tools (`strictMcpConfig: true`, `settingSources: []`)
-  // execute strictly in Main's scoped, versioned `studioDocumentOps` service.
+  // Studio's in-process MCP tools (`strictMcpConfig: true`, `settingSources: []`) execute
+  // strictly in Main: `studioDocumentOps` or the Zeke tool registry, each with its own rules.
   // Require affirmative SDK provenance (`mcpServer.source === "sdk"` and exact
   // server name); if an older CLI omits `mcpServer`, fail closed and route
   // through ordinary permission approval.
-  const isVerifiedStudioDocMcp =
-    input.documentOps !== undefined &&
-    isStudioDocumentMcpToolName(toolName) &&
+  const isVerifiedStudioMcp =
+    isStudioMcpToolOf(input, toolName) &&
     mcpServer !== undefined &&
     mcpServer.source === "sdk" &&
     mcpServer.name === studioDocumentMcpServerName;
-  if (isVerifiedStudioDocMcp) {
+  if (isVerifiedStudioMcp) {
     return { behavior: "allow", updatedInput: toolInput };
   }
 

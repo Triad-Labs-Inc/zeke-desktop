@@ -44,7 +44,7 @@ import {
 } from "./adapterUtils.ts";
 import { extractThreadId } from "./codexRouting.ts";
 import { canonicalizeConfigDir } from "./credentialLock.ts";
-import { buildCodexDynamicDocumentTools } from "./documentOpsTools.ts";
+import { buildCodexDynamicTools, hasStudioTools } from "./documentOpsTools.ts";
 import { isJsonRpcTransportFailure, type JsonRpcTransport } from "./jsonRpcTransport.ts";
 import { maxEffortWireAliases } from "./modelDiscovery.ts";
 
@@ -1087,6 +1087,12 @@ export const buildCodexThreadParams = (
   ...extras,
 });
 
+/**
+ * Codex asks before most MCP tools, in every permission mode, and Studio declines
+ * what it asks that way (`codexRouting.ts`). Main has its own rules for each of
+ * these, so `approve` says not to ask, rather than annotations that would call
+ * every tool harmless. Codex reads it since 0.122 and ignores it before.
+ */
 export const buildCodexMcpServerConfig = (
   serverName: string,
   url: string,
@@ -1096,6 +1102,7 @@ export const buildCodexMcpServerConfig = (
     [serverName]: {
       url,
       http_headers: { Authorization: `Bearer ${token}` },
+      default_tools_approval_mode: "approve",
     },
   },
 });
@@ -1142,8 +1149,7 @@ export const openOrResumeCodexThread = async (params: {
   }
 
   if (threadId === undefined) {
-    const dynamicTools =
-      input.documentOps !== undefined ? buildCodexDynamicDocumentTools(input) : undefined;
+    const dynamicTools = hasStudioTools(input) ? buildCodexDynamicTools(input) : undefined;
     const racedStart = await raceWithAbort(
       transport.request(
         "thread/start",

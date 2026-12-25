@@ -650,7 +650,7 @@ describe("Studio auto-managed codebases end to end", () => {
       await evaluateOpenCodePermissionRequest({
         input: baseInput("opencode"),
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "1",
           sessionID: "sess-1",
@@ -665,7 +665,7 @@ describe("Studio auto-managed codebases end to end", () => {
       await evaluateOpenCodePermissionRequest({
         input: baseInput("opencode"),
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "2",
           sessionID: "sess-1",
@@ -716,7 +716,7 @@ describe("Studio auto-managed codebases end to end", () => {
       await evaluateOpenCodePermissionRequest({
         input: approvedInput("opencode"),
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "3",
           sessionID: "sess-1",
@@ -731,7 +731,7 @@ describe("Studio auto-managed codebases end to end", () => {
       await evaluateOpenCodePermissionRequest({
         input: approvedInput("opencode"),
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "4",
           sessionID: "sess-1",

@@ -1,31 +1,30 @@
-import {
-  studioDocumentToolSchemas,
-  type StudioDocumentToolSchema,
-  studioMaxDocumentBytes,
-} from "@zeke/shared";
+import { studioMaxDocumentBytes } from "@zeke/shared";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AdapterDocumentOpsBridge } from "../HarnessAdapter.ts";
 import { isRecord } from "./adapterUtils.ts";
 import {
-  dispatchStudioDocumentToolCall,
-  formatMcpDocumentToolCallResult,
+  dispatchStudioToolCall,
+  formatMcpToolCallResult,
+  listStudioTools,
   studioDocumentMcpServerName,
+  type StudioToolsInput,
 } from "./documentOpsTools.ts";
 
 /**
  * Ephemeral loopback-only (`127.0.0.1:0`) Streamable HTTP MCP server exposing
- * Studio's canonical `studio_document_*` tools to ACP agents (Antigravity).
+ * the run's Studio tools to agents that take tools over MCP.
  *
  * Security invariants:
  * - Binds strictly to `127.0.0.1` on an ephemeral OS port (`0`).
  * - Enforces exact `Host` (`127.0.0.1:<port>`) and rejects browser `Origin`
  *   headers (MCP 2025-03-26 DNS rebinding protection).
- * - Requires a fresh per-run 256-bit Bearer token verified with `timingSafeEqual`.
+ * - Requires a fresh 256-bit Bearer token verified with `timingSafeEqual`, one for each
+ *   run, or for each thread where a server serves its runs in turn (Codex).
  * - Pre-checks `Content-Length`, bounds streamed request bytes (`<= 10 MiB + 128 KiB`),
  *   and handles client aborts/disconnects without leaking memory or unsettled promises.
- * - Gates `tools/call` on the run's abort signal and closes deterministically on
- *   cancel, retire, dispose, or completion.
+ * - Answers `tools/call` only for the run being served, until it ends or its signal
+ *   aborts, and where runs share an address only for calls `refusalFor` lets through.
+ *   Closes deterministically on cancel, retire, dispose, or completion.
  */
 
 const maxHttpBodyBytes = studioMaxDocumentBytes + 128 * 1024;
@@ -38,10 +37,27 @@ export interface AcpHttpMcpServerConfig {
   readonly headers: ReadonlyArray<{ readonly name: string; readonly value: string }>;
 }
 
+/**
+ * Why a call, by its `_meta`, is not this run's, or `null` when it is. Needed where one
+ * address serves several runs: whoever kept it from an earlier run can still call it.
+ */
+export type StudioCallRefusal = (meta: unknown) => Promise<string | null>;
+
 export interface StudioDocumentMcpHttpServerHandle {
   readonly url: string;
   readonly token: string;
   readonly mcpServerConfig: AcpHttpMcpServerConfig;
+  /** Answers from now on for this run, and for no other. */
+  readonly serveRun: (
+    input: StudioToolsInput,
+    signal?: AbortSignal,
+    refusalFor?: StudioCallRefusal,
+  ) => void;
+  /**
+   * Refuses every call until the next `serveRun`, unless another run took over already,
+   * and lets go of the run: only its tools stay listed.
+   */
+  readonly endRun: (input: StudioToolsInput) => void;
   readonly close: () => Promise<void>;
 }
 
@@ -145,14 +161,22 @@ const sendJson = (
   res.end(payload);
 };
 
+interface ServedRun {
+  readonly input: StudioToolsInput;
+  readonly signal: AbortSignal | undefined;
+  readonly refusalFor: StudioCallRefusal | undefined;
+}
+
 export const startStudioDocumentMcpHttpServer = async (
-  documentOps: AdapterDocumentOpsBridge,
-  schemas: ReadonlyArray<StudioDocumentToolSchema> = studioDocumentToolSchemas,
+  input: StudioToolsInput,
   signal?: AbortSignal,
+  refusalFor?: StudioCallRefusal,
 ): Promise<StudioDocumentMcpHttpServerHandle> => {
   const token = randomBytes(32).toString("hex");
   const expectedAuthBuf = Buffer.from(`Bearer ${token}`, "utf8");
   let expectedHost = "";
+  let run: ServedRun | undefined = { input, signal, refusalFor };
+  let tools = listStudioTools(input);
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (
@@ -259,19 +283,16 @@ export const startStudioDocumentMcpHttpServer = async (
       sendJson(res, 200, {
         jsonrpc: "2.0",
         id,
-        result: {
-          tools: schemas.map((schema) => ({
-            name: schema.name,
-            description: schema.description,
-            inputSchema: schema.inputSchema,
-          })),
-        },
+        result: { tools },
       });
       return;
     }
 
     if (method === "tools/call") {
-      if (signal?.aborted === true) {
+      const caller = run;
+      const refusal = (await caller?.refusalFor?.(params["_meta"])) ?? null;
+      const isLive = caller !== undefined && run === caller && caller.signal?.aborted !== true;
+      if (!isLive || refusal !== null) {
         sendJson(res, 200, {
           jsonrpc: "2.0",
           id,
@@ -282,7 +303,7 @@ export const startStudioDocumentMcpHttpServer = async (
                 text: JSON.stringify({
                   ok: false,
                   error: "not_found",
-                  message: "Studio run is no longer active.",
+                  message: refusal ?? "Studio run is no longer active.",
                 }),
               },
             ],
@@ -294,11 +315,11 @@ export const startStudioDocumentMcpHttpServer = async (
       const toolName = typeof params.name === "string" ? params.name : "";
       const toolArgs = params.arguments ?? {};
       try {
-        const result = await dispatchStudioDocumentToolCall(documentOps, toolName, toolArgs);
+        const result = await dispatchStudioToolCall(caller.input, toolName, toolArgs);
         sendJson(res, 200, {
           jsonrpc: "2.0",
           id,
-          result: formatMcpDocumentToolCallResult(result),
+          result: formatMcpToolCallResult(result),
         });
       } catch {
         sendJson(res, 200, {
@@ -311,7 +332,7 @@ export const startStudioDocumentMcpHttpServer = async (
                 text: JSON.stringify({
                   ok: false,
                   error: "storage_error",
-                  message: "Document operation failed unexpectedly.",
+                  message: "The tool call failed unexpectedly.",
                 }),
               },
             ],
@@ -368,6 +389,15 @@ export const startStudioDocumentMcpHttpServer = async (
       name: studioDocumentMcpServerName,
       url,
       headers: [{ name: "Authorization", value: `Bearer ${token}` }],
+    },
+    serveRun: (nextInput, nextSignal, nextRefusalFor) => {
+      run = { input: nextInput, signal: nextSignal, refusalFor: nextRefusalFor };
+      tools = listStudioTools(nextInput);
+    },
+    endRun: (endedInput) => {
+      if (run?.input === endedInput) {
+        run = undefined;
+      }
     },
     close: () => {
       if (closePromise !== undefined) {
