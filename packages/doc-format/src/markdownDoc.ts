@@ -1,6 +1,6 @@
 import type { Node as ProseMirrorNode, Schema } from "@tiptap/pm/model";
 import { prosemirrorToYDoc } from "@tiptap/y-tiptap";
-import { studioMaxDocumentTitleLength } from "@zeke/shared/studioDocumentContracts";
+import { docTitleMaxLength } from "@zeke/shared/docRules";
 import * as Y from "yjs";
 import { buildDocSchema, docYjsFragmentName } from "./docSchema.ts";
 import { type MarkdownLeftOut, parseMarkdownFile } from "./markdownParse.ts";
@@ -52,16 +52,12 @@ const splitTitle = (blocks: ReadonlyArray<ProseMirrorNode>) => {
     return { title: null, body: blocks };
   }
   const title = first.textContent.replace(/\s+/g, " ").trim();
-  return title === "" || title.length > studioMaxDocumentTitleLength
+  return title === "" || title.length > docTitleMaxLength
     ? { title: null, body: blocks }
     : { title, body: rest };
 };
 
-/** `text` as a doc, or `null` when it is longer than {@link maxMarkdownFileChars} or makes no valid doc. */
-export const markdownToDoc = (text: string): MarkdownDoc | null => {
-  if (text.length > maxMarkdownFileChars) {
-    return null;
-  }
+const makeDoc = (text: string): MarkdownDoc => {
   const schema = (sharedSchema ??= buildDocSchema());
   const { frontMatter, body } = splitFrontMatter(text);
   const { blocks, leftOut } = parseMarkdownFile(body, schema);
@@ -73,15 +69,24 @@ export const markdownToDoc = (text: string): MarkdownDoc | null => {
     ...split.body,
   ];
   const doc = schema.node("doc", null, all.length === 0 ? [schema.node("paragraph")] : all);
-  try {
-    doc.check();
-  } catch {
-    return null;
-  }
+  doc.check();
   const ydoc = prosemirrorToYDoc(doc, docYjsFragmentName);
   try {
     return { title: split.title, update: Y.encodeStateAsUpdate(ydoc), leftOut };
   } finally {
     ydoc.destroy();
+  }
+};
+
+/** `text` as a doc, or `null` when it is too long or too tangled to make one. */
+export const markdownToDoc = (text: string): MarkdownDoc | null => {
+  if (text.length > maxMarkdownFileChars) {
+    return null;
+  }
+  try {
+    return makeDoc(text);
+  } catch {
+    // Yjs overflows the stack on a block of some hundred thousand parts.
+    return null;
   }
 };

@@ -59,7 +59,7 @@ describe("A Markdown file as a doc", () => {
     ].join("\n");
     const { title, rows, leftOut } = read(report);
     expect(title).toBe("Content plan");
-    expect(leftOut).toEqual({ pictures: false, links: false });
+    expect(leftOut).toEqual({ pictures: false, links: false, tables: false });
     expect(rows).toEqual([
       ["paragraph", "Goal: publish one piece a week."],
       ["heading2", "Calendar"],
@@ -99,7 +99,7 @@ describe("A Markdown file as a doc", () => {
   it("shows the words of pictures and of links a doc cannot hold, and says so", () => {
     const web = read("![A chart](https://example.com/a.png)");
     expect(web.rows).toEqual([["paragraph", "A chart"]]);
-    expect(web.leftOut).toEqual({ pictures: true, links: false });
+    expect(web.leftOut).toEqual({ pictures: true, links: false, tables: false });
     expect(linksOf("![A chart](https://example.com/a.png)")).toEqual([
       ["A chart", "https://example.com/a.png"],
     ]);
@@ -109,10 +109,53 @@ describe("A Markdown file as a doc", () => {
 
     const local = read("See [the notes](./notes.md), [week 1](#week-1) and [it](javascript:x).");
     expect(local.rows).toEqual([["paragraph", "See the notes, week 1 and it."]]);
-    expect(local.leftOut).toEqual({ pictures: false, links: true });
+    expect(local.leftOut).toEqual({ pictures: false, links: true, tables: false });
     expect(linksOf("[a](./a.md) [b](https://example.com/b)")).toEqual([
       ["b", "https://example.com/b"],
     ]);
+  });
+
+  it("follows link references and picture links, and lets no local path through", () => {
+    const cited =
+      'Grew 4% ([source][1], [2]).\n\n[1]: https://example.com/a "A"\n[2]: <https://example.com/b>';
+    expect(read(cited).rows).toEqual([["paragraph", "Grew 4% (source, 2)."]]);
+    expect(linksOf(cited)).toEqual([
+      ["source", "https://example.com/a"],
+      ["2", "https://example.com/b"],
+    ]);
+    expect(linksOf("[![Build](https://example.com/b.svg)](https://example.com/ci)")).toEqual([
+      ["Build", "https://example.com/ci"],
+    ]);
+    for (const local of [
+      "[notes](./my private notes.md)",
+      "[notes](my private notes.md)",
+      "[notes][n]\n\n[n]: ./private/notes.md",
+      "[![notes](./private.svg)](./private.md)",
+    ]) {
+      expect(read(local).rows).toEqual([["paragraph", "notes"]]);
+      expect(read(local).leftOut.links).toBe(true);
+    }
+    // Brackets that are not a link stay as they were typed.
+    const words = "[TODO]: check\n\ncosts[i] (see below), [x](not a link) and [a [b] c]";
+    expect(read(words).rows.map(([, text]) => text)).toEqual([
+      "[TODO]: check",
+      "costs[i] (see below), [x](not a link) and [a [b] c]",
+    ]);
+  });
+
+  it("keeps the lines of indented code and of a table too large for a doc", () => {
+    expect(read("Run:\n\n    a = 1 * 2\n\n      b = 2\n\nDone").rows).toEqual([
+      ["paragraph", "Run:"],
+      ["codeBlock", "a = 1 * 2\n\n  b = 2"],
+      ["paragraph", "Done"],
+    ]);
+    const table = ["| a | b |", "|---|---|", ...Array.from({ length: 2_500 }, () => "| 1 | 2 |")];
+    const large = read(`${table.join("\n")}\n\nAfter`);
+    expect(large.rows).toEqual([
+      ["codeBlock", table.join("\n")],
+      ["paragraph", "After"],
+    ]);
+    expect(large.leftOut.tables).toBe(true);
   });
 
   it("keeps what it has no block for as words: front matter, HTML, footnotes, deep headings", () => {
@@ -140,12 +183,14 @@ describe("A Markdown file as a doc", () => {
       expect(inspectYjsUpdateFormat(markdownToDoc(empty)!.update)?.empty).toBe(false);
     }
     expect(markdownToDoc("a".repeat(maxMarkdownFileChars + 1))).toBeNull();
+    // Far more parts in one block than Yjs takes.
+    expect(markdownToDoc("a<br>".repeat(90_000))).toBeNull();
   });
 
   it("makes a valid doc of any mix of Markdown, the same one each time", () => {
     const parts = [
       "# ", "#### ", "- ", "  - ", "1. ", "> ", "```", "---", "| a | b |", "|---|---|", "**", "_",
-      "~~", "`", "[a](./b)", "![", "](x)", "<br>", "\\", "\n", "\n\n", "  \n", "\t", "word", "é", "😀",
+      "~~", "`", "[a](./b)", "[![", "[1]", "[1]: ./x.md", "    ", "![", "](x)", "<br>", "\\", "\n", "\n\n", "  \n", "\t", "word", "é", "😀",
     ]; // prettier-ignore
     let seed = 7;
     const next = () => (seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648);

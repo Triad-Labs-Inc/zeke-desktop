@@ -8,7 +8,7 @@ import type {
   FilePreviewLoadedState,
   FilePreviewSource,
 } from "../file-preview/file-preview-types.ts";
-import { isStudioMarkdownPath, studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
+import { isStudioMarkdownFile, studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioDocEditor } from "./studio-doc-editor.tsx";
 import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
@@ -309,13 +309,11 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
           onClose={previewActions.onClose}
         />
       </Suspense>
-    ) : readyPayload !== null &&
-      (isStudioMarkdownPath(readyPayload.relativePath) ||
-        isStudioMarkdownPath(readyPayload.displayName)) ? (
+    ) : readyPayload !== null && isStudioMarkdownFile(readyPayload) ? (
       <StudioMarkdownDoc
         key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
         payload={readyPayload}
-        name={studioNameWithoutExtension(source.displayName)}
+        name={source.displayName.replace(/\.(?:md|markdown)$/i, "")}
         scope={scope}
       />
     ) : undefined;

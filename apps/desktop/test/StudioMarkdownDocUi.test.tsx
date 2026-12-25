@@ -49,18 +49,21 @@ const file: StudioLibraryFile = {
 
 const open = async (first: string, isLatest = true) => {
   let text = first;
+  let version = 1;
+  const latest = () => ({ ...file, latestVersionId: `v${version}` });
   const published: Array<StudioPublishRequest> = [];
   stubZeke({
     spaces: adaSpaces([fakeSpaceSummary("s-ops", "Operations")]),
     studioHandlers: {
+      listStudioLibraryFiles: async () => ({ ok: true, data: [latest()] }),
       readStudioLibraryFilePreview: async () => {
         const bytes = new TextEncoder().encode(text);
         return {
           ok: true,
           data: {
             fileId: file.fileId,
-            versionId: "v1",
-            versionNumber: 1,
+            versionId: `v${version}`,
+            versionNumber: version,
             isLatest,
             displayName: file.displayName,
             relativePath: file.relativePath,
@@ -85,10 +88,12 @@ const open = async (first: string, isLatest = true) => {
   await act(async () => {
     await studioStore.getState().actions.openFilePreview(file.fileId, null);
   });
+  /** The agent saves the file: its new version arrives with the library's list. */
   const change = async (next: string) => {
     text = next;
+    version += 1;
     await act(async () => {
-      await studioStore.getState().actions.refreshLivePreview(file.fileId);
+      await studioStore.getState().actions.refreshLibraryFiles();
     });
   };
   const pane = await screen.findByTestId("studio-markdown-doc");
@@ -127,6 +132,23 @@ describe("A Markdown file in Studio", () => {
     expect(published).toMatchObject([
       { fileId: "file-plan", spaceId: "s-ops", title: "Content plan", expectedScope: scope },
     ]);
+  });
+
+  it("keeps a publish going while the agent saves the file again", async () => {
+    const { pane, change, user } = await open(report);
+    await user.click(within(pane).getByRole("button", { name: "Publish to a Space" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByRole("textbox", { name: "Name in the Space" }), " v2");
+    await change(report.replace("Week 1", "Week 2"));
+    await waitFor(() => expect(pane.querySelector("h2")?.textContent).toBe("Week 2"));
+    expect(within(dialog).getByRole("textbox", { name: "Name in the Space" })).toHaveProperty(
+      "value",
+      "Content plan v2",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Publish to Operations" }));
+    await change(report.replace("Week 1", "Week 3"));
+    await waitFor(() => expect(pane.querySelector("h2")?.textContent).toBe("Week 3"));
+    expect(screen.getByRole("dialog").textContent).toContain("Publishing to Operations");
   });
 
   it("names a file without a title after itself, and offers no Publish for an older version", async () => {

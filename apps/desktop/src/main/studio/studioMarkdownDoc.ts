@@ -1,9 +1,10 @@
 import { markdownToDoc } from "@zeke/doc-format/markdown";
 import type { StudioDocumentEnvelope, StudioScope } from "@zeke/shared";
 import { newestDocFormatVersionOf } from "@zeke/shared/docRules";
+import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { Effect } from "effect";
 import type { StudioPublishFailureReason } from "../../studioPublishIpc.ts";
-import { isStudioMarkdownPath, studioPublishNotices } from "../../studioPublishKinds.ts";
+import { isStudioMarkdownFile, studioPublishNotices } from "../../studioPublishKinds.ts";
 import type { StudioStore } from "./store/StudioStore.ts";
 import type { Studio } from "./Studio.ts";
 
@@ -27,10 +28,7 @@ export const readMarkdownAsDoc = (
     const file = yield* store
       .getLibraryFile(scope, fileId)
       .pipe(Effect.orElseSucceed(() => undefined));
-    if (
-      file === undefined ||
-      !(isStudioMarkdownPath(file.relativePath) || isStudioMarkdownPath(file.displayName))
-    ) {
+    if (file === undefined || !isStudioMarkdownFile(file)) {
       return null;
     }
     const read = yield* studio.readLibraryFilePreview({ fileId, expectedScope: scope });
@@ -41,7 +39,7 @@ export const readMarkdownAsDoc = (
         : { ok: false, reason: "not-publishable", message: read.message };
     }
     const doc = markdownToDoc(new TextDecoder().decode(read.data.bytes));
-    if (doc === null) {
+    if (doc === null || doc.update.byteLength > docMaxEncodedBytes) {
       return { ok: false, reason: "too-large", message: studioPublishNotices.markdownTooLong };
     }
     return {

@@ -1200,6 +1200,9 @@ describe("Publishing a Markdown file to a Space", () => {
         const long = yield* addMarkdown("long.md", "a".repeat(maxMarkdownFileChars + 1));
         const tooLong = yield* publisher.publish(request(long));
         assert.strictEqual(tooLong.status === "failed" ? tooLong.reason : "", "too-large");
+        // Short enough in characters, too large as a doc.
+        const heavy = yield* addMarkdown("heavy.md", "\u6f22".repeat(maxMarkdownFileChars));
+        assert.deepInclude(yield* publisher.publish(request(heavy)), { reason: "too-large" });
         const notes = yield* addMarkdown("notes.txt", "# Words");
         const refused = yield* publisher.publish(request(notes));
         assert.strictEqual(refused.status === "failed" ? refused.reason : "", "not-publishable");
