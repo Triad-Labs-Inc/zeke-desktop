@@ -51,6 +51,7 @@ import {
 } from "./studioModels.ts";
 import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
 import { removeChatsFromState } from "./studioPatches.ts";
+import { activeProjectIdOf } from "./studioProjects.ts";
 import { createStudioPreviewAndSearchActions } from "./studioPreviewAndSearchActions.ts";
 import { createStudioStoreSync } from "./studioStoreSync.ts";
 import { flushPendingDocSavesForScope } from "./studioWorkspaceSwitch.ts";
@@ -59,7 +60,6 @@ import {
   initialScopedFields,
   initialStudioStoreState,
   makeClientRequestId,
-  newChatDraftKey,
   newChatPermissionMode,
   sameStudioScope,
   type StudioStoreActions,
@@ -504,8 +504,8 @@ export const createStudioStore = (
       },
 
       setDraft: (chatId, text) => {
-        const key = draftKeyOf(chatId);
         const prevState = get();
+        const key = draftKeyOf(chatId, prevState.newChatProjectId);
         if (prevState.draftsByChat[key] === text) {
           return;
         }
@@ -979,7 +979,7 @@ export const createStudioStore = (
         }
         const gen = state.scopeGeneration;
         const expectedScope = state.scope;
-        const sourceDraftKey = draftKeyOf(state.selectedChatId);
+        const sourceDraftKey = draftKeyOf(state.selectedChatId, state.newChatProjectId);
         const submittedDraft = state.draftsByChat[sourceDraftKey] ?? rawPrompt;
         const submittedAttachments = state.pendingAttachmentsByChat[sourceDraftKey] ?? [];
         const target =
@@ -995,8 +995,12 @@ export const createStudioStore = (
             state.capabilities,
           );
 
-        const restoreSubmittedDraft = (targetKey: string) => {
+        const restoreSubmittedDraft = (chatId: string | null) => {
           set((prev) => {
+            const targetKey = draftKeyOf(
+              chatId,
+              activeProjectIdOf(state.newChatProjectId, prev.projects),
+            );
             const hasNewDraft = (prev.draftsByChat[targetKey] ?? "").length > 0;
             const hasNewAttachments = (prev.pendingAttachmentsByChat[targetKey] ?? []).length > 0;
             if (hasNewDraft && hasNewAttachments) {
@@ -1066,7 +1070,7 @@ export const createStudioStore = (
               return false;
             }
             if (!created.ok) {
-              restoreSubmittedDraft(newChatDraftKey);
+              restoreSubmittedDraft(null);
               set({ sending: false, actionError: created.message });
               return false;
             }
@@ -1074,12 +1078,17 @@ export const createStudioStore = (
             createdNew = true;
             const nextChatId = activeChatId;
             set((prev) => {
-              const typedWhileCreating = prev.draftsByChat[newChatDraftKey] ?? "";
-              const attachedWhileCreating = prev.pendingAttachmentsByChat[newChatDraftKey] ?? [];
+              const typedWhileCreating = prev.draftsByChat[sourceDraftKey] ?? "";
+              const attachedWhileCreating = prev.pendingAttachmentsByChat[sourceDraftKey] ?? [];
+              // Someone who went on to another thread or project meanwhile stays, and types, there.
+              const isStillOpen =
+                prev.selectedChatId === null && prev.newChatProjectId === state.newChatProjectId;
               return {
-                selectedChatId: nextChatId,
+                ...(isStillOpen ? { selectedChatId: nextChatId } : {}),
                 // Sent from a project's home, the new thread opens in its place.
-                ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
+                ...(isStillOpen && prev.activeView === "project"
+                  ? { activeView: "chats" as const }
+                  : {}),
                 chats: prev.chats.some((entry) => entry.chat.chatId === nextChatId)
                   ? prev.chats
                   : [
@@ -1093,14 +1102,14 @@ export const createStudioStore = (
                     ],
                 draftsByChat: {
                   ...prev.draftsByChat,
-                  [newChatDraftKey]: "",
+                  [sourceDraftKey]: "",
                   ...(typedWhileCreating.length > 0 ? { [nextChatId]: typedWhileCreating } : {}),
                 },
                 ...(attachedWhileCreating.length > 0
                   ? {
                       pendingAttachmentsByChat: {
                         ...prev.pendingAttachmentsByChat,
-                        [newChatDraftKey]: [],
+                        [sourceDraftKey]: [],
                         [nextChatId]: attachedWhileCreating,
                       },
                     }
@@ -1137,7 +1146,7 @@ export const createStudioStore = (
           return true;
         } catch {
           if (get().scopeGeneration === gen) {
-            restoreSubmittedDraft(activeChatId ?? newChatDraftKey);
+            restoreSubmittedDraft(activeChatId);
             set({ sending: false, actionError: "Could not send message. Try again." });
           }
           return false;

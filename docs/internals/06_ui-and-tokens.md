@@ -27,6 +27,7 @@ Zeke Desktop aims for a calm, plain-language interface:
   drawn to fit a shape (initials, pictures of slides).
 - **Three faces, three jobs:** Geist for everything read or pressed, Manrope (`font-display`) for
   titles of 20px and up, Geist Mono for code, paths and diffs. A count is Geist with `tabular-nums`.
+  The one exception is "Studio" at the top of its sidebar: Geist at 20px, by design.
 - **Contrast is tested, not judged by eye:** `test/contrast.test.ts` reads the stylesheets and holds
   text to 4.5:1 and the edge of an off control to 3:1, tinted rows included, in both themes. Never
   fade muted text with an opacity (`text-muted-foreground/60`); clay words use `text-mention`, since
@@ -83,6 +84,13 @@ json-render and our own components. What is easy to undo by accident:
   when it had to leave nothing out.
 
 ## Layout and composer traps
+
+- **Studio's header folds, it never overlaps:** the bar is a container (`@…/page-header:`), and only
+  its breadcrumb shrinks; the actions keep their width. An action added there must drop its words to
+  an icon (or go into a menu) at a width where the smallest window (`windowMinimumSize`, with the
+  widest sidebar) still leaves the thread's title room.
+- **Studio's sidebar never hides that a thread needs the person:** a new state that does must keep its
+  thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`).
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state

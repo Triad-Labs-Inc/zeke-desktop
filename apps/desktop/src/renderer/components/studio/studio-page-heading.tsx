@@ -1,10 +1,12 @@
+import { ChevronRightIcon } from "lucide-react";
 import { useState } from "react";
 import { activeProjectIdOf, studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 
-const headingClass = "flex min-w-0 items-center gap-1.5 text-base font-semibold";
+const titleClass = "text-heading font-semibold tracking-[-0.015em]";
+const headingClass = `flex min-w-0 items-center gap-1.5 ${titleClass}`;
 
 /**
  * The Studio page's title. In a project it reads as a breadcrumb, the
@@ -50,7 +52,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
 
   if (activeView === "files" || activeView === "codebases") {
     return (
-      <h1 title={fallbackTitle} className="truncate text-base font-semibold">
+      <h1 title={fallbackTitle} className={`truncate ${titleClass}`}>
         {fallbackTitle}
       </h1>
     );
@@ -61,10 +63,10 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
       <button
         type="button"
         onClick={() => actions.openProjectHome(projectId)}
-        className="flex min-w-0 shrink items-center gap-1.5 rounded-sm px-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        // Gives way before the thread's own title does, down to a few letters.
+        className="-ml-1 h-6 max-w-64 min-w-10 shrink-[3] truncate rounded-sm px-1 text-sm font-medium tracking-normal text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
-        <StudioProjectBadge name={projectName} tintIndex={projectTint} />
-        <span className="truncate">{projectName}</span>
+        {projectName}
       </button>
     ) : null;
 
@@ -81,9 +83,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
 
   const separator =
     projectSegment !== null ? (
-      <span aria-hidden="true" className="shrink-0 font-normal text-muted-foreground">
-        /
-      </span>
+      <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
     ) : null;
 
   if (selectedChatId === null || chatTitle === null) {
@@ -104,7 +104,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
         <StudioInlineTitleInput
           initial={chatTitle}
           label={`Rename ${chatTitle}`}
-          className="max-w-96 font-sans text-sm font-semibold"
+          className={`w-96 font-sans ${titleClass}`}
           onCommit={(next) => actions.renameChat(selectedChatId, next)}
           onDone={() => setRenamingChatId(null)}
         />
@@ -113,7 +113,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
           type="button"
           title="Rename thread"
           onClick={() => setRenamingChatId(selectedChatId)}
-          className="min-w-0 truncate rounded-sm px-0.5 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="h-7 min-w-0 truncate rounded-sm px-1 text-left first:-ml-1 hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
           {chatTitle}
         </button>

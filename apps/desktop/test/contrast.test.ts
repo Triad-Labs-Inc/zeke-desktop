@@ -153,7 +153,14 @@ describe.each([
     expect(ratio("control-border", surface)).toBeGreaterThanOrEqual(3);
   });
 
-  it.each(["background", "card", "sidebar", "message-hover", "accent"])(
+  it.each(["background", "card", "sidebar", "accent", "sidebar-accent"])(
+    "keeps the words of an agent at work at 4.5:1 on --%s",
+    (surface) => {
+      expect(ratio("working", surface)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
+  it.each(["background", "card", "sidebar", "message-hover", "accent", "sidebar-accent"])(
     "keeps small clay words at 4.5:1 on --%s",
     (surface) => {
       expect(ratio("mention", surface)).toBeGreaterThanOrEqual(4.5);

@@ -23,6 +23,7 @@ import {
   pruneFileCachesForLibraryFiles,
   removeChatsFromState,
 } from "./studioPatches.ts";
+import { withoutVanishedDrafts } from "./studioNewThreadDrafts.ts";
 import {
   newChatPermissionMode,
   sameStudioScope,
@@ -52,8 +53,9 @@ interface ResyncStreamOptions {
 }
 
 /**
- * Drops the selected project and the new-thread draft's project when either
- * is no longer active (archived or deleted), so nothing points at it.
+ * Drops the selected project and the new thread's project when either is no
+ * longer active (archived or deleted), so nothing points at it, and keeps
+ * what was written for a new thread there.
  */
 const withoutVanishedProjects = (
   prev: StudioStoreSlice,
@@ -64,6 +66,7 @@ const withoutVanishedProjects = (
   const selectedGone = prev.selectedProjectId !== null && !isActive(prev.selectedProjectId);
   const draftGone = prev.newChatProjectId !== null && !isActive(prev.newChatProjectId);
   return {
+    ...withoutVanishedDrafts(prev, projects),
     ...(selectedGone
       ? {
           selectedProjectId: null,
@@ -257,7 +260,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           codebases: sortStudioCodebases(snapshot.codebases),
           archivedChatCount: snapshot.archivedChatCount,
           studioSettings: snapshot.settings,
-          ...withoutVanishedProjects(prev, snapshot.projects),
+          ...withoutVanishedProjects({ ...prev, ...removed.patch }, snapshot.projects),
           ...withoutVanishedCodebase(prev, snapshot.codebases),
           ...(snapshot.libraryFiles !== undefined && prunedFileCaches !== null
             ? {
@@ -605,7 +608,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           ...applied.next,
           ...modelUpdate,
           ...(applied.next.projects !== undefined
-            ? withoutVanishedProjects(prev, applied.next.projects)
+            ? withoutVanishedProjects({ ...prev, ...removed.patch }, applied.next.projects)
             : {}),
           ...(applied.next.codebases !== undefined
             ? withoutVanishedCodebase(prev, applied.next.codebases)

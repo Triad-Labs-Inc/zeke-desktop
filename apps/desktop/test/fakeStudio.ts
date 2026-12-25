@@ -706,12 +706,25 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         },
       });
     },
-    listArchivedStudioChats: (expectedScope) => {
-      record("listArchivedStudioChats", expectedScope);
+    listArchivedStudioChats: (expectedScope, view) => {
+      record("listArchivedStudioChats", expectedScope, view);
       if (options.studioHandlers?.listArchivedStudioChats !== undefined) {
-        return options.studioHandlers.listArchivedStudioChats(expectedScope);
+        return options.studioHandlers.listArchivedStudioChats(expectedScope, view);
       }
       return Promise.resolve<StudioAnswer<ReadonlyArray<StudioChat>>>({ ok: true, data: [] });
+    },
+    countArchivedStudioChats: async (projectId, expectedScope) => {
+      record("countArchivedStudioChats", projectId, expectedScope);
+      if (options.studioHandlers?.countArchivedStudioChats !== undefined) {
+        return options.studioHandlers.countArchivedStudioChats(projectId, expectedScope);
+      }
+      const listed = await options.studioHandlers?.listArchivedStudioChats?.(expectedScope);
+      return listed?.ok === false
+        ? listed
+        : {
+            ok: true,
+            data: (listed?.data ?? []).filter((chat) => chat.projectId === projectId).length,
+          };
     },
     moveStudioChatToProject: (request) => {
       record("moveStudioChatToProject", request);

@@ -1,136 +1,58 @@
 import type { StudioLibraryFile, StudioProject, StudioProjectCodebase } from "@zeke/shared";
 import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import {
-  CheckIcon,
-  ChevronDownIcon,
+  ArchiveIcon,
   ChevronRightIcon,
   FileIcon,
+  FilesIcon,
   FolderGit2Icon,
-  FolderIcon,
   HomeIcon,
-  LayersIcon,
+  MessagesSquareIcon,
   PlusIcon,
+  SquarePenIcon,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { StudioChatSummary } from "../../../studioIpc.ts";
-import { studioFilesIn, studioRepoCountLabel, studioThreadsIn } from "../../lib/studioProjects.ts";
+import { modelLabelFor } from "../../lib/studioModels.ts";
+import {
+  studioFilesIn,
+  studioPersonalCodebases,
+  studioRepoCountLabel,
+  studioThreadsIn,
+} from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
-import { useAfterMenuClose } from "../../lib/useAfterMenuClose.ts";
+import { useNow } from "../../lib/useNow.ts";
 import type { WorkspacePageController } from "../../lib/useWorkspacePage.ts";
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
-import { pageButtonClass, sectionHeadingClass } from "../sidebar.tsx";
-import { Badge } from "../ui/badge.tsx";
 import { Button } from "../ui/button.tsx";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import { StudioDeleteChatDialog } from "./studio-delete-chat-dialog.tsx";
 import { StudioNewProjectDialog } from "./studio-new-project-dialog.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
+import { StudioProjectSwitcher } from "./studio-project-switcher.tsx";
 import { StudioSettledDrawer } from "./studio-settled-drawer.tsx";
+import {
+  StudioSectionHeading,
+  StudioSidebarPane,
+  StudioSidebarScroll,
+  StudioThreadGroup,
+  StudioThreadList,
+  studioNavRowClass,
+  studioRowClass,
+} from "./studio-sidebar-parts.tsx";
 import { StudioThreadRow } from "./studio-thread-row.tsx";
 
-const fileCountWords = (count: number): string => (count === 1 ? "1 file" : `${count} files`);
-
-/**
- * The scope switcher at the top of the sidebar: All projects (every
- * project's threads as one tree), each active project (narrows the
- * sidebar to it and opens its home), and New project.
- */
-function StudioProjectSwitcher({
-  projects,
-  selectedProject,
-  threadCount,
-  fileCounts,
-  onNewProject,
-  onSelect,
-}: {
-  readonly projects: ReadonlyArray<StudioProject>;
-  readonly selectedProject: StudioProject | undefined;
-  readonly threadCount: number;
-  readonly fileCounts: ReadonlyMap<string, number>;
-  readonly onNewProject: () => void;
-  readonly onSelect: (projectId: string | null) => void;
-}) {
-  const afterMenu = useAfterMenuClose();
-  const label = selectedProject?.name ?? "All projects";
-  return (
-    <DropdownMenu
-      onOpenChange={afterMenu.onOpenChange}
-      onOpenChangeComplete={afterMenu.onOpenChangeComplete}
-    >
-      <DropdownMenuTrigger
-        render={
-          <Button
-            ref={afterMenu.trigger}
-            type="button"
-            variant="ghost"
-            size="row"
-            aria-label={`Project: ${label}`}
-            className="h-8 w-full justify-start gap-2 px-1.5 text-sidebar-foreground hover:bg-sidebar-accent"
-          />
-        }
-      >
-        {selectedProject !== undefined ? (
-          <StudioProjectBadge
-            name={selectedProject.name}
-            tintIndex={selectedProject.tintIndex}
-            size="md"
-          />
-        ) : (
-          <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-muted">
-            <LayersIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-          </span>
-        )}
-        <span className="min-w-0 flex-1 truncate text-left text-sm font-semibold">{label}</span>
-        <ChevronDownIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent aria-label="Projects" align="start" className="w-64 p-1.5">
-        <DropdownMenuItem label="All projects" onSelect={() => onSelect(null)}>
-          <LayersIcon aria-hidden="true" className="text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate">All projects</span>
-          <Badge variant="muted" className="shrink-0">
-            {threadCount}
-          </Badge>
-          {selectedProject === undefined ? (
-            <CheckIcon aria-hidden="true" className="text-muted-foreground" />
-          ) : null}
-        </DropdownMenuItem>
-        {projects.length > 0 ? <DropdownMenuSeparator /> : null}
-        {projects.map((project) => (
-          <DropdownMenuItem
-            key={project.projectId}
-            label={project.name}
-            onSelect={() => onSelect(project.projectId)}
-          >
-            <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
-            <span className="min-w-0 flex-1 truncate">{project.name}</span>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {fileCountWords(fileCounts.get(project.projectId) ?? 0)}
-            </span>
-            {selectedProject?.projectId === project.projectId ? (
-              <CheckIcon aria-hidden="true" className="text-muted-foreground" />
-            ) : null}
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => afterMenu.afterClose(onNewProject)}>
-          <PlusIcon aria-hidden="true" className="text-muted-foreground" />
-          New project
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
+/** How many threads show before "Show N more": in one project, and in each group of All projects. */
+const projectThreadLimit = 10;
+const groupThreadLimit = 5;
 
 /** A project's file in the sidebar's Files list: opens its preview; ⋯ moves it. */
 function StudioProjectFileRow({
@@ -151,9 +73,9 @@ function StudioProjectFileRow({
         type="button"
         aria-current={selected ? "page" : undefined}
         onClick={onOpen}
-        className={cn(pageButtonClass, "pr-8")}
+        className={cn(studioNavRowClass, "pr-8")}
       >
-        <FileIcon aria-hidden="true" className="size-3.5 shrink-0" />
+        <FileIcon aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{studioDisplayTitle(file)}</span>
       </button>
       <RowMenu label={`Actions for ${studioDisplayTitle(file)}`} align="end">
@@ -192,6 +114,8 @@ function StudioProjectFileRow({
 }
 
 const noCodebases: ReadonlyArray<StudioProjectCodebase> = [];
+/** Quick threads' place among the collapsed groups, where a project has its id. */
+const quickThreadsKey = "quick-threads";
 
 /**
  * Studio's left sidebar. All projects shows every project as a group of its
@@ -214,11 +138,13 @@ export function StudioSidebar({
   const sidebarMode = useStudioStore((s) => s.sidebarMode);
   const archivedChatCount = useStudioStore((s) => s.archivedChatCount);
   const activeView = useStudioStore((s) => s.activeView);
+  const capabilities = useStudioStore((s) => s.capabilities);
   const previewFileId = useStudioStore((s) => s.previewTarget?.fileId ?? null);
   const busyAction = useStudioStore((s) => s.busyAction);
   const loadingSnapshot = useStudioStore((s) => s.loadingSnapshot);
   const snapshotLoaded = useStudioStore((s) => s.snapshotLoaded);
   const actions = useStudioStore((s) => s.actions);
+  const now = useNow(60_000);
 
   const studioOnScreen = pages === undefined || pages.page === "studio";
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -255,47 +181,119 @@ export function StudioSidebar({
     }
     return byProject;
   }, [codebases]);
+  const personalCodebases = useMemo(() => studioPersonalCodebases(codebases), [codebases]);
+  const modelLabels = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const { chat } of chats) {
+      if (chat.lastTarget !== null) {
+        const { provider, model } = chat.lastTarget;
+        const key = `${provider}\0${model}`;
+        if (!labels.has(key)) {
+          labels.set(key, modelLabelFor(provider, model, capabilities));
+        }
+      }
+    }
+    return labels;
+  }, [chats, capabilities]);
+  // The window knows how many threads are settled, not in which project: with
+  // one chosen, its own count is read, again whenever the total changes.
+  const selectedId = selectedProject?.projectId ?? null;
+  const [settledInProject, setSettledInProject] = useState<{
+    readonly projectId: string;
+    readonly count: number | null;
+  } | null>(null);
+  const settledCount =
+    selectedId === null
+      ? archivedChatCount
+      : archivedChatCount === 0
+        ? 0
+        : settledInProject?.projectId === selectedId
+          ? settledInProject.count
+          : null;
+  useEffect(() => {
+    if (selectedId === null || archivedChatCount === 0) {
+      return undefined;
+    }
+    let isCurrent = true;
+    void actions.countSettled(selectedId).then((count) => {
+      if (isCurrent) {
+        setSettledInProject({ projectId: selectedId, count });
+      }
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [actions, selectedId, archivedChatCount]);
   const looseThreads = useMemo(() => studioThreadsIn(chats, null, projects), [chats, projects]);
+
+  const [renaming, setRenaming] = useState<string | null>(null);
+  if (renaming !== null && !chats.some(({ chat }) => chat.chatId === renaming)) {
+    setRenaming(null);
+  }
+  const keptChatIds = new Set([selectedChatId, renaming].filter((id) => id !== null));
 
   const askDelete = (chatId: string, title: string) => {
     setConfirmDelete({ chatId, title });
     setDeleteOpen(true);
   };
 
-  const openThread = (chatId: string) => {
+  const newThread = (projectId?: string | null) => {
     pages?.closeSearch();
-    void actions.selectChat(chatId);
+    actions.startNewChat(projectId);
   };
 
-  const threadRows = (rows: ReadonlyArray<StudioChatSummary>, label: string) => (
-    <ul aria-label={label} className="flex flex-col gap-0.5">
-      {rows.map((summary) => (
-        <StudioThreadRow
-          key={summary.chat.chatId}
-          summary={summary}
-          projects={projects}
-          projectCodebases={
-            summary.chat.projectId === null
-              ? noCodebases
-              : (codebasesByProject.get(summary.chat.projectId) ?? noCodebases)
-          }
-          selected={
-            studioOnScreen && activeView === "chats" && selectedChatId === summary.chat.chatId
-          }
-          onOpen={() => openThread(summary.chat.chatId)}
-          onDelete={askDelete}
-        />
-      ))}
-    </ul>
+  // Keyed by what it lists, so one project's "Show N more" never carries over to the next.
+  const threadList = (
+    key: string,
+    rows: ReadonlyArray<StudioChatSummary>,
+    label: string,
+    limit: number,
+  ) => (
+    <StudioThreadList
+      key={key}
+      threads={rows}
+      label={label}
+      limit={limit}
+      keptChatIds={keptChatIds}
+    >
+      {(summary) => {
+        const { chatId, projectId, lastTarget } = summary.chat;
+        return (
+          <StudioThreadRow
+            summary={summary}
+            projects={projects}
+            codebases={
+              projectId === null
+                ? personalCodebases
+                : (codebasesByProject.get(projectId) ?? noCodebases)
+            }
+            modelLabel={
+              lastTarget === null
+                ? null
+                : (modelLabels.get(`${lastTarget.provider}\0${lastTarget.model}`) ?? null)
+            }
+            now={now}
+            selected={studioOnScreen && activeView === "chats" && selectedChatId === chatId}
+            onOpen={() => {
+              pages?.closeSearch();
+              void actions.selectChat(chatId);
+            }}
+            onDelete={askDelete}
+            renaming={renaming === chatId}
+            onRename={setRenaming}
+          />
+        );
+      }}
+    </StudioThreadList>
   );
 
-  const toggleGroup = (projectId: string) => {
+  const toggleGroup = (key: string) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
-      if (next.has(projectId)) {
-        next.delete(projectId);
+      if (next.has(key)) {
+        next.delete(key);
       } else {
-        next.add(projectId);
+        next.add(key);
       }
       return next;
     });
@@ -305,111 +303,101 @@ export function StudioSidebar({
     <button
       type="button"
       onClick={() => setNewProjectOpen(true)}
-      className={cn(pageButtonClass, "text-muted-foreground")}
+      className={cn(studioNavRowClass, "gap-2 px-2.5 text-muted-foreground [&_svg]:size-3.5")}
     >
-      <PlusIcon aria-hidden="true" className="size-3.5" />
+      <PlusIcon aria-hidden="true" />
       New project
     </button>
   );
 
+  const looseThreadsLabel = "Recent Studio conversations";
   const allProjectsTree = (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-1">
       {projects.map((project) => {
-        const open = !collapsed.has(project.projectId);
         const rows = studioThreadsIn(chats, project.projectId, projects);
+        const repos = codebasesByProject.get(project.projectId);
         return (
-          <div key={project.projectId} className="flex flex-col gap-0.5">
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                aria-expanded={open}
-                aria-label={`${open ? "Hide" : "Show"} ${project.name} threads`}
-                onClick={() => toggleGroup(project.projectId)}
-                className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <ChevronRightIcon
-                  aria-hidden="true"
-                  className={cn("size-3.5 transition-transform", open && "rotate-90")}
-                />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  pages?.closeSearch();
-                  actions.selectProject(project.projectId);
-                }}
-                className={cn(pageButtonClass, "min-w-0 flex-1 px-1")}
-              >
-                <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
-                <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                  {codebasesByProject.has(project.projectId)
-                    ? studioRepoCountLabel(codebasesByProject.get(project.projectId)?.length ?? 0)
-                    : rows.length}
-                </span>
-              </button>
-            </div>
-            {open ? (
-              rows.length > 0 ? (
-                <div className="pl-5">{threadRows(rows, `${project.name} threads`)}</div>
-              ) : (
-                <p className="py-0.5 pl-7 text-xs text-muted-foreground">No threads yet</p>
-              )
-            ) : null}
-          </div>
+          <StudioThreadGroup
+            key={project.projectId}
+            name={project.name}
+            threadsName={`${project.name} threads`}
+            newThreadName={`New thread in ${project.name}`}
+            icon={<StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />}
+            note={repos === undefined ? String(rows.length) : studioRepoCountLabel(repos.length)}
+            threads={rows}
+            open={!collapsed.has(project.projectId)}
+            busy={busyAction}
+            onToggle={() => toggleGroup(project.projectId)}
+            onOpen={() => {
+              pages?.closeSearch();
+              actions.selectProject(project.projectId);
+            }}
+            onNewThread={() => newThread(project.projectId)}
+          >
+            {rows.length > 0 ? (
+              threadList(project.projectId, rows, `${project.name} threads`, groupThreadLimit)
+            ) : (
+              <p className="pt-0.5 pb-2 pl-8 text-xs text-muted-foreground">No threads yet</p>
+            )}
+          </StudioThreadGroup>
         );
       })}
-      {looseThreads.length > 0 ? (
-        <div className="flex flex-col gap-0.5">
-          <h3 className={cn(sectionHeadingClass, "px-2 pb-1")}>
-            {projects.length > 0 ? "Quick threads" : "Recent"}
-          </h3>
-          {threadRows(looseThreads, "Recent Studio conversations")}
+      {looseThreads.length === 0 ? null : projects.length === 0 ? (
+        <div>
+          <StudioSectionHeading title="Recent" count={looseThreads.length} />
+          {threadList(quickThreadsKey, looseThreads, looseThreadsLabel, projectThreadLimit)}
         </div>
-      ) : null}
+      ) : (
+        <StudioThreadGroup
+          name="Quick threads"
+          threadsName="quick threads"
+          newThreadName="New quick thread"
+          icon={
+            <MessagesSquareIcon
+              aria-hidden="true"
+              className="mx-px size-4 shrink-0 text-muted-foreground"
+            />
+          }
+          note={String(looseThreads.length)}
+          threads={looseThreads}
+          open={!collapsed.has(quickThreadsKey)}
+          busy={busyAction}
+          onToggle={() => toggleGroup(quickThreadsKey)}
+          onNewThread={() => newThread(null)}
+        >
+          {threadList(quickThreadsKey, looseThreads, looseThreadsLabel, groupThreadLimit)}
+        </StudioThreadGroup>
+      )}
       {newProjectButton}
     </div>
   );
 
-  const projectView = (project: StudioProject) => {
-    const rows = studioThreadsIn(chats, project.projectId, projects);
-    const files = studioFilesIn(libraryFiles, project.projectId);
-    return (
-      <div className="flex flex-col gap-2">
-        <SegmentedControl<"threads" | "files">
-          aria-label="Project view"
-          value={sidebarPane}
-          onValueChange={(value) => {
-            if (value !== null) {
-              actions.setSidebarPane(value);
-            }
-          }}
-          className="mx-1"
-        >
-          <SegmentedControlItem value="threads">Threads</SegmentedControlItem>
-          <SegmentedControlItem value="files">Files</SegmentedControlItem>
-        </SegmentedControl>
-        <button
-          type="button"
-          aria-current={studioOnScreen && activeView === "project" ? "page" : undefined}
-          onClick={() => {
-            pages?.closeSearch();
-            actions.openProjectHome(project.projectId);
-          }}
-          className={pageButtonClass}
-        >
-          <HomeIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="min-w-0 flex-1 truncate">Project home</span>
-        </button>
-        {sidebarPane === "threads" ? (
-          rows.length > 0 ? (
-            threadRows(rows, `${project.name} threads`)
+  const projectList = (project: StudioProject) => {
+    if (sidebarPane === "threads") {
+      const rows = studioThreadsIn(chats, project.projectId, projects);
+      const repoCount = codebasesByProject.get(project.projectId)?.length ?? 0;
+      return (
+        <>
+          <StudioSectionHeading
+            title="Threads"
+            count={rows.length}
+            note={repoCount > 0 ? `${studioRepoCountLabel(repoCount)} linked` : undefined}
+          />
+          {rows.length > 0 ? (
+            threadList(project.projectId, rows, `${project.name} threads`, projectThreadLimit)
           ) : (
-            <p className="px-2 py-1 text-detail text-muted-foreground">
+            <p className="px-2.5 py-1 text-detail text-muted-foreground">
               No threads yet. Start one with New thread.
             </p>
-          )
-        ) : files.length > 0 ? (
+          )}
+        </>
+      );
+    }
+    const files = studioFilesIn(libraryFiles, project.projectId);
+    return (
+      <>
+        <StudioSectionHeading title="Files" count={files.length} />
+        {files.length > 0 ? (
           <ul aria-label={`${project.name} files`} className="flex flex-col gap-0.5">
             {files.map((file) => (
               <StudioProjectFileRow
@@ -425,18 +413,61 @@ export function StudioSidebar({
             ))}
           </ul>
         ) : (
-          <p className="px-2 py-1 text-detail text-muted-foreground">
+          <p className="px-2.5 py-1 text-detail text-muted-foreground">
             Files made in this project's threads show here.
           </p>
         )}
-      </div>
+      </>
     );
   };
 
+  /** One of Studio's own views, above the threads. */
+  const viewRow = (
+    label: string,
+    icon: ReactNode,
+    current: boolean,
+    count: number,
+    open: () => void,
+  ) => (
+    <button
+      type="button"
+      aria-current={studioOnScreen && current ? "page" : undefined}
+      onClick={() => {
+        pages?.closeSearch();
+        open();
+      }}
+      className={studioNavRowClass}
+    >
+      {icon}
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {count > 0 ? (
+        <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+          {count}
+        </span>
+      ) : null}
+    </button>
+  );
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex flex-col gap-1.5 px-1">
-        <h2 className="px-1 text-heading font-semibold text-sidebar-foreground">Studio</h2>
+    <div className="flex min-h-0 flex-1 flex-col px-1">
+      <div className="mb-3.5 flex h-7 shrink-0 items-center gap-1 pl-2.5">
+        <h2 className="min-w-0 flex-1 truncate text-xl font-semibold tracking-[-0.015em] text-sidebar-foreground">
+          Studio
+        </h2>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Start a new thread"
+          title="Start a new thread"
+          disabled={busyAction}
+          onClick={() => newThread()}
+          className="text-muted-foreground"
+        >
+          <SquarePenIcon aria-hidden="true" />
+        </Button>
+      </div>
+      <StudioSidebarPane>
         <StudioProjectSwitcher
           projects={projects}
           selectedProject={selectedProject}
@@ -448,87 +479,95 @@ export function StudioSidebar({
             actions.selectProject(projectId);
           }}
         />
-      </div>
 
-      {sidebarMode === "settled" ? (
-        <StudioSettledDrawer onDelete={askDelete} />
-      ) : (
-        <>
-          <div className="flex flex-col gap-1 px-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busyAction}
-              onClick={() => {
-                pages?.closeSearch();
-                actions.startNewChat();
-              }}
-              className="w-full justify-start gap-2"
-            >
-              <PlusIcon aria-hidden="true" className="size-4" />
-              New thread
-            </Button>
-            {selectedProject === undefined ? (
-              <nav aria-label="Studio views" className="flex flex-col gap-0.5 pt-0.5">
-                <button
-                  type="button"
-                  aria-current={studioOnScreen && activeView === "files" ? "page" : undefined}
-                  onClick={() => {
-                    pages?.closeSearch();
-                    actions.setActiveView("files");
-                  }}
-                  className={pageButtonClass}
-                >
-                  <FolderIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">All files</span>
-                  {allFileCount > 0 ? (
-                    <Badge variant="muted" className="shrink-0">
-                      {allFileCount}
-                    </Badge>
-                  ) : null}
-                </button>
-                {codebases.length > 0 ? (
-                  <button
-                    type="button"
-                    aria-current={studioOnScreen && activeView === "codebases" ? "page" : undefined}
-                    onClick={() => {
-                      pages?.closeSearch();
-                      actions.setActiveView("codebases");
-                    }}
-                    className={pageButtonClass}
-                  >
-                    <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">Codebases</span>
-                    <Badge variant="muted" className="shrink-0">
-                      {codebases.length}
-                    </Badge>
-                  </button>
-                ) : null}
-              </nav>
-            ) : null}
-          </div>
-
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-1 [scrollbar-gutter:stable]">
-            {loadingSnapshot && !snapshotLoaded ? (
-              <p className="px-2 py-2 text-detail text-muted-foreground">Loading…</p>
-            ) : selectedProject !== undefined ? (
-              projectView(selectedProject)
-            ) : chats.length === 0 && projects.length === 0 ? (
-              <div className="flex flex-col gap-1">
-                <p className="px-2 py-2 text-detail text-muted-foreground">
-                  Start a private thread. Studio manages a private folder automatically.
-                </p>
-                {newProjectButton}
-              </div>
-            ) : (
-              allProjectsTree
+        {sidebarMode === "settled" ? (
+          <StudioSettledDrawer project={selectedProject} onDelete={askDelete} />
+        ) : (
+          <>
+            {selectedProject === undefined ? null : (
+              <SegmentedControl<"threads" | "files">
+                aria-label="Project view"
+                value={sidebarPane}
+                onValueChange={(value) => {
+                  if (value !== null) {
+                    actions.setSidebarPane(value);
+                  }
+                }}
+                className="mt-2.5 shrink-0"
+              >
+                <SegmentedControlItem value="threads" className="h-[30px]">
+                  Threads
+                </SegmentedControlItem>
+                <SegmentedControlItem value="files" className="h-[30px]">
+                  Files
+                </SegmentedControlItem>
+              </SegmentedControl>
             )}
-          </div>
-        </>
-      )}
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => newThread()}
+              className={cn(
+                studioRowClass,
+                "mt-2.5 h-9.5 shrink-0 gap-2.5 bg-accent px-3 font-medium hover:bg-sidebar-accent disabled:opacity-50 dark:bg-secondary dark:hover:bg-sidebar-accent",
+              )}
+            >
+              <PlusIcon aria-hidden="true" className="size-4 shrink-0" />
+              New thread
+            </button>
+            <nav aria-label="Studio views" className="mt-1.5 flex shrink-0 flex-col gap-0.5">
+              {selectedProject === undefined ? (
+                <>
+                  {viewRow(
+                    "All files",
+                    <FilesIcon aria-hidden="true" />,
+                    activeView === "files",
+                    allFileCount,
+                    () => actions.setActiveView("files"),
+                  )}
+                  {codebases.length > 0
+                    ? viewRow(
+                        "Codebases",
+                        <FolderGit2Icon aria-hidden="true" />,
+                        activeView === "codebases",
+                        codebases.length,
+                        () => actions.setActiveView("codebases"),
+                      )
+                    : null}
+                </>
+              ) : (
+                viewRow(
+                  "Project home",
+                  <HomeIcon aria-hidden="true" />,
+                  activeView === "project",
+                  0,
+                  () => actions.openProjectHome(selectedProject.projectId),
+                )
+              )}
+            </nav>
 
-      <div className="shrink-0 border-t border-sidebar-border px-1 pt-1.5">
+            <StudioSidebarScroll>
+              {loadingSnapshot && !snapshotLoaded ? (
+                <p className="px-2.5 py-2 text-detail text-muted-foreground">Loading…</p>
+              ) : selectedProject !== undefined ? (
+                projectList(selectedProject)
+              ) : chats.length === 0 && projects.length === 0 ? (
+                <div className="flex flex-col gap-1">
+                  <p className="px-2.5 py-2 text-detail text-muted-foreground">
+                    Start a private thread. Studio manages a private folder automatically.
+                  </p>
+                  {newProjectButton}
+                </div>
+              ) : (
+                allProjectsTree
+              )}
+            </StudioSidebarScroll>
+          </>
+        )}
+      </StudioSidebarPane>
+
+      {/* A 52-pixel strip that ends at the window's edge, in the column's own margin. */}
+      <div className="-mb-3.5 flex h-[52px] shrink-0 items-center border-t border-border">
         <button
           type="button"
           aria-current={sidebarMode === "settled" ? "page" : undefined}
@@ -536,16 +575,17 @@ export function StudioSidebar({
             if (sidebarMode === "settled") {
               actions.closeSettled();
             } else {
-              void actions.openSettled();
+              actions.openSettled();
             }
           }}
-          className={cn(pageButtonClass, archivedChatCount === 0 && "text-muted-foreground")}
+          className={cn(studioNavRowClass, "px-2.5 text-muted-foreground")}
         >
-          <span className="min-w-0 flex-1 truncate">Settled</span>
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-            {archivedChatCount}
+          <ArchiveIcon aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">
+            {selectedProject === undefined ? "Settled" : `Settled in ${selectedProject.name}`}
           </span>
-          <ChevronRightIcon aria-hidden="true" className="size-3.5" />
+          <span className="shrink-0 text-xs tabular-nums">{settledCount}</span>
+          <ChevronRightIcon aria-hidden="true" className="size-3.5!" />
         </button>
       </div>
 

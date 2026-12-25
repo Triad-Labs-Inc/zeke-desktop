@@ -1015,8 +1015,9 @@ export function StudioPage({
         title={title}
         heading={<StudioPageHeading fallbackTitle={title} />}
         meta={meta}
+        roomy
         action={
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div className="-mr-2.5 ml-auto flex shrink-0 items-center gap-0.5">
             <StudioThreadFilesButton />
             <StudioThreadCheckoutActions />
           </div>

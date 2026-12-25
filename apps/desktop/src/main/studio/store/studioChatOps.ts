@@ -13,6 +13,8 @@ import type {
 } from "@zeke/shared";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { type StudioSettledChatsView, studioSettledLimitMax } from "../../../studioIpc.ts";
+import { studioTitleHas } from "../../../studio/threadTitles.ts";
 import {
   clampSqlLimit,
   decodeChatRow,
@@ -165,12 +167,13 @@ export const makeChatOps = (args: {
   );
   const listArchivedChatsStmt = db.prepare(
     `SELECT * FROM chats
-      WHERE status = 'archived' AND deleted_at IS NULL
+      WHERE status = 'archived' AND deleted_at IS NULL AND (? IS NULL OR project_id = ?)
       ORDER BY updated_at DESC, chat_id ASC
       LIMIT ?`,
   );
   const countArchivedChatsStmt = db.prepare(
-    "SELECT count(*) AS count FROM chats WHERE status = 'archived' AND deleted_at IS NULL",
+    `SELECT count(*) AS count FROM chats
+      WHERE status = 'archived' AND deleted_at IS NULL AND (? IS NULL OR project_id = ?)`,
   );
   // A codebase belongs to one project, so a thread leaving it works in the project only.
   const moveChatStmt = db.prepare(
@@ -482,15 +485,26 @@ export const makeChatOps = (args: {
           });
         }),
 
-      listArchivedChats: (options?: { readonly limit?: number }): ReadonlyArray<StudioChat> =>
+      /** The newest settled chats: of one project, with `text` in their title, or all. */
+      listArchivedChats: (options?: StudioSettledChatsView): ReadonlyArray<StudioChat> =>
         runOp("list_archived_chats", () => {
-          const safeLimit = clampSqlLimit(options?.limit ?? 500, 500, 1_000);
-          return listArchivedChatsStmt.all(safeLimit).map((row) => decodeChatRow(dbPath, row));
+          const projectId = options?.projectId ?? null;
+          const text = options?.text ?? "";
+          const limit = clampSqlLimit(options?.limit ?? 500, 500, studioSettledLimitMax);
+          // SQLite folds the case of ASCII letters only, so titles are searched here, before the limit.
+          const rows =
+            text.trim().length === 0
+              ? listArchivedChatsStmt.all(projectId, projectId, limit)
+              : listArchivedChatsStmt
+                  .all(projectId, projectId, -1)
+                  .filter((row) => studioTitleHas({ title: String(row.title) }, text))
+                  .slice(0, limit);
+          return rows.map((row) => decodeChatRow(dbPath, row));
         }),
 
-      countArchivedChats: (): number =>
+      countArchivedChats: (projectId: string | null = null): number =>
         runOp("count_archived_chats", () => {
-          const row = countArchivedChatsStmt.get();
+          const row = countArchivedChatsStmt.get(projectId, projectId);
           return typeof row?.count === "number" ? row.count : 0;
         }),
 

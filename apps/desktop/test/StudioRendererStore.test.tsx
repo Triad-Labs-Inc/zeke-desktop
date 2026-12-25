@@ -708,7 +708,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     pendingResolvers.shift()?.({ ok: false, error: "storage_error", message: "Disk busy" });
     expect(await failedSend).toBe(false);
     expect(store.getState().draftsByChat["chat-created"]).toBe("Draft that fails");
-    expect(store.getState().draftsByChat[draftKeyOf(null)] ?? "").toBe("");
+    expect(store.getState().draftsByChat[draftKeyOf(null, null)] ?? "").toBe("");
 
     // 2. Typing new text while startStudioRun is pending must NOT be wiped when send succeeds.
     const okSend = store.getState().actions.sendPrompt("Draft that fails");
@@ -1267,6 +1267,42 @@ describe("Studio store: projects, Settled count, and settings", () => {
     expect(store.getState().newChatProjectId).toBeNull();
     store.getState().actions.startNewChat("p-a");
     expect(store.getState().newChatProjectId).toBe("p-a");
+  });
+
+  it("leaves the person where they went while a new thread was being made", async () => {
+    const created = Promise.withResolvers<StudioAnswer<StudioChat>>();
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        projects: [project("p-a", "Alpha"), project("p-m", "Mid")],
+      },
+      studioHandlers: {
+        createStudioChat: () => created.promise,
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: makeChatPage(makeChat("chat-a", "For Alpha"), 1),
+        }),
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    const { actions } = store.getState();
+    actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+
+    actions.startNewChat("p-a");
+    actions.setDraft(null, "For Alpha");
+    const sent = actions.sendPrompt("For Alpha");
+    actions.startNewChat("p-m");
+    actions.setDraft(null, "For Mid");
+    created.resolve({ ok: true, data: makeChat("chat-a", "For Alpha") });
+    expect(await sent).toBe(true);
+    expect(store.getState().selectedChatId).toBeNull();
+    expect(store.getState().newChatProjectId).toBe("p-m");
+    expect(store.getState().draftsByChat[draftKeyOf(null, "p-m")]).toBe("For Mid");
+    expect(fake.studioCalls.find((c) => c.name === "startStudioRun")?.args[0]).toMatchObject({
+      chatId: "chat-a",
+      prompt: "For Alpha",
+    });
   });
 
   it("keeps a renamed or reopened thread in the sidebar and the open page", async () => {

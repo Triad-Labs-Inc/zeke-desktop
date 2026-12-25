@@ -46,6 +46,27 @@ const monthDayYearFormat = new Intl.DateTimeFormat("en-US", {
   year: "numeric",
 });
 
+/**
+ * How long ago `then` was, seen at `now` (both epoch milliseconds), in the
+ * two or three letters a narrow row has room for: "now" under a minute,
+ * "2m", "3h", "6d", then the date as {@link shortRelativeTime} writes it. A
+ * time in the future (a clock moved back) reads as "now".
+ */
+export function compactRelativeTime(then: number, now: number): string {
+  const elapsed = now - then;
+  if (elapsed < minute) {
+    return "now";
+  }
+  if (elapsed < hour) {
+    return `${Math.floor(elapsed / minute)}m`;
+  }
+  if (elapsed < 24 * hour) {
+    return `${Math.floor(elapsed / hour)}h`;
+  }
+  const days = Math.floor(elapsed / (24 * hour));
+  return days < 7 ? `${days}d` : shortRelativeTime(then, now);
+}
+
 /** Midnight starting `date`'s calendar day, in this computer's time zone. */
 const startOfDay = (date: Date) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();

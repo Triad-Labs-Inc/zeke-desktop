@@ -6,13 +6,7 @@ import type {
 } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { isNativeStudioDocumentPath, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
-import {
-  FileTextIcon,
-  FolderIcon,
-  GitBranchIcon,
-  MessageSquarePlusIcon,
-  XIcon,
-} from "lucide-react";
+import { FilesIcon, FolderIcon, GitBranchIcon, MessageSquarePlusIcon, XIcon } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import type { StudioChatPage } from "../../../studioIpc.ts";
 import { activeProjectIdOf } from "../../lib/studioProjects.ts";
@@ -232,7 +226,7 @@ const collectThreadFiles = ({
 };
 
 /**
- * Quiet `Files · N` toggle in a thread's header (boards 02, 03, R5). Counts
+ * Quiet `Files N` toggle in a thread's header (boards 02, 03, R5). Counts
  * real thread files only (never codebases) and stays hidden when a thread has
  * none. Subscribes only to narrow file slices so streaming text never triggers
  * file collection or re-renders.
@@ -283,13 +277,11 @@ export const StudioThreadFilesButton = memo(function StudioThreadFilesButton() {
       aria-pressed={open}
       aria-label={`Thread files (${fileCount})`}
       onClick={() => (open ? actions.closeFilesDrawer() : actions.openFilesDrawer(chatId))}
-      className={cn(
-        "rounded-full border border-border",
-        open ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-      )}
+      className={cn(open && "bg-accent")}
     >
-      <FileTextIcon aria-hidden="true" className="size-3.5" />
-      <span>Files · {fileCount}</span>
+      <FilesIcon aria-hidden="true" className="text-muted-foreground" />
+      Files
+      <span className="font-normal text-muted-foreground tabular-nums">{fileCount}</span>
     </Button>
   );
 });

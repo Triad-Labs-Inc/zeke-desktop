@@ -61,6 +61,7 @@ import type {
   StudioRemoveManagedCodebaseResult,
   StudioRestoreLibraryFileVersionResult,
   StudioSavedExport,
+  StudioSettledChatsView,
   StudioSlidesImageImport,
   StudioZekeApi,
 } from "../../studioIpc.ts";
@@ -78,9 +79,17 @@ import {
 
 export { sameStudioScope };
 
+/** Where an unsent new thread in no project keeps its draft and attachments. */
 export const newChatDraftKey = "__new__";
 
-export const draftKeyOf = (chatId: string | null): string => chatId ?? newChatDraftKey;
+/**
+ * Where a message box keeps its draft and attachments: its thread's own place
+ * or, for a new thread, one per project, so words written for one project are
+ * never sent into another.
+ */
+export const draftKeyOf = (chatId: string | null, newChatProjectId: string | null): string =>
+  chatId ??
+  (newChatProjectId === null ? newChatDraftKey : `${newChatDraftKey}:${newChatProjectId}`);
 
 export const makeClientRequestId = (): string => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -203,7 +212,7 @@ export interface StudioStoreState {
   readonly selectedProjectId: string | null;
   readonly sidebarPane: StudioSidebarPane;
   readonly sidebarMode: StudioSidebarMode;
-  /** Settled (archived) threads, loaded when the drawer opens; `null` before that. */
+  /** The settled (archived) threads read so far, newest first; `null` before any. */
   readonly settledChats: ReadonlyArray<StudioChat> | null;
   readonly settledLoading: boolean;
   /** The project a new thread starts in when its first message is sent. */
@@ -454,7 +463,16 @@ export interface StudioStoreActions {
   readonly selectProject: (projectId: string | null) => void;
   readonly openProjectHome: (projectId: string) => void;
   readonly setSidebarPane: (pane: StudioSidebarPane) => void;
-  readonly openSettled: () => Promise<void>;
+  readonly openSettled: () => void;
+  /**
+   * Reads the newest settled threads of `view` into `settledChats`, and says
+   * whether it has older ones; `null` when they cannot be read.
+   */
+  readonly refreshSettled: (
+    view?: StudioSettledChatsView,
+  ) => Promise<{ readonly hasMore: boolean } | null>;
+  /** How many settled threads a project has; `null` when that cannot be read. */
+  readonly countSettled: (projectId: string) => Promise<number | null>;
   readonly closeSettled: () => void;
   readonly createProject: (input: {
     readonly name: string;

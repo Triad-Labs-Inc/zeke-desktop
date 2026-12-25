@@ -5,6 +5,7 @@ import type {
   StudioProject,
   StudioProjectCodebase,
 } from "@zeke/shared";
+import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import type { StudioChatSummary } from "../../studioIpc.ts";
 
 /**
@@ -77,9 +78,7 @@ export const studioFilesIn = (
 ): ReadonlyArray<StudioLibraryFile> =>
   files.filter((file) => file.deletedAt === null && file.projectId === projectId);
 
-/** A thread's title as the sidebar shows it. */
-export const studioThreadTitle = (chat: Pick<StudioChat, "title">): string =>
-  chat.title.trim().length > 0 ? chat.title : "New conversation";
+export { studioThreadTitle } from "../../studio/threadTitles.ts";
 
 /** The folders attached to one project, oldest first. */
 export const studioCodebasesIn = (
@@ -109,20 +108,90 @@ const executionModeLabels: Readonly<Record<StudioExecutionMode, string>> = {
 export const studioExecutionModeLabel = (mode: StudioExecutionMode): string =>
   executionModeLabels[mode];
 
+/** A thread's quiet second line, and what it names. */
+export interface StudioThreadDetail {
+  readonly kind: "branch" | "place" | "model";
+  readonly text: string;
+  /** The shorter form that follows a word such as "Working": the repo, not its branch. */
+  readonly short: string;
+}
+
 /**
- * A thread's quiet sub-caption in a project with folders attached:
- * "zeke-desktop · worktree", or "Project only".
+ * The most telling thing known about a thread: the branch it works on, else
+ * where it works ("zeke-desktop · worktree"), else its model, else "Project
+ * only" in a project with folders. `null` when none is known. `codebases` are
+ * the folders it could work in.
  */
-export const studioThreadCodebaseCaption = (
-  chat: Pick<StudioChat, "codebaseId" | "executionMode">,
+export const studioThreadDetail = (
+  chat: Pick<StudioChat, "projectId" | "codebaseId" | "executionMode" | "worktreeBranch">,
   codebases: ReadonlyArray<StudioProjectCodebase>,
-): string => {
+  modelLabel: string | null,
+): StudioThreadDetail | null => {
   const codebase =
-    chat.codebaseId === null
+    chat.codebaseId === null || chat.executionMode === "project_only"
       ? undefined
       : codebases.find((entry) => entry.codebaseId === chat.codebaseId);
-  if (codebase === undefined || chat.executionMode === "project_only") {
-    return "Project only";
+  if (codebase !== undefined) {
+    return chat.executionMode === "worktree" && chat.worktreeBranch !== null
+      ? { kind: "branch", text: chat.worktreeBranch, short: codebase.name }
+      : {
+          kind: "place",
+          text: `${codebase.name} · ${chat.executionMode}`,
+          short: codebase.name,
+        };
   }
-  return `${codebase.name} · ${chat.executionMode}`;
+  if (modelLabel !== null) {
+    return { kind: "model", text: modelLabel, short: modelLabel };
+  }
+  return chat.projectId !== null && codebases.length > 0
+    ? { kind: "place", text: "Project only", short: "Project only" }
+    : null;
 };
+
+/** How much in some threads waits on the person. */
+export interface StudioNeedsYou {
+  /** Approvals to answer, over all of them. */
+  readonly approvals: number;
+  /** Threads that were cut off, at rest until the person continues or retries. */
+  readonly interrupted: number;
+}
+
+/**
+ * What `threads` need from the person: for one row, or for whatever hides
+ * several (a folded group). It must show wherever they do not.
+ */
+export const studioNeedsYou = (threads: ReadonlyArray<StudioChatSummary>): StudioNeedsYou => {
+  let approvals = 0;
+  let interrupted = 0;
+  for (const summary of threads) {
+    approvals += summary.pendingApprovalCount;
+    if (summary.activeRunStatus === null && summary.hasInterruptedRun) {
+      interrupted += 1;
+    }
+  }
+  return { approvals, interrupted };
+};
+
+/** `needs` in words, for a screen reader: "2 pending approvals, 1 interrupted thread"; `null` for nothing. */
+export const studioNeedsYouWords = ({ approvals, interrupted }: StudioNeedsYou): string | null => {
+  const parts = [
+    ...(approvals > 0
+      ? [unreadCountWords(approvals, "pending approval", "pending approvals")]
+      : []),
+    ...(interrupted > 0
+      ? [unreadCountWords(interrupted, "interrupted thread", "interrupted threads")]
+      : []),
+  ];
+  return parts.length > 0 ? parts.join(", ") : null;
+};
+
+/**
+ * The threads a list shows before "Show N more": the first `limit`, and any
+ * further down that must stay in sight (open, at work, or waiting on the
+ * person), so none of those is ever hidden.
+ */
+export const studioThreadsAtRest = <T>(
+  threads: ReadonlyArray<T>,
+  limit: number,
+  staysInSight: (thread: T) => boolean,
+): ReadonlyArray<T> => threads.filter((thread, index) => index < limit || staysInSight(thread));

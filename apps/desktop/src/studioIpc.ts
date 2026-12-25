@@ -107,6 +107,7 @@ export const StudioIpcChannel = {
   renameStudioChat: "studio:rename-chat",
   reopenStudioChat: "studio:reopen-chat",
   listArchivedStudioChats: "studio:list-archived-chats",
+  countArchivedStudioChats: "studio:count-archived-chats",
   moveStudioChatToProject: "studio:move-chat-to-project",
   moveStudioFileToProject: "studio:move-file-to-project",
   deleteStudioLibraryFile: "studio:delete-library-file",
@@ -192,6 +193,7 @@ export const studioChannels = [
   StudioIpcChannel.renameStudioChat,
   StudioIpcChannel.reopenStudioChat,
   StudioIpcChannel.listArchivedStudioChats,
+  StudioIpcChannel.countArchivedStudioChats,
   StudioIpcChannel.moveStudioChatToProject,
   StudioIpcChannel.moveStudioFileToProject,
   StudioIpcChannel.deleteStudioLibraryFile,
@@ -670,6 +672,19 @@ export interface StudioRenameChatRequest extends StudioExpectedScopeGuard {
   readonly chatId: string;
   readonly title: string;
 }
+
+/** Which settled threads to list; what is left out narrows nothing. */
+export interface StudioSettledChatsView {
+  /** `null` for every project's. */
+  readonly projectId?: string | null;
+  /** Only those with this in their title. */
+  readonly text?: string;
+  /** At most this many, the newest first. */
+  readonly limit?: number;
+}
+
+/** The most settled threads one list may hold. */
+export const studioSettledLimitMax = 100_000;
 
 export interface StudioMoveChatToProjectRequest extends StudioExpectedScopeGuard {
   readonly chatId: string;
@@ -1233,9 +1248,16 @@ export interface StudioZekeApi {
     chatId: string,
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioChat>>;
+  /** The newest settled threads, of every project unless `view` says which. */
   readonly listArchivedStudioChats: (
     expectedScope?: StudioScope,
+    view?: StudioSettledChatsView,
   ) => Promise<StudioAnswer<ReadonlyArray<StudioChat>>>;
+  /** How many settled threads one project has, however many a list would show. */
+  readonly countArchivedStudioChats: (
+    projectId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<number>>;
   readonly moveStudioChatToProject: (
     request: StudioMoveChatToProjectRequest,
   ) => Promise<StudioAnswer<StudioChat>>;

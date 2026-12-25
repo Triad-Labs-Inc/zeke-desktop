@@ -12,6 +12,7 @@ import type {
   StudioDeleteLibraryFileRequest,
   StudioMoveChatToProjectRequest,
   StudioMoveFileToProjectRequest,
+  StudioSettledChatsView,
   StudioPatch,
   StudioRenameChatRequest,
   StudioUpdateProjectRequest,
@@ -63,7 +64,12 @@ export interface StudioOrganizeService {
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
   readonly listArchivedChats: (
     expectedScope?: StudioScope,
+    view?: StudioSettledChatsView,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioChat>>>;
+  readonly countArchivedChats: (
+    projectId: string,
+    expectedScope?: StudioScope,
+  ) => Effect.Effect<StudioAnswer<number>>;
   readonly moveChatToProject: (
     request: StudioMoveChatToProjectRequest,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -225,9 +231,14 @@ export const makeStudioOrganizeOps = (deps: {
           }),
       ),
 
-    listArchivedChats: (expectedScope) =>
+    listArchivedChats: (expectedScope, view) =>
       withActiveScope(expectedScope, (scope) =>
-        runStoreAnswer(scope, store.listArchivedChats(scope)),
+        runStoreAnswer(scope, store.listArchivedChats(scope, view)),
+      ),
+
+    countArchivedChats: (projectId, expectedScope) =>
+      withActiveScope(expectedScope, (scope) =>
+        runStoreAnswer(scope, store.countArchivedChats(scope, projectId)),
       ),
 
     moveChatToProject: (request) =>

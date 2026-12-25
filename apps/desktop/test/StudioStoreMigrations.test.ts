@@ -561,6 +561,44 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
     }),
   );
 
+  it.effect("lists and counts one project's settled chats, however many others are newer", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const old = yield* studio.createProject(scopeA, { name: "Old" });
+          const settle = (title: string, projectId: string | null, updatedAt: string) =>
+            Effect.gen(function* () {
+              const chat = yield* studio.createChat(scopeA, { title, projectId });
+              yield* studio.updateChat(scopeA, {
+                chatId: chat.chatId,
+                status: "archived",
+                updatedAt,
+              });
+            });
+          yield* settle("Überblick", old.projectId, "2024-01-01T00:00:00.000Z");
+          yield* settle("Recap", old.projectId, "2024-01-02T00:00:00.000Z");
+          yield* settle("Newer", null, "2025-01-01T00:00:00.000Z");
+          yield* settle("Newest", null, "2025-01-02T00:00:00.000Z");
+
+          const titles = (view: {
+            readonly projectId?: string;
+            readonly text?: string;
+            readonly limit: number;
+          }) =>
+            studio
+              .listArchivedChats(scopeA, view)
+              .pipe(Effect.map((chats) => chats.map((chat) => chat.title)));
+          assert.deepStrictEqual(yield* titles({ limit: 2 }), ["Newest", "Newer"]);
+          assert.deepStrictEqual(yield* titles({ projectId: old.projectId, limit: 1 }), ["Recap"]);
+          assert.deepStrictEqual(yield* titles({ text: " überBLICK ", limit: 1 }), ["Überblick"]);
+          assert.strictEqual(yield* studio.countArchivedChats(scopeA, old.projectId), 2);
+          assert.strictEqual(yield* studio.countArchivedChats(scopeA), 4);
+        }),
+      );
+    }),
+  );
+
   it.effect("moves chats with their files, and files on their own, between projects", () =>
     Effect.gen(function* () {
       const root = makeTempRoot();

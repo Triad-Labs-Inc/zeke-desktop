@@ -8,7 +8,7 @@ import {
 import { type ReactNode, useState } from "react";
 import { studioPermissionLabel } from "../../lib/studioModels.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
-import { newChatDraftKey } from "../../lib/studioStoreTypes.ts";
+import { draftKeyOf } from "../../lib/studioStoreTypes.ts";
 import { StudioNewProjectDialog } from "./studio-new-project-dialog.tsx";
 import { StudioSplitIcon } from "./studio-split-icon.tsx";
 
@@ -71,7 +71,8 @@ export function StudioFirstRunHome({ chatId }: { readonly chatId: string | null 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
 
   const prefill = (text: string) => {
-    const current = studioStore.getState().draftsByChat[chatId ?? newChatDraftKey] ?? "";
+    const { draftsByChat, newChatProjectId } = studioStore.getState();
+    const current = draftsByChat[draftKeyOf(chatId, newChatProjectId)] ?? "";
     const isStarter = Object.values(studioStarterPrompts).some((prompt) => prompt === current);
     if (current.trim().length === 0 || isStarter) {
       actions.setDraft(chatId, text);
