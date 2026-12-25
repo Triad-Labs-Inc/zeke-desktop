@@ -126,6 +126,7 @@ export const makeChatOps = (args: {
   readonly handQuestionsToPersonInTx: (askedChatId: string, fromChatId: string | null) => unknown;
   readonly settleQuestionsOfDeletedInTx: (chatId: string) => ReadonlyArray<StudioThreadMessage>;
   readonly reportDeletedInTx: (chatId: string) => unknown;
+  readonly noteReopenedInTx: (chatId: string) => void;
   readonly saveDueReportsInTx: (scope: DueReportsScope) => unknown;
 }) => {
   const { db, dbPath, runOp, streamingMessageLengths, getCodebase } = args;
@@ -489,6 +490,7 @@ export const makeChatOps = (args: {
               return existing;
             }
             const row = reopenChatStmt.get(at ?? nowIso(), chatId);
+            args.noteReopenedInTx(chatId);
             return decodeChatRow(dbPath, requireRow(dbPath, row, "missing_chat_after_reopen"));
           });
         }),

@@ -67,6 +67,13 @@ export interface DueReportsScope {
   readonly treeOf: string;
 }
 
+/** Message `p` came to a thread that could do more by then than the one that sent it. */
+const isRefusedSql = "(p.state = 'cancelled' AND p.state_reason = 'more_access')";
+
+/** Said before a thread's own words, which know nothing of it. */
+const refusedNote = (senders: ReadonlyArray<string>): string =>
+  `[This thread never got what ${senders.map((title) => `"${title}"`).join(" and ")} last wrote to it, and has done nothing for it: it may do more now than the thread that wrote could then.]`;
+
 const hasWork = (thread: ReadThread): boolean =>
   thread.lastRunId !== null || thread.hasPending || thread.hasOpenQuestion;
 
@@ -88,17 +95,32 @@ export const makeReportOps = (args: {
   const listParentsStmt = db.prepare(
     "SELECT DISTINCT parent_chat_id AS chat_id FROM chats WHERE parent_chat_id IS NOT NULL",
   );
-  // More work its parent sent after a report, and that was never begun, has none yet.
+  // Something sent to it after a report made it look at work again. When that was never begun, or
+  // was refused, no run of its own says so, and whoever is told it is at work still waits. So does
+  // the thread above one that was put away, and then taken up again.
   const selectReportedStmt = db.prepare(
     `SELECT 1 FROM thread_messages r
       WHERE r.from_chat_id = ?1 AND r.kind = 'report' AND r.from_run_id IS ?2
+        AND json_extract(r.payload_json, '$.reopened') IS NULL
         AND NOT EXISTS (
           SELECT 1 FROM thread_messages p
-           WHERE p.to_chat_id = ?1 AND p.state = 'pending' AND p.state_reason IS NULL
-             AND p.kind = 'message'
-             AND p.from_chat_id = ?3
-             AND p.rowid > r.rowid
+           WHERE p.to_chat_id = ?1 AND p.kind = 'message' AND p.rowid > r.rowid
+             AND ((p.state = 'pending' AND p.state_reason IS NULL) OR ${isRefusedSql})
         )`,
+  );
+  const listRefusedSinceStmt = db.prepare(
+    `SELECT DISTINCT p.from_label FROM thread_messages p
+      WHERE p.to_chat_id = ?1 AND p.kind = 'message' AND ${isRefusedSql}
+        AND NOT EXISTS (
+          SELECT 1 FROM thread_messages told
+           WHERE told.from_chat_id = ?1 AND told.kind = 'report' AND told.rowid > p.rowid
+        )
+      ORDER BY p.rowid ASC`,
+  );
+  const noteReopenedStmt = db.prepare(
+    `UPDATE thread_messages SET payload_json = json_patch(payload_json, '{"reopened":true}')
+      WHERE from_chat_id = ? AND kind = 'report' AND from_run_id IS ?
+        AND json_extract(payload_json, '$.outcome') = 'settled'`,
   );
   const selectBranchStmt = db.prepare("SELECT worktree_branch FROM chats WHERE chat_id = ?");
   // The last run an agent worked in. Its words may have been in an earlier report.
@@ -171,7 +193,7 @@ export const makeReportOps = (args: {
   );
 
   const isReported = (thread: ReadThread): boolean =>
-    selectReportedStmt.get(thread.chatId, thread.lastRunId, thread.parentId) !== undefined;
+    selectReportedStmt.get(thread.chatId, thread.lastRunId) !== undefined;
 
   const readAnswer = (
     chatId: string,
@@ -209,11 +231,14 @@ export const makeReportOps = (args: {
       // Nobody can read on in a deleted one, but that the beginning is missing must still be said.
       more: outcome === "deleted" && more?.isEnd !== true ? null : more,
     };
+    const refused = listRefusedSinceStmt
+      .all(thread.chatId)
+      .map((row) => readTextColumn(dbPath, row.from_label, "corrupt_thread_message_label"));
     return addReportInTx({
       fromChatId: thread.chatId,
       fromRunId: thread.lastRunId,
       toChatId,
-      body,
+      body: refused.length === 0 ? body : `${refusedNote(refused)}\n\n${body}`.trim(),
       payload,
       ...(at === undefined ? {} : { createdAt: at }),
     });
@@ -250,6 +275,19 @@ export const makeReportOps = (args: {
   return {
     helpers: {
       saveDueReportsInTx,
+
+      /**
+       * After a thread that was put away is taken up again. With more to come of it, that it was
+       * put away is no longer the last word, however it ends now.
+       */
+      noteReopenedInTx: (chatId: string): void => {
+        const thread = readThreads([chatId]).get(chatId);
+        if (thread === undefined) return;
+        const isOpen =
+          isStudioThreadStateOpen(thread.state) ||
+          (thread.state === "completed" && thread.inside.open > 0);
+        if (isOpen) noteReopenedStmt.run(chatId, thread.lastRunId);
+      },
 
       /** The same for every tree, when the app starts. */
       saveAllDueReportsInTx: (at?: string): ReadonlyArray<StudioThreadMessage> => {

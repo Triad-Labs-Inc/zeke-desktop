@@ -13,6 +13,7 @@ import { formatMailPrompt } from "../src/main/studio/studioMailFormat.ts";
 import {
   createTempRootTracker,
   defaultTarget,
+  runStudioSqlForTests,
   scopeA,
   startTestRun,
   withStudioStore,
@@ -410,6 +411,48 @@ describe("work that ends without a run of its own ending", () => {
         }
         const outcomes = (yield* reportsTo(store, "main")).map(([, outcome]) => outcome);
         assert.deepStrictEqual(outcomes, ["finished", "settled"]);
+      }),
+    ),
+  );
+
+  it.effect("one put away, taken up again and put away with nothing done reports both times", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "cut-off");
+        yield* end(store, "cut-off", "interrupted", { errorCode: "app_restarted" });
+        // Done itself, but `a1x` inside it is not.
+        yield* start(store, "a1", "waits");
+        yield* start(store, "a1x", "works");
+        yield* end(store, "waits");
+        const outcomes = (chatId: string) =>
+          reportsTo(store, chatId).pipe(
+            Effect.map((reports) => reports.map(([, outcome]) => outcome)),
+          );
+        for (const chatId of ["a", "a1"]) {
+          yield* store.updateChat(scopeA, { chatId, status: "archived" });
+          yield* store.reopenChat(scopeA, chatId);
+          assert.deepStrictEqual(yield* store.saveDueReports(scopeA, chatId), []);
+        }
+        yield* store.updateChat(scopeA, { chatId: "a", status: "archived" });
+        assert.deepStrictEqual(yield* outcomes("main"), ["settled", "settled"]);
+        yield* end(store, "works");
+        yield* drain(store);
+        assert.deepStrictEqual(yield* outcomes("a"), ["settled", "finished"]);
+        // One whose own work ended as it was put away has no more to tell, whatever is inside it.
+        yield* start(store, "a", "ends");
+        yield* start(store, "a1", "goes-on");
+        yield* end(store, "ends", "cancelled", { errorCode: "chat_archived" });
+        yield* store.updateChat(scopeA, { chatId: "a", status: "archived" });
+        yield* store.reopenChat(scopeA, "a");
+        assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "a"), []);
+        assert.lengthOf(yield* outcomes("main"), 3);
+        yield* end(store, "goes-on");
+        // One that was done is not news again, whatever becomes of it.
+        yield* store.updateChat(scopeA, { chatId: "a1", status: "archived" });
+        yield* store.reopenChat(scopeA, "a1");
+        yield* store.updateChat(scopeA, { chatId: "a1", status: "archived" });
+        assert.lengthOf(yield* outcomes("a"), 3);
       }),
     ),
   );
@@ -1149,6 +1192,112 @@ const pauseOne = (store: StudioStoreService) =>
     assert.isTrue(talk?.threads.some(({ chatId }) => chatId === "a"));
     return { before, statusOf };
   });
+
+const sendTo = (store: StudioStoreService, fromRunId: string, toChatId: string) =>
+  store.sendThreadMessage(scopeA, {
+    id: `to-${toChatId}-${fromRunId}`,
+    fromRunId,
+    toChatId,
+    body: "This too",
+    payload: null,
+    inReplyTo: null,
+  });
+const refuse = (store: StudioStoreService, chatId: string) =>
+  store
+    .refuseThreadMessages(scopeA, { chatId, mode: "full_access" })
+    .pipe(Effect.map(({ refused }) => assert.lengthOf(refused, 1)));
+const refusedNote = (sender: string) =>
+  `[This thread never got what "${sender}" last wrote to it, and has done nothing for it`;
+
+describe("a message refused as it is delivered, for its thread may do more by then", () => {
+  it.effect.each(["completed", "failed"] as const)(
+    "is told of once to its parent, which waits for a thread that had %s",
+    (status) =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          yield* start(store, "main", "asks");
+          yield* start(store, "a", "first");
+          yield* end(store, "first", status);
+          yield* sendTo(store, "asks", "a");
+          const now = store
+            .describeThreads(scopeA, ["a"])
+            .pipe(Effect.map((threads) => threads.get("a")?.status));
+          assert.strictEqual(yield* now, "working");
+          yield* refuse(store, "a");
+          assert.strictEqual(yield* now, status === "completed" ? "done" : "failed");
+          for (const count of [1, 0]) {
+            assert.lengthOf(yield* store.saveDueReports(scopeA, "a"), count);
+          }
+          const [, again] = yield* reportsTo(store, "main");
+          assert.strictEqual(again?.[1], status === "completed" ? "finished" : "failed");
+          assert.include(again?.[2], refusedNote("Main"));
+          assert.notInclude(again?.[2], "Answer of first");
+        }),
+      ),
+  );
+
+  it.effect("is told of with the next report, beside what the thread did instead", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "main", "asks");
+        yield* start(store, "a", "first");
+        yield* sendTo(store, "asks", "a");
+        yield* end(store, "first");
+        yield* mine(store, "a");
+        yield* refuse(store, "a");
+        yield* store.transitionRun(scopeA, { runId: "mine-a", to: "running" });
+        const [report] = yield* end(store, "mine-a");
+        assert.include(report?.body, refusedNote("Main"));
+        assert.include(report?.body, "Answer of mine-a");
+        yield* start(store, "a", "later");
+        assert.strictEqual((yield* end(store, "later"))[0]?.body, "Answer of later");
+      }),
+    ),
+  );
+
+  it.effect(
+    "keeps its sender in another tree waiting no longer, and is told of above its thread",
+    () => {
+      const root = makeTempRoot();
+      return withStudioStore(root, (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          yield* store.createChat(scopeA, { chatId: "other", title: "Other" });
+          yield* store.createChildChat(scopeA, {
+            parentChatId: "other",
+            chatId: "b",
+            title: "b",
+            lastTarget: defaultTarget,
+          });
+          yield* start(store, "a", "first");
+          yield* end(store, "first");
+          yield* start(store, "b", "writes");
+          yield* sendTo(store, "writes", "a");
+          runStudioSqlForTests(
+            root,
+            scopeA,
+            "UPDATE thread_messages SET state_reason = 'paused' WHERE id = 'to-a-writes'",
+          );
+          assert.deepStrictEqual(yield* end(store, "writes"), []);
+          yield* refuse(store, "a");
+          yield* store.saveDueReports(scopeA, "b");
+          assert.deepStrictEqual(
+            (yield* reportsTo(store, "other")).map(([from, outcome, body]) => [
+              from,
+              outcome,
+              body,
+            ]),
+            [["b", "finished", "Answer of writes"]],
+          );
+          yield* store.saveDueReports(scopeA, "a");
+          assert.include((yield* reportsTo(store, "main"))[1]?.[2], refusedNote("b"));
+        }),
+      );
+    },
+  );
+});
 
 describe("a message that waits for the person's word", () => {
   const words: Readonly<

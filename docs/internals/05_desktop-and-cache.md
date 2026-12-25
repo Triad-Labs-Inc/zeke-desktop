@@ -198,6 +198,8 @@
   ([studioReportOps.ts](../../apps/desktop/src/main/studio/store/studioReportOps.ts)): whatever may
   end a thread's work saves the ones that are due in its own transaction, and a run is reported once.
   So a new way to end or remove work must look for due reports too, or a parent waits forever.
+  A message makes a thread look at work before any run does, so one refused as it is delivered
+  (`more_access`) is reported as well, and the report says that nothing was done for it.
 - **Stop closes a whole tree in one transaction before it ends any run**
   ([studioStopOps.ts](../../apps/desktop/src/main/studio/store/studioStopOps.ts)). From then on its
   runs can end only as stopped, start no thread and send nothing, so nothing slips past while they

@@ -1049,7 +1049,24 @@ it.effect.each(seeds)(
               if (message.fromRunId === null) continue;
               // Put away before it read more work, it says so beside its report of the run before.
               const isOver = readStudioReport(message).outcome === "settled";
-              const work = isOver ? `${message.fromRunId} ${message.id}` : message.fromRunId;
+              // So does one that was refused something since, once for all that was.
+              const isOfRefused = message.body.startsWith("[This thread never got what ");
+              if (isOfRefused) {
+                const theirs = yield* store.listThreadMessages(scopeA, message.fromChatId ?? "");
+                const place = theirs.findIndex(({ id }) => id === message.id);
+                const before = theirs.findLastIndex(
+                  (other, index) =>
+                    index < place &&
+                    other.kind === "report" &&
+                    other.fromChatId === message.fromChatId,
+                );
+                const isNew = theirs
+                  .slice(before + 1, place)
+                  .some(({ stateReason }) => stateReason === "more_access");
+                assert.isTrue(isNew, `${message.fromChatId} told again of what was refused`);
+              }
+              const work =
+                isOver || isOfRefused ? `${message.fromRunId} ${message.id}` : message.fromRunId;
               assert.isFalse(reported.has(work), `${work} reported twice`);
               reported.add(work);
               if (message.state === "cancelled") {

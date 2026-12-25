@@ -273,6 +273,49 @@ describe("a parent and its sub-threads", () => {
     );
   });
 
+  it.live("hears that its message never reached one that may do more by now", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const main = yield* makeMain(agent);
+        const child = yield* startIn(agent, main, "Child");
+        agent.finish(child, "The first part is ready.");
+        yield* waitForStatus(child, "done");
+        const target = makeBaseTarget();
+        const typed = yield* (yield* Studio).startRun({
+          chatId: child,
+          clientRequestId: "with-more-access",
+          prompt: "This as well",
+          target: { ...target, options: { ...target.options, permissionMode: "full_access" } },
+        });
+        assert.isTrue(typed.ok);
+        yield* waitForRun(agent, child, 2);
+        agent.finish(child, "That is ready too.");
+        yield* waitForStatus(child, "done");
+        agent.finish(main, "Waiting.");
+        yield* waitForRun(agent, main, 2);
+        assert.include(agent.promptOf(main), "That is ready too.");
+        // As one sent right before the person gave the thread more access.
+        yield* (yield* Studio).mailbox.send(scopeA, {
+          fromChatId: main,
+          fromRunId: agent.inputOf(main)!.runId,
+          toChatId: child,
+          kind: "message",
+          body: "Now the footer.",
+        });
+        agent.finish(main, "Waiting for the footer.");
+        yield* waitForRun(agent, main, 3);
+        assert.include(agent.promptOf(main), 'never got what "Main" last wrote to it');
+        assert.include(agent.promptOf(main), "You wait for no thread under this one.");
+        assert.strictEqual(agent.runsOf(child), 2);
+        agent.finish(main, "I do it myself.");
+        yield* settle;
+        assert.strictEqual(agent.runsOf(main), 3);
+      }),
+    );
+  });
+
   it.live("hears that the person settled or deleted one before it was done", () => {
     const agent = makeAgent();
     return withApp(

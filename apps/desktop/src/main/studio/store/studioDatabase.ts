@@ -437,6 +437,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       settleQuestionsOfDeletedInTx: threadMessages.helpers.settleQuestionsOfDeletedInTx,
       reportDeletedInTx: reports.helpers.reportDeletedInTx,
+      noteReopenedInTx: reports.helpers.noteReopenedInTx,
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
     });
     const reconcile = makeReconcileOps({
