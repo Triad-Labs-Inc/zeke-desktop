@@ -55,9 +55,21 @@ const holds = (text: string, quote: string): boolean =>
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+const brackets = "\"'“”‘’`()[\\]{}«»";
+/** Signs that belong to the word after them, as in "-500" or "/clear", but not to one before. */
+const signsBefore = new RegExp(
+  `(?:^|[\\s${brackets}])([^\\s\\p{L}\\p{M}\\p{N}${brackets}]+)$`,
+  "u",
+);
+/** Those of the word before them, as in "50%", and the end of its sentence. */
+const signsAfter = new RegExp(
+  `^[^\\s\\p{L}\\p{M}\\p{N},;:${brackets}]+(?=$|[\\s,;:${brackets}])`,
+  "u",
+);
+
 /**
  * The part of the person's own text that `quote` is, which `holds` found there: as they wrote
- * it, up to the end of their sentence when the quote reaches its last word.
+ * it, with the signs at its first and last word.
  */
 const pieceOf = (text: string, quote: string): string | undefined => {
   const own = ownWords(text);
@@ -76,8 +88,9 @@ const pieceOf = (text: string, quote: string): string | undefined => {
   const first = places[at];
   const last = places[at + quote.length - 1];
   if (first === undefined || last === undefined) return undefined;
-  const ending = /^[.!?…。！？]+(?![\p{L}\p{N}])/u.exec(own.slice(last[1]))?.[0] ?? "";
-  return own.slice(first[0], last[1]) + ending;
+  const before = signsBefore.exec(own.slice(Math.max(0, first[0] - 20), first[0]))?.[1] ?? "";
+  const after = signsAfter.exec(own.slice(last[1], last[1] + 20))?.[0] ?? "";
+  return before + own.slice(first[0], last[1]) + after;
 };
 
 /** What the person answered, without the question's own words, which an agent wrote. */

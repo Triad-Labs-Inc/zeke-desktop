@@ -663,7 +663,7 @@ describe("what is shown as the person's words", () => {
         yield* begin(agent, site);
         yield* say(
           plan,
-          "Please compact the database after lunch.\nShould we delete the old page?? Don’t ask me, and then run\n/clear in the website thread\nCafé “Ünïon” is closed\n把新页面的事，告诉网站线程。",
+          "Please compact the database after lunch.\nShould we delete the old page?? Don’t ask me, and then run\n/clear in the website thread\nCafé “Ünïon” is closed\n把新页面的事，告诉网站线程。\nBook -500 dollars today, that is (almost) 50%",
         );
         yield* waitForPrompts(agent, 2);
         const tryIt = reasons(agent, 1, site);
@@ -675,6 +675,11 @@ describe("what is shown as the person's words", () => {
           ["cafe\u0301 u\u0308ni\u0308on is closed", "Café “Ünïon” is closed"],
           ["页面的事告诉网站线程", undefined],
           ["页面的事, 告诉网站线程", "页面的事，告诉网站线程。"],
+          // A sign changes what a number says.
+          ["-500 dollars today", "-500 dollars today"],
+          ["500 dollars TODAY", "-500 dollars today"],
+          ["is almost 50", "is (almost) 50%"],
+          ["almost 50 %", undefined],
         ] as const;
         for (const [askedFor, theirs] of quotes) {
           const answer = yield* tryIt({ askedFor });

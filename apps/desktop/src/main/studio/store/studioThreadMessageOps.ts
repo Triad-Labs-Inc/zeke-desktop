@@ -201,10 +201,12 @@ export const isPassedOverByRunSql = (alias: string, runId: string): string => `(
 /**
  * The last run the thread that asked question `alias` had when a Stop closes it, kept in its
  * `delivered_run_id`: the next run to start is told, and none after it (`listLostQuestions`).
+ * One taken back before it began is not it: another that was queued earlier may be the next.
  */
 const closedAfterRunSql = (alias: string): string => `(
   SELECT r.run_id FROM runs r
    WHERE r.chat_id = ${alias}.from_chat_id AND r.status <> 'queued'
+     AND NOT (r.started_at IS NULL AND r.status IN (${terminalRunSql}))
    ORDER BY r.rowid DESC LIMIT 1
 )`;
 

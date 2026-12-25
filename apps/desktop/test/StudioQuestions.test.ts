@@ -1223,6 +1223,29 @@ describe("a question left open", () => {
     );
   });
 
+  it.live("is told of by the next in the queue, though one after it was taken back", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const chatId = yield* makeChat("Launch");
+        yield* say(chatId, "Go");
+        yield* waitForPrompts(agent, 1);
+        yield* ask(agent, 0);
+        yield* say(chatId, "Second");
+        yield* say(chatId, "Third");
+        const [, , third] = yield* store.listRuns(scopeA, chatId);
+        yield* studio.cancelRun({ runId: third!.runId });
+        yield* waitForRuns(chatId, (runs) => runs[2]?.status === "cancelled");
+        yield* studio.cancelRun({ runId: agent.inputs[0]!.runId });
+        yield* waitForPrompts(agent, 2);
+        assert.include(agent.inputs[1]!.prompt, "Second");
+        assert.include(agent.inputs[1]!.prompt, "do not wait for it");
+      }),
+    );
+  });
+
   it.live("is told of by the first run after the Stop that closed it, and by no later one", () => {
     const agent = makeAgent();
     const told = "do not wait for it";
