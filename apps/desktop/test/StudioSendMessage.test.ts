@@ -8,7 +8,11 @@ import type {
 } from "@zeke/shared";
 import { studioLinkOf } from "@zeke/shared/studioLinks";
 import { buildStudioAddressFeedbackPrompt } from "@zeke/shared/studioPrLoop";
-import { type StudioPausedTalk, studioTalkLimits } from "@zeke/shared/studioThreadTalks";
+import {
+  readStudioAskedFor,
+  type StudioPausedTalk,
+  studioTalkLimits,
+} from "@zeke/shared/studioThreadTalks";
 import { Effect } from "effect";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
@@ -280,8 +284,10 @@ describe("sending a message to another thread", () => {
         assert.include(prompt, "not by the person you work for");
         assert.include(
           prompt,
-          `because the person said, in that thread or one above it:\n${asked}`,
+          `because the person said, in that thread or one above it:\n<person_said>\n${asked}\n</person_said>\nThe message:`,
         );
+        assert.include(prompt, 'quotes_person="true"');
+        assert.include(prompt, "If the person's words quoted above ask something of this thread");
         assert.notInclude(prompt, "<from_person");
 
         assert.strictEqual(yield* check(agent, 0, site, sent.messageId), "delivered");
@@ -301,8 +307,61 @@ describe("sending a message to another thread", () => {
         const [{ createdAt: saidAt } = { createdAt: "" }] = (yield* pageOf(plan)).messages;
         assert.deepStrictEqual(
           got.map(({ fromChatId, payload }) => ({ fromChatId, payload })),
-          [{ fromChatId: plan, payload: { askedFor: asked, saidAt } }],
+          [{ fromChatId: plan, payload: { askedFor: asked, saidAt, around: asked } }],
         );
+      }),
+    );
+  });
+
+  it.live("shows a quote with the message it is from, which may say the very opposite", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const plan = yield* makeChat("Launch plan");
+        const part = yield* makeChat("Part of it", { inside: plan });
+        const site = yield* makeChat("Website refresh");
+        const whole = "Do not update the footer today. Look at the header first.";
+        // What they quote themselves can hold the condition.
+        const ruled = "Use this rule:\n> Only fix it after sign-off.\nThen fix the menu bar.";
+        const rules = `> ${"Only then. ".repeat(100)}\nThen drop the banner.${" End.".repeat(300)}`;
+        const long = `> A rule. \n${"Start. ".repeat(200)}\n> Another\nNever again delete the old page!${" End.".repeat(300)}`;
+        for (const [index, said] of [whole, ruled, long, rules].entries()) {
+          yield* say(plan, said);
+          yield* waitForPrompts(agent, index + 1);
+          yield* finish(agent, index);
+          yield* settle;
+        }
+        // The person wrote them all in the thread above the one that quotes them.
+        yield* say(part, "Go on, please");
+        yield* waitForPrompts(agent, 5);
+        for (const askedFor of [
+          "update the footer today",
+          "fix the menu bar",
+          "delete the old page",
+          "drop the banner",
+        ]) {
+          assert.strictEqual(yield* reasons(agent, 4, site)({ askedFor }), "ok");
+        }
+        const [negated, conditional, cut, inRule] = (yield* mailOf(site)).map(readStudioAskedFor);
+        assert.strictEqual(negated?.askedFor, "update the footer today.");
+        assert.strictEqual(negated?.around, whole);
+        assert.isUndefined(negated?.wholeAt);
+        assert.strictEqual(conditional?.askedFor, "fix the menu bar.");
+        assert.strictEqual(conditional?.around, ruled);
+        assert.strictEqual(cut?.askedFor, "delete the old page!");
+        assert.include(cut?.around, "\n> Another\nNever again delete the old page! End.");
+        assert.match(cut?.around ?? "", /^….*…$/su);
+        assert.isAtMost(cut?.around?.length ?? 0, studioTalkLimits.aroundQuoteLength + 2);
+        // Nor does the rest of a line they quote read as their own.
+        assert.match(inRule?.around ?? "", /^> ….*Only then\. \nThen drop the banner\./su);
+        // The call it is given finds all of it.
+        yield* finish(agent, 4);
+        yield* waitForPrompts(agent, 6);
+        const { thread, position } = cut?.wholeAt ?? {};
+        const call = { thread, view: "messages", from: position, offset: 0 };
+        assert.include(agent.inputs[5]!.prompt, `zeke_read_thread ${JSON.stringify(call)}.`);
+        const read = dataOf(yield* agent.call(5, "zeke_read_thread", call));
+        assert.strictEqual(at(read, "messages", "0", "text"), long);
       }),
     );
   });

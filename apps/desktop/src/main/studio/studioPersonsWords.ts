@@ -39,11 +39,8 @@ export const standsAlone = (quote: string): boolean =>
  * What is left without quoted lines: a message can carry somebody else's words, such as a
  * review comment Zeke put in the message box (`buildStudioAddressFeedbackPrompt`).
  */
-const ownWords = (text: string): string =>
-  text
-    .split("\n")
-    .filter((line) => !/^\s*>/u.test(line))
-    .join("\n");
+const ownWords = (text: string): string => text.split("\n").filter(isOwnLine).join("\n");
+const isOwnLine = (line: string): boolean => !/^\s*>/u.test(line);
 
 const unspaced =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
@@ -161,8 +158,42 @@ const countOwnWords = (words: string, names: ReadonlyArray<Range>, quote: Range)
 interface Quoted {
   /** As they wrote it, each link by its words. */
   readonly piece: string;
+  /** The message it is from with all it quotes, or as much of that as fits around it. */
+  readonly around: string;
+  readonly isCut: boolean;
   readonly ownWords: number;
 }
+
+/** Where in all of a message a place in only its own lines (`ownWords`) is. */
+const placeInAll = (all: string, place: number): number => {
+  let own = 0;
+  let start = 0;
+  for (const line of all.split("\n")) {
+    if (isOwnLine(line)) {
+      if (place <= own + line.length) return start + place - own;
+      own += line.length + 1;
+    }
+    start += line.length + 1;
+  }
+  return all.length;
+};
+
+/**
+ * As much of a message around a part of its own lines as another agent is shown, with a "…" where
+ * it is cut. What it quotes stays in it: that can be the very condition of what it asks.
+ */
+const aroundIn = (all: string, own: Range): Pick<Quoted, "around" | "isCut"> => {
+  const { aroundQuoteLength: length } = studioTalkLimits;
+  if (all.length <= length) return { around: all, isCut: false };
+  const start = placeInAll(all, own.start);
+  const room = Math.max(length / 4, (length - (placeInAll(all, own.end) - start)) / 2);
+  const from = Math.max(0, Math.min(Math.floor(start - room), all.length - length));
+  const shown = all.slice(from, from + length).toWellFormed();
+  // The rest of a line they quote must not read as their own.
+  const [line = ""] = all.slice(all.lastIndexOf("\n", from - 1) + 1).split("\n", 1);
+  const mark = from === 0 ? "" : isOwnLine(line) ? "…" : "> …";
+  return { around: `${mark}${shown}${from + length === all.length ? "" : "…"}`, isCut: true };
+};
 
 /**
  * Where the person's own part of `text` holds the quote with the most words of
@@ -188,7 +219,11 @@ const quotedIn = (text: string, quote: string): Quoted | undefined => {
       readable[first.start - 1] === "@" && names.some(({ start }) => start === at);
     const before = signs ?? (isNameFirst ? "@" : "");
     const after = signsAfter.exec(readable.slice(last.end, last.end + 20))?.[0] ?? "";
-    best = { piece: before + readable.slice(first.start, last.end) + after, ownWords: count };
+    best = {
+      piece: before + readable.slice(first.start, last.end) + after,
+      ...aroundIn(withPlainStudioMentions(text), { start: first.start, end: last.end }),
+      ownWords: count,
+    };
   }
   return best;
 };
@@ -248,9 +283,9 @@ export const findPersonsWords = (
     const threads = [chatId, ...above.map((chat) => chat.chatId)];
     const least = questionId === undefined ? studioTalkLimits.quotedWords : 1;
     if (countWords(words) < least) return undefined;
-    const theirsIn = (text: string): string | undefined => {
+    const theirsIn = (text: string): Quoted | undefined => {
       const found = quotedIn(text, words);
-      return found === undefined || found.ownWords < least ? undefined : found.piece;
+      return found === undefined || found.ownWords < least ? undefined : found;
     };
     const said: Array<Said> = [];
     for (const thread of threads) {
@@ -266,10 +301,15 @@ export const findPersonsWords = (
       }
       if (questionId !== undefined) continue;
       // The newest first, so the first that holds the quote is the last time they said it.
-      for (const { text, at } of yield* store.listTypedMessages(scope, thread)) {
-        const piece = theirsIn(text);
-        if (piece === undefined) continue;
-        said.push({ askedFor: excerpt(piece), saidAt: at });
+      for (const { text, at, position } of yield* store.listTypedMessages(scope, thread)) {
+        const found = theirsIn(text);
+        if (found === undefined) continue;
+        said.push({
+          askedFor: excerpt(found.piece),
+          saidAt: at,
+          around: found.around,
+          ...(found.isCut ? { wholeAt: { thread, position } } : {}),
+        });
         break;
       }
     }

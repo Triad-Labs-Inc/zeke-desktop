@@ -15,6 +15,8 @@ export const studioTalkLimits = {
   messageLength: 8_000,
   /** What the sender quotes of the person. */
   askedForLength: 500,
+  /** What is shown of the message a quote is from, around the quote. */
+  aroundQuoteLength: 1_000,
   /** The fewest words of a quote that stands alone; "yes" could agree to anything. */
   quotedWords: 3,
   /** Sent by one run, to any thread. */
@@ -57,6 +59,10 @@ export interface StudioSentPayload {
   readonly saidAt?: string;
   /** The question it answered, which an agent wrote; missing for what they typed. */
   readonly question?: string;
+  /** For what they typed, the message it is from: "Do not…" can stand right before a quote. */
+  readonly around?: string;
+  /** Where all of that message is, when `around` is only a part of it. */
+  readonly wholeAt?: { readonly thread: string; readonly position: number };
 }
 
 const textIn = (payload: unknown, key: keyof StudioSentPayload): string | undefined => {
@@ -67,18 +73,35 @@ const textIn = (payload: unknown, key: keyof StudioSentPayload): string | undefi
   return typeof text === "string" && text.trim() !== "" ? text : undefined;
 };
 
+const placeIn = (payload: unknown): StudioSentPayload["wholeAt"] => {
+  const place: unknown =
+    typeof payload === "object" && payload !== null && "wholeAt" in payload
+      ? payload.wholeAt
+      : undefined;
+  if (typeof place !== "object" || place === null) return undefined;
+  if (!("thread" in place) || !("position" in place)) return undefined;
+  const { thread, position } = place;
+  return typeof thread === "string" && typeof position === "number"
+    ? { thread, position }
+    : undefined;
+};
+
 export const readStudioAskedFor = ({
   payload,
 }: Pick<StudioThreadMessage, "payload">): StudioSentPayload | null => {
   const askedFor = textIn(payload, "askedFor");
   const saidAt = textIn(payload, "saidAt");
   const question = textIn(payload, "question");
+  const around = textIn(payload, "around");
+  const wholeAt = placeIn(payload);
   return askedFor === undefined
     ? null
     : {
         askedFor,
         ...(saidAt === undefined ? {} : { saidAt }),
         ...(question === undefined ? {} : { question }),
+        ...(around === undefined ? {} : { around }),
+        ...(wholeAt === undefined ? {} : { wholeAt }),
       };
 };
 

@@ -816,7 +816,7 @@ export const makeThreadTalkOps = (args: {
   // Zeke writes the words of a run that goes on from another, and one stopped before its agent
   // had it was taken back.
   const listTypedStmt = db.prepare(
-    `SELECT m.content, m.created_at FROM messages m JOIN runs r ON r.run_id = m.run_id
+    `SELECT m.content, m.created_at, m.seq FROM messages m JOIN runs r ON r.run_id = m.run_id
       WHERE m.chat_id = ? AND m.role = 'user' AND m.content <> ''
         AND r.origin = 'studio' AND r.recovery_of_run_id IS NULL
         AND NOT (r.started_at IS NULL AND r.error_code IS '${studioUserStopErrorCode}')
@@ -1205,11 +1205,16 @@ export const makeThreadTalkOps = (args: {
       /** Everything the person typed in a thread, the newest first. */
       listTypedMessages: (
         chatId: string,
-      ): ReadonlyArray<{ readonly text: string; readonly at: string }> =>
+      ): ReadonlyArray<{
+        readonly text: string;
+        readonly at: string;
+        readonly position: number;
+      }> =>
         runOp("list_typed_messages", () =>
           listTypedStmt.all(chatId).map((row) => ({
             text: readTextColumn(dbPath, row.content, "corrupt_message_content"),
             at: readTextColumn(dbPath, row.created_at, "corrupt_message_created_at"),
+            position: Number(row.seq),
           })),
         ),
 
