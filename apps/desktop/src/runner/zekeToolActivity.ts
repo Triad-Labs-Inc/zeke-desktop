@@ -177,11 +177,22 @@ export interface ZekeToolActivities {
 /** What a step is told by Zeke's answer to its call. */
 interface ToolAnswer {
   readonly title: string;
+  /** Why Zeke refused the call. Some harnesses report such a step as done all the same. */
+  readonly refusal: string | undefined;
   readonly startedThread: StartedThread | undefined;
   readonly otherThreads: OtherThreads | undefined;
   readonly at: string;
   readonly contentOffset: number;
 }
+
+/** What a call and its step are matched by; `undefined` for arguments that are no JSON, which Zeke refuses. */
+const keyOf = (args: unknown): string | undefined => {
+  try {
+    return canonicalJsonStringify(args);
+  } catch {
+    return undefined;
+  }
+};
 
 /** One for each run, by the thread it is in. */
 export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities => {
@@ -234,23 +245,34 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
       };
     });
 
-  const takeAnswer = (tool: ZekeToolName, args: unknown): ToolAnswer | undefined => {
+  const takeAnswer = (
+    tool: ZekeToolName,
+    args: unknown,
+    onlyRefused: boolean,
+  ): ToolAnswer | undefined => {
     const key = args === undefined ? undefined : canonicalJsonStringify(args);
     const index = answers.findIndex(
-      (each) => each.tool === tool && (key === undefined || each.args === key),
+      (each) =>
+        each.tool === tool &&
+        (key === undefined || each.args === key) &&
+        (!onlyRefused || each.refusal !== undefined),
     );
     return index === -1 ? undefined : answers.splice(index, 1)[0];
   };
 
   return {
     answered: (tool, args, response, contentOffset) => {
-      if (!isZekeToolName(tool) || !response.ok) return;
+      if (!isZekeToolName(tool)) return;
+      const key = keyOf(args);
+      if (key === undefined) return;
+      const data = response.ok ? response.data : undefined;
       answers.push({
         tool,
-        args: canonicalJsonStringify(args),
-        title: titles[tool](args, response.data),
-        startedThread: startedThreadIn(tool, response.data),
-        otherThreads: otherThreadsIn(tool, response.data, ownChatId),
+        args: key,
+        title: (response.ok ? undefined : failedTitles[tool]) ?? titles[tool](args, data),
+        refusal: response.ok ? undefined : response.message,
+        startedThread: startedThreadIn(tool, data),
+        otherThreads: otherThreadsIn(tool, data, ownChatId),
         at: new Date().toISOString(),
         contentOffset,
       });
@@ -266,20 +288,28 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
       if (step === undefined) return item;
       steps.set(item.id, step);
       step.args = argumentsOf(call?.input) ?? step.args;
-      if (item.status === "completed") {
-        step.answer ??= takeAnswer(step.tool, step.args);
+      if (item.status === "completed" || item.status === "failed") {
+        step.answer ??= takeAnswer(step.tool, step.args, item.status === "failed");
       }
+      const refusal = step.answer?.refusal;
+      const status = refusal === undefined ? item.status : "failed";
       return {
         ...item,
+        status,
         kind: "tool",
         title: clampStudioTitle(
           step.answer?.title ??
-            (item.status === "failed" ? failedTitles[step.tool] : undefined) ??
+            (status === "failed" ? failedTitles[step.tool] : undefined) ??
             titles[step.tool](step.args, undefined),
           "Used Zeke",
         ),
         // A harness repeats the arguments here; only what went wrong adds to the title.
-        detail: item.status === "failed" ? item.detail : null,
+        detail:
+          status !== "failed"
+            ? null
+            : item.status === "failed" || refusal === undefined
+              ? item.detail
+              : firstSingleLine(refusal, 300),
         ...(step.answer?.startedThread === undefined
           ? {}
           : { startedThread: step.answer.startedThread }),

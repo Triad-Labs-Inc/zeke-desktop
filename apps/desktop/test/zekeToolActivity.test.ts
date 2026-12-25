@@ -355,6 +355,52 @@ describe("a call to a Zeke tool in the conversation", () => {
     expect(activities.unreported()).toEqual([]);
   });
 
+  it("has plain words for how Claude Code loads the tools", () => {
+    const query = { query: "select:mcp__studio_documents__zeke_start_thread" };
+    expect(describeClaudeToolActivity("ToolSearch", query, null)).toEqual({
+      title: "Looked up its tools",
+      detail: null,
+    });
+  });
+
+  it("says a refused call failed, also when the harness calls it done", () => {
+    const activities = makeZekeToolActivities("own");
+    const step = (stepId: string, status: "running" | "completed") =>
+      activities.describe(
+        { ...readStep(stepId, status), title: "zeke_start_thread" },
+        { name: "zeke_start_thread", input: args },
+      );
+    const args = { title: "Landing page", brief: "Build it." };
+    step("a", "running");
+    activities.answered(
+      "zeke_start_thread",
+      args,
+      { ok: false, error: "not_found", message: "No such model" },
+      0,
+    );
+    expect(step("a", "completed")).toMatchObject({
+      title: "Tried to start a thread",
+      status: "failed",
+      detail: "No such model",
+    });
+    // Arguments that are no JSON are refused too, and must not get in the way.
+    const refused = { ok: false, error: "invalid_payload", message: "No" } as const;
+    activities.answered("zeke_current_thread", { size: 1n }, refused, 0);
+    // The same call once more, which works, is told as what it did.
+    step("b", "running");
+    activities.answered(
+      "zeke_start_thread",
+      args,
+      { ok: true, data: { threadId: id, title: "Landing page" } },
+      0,
+    );
+    expect(step("b", "completed")).toMatchObject({
+      title: "Started “Landing page”",
+      status: "completed",
+      startedThread: { chatId: id },
+    });
+  });
+
   it("forgets no thread however many calls no step told", () => {
     const activities = makeZekeToolActivities("own");
     for (let call = 0; call < 200; call += 1) {
