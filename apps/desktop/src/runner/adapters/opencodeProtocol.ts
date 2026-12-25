@@ -709,17 +709,25 @@ const formatOpenCodeToolTitle = (toolName: string, stateTitle: unknown, input: u
   return clampStudioTitle(toolName, "Tool call");
 };
 
+/** An error's own words: OpenCode sends some with their stack trace, and one as a bare class name. */
+const withoutStackTrace = (message: string): string => {
+  const words = message.split(/\n\s+at /)[0]?.trim() ?? "";
+  return words.startsWith("ProviderModelNotFoundError")
+    ? "OpenCode doesn't have this model. Pick another one."
+    : words;
+};
+
 const extractOpenCodeSessionErrorMessage = (error: unknown): string => {
   if (typeof error === "string" && error.trim().length > 0) {
-    return error.trim();
+    return withoutStackTrace(error);
   }
   if (isRecord(error)) {
     const data = isRecord(error.data) ? error.data : null;
     if (data !== null && typeof data.message === "string" && data.message.trim().length > 0) {
-      return data.message.trim();
+      return withoutStackTrace(data.message);
     }
     if (typeof error.message === "string" && error.message.trim().length > 0) {
-      return error.message.trim();
+      return withoutStackTrace(error.message);
     }
     if (typeof error.name === "string" && error.name.trim().length > 0) {
       return error.name.trim();

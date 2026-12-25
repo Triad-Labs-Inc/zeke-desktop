@@ -214,6 +214,8 @@ const buildOpenCodeCapability = (overrides: {
   };
 };
 
+const ignoreAnswer = () => undefined;
+
 const fetchOpenCodeJson = async (options: {
   readonly baseUrl: string;
   readonly pathname: string;
@@ -924,7 +926,8 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       let withoutOwnSetup: OpenCodeWithoutOwnSetup | undefined;
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
-      let abortRequestSent = false;
+      let abortRequest: Promise<void> | undefined;
+      let turnCompleted = false;
 
       const isUserCancelled = () => userCancelled || input.abortSignal.aborted;
 
@@ -938,6 +941,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           return;
         }
         terminalEmitted = true;
+        turnCompleted = info.status === "completed";
         if (info.status === "failed") {
           invalidateCache();
         }
@@ -962,35 +966,39 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         );
       };
 
-      const sendBestEffortAbort = async () => {
-        if (abortRequestSent || activeSessionId === undefined) {
-          return;
+      /**
+       * Asks OpenCode once to end the turn. Whoever is about to end the server waits for that
+       * one request: a command runs in a process group of its own, which only OpenCode ends, so
+       * it would go on for good once the server is gone.
+       */
+      const sendBestEffortAbort = (): Promise<void> => {
+        if (abortRequest !== undefined || activeSessionId === undefined) {
+          return abortRequest ?? Promise.resolve();
         }
         if (runGeneration === "v2") {
           if (borrowedV2Server === undefined) {
-            return;
+            return Promise.resolve();
           }
-          abortRequestSent = true;
-          await runOpenCode2Effect(
+          abortRequest = runOpenCode2Effect(
             borrowedV2Server.client.session.interrupt({
               sessionID: decodeV2SessionId(activeSessionId),
             }),
             { timeoutMillis: 1_500 },
-          ).catch(() => undefined);
-          return;
+          ).then(ignoreAnswer, ignoreAnswer);
+          return abortRequest;
         }
         if (serverHandle === undefined) {
-          return;
+          return Promise.resolve();
         }
-        abortRequestSent = true;
-        await fetchOpenCodeJson({
+        abortRequest = fetchOpenCodeJson({
           baseUrl: serverHandle.baseUrl,
           pathname: `/session/${encodeURIComponent(activeSessionId)}/abort`,
           method: "POST",
           password: serverHandle.password,
           directory: input.workDir,
           timeoutMillis: 1_500,
-        }).catch(() => undefined);
+        }).then(ignoreAnswer, ignoreAnswer);
+        return abortRequest;
       };
 
       /**
@@ -1924,6 +1932,9 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             }
             await cleanupV2Resources();
           } else {
+            if (!turnCompleted) {
+              await sendBestEffortAbort();
+            }
             await docMcpServer?.close().catch(() => undefined);
             await serverHandle?.terminate(disposeGraceMillis).catch(() => undefined);
             await withoutOwnSetup?.cleanup();
