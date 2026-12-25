@@ -228,7 +228,7 @@ export function PdfPreview({
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-pdf-stage">
       {state.pageCount > 1 ? (
-        <div className="flex items-center justify-center gap-2 border-b border-border bg-card px-3 py-1.5 text-xs">
+        <div className="flex items-center justify-center gap-2 border-b border-border bg-background px-3 py-1.5 text-xs">
           <Button
             type="button"
             variant="ghost"

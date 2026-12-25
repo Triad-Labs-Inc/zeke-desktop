@@ -437,7 +437,7 @@ function StudioMessageTimeline({
                 <StudioHandoffReceiptCard receipt={receipt} capabilities={capabilities} />
               ) : null}
               <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-reading text-foreground">
+                <div className="max-w-[85%] rounded-2xl border border-border bg-muted/50 px-4 py-2.5 text-reading text-foreground dark:border-transparent dark:bg-muted">
                   {message.content.trim().length > 0 ? (
                     <MarkdownContent
                       text={message.content}
@@ -717,7 +717,7 @@ function StudioChatViewportInner({
         <div className="pointer-events-none absolute right-0 bottom-3 left-0 flex justify-center px-4">
           <div
             data-studio-live-pill=""
-            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-background py-1 pr-1 pl-3 text-xs shadow-xs"
+            className="pointer-events-auto flex max-w-full min-w-0 items-center gap-2 rounded-full border border-border bg-popover py-1 pr-1 pl-3 text-xs shadow-xs"
           >
             <StudioClayScanner size="sm" />
             <span className="min-w-0 truncate text-foreground/90">

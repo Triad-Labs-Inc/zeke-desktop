@@ -304,8 +304,8 @@ function PreviewCard({
       className={cn(
         cardWidthClass,
         "group/card relative isolate rounded-lg border bg-sidebar",
-        "hover:border-border-strong hover:bg-background motion-safe:transition-colors",
-        "has-[[data-card-open]:focus-visible]:border-border-strong has-[[data-card-open]:focus-visible]:bg-background has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-ring",
+        "hover:border-border-strong hover:bg-background dark:hover:bg-accent motion-safe:transition-colors",
+        "has-[[data-card-open]:focus-visible]:border-border-strong has-[[data-card-open]:focus-visible]:bg-background dark:has-[[data-card-open]:focus-visible]:bg-accent has-[[data-card-open]:focus-visible]:outline-2 has-[[data-card-open]:focus-visible]:outline-offset-2 has-[[data-card-open]:focus-visible]:outline-ring",
         thumbnail ? "py-3 pr-3 pl-3.5" : "px-3.5 pt-3 pb-3.5",
       )}
     >

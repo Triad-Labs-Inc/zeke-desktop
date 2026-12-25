@@ -139,7 +139,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
     <div
       role="toolbar"
       aria-label="Spreadsheet formatting and view controls"
-      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-card px-2.5 py-1.5"
+      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-background px-2.5 py-1.5"
     >
       {!readOnly ? (
         <>

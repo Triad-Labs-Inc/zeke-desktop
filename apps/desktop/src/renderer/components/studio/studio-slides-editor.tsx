@@ -1099,7 +1099,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       {hideHeader ? null : (
         <header
           {...outsideDeckKeys}
-          className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5"
+          className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3.5"
         >
           {headerLead ?? (
             <div className="flex min-w-0 items-center gap-2.5">

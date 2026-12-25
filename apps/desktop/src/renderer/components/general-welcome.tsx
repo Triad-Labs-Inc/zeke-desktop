@@ -234,7 +234,7 @@ export function GeneralSlackStrip({
   const dialogReady = workspace?.emailEnabled === true;
   return (
     <div className="shrink-0 px-6 pt-3">
-      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-onboarding-border bg-sidebar py-2 pr-2 pl-3.5">
+      <div className="flex flex-wrap items-center gap-3 rounded-lg border border-onboarding-border bg-card-fill py-2 pr-2 pl-3.5">
         <SlackMark className="size-4 shrink-0" />
         <p className="min-w-0 flex-1 text-detail">
           {`${linkedCount} Slack ${linkedCount === 1 ? "channel" : "channels"} linked · Invite teammates from Slack so they can switch over.`}

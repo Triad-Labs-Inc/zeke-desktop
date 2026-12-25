@@ -32,13 +32,13 @@ export function ThreadFollowButton({
       size="sm"
       aria-pressed={following}
       onClick={toggle}
-      // A pill on the header's background: a hairline border, darker on
+      // A quiet button as a pill: its border turns stronger on
       // hover; pressed, it sits on the thread's tint with the stronger
       // border, which reads in light and dark alike.
       className={cn(
-        "shrink-0 rounded-full text-foreground hover:border-border-strong",
+        "shrink-0 rounded-full text-foreground hover:border-foreground/30",
         following &&
-          "border-border-strong bg-thread-tint hover:bg-thread-tint hover:border-foreground/30 hover:text-foreground",
+          "border-border-strong bg-thread-tint hover:bg-thread-tint hover:text-foreground",
       )}
     >
       {following ? (

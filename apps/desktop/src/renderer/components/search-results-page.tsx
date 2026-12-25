@@ -291,7 +291,7 @@ export function SearchResultsPage({
       // `ph-no-capture`: never in session replay (`lib/analytics.ts`).
       className="ph-no-capture flex min-w-0 flex-1 flex-col bg-background"
     >
-      <header className="flex shrink-0 flex-col gap-2 border-b px-6 pt-3 pb-2.5">
+      <header className="flex shrink-0 flex-col gap-2 border-b border-pane-border px-6 pt-3 pb-2.5">
         <SearchQueryBar
           workspaceName={entry.workspace.name}
           queryText={query.text}

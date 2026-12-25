@@ -57,7 +57,7 @@ const dialogContentVariants = cva("window-no-drag fixed z-50 text-foreground", {
         "top-1/2 left-1/2 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-lg border bg-popover p-6 shadow-dialog sm:max-w-lg",
       window: "inset-0 flex h-full max-h-none w-full max-w-none flex-col bg-background",
       sheet:
-        "inset-y-0 right-0 left-auto flex h-full max-h-none w-full max-w-[452px] flex-col border-l bg-background shadow-lg",
+        "inset-y-0 right-0 left-auto flex h-full max-h-none w-full max-w-[452px] flex-col border-l border-pane-border bg-card shadow-lg",
     },
   },
   defaultVariants: { layout: "centered" },

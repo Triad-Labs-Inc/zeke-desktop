@@ -30,16 +30,28 @@ const tokenNames = (css: string, selector: Selector): ReadonlyArray<string> =>
   [...blockOf(css, selector).matchAll(/^\s*--([\w-]+):/gm)].map((match) => match[1] ?? "");
 
 /** The `--name: #hex` values of the block. */
-const hexTokens = (css: string, selector: Selector): ReadonlyMap<string, string> => {
-  const block = blockOf(css, selector);
-  return new Map(
+const hexTokens = (css: string, selector: Selector): ReadonlyMap<string, string> =>
+  hexTokensIn(blockOf(css, selector));
+
+const hexTokensIn = (block: string): ReadonlyMap<string, string> =>
+  new Map(
     [...block.matchAll(/^\s*--([\w-]+):\s*(#[\da-f]{6}(?:[\da-f]{2})?);/gim)].map((match) => [
       match[1] ?? "",
       match[2] ?? "",
     ]),
   );
+
+/** The body of the first rule that opens with `opening`. */
+const ruleOf = (css: string, opening: string): string => {
+  const start = css.indexOf(opening);
+  return start === -1 ? "" : css.slice(start, css.indexOf("\n}", start));
 };
 
+const readPackage = (name: string) =>
+  readFileSync(new URL(`../../../packages/${name}/src/styles.css`, import.meta.url), "utf8");
+
+const docStyles = readPackage("doc-editor");
+const boardStyles = readPackage("board-editor");
 const theme = read("theme.css");
 const styles = read("styles.css");
 const light = new Map([...hexTokens(theme, ":root"), ...hexTokens(styles, ":root")]);
@@ -52,6 +64,10 @@ const dark = new Map([...light, ...darkOnly]);
 for (const name of darkNotHex) {
   dark.delete(name);
 }
+/** The rule for dark menus and dialogs, where a few tokens step up with the surface: `[selectors, body]`. */
+const popoverRule = /\n\.dark\s+:is\(([^)]*)\) \{([^}]*)\}/.exec(styles);
+const popoverSelectors = (popoverRule?.[1] ?? "").split(",").map((selector) => selector.trim());
+const darkPopover = new Map([...dark, ...hexTokensIn(popoverRule?.[2] ?? "")]);
 
 const channels = (hex: string): Rgb => {
   const at = (index: number) => Number.parseInt(hex.slice(index, index + 2), 16);
@@ -99,12 +115,22 @@ describe.each([
     return contrast(over(token(ink), ground), ground);
   };
 
-  it.each(["background", "sidebar", "popover", "muted", "accent", "sidebar-accent"])(
-    "keeps muted text at 4.5:1 on --%s",
-    (surface) => {
-      expect(ratio("muted-foreground", surface)).toBeGreaterThanOrEqual(4.5);
-    },
-  );
+  it.each([
+    "background",
+    "card",
+    "sidebar",
+    "rail",
+    "popover",
+    "muted",
+    "accent",
+    "sidebar-accent",
+    "quiet-button",
+    "card-fill",
+    "inset",
+    "inset-chosen",
+  ])("keeps muted text at 4.5:1 on --%s", (surface) => {
+    expect(ratio("muted-foreground", surface)).toBeGreaterThanOrEqual(4.5);
+  });
 
   it("keeps a message's details at 4.5:1 at rest, under the pointer and on the band", () => {
     expect(ratio("message-meta", "background")).toBeGreaterThanOrEqual(4.5);
@@ -116,6 +142,7 @@ describe.each([
 
   it.each([
     "background",
+    "card",
     "sidebar",
     "popover",
     "muted",
@@ -126,7 +153,7 @@ describe.each([
     expect(ratio("control-border", surface)).toBeGreaterThanOrEqual(3);
   });
 
-  it.each(["background", "sidebar", "message-hover", "accent"])(
+  it.each(["background", "card", "sidebar", "message-hover", "accent"])(
     "keeps small clay words at 4.5:1 on --%s",
     (surface) => {
       expect(ratio("mention", surface)).toBeGreaterThanOrEqual(4.5);
@@ -181,15 +208,105 @@ describe.each([
     expect(ratio("mention-solid-foreground", "mention-solid")).toBeGreaterThanOrEqual(least);
   });
 
-  it("shows a hover on the page, the sidebar and a muted control", () => {
-    for (const surface of ["background", "sidebar", "muted"]) {
+  it("shows a quiet button's hover clearly", () => {
+    expect(ratio("quiet-button-hover", "quiet-button")).toBeGreaterThan(1.14);
+    expect(ratio("muted-foreground", "quiet-button-hover")).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("shows a hover on the page, a card, the sidebar and a muted control", () => {
+    for (const surface of ["background", "card", "sidebar", "muted"]) {
       expect(ratio("accent", surface)).toBeGreaterThan(1.05);
     }
   });
 });
 
-it("lifts dark menus and dialogs off the page", () => {
-  expect(dark.get("popover")).not.toBe(dark.get("background"));
+/** A token's own colour, which must be a solid one. */
+const hex = (tokens: ReadonlyMap<string, string>, name: string): Rgb => {
+  const value = tokens.get(name);
+  if (value === undefined) {
+    throw new Error(`--${name} has no hex value`);
+  }
+  return channels(value);
+};
+
+describe("the dark theme's surfaces", () => {
+  it.each([
+    ["background", "card"],
+    ["background", "sidebar"],
+    ["rail", "sidebar"],
+    ["card", "popover"],
+    ["card", "quiet-button"],
+    ["card", "card-fill"],
+    ["inset", "card"],
+    ["inset", "inset-chosen"],
+  ] as const)("raises what sits on --%s: --%s is lighter", (under, raised) => {
+    const [below, above] = [hex(dark, under), hex(dark, raised)];
+    expect(luminance(above)).toBeGreaterThan(luminance(below));
+    expect(contrast(above, below)).toBeGreaterThan(1.04);
+  });
+
+  it.each([
+    ["border", "background"],
+    ["border", "card"],
+    ["pane-border", "background"],
+    ["sidebar-border", "sidebar"],
+    ["sidebar-border", "rail"],
+    ["input", "card"],
+    ["input", "quiet-button"],
+    ["input", "inset"],
+  ] as const)("draws --%s so it shows on --%s", (line, surface) => {
+    expect(contrast(hex(dark, line), hex(dark, surface))).toBeGreaterThan(1.3);
+  });
+
+  it("keeps a menu's edge, muted fills, hover, text and controls apart from its surface", () => {
+    const popover = hex(darkPopover, "popover");
+    expect(contrast(hex(darkPopover, "border"), popover)).toBeGreaterThan(1.3);
+    for (const name of ["muted", "secondary", "card-fill", "accent"]) {
+      const fill = hex(darkPopover, name);
+      expect(contrast(fill, popover)).toBeGreaterThan(1.05);
+      expect(contrast(hex(darkPopover, "muted-foreground"), fill)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(hex(darkPopover, "control-border"), fill)).toBeGreaterThanOrEqual(3);
+    }
+    expect(contrast(hex(darkPopover, "accent"), hex(darkPopover, "muted"))).toBeGreaterThan(1.05);
+  });
+
+  it("shows a doc's kind tile on a menu", () => {
+    const tile = hex(darkPopover, "kind-doc-tile");
+    expect(contrast(tile, hex(darkPopover, "popover"))).toBeGreaterThan(1.05);
+  });
+
+  it("steps up the doc editor's menus and the whiteboard's tools, which have classes of their own", () => {
+    expect(popoverSelectors).toEqual(
+      expect.arrayContaining([
+        ".bg-popover",
+        ".zeke-doc-toolbar",
+        ".zeke-doc-menu",
+        ".zeke-doc-comment-button",
+        ".zeke-board",
+      ]),
+    );
+    // Each reads the app's token on the element the rule names, so the step reaches it.
+    const docMenu = ruleOf(docStyles, ".zeke-doc-comment-button {");
+    expect(docMenu).toContain("--doc-hover: var(--accent,");
+    expect(docMenu).toContain("--doc-border: var(--border,");
+    const board = ruleOf(boardStyles, '.zeke-board[data-theme="dark"] {');
+    expect(board).toContain("--board-surface: var(--popover,");
+    expect(board).toContain("--board-border: var(--border,");
+    expect(board).toContain("--board-hover: var(--accent,");
+    expect(board).toContain("--board-chosen: var(--pressed,");
+  });
+
+  it("shows a menu's hover, and what is chosen above it, with the text on both", () => {
+    const [popover, hover, chosen] = [
+      hex(darkPopover, "popover"),
+      hex(darkPopover, "accent"),
+      hex(darkPopover, "pressed"),
+    ];
+    expect(contrast(hover, popover)).toBeGreaterThan(1.14);
+    expect(contrast(chosen, popover)).toBeGreaterThan(1.2);
+    expect(luminance(chosen)).toBeGreaterThan(luminance(hover));
+    expect(contrast(hex(darkPopover, "muted-foreground"), chosen)).toBeGreaterThanOrEqual(4.5);
+  });
 });
 
 it("keeps white names at 4.5:1 on every presence flag", () => {

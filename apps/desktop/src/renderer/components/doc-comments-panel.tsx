@@ -90,9 +90,9 @@ export function DocCommentsPanel({
   return (
     <aside
       aria-label="Comments"
-      className="flex w-[332px] shrink-0 flex-col border-l border-border bg-background"
+      className="flex w-[332px] shrink-0 flex-col border-l border-pane-border bg-background"
     >
-      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border px-3">
+      <header className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3">
         <div className="flex min-w-0 items-center gap-1">
           {resolvedCount === 0 ? (
             <h2 className="flex items-center gap-1.5 px-1 text-sm font-semibold text-foreground">
@@ -276,7 +276,7 @@ function NewComment({
   return (
     <section
       aria-label="New comment"
-      className="flex flex-col gap-3 rounded-xl border-[1.5px] border-foreground bg-background p-3"
+      className="flex flex-col gap-3 rounded-xl border-[1.5px] border-foreground bg-card p-3"
     >
       <CommentTarget quote={draft.quote} targetBlockId={draft.targetBlockId} bar="draft" />
       <CommentComposerCore

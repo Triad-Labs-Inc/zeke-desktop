@@ -152,10 +152,10 @@ export function StudioSidePane({
       }
       className={
         isCompact
-          ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-border bg-background"
+          ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-pane-border bg-background"
           : isExpanded
             ? `relative flex min-h-0 min-w-0 flex-col bg-background ${hasMeasurement ? "shrink-0" : "flex-1"}`
-            : "relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background"
+            : "relative flex min-h-0 shrink-0 flex-col border-l border-pane-border bg-background"
       }
     >
       {isExpanded && focusBanner !== undefined ? focusBanner : null}

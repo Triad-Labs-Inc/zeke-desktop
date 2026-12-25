@@ -254,11 +254,11 @@ export function CommentThreadCard({
       className={cn(
         anchored
           ? cn(
-              "flex flex-col gap-[10px] rounded-lg bg-background p-3",
+              "flex flex-col gap-[10px] rounded-lg bg-card p-3",
               active ? "border-[1.5px] border-foreground" : "border border-border",
             )
           : cn(
-              "flex flex-col rounded-xl border border-border bg-background p-3",
+              "flex flex-col rounded-xl border border-border bg-card p-3",
               active ? "gap-3.5 shadow-xs" : "gap-2.5",
             ),
       )}

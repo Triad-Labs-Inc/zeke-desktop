@@ -16,7 +16,7 @@ export function PageHeader({
   action?: ReactNode;
 }) {
   return (
-    <header className="flex h-12 shrink-0 items-center gap-3 border-b px-6">
+    <header className="flex h-12 shrink-0 items-center gap-3 border-b border-pane-border px-6">
       {heading ?? (
         <h1 title={title} className="truncate text-base font-semibold">
           {title}

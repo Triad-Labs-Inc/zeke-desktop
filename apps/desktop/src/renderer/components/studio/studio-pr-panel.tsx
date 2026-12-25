@@ -109,6 +109,7 @@ function MergeConfirmBar({
       </p>
       <SegmentedControl<StudioPrMergeMethod>
         aria-label="Merge method"
+        on="page"
         value={method}
         onValueChange={(next) => {
           if (next === "squash" || next === "merge" || next === "rebase") {

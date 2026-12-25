@@ -110,7 +110,7 @@ function PinnedCard({
   return (
     <li
       data-pinned-message=""
-      className="flex flex-col gap-2 rounded-lg border border-border bg-background px-3 py-2.5"
+      className="flex flex-col gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
     >
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <PinIcon aria-hidden="true" className="size-3" />

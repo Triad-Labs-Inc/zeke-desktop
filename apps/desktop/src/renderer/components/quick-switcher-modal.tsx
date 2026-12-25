@@ -313,7 +313,7 @@ function QuickSwitcher({
               type="button"
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => changeQuery(withOperator(query, hint.insert))}
-              className="h-7 rounded-sm border border-border bg-background px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              className="h-7 rounded-sm border border-input bg-quiet-button px-2 text-xs text-muted-foreground hover:bg-quiet-button-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
             >
               {hint.label}
             </button>

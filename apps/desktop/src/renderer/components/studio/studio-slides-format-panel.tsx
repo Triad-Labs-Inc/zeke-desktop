@@ -476,7 +476,7 @@ function FormatPanelShell({
         }}
         className={tab === "comments" ? "min-h-0 flex-1 gap-0" : "gap-0"}
       >
-        <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
+        <div className="flex h-11 shrink-0 items-center justify-between border-b border-pane-border pr-2 pl-4">
           <TabsList aria-label="Format panel" className="h-11 gap-4">
             <TabsTrigger value="format" className="h-11 text-detail">
               Format
@@ -535,7 +535,7 @@ function SidePanelFrame({
       aria-label={label}
       onKeyDown={onKeyDown}
       className={cn(
-        "flex shrink-0 flex-col border-l border-border bg-background",
+        "flex shrink-0 flex-col border-l border-pane-border bg-background",
         drawer !== null ? "w-[280px]" : "w-[296px]",
         className,
       )}
@@ -588,7 +588,7 @@ export function SlidesCommentsPanel({
 }) {
   return (
     <SidePanelFrame label="Comments" drawer={drawer}>
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-pane-border pr-2 pl-4">
         <h2 className="flex h-11 items-center gap-1.5 border-b-2 border-foreground text-sm font-semibold text-foreground">
           {commentsTabLabel(openCount)}
         </h2>

@@ -15,10 +15,10 @@ import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip.tsx";
 
 const pillShape =
-  "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs text-foreground";
+  "inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-md border border-input bg-quiet-button px-2 text-xs text-foreground";
 const pillButtonClass = cn(
   pillShape,
-  "transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+  "transition-colors hover:bg-muted dark:hover:bg-quiet-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
   "disabled:pointer-events-none disabled:opacity-50",
 );
 

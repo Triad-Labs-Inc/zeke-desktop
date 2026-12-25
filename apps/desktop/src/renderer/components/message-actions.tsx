@@ -73,7 +73,7 @@ export function MessageActionBar({
         // `aria-hidden`, since one of them has the focus). A key pressed
         // in it shows it again, a toolbar again.
         {...(hidden ? { render: <div role="none" /> } : { "aria-label": "Message actions" })}
-        className="gap-0.5 rounded-md border bg-background p-0.5 shadow-xs"
+        className="gap-0.5 rounded-md border bg-popover p-0.5 shadow-xs"
       >
         {children}
       </Toolbar>

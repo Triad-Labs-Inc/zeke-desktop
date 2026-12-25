@@ -261,7 +261,7 @@ export const StudioSlidesChartData = memo(function StudioSlidesChartData({
       aria-label="Chart data"
       onKeyDown={onKeyDown}
       onPaste={onPaste}
-      className="flex max-h-[min(480px,calc(100%-24px))] w-[276px] flex-col rounded-md border border-border bg-background text-xs shadow-[0_12px_32px_rgb(55_53_47/0.16)] dark:shadow-[0_12px_32px_rgb(0_0_0/0.45)]"
+      className="flex max-h-[min(480px,calc(100%-24px))] w-[276px] flex-col rounded-md border border-border bg-popover text-xs shadow-[0_12px_32px_rgb(55_53_47/0.16)] dark:shadow-[0_12px_32px_rgb(0_0_0/0.45)]"
     >
       <div className="flex shrink-0 items-center justify-between border-b border-border py-1.5 pl-3 pr-1.5">
         <h3 className="text-detail font-semibold text-foreground">Chart data</h3>

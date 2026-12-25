@@ -1014,7 +1014,7 @@ function DeckHeaderBar({
   actions: ReactNode;
 }) {
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-3.5">
+    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-pane-border px-3.5">
       <DocsSidebarToggle />
       <DocumentTitle frame={frame} docs={docs} docId={docId} edited={false} />
       <DocumentSyncWord store={frame.store} />

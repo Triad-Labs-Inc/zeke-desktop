@@ -696,8 +696,8 @@ export function StudioModelPicker({
             aria-keyshortcuts={shortcutHint.ariaKeyshortcuts}
             data-fast-mode={fastModeActive ? "true" : "false"}
             className={cn(
-              "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-detail font-medium text-foreground transition-colors",
-              "hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+              "inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md border border-input bg-quiet-button px-2.5 text-detail font-medium text-foreground transition-colors",
+              "hover:bg-muted dark:hover:bg-quiet-button-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               "disabled:pointer-events-none disabled:opacity-50",
             )}
           />
@@ -929,7 +929,7 @@ export function StudioModelPicker({
                 <div
                   role="radiogroup"
                   aria-label={shownFastMode.label}
-                  className="flex items-center gap-0.5 rounded-md bg-muted p-0.5"
+                  className="flex items-center gap-0.5 rounded-md bg-inset p-0.5"
                 >
                   {shownFastMode.values.map((val, index) => {
                     const checked = shownFastModeValue === val.id;
@@ -963,7 +963,7 @@ export function StudioModelPicker({
                           "flex h-7 flex-1 items-center justify-center rounded-sm px-2.5 text-xs font-medium transition-colors",
                           "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
                           checked
-                            ? "bg-background text-foreground shadow-xs"
+                            ? "bg-inset-chosen text-foreground shadow-xs"
                             : "text-muted-foreground hover:text-foreground",
                         )}
                       >

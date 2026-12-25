@@ -123,11 +123,11 @@ export function SheetCommentsPanel({
       aria-label="Comments"
       onKeyDown={onKeyDown}
       className={cn(
-        "flex shrink-0 flex-col border-l border-border bg-background",
+        "flex shrink-0 flex-col border-l border-pane-border bg-background",
         drawer ? "w-[280px]" : "w-[296px]",
       )}
     >
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-border pr-2 pl-4">
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-pane-border pr-2 pl-4">
         <h2 className="text-sm font-semibold text-foreground">
           {commentsHeading(view.counts.open)}
         </h2>
@@ -200,7 +200,7 @@ function NewSheetComment({
   return (
     <section
       aria-label="New comment"
-      className="flex flex-col gap-3 rounded-lg border-[1.5px] border-foreground bg-background p-3"
+      className="flex flex-col gap-3 rounded-lg border-[1.5px] border-foreground bg-card p-3"
     >
       <p className="truncate text-xs text-muted-foreground">{label}</p>
       <CommentComposerCore

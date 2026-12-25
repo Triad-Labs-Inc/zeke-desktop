@@ -110,7 +110,7 @@ export function SlackHistoryPill({ history }: { history: SlackHistory | null | u
     <span
       data-slack-history-pill=""
       title={waiting === undefined ? undefined : waitingHistoryLine(waiting)}
-      className="flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-onboarding-border bg-sidebar px-2.5 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+      className="flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-onboarding-border bg-card-fill px-2.5 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
     >
       {waiting === undefined ? <WorkingSpinner /> : null}
       {waiting === undefined
@@ -134,7 +134,7 @@ export function SlackHistoryLine({ sentAt }: { sentAt: string }) {
             <Button
               variant="outline"
               size="sm"
-              className="rounded-full border-onboarding-border bg-sidebar text-xs text-muted-foreground"
+              className="rounded-full border-onboarding-border bg-card-fill text-xs text-muted-foreground"
             />
           }
         >

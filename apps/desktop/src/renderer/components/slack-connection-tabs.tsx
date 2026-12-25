@@ -67,7 +67,7 @@ function MembersFilterPills({
             key={choice}
             pressed={value === choice}
             onPressedChange={() => onChange(choice)}
-            className="h-7 rounded-full border bg-background px-3 text-muted-foreground hover:bg-background hover:text-foreground data-pressed:border-transparent data-pressed:bg-primary data-pressed:text-primary-foreground data-pressed:hover:bg-primary data-pressed:hover:text-primary-foreground"
+            className="h-7 rounded-full border border-input bg-quiet-button px-3 text-muted-foreground hover:bg-quiet-button hover:text-foreground data-pressed:border-transparent data-pressed:bg-primary data-pressed:text-primary-foreground data-pressed:hover:bg-primary data-pressed:hover:text-primary-foreground"
           >
             {membersFilterWords[choice]}
             {count === undefined ? null : (

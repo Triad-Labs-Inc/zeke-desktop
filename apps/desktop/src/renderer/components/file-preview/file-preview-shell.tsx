@@ -355,11 +355,11 @@ export function FilePreviewShell({
       }
       className={
         isCompactLayout
-          ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-border bg-background"
+          ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-pane-border bg-background"
           : isExpanded
             ? // Not measured (a hidden column): fill the row, with no width to ease from.
               `relative flex min-h-0 min-w-0 flex-col bg-background ${hasMeasurement ? "shrink-0" : "flex-1"}`
-            : "relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background"
+            : "relative flex min-h-0 shrink-0 flex-col border-l border-pane-border bg-background"
       }
     >
       {isExpanded && focusBanner !== undefined ? focusBanner : null}

@@ -181,7 +181,7 @@ const expectFramedTable = (table: HTMLElement, card: string) => {
   expect(frame!.className).toContain("border");
   expect(frame!.className).toContain("overflow-hidden");
   expect(frame!.className).not.toMatch(/border-l-/);
-  expect(table.querySelector("thead")?.className).toContain("bg-sidebar/60");
+  expect(table.querySelector("thead")?.className).toContain("bg-card-fill/60");
 };
 
 describe("Settings › Slack", () => {

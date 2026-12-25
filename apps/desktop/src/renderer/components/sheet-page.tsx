@@ -497,7 +497,7 @@ function SheetHeader({
     .filter((part) => part !== null)
     .join(" · ");
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-4">
+    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-pane-border px-4">
       <DocsSidebarToggle />
       <KindTile kind="sheets" size="header" />
       <div className="flex min-w-0 flex-1 flex-col">

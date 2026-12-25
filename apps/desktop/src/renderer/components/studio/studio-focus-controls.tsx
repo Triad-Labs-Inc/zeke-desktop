@@ -81,7 +81,7 @@ export function StudioFocusBanner({
         onClick={onBack}
         aria-label={workingSince !== null ? `${backLabel}, Studio is working` : backLabel}
         aria-keyshortcuts={backHint.ariaKeyshortcuts}
-        className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-border bg-card px-3 text-detail font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+        className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-input bg-quiet-button px-3 text-detail font-medium text-foreground hover:bg-quiet-button-hover focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ArrowLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
         <span className="truncate">{backLabel}</span>
@@ -102,7 +102,7 @@ export function StudioFocusBanner({
           type="button"
           onClick={onAskStudio}
           aria-keyshortcuts={askHint.ariaKeyshortcuts}
-          className="inline-flex h-7 items-center gap-2 rounded-full border border-border bg-background px-3 text-detail text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="inline-flex h-7 items-center gap-2 rounded-full border border-input bg-quiet-button px-3 text-detail text-muted-foreground hover:bg-quiet-button-hover hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           Ask Studio…
           <kbd aria-hidden="true" className="font-sans text-xs text-muted-foreground">

@@ -159,7 +159,7 @@ export function EmojiSettings({
         ) : (
           <SlackCard as="div" data-emoji-list="" className="gap-0 overflow-hidden p-0">
             <Table aria-label="Custom emoji" className={slackCardTableClass}>
-              <TableHeader className="bg-sidebar/60">
+              <TableHeader className="bg-card-fill/60 dark:bg-card-fill">
                 <TableRow>
                   <TableHead scope="col" className="w-14">
                     <span className="sr-only">Image</span>
@@ -346,7 +346,7 @@ function SlackImport({
     <SlackCard
       aria-labelledby={titleId}
       data-emoji-import={run?.state ?? "none"}
-      className={running || done ? "bg-sidebar/60" : undefined}
+      className={running || done ? "bg-card-fill/60 dark:bg-card-fill" : undefined}
     >
       <SlackCardHeader
         leading={

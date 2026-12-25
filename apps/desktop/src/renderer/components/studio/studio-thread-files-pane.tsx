@@ -316,7 +316,7 @@ function ThreadFileList({
         return (
           <li
             key={file.fileId}
-            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40"
+            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40 dark:hover:bg-accent"
           >
             <button
               type="button"
@@ -382,7 +382,7 @@ function ThreadCodebaseList({
           <li
             key={codebase.codebaseId}
             data-studio-thread-codebase={codebase.codebaseId}
-            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40"
+            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40 dark:hover:bg-accent"
           >
             <button
               type="button"
@@ -494,7 +494,7 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
 
   return (
     <StudioSidePane label="Thread files" defaultWidthPx={360} onClose={actions.closeFilesDrawer}>
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="truncate text-sm font-semibold text-foreground">Thread files</h2>
           {total > 0 ? (

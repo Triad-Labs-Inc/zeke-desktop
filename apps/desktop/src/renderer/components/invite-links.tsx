@@ -69,7 +69,7 @@ export function InviteLinks({
   return (
     <section
       aria-labelledby={titleId}
-      className="flex flex-col gap-4 rounded-lg border border-border bg-background p-5"
+      className="flex flex-col gap-4 rounded-lg border border-border bg-card p-5"
     >
       <div className="flex flex-col gap-1">
         <h2 id={titleId} className="text-base font-semibold">
@@ -228,7 +228,7 @@ export function CreatedInvite({
   return (
     <div
       data-created-invite=""
-      className="flex flex-col gap-3 rounded-md border border-border bg-sidebar p-4"
+      className="flex flex-col gap-3 rounded-md border border-border bg-card-fill p-4"
     >
       <div className="flex items-center gap-2">
         <Label htmlFor={linkId}>New {roleName[created.role].toLowerCase()} link</Label>
