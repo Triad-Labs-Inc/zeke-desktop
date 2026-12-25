@@ -145,7 +145,7 @@ export const resolveScopedDocumentFileId = (args: {
           : failDocOp("invalid_payload", "Invalid Studio file identifier.");
       }
       if (chatMatch.kind === "ambiguous") {
-        return formatAmbiguous(chatMatch.fileIds, " in this conversation");
+        return formatAmbiguous(chatMatch.fileIds, " in this thread");
       }
     }
 

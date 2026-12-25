@@ -44,7 +44,7 @@ const noWorktree: StudioChatWorktreeInfo = {
 const notFound = {
   ok: false as const,
   error: "not_found" as const,
-  message: "Studio conversation was not found.",
+  message: "This thread was not found.",
 };
 
 const isDirectory = (candidate: string): boolean => {

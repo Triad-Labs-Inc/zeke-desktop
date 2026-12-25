@@ -309,7 +309,7 @@ export const StudioChangesView = memo(function StudioChangesView({
     summary === undefined || !summary.hasGitRepo
       ? null
       : executionMode === "worktree"
-        ? `${studioExecutionModeLabel("worktree")}${summary.baseBranch === null ? "" : `, ${summary.baseBranch} is unchanged`}`
+        ? `${studioExecutionModeLabel("worktree")} · ${summary.branch ?? "no branch"}`
         : `Main folder · ${summary.branch ?? "no branch"}`;
 
   return (

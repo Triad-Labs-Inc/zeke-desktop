@@ -467,7 +467,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
           entry,
           activity(entry, "branch", {
             kind: "note",
-            title: `Created isolated branch ${worktree.branch}`,
+            title: `Created branch ${worktree.branch}`,
             detail: `From ${base.label}`,
             status: "completed",
           }),
@@ -569,7 +569,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         .getChat(entry.scope, entry.chatId)
         .pipe(Effect.orElseSucceed(() => undefined));
       if (chat === undefined || chat.deletedAt !== null) {
-        return failed("chat_missing", "This conversation was not found.");
+        return failed("chat_missing", "This thread was not found.");
       }
       const codebases = yield* projectCodebases(entry.scope, chat);
       if (chat.access === "read_only") {

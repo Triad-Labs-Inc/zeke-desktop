@@ -257,7 +257,7 @@ export function StudioFileCard({
                 <span aria-hidden="true" className="shrink-0">
                   ·
                 </span>
-                <span className="truncate">Source conversation deleted</span>
+                <span className="truncate">Its thread was deleted</span>
               </>
             ) : null}
           </p>

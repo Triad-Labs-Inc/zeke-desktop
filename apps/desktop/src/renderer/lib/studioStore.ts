@@ -306,7 +306,7 @@ export const createStudioStore = (
       let deleted = false;
       await runScopedAction({
         busy: true,
-        fallbackError: "Could not delete this conversation.",
+        fallbackError: "Could not delete this thread.",
         run: (api, scope) => api.deleteStudioChat(chatId, scope, options),
         onSuccess: () => {
           deleted = true;
@@ -1359,7 +1359,7 @@ export const createStudioStore = (
       continueWithMail: async (chatId) => {
         await runScopedAction({
           busy: true,
-          fallbackError: "Could not go on with this conversation.",
+          fallbackError: "Could not go on with this thread.",
           run: (api, scope) => api.continueStudioChatWithMail({ chatId, expectedScope: scope }),
         });
       },
@@ -1419,7 +1419,7 @@ export const createStudioStore = (
       archiveChat: async (chatId) => {
         await runScopedAction({
           busy: true,
-          fallbackError: "Could not archive this conversation.",
+          fallbackError: "Could not settle this thread.",
           run: (api, scope) => api.archiveStudioChat(chatId, scope),
           onSuccess: () => set((prev) => settleChatsInState(prev, [chatId])),
         });

@@ -828,7 +828,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
           return failDocOp("storage_error", "Could not verify chat ownership.");
         }
         if (chatLookup.chat === undefined || chatLookup.chat.deletedAt !== null) {
-          return failDocOp("not_found", "Referenced Studio conversation was not found.");
+          return failDocOp("not_found", "The thread this names was not found.");
         }
         sourceChatId = chatLookup.chat.chatId;
         sourceChatTitle = chatLookup.chat.title;

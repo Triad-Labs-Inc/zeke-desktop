@@ -885,7 +885,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
     assert.strictEqual(deriveChatTitle("hey, could you summarize revenue"), "Summarize revenue");
     assert.strictEqual(deriveChatTitle("I want you to plan the offsite."), "Plan the offsite");
     assert.strictEqual(deriveChatTitle("Please"), "Please");
-    assert.strictEqual(deriveChatTitle("   \n\n"), "New conversation");
+    assert.strictEqual(deriveChatTitle("   \n\n"), "Untitled thread");
     assert.strictEqual(deriveChatTitle("\nWrite tests\nand more"), "Write tests");
     assert.isAtMost(deriveChatTitle("x".repeat(300)).length, 72);
   });

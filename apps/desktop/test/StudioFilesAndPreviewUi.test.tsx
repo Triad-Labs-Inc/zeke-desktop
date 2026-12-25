@@ -361,8 +361,8 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
       expect(screen.getByLabelText("File: summary.md")).toBeTruthy();
     });
 
-    // Deleted source chat renders calm "Source conversation deleted" while remaining previewable.
-    expect(screen.getByText("Source conversation deleted")).toBeTruthy();
+    // Deleted source chat renders calm "Its thread was deleted" while remaining previewable.
+    expect(screen.getByText("Its thread was deleted")).toBeTruthy();
     const detachedCard = screen.getByLabelText("File: budget.csv");
     const detachedButton = detachedCard.querySelector("button[type='button']");
     expect(detachedButton).not.toBeNull();

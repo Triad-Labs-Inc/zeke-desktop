@@ -105,7 +105,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       return Promise.resolve<StudioAnswer<StudioChatPage>>({
         ok: false,
         error: "not_found",
-        message: "Studio conversation was not found.",
+        message: "This thread was not found.",
       });
     },
     createStudioChat: (request) => {
@@ -116,7 +116,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       const now = new Date().toISOString();
       const chat: StudioChat = {
         chatId: `chat-${studioCalls.length}`,
-        title: request?.title ?? "New conversation",
+        title: request?.title ?? "Untitled thread",
         titleSource: "auto",
         ...topLevelStudioChatPlace,
         projectId: request?.projectId ?? null,
@@ -430,7 +430,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       const now = new Date().toISOString();
       const chat: StudioChat = {
         chatId: `chat-file-${studioCalls.length}`,
-        title: request.title ?? "New conversation",
+        title: request.title ?? "Untitled thread",
         titleSource: "auto",
         ...topLevelStudioChatPlace,
         projectId: null,

@@ -62,7 +62,11 @@ export const resolveStudioSettings = (
   maxRunningThreads: settings?.maxRunningThreads ?? defaultStudioSettings.maxRunningThreads,
 });
 
-export const studioUntitledChatTitle = "New conversation";
+export const studioUntitledChatTitle = "Untitled thread";
+
+/** Whether nobody has titled a thread yet. Older threads were saved as "New conversation". */
+export const isUntitledStudioChat = (title: string): boolean =>
+  ["", studioUntitledChatTitle, "New conversation"].includes(title.trim());
 
 /**
  * Harnesses that can title a chat in one tool-free turn that keeps no

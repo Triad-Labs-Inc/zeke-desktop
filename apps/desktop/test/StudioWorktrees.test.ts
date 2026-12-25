@@ -48,6 +48,7 @@ describe("studioWorktrees: names and parsing", () => {
   it("slugs thread titles into branch-safe names", () => {
     assert.strictEqual(worktreeBranchSlug("Fix the scroll jump!"), "fix-the-scroll-jump");
     assert.strictEqual(worktreeBranchSlug("  Café ünïcode  "), "cafe-unicode");
+    assert.strictEqual(worktreeBranchSlug("Untitled thread"), "thread");
     assert.strictEqual(worktreeBranchSlug("New conversation"), "thread");
     assert.strictEqual(worktreeBranchSlug("../../etc"), "etc");
     assert.strictEqual(worktreeBranchSlug("!!!"), "thread");
@@ -453,7 +454,7 @@ describe("Studio service: worktree threads end to end", () => {
                 : "",
             );
           assert.includeMembers(titles, [
-            "Created isolated branch feat/fix-the-scroll-jump",
+            "Created branch feat/fix-the-scroll-jump",
             "Ran setup · echo ready > .setup-ran",
             "Workspace ready",
           ]);
@@ -751,7 +752,7 @@ describe("Studio service: worktree threads end to end", () => {
                 payload !== null &&
                 "title" in payload &&
                 payload.title ===
-                  "Created isolated branch feat/tidy-the-docs-" +
+                  "Created branch feat/tidy-the-docs-" +
                     chatId.replace(/[^a-z0-9]/giu, "").slice(0, 6) &&
                 "detail" in payload &&
                 payload.detail === "From the latest origin/trunk",

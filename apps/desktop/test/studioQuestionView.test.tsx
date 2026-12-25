@@ -93,7 +93,7 @@ it("a main thread tells of the questions inside it at any depth, and of no other
   ];
   const told = studioQuestionsInside("main", questions, chats);
   expect(told.map(({ title, questions: asked }) => [title, asked.map(({ id }) => id)])).toEqual([
-    ["New conversation", ["1", "5"]],
+    ["Untitled thread", ["1", "5"]],
     ["Inner", ["2"]],
   ]);
   expect(studioQuestionsInside("inner", questions, chats)).toEqual([]);

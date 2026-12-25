@@ -648,7 +648,7 @@ export function StudioFilesView({
             <p className="text-detail text-muted-foreground">
               {hasFiltersActive
                 ? "Try a different search term or clear your active filter."
-                : "Files you attach or create in Studio conversations stay private to this workspace."}
+                : "Files you attach or create in Studio threads stay private to this workspace."}
             </p>
             {hasFiltersActive ? (
               <Button

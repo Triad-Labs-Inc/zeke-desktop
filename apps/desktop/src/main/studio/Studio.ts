@@ -11,7 +11,7 @@ import {
   type StudioScope,
   type StudioSettings,
 } from "@zeke/shared";
-import { resolveStudioSettings } from "@zeke/shared/studioTitles";
+import { resolveStudioSettings, studioUntitledChatTitle } from "@zeke/shared/studioTitles";
 import { Context, Effect, Layer, Semaphore } from "effect";
 import type {
   StudioAnswer,
@@ -963,7 +963,7 @@ const makeStudio = Effect.gen(function* () {
           return Effect.succeed({
             ok: false as const,
             error: "not_found" as const,
-            message: "Studio conversation is being deleted.",
+            message: "This thread is being deleted.",
           });
         }
         return chatWorktree
@@ -1002,7 +1002,7 @@ const makeStudio = Effect.gen(function* () {
             return {
               ok: false as const,
               error: "not_found" as const,
-              message: "Studio conversation is being deleted.",
+              message: "This thread is being deleted.",
             };
           }
           const ctx = yield* chatWorktree.readContext(scope, request.chatId);
@@ -1381,7 +1381,7 @@ const makeStudio = Effect.gen(function* () {
             return {
               ok: false as const,
               error: "not_found" as const,
-              message: "Studio conversation was not found.",
+              message: "This thread was not found.",
             };
           }
           return { ok: true as const, data: pageAnswer.data };
@@ -1394,7 +1394,7 @@ const makeStudio = Effect.gen(function* () {
           const created = yield* runStoreAnswer(
             scope,
             store.createChat(scope, {
-              title: request?.title ?? "New conversation",
+              title: request?.title ?? studioUntitledChatTitle,
               ...(request?.lastTarget !== undefined ? { lastTarget: request.lastTarget } : {}),
               ...(request?.projectId !== undefined ? { projectId: request.projectId } : {}),
               ...(request?.codebaseId !== undefined ? { codebaseId: request.codebaseId } : {}),
@@ -1682,7 +1682,7 @@ const makeStudio = Effect.gen(function* () {
           ? Effect.succeed({
               ok: false as const,
               error: "not_found" as const,
-              message: "Studio conversation was not found.",
+              message: "This thread was not found.",
             })
           : turnSnapshots.listForChat(ctx.scope, ctx.chat.chatId).pipe(
               Effect.map((data) => ({ ok: true as const, data })),
@@ -1700,7 +1700,7 @@ const makeStudio = Effect.gen(function* () {
           ? Effect.succeed({
               ok: false as const,
               error: "not_found" as const,
-              message: "Studio conversation was not found.",
+              message: "This thread was not found.",
             })
           : turnSnapshots.undoTurn(ctx, request.runId, request.confirmed === true),
       ),

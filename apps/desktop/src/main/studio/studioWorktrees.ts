@@ -1,4 +1,5 @@
 import type { StudioProjectCodebase } from "@zeke/shared";
+import { isUntitledStudioChat } from "@zeke/shared/studioTitles";
 import { Data, Effect, Semaphore } from "effect";
 import { spawn } from "node:child_process";
 import { lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
@@ -74,7 +75,7 @@ export const worktreeBranchSlug = (title: string): string => {
     .replace(/^-+|-+$/gu, "")
     .slice(0, maxSlugLength)
     .replace(/-+$/gu, "");
-  return slug.length === 0 || slug === "new-conversation" ? "thread" : slug;
+  return isUntitledStudioChat(title) || slug.length === 0 ? "thread" : slug;
 };
 
 const realpathOrNull = (candidate: string): string | null => {

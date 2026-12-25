@@ -936,7 +936,7 @@ function StudioChatViewportInner({
         ) : selectedChatId !== null && chatLoading && page === undefined ? (
           <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
-            Loading conversation…
+            Loading thread…
           </div>
         ) : !showsTimeline ? (
           <StudioEmptyConversation chatId={selectedChatId} coveredBySettings={coveredBySettings} />

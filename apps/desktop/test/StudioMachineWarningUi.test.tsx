@@ -149,7 +149,7 @@ it("measures only once opened, and opens the thread that is clicked", async () =
   ).toEqual([
     "Fix signup redirect, 2.1 GB",
     "Pricing ideas, 900 MB shared",
-    "New conversation, Not measured",
+    "Untitled thread, Not measured",
   ]);
 
   await user.click(within(list).getByRole("button", { name: /^Pricing ideas/ }));
