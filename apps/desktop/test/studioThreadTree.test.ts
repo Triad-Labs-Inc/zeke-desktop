@@ -1,3 +1,4 @@
+import type { StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
 import { describe, expect, it } from "vitest";
 import {
   growStudioThreadForest,
@@ -178,6 +179,7 @@ describe("growStudioThreadForest", () => {
     const source = {
       chats: [fakeThread({ id: "one", activeRunStatus: "queued" })],
       heldMailByChat: {},
+      pausedTalks: [],
       activeRuns: [fakeRun("one", "queued")],
       runWaits: {},
     };
@@ -194,7 +196,18 @@ describe("growStudioThreadForest", () => {
     const held = studioThreadForestOf({ ...next, heldMailByChat: { two: 2 } });
     expect(nodeOf(held, "two").heldMail).toBe(2);
     expect(nodeOf(held, "one").wait).toBeNull();
+    const pausedTalks = [paused("two", "elsewhere")];
+    expect(nodeOf(studioThreadForestOf({ ...next, pausedTalks }), "two").isPaused).toBe(true);
   });
+});
+
+const paused = (one: string, other: string): StudioPausedTalk => ({
+  kind: "pair",
+  threads: [
+    { chatId: one, title: one },
+    { chatId: other, title: other },
+  ],
+  waiting: 1,
 });
 
 /** A finished thread with one inside it, in some state. */
@@ -295,7 +308,7 @@ describe("what a row says", () => {
         fakeThread({ id: "next", parent: "main", ...queued }),
       ],
       undefined,
-      { heldMail: {}, waits: new Map([["deep", "slot"]]) },
+      { heldMail: {}, waits: new Map([["deep", "slot"]]), pausedTalks: [] },
     );
     const deep = nodeOf(forest, "deep");
     expect(studioThreadLine(deep, "inside")).toMatchObject({
@@ -325,7 +338,7 @@ describe("what a row says", () => {
         }),
       ],
       undefined,
-      { heldMail: { deep: 2 }, waits: new Map() },
+      { heldMail: { deep: 2 }, waits: new Map(), pausedTalks: [] },
     );
     expect(wordsOf(forest, "deep")).toBe("Message waiting");
     expect(wordsOf(forest, "sub")).toBe("2 messages waiting inside");
@@ -334,6 +347,29 @@ describe("what a row says", () => {
       "2 messages waiting for you inside",
     ]);
     expect(isStudioTreeAtWork(nodeOf(forest, "main"))).toBe(true);
+  });
+
+  it("brings threads that wait to hear whether to keep going up from any depth", () => {
+    const threads = [
+      fakeThread({ id: "main", ...completed }),
+      fakeThread({ id: "sub", parent: "main", ...completed }),
+      fakeThread({ id: "deep", parent: "sub", root: "main", ...completed }),
+      fakeThread({ id: "alone", ...completed }),
+    ];
+    const between = (one: string, other: string) =>
+      growStudioThreadForest(threads, undefined, {
+        heldMail: {},
+        waits: new Map(),
+        pausedTalks: [paused(one, other)],
+      });
+    const apart = between("deep", "alone");
+    expect(wordsOf(apart, "deep")).toBe("Paused");
+    expect(wordsOf(apart, "sub")).toBe("1 paused inside");
+    expect(wordsOf(apart, "main", "main")).toBe("1 paused");
+    expect(wordsOf(apart, "alone", "main")).toBe("Paused");
+    expect(studioThreadSpokenWords(nodeOf(apart, "main"))).toEqual(["1 paused thread inside"]);
+    expect(isStudioTreeAtWork(nodeOf(apart, "main"))).toBe(true);
+    expect(wordsOf(between("main", "deep"), "main", "main")).toBe("2 paused");
   });
 
   it("leaves a main thread's own failure to its conversation", () => {

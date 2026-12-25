@@ -407,6 +407,7 @@ export const buildStudioChatPage = (
       threadMessages,
       stoppedMessagesByRun,
       questions,
+      sentThreadMessages,
     ] = yield* Effect.all([
       store.listMessages(scope, chatId),
       store.listRuns(scope, chatId),
@@ -415,6 +416,7 @@ export const buildStudioChatPage = (
       store.listDeliveredThreadMessages(scope, chatId),
       store.countStoppedThreadMessages(scope, chatId),
       store.listThreadQuestions(scope, chatId),
+      store.listSentThreadMessages(scope, chatId),
     ]);
     const threadMessagesByRun: Record<string, Array<StudioThreadMessage>> = {};
     for (const message of threadMessages) {
@@ -452,6 +454,7 @@ export const buildStudioChatPage = (
       threadMessagesByRun,
       stoppedMessagesByRun,
       questions,
+      sentThreadMessages,
     };
   });
 
@@ -857,6 +860,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           heldMailByChat: deps.heldMail?.(args.scope) ?? {},
           questionsForPerson: yield* deps.store.listOpenQuestionsForPerson(args.scope),
           runWaits: args.runWaits(),
+          pausedTalks: yield* deps.store.listPausedTalks(args.scope),
         };
       }),
     );

@@ -24,6 +24,7 @@ import type {
   StudioSettings,
   StudioThreadMessage,
 } from "@zeke/shared";
+import type { StudioPausedTalk, StudioTalkDecision } from "@zeke/shared/studioThreadTalks";
 import type {
   StudioDocumentKind,
   StudioDocumentPatchRequest,
@@ -214,6 +215,8 @@ export interface StudioStoreState {
   readonly heldMailByChat: Readonly<Record<string, number>>;
   /** What threads asked the person and still wait to hear, oldest first; `fromChatId` asks. */
   readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+  /** Threads that went back and forth for long, and wait for the person to say whether to go on. */
+  readonly pausedTalks: ReadonlyArray<StudioPausedTalk>;
   readonly studioSettings: StudioSettings;
   /** Why queued runs have not begun yet, by run. */
   readonly runWaits: StudioRunWaits;
@@ -356,6 +359,8 @@ export interface StudioStoreActions {
   ) => Promise<void>;
   /** Lets a thread read the messages that wait for the person. */
   readonly continueWithMail: (chatId: string) => Promise<void>;
+  /** Says whether threads that went on for long may keep going. */
+  readonly decideTalk: (talk: StudioPausedTalk, decision: StudioTalkDecision) => Promise<void>;
   /**
    * Sends the person's answer to a question, or Skip. Whoever asks shows the
    * outcome; the page's own error line does not.
@@ -649,6 +654,7 @@ export const initialScopedFields = (): Omit<
   archivedChatCount: 0,
   heldMailByChat: {},
   questionsForPerson: [],
+  pausedTalks: [],
   studioSettings: defaultStudioSettings,
   runWaits: {},
   selectedProjectId: null,

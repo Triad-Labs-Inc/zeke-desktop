@@ -7,6 +7,7 @@ import {
   type MarkdownLocalLinkResolution,
 } from "../file-preview/markdown-content.tsx";
 import { studioCardClass } from "./studio-card.tsx";
+import { StudioAskedFor, StudioThreadLink } from "./studio-sent-mail.tsx";
 import { studioColumnClass } from "./studio-chat-layout.ts";
 
 /**
@@ -77,11 +78,26 @@ export function StudioThreadMail({
         return (
           <li
             key={message.id}
-            className={cn(studioCardClass, "px-4 py-3 text-reading text-foreground")}
+            className={cn(
+              studioCardClass,
+              "flex flex-col gap-1.5 px-4 py-3 text-reading text-foreground",
+            )}
           >
-            <p className="mb-1.5 flex min-w-0 items-baseline gap-1.5 text-detail text-muted-foreground">
-              <span className="min-w-0 truncate font-medium text-foreground">
-                {isFromPerson ? "You" : `From thread “${message.fromLabel}”`}
+            <p className="flex min-w-0 items-baseline gap-1.5 text-detail text-muted-foreground">
+              <span className="flex min-w-0 font-medium text-foreground">
+                {isFromPerson ? (
+                  "You"
+                ) : (
+                  <>
+                    <span className="shrink-0 whitespace-pre">From thread “</span>
+                    <StudioThreadLink
+                      chatId={message.fromChatId}
+                      label={message.fromLabel}
+                      isOneLine
+                    />
+                    ”
+                  </>
+                )}
               </span>
               <span className="shrink-0">
                 · {kindLabels[message.kind]}
@@ -96,6 +112,7 @@ export function StudioThreadMail({
                 className="gap-2 text-reading"
               />
             </div>
+            <StudioAskedFor message={message} />
           </li>
         );
       })}

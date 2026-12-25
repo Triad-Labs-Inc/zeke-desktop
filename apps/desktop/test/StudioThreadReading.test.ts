@@ -55,6 +55,7 @@ const agentIn = (
   const call = makeStudioZekeTools({
     store,
     questions: noQuestionTools,
+    sendMessage: noQuestionTools.askUser,
     isScopeOpen: () => true,
     ...extra,
   });

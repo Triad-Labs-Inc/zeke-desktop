@@ -36,6 +36,8 @@ import type {
   StudioDeleteChatResult,
   StudioCreateChatRequest,
   StudioDecideApprovalRequest,
+  StudioDecideTalkRequest,
+  StudioDecideTalkResult,
   StudioHandoffPreviewRequest,
   StudioInvalidatedEvent,
   StudioProviderActionRequest,
@@ -75,6 +77,8 @@ import {
 import { makeStudioNamedPictures } from "./studioNamedPictures.ts";
 import { makeStudioQuestionFeed } from "./studioQuestionFeed.ts";
 import { makeStudioQuestions } from "./studioQuestions.ts";
+import { makeStudioSendMessage } from "./studioSendMessage.ts";
+import { makeStudioTalkFeed } from "./studioThreadTalks.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { keepThreadSearchUpToDate } from "./studioThreadSearchBackfill.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
@@ -245,6 +249,10 @@ export interface StudioService
   readonly continueWithMail: (
     request: StudioChatFolderRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly continued: true }>>;
+  /** Whether two threads that went back and forth for long may go on writing to each other. */
+  readonly decideTalk: (
+    request: StudioDecideTalkRequest,
+  ) => Effect.Effect<StudioAnswer<StudioDecideTalkResult>>;
   /** The person's answer to what a thread asked, or Skip. Only the first one counts. */
   readonly answerQuestion: (
     request: StudioAnswerQuestionRequest,
@@ -334,6 +342,12 @@ const makeStudio = Effect.gen(function* () {
   });
 
   const questionFeed = makeStudioQuestionFeed({
+    store,
+    projection,
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+  });
+
+  const talkFeed = makeStudioTalkFeed({
     store,
     projection,
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
@@ -450,6 +464,7 @@ const makeStudio = Effect.gen(function* () {
       runEnded: (scope, ended) => mailbox.runEnded(scope, ended),
       threadStopped: (scope, chatId, runId) => mailbox.threadStopped(scope, chatId, runId),
       personSpoke: (scope, chatId) => mailbox.personSpoke(scope, chatId),
+      personWentOn: (scope, chatId) => mailbox.personWentOn(scope, chatId),
       wakeWaiting: Effect.suspend(() => mailbox.wakeWaiting),
     },
   });
@@ -479,6 +494,7 @@ const makeStudio = Effect.gen(function* () {
     projection,
     supervisor,
     questions: questionFeed,
+    talks: talkFeed,
     serviceScope,
     withScopeLock: (work) => scopeSyncMutex.withPermits(1)(work),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
@@ -497,6 +513,13 @@ const makeStudio = Effect.gen(function* () {
       takeWorkFile: fileCapture.takeWorkFile,
       workDirOf: dispatcher.workDirOf,
     }),
+    isChatDeleting: (scope, chatId) =>
+      deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
+  });
+
+  const messages = makeStudioSendMessage({
+    store,
+    mailbox,
     isChatDeleting: (scope, chatId) =>
       deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
   });
@@ -633,6 +656,7 @@ const makeStudio = Effect.gen(function* () {
       yield* projection.scopeOpened(scope);
       yield* questionFeed.scopeOpened(scope);
       yield* followRunningLimit(scope);
+      yield* talkFeed.scopeOpened(scope);
       yield* mailbox.scopeOpened(scope);
       yield* Effect.forkIn(
         keepThreadSearchUpToDate({
@@ -667,6 +691,7 @@ const makeStudio = Effect.gen(function* () {
       }
       projection.resetScope(scope);
       questionFeed.scopeClosed(scope);
+      talkFeed.scopeClosed(scope);
       yield* store.closeScope(scope);
     });
 
@@ -914,6 +939,8 @@ const makeStudio = Effect.gen(function* () {
     makeStudioZekeTools({
       store,
       questions: questions.tools,
+      sendMessage: messages.sendMessage,
+      deliveryOf: messages.deliveryOf,
       isScopeOpen: (scope) => config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
       pullRequestOf: (scope, chatId) =>
         chatWorktree.readContext(scope, chatId).pipe(
@@ -972,7 +999,12 @@ const makeStudio = Effect.gen(function* () {
     fileLock: fileCapture.fileLock,
     hasActiveRunForChat,
     onChatReopened: (scope, chatId) =>
-      mailbox.lookAgain(scope, chatId).pipe(Effect.andThen(questionFeed.changed(scope))),
+      mailbox
+        .lookAgain(scope, chatId)
+        .pipe(
+          Effect.andThen(questionFeed.changed(scope)),
+          Effect.andThen(talkFeed.changed(scope, [])),
+        ),
     validatePickedStorageFolder: codebaseService.validatePickedStorageFolder,
     onSettingsSaved: applyRunningLimit,
   });
@@ -1238,6 +1270,8 @@ const makeStudio = Effect.gen(function* () {
               ...(yield* archivedCountPatches(store, scope)),
             ]);
             yield* questionFeed.changed(scope);
+            // Its tree may have asked there whether to keep going, and asks elsewhere now.
+            yield* talkFeed.changed(scope, []);
           }
           return updated;
         }),
@@ -1359,6 +1393,7 @@ const makeStudio = Effect.gen(function* () {
                   ]);
                 }
                 yield* questionFeed.changed(scope);
+                yield* mailbox.threadDeleted(scope, deleted.data.sentToIt);
                 return {
                   ok: true as const,
                   data: { deleted: true, trashedFolder, removedWorktree },
@@ -1582,6 +1617,14 @@ const makeStudio = Effect.gen(function* () {
                   message: "Choose a model and send a message to go on.",
                 };
           }),
+        ),
+      ),
+
+    decideTalk: ({ expectedScope, ...input }) =>
+      withActiveScope(expectedScope, (scope) =>
+        runStoreAnswer(
+          scope,
+          mailbox.decideTalk(scope, input).pipe(Effect.map((decided) => ({ decided }))),
         ),
       ),
 

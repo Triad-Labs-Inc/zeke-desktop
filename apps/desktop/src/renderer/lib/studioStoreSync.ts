@@ -266,6 +266,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           // Missing when main could not read them, which is not the same as none.
           heldMailByChat: snapshot.heldMailByChat ?? prev.heldMailByChat,
           questionsForPerson: snapshot.questionsForPerson ?? prev.questionsForPerson,
+          pausedTalks: snapshot.pausedTalks ?? prev.pausedTalks,
           studioSettings: snapshot.settings,
           runWaits: snapshot.runWaits ?? prev.runWaits,
           ...withoutVanishedProjects({ ...prev, ...removed.patch }, snapshot.projects),
@@ -594,6 +595,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           archivedChatCount: state.archivedChatCount,
           heldMailByChat: state.heldMailByChat,
           questionsForPerson: state.questionsForPerson,
+          pausedTalks: state.pausedTalks,
           studioSettings: state.studioSettings,
           runWaits: state.runWaits,
         },

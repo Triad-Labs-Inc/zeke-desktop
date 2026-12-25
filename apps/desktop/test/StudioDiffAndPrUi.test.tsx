@@ -409,7 +409,7 @@ describe("Commit & PR panel", () => {
     await user.click(await within(panel).findByRole("button", { name: "Address feedback" }));
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Studio" });
     await waitFor(() => expect(box.value).toContain("Please address the feedback on PR #7."));
-    expect(box.value).toContain("- typecheck");
+    expect(box.value).toContain("> typecheck");
     expect(box.value).toContain("greptile-apps[bot] on src/sidebar.tsx:12");
     expect(screen.queryByRole("complementary", { name: "Commit and PR" })).toBeNull();
   });

@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import { buildRunTarget, supportedPermissionModesFor } from "../../lib/studioModels.ts";
+import { isStudioTalkPaused } from "../../lib/studioSentMail.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -19,6 +20,7 @@ import { studioCardClass } from "./studio-card.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioThreadPlace } from "./studio-codebase-picker.tsx";
 import { StudioPendingAttachmentChips } from "./studio-file-chips.tsx";
+import { StudioPausedTalks } from "./studio-sent-mail.tsx";
 import { StudioHeldMailNotice } from "./studio-thread-mail.tsx";
 import {
   StudioQuestionNote,
@@ -92,6 +94,10 @@ export const StudioComposer = memo(function StudioComposer() {
     selectedChatId === null
       ? undefined
       : s.questionsForPerson.find(({ fromChatId }) => fromChatId === selectedChatId)?.id,
+  );
+  // That question lets these go on too, so one is enough.
+  const isTalkPaused = useStudioStore(
+    (s) => selectedChatId !== null && isStudioTalkPaused(s.pausedTalks, selectedChatId),
   );
   const stickyModelOptions = useStudioStore((s) => s.stickyModelOptions);
   const stickyEfforts = useStudioStore((s) => s.stickyEfforts);
@@ -300,7 +306,8 @@ export const StudioComposer = memo(function StudioComposer() {
     <div className="@container shrink-0 bg-background">
       <div className={cn("overflow-hidden pb-4.5 short:pb-2", studioGutterClass)}>
         {selectedChatId !== null ? <StudioQuestionsInsideNotice chatId={selectedChatId} /> : null}
-        {selectedChatId !== null && heldMailCount > 0 ? (
+        {selectedChatId !== null ? <StudioPausedTalks chatId={selectedChatId} /> : null}
+        {selectedChatId !== null && heldMailCount > 0 && !isTalkPaused ? (
           <StudioHeldMailNotice
             count={heldMailCount}
             onContinue={() => {

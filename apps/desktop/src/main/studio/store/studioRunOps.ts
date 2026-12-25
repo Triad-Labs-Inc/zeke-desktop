@@ -165,6 +165,8 @@ export const makeRunOps = (args: {
   readonly addReportInTx: (input: ThreadReportInput) => StudioThreadMessage;
   readonly settleRunInTx: (runId: string, neverReachedAgent: boolean) => SettledRunMessages;
   readonly closePassedQuestionsInTx: (runId: string) => void;
+  readonly noteRunStartedInTx: (runId: string) => void;
+  readonly personSpokeInTx: (chatId: string) => void;
   readonly handQuestionsToPersonInTx: (
     askedChatId: string,
     fromChatId: string | null,
@@ -494,6 +496,8 @@ export const makeRunOps = (args: {
               recoveryOfRunId,
               createdAt,
             );
+            // In the transaction that saves it, so a crash never counts one without the other.
+            if (origin === "studio") args.personSpokeInTx(input.chatId);
             if (input.board !== undefined) joinBoardInTx(runId, input.board.fileId);
             const replaced = JSON.stringify(chat.lastTarget);
             if (origin !== "delegation" && replaced !== targetJson) {
@@ -585,6 +589,9 @@ export const makeRunOps = (args: {
               input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
               input.runId,
             );
+            if (existing.startedAt === null && startedAt !== null) {
+              args.noteRunStartedInTx(input.runId);
+            }
             if (input.to === "running") {
               closePassedQuestionsInTx(input.runId);
             }

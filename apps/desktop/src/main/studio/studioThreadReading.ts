@@ -295,7 +295,7 @@ const maxBatchesBeforeSearch = 20;
 const statusScan = { pages: 5, pageSize: 100 } as const;
 
 type Handler<Tool extends { readonly args: { readonly Type: unknown } }> = (
-  caller: { readonly scope: StudioScope },
+  caller: { readonly scope: StudioScope; readonly chatId: string },
   args: Tool["args"]["Type"],
 ) => Effect.Effect<ZekeToolResponse, StudioStoreError>;
 
@@ -309,9 +309,19 @@ export interface StudioThreadReadingDeps {
     scope: StudioScope,
     chatId: string,
   ) => Effect.Effect<StudioChatPullRequest | null | undefined>;
+  /** What became of a message `chatId` sent; `undefined` for one it did not send. */
+  readonly deliveryOf?: (
+    scope: StudioScope,
+    chatId: string,
+    messageId: string,
+  ) => Effect.Effect<Readonly<Record<string, unknown>> | undefined, StudioStoreError>;
 }
 
-export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadReadingDeps) => {
+export const makeStudioThreadReading = ({
+  store,
+  pullRequestOf,
+  deliveryOf,
+}: StudioThreadReadingDeps) => {
   /** An active project the caller named, or `null` for one that isn't there. */
   const findProject = (scope: StudioScope, given: string | undefined) =>
     Effect.gen(function* () {
@@ -630,7 +640,7 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
     });
 
   const readBetween = (
-    scope: StudioScope,
+    { scope, chatId }: { readonly scope: StudioScope; readonly chatId: string },
     thread: ThreadOverview,
     messageId: string,
     offset: number,
@@ -640,6 +650,11 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
         offset,
         maxCharacters: limits.singleMessage,
       });
+      const delivery = yield* deliveryOf?.(scope, chatId, messageId) ?? Effect.undefined;
+      if (message === undefined && delivery !== undefined) {
+        // It was not delivered, so there is nothing to read; its sender still hears why.
+        return answer({ message: { id: messageId, delivery } });
+      }
       return message === undefined
         ? messageNotFound
         : answer({
@@ -649,6 +664,7 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
               ...senderOf(message),
               kind: message.kind,
               ...textOf(message, { thread: thread.chatId, message: message.id }),
+              ...(delivery === undefined ? {} : { delivery }),
             },
           });
     });
@@ -679,12 +695,22 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
       });
     });
 
-  const readThread: Handler<typeof zekeReadThreadTool> = ({ scope }, args) =>
+  const readThread: Handler<typeof zekeReadThreadTool> = (caller, args) =>
     Effect.gen(function* () {
+      const { scope } = caller;
       const thread = yield* findThread(scope, args.thread);
-      if (thread === undefined) return threadNotFound;
+      if (thread === undefined) {
+        const delivery =
+          args.message === undefined
+            ? undefined
+            : yield* deliveryOf?.(scope, caller.chatId, args.message) ?? Effect.undefined;
+        // Its sender still hears what became of a message to a thread deleted since.
+        return delivery === undefined
+          ? threadNotFound
+          : answer({ message: { id: args.message, delivery } });
+      }
       if (args.message !== undefined) {
-        return yield* readBetween(scope, thread, args.message, args.offset ?? 0);
+        return yield* readBetween(caller, thread, args.message, args.offset ?? 0);
       }
       if (args.view === "activity") return yield* readActivity(scope, thread, args);
       // Asking for a place in the messages is asking for the messages.

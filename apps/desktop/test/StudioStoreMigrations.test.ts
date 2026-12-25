@@ -314,7 +314,7 @@ describe("StudioStore schema v1, validation & non-destructive preflight", () => 
 const legacyAt = "2026-01-01T00:00:00.000Z";
 
 /** Writes a database exactly as an older Zeke left it: migrations up to `version` only. */
-const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3): void => {
+const writeLegacyDatabase = (dbPath: string, version: 1 | 2 | 3 | 12): void => {
   mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
   const legacy = new DatabaseSync(dbPath);
   for (let index = 0; index < version; index += 1) {
@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 12);
-            assert.strictEqual(studioSchemaVersion, 12);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 13);
+            assert.strictEqual(studioSchemaVersion, 13);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -926,5 +926,48 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
           }),
         );
       }),
+  );
+
+  it.effect("keeps every message between threads when their table is made anew", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      const scope = { accountId: "acct-mail", workspaceId: "ws-mail" };
+      const dbPath = studioDbPath(root, scope);
+      writeLegacyDatabase(dbPath, 12);
+      const legacy = new DatabaseSync(dbPath);
+      // Saved in one moment, so only their place in the table tells which came first.
+      legacy.exec(
+        `INSERT INTO thread_messages (id, from_chat_id, from_label, to_chat_id, kind, body, in_reply_to, state, created_at)
+         VALUES ('z-question', 'legacy-chat', 'Legacy chat', 'legacy-archived', 'question', 'Which?', NULL, 'delivered', '${legacyAt}'),
+                ('a-answer', 'legacy-archived', 'Old', 'legacy-chat', 'answer', 'That one', 'z-question', 'pending', '${legacyAt}'),
+                ('m-message', 'legacy-chat', 'Legacy chat', 'legacy-archived', 'message', 'Hello', NULL, 'pending', '${legacyAt}')`,
+      );
+      legacy.close();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          yield* studio.openScope(scope);
+          const kept = yield* studio.listThreadMessages(scope, "legacy-chat");
+          assert.deepStrictEqual(
+            kept.map(({ id, inReplyTo, state }) => [id, inReplyTo, state]),
+            [
+              ["z-question", null, "delivered"],
+              ["a-answer", "z-question", "pending"],
+              ["m-message", null, "pending"],
+            ],
+          );
+          // What changes in the new table is noted as before: the question has no answer again.
+          yield* studio.takeChangedQuestions(scope);
+          yield* studio.cancelPendingThreadMessages(scope, { ids: ["a-answer"] });
+          assert.deepStrictEqual(yield* studio.takeChangedQuestions(scope), [
+            { questionId: "z-question", askedBy: "legacy-chat" },
+          ]);
+          const { sentToIt } = yield* studio.deleteChat(scope, "legacy-archived");
+          assert.deepStrictEqual(
+            sentToIt.map(({ id, toChatId, stateReason }) => [id, toChatId, stateReason]),
+            [["m-message", null, "thread_deleted"]],
+          );
+        }),
+      );
+    }),
   );
 });

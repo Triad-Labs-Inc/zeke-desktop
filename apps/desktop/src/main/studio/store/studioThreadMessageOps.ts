@@ -24,6 +24,7 @@ import {
   StudioInvalidTransitionError,
   StudioNotFoundError,
 } from "./studioStoreErrors.ts";
+import type { ThreadTalkRules } from "./studioThreadTalkOps.ts";
 import {
   assertGuard,
   assertNonEmptyId,
@@ -144,6 +145,9 @@ export interface ListThreadMessagesOptions {
   /** How many of the newest to read; 500 unless given, 1,000 at most. */
   readonly limit?: number;
 }
+
+/** Waits for its thread's next run. One the person must let through first does not (`studioThreadTalkOps.ts`). */
+export const waitsForRunSql = "state = 'pending' AND state_reason IS NULL";
 
 const oldestFirst = "ORDER BY created_at ASC, rowid ASC";
 
@@ -289,8 +293,9 @@ export const makeThreadMessageOps = (args: {
   readonly db: DatabaseSync;
   readonly dbPath: string;
   readonly runOp: <A>(operation: string, work: () => A) => A;
+  readonly talks: ThreadTalkRules;
 }) => {
-  const { db, dbPath, runOp } = args;
+  const { db, dbPath, runOp, talks } = args;
 
   const selectThreadStmt = db.prepare(
     "SELECT title, status FROM chats WHERE chat_id = ? AND deleted_at IS NULL",
@@ -308,13 +313,13 @@ export const makeThreadMessageOps = (args: {
      RETURNING *`,
   );
   const listPendingStmt = db.prepare(
-    `SELECT * FROM thread_messages WHERE to_chat_id = ? AND state = 'pending' ${oldestFirst}`,
+    `SELECT * FROM thread_messages WHERE to_chat_id = ? AND ${waitsForRunSql} ${oldestFirst}`,
   );
   const listChatsWithPendingStmt = db.prepare(
     `SELECT m.to_chat_id
        FROM thread_messages m
        JOIN chats c ON c.chat_id = m.to_chat_id
-      WHERE m.state = 'pending' AND c.status = 'active' AND c.deleted_at IS NULL
+      WHERE m.state = 'pending' AND m.state_reason IS NULL AND c.status = 'active' AND c.deleted_at IS NULL
       GROUP BY m.to_chat_id
       ORDER BY min(m.created_at) ASC, min(m.rowid) ASC`,
   );
@@ -324,8 +329,8 @@ export const makeThreadMessageOps = (args: {
       WHERE state = 'pending' AND id IN (SELECT value FROM json_each(?))`,
   );
   const listPendingSizesStmt = db.prepare(
-    `SELECT id, length(body) AS size FROM thread_messages
-      WHERE to_chat_id = ? AND state = 'pending' ${oldestFirst}`,
+    `SELECT id, kind, length(body) AS size, sent_reach FROM thread_messages
+      WHERE to_chat_id = ? AND ${waitsForRunSql} ${oldestFirst}`,
   );
   const listDeliveredStmt = db.prepare(
     `SELECT * FROM thread_messages
@@ -356,9 +361,11 @@ export const makeThreadMessageOps = (args: {
   };
   const settleOneStmts = prepareSettle("one");
   const settleAllStmts = prepareSettle("all");
+  // One that only waited was never counted as begun, so there is nothing to take back.
   const forgetStartStmt = db.prepare(
     `UPDATE runs SET started_at = NULL
-      WHERE run_id = ? AND status IN ('cancelled', 'failed', 'interrupted')
+      WHERE run_id = ? AND started_at IS NOT NULL
+        AND status IN ('cancelled', 'failed', 'interrupted')
         AND assistant_message_id IS NULL`,
   );
   const askPersonAgainStmt = db.prepare(
@@ -633,7 +640,12 @@ export const makeThreadMessageOps = (args: {
       // Whoever was asked need not hear it any more.
       markAnsweredStmt.run(createdAt, input.inReplyTo ?? null);
     }
-    return decode(requireRow(dbPath, row, "missing_thread_message_after_insert"));
+    const saved = decode(requireRow(dbPath, row, "missing_thread_message_after_insert"));
+    talks.noteMessageInTx(saved);
+    if (saved.kind === "answer" && saved.fromChatId === null && saved.toChatId !== null) {
+      talks.personSpokeInTx(saved.toChatId);
+    }
+    return saved;
   };
 
   /** Saves a report whatever it holds, so that it never keeps a run from ending. */
@@ -704,6 +716,7 @@ export const makeThreadMessageOps = (args: {
    */
   const settleRunInTx = (runId: string, neverReachedAgent: boolean): SettledRunMessages => {
     const isForgotten = neverReachedAgent && Number(forgetStartStmt.run(runId).changes) > 0;
+    if (isForgotten) talks.noteRunForgottenInTx(runId);
     const reopened = isForgotten ? reopenPassedInTx(runId) : [];
     const settled = settleWith(settleOneStmts, runId);
     return {
@@ -741,9 +754,13 @@ export const makeThreadMessageOps = (args: {
   ): ReadonlyArray<StudioThreadMessage> =>
     decodeByAge(handQuestionsToPersonStmt.all(askedChatId, fromChatId));
 
-  /** What a run may take beside the `held` it has, oldest first, never one before an older one. */
+  /**
+   * What a run may take beside the `held` it has, oldest first, never one before an older one.
+   * One from a thread that may do less than this run is passed over: the mailbox refuses those.
+   */
   const pendingWithin = (
     chatId: string,
+    runId: string,
     held: ReadonlyArray<StudioThreadMessage>,
     limit: ClaimThreadMessagesLimit | undefined,
   ): ReadonlyArray<string> => {
@@ -752,7 +769,9 @@ export const makeThreadMessageOps = (args: {
     const taken: Array<string> = [];
     let count = held.length;
     let chars = held.reduce((sum, message) => sum + sizeOf(message.body.length), 0);
+    const reach = talks.reachOfRun(runId);
     for (const row of listPendingSizesStmt.all(chatId)) {
+      if (!talks.mayRead(row, reach)) continue;
       const size = sizeOf(Number(row.size));
       if (
         limit !== undefined &&
@@ -772,6 +791,11 @@ export const makeThreadMessageOps = (args: {
     helpers: {
       addThreadMessageInTx,
       addReportInTx,
+      askAgainFor,
+      /** The thread that was asked is not to answer: the person is. */
+      askPersonInsteadInTx: (questionId: string): void => {
+        askPersonAgainStmt.all(JSON.stringify([questionId]));
+      },
       settleRunInTx,
       /** The same for every run that has ended, when the app starts. */
       settleEndedRunsInTx: (): SettledRunMessages => settleWith(settleAllStmts),
@@ -850,7 +874,7 @@ export const makeThreadMessageOps = (args: {
               });
             }
             const held = listTakenByRunStmt.all(runId).map(decode);
-            const ids = pendingWithin(run.chatId, held, limit);
+            const ids = pendingWithin(run.chatId, runId, held, limit);
             claimStmt.run(runId, storedInstant(at), JSON.stringify(ids));
             return listTakenByRunStmt.all(runId).map(decode);
           });

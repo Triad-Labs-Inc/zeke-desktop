@@ -87,6 +87,9 @@ export {
  */
 type StudioWindowApiProvider = () => (StudioZekeApi & SlidesPresenterZekeApi) | undefined;
 
+const talkChangedText =
+  "These threads changed just now, so nothing was decided. Check and press again.";
+
 const defaultApiProvider: StudioWindowApiProvider = () =>
   typeof window !== "undefined" ? window.zeke : undefined;
 
@@ -1316,6 +1319,23 @@ export const createStudioStore = (
           busy: true,
           fallbackError: "Could not go on with this conversation.",
           run: (api, scope) => api.continueStudioChatWithMail({ chatId, expectedScope: scope }),
+        });
+      },
+
+      decideTalk: async ({ kind, threads }, decision) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not save that. Try again.",
+          run: (api, scope) =>
+            api.decideStudioTalk({
+              kind,
+              chatIds: threads.map(({ chatId }) => chatId),
+              decision,
+              expectedScope: scope,
+            }),
+          onSuccess: ({ decided }) => {
+            if (!decided) set({ actionError: talkChangedText });
+          },
         });
       },
 

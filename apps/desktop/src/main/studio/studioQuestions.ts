@@ -32,7 +32,7 @@ import {
   type StudioStoreError,
   type StudioStoreService,
 } from "./store/StudioStore.ts";
-import type { StudioMailbox } from "./studioMailbox.ts";
+import type { StudioMailboxService } from "./studioMailbox.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
 import {
   type FoundPicture,
@@ -56,7 +56,7 @@ import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 export interface StudioQuestionsDeps {
   readonly store: StudioStoreService;
-  readonly mailbox: Pick<StudioMailbox, "send" | "saved">;
+  readonly mailbox: Pick<StudioMailboxService, "saved" | "outlookOf">;
   readonly feed: Pick<StudioQuestionFeed, "changed">;
   readonly pictures: StudioNamedPictures;
   readonly isChatDeleting: (scope: StudioScope, chatId: string) => boolean;
@@ -365,16 +365,27 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
         return refuse("storage_error", tooLate);
       }
       const payload: StudioAnswerPayload = { outcome: "words" };
-      yield* mailbox.send(scope, {
+      const asker = yield* store.getChat(scope, found.asker.id);
+      const answered = yield* store.answerQuestionAsThread(scope, {
         id: callKey,
+        questionId,
         fromChatId: chatId,
         fromRunId: runId,
         toChatId: found.asker.id,
-        kind: "answer",
+        readerMode: asker === undefined ? null : (yield* mailbox.outlookOf(scope, asker)).mode,
         body: answer,
         payload,
-        inReplyTo: questionId,
       });
+      if (answered.kind !== "answered") {
+        yield* feed.changed(scope);
+        return refuse(
+          "not_allowed",
+          answered.kind === "more_access"
+            ? `Your answer was not sent: “${found.asker.title}” has more access than this thread, so only the person may answer it. They have the question now.`
+            : `Your answer was not sent: this thread and “${found.asker.title}” have gone back and forth for long without the person. They have the question now.`,
+        );
+      }
+      yield* mailbox.saved(scope, [answered.answer]);
       yield* feed.changed(scope);
       return done;
     }).pipe(

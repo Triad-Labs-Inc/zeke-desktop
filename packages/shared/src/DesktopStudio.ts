@@ -30,6 +30,7 @@ import {
   studioProjectTintCount,
   studioTerminalRunStatuses,
   studioThreadMessageKinds,
+  studioThreadMessageStateReasons,
   studioThreadMessageStates,
   studioTitleSources,
   topLevelStudioChatPlace,
@@ -380,14 +381,18 @@ export const StudioThreadMessage = Schema.Struct({
   /** The sending thread's title when it was sent; empty from the person (`isThreadMessageFromPerson`). */
   fromLabel: Schema.String,
   fromRunId: Schema.NullOr(StudioRunId),
-  /** The thread it is for; `null` for a question to the person. */
+  /** The thread it is for; `null` for a question to the person, or once that thread was deleted. */
   toChatId: Schema.NullOr(StudioChatId),
+  /** The receiving thread's title when it was sent; only for a `message`. */
+  toLabel: Schema.optionalKey(Schema.String),
   kind: StudioThreadMessageKind,
   body: Schema.String,
   payload: Schema.Unknown,
   /** The message this answers. */
   inReplyTo: Schema.NullOr(StudioNonEmptyId),
   state: StudioThreadMessageState,
+  /** Missing for a message that simply waits, was read, or went with a run the person stopped. */
+  stateReason: Schema.optionalKey(Schema.Literals(studioThreadMessageStateReasons)),
   createdAt: StudioIsoTimestamp,
   /**
    * The run that took it; `null` for a question that was answered before one

@@ -93,10 +93,20 @@ import {
 } from "./studioThreadMessageOps.ts";
 import { makeThreadMailOps } from "./studioThreadMailOps.ts";
 import {
+  type AnswerAsThreadInput,
+  type AnswerAsThreadResult,
   type AskQuestionInput,
   type AskQuestionResult,
   makeQuestionOps,
 } from "./studioQuestionOps.ts";
+import {
+  type DecideTalkInput,
+  makeThreadTalkOps,
+  makeThreadTalkRules,
+  type RefusedThreadMessages,
+  type SendThreadMessageInput,
+  type SendThreadMessageResult,
+} from "./studioThreadTalkOps.ts";
 import {
   type CreateChildChatInput,
   type CreateChildChatResult,
@@ -147,13 +157,19 @@ export type {
   ThreadSearchResult,
   AddThreadMessageInput,
   AnswerQuestionInput,
+  AnswerAsThreadInput,
+  AnswerAsThreadResult,
   AskQuestionInput,
   AskQuestionResult,
   CancelThreadMessagesFilter,
   ClaimThreadMessagesLimit,
   CreateChildChatInput,
   CreateChildChatResult,
+  DecideTalkInput,
   DeleteChatResult,
+  RefusedThreadMessages,
+  SendThreadMessageInput,
+  SendThreadMessageResult,
   HandQuestionToPersonInput,
   ListThreadMessagesOptions,
   OpenQuestionsFilter,
@@ -384,8 +400,17 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
 
     const streamingMessageLengths = new Map<string, number>();
     const codebase = makeCodebaseOps({ db: database, dbPath, runOp });
-    const threadMessages = makeThreadMessageOps({ db: database, dbPath, runOp });
+    const talkRules = makeThreadTalkRules({ db: database, dbPath });
+    const threadMessages = makeThreadMessageOps({ db: database, dbPath, runOp, talks: talkRules });
     const threadMail = makeThreadMailOps({ db: database, dbPath, runOp });
+    const threadTalks = makeThreadTalkOps({
+      db: database,
+      dbPath,
+      runOp,
+      rules: talkRules,
+      addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
+      askAgainFor: threadMessages.helpers.askAgainFor,
+    });
     const threadTree = makeThreadTreeWrites({ db: database, dbPath });
     const chat = makeChatOps({
       db: database,
@@ -394,6 +419,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       streamingMessageLengths,
       getCodebase: codebase.helpers.getCodebase,
       promoteChildrenInTx: threadTree.promoteChildrenInTx,
+      keepTreeCountInTx: talkRules.keepTreeCountInTx,
+      keepTalksOfDeletedInTx: threadTalks.helpers.keepTalksOfDeletedInTx,
       handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       settleQuestionsOfDeletedInTx: threadMessages.helpers.settleQuestionsOfDeletedInTx,
     });
@@ -416,6 +443,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       addReportInTx: threadMessages.helpers.addReportInTx,
       settleRunInTx: threadMessages.helpers.settleRunInTx,
       closePassedQuestionsInTx: threadMessages.helpers.closePassedQuestionsInTx,
+      noteRunStartedInTx: talkRules.noteRunStartedInTx,
+      personSpokeInTx: talkRules.personSpokeInTx,
       handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
     });
@@ -430,6 +459,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
       handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       placeInTx: threadTree.placeInTx,
+      keepTreeCountInTx: talkRules.keepTreeCountInTx,
     });
     const threadReads = makeThreadReadOps({ db: database, dbPath, runOp });
     const threadSearch = makeThreadSearchOps({ db: database, dbPath, runOp });
@@ -438,6 +468,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       dbPath,
       runOp,
       addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
+      askPersonInsteadInTx: threadMessages.helpers.askPersonInsteadInTx,
+      talks: talkRules,
     });
     const runStream = makeRunStreamOps({
       db: database,
@@ -497,6 +529,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...threadSearch.ops,
       ...questions,
       ...threadMail,
+      ...threadTalks.ops,
       ...runStream,
       ...approval,
       ...library,

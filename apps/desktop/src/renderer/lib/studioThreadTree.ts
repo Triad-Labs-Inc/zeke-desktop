@@ -1,4 +1,5 @@
 import type { StudioProject, StudioThreadCounts } from "@zeke/shared";
+import type { StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
 import type { StudioChatSummary, StudioRunWait } from "../../studioIpc.ts";
 import {
   addStudioNeeds,
@@ -8,6 +9,7 @@ import {
   studioNeedsYou,
   studioNeedsYouWords,
 } from "./studioProjects.ts";
+import { isStudioTalkPaused } from "./studioSentMail.ts";
 import { studioRunWaitText } from "./studioRunWaitWords.ts";
 import type { StudioStoreState } from "./studioStoreTypes.ts";
 
@@ -33,6 +35,8 @@ export interface StudioThreadNode {
   readonly wait: StudioRunWait | null;
   /** Messages for it that wait until the person is there. */
   readonly heldMail: number;
+  /** It and another thread wait for the person to say whether to keep going. */
+  readonly isPaused: boolean;
   /** An agent is at work in it or inside it, or about to be: one that waits its turn is not. */
   readonly isWorking: boolean;
   /** The threads directly inside it, the one started first at the top. */
@@ -180,9 +184,10 @@ const noChildren: ReadonlyArray<StudioThreadNode> = [];
 export interface StudioThreadSignals {
   readonly heldMail: Readonly<Record<string, number>>;
   readonly waits: ReadonlyMap<string, StudioRunWait>;
+  readonly pausedTalks: ReadonlyArray<StudioPausedTalk>;
 }
 
-const noSignals: StudioThreadSignals = { heldMail: {}, waits: new Map() };
+const noSignals: StudioThreadSignals = { heldMail: {}, waits: new Map(), pausedTalks: [] };
 
 /**
  * The trees of `chats`. A thread in `previous` that did not change, inside
@@ -231,10 +236,12 @@ export const growStudioThreadForest = (
       childrenOf.get(chatId)?.flatMap((child) => byId.get(child.chat.chatId) ?? []) ?? noChildren;
     const before = previous?.byId.get(chatId);
     const heldMail = signals.heldMail[chatId] ?? 0;
+    const isPaused = isStudioTalkPaused(signals.pausedTalks, chatId);
     const wait = summary.activeRunStatus === "queued" ? (signals.waits.get(chatId) ?? null) : null;
     if (
       before?.summary === summary &&
       before.heldMail === heldMail &&
+      before.isPaused === isPaused &&
       before.wait === wait &&
       sameItems(before.children, children)
     ) {
@@ -242,7 +249,7 @@ export const growStudioThreadForest = (
       continue;
     }
     const state = stateOf(summary);
-    let needs = studioNeedsYou(summary, heldMail);
+    let needs = studioNeedsYou(summary, heldMail, isPaused);
     let changedAt = summary.chat.updatedAt;
     let isWorking = state === "running" || (summary.activeRunStatus === "queued" && wait === null);
     for (const child of children) {
@@ -255,6 +262,7 @@ export const growStudioThreadForest = (
       state,
       wait,
       heldMail,
+      isPaused,
       isWorking,
       children,
       inside: countsOf(children),
@@ -280,7 +288,7 @@ export const growStudioThreadForest = (
 
 type StudioThreadSource = Pick<
   StudioStoreState,
-  "chats" | "heldMailByChat" | "activeRuns" | "runWaits"
+  "chats" | "heldMailByChat" | "pausedTalks" | "activeRuns" | "runWaits"
 >;
 
 /** What each thread's first unfinished run waits for. */
@@ -320,7 +328,9 @@ let latest: {
 export const studioThreadForestOf = (source: StudioThreadSource): StudioThreadForest => {
   const before = latest?.source;
   const isSameList =
-    before?.chats === source.chats && before.heldMailByChat === source.heldMailByChat;
+    before?.chats === source.chats &&
+    before.heldMailByChat === source.heldMailByChat &&
+    before.pausedTalks === source.pausedTalks;
   if (
     latest !== null &&
     isSameList &&
@@ -336,9 +346,10 @@ export const studioThreadForestOf = (source: StudioThreadSource): StudioThreadFo
       : growStudioThreadForest(source.chats, latest?.forest, {
           heldMail: source.heldMailByChat,
           waits,
+          pausedTalks: source.pausedTalks,
         });
-  const { chats, heldMailByChat, activeRuns, runWaits } = source;
-  latest = { source: { chats, heldMailByChat, activeRuns, runWaits }, waits, forest };
+  const { chats, heldMailByChat, pausedTalks, activeRuns, runWaits } = source;
+  latest = { source: { chats, heldMailByChat, pausedTalks, activeRuns, runWaits }, waits, forest };
   return forest;
 };
 
@@ -439,15 +450,16 @@ const ownPart = (words: string, tone: StudioLineTone = "quiet"): StudioLinePart 
   tone,
 });
 
-const ownNeedPart = ({ summary, heldMail }: StudioThreadNode): StudioLinePart | null => {
-  const needs = studioNeedsYou(summary, heldMail);
+const ownNeedPart = ({ summary, heldMail, isPaused }: StudioThreadNode): StudioLinePart | null => {
+  const needs = studioNeedsYou(summary, heldMail, isPaused);
   if (needs.approvals > 0 || summary.activeRunStatus === "waiting_approval") {
     return ownPart("Needs approval", "approval");
   }
   if (needs.questions > 0) return ownPart("Needs an answer", "answer");
   if (needs.interrupted > 0) return ownPart("Interrupted", "interrupted");
   if (needs.failed > 0) return ownPart("Failed", "failed");
-  return needs.messages > 0 ? ownPart("Message waiting", "messages") : null;
+  if (needs.messages > 0) return ownPart("Message waiting", "messages");
+  return needs.paused > 0 ? ownPart("Paused", "messages") : null;
 };
 
 const ownStatePart = ({ summary, state, wait }: StudioThreadNode): StudioLinePart | null => {
@@ -476,6 +488,7 @@ const needsPart = (needs: StudioNeedsYou, suffix: string): StudioLinePart => {
     { count: needs.interrupted, one: "interrupted", many: "interrupted", tone: "interrupted" },
     { count: needs.failed, one: "failed", many: "failed", tone: "failed" },
     { count: needs.messages, one: "message waiting", many: "messages waiting", tone: "messages" },
+    { count: needs.paused, one: "paused", many: "paused", tone: "messages" },
   ] as const;
   const present = kinds.filter((kind) => kind.count > 0);
   const first = present[0] ?? kinds[0];
@@ -535,7 +548,7 @@ export const studioThreadLine = (
  * Empty at rest.
  */
 export const studioThreadSpokenWords = (node: StudioThreadNode): ReadonlyArray<string> => {
-  const own = studioNeedsYou(node.summary, node.heldMail);
+  const own = studioNeedsYou(node.summary, node.heldMail, node.isPaused);
   const alone = own.interrupted > 0 ? "interrupted" : own.failed > 0 ? "failed" : null;
   const inside = studioNeedsYouWords(studioNeedsInside(node));
   return [

@@ -93,7 +93,12 @@ export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }
                 title: "Messages from other threads are waiting for you",
                 className: "size-1.5 bg-clay",
               }
-            : null;
+            : needs.paused > 0
+              ? {
+                  title: "Paused — open it to say whether to keep going",
+                  className: "size-1.5 bg-clay",
+                }
+              : null;
   return dot === null ? null : (
     <span
       aria-hidden="true"

@@ -104,6 +104,8 @@ export interface DeleteChatResult {
   readonly movedChats: ReadonlyArray<StudioChat>;
   /** What others had asked it and still wait to hear, now for the person to answer. */
   readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+  /** What agents of other threads had sent it, which those still show. */
+  readonly sentToIt: ReadonlyArray<StudioThreadMessage>;
 }
 
 export interface FinalizeAssistantMessageResult {
@@ -118,6 +120,8 @@ export const makeChatOps = (args: {
   readonly streamingMessageLengths?: Map<string, number>;
   readonly getCodebase: (codebaseId: string) => StudioProjectCodebase | undefined;
   readonly promoteChildrenInTx: (chatId: string) => ReadonlyArray<StudioChat>;
+  readonly keepTreeCountInTx: (chatId: string) => () => void;
+  readonly keepTalksOfDeletedInTx: (chatId: string) => ReadonlyArray<StudioThreadMessage>;
   readonly handQuestionsToPersonInTx: (askedChatId: string, fromChatId: string | null) => unknown;
   readonly settleQuestionsOfDeletedInTx: (chatId: string) => ReadonlyArray<StudioThreadMessage>;
 }) => {
@@ -570,6 +574,8 @@ export const makeChatOps = (args: {
             detachLibraryFilesStmt.run(chatId);
             detachVersionRunsStmt.run(chatId);
 
+            const keepTreeCount = args.keepTreeCountInTx(chatId);
+            const sentToIt = args.keepTalksOfDeletedInTx(chatId);
             const movedChats = args.promoteChildrenInTx(chatId);
             const questionsForPerson = args.settleQuestionsOfDeletedInTx(chatId);
 
@@ -583,7 +589,8 @@ export const makeChatOps = (args: {
             deleteChatSessionsStmt.run(chatId);
             deleteChatMessagesStmt.run(chatId);
             deleteChatStmt.run(chatId);
-            return { movedChats, questionsForPerson };
+            keepTreeCount();
+            return { movedChats, questionsForPerson, sentToIt };
           });
           streamingMessageLengths?.clear();
           return result;

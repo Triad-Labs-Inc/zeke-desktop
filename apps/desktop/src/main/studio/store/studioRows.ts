@@ -265,6 +265,8 @@ export const decodeThreadMessageRow = (dbPath: string, row: SqlRow): StudioThrea
     payload: parseJsonColumn(dbPath, row.payload_json),
     inReplyTo: row.in_reply_to,
     state: row.state,
+    ...(row.to_label === null ? {} : { toLabel: row.to_label }),
+    ...(row.state_reason === null ? {} : { stateReason: row.state_reason }),
     createdAt: row.created_at,
     deliveredRunId: row.delivered_run_id,
     deliveredAt: row.delivered_at,

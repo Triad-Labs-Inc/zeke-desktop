@@ -60,3 +60,18 @@ describe("the steps about questions", () => {
     expect(titlesOf("zeke_ask_user", {}, refused)[1]).toBe("Tried to ask you a question");
   });
 });
+
+describe("the step of a message to another thread", () => {
+  it("names the thread, and claims nothing when it was refused", () => {
+    const args = { thread: "an-id", message: "Leave it alone." };
+    const sent = done({ messageId: "m", thread: { id: "an-id", title: "Website refresh" } });
+    expect(titlesOf("zeke_send_message", args, sent)).toEqual([
+      "Wrote to another thread",
+      "Wrote to Website refresh",
+    ]);
+    const refused = { ok: false, error: "not_allowed", message: "No" } as const;
+    expect(titlesOf("zeke_send_message", args, refused)[1]).toBe(
+      "Tried to write to another thread",
+    );
+  });
+});

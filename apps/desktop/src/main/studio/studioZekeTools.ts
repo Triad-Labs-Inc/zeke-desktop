@@ -13,6 +13,7 @@ import {
   zekeMaxToolResultBytes,
   zekeReadThreadTool,
   zekeSearchThreadsTool,
+  zekeSendMessageTool,
   zekePassQuestionTool,
   zekeQuestionGuideTool,
   type ZekeToolFailureCode,
@@ -23,6 +24,7 @@ import { Effect, Schema } from "effect";
 import { createHash } from "node:crypto";
 import type { ZekeToolCaller, ZekeToolCallHandler } from "./runnerSupervisorTypes.ts";
 import type { StudioStoreError } from "./store/StudioStore.ts";
+import type { SendMessageArgs } from "./studioSendMessage.ts";
 import type { StudioQuestions } from "./studioQuestions.ts";
 import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioThreadReading.ts";
 
@@ -50,6 +52,7 @@ import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioT
 
 export interface StudioZekeToolsDeps extends StudioThreadReadingDeps {
   readonly questions: StudioQuestions["tools"];
+  readonly sendMessage: ZekeToolHandler<SendMessageArgs>;
   readonly isScopeOpen: (scope: StudioScope) => boolean;
 }
 
@@ -181,6 +184,7 @@ export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHand
     zeke_question_guide: answerWith(zekeQuestionGuideTool, deps.questions.questionGuide),
     zeke_answer_question: answerWith(zekeAnswerQuestionTool, deps.questions.answerQuestion),
     zeke_pass_question_to_person: answerWith(zekePassQuestionTool, deps.questions.passQuestion),
+    zeke_send_message: answerWith(zekeSendMessageTool, deps.sendMessage),
   };
   return dispatchZekeTools(handlers, deps.isScopeOpen);
 };

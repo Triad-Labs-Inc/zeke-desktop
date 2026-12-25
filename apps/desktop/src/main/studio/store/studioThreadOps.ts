@@ -240,6 +240,7 @@ export const makeThreadOps = (args: {
     fromChatId: string | null,
   ) => ReadonlyArray<StudioThreadMessage>;
   readonly placeInTx: ReturnType<typeof makeThreadTreeWrites>["placeInTx"];
+  readonly keepTreeCountInTx: (chatId: string) => () => void;
 }) => {
   const { db, dbPath, runOp, getChat, addThreadMessageInTx, placeInTx } = args;
 
@@ -293,6 +294,7 @@ export const makeThreadOps = (args: {
             EXISTS (
               SELECT 1 FROM thread_messages p
                WHERE p.to_chat_id = t.chat_id AND p.state = 'pending'
+                 AND p.state_reason IS NULL
             ) AS has_pending,
             EXISTS (
               SELECT 1 FROM thread_messages q
@@ -468,7 +470,10 @@ export const makeThreadOps = (args: {
               chat.parentChatId === null
                 ? []
                 : args.handQuestionsToPersonInTx(chat.parentChatId, chatId);
-            return { ...placeInTx(chatId, place), questionsForPerson };
+            const keepTreeCount = args.keepTreeCountInTx(chatId);
+            const placed = placeInTx(chatId, place);
+            keepTreeCount();
+            return { ...placed, questionsForPerson };
           };
           if (parentChatId === null) {
             return move({ parentChatId: null, rootChatId: null });
