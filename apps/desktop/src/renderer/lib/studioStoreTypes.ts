@@ -492,7 +492,10 @@ export interface StudioStoreActions {
   readonly slidesPresenter: () => SlidesPresenterZekeApi | undefined;
   readonly setActiveView: (view: StudioActiveView) => void;
   readonly openFilePreview: (fileId: string, versionNumber?: number | null) => Promise<void>;
-  /** Reloads the open live preview in place, without a loading state. */
+  /**
+   * Reloads the open live preview in place, without a loading state. Ends
+   * once the pane holds the newest content, or that could not be read.
+   */
   readonly refreshLivePreview: (fileId: string) => Promise<void>;
   readonly closeFilePreview: () => void;
   readonly openSourceChat: (

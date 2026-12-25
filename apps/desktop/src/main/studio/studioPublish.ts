@@ -38,13 +38,15 @@ import type { PendingPublishKey } from "./store/studioPublishOps.ts";
 import { Studio } from "./Studio.ts";
 import { studioStoreFailed } from "./studioCallParts.ts";
 import { sha256Hex } from "./studioDocImages.ts";
+import { readMarkdownAsDoc } from "./studioMarkdownDoc.ts";
 import { buildStudioPublishSeed } from "./studioPublishSeeds.ts";
 
 /**
  * Publishing a copy of a Studio document into a Space, the same way for
  * every kind (`studioPublishKinds.ts`, `studioPublishSeeds.ts`):
  *
- * 1. The file's latest saved version is read in the active Studio scope;
+ * 1. The file's latest saved version is read in the active Studio scope
+ *    (a Markdown file as the doc it makes, `studioMarkdownDoc.ts`);
  *    the Space is in that scope's workspace, published with its account's
  *    session, which never leaves the main process.
  * 2. Its seed is built and its size checked before anything is sent.
@@ -109,6 +111,7 @@ export interface StudioPublisherDeps {
   readonly readSource: (
     fileId: string,
     expectedScope: StudioScope | undefined,
+    contentSha256: string | undefined,
   ) => Effect.Effect<StudioPublishSource>;
   readonly tokenFor: (
     accountId: string,
@@ -365,7 +368,11 @@ export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scop
     settled: RunningPublish["settled"],
   ): Effect.Effect<StudioPublishAnswer> =>
     Effect.gen(function* () {
-      const source = yield* deps.readSource(request.fileId, request.expectedScope);
+      const source = yield* deps.readSource(
+        request.fileId,
+        request.expectedScope,
+        request.contentSha256,
+      );
       if (!source.ok) {
         return failed(source.reason, source.message);
       }
@@ -559,7 +566,7 @@ export const makeStudioSourceDeps = (
     studio
       .readLibraryDocImage({ expectedScope: studioScope, libraryFileId })
       .pipe(Effect.map((answer) => (answer.ok ? answer.data : null))),
-  readSource: (fileId, expectedScope) =>
+  readSource: (fileId, expectedScope, contentSha256) =>
     Effect.gen(function* () {
       // The document is read in the scope found here, so the workspace
       // it is published to is the one it was read in.
@@ -574,6 +581,13 @@ export const makeStudioSourceDeps = (
         } as const;
       }
       const active = found.data;
+      const markdown = yield* readMarkdownAsDoc(studio, store, active, {
+        fileId,
+        contentSha256,
+      });
+      if (markdown !== null) {
+        return markdown.ok ? { ...markdown, scope: active } : markdown;
+      }
       const read = yield* studio.readDocument({ fileId, expectedScope: active });
       if (!read.ok) {
         return { ok: false, reason: "not-publishable", message: read.message } as const;
