@@ -43,7 +43,7 @@ type Editing = { readonly kind: "name" } | { readonly kind: "description" };
  * The ⋯ on a Space's page bar: Rename and Edit description for who can
  * edit it, and Delete Space for who may delete it. Deleting asks once,
  * saying its documents are not deleted: each goes back to its owner's
- * Private docs, and everyone else loses access. Nothing shows for who may
+ * Personal, and everyone else loses access. Nothing shows for who may
  * do none of these.
  */
 export function SpaceMenu({ docs, space }: { docs: DocsController; space: SpaceMenuTarget }) {
@@ -57,7 +57,7 @@ export function SpaceMenu({ docs, space }: { docs: DocsController; space: SpaceM
     setConfirmation({
       title: `Delete ${space.name}?`,
       description:
-        "Its documents are not deleted: each goes back to its owner's Private docs, and everyone else loses access.",
+        "Its documents are not deleted: each goes back to its owner's Personal, and everyone else loses access.",
       confirmLabel: "Delete Space",
       onConfirm: async () => {
         const error = await docs.spaces.deleteSpace(space.id);

@@ -165,7 +165,7 @@ function OpenDeckPage({
     commentsOpen: comments.side.open,
     closeComments: comments.side.close,
   });
-  // One dialog for the header's buttons and either ⋯ (Move, Make private, Delete).
+  // One dialog for the header's buttons and either ⋯ (Move, Move to Personal, Delete).
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const privateCopy = useDeckPrivateCopy(
     frame.store,

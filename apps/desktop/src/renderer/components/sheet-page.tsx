@@ -491,7 +491,7 @@ function SheetHeader({
   const then = doc === undefined ? Number.NaN : Date.parse(doc.editedAt);
   const edited = Number.isNaN(then) ? null : `Edited ${relativeTime(then, now)}`;
   const isPrivate = doc !== undefined && spaceIdOf(doc) === null;
-  const where = isPrivate ? "Private to you" : spaceName;
+  const where = isPrivate ? "Personal" : spaceName;
   const waiting = connection === null ? null : sheetConnectionWords(connection);
   const line = [where, waiting === null ? edited : null]
     .filter((part) => part !== null)

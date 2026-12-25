@@ -11,7 +11,14 @@ import {
   membersInOrder,
   roleLines,
 } from "../lib/spaceAccess.ts";
-import { docsOfSpace, memberCountLabel, type SpacePickPerson } from "../lib/spaces.ts";
+import {
+  docsListViewOf,
+  docsOfSpace,
+  firstPeopleQuestion,
+  memberCountLabel,
+  type SpacePickPerson,
+} from "../lib/spaces.ts";
+import { firstNameOf } from "../lib/roster.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { useStillOnWorkspace } from "../lib/useStillOnWorkspace.ts";
@@ -52,7 +59,9 @@ type Member = SpaceDetailsEncoded["members"][number];
  * menu; commenters and viewers see the list read-only. A Space the person
  * is not in any more (removed, or it was deleted) says so, with Close
  * only. Nobody's own row has a menu: they
- * leave from the footer. Removing someone and leaving ask once. The last
+ * leave from the footer. Adding the first other people to a Space that
+ * already holds documents asks once, saying how many they will be able to
+ * open; so do removing someone and leaving. The last
  * member who can edit cannot leave (Leave is disabled, its reason the
  * tooltip), be removed or be given a lower role; the server refuses those
  * too, and its sentence shows in the dialog.
@@ -115,6 +124,8 @@ function MembersContent({
   const stillOnWorkspace = useStillOnWorkspace(docs.spaces.workspace);
 
   const documentCount = docsOfSpace(docs.workspace?.docs ?? [], spaceId).length;
+  const docsList = docsListViewOf(docs.workspace);
+  const docsKnown = !docsList.loading && !(docsList.failed && documentCount === 0);
   const run = async (call: () => Promise<string | null>) => {
     setBusy(true);
     setFailure(null);
@@ -141,7 +152,7 @@ function MembersContent({
   const askRemove = (member: Member) =>
     setConfirmation({
       title: `Remove ${member.name}?`,
-      description: `${firstName(member.name)} will lose access to ${
+      description: `${firstNameOf(member.name)} will lose access to ${
         documentCount === 1 ? "the 1 document" : `all ${documentCount} documents`
       } in ${name}, including any open right now.`,
       confirmLabel: "Remove",
@@ -204,6 +215,18 @@ function MembersContent({
                   return null;
                 })
               }
+              askFirst={
+                details.members.length > 1 || (docsKnown && documentCount === 0)
+                  ? null
+                  : (names, add) =>
+                      setConfirmation({
+                        ...firstPeopleQuestion(names, docsKnown ? documentCount : null, name),
+                        confirmLabel: "Add",
+                        destructive: false,
+                        // A refusal shows above the list, beside whoever is still picked.
+                        onConfirm: () => add().then(() => null),
+                      })
+              }
             />
           ) : null}
           <p className="px-6 py-1 text-xs font-semibold text-muted-foreground">
@@ -243,8 +266,6 @@ function MembersContent({
   );
 }
 
-const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
-
 /** "Add people from <workspace>", the role they get, and Add (editors only). */
 function AddRow({
   details,
@@ -252,6 +273,7 @@ function AddRow({
   workspaceName,
   busy,
   onAdd,
+  askFirst,
 }: {
   details: SpaceDetailsEncoded;
   people: ReadonlyArray<SpacePickPerson>;
@@ -263,6 +285,8 @@ function AddRow({
     role: DocRole,
     added: (userId: string) => void,
   ) => Promise<boolean>;
+  /** Asks before `add` runs for the people named, or `null` to add them at once. */
+  askFirst: ((names: ReadonlyArray<string>, add: () => Promise<void>) => void) | null;
 }) {
   const [picked, setPicked] = useState<ReadonlyArray<SpacePickPerson>>([]);
   const [query, setQuery] = useState("");
@@ -298,7 +322,19 @@ function AddRow({
         }
       />
       <RoleSelect role={role} onRole={setRole} lines={roleLines} />
-      <Button disabled={busy || picked.length === 0} onClick={() => void add()}>
+      <Button
+        disabled={busy || picked.length === 0}
+        onClick={() => {
+          if (askFirst === null) {
+            void add();
+          } else {
+            askFirst(
+              picked.map((person) => person.name),
+              add,
+            );
+          }
+        }}
+      >
         Add
       </Button>
     </div>

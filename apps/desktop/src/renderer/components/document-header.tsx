@@ -148,8 +148,7 @@ export const isOutsideSpaces = (doc: DocEncoded | undefined) =>
   doc !== undefined && spaceIdOf(doc) === null;
 
 /**
- * A document's status line (B7, C19): its Space (or, private, "Private to
- * you", A7), then while offline (or
+ * A document's status line (B7, C19): its Space (or "Personal"), then while offline (or
  * coming back) after the room's copy arrived, in clay, how many edits
  * wait on this computer; otherwise when it was last edited.
  */
@@ -186,7 +185,7 @@ function DocumentStatusLine({
       : waiting.reconnecting
         ? reconnectingLineOf(waiting.count)
         : offlineLineOf(waiting.count);
-  const place = isPrivate ? "Private to you" : spaceName;
+  const place = isPrivate ? "Personal" : spaceName;
   const lead = [place, offline === null ? edited : null]
     .filter((part) => part !== null)
     .join(" · ");

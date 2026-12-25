@@ -6,8 +6,14 @@ import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
 import { type SavedItemsController, savedItemsOf } from "../lib/useSavedItems.ts";
 import type { SlackController } from "../lib/useSlack.ts";
-import { type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
-import { type ChannelsController, channelsOf, selectedChannelOf } from "../lib/useChannels.ts";
+import { accountNameOf, type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
+import {
+  candidatesOf,
+  type ChannelsController,
+  channelsOf,
+  loadCandidates,
+  selectedChannelOf,
+} from "../lib/useChannels.ts";
 import { type MembersPageController, membersOf } from "../lib/useMembers.ts";
 import { type MessagesController, messagesOf } from "../lib/useMessages.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -28,8 +34,11 @@ import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
 import { DeckPage } from "./deck-page.tsx";
 import { WhiteboardPage } from "./whiteboard-page.tsx";
+import { peopleAddableToSpace } from "../lib/spaces.ts";
 import { type DocEditor, docListStandingOf, useOpenDocEditor } from "../lib/docEditors.ts";
 import { useDocOpenedReport } from "../lib/useAnalyticsReports.ts";
+import { PersonalHome } from "./personal-home.tsx";
+import { SharedWithMe } from "./shared-with-me.tsx";
 import { SpaceHome } from "./space-home.tsx";
 import { SpaceMembersDialog } from "./space-members-dialog.tsx";
 import { SpacesOverview } from "./spaces-overview.tsx";
@@ -185,6 +194,7 @@ export function MainArea({
     messages,
     pages,
   );
+  useGuestSpacePeople(channels, showsWorkspace ? selected : undefined, docs);
   if (signedIn && selected !== undefined) {
     const accountId = selected.accountId;
     const workspaceId = selected.workspace.id;
@@ -312,6 +322,13 @@ export function MainArea({
       }
       case "docs": {
         const people = membersOf(members, selected)?.members ?? noMembers;
+        const addablePeople = peopleAddableToSpace(
+          people,
+          selected.workspace.role,
+          candidatesOf(channels, selected)?.people,
+        );
+        const viewerName = accountNameOf(accounts.view, accountId);
+        const shareSources = { people, channels: channelsOf(channels, selected)?.channels ?? [] };
         const page =
           docs.openDocId !== null ? (
             <OpenStudioFileContext value={studioEnabled ? openStudioFile : null}>
@@ -323,10 +340,7 @@ export function MainArea({
                 docs={docs}
                 docId={docs.openDocId}
                 notices={notices}
-                shareSources={{
-                  people,
-                  channels: channelsOf(channels, selected)?.channels ?? [],
-                }}
+                shareSources={shareSources}
                 cardSources={cardSources}
               />
             </OpenStudioFileContext>
@@ -339,22 +353,34 @@ export function MainArea({
               viewerId={accountId}
               notices={notices}
             />
+          ) : docs.spacesPage?.kind === "personal" ? (
+            <PersonalHome
+              key={`${accountId} ${workspaceId}`}
+              entry={selected}
+              docs={docs}
+              viewerName={viewerName}
+              shareSources={shareSources}
+              notices={notices}
+            />
+          ) : docs.spacesPage?.kind === "shared-with-me" ? (
+            <SharedWithMe key={`${accountId} ${workspaceId}`} docs={docs} notices={notices} />
           ) : docs.spacesPage?.kind === "overview" ? (
-            <SpacesOverview docs={docs} notices={notices} />
+            <SpacesOverview
+              docs={docs}
+              viewerId={accountId}
+              viewerName={viewerName}
+              notices={notices}
+            />
           ) : (
             <DocsHome docs={docs} notices={notices} />
           );
         return (
           <>
             {page}
-            <CreateSpaceDialog
-              docs={docs}
-              people={people}
-              workspaceName={selected.workspace.name}
-            />
+            <CreateSpaceDialog docs={docs} people={addablePeople} />
             <SpaceMembersDialog
               docs={docs}
-              people={people}
+              people={addablePeople}
               viewerId={accountId}
               workspaceName={selected.workspace.name}
             />
@@ -439,6 +465,30 @@ function useFocusAfterSearch(page: WorkspacePageController["page"]) {
       document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus({ preventScroll: true });
     }
   }, [page]);
+}
+
+/**
+ * A guest adds to a Space only people they share a channel with, the same
+ * people they may message: read once a Space dialog opens.
+ */
+function useGuestSpacePeople(
+  channels: ChannelsController,
+  entry: AccountWorkspace | undefined,
+  docs: DocsController,
+) {
+  const wanted =
+    entry?.workspace.role === "guest" &&
+    (docs.createSpaceOpen || docs.spaceMembersOf !== null) &&
+    channelsOf(channels, entry) !== undefined;
+  const load = useRef(() => {});
+  useLayoutEffect(() => {
+    load.current = () => {
+      if (entry !== undefined) void loadCandidates(channels, entry);
+    };
+  });
+  useEffect(() => {
+    if (wanted) load.current();
+  }, [wanted]);
 }
 
 /** A page with only a calm line under its header, for a place with nothing to show yet. */

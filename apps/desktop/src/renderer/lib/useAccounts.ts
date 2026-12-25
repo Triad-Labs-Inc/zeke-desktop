@@ -30,6 +30,10 @@ export function usableAccounts(view: AccountsViewEncoded | undefined): Array<Acc
   return (view?.accounts ?? []).filter((account) => account.status !== "signed-out");
 }
 
+/** The account's name, or an empty one while the view does not have it. */
+export const accountNameOf = (view: AccountsViewEncoded | undefined, accountId?: string) =>
+  view?.accounts.find((account) => account.id === accountId)?.name ?? "";
+
 /** Whether any account can be used now: it has a sign-in the app holds. */
 export function hasUsableAccount(view: AccountsViewEncoded | undefined) {
   return usableAccounts(view).length > 0;

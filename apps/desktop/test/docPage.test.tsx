@@ -13,7 +13,7 @@ import {
   engineId,
   installEditorShims,
   oneAccount,
-  openDocsPlace,
+  pickDoc,
   workspacesAs,
 } from "./docsFixtures.tsx";
 import { fakeDoc } from "./fakeDocs.ts";
@@ -39,8 +39,7 @@ const readOnly = fakeDoc("d-read", "Pricing", {
 
 /** Opens Docs and the doc called `title` in it; answers its page and its body. */
 async function openDoc(user: ReturnType<typeof userEvent.setup>, title: string) {
-  const nav = await openDocsPlace(user);
-  await user.click(within(nav).getByRole("button", { name: title }));
+  await pickDoc(user, title);
   const page = await screen.findByRole("main", { name: title });
   const body = await waitFor(() => {
     const element = page.querySelector<HTMLElement>(".ProseMirror");
@@ -90,7 +89,7 @@ describe("An open doc", () => {
     const { page, body } = await openDoc(user, "Board notes");
 
     const bar = within(page).getByRole("navigation", { name: "Where this doc is" });
-    expect(bar.textContent).toBe("PrivateBoard notes");
+    expect(bar.textContent).toBe("PersonalBoard notes");
     // Synced: nothing about syncing, and no role chip for an editor.
     expect(within(page).queryByText("You can view")).toBeNull();
     expect(within(page).getByText(/^Edited /)).toBeTruthy();
@@ -286,7 +285,7 @@ describe("A doc the person may only view", () => {
     const { page, body } = await openDoc(user, "Pricing");
     expect(within(page).getByText("You can view")).toBeTruthy();
     expect(within(page).getByRole("navigation", { name: "Where this doc is" }).textContent).toBe(
-      "SharedPricing",
+      "Shared with mePricing",
     );
     expect(within(page).queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(within(page).getByRole("heading", { level: 1, name: "Pricing" })).toBeTruthy();

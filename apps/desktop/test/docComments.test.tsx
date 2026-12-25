@@ -15,7 +15,7 @@ import {
   engineId,
   installEditorShims,
   oneAccount,
-  openDocsPlace,
+  pickDoc,
   workspacesAs,
 } from "./docsFixtures.tsx";
 import { commentUuid, fakeComment, fakeDoc } from "./fakeDocs.ts";
@@ -128,8 +128,7 @@ async function openBoard(
   user: ReturnType<typeof userEvent.setup>,
   sessionId = "s-1",
 ) {
-  const nav = await openDocsPlace(user);
-  await user.click(within(nav).getByRole("button", { name: "Board update" }));
+  await pickDoc(user, "Board update");
   const page = await screen.findByRole("main", { name: "Board update" });
   const body = await waitFor(() => {
     const element = page.querySelector<HTMLElement>(".ProseMirror");
@@ -580,8 +579,7 @@ describe("Comments on an image", () => {
     });
     const user = userEvent.setup();
     render(<App />);
-    const nav = await openDocsPlace(user);
-    await user.click(within(nav).getByRole("button", { name: "Board update" }));
+    await pickDoc(user, "Board update");
     const page = await screen.findByRole("main", { name: "Board update" });
     const body = await waitFor(() => {
       const element = page.querySelector<HTMLElement>(".ProseMirror");

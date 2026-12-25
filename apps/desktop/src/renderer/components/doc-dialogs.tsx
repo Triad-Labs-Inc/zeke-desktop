@@ -88,7 +88,7 @@ function dialogSpecOf(request: NameRequest) {
       key: "new-folder",
       initial: "",
       title: "New folder",
-      description: "Folders keep your Private docs together. Only you see them.",
+      description: "Folders keep your docs in Personal together. Only you see them.",
       submitLabel: "Create folder",
     };
   }
@@ -216,7 +216,7 @@ function deleteConfirmationOf(target: DeleteRequest, docs: DocsController): Conf
   if (target.kind === "delete-folder") {
     return {
       title: `Delete the folder “${target.name}”?`,
-      description: "Its docs move to Private. No doc is deleted.",
+      description: "Its docs stay in Personal, outside any folder. No doc is deleted.",
       confirmLabel: "Delete folder",
       onConfirm: () => docs.deleteFolder(target.folderId, options),
     };

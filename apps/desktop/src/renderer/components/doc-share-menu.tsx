@@ -6,8 +6,17 @@ import {
   HashIcon,
   LockIcon,
   SearchIcon,
+  UsersIcon,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type {
   DocDetailsEncoded,
   DocEncoded,
@@ -25,7 +34,7 @@ import {
   shareCandidates,
   shareRoles,
 } from "../lib/docShare.ts";
-import { docTitleOf } from "../lib/docsSidebar.ts";
+import { docTitleOf, sharedWithWords } from "../lib/docsSidebar.ts";
 import { useComboboxActive } from "../lib/useComboboxActive.ts";
 import { useCopyFeedback } from "../lib/useCopyFeedback.ts";
 import { cn } from "../lib/utils.ts";
@@ -45,8 +54,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
  * The Share button and its menu for whoever may edit the doc, from the
  * boards "A1 · Share", "A2 · Roles", "A3 · Public link" and "A10 ·
  * Picking who". Its owner adds a person or a channel with a role, changes
- * or removes each entry's role, and moves the doc back to Private (which
- * also turns its public link off). Every editor turns the public link on
+ * or removes each entry's role, and stops sharing it at once (which also
+ * turns its public link off). Every editor turns the public link on
  * or off and copies it; an editor who is not the owner sees one line
  * saying turning it on notifies the owner. While the workspace has public
  * links turned off (Settings › Docs), there is no Turn on, only one line
@@ -154,7 +163,7 @@ export function DocShareButton({
         aria-labelledby={headingId}
         side="bottom"
         align="end"
-        className="flex w-[400px] flex-col rounded-xl p-2 shadow-lg"
+        className={sharePopoverClass}
       >
         <ShareMenu
           headingId={headingId}
@@ -169,6 +178,84 @@ export function DocShareButton({
     </Popover>
   );
 }
+
+/**
+ * The "Shared with" cell of a doc in Personal (board 18): the same Share
+ * menu, from the list. The doc's details are read only while it is open.
+ * In a narrow row, where the words are in the second line, it is an icon.
+ */
+export function SharedWithButton({
+  entry,
+  doc,
+  sources,
+  children,
+}: {
+  entry: AccountWorkspace;
+  /** A prose doc of the person's own, outside any Space. */
+  doc: DocEncoded;
+  sources: DocShareSources;
+  /** Whom it is shared with. */
+  children: ReactNode;
+}) {
+  const headingId = useId();
+  const [open, setOpen] = useState(false);
+  const [details, setDetails, , failure] = useDocDetails(
+    entry.accountId,
+    entry.workspace.id,
+    doc.id,
+    open ? docDetailsVersion(doc) : null,
+  );
+  const { names, more } = sharedWithWords(doc);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={`Sharing of ${docTitleOf(doc.title)}: ${names}${more === 0 ? "" : ` and ${more} more`}`}
+            className={cn(
+              "-ml-1.5 flex h-8 max-w-full min-w-0 items-center gap-2 rounded-sm px-1.5 text-left",
+              "@max-[760px]:ml-0 @max-[760px]:px-2 group-data-[narrow]/space:ml-0 group-data-[narrow]/space:px-2",
+              "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring aria-expanded:bg-accent",
+            )}
+          />
+        }
+      >
+        <span className="flex min-w-0 items-center gap-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
+          {children}
+        </span>
+        <UsersIcon
+          aria-hidden="true"
+          className="hidden size-4 shrink-0 text-muted-foreground @max-[760px]:block group-data-[narrow]/space:block"
+        />
+      </PopoverTrigger>
+      <PopoverContent
+        aria-labelledby={headingId}
+        side="bottom"
+        align="start"
+        className={sharePopoverClass}
+      >
+        <ShareMenu
+          headingId={headingId}
+          entry={entry}
+          title={doc.title}
+          isOwner
+          details={details}
+          onDetails={setDetails}
+          sources={sources}
+        />
+        {details === null && failure !== null ? (
+          <p role="alert" className="px-2 pb-1.5 text-detail text-destructive">
+            {failure}
+          </p>
+        ) : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+const sharePopoverClass = "flex w-[400px] flex-col rounded-xl p-2 shadow-lg";
 
 export function ShareMenu({
   headingId,
@@ -287,14 +374,15 @@ export function ShareMenu({
                 </li>
               ))}
             </ul>
-            {entries.length > 0 ? (
+            {entries.length > 0 || details?.hasPublicLink === true ? (
               <Button
                 variant="ghost"
-                className="mx-1 mt-1 justify-start"
+                disabled={busy}
+                className="mx-1 mt-1 justify-start text-destructive hover:text-destructive"
                 onClick={() => void run((id) => window.zeke.makeDocPrivate(account, workspace, id))}
               >
-                <LockIcon aria-hidden="true" className="text-muted-foreground" />
-                Move to Private
+                <LockIcon aria-hidden="true" />
+                Stop sharing
               </Button>
             ) : null}
           </div>

@@ -1,5 +1,10 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { hasUsableAccount, shownAccountOf, useAccounts } from "../lib/useAccounts.ts";
+import {
+  accountNameOf,
+  hasUsableAccount,
+  shownAccountOf,
+  useAccounts,
+} from "../lib/useAccounts.ts";
 import { CustomEmojiContext } from "../lib/customEmoji.ts";
 import { useCustomEmoji } from "../lib/useCustomEmoji.ts";
 import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
@@ -309,6 +314,7 @@ export function AppShell() {
                 inbox={inbox}
                 savedItems={savedItems}
                 docs={docs}
+                viewerName={accountNameOf(accounts.view, selectedEntry?.accountId)}
                 notificationSettings={notificationSettings}
               />
               {settingsOpen ? (

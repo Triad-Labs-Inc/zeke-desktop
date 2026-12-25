@@ -9,7 +9,7 @@ import {
 import { useState } from "react";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
 import type { DownloadFormatOf } from "../../downloadFormats.ts";
-import { docTitleOf, isPrivateDoc, spaceIdOf } from "../lib/docsSidebar.ts";
+import { docTitleOf, isPersonalDoc, spaceIdOf } from "../lib/docsSidebar.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
@@ -30,13 +30,13 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx"
 
 /**
  * The bar over an open doc, 44 high, from the board "A4 · Opened by
- * someone who can only view": where the doc is (Private or Shared, then
- * its title), and at the right who else is here (`DocPresence`, the one
+ * someone who can only view": where the doc is (its Space, Personal or
+ * Shared with me, then its title), and at the right who else is here (`DocPresence`, the one
  * part that truncates), a quiet sync word only while it matters,
  * "You can view" (or "You can comment") for who may not edit, for who
  * may edit who has it (its owner) or whether its public link is on
  * (another editor) and Share (`doc-share-menu.tsx`), and the doc's ⋯
- * (Rename, Move to folder, Move to a Space, Make private, Delete, as the
+ * (Rename, Move to folder, Move to a Space, Move to Personal, Delete, as the
  * person may, and Version history for who may edit it). A doc in a Space
  * names its Space, and its Share opens the Space's Members for everyone
  * in it (board A5): a Space gives one role for all of its documents. A
@@ -88,9 +88,12 @@ export function DocPageBar({
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const spaceId = doc === undefined ? null : spaceIdOf(doc);
   const space = docs.spaces.summaryOf(spaceId);
-  const isPrivate = doc === undefined || isPrivateDoc(doc);
-  const SectionIcon = space !== undefined ? SpaceIcon : isPrivate ? LockIcon : UsersIcon;
-  const sectionName = space?.name ?? (isPrivate ? "Private" : "Shared");
+  // A doc just made is in Personal before the list has it.
+  const isPersonal = doc === undefined || isPersonalDoc(doc);
+  const inSpace = spaceId !== null;
+  const sectionName =
+    space?.name ?? (inSpace ? "Space" : isPersonal ? "Personal" : "Shared with me");
+  const SectionIcon = inSpace ? SpaceIcon : isPersonal ? LockIcon : UsersIcon;
   const role = entry.workspace.role;
   const capabilitiesOf = (state: DocSessionState | null) => docCapabilitiesOf(state, doc?.role);
   const titleEditable = useDocSessionValue(

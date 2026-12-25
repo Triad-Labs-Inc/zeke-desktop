@@ -140,7 +140,7 @@ const launchWithState = (options: Parameters<typeof stubZeke>[0] = {}) => {
 
 const spacesList = () => within(docsNav()).getByRole("list", { name: "Spaces" });
 const openSpace = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
-  await user.click(within(spacesList()).getByRole("button", { name }));
+  await user.click(within(spacesList()).getByRole("button", { name: new RegExp(`^${name}`) }));
   return screen.findByRole("main", { name });
 };
 const deckOpen = async (title: string) => {
@@ -292,7 +292,7 @@ describe("Opening a deck", () => {
     launch();
     const user = userEvent.setup();
     const nav = await openDocsPlace(user);
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     await user.click(within(nav).getByRole("button", { name: "Q4 business review" }));
     await deckOpen("Q4 business review");
 
