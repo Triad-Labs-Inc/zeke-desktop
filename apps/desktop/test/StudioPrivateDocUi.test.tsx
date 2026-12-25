@@ -477,6 +477,12 @@ describe("A private doc in Studio", () => {
     await studioStore.getState().actions.saveDocumentExport("doc-1", "pdf");
     stop();
     expect(downloads()).toHaveLength(1);
+
+    // Nor are unsaved changes a reason to keep back an earlier version the person picked.
+    const stopUnsaved = saveBeforeWorkspaceSwitch("doc-1", () => Promise.resolve(false));
+    await studioStore.getState().actions.saveDocumentExport("doc-1", "pdf", 1);
+    stopUnsaved();
+    expect(downloads()).toHaveLength(2);
   }, 20_000);
 
   it("opens again as it was saved, with its image", async () => {

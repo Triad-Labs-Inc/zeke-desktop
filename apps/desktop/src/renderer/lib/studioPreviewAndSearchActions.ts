@@ -809,8 +809,10 @@ export const createStudioPreviewAndSearchActions = (
         const gen = state.scopeGeneration;
         set({ busyAction: true, actionError: null });
         try {
-          // Main writes the saved version: an open editor's last edits go into it first.
-          const isSaved = await saveStudioFile(state.scope, fileId);
+          // Main writes the latest saved version: an open editor's last edits go into it
+          // first. An earlier version the person picked never holds them.
+          const isSaved =
+            versionNumber !== undefined || (await saveStudioFile(state.scope, fileId));
           if (get().scopeGeneration !== gen) {
             return false;
           }
