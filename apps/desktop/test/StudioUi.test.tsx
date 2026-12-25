@@ -680,6 +680,8 @@ describe("Studio private chat UI", () => {
 
     render(<App />);
     const places = await screen.findByRole("navigation", { name: "Places" });
+    // The window asks for the snapshot after it shows its places.
+    await waitFor(() => expect(resolveSnap).toBeDefined());
     // Before snapshot resolves, Studio rail entry MUST NOT flash.
     expect(within(places).queryByRole("button", { name: "Studio" })).toBeNull();
 

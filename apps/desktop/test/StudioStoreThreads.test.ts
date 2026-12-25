@@ -1118,6 +1118,68 @@ describe("StudioStore thread mailbox", () => {
     ),
   );
 
+  it.effect("keeps a question the person went past when the thread it was for is deleted", () =>
+    Effect.gen(function* () {
+      // Unread by the parent, and read by it.
+      for (const isRead of [false, true]) {
+        for (const reachedAgent of [false, true]) {
+          yield* withStudioStore(makeTempRoot(), (store) =>
+            Effect.gen(function* () {
+              const question = yield* askParent(store);
+              if (isRead) {
+                yield* startTestRun(store, scopeA, "a", "req-a", "", {
+                  runId: "run-a",
+                  origin: "delegation",
+                });
+                yield* store.claimThreadMessages(scopeA, "run-a");
+                yield* store.transitionRun(scopeA, { runId: "run-a", to: "running" });
+              }
+              yield* runTo(store, "a1", "go-on", "running");
+              const deleted = yield* store.deleteChat(scopeA, "a");
+              assert.deepStrictEqual(deleted.questionsForPerson, []);
+
+              // Closed, it asks nobody anything, and can't be answered.
+              const closed = yield* store.getThreadMessage(scopeA, question.id);
+              assert.deepInclude(closed, {
+                toChatId: null,
+                state: "cancelled",
+                deliveredRunId: null,
+                deliveredAt: null,
+              });
+              const assertQuiet = Effect.gen(function* () {
+                assert.deepStrictEqual(yield* store.listOpenQuestionsForPerson(scopeA), []);
+                assert.notInclude(yield* store.listChatsWithPendingThreadMessages(scopeA), "a");
+                const refused = yield* store
+                  .answerQuestionAsPerson(scopeA, { questionId: question.id, body: "Late" })
+                  .pipe(Effect.flip);
+                assert.instanceOf(refused, StudioInvalidTransitionError);
+              });
+              yield* assertQuiet;
+
+              const ended = yield* store.finishRun(scopeA, {
+                runId: "go-on",
+                status: "interrupted",
+                ...(reachedAgent ? {} : { neverReachedAgent: true }),
+              });
+              if (reachedAgent) {
+                assert.deepStrictEqual(ended.questionsForPerson, []);
+                yield* assertQuiet;
+              } else {
+                assert.deepStrictEqual(
+                  ended.questionsForPerson.map((m) => m.id),
+                  [question.id],
+                );
+                yield* assertPersonAsked(store, question.id);
+              }
+              yield* store.deleteChat(scopeA, "a1");
+              assert.isUndefined(yield* store.getThreadMessage(scopeA, question.id));
+            }),
+          );
+        }
+      }
+    }),
+  );
+
   it.effect("the person gets what a deleted or former parent never answered", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {

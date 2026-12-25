@@ -21,7 +21,7 @@ import {
 } from "../../studio/fsHelpers.ts";
 import { assertContainedPath, isWithinDirectory } from "../../studio/pathContainment.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
-import { blobIdsOf, listTreeEntries, type PrivateCopyNote } from "./studioPrivatePaths.ts";
+import { blobVariantsOf, listTreeEntries, type PrivateCopyNote } from "./studioPrivatePaths.ts";
 
 /**
  * The private files Git ignores, such as `.env`, that a repo's new worktrees
@@ -471,17 +471,23 @@ const noteCopies = (args: {
         ...(statOrNull(earlier) === null ? [] : [earlier]),
       ];
       if (found.length === 0) {
-        files.push({ path: file, blobIds: [], sizeBytes: 0 });
+        files.push({ path: file, variants: [] });
       }
       for (const from of found) {
         const content = yield* readBytes(from);
+        const isPublic = (variant: { readonly blobId: string }) =>
+          publicBlobIds.has(variant.blobId);
+        const [asItIs, ...rewritten] =
+          content.toString("latin1").trim().length < minTellingBytes
+            ? []
+            : blobVariantsOf(content, startCommit);
         files.push({
           path: file,
-          blobIds:
-            content.toString("latin1").trim().length < minTellingBytes
+          // The repo may have the same words with other line endings: the copy is still known as it is.
+          variants:
+            asItIs === undefined || isPublic(asItIs)
               ? []
-              : blobIdsOf(content, startCommit).filter((id) => !publicBlobIds.has(id)),
-          sizeBytes: content.length,
+              : [asItIs, ...rewritten.filter((variant) => !isPublic(variant))],
         });
       }
     }

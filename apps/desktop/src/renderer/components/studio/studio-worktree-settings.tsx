@@ -2,9 +2,9 @@ import type { StudioProjectCodebase } from "@zeke/shared";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import { resolveStudioSettings } from "@zeke/shared/studioTitles";
 import { ChevronDownIcon } from "lucide-react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { describePrivateFiles } from "../../lib/studioPrivateFileChoices.ts";
-import { useStudioStore } from "../../lib/studioStore.ts";
+import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { SettingsCard, SettingsGroup, SettingsRow } from "../settings-rows.tsx";
 import { Button } from "../ui/button.tsx";
 import { Switch } from "../ui/switch.tsx";
@@ -19,15 +19,21 @@ const usePrivateFilesOf = (
 ): { readonly found: FoundByCodebase; readonly lookAgain: (codebaseId: string) => void } => {
   const actions = useStudioStore((s) => s.actions);
   const [found, setFound] = useState<FoundByCodebase>({});
+  // So that a repo joining or leaving the list doesn't have every other one searched again.
+  const lookedAt = useRef(new Set<string>());
   const idsKey = repos.map((repo) => repo.codebaseId).join("\n");
   useEffect(() => {
     let isCurrent = true;
     void (async () => {
       for (const codebaseId of idsKey.split("\n").filter((id) => id !== "")) {
+        if (lookedAt.current.has(codebaseId)) {
+          continue;
+        }
         const result = await actions.findPrivateFiles({ codebaseId });
         if (!isCurrent) {
           return;
         }
+        lookedAt.current.add(codebaseId);
         setFound((prev) => ({ ...prev, [codebaseId]: result.ok ? result.data : "failed" }));
       }
     })();
@@ -159,7 +165,10 @@ export function StudioWorktreeSettings() {
           target={{ kind: "configure", codebase: changing }}
           onClose={() => {
             setChanging(null);
-            lookAgain(changing.codebaseId);
+            const { codebases: left } = studioStore.getState();
+            if (left.some((codebase) => codebase.codebaseId === changing.codebaseId)) {
+              lookAgain(changing.codebaseId);
+            }
           }}
         />
       ) : null}

@@ -56,6 +56,8 @@ export function StudioAttachCodebaseDrawer({
   );
   const [setupCommand, setSetupCommand] = useState(editing?.setupCommand ?? "");
   const [pending, setPending] = useState(false);
+  /** The folder is saved, and only the "Always" setting is left to save. */
+  const [isFolderSaved, setIsFolderSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const setupId = useId();
   const setupHelpId = useId();
@@ -121,37 +123,59 @@ export function StudioAttachCodebaseDrawer({
   const trimmedCommand = setupCommand.trim();
   const command = folder.isGitRepo && trimmedCommand.length > 0 ? trimmedCommand : null;
 
-  const submit = async () => {
-    setPending(true);
-    setError(null);
+  const saveFolder = () => {
     const choice =
       privateFilesDrawer === null ? undefined : privateFilesChoiceToSave(privateFilesDrawer);
     const chosen = choice === undefined ? {} : { privateFiles: choice };
-    const result =
-      editing === null
-        ? await actions.attachProjectCodebase({
-            projectId,
-            rootPath: folder.rootPath,
-            setupCommand: command,
-            // Trust & attach with a command filled in is the approval to run it.
-            setupApproved: command !== null,
-            ...chosen,
-          })
-        : await actions.updateProjectCodebase(editing.codebaseId, {
-            setupCommand: command,
-            setupApproved: command !== null,
-            ...chosen,
-          });
-    setPending(false);
-    if (!result.ok) {
-      setError(result.message);
-      return;
-    }
-    if (privateFilesEdits.always !== null && privateFilesEdits.always !== alwaysCopies) {
-      await actions.updateStudioSettings({ copyPrivateFiles: privateFilesEdits.always });
-    }
-    onClose();
+    return editing === null
+      ? actions.attachProjectCodebase({
+          projectId,
+          rootPath: folder.rootPath,
+          setupCommand: command,
+          // Trust & attach with a command filled in is the approval to run it.
+          setupApproved: command !== null,
+          ...chosen,
+        })
+      : actions.updateProjectCodebase(editing.codebaseId, {
+          setupCommand: command,
+          setupApproved: command !== null,
+          ...chosen,
+        });
   };
+
+  /** What went wrong, or `null` once everything is saved. */
+  const save = async (): Promise<string | null> => {
+    if (!isFolderSaved) {
+      const result = await saveFolder();
+      if (!result.ok) {
+        return result.message;
+      }
+    }
+    const { always } = privateFilesEdits;
+    if (always === null || always === alwaysCopies) {
+      return null;
+    }
+    if (await actions.updateStudioSettings({ copyPrivateFiles: always })) {
+      return null;
+    }
+    // Attached already, which can't be done twice: only the setting is tried again.
+    setIsFolderSaved(true);
+    return `${folder.name} is ${editing === null ? "attached" : "saved"}, but Zeke couldn't save "Always do this for repos I link". Try again, or change it later in Settings › Studio.`;
+  };
+
+  const submit = async () => {
+    setPending(true);
+    setError(null);
+    const problem = await save();
+    setPending(false);
+    if (problem === null) {
+      onClose();
+    } else {
+      setError(problem);
+    }
+  };
+
+  const isLocked = pending || isFolderSaved;
 
   const detach = async () => {
     if (editing === null) {
@@ -209,7 +233,7 @@ export function StudioAttachCodebaseDrawer({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={pending}
+                  disabled={isLocked}
                   onClick={() => {
                     void changeFolder();
                   }}
@@ -248,7 +272,7 @@ export function StudioAttachCodebaseDrawer({
           {privateFilesDrawer !== null ? (
             <StudioPrivateFilesSection
               drawer={privateFilesDrawer}
-              disabled={pending}
+              disabled={isLocked}
               onEdit={setPrivateFilesEdits}
             />
           ) : privateFiles?.status === "failed" ? (
@@ -274,7 +298,7 @@ export function StudioAttachCodebaseDrawer({
                 spellCheck={false}
                 autoComplete="off"
                 placeholder="pnpm install"
-                disabled={pending}
+                disabled={isLocked}
                 onValueChange={setSetupCommand}
                 className="h-9.5 font-mono"
               />
@@ -328,7 +352,7 @@ export function StudioAttachCodebaseDrawer({
             </div>
           )}
           <Button type="button" variant="outline" size="sm" disabled={pending} onClick={onClose}>
-            Cancel
+            {isFolderSaved ? "Close" : "Cancel"}
           </Button>
           <Button
             type="button"
@@ -338,7 +362,7 @@ export function StudioAttachCodebaseDrawer({
               void submit();
             }}
           >
-            {editing === null ? "Trust & attach" : "Save"}
+            {isFolderSaved ? "Try again" : editing === null ? "Trust & attach" : "Save"}
           </Button>
         </div>
       </DialogContent>

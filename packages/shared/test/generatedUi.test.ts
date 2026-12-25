@@ -565,20 +565,20 @@ describe("numbers and formulas", () => {
   });
 });
 
-/** The least time cleaning a text took, in milliseconds. */
-const fastest = (text: string) =>
-  Math.min(
-    ...Array.from({ length: 5 }, () => {
-      const start = performance.now();
-      cleanGeneratedUiText(text, true);
-      cleanGeneratedUiText(text, false);
-      return performance.now() - start;
-    }),
-  );
+/** How long cleaning these texts takes, in milliseconds. */
+const timeOf = (texts: ReadonlyArray<string>): number => {
+  const start = performance.now();
+  for (const text of texts) {
+    cleanGeneratedUiText(text, true);
+    cleanGeneratedUiText(text, false);
+  }
+  return performance.now() - start;
+};
 
 describe("the time cleaning takes", () => {
-  // Sixteen times the text takes about 16 times as long, or 256 times where
-  // each character reads the whole text again. The bound is far from both.
+  // One long text takes about as long as the same text in 16 parts, or 16 times as long where
+  // each character reads the whole text again. The bound is far from both, and as both sides
+  // take equally long, a slow machine slows both.
   it.each([
     ["direction marks", "a\u200E"],
     ["direction marks in Hebrew", "ש\u200F"],
@@ -593,9 +593,11 @@ describe("the time cleaning takes", () => {
     ["broken surrogates", "\uD800"],
   ])("grows with the text, not with its square: %s", (_name, piece) => {
     const textOf = (length: number) => piece.repeat(Math.ceil(length / piece.length));
-    fastest(textOf(2_000));
-    const small = Math.max(fastest(textOf(2_000)), 0.05);
-    expect(fastest(textOf(32_000)) / small).toBeLessThan(80);
+    const inOne = [textOf(32_000)];
+    const inParts = Array.from({ length: 16 }, () => textOf(2_000));
+    const times = Array.from({ length: 6 }, () => [timeOf(inOne), timeOf(inParts)] as const);
+    const least = (side: 0 | 1) => Math.min(...times.map((time) => time[side]));
+    expect(least(0) / Math.max(least(1), 0.05)).toBeLessThan(5);
   });
 });
 

@@ -39,11 +39,16 @@ export interface PrivateCopies {
 
 export const noPrivateCopies: PrivateCopies = { files: [], startCommit: null };
 
-/** What is saved about one file before it is copied; more than one ID when Git may store it differently. */
+/** A content's Git blob ID and its size, by which files in the worktree are picked to be hashed. */
+export interface BlobVariant {
+  readonly blobId: string;
+  readonly sizeBytes: number;
+}
+
+/** What is saved about one file before it is copied; no variants when its content tells nothing. */
 export interface PrivateCopyNote {
   readonly path: string;
-  readonly blobIds: ReadonlyArray<string>;
-  readonly sizeBytes: number;
+  readonly variants: ReadonlyArray<BlobVariant>;
 }
 
 /** One file as a tree, an index or a commit holds it. */
@@ -86,23 +91,25 @@ export const makeSameFileTest = (
 
 const baseNameKey = (file: string): string => privatePathKey(file.slice(file.lastIndexOf("/") + 1));
 
+const blobVariantOf = (content: Buffer, likeId: string): BlobVariant => ({
+  // `likeId` is any ID of the repo, whose length names its hash.
+  blobId: createHash(likeId.length === 64 ? "sha256" : "sha1")
+    .update(`blob ${content.length}\0`)
+    .update(content)
+    .digest("hex"),
+  sizeBytes: content.length,
+});
+
 /**
- * The IDs Git gives `content` as a blob: as it is, and with the line endings a
- * repo may ask for. `likeId` is any ID of the repo, whose length names its hash.
+ * `content` as Git would hold it: as it is first, then with each kind of line
+ * ending, which an editor, an agent or the repo's own settings may change.
  */
-export const blobIdsOf = (content: Buffer, likeId: string): ReadonlyArray<string> => {
-  if (content.length === 0) {
-    return [];
-  }
-  const algorithm = likeId.length === 64 ? "sha256" : "sha1";
-  const idOf = (bytes: Buffer): string =>
-    createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-  return content.includes("\r\n")
-    ? [
-        idOf(content),
-        idOf(Buffer.from(content.toString("latin1").replaceAll("\r\n", "\n"), "latin1")),
-      ]
-    : [idOf(content)];
+export const blobVariantsOf = (content: Buffer, likeId: string): ReadonlyArray<BlobVariant> => {
+  const text = content.toString("latin1");
+  const unix = text.replaceAll("\r\n", "\n");
+  return [...new Set([text, unix, unix.replaceAll("\n", "\r\n")])].map((variant) =>
+    blobVariantOf(Buffer.from(variant, "latin1"), likeId),
+  );
 };
 
 const readGit = (git: string, folder: string, args: ReadonlyArray<string>) =>
@@ -324,7 +331,7 @@ const readWorkingEntries = async (
             const isCandidate = stat.isFile() && sizes.has(stat.size);
             return {
               name,
-              blobId: isCandidate ? (blobIdsOf(await readFile(file), likeId)[0] ?? "") : "",
+              blobId: isCandidate ? blobVariantOf(await readFile(file), likeId).blobId : "",
             };
           } catch {
             return { name, blobId: "" };

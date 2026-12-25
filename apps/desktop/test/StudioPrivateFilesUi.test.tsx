@@ -118,6 +118,9 @@ const openConfigure = (codebase: StudioProjectCodebase) => {
   return onClose;
 };
 
+const isOff = (name: string): boolean =>
+  screen.getByRole<HTMLButtonElement>("button", { name }).disabled;
+
 const isTicked = (name: string): boolean =>
   screen.getByRole("checkbox", { name }).getAttribute("aria-checked") === "true";
 
@@ -156,6 +159,45 @@ describe("Attach drawer: private files", () => {
     expect(callsTo("updateStudioSettings")).toEqual([
       expect.objectContaining({ copyPrivateFiles: true }),
     ]);
+  });
+
+  it("stays busy until Always is saved too, and tries only that again when it fails", async () => {
+    const answers: Array<(isSaved: boolean) => void> = [];
+    const { user, callsTo } = await setUp({
+      found: foundOf(envFiles),
+      handlers: {
+        updateStudioSettings: (request) =>
+          new Promise((resolve) => {
+            answers.push((isSaved) =>
+              resolve(
+                isSaved
+                  ? { ok: true, data: { titleModel: "auto", copyPrivateFiles: true } }
+                  : { ok: false, error: "storage_error", message: "The disk is full." },
+              ),
+            );
+            expect(request.copyPrivateFiles).toBe(true);
+          }),
+      },
+    });
+    const onClose = openAttach();
+    await user.click(await screen.findByRole("checkbox", { name: alwaysName }));
+    await user.click(screen.getByRole("button", { name: "Trust & attach" }));
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect([isOff("Trust & attach"), isOff("Cancel")]).toEqual([true, true]);
+
+    await act(async () => answers[0]?.(false));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "launch-site is attached, but Zeke couldn't save",
+    );
+    expect(onClose).not.toHaveBeenCalled();
+    expect(isOff("Close")).toBe(false);
+    // What the folder was attached with can't change here any more.
+    expect(isOff("Change…")).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => answers[1]?.(true));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(callsTo("attachStudioProjectCodebase")).toHaveLength(1);
   });
 
   it("changes nothing when attaching fails", async () => {
@@ -358,6 +400,38 @@ describe("Settings › Studio: new worktrees", () => {
       ]),
     );
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  });
+
+  it("looks through no folder again after Detach, and only through its own after Save", async () => {
+    const { user, callsTo } = await setUp({
+      found: foundOf(envFiles),
+      codebases: [repoOf("one"), repoOf("two"), repoOf("three")],
+    });
+    render(<StudioSettings />);
+    await waitFor(() => expect(screen.getAllByText("Copies nothing yet")).toHaveLength(3));
+    const searched = () =>
+      callsTo("findStudioPrivateFiles").map((request) => JSON.stringify(request));
+    expect(searched()).toHaveLength(3);
+
+    await user.click(screen.getByRole("button", { name: "Change two" }));
+    await user.click(await screen.findByRole("checkbox", { name: ".env" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(searched()).toHaveLength(5));
+    expect(
+      searched()
+        .slice(3)
+        .every((request) => request.includes("cb-two")),
+    ).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Change one" }));
+    await screen.findByRole("checkbox", { name: ".env" });
+    expect(searched()).toHaveLength(6);
+    await user.click(screen.getByRole("button", { name: "Detach" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Change one" })).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // Long enough for a search that shouldn't start.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(searched()).toHaveLength(6);
   });
 
   it("says what each linked repo copies, and Change opens its drawer", async () => {

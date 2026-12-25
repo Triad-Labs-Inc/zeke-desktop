@@ -9,7 +9,7 @@ import {
   type WorkspaceIconKind,
   workspaceIconOf,
 } from "@zeke/shared/workspaceIcons";
-import { type Duration, Effect, Layer, Option, Schema } from "effect";
+import { Clock, Duration, Effect, Layer, Option, Schema } from "effect";
 import { Buffer } from "node:buffer";
 import {
   Accounts,
@@ -664,6 +664,38 @@ export const holdRequests = (
 
 /** Lets the fake server's promises and forked fibers run. */
 export const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 1)));
+
+/**
+ * Follows the pauses that begin on the test clock in what `watch` wraps, so a
+ * test moves the clock only once the pause it means to end has `began`. What
+ * the window shows can change before the pause that follows it begins.
+ */
+export const watchPauses = () => {
+  const begun: Array<number> = [];
+  return {
+    watch: <A, E, R>(use: Effect.Effect<A, E, R>) =>
+      Effect.clockWith((clock) =>
+        Effect.provideService(use, Clock.Clock, {
+          // oxlint-disable-next-line typescript/no-misused-spread -- a clock's methods are its own, so a copy keeps them
+          ...clock,
+          sleep: (duration) => {
+            begun.push(Duration.toMillis(duration));
+            return clock.sleep(duration);
+          },
+        }),
+      ),
+    began: (pause: Duration.Duration) =>
+      Effect.gen(function* () {
+        const hasBegun = () => begun.includes(Duration.toMillis(pause));
+        for (let attempt = 0; attempt < 200 && !hasBegun(); attempt += 1) {
+          yield* settle;
+        }
+        return yield* hasBegun()
+          ? Effect.void
+          : Effect.die(new Error(`No pause of ${Duration.format(pause)} began`));
+      }),
+  };
+};
 
 /** Waits until the view satisfies `done`, letting background work run. */
 export const waitForView = (done: (view: AccountsView) => boolean) =>
