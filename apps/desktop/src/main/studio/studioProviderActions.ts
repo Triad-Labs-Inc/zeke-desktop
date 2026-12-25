@@ -17,6 +17,7 @@ import type {
 import {
   hasGuidedSetupStep,
   piInstallCommand,
+  piUpdateCommand,
   vendorInstallCommands,
 } from "../../studio/providerSetup.ts";
 import type { SystemBrowser } from "../accounts/Accounts.ts";
@@ -59,6 +60,15 @@ export const fallbackInstallCommands: Readonly<Record<StudioProvider, string>> =
   pi: piInstallCommand,
 };
 
+/** What installs a missing CLI, or updates one that is too old. */
+export const installCommandFor = (
+  provider: StudioProvider,
+  status: RunnerProviderCapability["status"] | undefined,
+): string =>
+  provider === "pi" && status === "unsupported_version"
+    ? piUpdateCommand
+    : fallbackInstallCommands[provider];
+
 export const fallbackAuthCommands: Readonly<Record<StudioProvider, string>> = {
   "claude-code": "claude auth login",
   codex: "codex login",
@@ -98,7 +108,7 @@ export const makeDisconnectedCapability = (provider: StudioProvider): RunnerProv
 const normalizeTrustedCommands = (cap: RunnerProviderCapability): RunnerProviderCapability => ({
   ...normalizeCapabilityIdentity(cap),
   authCommand: fallbackAuthCommands[cap.provider],
-  installCommand: fallbackInstallCommands[cap.provider],
+  installCommand: installCommandFor(cap.provider, cap.status),
 });
 
 export const isMissingLiveModels = (cap: RunnerProviderCapability): boolean =>
@@ -221,6 +231,8 @@ export interface ExecuteStudioProviderActionDeps {
   readonly request: StudioProviderActionRequest;
   readonly browser: SystemBrowser["Service"];
   readonly clipboard: Clipboard["Service"];
+  /** The provider's state as Studio last saw it. */
+  readonly status: RunnerProviderCapability["status"] | undefined;
   readonly disconnectProvider: (
     provider: StudioProvider,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
@@ -247,7 +259,7 @@ export const executeStudioProviderAction = (
       // Always copy static trusted vendor commands — never runner/cache-supplied strings.
       const text =
         request.action === "copy_install"
-          ? fallbackInstallCommands[request.provider]
+          ? installCommandFor(request.provider, deps.status)
           : request.action === "copy_login"
             ? fallbackAuthCommands[request.provider]
             : fallbackLogoutCommands[request.provider];
@@ -477,6 +489,7 @@ export const runScopedStudioProviderAction = (deps: {
       request,
       browser,
       clipboard,
+      status: phase.cachedCapabilities.find((cap) => cap.provider === request.provider)?.status,
       disconnectProvider: () => Effect.succeed(phase.cachedCapabilities),
       connectProvider: () => Effect.succeed(phase.cachedCapabilities),
       recheckProvider: () => Effect.succeed(phase.cachedCapabilities),
