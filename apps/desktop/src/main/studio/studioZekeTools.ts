@@ -4,9 +4,13 @@ import {
   type ZekeTool,
   zekeToolArgumentOptions,
   zekeCurrentThreadTool,
+  zekeListProjectsTool,
+  zekeListThreadsTool,
   zekeMaxToolArgumentsBytes,
   zekeMaxToolMessageLength,
   zekeMaxToolResultBytes,
+  zekeReadThreadTool,
+  zekeSearchThreadsTool,
   type ZekeToolFailureCode,
   type ZekeToolName,
   type ZekeToolResponse,
@@ -14,7 +18,8 @@ import {
 import { Effect, Schema } from "effect";
 import { createHash } from "node:crypto";
 import type { ZekeToolCaller, ZekeToolCallHandler } from "./runnerSupervisorTypes.ts";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type { StudioStoreError } from "./store/StudioStore.ts";
+import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioThreadReading.ts";
 
 /**
  * Main's answers to the Zeke tools (`zekeTools` in `@zeke/shared`).
@@ -38,8 +43,7 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
  *    arriving after it looked.
  */
 
-export interface StudioZekeToolsDeps {
-  readonly store: StudioStoreService;
+export interface StudioZekeToolsDeps extends StudioThreadReadingDeps {
   readonly isScopeOpen: (scope: StudioScope) => boolean;
 }
 
@@ -160,8 +164,13 @@ export const dispatchZekeTools = (
 
 /** Answers a tool call from a run; the one handler `RunnerSupervisor` dispatches them to. */
 export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHandler => {
+  const threads = makeStudioThreadReading(deps);
   const handlers: Readonly<Record<ZekeToolName, CheckedZekeTool>> = {
     zeke_current_thread: answerWith(zekeCurrentThreadTool, currentThread(deps)),
+    zeke_list_projects: answerWith(zekeListProjectsTool, threads.listProjects),
+    zeke_list_threads: answerWith(zekeListThreadsTool, threads.listThreads),
+    zeke_search_threads: answerWith(zekeSearchThreadsTool, threads.searchThreads),
+    zeke_read_thread: answerWith(zekeReadThreadTool, threads.readThread),
   };
   return dispatchZekeTools(handlers, deps.isScopeOpen);
 };

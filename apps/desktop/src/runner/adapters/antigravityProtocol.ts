@@ -1086,15 +1086,18 @@ export const handleAcpNotification = (
     const now = new Date().toISOString();
     const startedAt = existing?.startedAt ?? now;
     trackedTools.set(id, { kind, title, detail: mergedDetail, startedAt });
-    input.emitter.emitActivity({
-      id,
-      kind,
-      title,
-      detail: mergedDetail,
-      status,
-      startedAt,
-      finishedAt: status !== "running" ? now : null,
-    });
+    input.emitter.emitActivity(
+      {
+        id,
+        kind,
+        title,
+        detail: mergedDetail,
+        status,
+        startedAt,
+        finishedAt: status !== "running" ? now : null,
+      },
+      { name: title, input: update.rawInput },
+    );
   }
 };
 

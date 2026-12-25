@@ -67,7 +67,8 @@ const resolveNodeWorkerPath = (): string | null => {
   return null;
 };
 
-const makeNodeWorkerThreadFactory = (): ExtractionWorkerFactory => () => {
+/** For tests and plain Node; the app forks a utility process instead. */
+export const makeNodeWorkerThreadFactory = (): ExtractionWorkerFactory => () => {
   const workerPath = resolveNodeWorkerPath();
   if (workerPath === null) {
     throw new Error("Studio extraction worker entrypoint not found.");

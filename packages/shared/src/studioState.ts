@@ -560,6 +560,37 @@ export const shortenStudioThreadReport = (body: string): string => {
 };
 
 /**
+ * How one thread is doing, in the words agents get (`zeke_list_threads`). A
+ * thread that finished its own part is `waiting_for_threads` until everything
+ * inside it is finished too.
+ */
+export const studioThreadStatuses = [
+  /** An agent is at work, or about to be. */
+  "working",
+  /** An approval, or a question for the person. */
+  "waiting_for_person",
+  /** A question for the thread above it. */
+  "waiting_for_parent",
+  "waiting_for_threads",
+  "done",
+  /** The app or its agent went away part-way; the person has to go on with it. */
+  "interrupted",
+  "failed",
+  /** Someone stopped it. */
+  "stopped",
+  "not_started",
+  /** The person put it away. */
+  "settled",
+] as const;
+export type StudioThreadStatus = (typeof studioThreadStatuses)[number];
+
+/** One thread's own state beside how the threads inside it are doing. */
+export interface StudioThreadSituation {
+  readonly status: StudioThreadStatus;
+  readonly inside: StudioThreadCounts;
+}
+
+/**
  * How the threads inside one thread are doing, at every depth, without the
  * thread itself or any settled ones. Each thread is in at most one of
  * `running` to `finished`: one that has no run yet, or finished its own part

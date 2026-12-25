@@ -206,6 +206,23 @@
   [studioWakeRules.ts](../../apps/desktop/src/main/studio/studioWakeRules.ts)): Google's terms rule
   out unattended runs on a personal login, so it needs a message from them in the thread's tree since
   the app started, which is kept in memory only.
+- **Agents read other threads only through the caller's own scope**
+  ([studioThreadReading.ts](../../apps/desktop/src/main/studio/studioThreadReading.ts)): an ID or
+  link that isn't in it answers exactly as one that never existed, and what was said there goes only
+  into fields beside a `from` that main sets, never into a sentence of ours. An approval's title and
+  summary, and a step's title, hold the command or path itself, secrets included, so other threads
+  get words made from their kind instead.
+- **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
+  ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
+  the database only logs what changed, so a damaged or missing index never stops anyone from opening
+  Studio or sending a message, and opening checks the database whole without reading the index. SQL
+  triggers write that log, not the code that saves messages, so a migration that rebuilds `chats` or
+  `messages` must make them again
+  ([studioMigrations.ts](../../apps/desktop/src/main/studio/store/studioMigrations.ts)). Deleting a
+  row leaves its words in an FTS5 file, so after deletions the index is merged without them, over
+  blanked pages, and its log emptied: neither step alone is enough. The limits
+  on one search keep it from holding up main, and it says when it reached one
+  ([studioThreadSearchOps.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchOps.ts)).
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode
@@ -231,8 +248,10 @@
   `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to
   those CLIs directly; Zeke never stores provider credentials or opens a CLI's own login files,
   and asks each CLI for its status through its vendor's interface. A harness inherits only its own
-  vendor's auth variables ([providerEnv.ts](../../apps/desktop/src/runner/providerEnv.ts)), and a
-  chat's words go only to the provider it runs on, titles included. Four permission tiers
+  vendor's auth variables ([providerEnv.ts](../../apps/desktop/src/runner/providerEnv.ts)). Zeke
+  itself sends a chat's words only to the provider the person runs it on, titles included. An agent
+  may still read the person's other Studio threads in that workspace, whatever provider either runs
+  on, and so give them to its own; that is on purpose. Four permission tiers
   (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
   enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
   handoffs or resume fallbacks (`capPermissionMode`). Selecting `full_access` in the composer

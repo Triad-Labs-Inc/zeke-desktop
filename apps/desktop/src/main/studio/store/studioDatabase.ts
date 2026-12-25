@@ -98,6 +98,24 @@ import {
   makeThreadTreeWrites,
   type ReparentChatResult,
 } from "./studioThreadOps.ts";
+import {
+  type ActivityCursor,
+  makeThreadReadOps,
+  type PageThreadsOptions,
+  type ProjectOverview,
+  type ReadThreadMessage,
+  type ReadThreadMessagesOptions,
+  type ReceivedThreadMessage,
+  type TextPart,
+  type ThreadOverview,
+  type ThreadStep,
+} from "./studioThreadReadOps.ts";
+import {
+  makeThreadSearchOps,
+  type ThreadSearchHit,
+  type ThreadSearchOptions,
+  type ThreadSearchResult,
+} from "./studioThreadSearchOps.ts";
 import { StudioStoreCorruptError, StudioStoreVersionError } from "./studioStoreErrors.ts";
 import { prepareStudioDbFile, tightenStudioSideFiles } from "./studioStoreFiles.ts";
 import { assertStudioScope } from "./studioValidation.ts";
@@ -109,6 +127,18 @@ import { assertStudioScope } from "./studioValidation.ts";
  */
 
 export type {
+  ActivityCursor,
+  PageThreadsOptions,
+  ProjectOverview,
+  ReadThreadMessage,
+  ReadThreadMessagesOptions,
+  ReceivedThreadMessage,
+  TextPart,
+  ThreadOverview,
+  ThreadStep,
+  ThreadSearchHit,
+  ThreadSearchOptions,
+  ThreadSearchResult,
   AddThreadMessageInput,
   AnswerQuestionInput,
   CancelThreadMessagesFilter,
@@ -392,6 +422,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       placeInTx: threadTree.placeInTx,
     });
+    const threadReads = makeThreadReadOps({ db: database, dbPath, runOp });
+    const threadSearch = makeThreadSearchOps({ db: database, dbPath, runOp });
     const runStream = makeRunStreamOps({
       db: database,
       dbPath,
@@ -429,6 +461,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       isOpen: () => database.isOpen,
       close: () => {
         streamingMessageLengths.clear();
+        threadSearch.closeThreadSearch();
         if (database.isOpen) {
           database.close();
         }
@@ -445,6 +478,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...run.ops,
       ...threads,
       ...threadMessages.ops,
+      ...threadReads,
+      ...threadSearch.ops,
       ...runStream,
       ...approval,
       ...library,

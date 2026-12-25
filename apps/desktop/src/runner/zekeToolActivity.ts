@@ -1,0 +1,142 @@
+import {
+  canonicalJsonStringify,
+  type StudioActivityItem,
+  type ZekeToolName,
+  type ZekeToolResponse,
+  zekeTools,
+} from "@zeke/shared";
+import { clampStudioTitle, firstSingleLine, isRecord } from "./adapters/adapterUtils.ts";
+import { studioDocumentMcpServerName } from "./adapters/documentOpsTools.ts";
+import type { AdapterToolCall } from "./HarnessAdapter.ts";
+
+/**
+ * Plain words for the steps that are calls to Zeke's own tools. A harness
+ * titles such a step with the tool's name, in a form of its own, and often
+ * with the ID it was given; the person should read "Read Pricing ideas".
+ *
+ * The name of a thread is only known from Zeke's answer, which the runner
+ * passes on before the harness reports the step as done. So a step starts with
+ * what its arguments say, and gets its last title when it ends.
+ */
+
+const textAt = (value: unknown, ...keys: ReadonlyArray<string>): string | undefined => {
+  const found = keys.reduce<unknown>((at, key) => (isRecord(at) ? at[key] : undefined), value);
+  return typeof found === "string" && found.trim() !== "" ? firstSingleLine(found, 100) : undefined;
+};
+
+/** What a step says for `args`, and once Zeke answered, for `data` too. */
+type ToolTitle = (args: unknown, data: unknown) => string;
+
+const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
+  zeke_current_thread: () => "Checked this thread",
+  zeke_list_projects: () => "Listed projects",
+  zeke_list_threads: (_args, data) => {
+    const inside = textAt(data, "parent", "title") ?? textAt(data, "project", "name");
+    return inside === undefined ? "Listed threads" : `Listed threads in ${inside}`;
+  },
+  zeke_search_threads: (args) => {
+    const query = textAt(args, "query");
+    return query === undefined ? "Searched threads" : `Searched threads for “${query}”`;
+  },
+  zeke_read_thread: (_args, data) => `Read ${textAt(data, "thread", "title") ?? "a thread"}`,
+};
+
+const names: ReadonlySet<string> = new Set(zekeTools.map(({ name }) => name));
+const isZekeToolName = (name: string): name is ZekeToolName => names.has(name);
+
+/**
+ * The names harnesses give a tool of Studio's own server: `mcp__server__tool`
+ * (Claude Code), `server_tool` (OpenCode), `tool` (Codex, Pi), and
+ * Antigravity's `mcp(server/tool)`, `Run mcp_server_tool?` and `MCP Tool tool`.
+ * Whole, so a tool of another server never gets our words.
+ */
+const harnessName =
+  /^(?:(?:Run )?mcp__studio_documents__|(?:Run )?mcp_studio_documents_|(?:mcp\()?studio_documents[/:.]|studio_documents_|MCP Tool )?(zeke_[a-z_]+)\)?\??$/;
+
+const toolNamed = (name: string, input: unknown): ZekeToolName | undefined => {
+  if (
+    isRecord(input) &&
+    (input.ServerName ?? studioDocumentMcpServerName) !== studioDocumentMcpServerName
+  ) {
+    return undefined;
+  }
+  const tool = harnessName.exec(name.trim())?.[1];
+  return tool !== undefined && isZekeToolName(tool) ? tool : undefined;
+};
+
+/** The arguments themselves, also when Antigravity wraps them in a call of its own. */
+const argumentsOf = (input: unknown): Readonly<Record<string, unknown>> | undefined => {
+  if (!isRecord(input)) return undefined;
+  if (input.ToolName === undefined) return input;
+  return isRecord(input.Arguments) ? input.Arguments : {};
+};
+
+/** Answers kept for steps not yet reported done; a harness that never reports one must not add up. */
+const maxAnswersKept = 32;
+
+export interface ZekeToolActivities {
+  /** Notes what Zeke answered a call, before the harness hears it. */
+  readonly answered: (tool: string, args: unknown, response: ZekeToolResponse) => void;
+  /** The step as the person should read it; any that isn't a Zeke tool's comes back as it is. */
+  readonly describe: (item: StudioActivityItem, call?: AdapterToolCall) => StudioActivityItem;
+}
+
+/** One for each run. */
+export const makeZekeToolActivities = (): ZekeToolActivities => {
+  const steps = new Map<
+    string,
+    {
+      readonly tool: ZekeToolName;
+      args: Readonly<Record<string, unknown>> | undefined;
+      lastTitle: string | undefined;
+    }
+  >();
+  const answers: Array<{
+    readonly tool: ZekeToolName;
+    readonly args: string;
+    readonly title: string;
+  }> = [];
+
+  const takeAnswer = (tool: ZekeToolName, args: unknown): string | undefined => {
+    const key = args === undefined ? undefined : canonicalJsonStringify(args);
+    const index = answers.findIndex(
+      (each) => each.tool === tool && (key === undefined || each.args === key),
+    );
+    return index === -1 ? undefined : answers.splice(index, 1)[0]?.title;
+  };
+
+  return {
+    answered: (tool, args, response) => {
+      if (!isZekeToolName(tool) || !response.ok) return;
+      answers.push({
+        tool,
+        args: canonicalJsonStringify(args),
+        title: titles[tool](args, response.data),
+      });
+      if (answers.length > maxAnswersKept) answers.shift();
+    },
+
+    describe: (item, call) => {
+      const tool = toolNamed(call?.name ?? item.title, call?.input);
+      const step =
+        steps.get(item.id) ??
+        (tool === undefined ? undefined : { tool, args: undefined, lastTitle: undefined });
+      if (step === undefined) return item;
+      steps.set(item.id, step);
+      step.args = argumentsOf(call?.input) ?? step.args;
+      if (item.status === "completed") {
+        step.lastTitle ??= takeAnswer(step.tool, step.args);
+      }
+      return {
+        ...item,
+        kind: "tool",
+        title: clampStudioTitle(
+          step.lastTitle ?? titles[step.tool](step.args, undefined),
+          "Used Zeke",
+        ),
+        // A harness repeats the arguments here; only what went wrong adds to the title.
+        detail: item.status === "failed" ? item.detail : null,
+      };
+    },
+  };
+};

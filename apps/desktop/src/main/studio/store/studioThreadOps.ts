@@ -5,6 +5,8 @@ import type {
   StudioRunStatus,
   StudioThreadCounts,
   StudioThreadMessage,
+  StudioThreadSituation,
+  StudioThreadStatus,
 } from "@zeke/shared";
 import { studioChatRootId } from "@zeke/shared/studioState";
 import type { DatabaseSync } from "node:sqlite";
@@ -195,10 +197,34 @@ const refuseCycle = (): never => {
 interface CountedThread {
   readonly parentId: string | null;
   readonly state: OwnThreadState;
+  readonly lastRunStatus: StudioRunStatus | null;
+  readonly needsApproval: boolean;
   readonly inside: MutableThreadCounts;
   /** Direct sub-threads not counted yet. */
   childrenLeft: number;
 }
+
+const statusOf = (
+  { state, lastRunStatus, inside }: CountedThread,
+  waitsForParent: boolean,
+): StudioThreadStatus => {
+  switch (state) {
+    case "settled":
+    case "interrupted":
+      return state;
+    case "none":
+      return "not_started";
+    case "running":
+    case "queued":
+      return "working";
+    case "waiting":
+      return waitsForParent ? "waiting_for_parent" : "waiting_for_person";
+    case "completed":
+      return inside.open > 0 ? "waiting_for_threads" : "done";
+    default:
+      return lastRunStatus === "failed" ? "failed" : "stopped";
+  }
+};
 
 export const makeThreadOps = (args: {
   readonly db: DatabaseSync;
@@ -280,6 +306,12 @@ export const makeThreadOps = (args: {
     `SELECT DISTINCT chat_id, status FROM runs WHERE status IN (${nonTerminalRunSql})`,
   );
 
+  const selectOpenQuestionStmt = db.prepare(
+    `SELECT q.to_chat_id FROM thread_messages q
+      WHERE q.from_chat_id = ? AND q.kind = 'question' AND ${isOpenQuestionSql("q")}
+      ORDER BY q.created_at DESC, q.rowid DESC LIMIT 1`,
+  );
+
   const decodeChats = (rows: ReadonlyArray<SqlRow>): ReadonlyArray<StudioChat> =>
     rows.map((row) => decodeChatRow(dbPath, row));
 
@@ -306,6 +338,55 @@ export const makeThreadOps = (args: {
       next = above.parentChatId;
     }
     return ancestors;
+  };
+
+  /** The threads asked about and all inside them, each with how the ones inside it are doing. */
+  const readThreads = (chatIds: ReadonlyArray<string>): ReadonlyMap<string, CountedThread> => {
+    const activeByChat = new Map<string, Set<StudioRunStatus>>();
+    for (const row of listUnfinishedRunsStmt.all()) {
+      const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id");
+      const statuses = activeByChat.get(chatId) ?? new Set<StudioRunStatus>();
+      statuses.add(decodeRunStatus(dbPath, row.status));
+      activeByChat.set(chatId, statuses);
+    }
+    const threads = new Map<string, CountedThread>();
+    for (const row of listThreadStatesStmt.all(JSON.stringify(chatIds))) {
+      const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_chat_id");
+      const active = activeByChat.get(chatId) ?? noStatuses;
+      const lastRunStatus =
+        row.last_run_status === null ? null : decodeRunStatus(dbPath, row.last_run_status);
+      threads.set(chatId, {
+        parentId: readNullableTextColumn(dbPath, row.parent_chat_id),
+        state: ownStateOf({
+          settled: row.chat_status === "archived",
+          active,
+          hasPending: row.has_pending === 1,
+          hasOpenQuestion: row.has_open_question === 1,
+          lastRunStatus,
+        }),
+        lastRunStatus,
+        needsApproval: active.has("waiting_approval"),
+        inside: { ...noCounts },
+        childrenLeft: 0,
+      });
+    }
+    const aboveOf = (thread: CountedThread): CountedThread | undefined =>
+      thread.parentId === null ? undefined : threads.get(thread.parentId);
+    for (const thread of threads.values()) {
+      const above = aboveOf(thread);
+      if (above !== undefined) above.childrenLeft += 1;
+    }
+
+    // From the deepest up: a thread counts into its parent once all of its own did.
+    const ready = [...threads.values()].filter((thread) => thread.childrenLeft === 0);
+    for (let thread = ready.pop(); thread !== undefined; thread = ready.pop()) {
+      const above = aboveOf(thread);
+      if (above === undefined) continue;
+      addToCountsAbove(above.inside, thread.state, thread.inside);
+      above.childrenLeft -= 1;
+      if (above.childrenLeft === 0) ready.push(above);
+    }
+    return threads;
   };
 
   return {
@@ -429,53 +510,33 @@ export const makeThreadOps = (args: {
      */
     countThreadsInside: (chatIds: ReadonlyArray<string>): ReadonlyMap<string, StudioThreadCounts> =>
       runOp("count_threads_inside", () => {
-        const activeByChat = new Map<string, Set<StudioRunStatus>>();
-        for (const row of listUnfinishedRunsStmt.all()) {
-          const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id");
-          const statuses = activeByChat.get(chatId) ?? new Set<StudioRunStatus>();
-          statuses.add(decodeRunStatus(dbPath, row.status));
-          activeByChat.set(chatId, statuses);
-        }
-        const threads = new Map<string, CountedThread>();
-        for (const row of listThreadStatesStmt.all(JSON.stringify(chatIds))) {
-          const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_chat_id");
-          threads.set(chatId, {
-            parentId: readNullableTextColumn(dbPath, row.parent_chat_id),
-            state: ownStateOf({
-              settled: row.chat_status === "archived",
-              active: activeByChat.get(chatId) ?? noStatuses,
-              hasPending: row.has_pending === 1,
-              hasOpenQuestion: row.has_open_question === 1,
-              lastRunStatus:
-                row.last_run_status === null ? null : decodeRunStatus(dbPath, row.last_run_status),
-            }),
-            inside: { ...noCounts },
-            childrenLeft: 0,
-          });
-        }
-        const aboveOf = (thread: CountedThread): CountedThread | undefined =>
-          thread.parentId === null ? undefined : threads.get(thread.parentId);
-        for (const thread of threads.values()) {
-          const above = aboveOf(thread);
-          if (above !== undefined) above.childrenLeft += 1;
-        }
-
-        // From the deepest up: a thread counts into its parent once all of its own did.
-        const ready = [...threads.values()].filter((thread) => thread.childrenLeft === 0);
-        for (let thread = ready.pop(); thread !== undefined; thread = ready.pop()) {
-          const above = aboveOf(thread);
-          if (above === undefined) continue;
-          addToCountsAbove(above.inside, thread.state, thread.inside);
-          above.childrenLeft -= 1;
-          if (above.childrenLeft === 0) ready.push(above);
-        }
-
+        const threads = readThreads(chatIds);
         const counts = new Map<string, StudioThreadCounts>();
         for (const chatId of chatIds) {
           const thread = threads.get(chatId);
           if (thread !== undefined) counts.set(chatId, thread.inside);
         }
         return counts;
+      }),
+
+    /** Each of these threads' own status, with how the ones inside it are doing. */
+    describeThreads: (chatIds: ReadonlyArray<string>): ReadonlyMap<string, StudioThreadSituation> =>
+      runOp("describe_threads", () => {
+        const threads = readThreads(chatIds);
+        const situations = new Map<string, StudioThreadSituation>();
+        for (const chatId of chatIds) {
+          const thread = threads.get(chatId);
+          if (thread === undefined) continue;
+          const waitsForParent =
+            thread.state === "waiting" &&
+            !thread.needsApproval &&
+            typeof selectOpenQuestionStmt.get(chatId)?.to_chat_id === "string";
+          situations.set(chatId, {
+            status: statusOf(thread, waitsForParent),
+            inside: thread.inside,
+          });
+        }
+        return situations;
       }),
   };
 };

@@ -188,6 +188,12 @@ export interface AdapterZekeToolsBridge {
   readonly execute: (tool: string, args: Record<string, unknown>) => Promise<ZekeToolResponse>;
 }
 
+/** A tool call as the harness reports it, by the harness's own name for the tool. */
+export interface AdapterToolCall {
+  readonly name: string;
+  readonly input?: unknown;
+}
+
 export interface AdapterRunEmitter {
   /** The run is being set up: its process, sign-in and session may still fail. */
   readonly emitStarted: () => void;
@@ -197,7 +203,8 @@ export interface AdapterRunEmitter {
    */
   readonly emitPromptHandedOver: () => void;
   readonly emitTextDelta: (delta: string) => void;
-  readonly emitActivity: (item: StudioActivityItem) => void;
+  /** `call` is the tool call a step stands for, so a call to one of Zeke's own tools reads plainly. */
+  readonly emitActivity: (item: StudioActivityItem, call?: AdapterToolCall) => void;
   readonly emitPlan: (plan: StudioPlan) => void;
   readonly requestApproval: (request: AdapterApprovalRequest) => Promise<AdapterApprovalOutcome>;
   readonly emitApprovalSettled: (approvalId: string) => void;

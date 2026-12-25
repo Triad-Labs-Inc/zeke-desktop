@@ -70,6 +70,7 @@ import {
   type StudioMailboxDelays,
 } from "./studioMailbox.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
+import { keepThreadSearchUpToDate } from "./studioThreadSearchBackfill.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
@@ -77,7 +78,10 @@ import {
   makeStudioFileOperations,
   type StudioFileOperationsService,
 } from "./studioFileOperations.ts";
-import type { ExtractionWorkerFactory } from "./studioLibraryIndexer.ts";
+import {
+  type ExtractionWorkerFactory,
+  makeNodeWorkerThreadFactory,
+} from "./studioLibraryIndexer.ts";
 import type { SheetsWorkerFactory } from "./studioSheetsEngine.ts";
 import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
@@ -263,6 +267,8 @@ export interface StudioService
 }
 
 const chatDeleteKey = (scopeKey: string, chatId: string): string => `${scopeKey}:${chatId}`;
+/** An agent reading a thread waits no longer than this for GitHub. */
+const pullRequestReadTimeoutMillis = 5_000;
 const studioStoppedNotice = "Studio stopped after repeated errors.";
 
 const makeStudio = Effect.gen(function* () {
@@ -544,6 +550,16 @@ const makeStudio = Effect.gen(function* () {
       }
       yield* fileOps.enqueueIndexBackfill(scope);
       yield* mailbox.scopeOpened(scope);
+      yield* Effect.forkIn(
+        keepThreadSearchUpToDate({
+          store,
+          scope,
+          // This very opening: one that comes after has its own.
+          isScopeOpen: () => knownOpenScopes.get(sKey) === scope,
+          workerFactory: config.indexWorkerFactory ?? makeNodeWorkerThreadFactory(),
+        }),
+        serviceScope,
+      );
       return true;
     });
 
@@ -808,6 +824,22 @@ const makeStudio = Effect.gen(function* () {
     makeStudioZekeTools({
       store,
       isScopeOpen: (scope) => config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
+      pullRequestOf: (scope, chatId) =>
+        chatWorktree.readContext(scope, chatId).pipe(
+          Effect.flatMap(chatGit.prStatus),
+          Effect.map((status) =>
+            !status.ok ||
+            status.data.unavailableReason === "no_git" ||
+            status.data.unavailableReason === "no_gh" ||
+            status.data.unavailableReason === "not_authenticated"
+              ? undefined
+              : status.data.pr,
+          ),
+          Effect.timeoutOrElse({
+            duration: pullRequestReadTimeoutMillis,
+            orElse: () => Effect.succeed(undefined),
+          }),
+        ),
     }),
   );
 

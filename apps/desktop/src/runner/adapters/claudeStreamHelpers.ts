@@ -5,6 +5,7 @@ import type {
   StudioPlanStep,
 } from "@zeke/shared";
 import { canonicalStudioActivityId } from "@zeke/shared/studioState";
+import type { AdapterToolCall } from "../HarnessAdapter.ts";
 import {
   appendActivityDetailSuffix,
   clampActivityDetail,
@@ -396,6 +397,7 @@ export interface ClaudeAttemptStreamTracker {
     readonly title: string;
     readonly detail?: string | null;
     readonly backgrounded: boolean;
+    readonly call?: AdapterToolCall;
   }) => void;
   readonly recordToolProgress: (params: {
     readonly id: unknown;
@@ -445,7 +447,7 @@ const isTerminalTaskStatus = (status: string | null): boolean =>
 
 export const createClaudeAttemptStreamTracker = (callbacks: {
   readonly emitTextDelta: (delta: string) => void;
-  readonly emitActivity: (item: StudioActivityItem) => void;
+  readonly emitActivity: (item: StudioActivityItem, call?: AdapterToolCall) => void;
 }): ClaudeAttemptStreamTracker => {
   const paragraphs = makeParagraphBreakTracker(callbacks.emitTextDelta);
 
@@ -478,6 +480,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
     readonly detail: string | null;
     readonly startedAt?: string;
     readonly backgrounded: boolean;
+    readonly call?: AdapterToolCall | undefined;
   }) => {
     const item: StudioActivityItem = {
       id: params.id,
@@ -494,7 +497,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
       completedByToolResult: false,
       settledByTaskNotification: false,
     });
-    callbacks.emitActivity(item);
+    callbacks.emitActivity(item, params.call);
   };
 
   const reopenIfPlaceholderCompleted = (entry: TrackedClaudeActivity) => {
@@ -529,7 +532,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
 
     markTurnBoundary: paragraphs.markBoundary,
 
-    recordToolUse: ({ id: rawId, kind, title, detail, backgrounded }) => {
+    recordToolUse: ({ id: rawId, kind, title, detail, backgrounded, call }) => {
       paragraphs.markBoundary();
       const id = normalizeActivityId(rawId);
       const existing = activities.get(id);
@@ -547,6 +550,7 @@ export const createClaudeAttemptStreamTracker = (callbacks: {
         detail: normalizedDetail,
         ...(existing !== undefined ? { startedAt: existing.item.startedAt } : {}),
         backgrounded: (existing?.backgrounded ?? false) || backgrounded,
+        call,
       });
     },
 
@@ -765,6 +769,7 @@ export const routeClaudeSdkMessage = (
                 title: described.title,
                 detail: described.detail,
                 backgrounded,
+                call: { name: block.name, input: block.input },
               });
             }
           }

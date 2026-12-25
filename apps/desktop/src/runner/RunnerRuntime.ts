@@ -26,6 +26,7 @@ import {
 } from "./HarnessAdapter.ts";
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
 import { makeRunnerOutboundQueue, type RunnerOutboundQueue } from "./runnerQueue.ts";
+import { makeZekeToolActivities } from "./zekeToolActivity.ts";
 import { createTextCoalescer, type TextCoalescer } from "./textCoalescer.ts";
 
 /** A title turn the harness has not finished by now is abandoned; Main keeps Phase 1's title. */
@@ -347,6 +348,7 @@ const startAdapterRun = (args: {
       refusal: (error, message) => ({ ok: false, error, message }),
     });
 
+  const zekeToolActivities = makeZekeToolActivities();
   const zekeTools: AdapterZekeToolsBridge = {
     definitions: zekeToolDefinitions,
     execute: (tool, toolArgs) =>
@@ -369,6 +371,9 @@ const startAdapterRun = (args: {
           message: `Zeke did not answer "${tool}" in time, and it may still have gone through. Check whether it did before you call it again.`,
         },
         refusal: (error, message) => ({ ok: false, error, message }),
+      }).then((response) => {
+        zekeToolActivities.answered(tool, toolArgs, response);
+        return response;
       }),
   };
 
@@ -442,14 +447,18 @@ const startAdapterRun = (args: {
       markPromptHandedOver();
       coalescer.push(command.runId, delta);
     },
-    emitActivity: (item) => {
+    emitActivity: (item, call) => {
       if (runEntry.terminalEmitted) {
         return;
       }
       coalescer.flush(command.runId);
       // Notes are the adapter's own, about options it changed before the prompt.
       if (item.kind !== "note") markPromptHandedOver();
-      queue.emit({ _tag: "ActivityEvent", runId: command.runId, item });
+      queue.emit({
+        _tag: "ActivityEvent",
+        runId: command.runId,
+        item: zekeToolActivities.describe(item, call),
+      });
     },
     emitPlan: (plan) => {
       if (runEntry.terminalEmitted) {

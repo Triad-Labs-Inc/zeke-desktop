@@ -689,9 +689,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           let sessionBindingSuppressed = false;
           const streamTracker = createClaudeAttemptStreamTracker({
             emitTextDelta: (delta) => input.emitter.emitTextDelta(delta),
-            emitActivity: (item) => {
+            emitActivity: (item, call) => {
               hadToolOrApprovalInteraction = true;
-              input.emitter.emitActivity(item);
+              input.emitter.emitActivity(item, call);
             },
           });
 

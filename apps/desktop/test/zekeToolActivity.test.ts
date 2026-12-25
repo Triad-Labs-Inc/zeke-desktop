@@ -1,0 +1,362 @@
+import type { StudioActivityItem, ZekeToolResponse } from "@zeke/shared";
+import { afterEach, describe, expect, it } from "vitest";
+import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
+import type { AdapterRunEmitter } from "../src/runner/HarnessAdapter.ts";
+import {
+  handleAcpNotification,
+  type TrackedAcpToolCall,
+} from "../src/runner/adapters/antigravityProtocol.ts";
+import {
+  createClaudeAttemptStreamTracker,
+  describeClaudeToolActivity,
+} from "../src/runner/adapters/claudeStreamHelpers.ts";
+import { codexToolCallOf, mapCodexItemActivity } from "../src/runner/adapters/codexProtocol.ts";
+import {
+  createOpenCodeStreamState,
+  handleOpenCodeSseEvent,
+} from "../src/runner/adapters/opencodeProtocol.ts";
+import {
+  createOpenCode2StreamState,
+  handleOpenCode2SseEvent,
+} from "../src/runner/adapters/opencodeV2Protocol.ts";
+import { withParagraphBreaks } from "../src/runner/adapters/paragraphBreaks.ts";
+import {
+  createPiEventHandlerState,
+  handlePiRpcStreamEvent,
+} from "../src/runner/adapters/piProtocol.ts";
+import { makeZekeToolActivities } from "../src/runner/zekeToolActivity.ts";
+import {
+  cleanupTempDirs,
+  makeDirectRuntimeHarness,
+  makeStartRunCommand,
+  makeTempDir,
+  waitFor,
+} from "./studioRunnerTestHelpers.ts";
+
+afterEach(cleanupTempDirs);
+
+type Args = Readonly<Record<string, unknown>>;
+/** Reports a call as the harness does, first as it starts and then as it ends. */
+type Harness = (
+  emitter: AdapterRunEmitter,
+  tool: string,
+  args: Args,
+) => { readonly start: () => void; readonly end: (failed?: boolean) => void };
+
+const claude: Harness = (emitter, tool, args) => {
+  const tracker = createClaudeAttemptStreamTracker(emitter);
+  const name = `mcp__studio_documents__${tool}`;
+  return {
+    start: () =>
+      tracker.recordToolUse({
+        id: "call",
+        kind: "tool",
+        ...describeClaudeToolActivity(name, args, null),
+        backgrounded: false,
+        call: { name, input: args },
+      }),
+    end: (failed = false) => tracker.recordToolResult("call", failed, failed ? "No thread" : "{}"),
+  };
+};
+
+const codex =
+  (item: Args): Harness =>
+  (emitter, tool, args) => {
+    const report = (status: "running" | "completed", more: Args = {}) => {
+      const reported = { ...item, id: "call", tool, arguments: args, ...more };
+      const activity = mapCodexItemActivity(reported, status);
+      if (activity !== null) emitter.emitActivity(activity, codexToolCallOf(reported));
+    };
+    return {
+      start: () => report("running"),
+      end: (failed = false) => report("completed", failed ? { status: "failed" } : {}),
+    };
+  };
+
+const antigravity =
+  (title: (tool: string) => string, input: (tool: string, args: Args) => unknown): Harness =>
+  (emitter, tool, args) => {
+    const tracked = new Map<string, TrackedAcpToolCall>();
+    const report = (update: Args) =>
+      handleAcpNotification(
+        { emitter },
+        {
+          method: "session/update",
+          params: { update: { toolCallId: "call", ...update } },
+        },
+        tracked,
+      );
+    return {
+      start: () =>
+        report({
+          sessionUpdate: "tool_call",
+          kind: "other",
+          title: title(tool),
+          rawInput: input(tool, args),
+        }),
+      end: (failed = false) =>
+        report({ sessionUpdate: "tool_call_update", status: failed ? "failed" : "completed" }),
+    };
+  };
+
+const openCode: Harness = (emitter, tool, input) => {
+  const state = createOpenCodeStreamState("session");
+  const report = (status: string) =>
+    void handleOpenCodeSseEvent(
+      emitter,
+      {
+        type: "message.part.updated",
+        properties: {
+          part: {
+            type: "tool",
+            sessionID: "session",
+            messageID: "message",
+            callID: "call",
+            tool: `studio_documents_${tool}`,
+            state: { status, input },
+          },
+        },
+      },
+      state,
+    );
+  return {
+    start: () => report("running"),
+    end: (failed = false) => report(failed ? "error" : "completed"),
+  };
+};
+
+const openCode2: Harness = (emitter, tool, input) => {
+  const state = createOpenCode2StreamState("session");
+  const report = (type: string, more: Args = {}) =>
+    void handleOpenCode2SseEvent(
+      emitter,
+      { type, data: { sessionID: "session", id: "call", ...more } },
+      state,
+    );
+  return {
+    start: () => {
+      report("session.tool.input.started", { name: `studio_documents_${tool}` });
+      report("session.tool.called", { input });
+    },
+    end: (failed = false) => report(failed ? "session.tool.failed" : "session.tool.success"),
+  };
+};
+
+const pi: Harness = (emitter, toolName, args) => {
+  const state = createPiEventHandlerState();
+  const report = (event: Args) =>
+    void handlePiRpcStreamEvent(emitter, { toolCallId: "call", toolName, ...event }, state);
+  return {
+    start: () => report({ type: "tool_execution_start", args }),
+    end: (failed = false) => report({ type: "tool_execution_end", isError: failed }),
+  };
+};
+
+const harnesses: ReadonlyArray<readonly [string, Harness]> = [
+  ["Claude Code", claude],
+  ["Codex", codex({ type: "dynamicToolCall" })],
+  ["a resumed Codex thread", codex({ type: "mcpToolCall", server: "studio_documents" })],
+  [
+    "Antigravity",
+    antigravity(
+      (tool) => `mcp(studio_documents/${tool})`,
+      (_tool, args) => args,
+    ),
+  ],
+  [
+    "Antigravity's own call_mcp_tool",
+    antigravity(
+      (tool) => `MCP Tool ${tool}`,
+      (ToolName, Arguments) => ({ ServerName: "studio_documents", ToolName, Arguments }),
+    ),
+  ],
+  [
+    "Antigravity with no arguments shown",
+    antigravity(
+      (tool) => `Run mcp_studio_documents_${tool}?`,
+      () => undefined,
+    ),
+  ],
+  ["OpenCode 1", openCode],
+  ["OpenCode 2", openCode2],
+  ["Pi", pi],
+];
+
+const id = "0b9f1c1e-8f1d-4c1b-9a51-3d7f1f0f8c11";
+const pricing: ZekeToolResponse = {
+  ok: true,
+  data: { thread: { id, title: "Pricing ideas" } },
+};
+
+const unused = () => {};
+
+/** The steps one call leaves in the conversation. */
+const stepsOf = (
+  harness: Harness,
+  tool: string,
+  args: Args,
+  response: ZekeToolResponse,
+): ReadonlyArray<StudioActivityItem> => {
+  const steps: Array<StudioActivityItem> = [];
+  const activities = makeZekeToolActivities();
+  const emitter: AdapterRunEmitter = withParagraphBreaks({
+    emitStarted: unused,
+    emitPromptHandedOver: unused,
+    emitTextDelta: unused,
+    emitActivity: (item, call) => steps.push(activities.describe(item, call)),
+    emitPlan: unused,
+    requestApproval: () => Promise.reject(new Error("unused")),
+    emitApprovalSettled: unused,
+    emitProviderSessionBound: unused,
+    emitTerminal: unused,
+  });
+  const call = harness(emitter, tool, args);
+  call.start();
+  activities.answered(tool, args, response);
+  call.end(!response.ok);
+  return steps;
+};
+
+const readStep = (step: string, status: StudioActivityItem["status"]): StudioActivityItem => ({
+  id: step,
+  kind: "tool",
+  title: "zeke_read_thread",
+  detail: null,
+  status,
+  startedAt: "2026-01-01T00:00:00.000Z",
+  finishedAt: null,
+});
+const readCall = (thread: string) => ({ name: "zeke_read_thread", input: { thread } });
+
+describe("a call to a Zeke tool in the conversation", () => {
+  it.each(harnesses)("reads plainly from %s", (_name, harness) => {
+    const read = stepsOf(harness, "zeke_read_thread", { thread: id }, pricing);
+    expect(read[0]).toMatchObject({ title: "Read a thread", kind: "tool", status: "running" });
+    expect(read.at(-1)).toMatchObject({
+      title: "Read Pricing ideas",
+      kind: "tool",
+      detail: null,
+      status: "completed",
+    });
+
+    const search = stepsOf(
+      harness,
+      "zeke_search_threads",
+      { query: "walnut\ndesks" },
+      { ok: true, data: { threads: [] } },
+    );
+    expect(search.at(-1)?.title).toBe("Searched threads for “walnut”");
+
+    const inProject = stepsOf(
+      harness,
+      "zeke_list_threads",
+      { project: "p" },
+      { ok: true, data: { project: { id: "p", name: "Shop" }, threads: [] } },
+    );
+    expect(inProject.at(-1)?.title).toBe("Listed threads in Shop");
+    for (const step of [...read, ...search, ...inProject]) {
+      expect(`${step.title} ${step.detail ?? ""}`).not.toMatch(/zeke_|studio_documents|0b9f1c1e/);
+    }
+
+    const missing = stepsOf(
+      harness,
+      "zeke_read_thread",
+      { thread: id },
+      { ok: false, error: "not_found", message: "No thread" },
+    );
+    expect(missing.at(-1)).toMatchObject({ title: "Read a thread", status: "failed" });
+  });
+
+  it("says what is searched for from the start, where the harness shows it", () => {
+    const answer: ZekeToolResponse = { ok: true, data: { threads: [] } };
+    for (const harness of [claude, openCode, pi]) {
+      const [started] = stepsOf(harness, "zeke_search_threads", { query: "walnut" }, answer);
+      expect(started).toMatchObject({ title: "Searched threads for “walnut”", status: "running" });
+    }
+  });
+
+  it("names the right thread when several are read at once", () => {
+    const activities = makeZekeToolActivities();
+    activities.describe(readStep("a", "running"), readCall("one"));
+    activities.describe(readStep("b", "running"), readCall("two"));
+    for (const [thread, title] of [
+      ["two", "Second"],
+      ["one", "First"],
+    ] as const) {
+      const data = { thread: { id: thread, title } };
+      activities.answered("zeke_read_thread", { thread }, { ok: true, data });
+    }
+    expect(activities.describe(readStep("a", "completed")).title).toBe("Read First");
+    expect(activities.describe(readStep("b", "completed")).title).toBe("Read Second");
+    expect(activities.describe(readStep("b", "completed")).title).toBe("Read Second");
+  });
+
+  it("never puts our words on any other step", () => {
+    const { describe: titled } = makeZekeToolActivities();
+    for (const [title, input] of [
+      ["mcp__other__zeke_read_thread", { thread: id }],
+      ["mcp(other/zeke_read_thread)", {}],
+      ["MCP Tool zeke_read_thread", { ServerName: "other", ToolName: "zeke_read_thread" }],
+      ["echo zeke_read_thread", { command: "echo zeke_read_thread" }],
+      ["zeke_made_up", {}],
+      ["mcp__studio_documents__studio_document_read", {}],
+    ] as const) {
+      const item: StudioActivityItem = {
+        id: title,
+        kind: "command",
+        title,
+        detail: "kept",
+        status: "completed",
+        startedAt: "2026-01-01T00:00:00.000Z",
+        finishedAt: null,
+      };
+      expect(titled(item, { name: title, input })).toBe(item);
+      expect(codexToolCallOf({ type: "mcpToolCall", server: "other", tool: title })).toBe(
+        undefined,
+      );
+    }
+  });
+
+  it("gets the name Zeke answered with on its way through the runner", async () => {
+    const { outbound, sendMain, runtime } = makeDirectRuntimeHarness({
+      adapters: [
+        {
+          ...makeFakeAdapter({ provider: "claude-code" }),
+          startRun: async (input) => {
+            input.emitter.emitStarted();
+            const args = { thread: id };
+            const step = claude(input.emitter, "zeke_read_thread", args);
+            step.start();
+            const done = input.zekeTools!.execute("zeke_read_thread", args).then(() => {
+              step.end();
+              input.emitter.emitTerminal({ status: "completed" });
+            });
+            return { cancel: async () => {}, done };
+          },
+        },
+      ],
+      onOutbound: ({ payload }, send) => {
+        if (payload["_tag"] === "zeke_tool_request") {
+          const { requestId, runId } = payload;
+          send({ _tag: "zeke_tool_response", requestId, runId, response: pricing }, 3);
+        }
+      },
+    });
+    try {
+      const limits = {
+        maxInFlightBytesPerRun: 65_536,
+        maxInFlightBytesGlobal: 131_072,
+        controlReserveBytes: 4_096,
+      };
+      sendMain({ _tag: "Initialize", limits }, 1);
+      sendMain(makeStartRunCommand("run", "chat", makeTempDir()), 2);
+      await waitFor(() => outbound.some(({ payload }) => payload["_tag"] === "RunTerminal"));
+      const titles = outbound.flatMap(({ payload }) =>
+        payload["_tag"] === "ActivityEvent" ? [payload.item.title] : [],
+      );
+      expect(titles).toEqual(["Read a thread", "Read Pricing ideas"]);
+    } finally {
+      await runtime.stop();
+    }
+  });
+});

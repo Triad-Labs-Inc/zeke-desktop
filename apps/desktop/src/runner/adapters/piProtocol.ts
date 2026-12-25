@@ -826,15 +826,18 @@ export const handlePiRpcStreamEvent = (
         ? "failed"
         : "completed";
     state.trackedTools.set(id, { kind, title, detail, startedAt });
-    emitter.emitActivity({
-      id,
-      kind,
-      title,
-      detail,
-      status,
-      startedAt,
-      finishedAt: isEnd ? new Date().toISOString() : null,
-    });
+    emitter.emitActivity(
+      {
+        id,
+        kind,
+        title,
+        detail,
+        status,
+        startedAt,
+        finishedAt: isEnd ? new Date().toISOString() : null,
+      },
+      { name: toolName, input: event.args },
+    );
     return { turnEnded: false };
   }
 
