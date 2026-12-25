@@ -15,7 +15,7 @@ import { isDamagedSqliteError } from "./studioThreadSearchCheck.ts";
  * was deleted go from the file itself too, see `cleanUp`.
  */
 
-const layoutVersion = 2;
+const layoutVersion = 3;
 
 /** How far the index got, saved in the same transaction as what it took in. */
 export interface ThreadSearchProgress {
@@ -38,6 +38,8 @@ export interface ThreadSearchText {
   readonly messageId: string | null;
   /** `null` when there is nothing to find any more. */
   readonly text: string | null;
+  /** Whether `text` is only the beginning of what was written. */
+  readonly isCut: boolean;
 }
 
 export interface ThreadSearchMatch {
@@ -56,9 +58,11 @@ const createSql = `
   CREATE TABLE entries (
     entry_id INTEGER PRIMARY KEY,
     chat_id TEXT NOT NULL,
-    message_id TEXT NOT NULL
+    message_id TEXT NOT NULL,
+    is_cut INTEGER NOT NULL
   ) STRICT;
   CREATE UNIQUE INDEX entries_source_idx ON entries (chat_id, message_id);
+  CREATE INDEX entries_cut_idx ON entries (chat_id) WHERE is_cut = 1;
   CREATE VIRTUAL TABLE words USING fts5(
     title,
     body,
@@ -104,6 +108,7 @@ interface OpenIndex {
   readonly db: DatabaseSync;
   readonly rank: StatementSync;
   readonly rankInChats: StatementSync;
+  readonly findCut: StatementSync;
   readonly readProgress: StatementSync;
   readonly saveProgress: StatementSync;
   readonly findEntry: StatementSync;
@@ -124,6 +129,11 @@ const prepareStatements = (db: DatabaseSync): OpenIndex => ({
   db,
   rank: db.prepare(rankSql(false)),
   rankInChats: db.prepare(rankSql(true)),
+  findCut: db.prepare(
+    `SELECT 1 FROM entries
+      WHERE is_cut = 1 AND (?1 IS NULL OR chat_id IN (SELECT value FROM json_each(?1)))
+      LIMIT 1`,
+  ),
   readProgress: db.prepare(
     "SELECT *, EXISTS (SELECT 1 FROM to_backfill) AS is_backfilling FROM progress",
   ),
@@ -138,12 +148,12 @@ const prepareStatements = (db: DatabaseSync): OpenIndex => ({
   saveCleaned: db.prepare("UPDATE progress SET cleaned_removals = ?"),
   findEntry: db.prepare("SELECT entry_id FROM entries WHERE chat_id = ? AND message_id = ?"),
   addEntry: db.prepare(
-    "INSERT INTO entries (chat_id, message_id) VALUES (?, ?) RETURNING entry_id",
+    "INSERT INTO entries (chat_id, message_id, is_cut) VALUES (?, ?, ?) RETURNING entry_id",
   ),
   // Counting down, as these are given newest first and the highest IDs are ranked first.
   addOlderEntry: db.prepare(
-    `INSERT INTO entries (entry_id, chat_id, message_id)
-     SELECT COALESCE(min(entry_id), 0) - 1, ?, ? FROM entries RETURNING entry_id`,
+    `INSERT INTO entries (entry_id, chat_id, message_id, is_cut)
+     SELECT COALESCE(min(entry_id), 0) - 1, ?, ?, ? FROM entries RETURNING entry_id`,
   ),
   removeEntries: db.prepare(
     "DELETE FROM entries WHERE chat_id = ?1 AND (?2 IS NULL OR message_id = ?2) RETURNING entry_id",
@@ -349,12 +359,13 @@ export const makeThreadSearchIndex = (args: {
       withIndex((index) =>
         inStudioTransaction(index.db, () => {
           let removals = 0;
-          for (const { chatId, messageId, text } of texts) {
+          for (const { chatId, messageId, text, isCut } of texts) {
             // A thread that is gone takes everything said in it along.
             const removed = remove(index, chatId, messageId ?? (text === null ? null : titleKey));
             removals += removed;
             if (text !== null) {
-              addWords(index, index.addEntry.get(chatId, messageId ?? titleKey), messageId, text);
+              const entry = index.addEntry.get(chatId, messageId ?? titleKey, isCut ? 1 : 0);
+              addWords(index, entry, messageId, text);
             } else if (removed > 0) {
               hasDeletions = true;
             }
@@ -381,10 +392,11 @@ export const makeThreadSearchIndex = (args: {
     ): void => {
       withIndex((index) =>
         inStudioTransaction(index.db, () => {
-          for (const { chatId, messageId, text } of texts) {
+          for (const { chatId, messageId, text, isCut } of texts) {
             const key = messageId ?? titleKey;
             if (text === null || index.findEntry.get(chatId, key) !== undefined) continue;
-            addWords(index, index.addOlderEntry.get(chatId, key), messageId, text);
+            const entry = index.addOlderEntry.get(chatId, key, isCut ? 1 : 0);
+            addWords(index, entry, messageId, text);
           }
           for (const chatId of reached.done) index.endBackfill.run(chatId);
           if (reached.partly !== null) {
@@ -432,20 +444,27 @@ export const makeThreadSearchIndex = (args: {
         readonly offset: number;
         readonly chatIds?: ReadonlyArray<string>;
       },
-    ): { readonly matches: ReadonlyArray<ThreadSearchMatch>; readonly isCapped: boolean } =>
+    ): {
+      readonly matches: ReadonlyArray<ThreadSearchMatch>;
+      readonly isCapped: boolean;
+      /** Whether only the beginning of some text is in, be it a match or not. */
+      readonly hasCut: boolean;
+    } =>
       withIndex((index) => {
         const { limit, offset, chatIds } = options;
+        const inChats = chatIds === undefined ? null : JSON.stringify(chatIds);
         const rows =
-          chatIds === undefined
+          inChats === null
             ? index.rank.all(match, limit, offset)
-            : index.rankInChats.all(match, limit, offset, JSON.stringify(chatIds));
+            : index.rankInChats.all(match, limit, offset, inChats);
         return {
           matches: rows.map((row) => ({
             chatId: String(row.chat_id),
             messageId: row.message_id === titleKey ? null : String(row.message_id),
           })),
           isCapped: Number(rows[0]?.ranked ?? 0) > maxRankedMatches,
+          hasCut: index.findCut.get(inChats) !== undefined,
         };
-      }) ?? { matches: [], isCapped: true },
+      }) ?? { matches: [], isCapped: true, hasCut: false },
   };
 };

@@ -76,6 +76,21 @@ const turn = (store: StudioStoreService, chatId: string, prompt: string, answer:
     return run.runId;
   });
 
+/** How many threads a search finds, and whether it says a message was searched in part. */
+const cut = (store: StudioStoreService, query: string, projectId?: string) =>
+  takeInAll(store).pipe(
+    Effect.andThen(
+      store.searchThreads(scopeA, query, {
+        limit: 5,
+        ...(projectId === undefined ? {} : { projectId }),
+      }),
+    ),
+    Effect.map(({ hits, isIncomplete, hasCutMessages }) => {
+      assert.isFalse(isIncomplete);
+      return [hits.length, hasCutMessages];
+    }),
+  );
+
 const searchFile = (root: string, scope: StudioScope = scopeA): string =>
   studioSearchFilePath(studioDbPath(root, scope));
 
@@ -229,6 +244,42 @@ describe("the search index of threads", () => {
       }),
     ),
   );
+
+  it.effect("says so wherever a message longer than that was searched in part", () => {
+    const root = makeTempRoot();
+    return Effect.gen(function* () {
+      yield* withStudioStore(root, (store) =>
+        Effect.gen(function* () {
+          for (const projectId of ["long", "short"]) {
+            yield* store.createProject(scopeA, { projectId, name: projectId });
+            yield* store.createChat(scopeA, { chatId: projectId, projectId });
+          }
+          const exact = "x".repeat(threadSearchTextLimit);
+          yield* store.appendUserMessage(scopeA, { chatId: "short", content: exact });
+          assert.deepStrictEqual(yield* cut(store, "beyond"), [0, false]);
+          assert.deepStrictEqual(yield* cut(store, "価格"), [0, false]);
+          yield* store.appendUserMessage(scopeA, {
+            chatId: "long",
+            content: `${exact} beyond 価格`,
+          });
+          for (const query of ["beyond", "価格"]) {
+            assert.deepStrictEqual(yield* cut(store, query), [0, true]);
+            assert.deepStrictEqual(yield* cut(store, query, "long"), [0, true]);
+            assert.deepStrictEqual(yield* cut(store, query, "short"), [0, false]);
+          }
+        }),
+      );
+      // The same once the index is made anew, from messages older than it.
+      rmSync(searchFile(root));
+      yield* withStudioStore(root, (store) =>
+        Effect.gen(function* () {
+          assert.deepStrictEqual(yield* cut(store, "beyond"), [0, true]);
+          yield* store.deleteChat(scopeA, "long");
+          assert.deepStrictEqual(yield* cut(store, "beyond"), [0, false]);
+        }),
+      );
+    });
+  });
 
   it.effect("ranks titles first, answers each thread once, and pages without repeats", () =>
     withStudioStore(makeTempRoot(), (store) =>
@@ -839,6 +890,7 @@ describe("a word in nearly every message", () => {
         chatId: id < 5 ? "small" : `busy-${id % 50}`,
         messageId: `m-${id}`,
         text: "common",
+        isCut: false,
       }));
       index.update(texts, 1);
       const options = { limit: 5, offset: 0 };

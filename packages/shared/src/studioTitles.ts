@@ -311,9 +311,8 @@ export const resolveStudioTitleModel = (
 };
 
 /**
- * The model that titles one chat, only ever from the provider that ran it:
- * a chat's words never go to a provider its owner did not pick for it. `null`
- * keeps the title the first message made.
+ * The model that titles one chat, only ever from the provider that ran it, so
+ * Zeke itself never sends a chat's words to another. `null` keeps the title the first message made.
  */
 export const resolveStudioChatTitleModel = (
   setting: StudioTitleModelSetting,

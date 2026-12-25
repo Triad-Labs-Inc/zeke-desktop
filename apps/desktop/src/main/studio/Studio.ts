@@ -829,6 +829,7 @@ const makeStudio = Effect.gen(function* () {
           Effect.flatMap(chatGit.prStatus),
           Effect.map((status) =>
             !status.ok ||
+            status.data.unavailableReason === "no_git" ||
             status.data.unavailableReason === "no_gh" ||
             status.data.unavailableReason === "not_authenticated"
               ? undefined

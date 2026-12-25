@@ -1741,6 +1741,8 @@ describe("a pull request an agent reads about", () => {
                 answers.push(JSON.stringify(await read()));
                 gh.signOut();
                 answers.push(JSON.stringify(await read()));
+                rmSync(input.workDir, { recursive: true, force: true });
+                answers.push(JSON.stringify(await read()));
                 input.emitter.emitTerminal({ status: "completed" });
               };
               return { cancel: async () => {}, done: work() };
@@ -1772,11 +1774,12 @@ describe("a pull request an agent reads about", () => {
           prompt: "Fix the scroll jump",
           target: makeBaseTarget(),
         });
-        yield* Effect.promise(() => waitFor(() => answers.length === 2));
+        yield* Effect.promise(() => waitFor(() => answers.length === 3));
       }).pipe(Effect.provide(harness.layer));
       assert.include(answers[0], '"url":"https://github.com/example/repo/pull/7"');
       assert.notInclude(answers[0], repo);
       assert.include(answers[1], "could not ask GitHub");
+      assert.include(answers[2], "could not ask GitHub");
     }),
   );
 });

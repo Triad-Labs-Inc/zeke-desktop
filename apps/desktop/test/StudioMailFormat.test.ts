@@ -36,6 +36,16 @@ const promptOf = (message: StudioThreadMessage, request: string | null = null): 
 
 const countOf = (text: string, part: string): number => text.split(part).length - 1;
 
+/** The prompt of a run told again of so many small messages that `leftOut` do not fit. */
+const promptLeavingOut = (leftOut: number): string =>
+  formatMailPrompt({
+    items: [],
+    givenBefore: Array.from({ length: studioMailLimit.maxCount + leftOut }, (_, index) => ({
+      message: mail({ id: `old-${index}.` }),
+    })),
+    request: null,
+  });
+
 describe("what an agent is told about messages from other threads", () => {
   it.each([
     [
@@ -123,6 +133,13 @@ describe("what an agent is told about messages from other threads", () => {
     );
     expect(prompt.indexOf("old-3 zzz")).toBeLessThan(prompt.indexOf("Fresh"));
     expect(prompt.length).toBeLessThan(studioMailLimit.maxChars + 2_000);
+  });
+
+  it("names the newest of many it left out, and says that they are not all", () => {
+    expect(promptLeavingOut(20)).toContain("Their IDs, newest last: old-0.,");
+    const many = promptLeavingOut(21);
+    expect(many).toContain("[21 older ones are not shown.");
+    expect(many).toContain("The newest 20 of their IDs, newest last: old-1.,");
   });
 
   it("cuts a very long message and says how to read all of it", () => {

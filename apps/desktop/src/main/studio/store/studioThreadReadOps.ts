@@ -9,7 +9,6 @@ import { Schema } from "effect";
 import type { DatabaseSync } from "node:sqlite";
 import {
   clampSqlLimit,
-  decodeThreadMessageRow,
   readNullableTextColumn,
   readTextColumn,
   type SqlRow,
@@ -229,8 +228,9 @@ export const makeThreadReadOps = (args: {
       WHERE id = ?1 AND (to_chat_id = ?2 OR from_chat_id = ?2) AND state <> 'cancelled'`,
   );
   const selectQuestionStmt = db.prepare(
-    `SELECT q.* FROM thread_messages q
-      WHERE q.from_chat_id = ? AND q.kind = 'question' AND ${isOpenQuestionSql("q")}
+    `SELECT q.id, substr(q.body, 1, ?2) AS part, length(q.body) AS total
+       FROM thread_messages q
+      WHERE q.from_chat_id = ?1 AND q.kind = 'question' AND ${isOpenQuestionSql("q")}
       ORDER BY q.created_at DESC, q.rowid DESC LIMIT 1`,
   );
   const selectApprovalStmt = db.prepare(
@@ -261,6 +261,11 @@ export const makeThreadReadOps = (args: {
       WHERE run_id = ? AND seq < ? AND kind = 'activity'
         AND json_extract(payload_json, '$.status') <> 'running'
       ORDER BY seq DESC LIMIT ?`,
+  );
+  const listStepIdsFromStmt = db.prepare(
+    `SELECT json_extract(payload_json, '$.id') AS step_id FROM run_events
+      WHERE run_id = ? AND seq >= ? AND kind = 'activity'
+        AND json_extract(payload_json, '$.status') <> 'running'`,
   );
 
   const decodeThread = (row: SqlRow): ThreadOverview => {
@@ -412,19 +417,26 @@ export const makeThreadReadOps = (args: {
      */
     getOpenQuestion: (
       chatId: string,
+      maxCharacters: number,
     ):
       | { readonly kind: "approval"; readonly approval: StudioApprovalKind }
-      | { readonly kind: "question"; readonly text: string }
+      | ({ readonly kind: "question"; readonly id: string } & TextPart)
       | undefined =>
       runOp("get_open_question", () => {
         const approval = selectApprovalStmt.get(chatId);
         if (approval !== undefined) {
           return { kind: "approval", approval: decodeApprovalKind(approval.kind) };
         }
-        const question = selectQuestionStmt.get(chatId);
+        const question = selectQuestionStmt.get(chatId, maxCharacters);
         return question === undefined
           ? undefined
-          : { kind: "question", text: decodeThreadMessageRow(dbPath, question).body };
+          : {
+              kind: "question",
+              id: text(question.id),
+              text: text(question.part),
+              offset: 0,
+              totalCharacters: count(question.total),
+            };
       }),
 
     /** The documents and files its agent made, the last changed first, and how many there are. */
@@ -470,12 +482,14 @@ export const makeThreadReadOps = (args: {
         );
         for (const turn of turns) {
           const position = count(turn.seq);
-          const before = options.before?.position === position ? options.before.seq : null;
-          for (const row of listStepsStmt.iterate(
-            text(turn.run_id),
-            before ?? Number.MAX_SAFE_INTEGER,
-            maxStepRows,
-          )) {
+          const runId = text(turn.run_id);
+          const before =
+            options.before?.position === position ? options.before.seq : Number.MAX_SAFE_INTEGER;
+          // A step's earlier saves can lie on this page while its end was on one before it.
+          for (const row of listStepIdsFromStmt.iterate(runId, before)) {
+            seen.add(`${position}:${nullableText(row.step_id) ?? ""}`);
+          }
+          for (const row of listStepsStmt.iterate(runId, before, maxStepRows)) {
             const stepId = `${position}:${nullableText(row.step_id) ?? count(row.seq)}`;
             if (seen.has(stepId)) continue;
             const previous = steps.at(-1);

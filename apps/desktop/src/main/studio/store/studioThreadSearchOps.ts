@@ -37,8 +37,10 @@ export interface ThreadSearchHit {
 
 export interface ThreadSearchResult {
   readonly hits: ReadonlyArray<ThreadSearchHit>;
-  /** Whether a match may be missing, because not everything was looked at. */
+  /** Whether a match may be missing, because not every message was looked at. */
   readonly isIncomplete: boolean;
+  /** Whether one may be missing past `threadSearchTextLimit`, in a message longer than that. */
+  readonly hasCutMessages: boolean;
 }
 
 /** How much of one message is searchable, in characters. */
@@ -93,6 +95,8 @@ export const makeThreadSearchOps = (args: {
 }) => {
   const { db, dbPath, runOp } = args;
 
+  const bodySql = `substr(content, 1, ${threadSearchTextLimit}) AS body,
+            length(content) > ${threadSearchTextLimit} AS is_cut`;
   const searchableSql = "finalized = 1 AND role IN ('user', 'assistant') AND content <> ''";
   const selectLastChangeStmt = db.prepare(
     "SELECT seq FROM sqlite_sequence WHERE name = 'thread_search_changes'",
@@ -110,12 +114,11 @@ export const makeThreadSearchOps = (args: {
   );
   const selectTitleStmt = db.prepare("SELECT title FROM chats WHERE chat_id = ?");
   const selectTextStmt = db.prepare(
-    `SELECT substr(content, 1, ${threadSearchTextLimit}) AS body FROM messages
+    `SELECT ${bodySql} FROM messages
       WHERE message_id = ? AND ${searchableSql}`,
   );
   const listMessagesBeforeStmt = db.prepare(
-    `SELECT seq, message_id, substr(content, 1, ${threadSearchTextLimit}) AS body,
-            ${searchableSql} AS searchable
+    `SELECT seq, message_id, ${bodySql}, ${searchableSql} AS searchable
        FROM messages
       WHERE chat_id = ? AND seq < ?
       ORDER BY seq DESC LIMIT ${maxBatchRows}`,
@@ -132,7 +135,7 @@ export const makeThreadSearchOps = (args: {
       ORDER BY updated_at DESC, chat_id DESC`,
   );
   const listNewestTextsStmt = db.prepare(
-    `SELECT message_id, substr(content, 1, ${threadSearchTextLimit}) AS body
+    `SELECT message_id, ${bodySql}
        FROM messages WHERE chat_id = ? AND ${searchableSql} ORDER BY seq DESC`,
   );
 
@@ -153,7 +156,12 @@ export const makeThreadSearchOps = (args: {
   const textNow = (chatId: string, messageId: string | null): ThreadSearchText => {
     const row = messageId === null ? selectTitleStmt.get(chatId) : selectTextStmt.get(messageId);
     const text = messageId === null ? row?.title : row?.body;
-    return { chatId, messageId, text: typeof text === "string" ? text : null };
+    return {
+      chatId,
+      messageId,
+      text: typeof text === "string" ? text : null,
+      isCut: row?.is_cut === 1,
+    };
   };
 
   const takeInChanges = (progress: ThreadSearchProgress): boolean => {
@@ -195,7 +203,12 @@ export const makeThreadSearchOps = (args: {
         rows += 1;
         if (row.searchable === 1) {
           const text = readTextColumn(dbPath, row.body);
-          texts.push({ chatId, messageId: readTextColumn(dbPath, row.message_id), text });
+          texts.push({
+            chatId,
+            messageId: readTextColumn(dbPath, row.message_id),
+            text,
+            isCut: row.is_cut === 1,
+          });
           characters += text.length;
         }
         if (isFull()) break;
@@ -241,20 +254,25 @@ export const makeThreadSearchOps = (args: {
     const inMessages: Array<{ readonly chatId: string; readonly messageId: string }> = [];
     let messages = 0;
     let characters = 0;
+    let hasCutMessages = false;
     const isSpent = () => messages >= maxScannedMessages || characters >= maxScannedCharacters;
     for (const { chatId, isTitled } of chats) {
       if (isTitled) continue;
       if (isSpent()) break;
+      let hasCutHere = false;
       for (const row of listNewestTextsStmt.iterate(chatId)) {
         const text = readTextColumn(dbPath, row.body);
         if (holdsAll(text)) {
           inMessages.push({ chatId, messageId: readTextColumn(dbPath, row.message_id) });
+          hasCutHere = false;
           break;
         }
+        hasCutHere ||= row.is_cut === 1;
         messages += 1;
         characters += text.length;
         if (isSpent()) break;
       }
+      hasCutMessages ||= hasCutHere;
     }
     const offset = options.offset ?? 0;
     return {
@@ -265,6 +283,7 @@ export const makeThreadSearchOps = (args: {
         .slice(offset, offset + options.limit)
         .map(({ chatId, messageId }) => hitOf(chatId, messageId, words)),
       isIncomplete: isSpent(),
+      hasCutMessages,
     };
   };
 
@@ -317,13 +336,13 @@ export const makeThreadSearchOps = (args: {
           const limit = clampSqlLimit(options.limit, 0, 100);
           const offset = clampSqlLimit(options.offset ?? 0, 0, maxRankedMatches);
           if (match === undefined || limit === 0) {
-            return { hits: [], isIncomplete: false };
+            return { hits: [], isIncomplete: false, hasCutMessages: false };
           }
           const words = wordsOf(query);
           if (isUnspaced(query)) {
             return scan(words, { ...options, limit, offset });
           }
-          const { matches, isCapped } = index.search(match, {
+          const { matches, isCapped, hasCut } = index.search(match, {
             limit,
             offset,
             ...(options.projectId === undefined
@@ -337,6 +356,7 @@ export const makeThreadSearchOps = (args: {
           return {
             hits: matches.map(({ chatId, messageId }) => hitOf(chatId, messageId, words)),
             isIncomplete: isCapped || isBehind(index.progress()),
+            hasCutMessages: hasCut,
           };
         }),
     },

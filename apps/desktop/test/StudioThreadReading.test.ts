@@ -878,6 +878,72 @@ describe("zeke_read_thread", () => {
     ),
   );
 
+  it.effect("lists a step saved again on one page only, as it ended", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* addThread(store, "one");
+        const runId = yield* addRun(store, "one", "running");
+        for (const [id, status] of [
+          ["a", "failed"],
+          ["b", "completed"],
+          ["c", "completed"],
+          ["a", "completed"],
+        ]) {
+          yield* store.appendRunEvent(scopeA, {
+            runId,
+            kind: "activity",
+            payload: { id, kind: "note", title: id, status },
+          });
+        }
+        const agent = agentIn(store);
+        const seen: Array<unknown> = [];
+        let cursor: unknown;
+        do {
+          const page = yield* agent.ok("zeke_read_thread", {
+            thread: "one",
+            view: "activity",
+            limit: 1,
+            ...(cursor === undefined ? {} : { cursor }),
+          });
+          seen.push(...rows(page, "steps").map(({ step, status }) => [step, status]));
+          cursor = at(page, "next");
+        } while (cursor !== null);
+        assert.deepStrictEqual(
+          seen,
+          ["a", "c", "b"].map((step) => [step, "completed"]),
+        );
+      }),
+    ),
+  );
+
+  it.effect("says when an open question goes on, and reads it whole", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* addThread(store, "one");
+        const runId = yield* addRun(store, "one", "running");
+        const body = `Which one? ${"x".repeat(5_000)} The end.`;
+        yield* store.addThreadMessage(scopeA, {
+          fromChatId: "one",
+          fromRunId: runId,
+          toChatId: null,
+          kind: "question",
+          body,
+        });
+        yield* store.finishRun(scopeA, { runId, status: "completed" });
+        const agent = agentIn(store);
+        const question = at(yield* agent.ok("zeke_read_thread", { thread: "one" }), "openQuestion");
+        const cutOff = String(at(question, "cutOff"));
+        assert.include(cutOff, "up to character 3,000 of 5,020");
+        const readOn = decodeRow(JSON.parse(cutOff.slice(cutOff.indexOf("{"))));
+        const rest = yield* agent.ok("zeke_read_thread", readOn);
+        assert.strictEqual(
+          `${String(at(question, "text"))}${String(at(rest, "message", "text"))}`,
+          body,
+        );
+      }),
+    ),
+  );
+
   it.effect("lists the steps an agent finished, newest first, across its turns", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {
@@ -1011,6 +1077,12 @@ describe("zeke_search_threads", () => {
         assert.isUndefined(at(asked, "incomplete"));
         const inProject = yield* agent.ok("zeke_search_threads", { query: "walnut", project: "p" });
         assert.deepStrictEqual(pick(rows(inProject, "threads"), "id"), ["one"]);
+        yield* addRun(store, "two", "completed", { prompt: `${"x".repeat(100_000)} walnut` });
+        const long = yield* agent.ok("zeke_search_threads", { query: "walnut" });
+        assert.strictEqual(
+          at(long, "incomplete"),
+          "Of a message only the first 100,000 characters are searched, and some are longer, so a match further in may be missing.",
+        );
         for (const args of [{ query: "?!" }, { query: "walnut", cursor: "-1" }, { query: "" }]) {
           assert.match(yield* agent.error("zeke_search_threads", args), /^invalid_payload/);
         }

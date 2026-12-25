@@ -248,8 +248,10 @@
   `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to
   those CLIs directly; Zeke never stores provider credentials or opens a CLI's own login files,
   and asks each CLI for its status through its vendor's interface. A harness inherits only its own
-  vendor's auth variables ([providerEnv.ts](../../apps/desktop/src/runner/providerEnv.ts)), and a
-  chat's words go only to the provider it runs on, titles included. Four permission tiers
+  vendor's auth variables ([providerEnv.ts](../../apps/desktop/src/runner/providerEnv.ts)). Zeke
+  itself sends a chat's words only to the provider the person runs it on, titles included. An agent
+  may still read the person's other Studio threads in that workspace, whatever provider either runs
+  on, and so give them to its own; that is on purpose. Four permission tiers
   (`supervised`, `allow_edits`, `auto`, `full_access`) clamp to what each harness can honestly
   enforce (`auto` requires an OS sandbox and is Codex-only) and never widen across cross-provider
   handoffs or resume fallbacks (`capPermissionMode`). Selecting `full_access` in the composer

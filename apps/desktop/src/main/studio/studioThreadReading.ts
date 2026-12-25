@@ -25,6 +25,7 @@ import type {
   ThreadOverview,
   ThreadStep,
 } from "./store/StudioStore.ts";
+import { threadSearchTextLimit } from "./store/studioThreadSearchOps.ts";
 
 /**
  * How agents find and read other Studio threads (`zeke_list_projects`,
@@ -429,7 +430,11 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
         if (!(yield* store.indexNextThreadMessages(scope))) break;
         yield* Effect.yieldNow;
       }
-      const { hits: found, isIncomplete } = yield* store.searchThreads(scope, args.query, {
+      const {
+        hits: found,
+        isIncomplete,
+        hasCutMessages,
+      } = yield* store.searchThreads(scope, args.query, {
         limit: limit + 1,
         offset,
         ...(project === undefined ? {} : { projectId: project.projectId }),
@@ -469,10 +474,20 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
       return answer({
         threads,
         next: found.length > limit ? String(offset + limit) : null,
-        ...(isIncomplete
+        ...(isIncomplete || hasCutMessages
           ? {
-              incomplete:
-                "Not everything was searched, so older matches may be missing. Try more telling words, or one project.",
+              incomplete: [
+                ...(isIncomplete
+                  ? [
+                      "Not everything was searched, so older matches may be missing. Try more telling words, or one project.",
+                    ]
+                  : []),
+                ...(hasCutMessages
+                  ? [
+                      `Of a message only the first ${formatNumber(threadSearchTextLimit)} characters are searched, and some are longer, so a match further in may be missing.`,
+                    ]
+                  : []),
+              ].join(" "),
             }
           : {}),
       });
@@ -494,7 +509,7 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
       const result = yield* store.getLatestAnswer(scope, chatId, limits.result);
       const question =
         status === "waiting_for_person" || status === "waiting_for_parent"
-          ? yield* store.getOpenQuestion(scope, chatId)
+          ? yield* store.getOpenQuestion(scope, chatId, limits.question)
           : undefined;
       const documents = yield* store.listThreadDocuments(scope, chatId, limits.documents);
       const pullRequest =
@@ -531,10 +546,9 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
                 from: "agent",
                 for: status === "waiting_for_parent" ? "parent_thread" : "person",
                 kind: question.kind,
-                text:
-                  question.kind === "approval"
-                    ? approvalWords[question.approval]
-                    : cleanAgentText(question.text).slice(0, limits.question).toWellFormed(),
+                ...(question.kind === "approval"
+                  ? { text: approvalWords[question.approval] }
+                  : textOf(question, { thread: chatId, message: question.id })),
               },
             }),
         ...(inside.length === 0

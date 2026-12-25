@@ -28,7 +28,9 @@ const readInFull = (messages: ReadonlyArray<StudioThreadMessage>): string => {
   const call = `zeke_read_thread ${JSON.stringify({ thread: newest.toChatId, message: newest.id })}`;
   return messages.length === 1
     ? ` Read all of it with ${call}.`
-    : ` Read one with ${call}. Their IDs, newest last: ${messages
+    : ` Read one with ${call}. ${
+        messages.length > maxIdsNamed ? `The newest ${maxIdsNamed} of their` : "Their"
+      } IDs, newest last: ${messages
         .slice(-maxIdsNamed)
         .map(({ id }) => id)
         .join(", ")}.`;
