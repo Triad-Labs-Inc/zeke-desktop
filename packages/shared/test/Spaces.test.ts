@@ -1,16 +1,31 @@
 import { Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { Doc, DocDetails } from "../src/Docs.ts";
+import {
+  ArrangeRequest,
+  Doc,
+  DocDetails,
+  DocFolder,
+  docFolderPositionPath,
+  docPositionPath,
+} from "../src/Docs.ts";
 import { SearchDocHit, workspaceSearchPath } from "../src/Search.ts";
 import {
+  CreateSpaceDocRequest,
   CreateSpaceRequest,
+  docSpaceFolderPath,
   docSpacePlacePath,
+  MoveDocToSpaceRequest,
   spaceDocsPath,
   spaceLeavePath,
   spaceMemberPath,
   spaceMembersPath,
   spaceFirstMembersMax,
+  spaceFolderPath,
+  spaceFolderPositionPath,
+  spaceFoldersPath,
   spacePath,
+  spacePositionPath,
+  SpaceSummary,
   workspaceSpacesPath,
 } from "../src/Spaces.ts";
 
@@ -137,6 +152,63 @@ describe("doc kinds and Spaces on the wire", () => {
     expect(spaceMemberPath("w", "s", "u")).toBe("/api/workspaces/w/spaces/s/members/u");
     expect(spaceLeavePath("w", "s")).toBe("/api/workspaces/w/spaces/s/leave");
     expect(docSpacePlacePath("w", "d")).toBe("/api/workspaces/w/docs/d/space");
+    expect(docSpaceFolderPath("w", "d")).toBe("/api/workspaces/w/docs/d/space-folder");
+    expect(docPositionPath("w", "d")).toBe("/api/workspaces/w/docs/d/position");
+    expect(docFolderPositionPath("w", "f/1")).toBe("/api/workspaces/w/doc-folders/f%2F1/position");
+    expect(spacePositionPath("w", "s")).toBe("/api/workspaces/w/spaces/s/position");
+    expect(spaceFoldersPath("w", "s")).toBe("/api/workspaces/w/spaces/s/folders");
+    expect(spaceFolderPath("w", "s", "f/1")).toBe("/api/workspaces/w/spaces/s/folders/f%2F1");
+    expect(spaceFolderPositionPath("w", "s", "f")).toBe(
+      "/api/workspaces/w/spaces/s/folders/f/position",
+    );
+  });
+
+  it("tell a server from before the order and Space folders by its missing keys", () => {
+    const folder = { _tag: "DocFolder", id: "f", name: "Ops", createdAt: at, updatedAt: at };
+    const space = {
+      _tag: "SpaceSummary",
+      id: "s",
+      name: "Specs",
+      description: null,
+      createdBy: "ada",
+      role: "edit",
+      canDelete: true,
+      memberCount: 1,
+      createdAt: at,
+      updatedAt: at,
+    };
+    const doc = Schema.decodeUnknownSync(Doc)(docBeforeKinds);
+    expect(doc).not.toHaveProperty("position");
+    expect(doc).not.toHaveProperty("spaceFolderId");
+    expect(Schema.decodeUnknownSync(DocFolder)(folder)).not.toHaveProperty("position");
+    const older = Schema.decodeUnknownSync(SpaceSummary)(space);
+    expect(older).not.toHaveProperty("position");
+    expect(older).not.toHaveProperty("folders");
+
+    // Never placed is not the same as an older server.
+    expect(Schema.decodeUnknownSync(DocFolder)({ ...folder, position: null }).position).toBeNull();
+    const newer = Schema.decodeUnknownSync(SpaceSummary)({
+      ...space,
+      position: "a0",
+      folders: [{ ...folder, _tag: "SpaceFolder", position: null }],
+    });
+    expect([newer.position, newer.folders?.[0]?.name]).toEqual(["a0", "Ops"]);
+  });
+
+  it("take bodies with or without a folder, and only a doc or a folder to go after", () => {
+    expect(Schema.decodeUnknownSync(MoveDocToSpaceRequest)({ spaceId: "s" })).toEqual({
+      spaceId: "s",
+    });
+    expect(
+      Schema.decodeUnknownSync(MoveDocToSpaceRequest)({ spaceId: "s", folderId: null }),
+    ).toEqual({ spaceId: "s", folderId: null });
+    expect(Schema.decodeUnknownSync(CreateSpaceDocRequest)({ title: "A" })).toEqual({ title: "A" });
+    const arrange = Schema.decodeUnknownOption(ArrangeRequest);
+    expect(Option.isSome(arrange({ after: null }))).toBe(true);
+    expect(Option.isSome(arrange({ after: { kind: "folder", id: "f" } }))).toBe(true);
+    for (const body of [{}, { after: "d" }, { after: { kind: "space", id: "s" } }]) {
+      expect(Option.isNone(arrange(body))).toBe(true);
+    }
   });
 });
 

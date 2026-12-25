@@ -22,6 +22,7 @@
     "./desktopSlackLinks": "./src/desktopSlackLinks.ts",
     "./docImageRules": "./src/docImageRules.ts",
     "./docLinkPreviewRules": "./src/docLinkPreviewRules.ts",
+    "./docOrder": "./src/docOrder.ts",
     "./docPermalinks": "./src/docPermalinks.ts",
     "./docPresence": "./src/docPresence.ts",
     "./docRules": "./src/docRules.ts",
