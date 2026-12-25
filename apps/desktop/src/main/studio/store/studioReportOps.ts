@@ -180,6 +180,15 @@ export const makeReportOps = (args: {
   const moveHeldBackStmt = db.prepare(
     `UPDATE thread_messages SET from_run_id = ?2 WHERE from_run_id = ?1 AND ${isHeldBackSql}`,
   );
+  const listHeldBackStopsStmt = db.prepare(
+    `SELECT id FROM thread_messages
+      WHERE from_chat_id = ?1 AND to_chat_id <> ?2 AND ${isHeldBackSql}`,
+  );
+  const takeAlongStmt = db.prepare(
+    `UPDATE thread_messages
+        SET to_chat_id = ?2, payload_json = json_patch(payload_json, '{"stoppedAlong":false}')
+      WHERE id = ?1`,
+  );
   const forgetOldStopsStmt = db.prepare(
     `UPDATE thread_messages SET payload_json = json_patch(payload_json, '{"stoppedAlong":false}')
       WHERE from_chat_id = ? AND from_run_id IS NOT ? AND ${isHeldBackSql}`,
@@ -363,6 +372,17 @@ export const makeReportOps = (args: {
         // With its runs gone, nothing shows any more that it went on after a Stop.
         forgetOldStopsStmt.run(chatId, isTold ? thread.lastRunId : null);
         return isTold ? null : reportInTx(thread, thread.parentId, "deleted", undefined);
+      },
+
+      /**
+       * After a thread went under another one: that it was stopped is that one's to know now, which
+       * was not stopped along with it. One moved out has nobody above it, so the thread it was
+       * stopped with still hears of it.
+       */
+      takeHeldBackAlongInTx: (chatId: string, parentChatId: string): void => {
+        for (const { id } of listHeldBackStopsStmt.all(chatId, parentChatId)) {
+          takeAlongStmt.run(id ?? null, parentChatId);
+        }
       },
 
       /** Whether a run's end is already not to be told to the thread above. */

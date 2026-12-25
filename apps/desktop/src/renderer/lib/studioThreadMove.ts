@@ -38,7 +38,15 @@ export const studioThreadMoveOf = (
       };
 };
 
+const doublePressMillis = 500;
+let moved: { readonly chatId: string; readonly at: number } | null = null;
+
+/** Whether a press on a thread's Stop is the second of two on the Move whose place it took. */
+export const isRightAfterStudioMove = (chatId: string): boolean =>
+  moved?.chatId === chatId && Date.now() - moved.at < doublePressMillis;
+
 export const moveStudioThread = async (chatId: string, to: string | null): Promise<void> => {
+  moved = { chatId, at: Date.now() };
   await studioStore.getState().actions.moveThread(chatId, to);
   // So that it is seen where it went, unless the person folded that themselves.
   const mainId = studioThreadForestOf(studioStore.getState()).places.get(chatId)?.mainId;

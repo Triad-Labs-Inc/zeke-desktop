@@ -549,9 +549,14 @@ it.effect.each(seeds)(
             complain("It may and may not go on");
           }
 
-          const providers = (yield* store.listChatAncestors(scopeA, chatId)).map(
-            ({ lastTarget }) => lastTarget?.provider,
-          );
+          const threadsAbove = yield* store.listChatAncestors(scopeA, chatId);
+          const providers = threadsAbove.map(({ lastTarget }) => lastTarget?.provider);
+          // On its own, or moved out, it still has its task from the agent that started it.
+          const top = threadsAbove.at(-1) ?? chat;
+          if (top !== undefined && top.spawnedByRunId !== null) {
+            const startedBy = yield* store.getRun(scopeA, top.spawnedByRunId);
+            if (startedBy !== undefined) providers.push(startedBy.target.provider);
+          }
           const mustGoWithout =
             chat?.createdBy === "agent" &&
             target.options.permissionMode !== "full_access" &&
@@ -848,6 +853,8 @@ it.effect.each(seeds)(
           app.move(scopeA, chatId, parentChatId).pipe(
             Effect.map((answer) => {
               if (!answer.ok || !answer.data.moved) return;
+              // Whom it reports to now is not who was told to wait for it.
+              waits.splice(0, Infinity, ...waits.filter(({ on }) => on !== chatId));
               if (parentChatId === null) seen.movedOut += 1;
               else seen.movedUnder += 1;
             }),
@@ -1153,8 +1160,13 @@ it.effect.each(seeds)(
             assert.isAbove(stopped, sent, "An earlier Stop took a message");
           }
           const reported = new Set<string>();
-          for (const { chatId } of yield* all) {
+          for (const { chatId, parentChatId } of yield* all) {
             for (const message of yield* store.listThreadMessages(scopeA, chatId)) {
+              const { kind, state: now, fromChatId, toChatId } = message;
+              if (kind === "report" && now === "cancelled" && fromChatId === chatId) {
+                const isAlong = parentChatId === null || toChatId === parentChatId;
+                assert.isTrue(isAlong, `${chatId} left word of its Stop behind`);
+              }
               if (message.kind !== "report" || message.toChatId !== chatId) continue;
               if (message.fromRunId === null) continue;
               // Again only to one that was told to wait since, or gave it more: once for each time.
@@ -1306,7 +1318,10 @@ it.effect.each(seeds)(
               if ((yield* store.listOpenQuestionsForPerson(scopeA)).length > 0) continue;
               if ((yield* store.listPausedTalks(scopeA)).length > 0) continue;
               const open = yield* Effect.forEach(made, openInside);
-              if (open.every((count) => count === 0)) break;
+              if (open.some((count) => count > 0)) continue;
+              // A main thread is inside none, and may itself wait to hear whether to go on.
+              const paused = yield* store.listPausedTalks(scopeA);
+              if (paused.length === 0) break;
             }
             yield* check;
             const live = new Set((yield* all).map(({ chatId }) => chatId));

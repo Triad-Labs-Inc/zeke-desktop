@@ -546,6 +546,11 @@ describe("an agent that hands work to another provider", () => {
   );
 });
 
+const move = (chatId: string, parentChatId: string | null) =>
+  Effect.gen(function* () {
+    assert.isTrue((yield* (yield* Studio).moveThread({ chatId, parentChatId })).ok);
+  });
+
 describe("a thread whose parent is put on another provider later", () => {
   it.live("runs without its own setup from then on, and so do those inside it", () => {
     const agent = makeAgent();
@@ -578,6 +583,41 @@ describe("a thread whose parent is put on another provider later", () => {
         yield* again(parent, targetOf("pi"));
         yield* again(child, targetOf("pi"));
         assert.isFalse(goesWithout(child));
+      }),
+    );
+  });
+
+  it.live("goes by where the person moved it, and out there by who gave it its task", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const goesWithout = (chatId: string, target: RunTarget) =>
+          Effect.gen(function* () {
+            agent.finish(chatId);
+            yield* waitForEffect(() =>
+              lastRunOf(chatId).pipe(Effect.map((run) => run?.status === "completed")),
+            );
+            yield* say(agent, chatId, target);
+            return agent.inputOf(chatId)!.withoutOwnSetup;
+          });
+        const parent = yield* makeParent(agent, { target: targetOf("pi") });
+        const other = yield* makeParent(agent, { target: targetOf("claude-code") });
+        const { threadId: child } = yield* start(agent, parent);
+        yield* waitForWork(agent, child);
+        assert.isFalse(yield* goesWithout(child, targetOf("pi")));
+
+        yield* move(child, other);
+        assert.isTrue(yield* goesWithout(child, targetOf("pi")));
+        yield* move(child, null);
+        assert.isFalse(yield* goesWithout(child, targetOf("pi")));
+        assert.isTrue(yield* goesWithout(child, targetOf("claude-code")));
+        // Nor is it got round by handing the work on.
+        const { threadId: inner } = yield* start(agent, child, { title: "Inner" });
+        yield* waitForWork(agent, inner);
+        assert.isTrue(yield* goesWithout(inner, targetOf("claude-code")));
+        yield* move(child, parent);
+        assert.isTrue(yield* goesWithout(child, targetOf("claude-code")));
+        assert.isFalse(yield* goesWithout(child, targetOf("pi")));
       }),
     );
   });

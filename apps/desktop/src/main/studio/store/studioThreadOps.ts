@@ -180,6 +180,7 @@ export const makeThreadOps = (args: {
   readonly separateStartStateInTx: ThreadTalkRules["separateStartStateInTx"];
   readonly noteSeparateStartInTx: ThreadTalkRules["noteSeparateStartInTx"];
   readonly saveDueReportsInTx: (scope: DueReportsScope) => ReadonlyArray<StudioThreadMessage>;
+  readonly takeHeldBackAlongInTx: (chatId: string, parentChatId: string) => void;
   readonly inheritPrivateFilesInTx: (
     toChatId: string,
     fromChatId: string,
@@ -422,6 +423,9 @@ export const makeThreadOps = (args: {
             const keepTreeCount = args.keepTreeCountInTx(chatId);
             const placed = placeInTx(chatId, place);
             keepTreeCount();
+            if (place.parentChatId !== null) {
+              args.takeHeldBackAlongInTx(chatId, place.parentChatId);
+            }
             const trees = [...new Set([studioChatRootId(chat), studioChatRootId(placed.chat)])];
             const reports = trees.flatMap((treeOf) => args.saveDueReportsInTx({ treeOf }));
             return { ...placed, questionsForPerson, reports };

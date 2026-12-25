@@ -771,3 +771,39 @@ describe("live changes", () => {
     expect(ticking).toEqual(["Code review", "Access check", "Audience"]);
   });
 });
+
+const menu = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(screen.getByRole("button", { name: "Actions for this thread" }));
+  return (await screen.findAllByRole("menuitem")).map((each) => each.textContent);
+};
+
+describe("the page header's menu", () => {
+  it("moves a thread too deep for the sidebar out, and back under the one that started it", async () => {
+    const { zeke, user } = await mount();
+    const moved = () =>
+      zeke.studioCalls.filter(({ name }) => name === "moveStudioThread").map(({ args }) => args[0]);
+    await go("Launch plan");
+    expect(await menu(user)).toEqual(["Copy ID"]);
+    await user.keyboard("{Escape}");
+
+    await go("Code review");
+    expect(await menu(user)).toEqual([
+      "Copy ID",
+      "Make it a separate threadIt no longer reports back.",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: "Make it a separate thread" }));
+    expect(moved()).toMatchObject([{ chatId: "Code review", parentChatId: null }]);
+
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    change("Code review", {
+      startedInChatId: "Landing page",
+      chat: { parentChatId: null, rootChatId: null },
+    });
+    expect(await menu(user)).toEqual([
+      "Copy ID",
+      "Move under Landing pageIt reports back there when it’s done.",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: "Move under Landing page" }));
+    expect(moved().at(-1)).toMatchObject({ chatId: "Code review", parentChatId: "Landing page" });
+  });
+});

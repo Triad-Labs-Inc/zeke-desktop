@@ -1517,6 +1517,38 @@ describe("stopping a thread with everything inside it", () => {
     ),
   );
 
+  it.effect("goes along with a thread that is moved under another, which doesn't wait for it", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* store.createChat(scopeA, { chatId: "other", title: "Other" });
+        for (const chatId of ["a", "a1"]) yield* start(store, chatId, `run-${chatId}`);
+        yield* stop(store, "a", "person");
+        for (const chatId of ["a", "a1"]) yield* end(store, `run-${chatId}`, "cancelled");
+        const stoppedUnder = (chatId: string, runId: string) =>
+          Effect.gen(function* () {
+            yield* startTestRun(store, scopeA, chatId, `req-${runId}`, "And now?", { runId });
+            const threads = yield* store.listHeldBackThreads(scopeA, runId);
+            return threads.map((thread) => [thread.chatId, thread.by, thread.isNews]);
+          });
+
+        // Out, it still is what was stopped along with `a`, which has yet to hear of that.
+        assert.deepStrictEqual((yield* store.reparentChat(scopeA, "a1", null)).reports, []);
+        assert.deepStrictEqual(yield* stoppedUnder("a", "a-next"), [["a1", "person", true]]);
+        const moved = yield* store.reparentChat(scopeA, "a1", "other");
+        assert.deepStrictEqual(moved.reports, []);
+        // Its Stop went along too: only the person's word there, or above it now, lets it start.
+        assert.isTrue(yield* store.isHeldByStop(scopeA, "a1"));
+        assert.deepStrictEqual(yield* stoppedUnder("other", "other-next"), [
+          ["a1", "person", false],
+        ]);
+        assert.isFalse(yield* store.isHeldByStop(scopeA, "a1"));
+        assert.deepStrictEqual(yield* store.listHeldBackThreads(scopeA, "a-next"), []);
+        assert.strictEqual((yield* store.whoStopped(scopeA, "run-a1")).by, "person");
+      }),
+    ),
+  );
+
   it.effect("tells a thread its parent stopped what was stopped along with it, and no other", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {

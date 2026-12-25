@@ -16,7 +16,7 @@ import {
 } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { setStudioThreadFold } from "../../lib/studioThreadFolds.ts";
-import { moveStudioThread, studioThreadMoveOf } from "../../lib/studioThreadMove.ts";
+import { moveStudioThread } from "../../lib/studioThreadMove.ts";
 import {
   isStudioRunAtWork,
   studioThreadLine,
@@ -38,6 +38,7 @@ import { StudioCopyIdItem } from "./studio-copy-id.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
+import { StudioThreadMoveItem } from "./studio-thread-move-item.tsx";
 import { StudioNeedsYouMark, studioRowClass } from "./studio-sidebar-parts.tsx";
 
 /** What every row of the sidebar shares. Keep it the same object, or every row redraws. */
@@ -173,9 +174,6 @@ function StudioThreadMenuItems({
   const { chat } = node.summary;
   const currentProjectId = activeProjectIdOf(chat.projectId, projects);
   const insideCount = node.inside.total;
-  // The menu is open for a moment only, so it may look through the list.
-  const chats = useStudioStore((s) => s.chats);
-  const move = studioThreadMoveOf(node.summary, chats);
   const staysWhy =
     chat.parentChatId !== null
       ? studioThreadInsideStaysMessage
@@ -242,18 +240,7 @@ function StudioThreadMenuItems({
           </DropdownMenuSubContent>
         </DropdownMenuSub>
       )}
-      {move === null ? null : (
-        <DropdownMenuItem
-          label={move.label}
-          disabled={busyAction}
-          description={move.description}
-          onSelect={() => onMove(move.to)}
-        >
-          <span className="truncate" title={move.label}>
-            {move.label}
-          </span>
-        </DropdownMenuItem>
-      )}
+      <StudioThreadMoveItem summary={node.summary} onMove={onMove} />
       <DropdownMenuSeparator />
       <DropdownMenuItem variant="destructive" disabled={busyAction} onSelect={onDelete}>
         Delete

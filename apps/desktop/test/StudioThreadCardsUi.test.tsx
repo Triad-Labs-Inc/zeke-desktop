@@ -724,6 +724,13 @@ describe("the card of the threads a turn started", () => {
       "Landing pageOpus High · Own copy of example-siteWorking, 2 minStopOpen",
     );
     expect(document.activeElement).toBe(row("Landing page"));
+    // The second half of a double-click finds Stop where Move was.
+    const stop = within(row("Landing page")).getByRole("button", { name: /^Stop Landing page/ });
+    await user.click(stop);
+    expect(stoppedIn(zeke)).toEqual([]);
+    pause();
+    await user.click(stop);
+    expect(stoppedIn(zeke)).toEqual(["Landing page"]);
   });
 
   it("opens a thread with the Threads pane as it was: open or closed", async () => {

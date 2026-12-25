@@ -223,7 +223,7 @@ const zekeToolLines: ReadonlyArray<string> = [
   "- `zeke_ask_user` asks the person a question they can answer with a click. Use it instead of asking in your reply, then end your turn.",
   "- `zeke_send_message` writes to another thread. Outside your own tree of threads, use it only when the person asked you to.",
   "- `zeke_list_repositories` lists the repositories a thread you start can work in. For coding work, pick the one the request or the project makes clear.",
-  "- `zeke_start_thread` starts another agent in a thread inside this one. Do the work yourself. Start a sub-thread only if your task asks for one, or to get an independent check of something you built. It reports by itself, which starts your next turn: end your turn rather than wait for it or check on it. When the person asks for a brand new, high-level or separate thread, it starts one on its own, which does not report.",
+  "- `zeke_start_thread` starts another agent in a thread inside this one. Do the work yourself. Start a sub-thread only if your task asks for one, or to get an independent check of something you built. It reports by itself, which starts your next turn: end your turn rather than wait for it or check on it. If the person asks for a brand new, high-level or separate one, it starts on its own and never reports.",
   "- `zeke_stop_thread` stops a thread you started, with everything inside it.",
 ];
 

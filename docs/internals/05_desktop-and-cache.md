@@ -338,7 +338,8 @@
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
   agent or version is listed only once its real CLI held against them. A sub-thread on another harness
   than any thread above it, or in another repo, runs without that setup too (`withoutOwnSetup`), or that one could do
-  through it what it must ask for itself. Each run asks anew, since the person can switch either.
+  through it what it must ask for itself. Each run asks anew, since the person can switch or move any
+  of them. For a main thread, the agent that started it counts as above it.
   Both go without the person's own setup as well: a plugin or MCP server acts by merely starting,
   before anything is asked. Only sign-ins, models and providers stay, so an agent whose CLI has no
   switch for the rest is shown a config folder made for the run
