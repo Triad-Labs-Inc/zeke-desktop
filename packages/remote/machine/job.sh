@@ -21,12 +21,12 @@ speed_file=$state/zeke-remote-speed
 log=$state/zeke-remote.log
 
 # One job at a time in the one checkout. A job whose sender went away may
-# still be running, or still putting its code in place.
+# still be running, or still putting its code in place. The file stays after a
+# job, because parts of one can outlive its shell.
 exec 9>"$state/zeke-remote.lock"
 if [ -s "$session_file" ]; then pkill -KILL -s "$(cat "$session_file")"; fi
 flock -w 20 9 || fail "is still busy with another job"
 echo $$ >"$session_file"
-trap 'rm -f "$session_file"' EXIT
 find "$(dirname "$sent")" -mindepth 1 -maxdepth 1 -type d ! -name "$(basename "$sent")" -exec rm -rf {} +
 
 # Hosts are shared: 15 of the first 64 machines measured lost more than 30% of

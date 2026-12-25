@@ -6,11 +6,20 @@ import { at, numberAt } from "./unknown.ts";
 
 export type Answer = { readonly ok: boolean; readonly text: string };
 
-const environment = () => ({ ...process.env, BOAT_NO_UPDATE: "1" });
+/**
+ * In a process group of its own: Ctrl-C reaches the whole terminal group, and
+ * would end a call before it tells which machine it made. `Pool.stop` decides.
+ */
+const start = (boat: string, args: ReadonlyArray<string>) =>
+  spawn(boat, args, {
+    env: { ...process.env, BOAT_NO_UPDATE: "1" },
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
 
 const ask = (boat: string, args: ReadonlyArray<string>, seconds: number): Promise<Answer> =>
   new Promise((resolve) => {
-    const child = spawn(boat, args, { env: environment(), stdio: ["ignore", "pipe", "pipe"] });
+    const child = start(boat, args);
     let text = "";
     const add = (chunk: Buffer) => {
       text += chunk.toString();
@@ -123,11 +132,16 @@ export const makeBoat = (boat: string, label: string) => ({
     seconds: number,
     on: (type: "stdout" | "stderr", text: string) => void,
   ): Running => {
-    const child = spawn(
-      boat,
-      ["exec", id, "--timeout", String(seconds), "--stream", "--json", "--", ...command],
-      { env: environment(), stdio: ["ignore", "pipe", "pipe"] },
-    );
+    const child = start(boat, [
+      "exec",
+      id,
+      "--timeout",
+      String(seconds),
+      "--stream",
+      "--json",
+      "--",
+      ...command,
+    ]);
     const frames = readFrames((frame) => on(frame.type, frame.data));
     child.stdout.setEncoding("utf8").on("data", (text: string) => frames.push(text));
     child.stderr.setEncoding("utf8").on("data", (text: string) => on("stderr", text));

@@ -36,6 +36,10 @@ test("a new file that looks like a secret stops everything, committed or not", (
   git(root, "add", "-A");
   git(root, "commit", "-qm", "oops");
   expect(() => pack(root)).toThrow("signing.p12");
+  // Following a local branch, as a stacked branch can, does not make it public.
+  git(root, "checkout", "-q", "--track", "-b", "child", "main");
+  expect(() => pack(root)).toThrow("signing.p12");
+  git(root, "checkout", "-q", "main");
   // Once it is on GitHub, it is no secret any more.
   git(root, "update-ref", "refs/remotes/origin/work", "HEAD");
   git(root, "config", "branch.main.remote", "origin");

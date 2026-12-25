@@ -4,7 +4,7 @@ import path from "node:path";
 import { type Boat, type Limits, makeBoat } from "./boat.ts";
 import { runCheck } from "./check.ts";
 import { type Config, defaults, readConfig, remoteHome, writeConfig } from "./config.ts";
-import { runHere, runHereInTurn, stopHere } from "./here.ts";
+import { insideVariable, runHere, runHereInTurn, stopHere } from "./here.ts";
 import { checkLanes, type Job } from "./lanes.ts";
 import { CannotPack, type Pack, pack, Refused } from "./pack.ts";
 import { jobSeconds, Pool } from "./pool.ts";
@@ -174,6 +174,7 @@ export const main = async (
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
+  process.on("SIGHUP", onSignal);
 
   if (first === "on") {
     return turnOn(home, env, command[1]);
@@ -188,7 +189,7 @@ export const main = async (
     config = defaults;
   }
   const isSetting = command.length === 1 && (first === "off" || first === "status");
-  if (!config.on && !isSetting) {
+  if ((!config.on || env[insideVariable] === "1") && !isSetting) {
     return runHere(here, root);
   }
 

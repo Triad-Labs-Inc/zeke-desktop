@@ -78,7 +78,7 @@ export const makeWorld = (options: { readonly on: boolean }) => {
     FAKE_BOAT: fake,
     NODE_OPTIONS: "",
   };
-  const start = (args: ReadonlyArray<string>, more: NodeJS.ProcessEnv = {}) => {
+  const start = (args: ReadonlyArray<string>, more: NodeJS.ProcessEnv = {}, detached = false) => {
     const child = spawn(
       process.execPath,
       [
@@ -86,7 +86,7 @@ export const makeWorld = (options: { readonly on: boolean }) => {
         path.resolve(import.meta.dirname, "../src/main.ts"),
         ...args,
       ],
-      { cwd: root, env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] },
+      { cwd: root, env: { ...env, ...more }, detached, stdio: ["ignore", "pipe", "pipe"] },
     );
     let stdout = "";
     let stderr = "";

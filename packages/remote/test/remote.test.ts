@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { checkLanes } from "../src/lanes.ts";
@@ -149,13 +150,44 @@ test.concurrent("stopping it stops the command and lets the machine go", async (
 test.concurrent("stopping it while a machine is being made lets that one go too", async () => {
   const world = makeWorld({ on: true });
   world.tellBoat("wait-new", "");
-  const running = world.start(["true"]);
+  const running = world.start(["true"], {}, true);
   while (!names(world.calls()).includes("new")) {
     await sleep(20);
   }
-  running.child.kill("SIGTERM");
+  // To the whole group, as a terminal does.
+  process.kill(-(running.child.pid ?? 0), "SIGINT");
   expect((await running.ended).code).toBe(130);
   expect(names(world.calls())).toEqual(["limits", "new", "extend"]);
+});
+
+test.concurrent("a job that lost its machine while sending does not run there", async () => {
+  const world = makeWorld({ on: true });
+  world.tellBoat("wait-push", "");
+  const running = world.start(["echo", "done"]);
+  while (!names(world.calls()).includes("push")) {
+    await sleep(20);
+  }
+  const db = new DatabaseSync(path.join(world.home, "state.db"), { timeout: 5_000 });
+  db.prepare("UPDATE machines SET claim = 'other', pid = ?").run(process.pid);
+  db.close();
+  expect(await running.ended).toMatchObject({ code: 0, stdout: "done\n" });
+  const [first, second] = world.calls().filter((call) => call.startsWith("push"));
+  const taken = first?.split(" ")[1] ?? "";
+  expect(second).not.toContain(taken);
+  expect(world.calls().filter((call) => call.includes(taken))).toEqual([first]);
+});
+
+test.concurrent("a command run here can use this tool itself", async () => {
+  const world = makeWorld({ on: true });
+  world.tellBoat("break-limits", "");
+  const inner = [
+    process.execPath,
+    "--disable-warning=ExperimentalWarning",
+    path.resolve(import.meta.dirname, "../src/main.ts"),
+    "echo",
+    "inner",
+  ];
+  expect(await world.run(inner)).toMatchObject({ code: 0, stdout: "inner\n" });
 });
 
 test.concurrent("with remote machines off, stopping it stops the command here", async () => {

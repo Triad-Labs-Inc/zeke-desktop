@@ -90,7 +90,8 @@ const makeMachine = () => {
     existsSync(path.join(home, "calls"))
       ? readFileSync(path.join(home, "calls"), "utf8").trimEnd().split("\n")
       : [];
-  return { root, home, state, start, run, calls };
+  const session = () => readFileSync(path.join(state, "zeke-remote.session"), "utf8").trim();
+  return { root, home, session, start, run, calls };
 };
 
 // Machines are Linux, and `job.sh` uses tools macOS does not have.
@@ -161,6 +162,28 @@ describe.runIf(process.platform === "linux")("on a machine", () => {
     expect(await first).not.toContain("first");
   });
 
+  test("a command that outlived its own job is ended too", async () => {
+    const machine = makeMachine();
+    const mark = path.join(machine.home, "running");
+    const first = machine.start(`touch ${mark}; sleep 2; echo late > kept.txt`);
+    while (!existsSync(mark)) {
+      await sleep(20);
+    }
+    process.kill(Number(machine.session()), "SIGTERM");
+    await sleep(100);
+    expect(machine.run("sleep 2.5; cat kept.txt").output).toBe("two\n");
+    await first;
+  });
+
+  test("a slow Postgres of a job that failed early does not block the next", () => {
+    const machine = makeMachine();
+    writeFileSync(path.join(machine.home, "docker-does"), "sleep 30");
+    writeFileSync(path.join(machine.home, "break-pnpm"), "");
+    expect(machine.run("true", { database: "yes" }).reported).toEqual(["start", "exit 1"]);
+    rmSync(path.join(machine.home, "break-pnpm"));
+    expect(machine.run("echo ran").output).toBe("ran\n");
+  });
+
   test("commands of the checkout's own packages are found", () => {
     const machine = makeMachine();
     expect(machine.run('echo "$PATH"').output).toMatch(/^[^:]*\/zeke\/node_modules\/\.bin:/);
@@ -177,7 +200,7 @@ describe.runIf(process.platform === "linux")("on a machine", () => {
     expect(stuck.reported[0]).toBe("start");
     expect(stuck.reported[1]).toBe("exit 124");
     expect(stuck.output).toBe("on\n");
-    expect(existsSync(path.join(machine.state, "zeke-remote.session"))).toBe(false);
+    expect(spawnSync("pgrep", ["-s", machine.session()], { encoding: "utf8" }).stdout).toBe("");
   });
 
   test("the speed test answers with a percentage", () => {

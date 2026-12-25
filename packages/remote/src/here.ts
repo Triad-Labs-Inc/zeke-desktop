@@ -13,6 +13,9 @@ export const stopHere = (signal: NodeJS.Signals): void => {
   current?.kill(signal);
 };
 
+/** Set for commands run here: one that uses this tool itself must not queue behind its own parent. */
+export const insideVariable = "ZEKE_REMOTE_INSIDE";
+
 /** Runs a command on this computer, as if this tool were not there. */
 export const runHere = (
   command: ReadonlyArray<string>,
@@ -21,7 +24,11 @@ export const runHere = (
 ): Promise<number> =>
   new Promise((resolve) => {
     const [program = "", ...args] = command;
-    const child = spawn(program, args, { cwd, stdio: "inherit" });
+    const child = spawn(program, args, {
+      cwd,
+      stdio: "inherit",
+      env: { ...process.env, [insideVariable]: "1" },
+    });
     current = child;
     if (options.low === true && child.pid !== undefined) {
       try {

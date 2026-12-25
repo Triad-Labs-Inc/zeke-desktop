@@ -222,7 +222,7 @@ export class Pool {
         },
       });
       outcome =
-        (await this.#reach(claim)) && (await this.#send(claim.id, folder, token))
+        (await this.#reach(claim)) && (await this.#send(claim, folder, token))
           ? await this.#follow(claim, token, output)
           : { kind: "lost", why: "a machine did not come back", stuck: false };
     } finally {
@@ -256,19 +256,28 @@ export class Pool {
     return !this.#stopping && (await this.#boat.wake(claim.id, onToStartSeconds)).ok;
   }
 
-  async #send(id: string, folder: string, token: string): Promise<boolean> {
+  /** Still ours to use: this computer may have slept until the claim ran out. */
+  #keeps(claim: Claim): boolean {
+    return (
+      !this.#stopping && this.#state.keep(claim.key, (onToStartSeconds + holdExtraSeconds) * 1000)
+    );
+  }
+
+  async #send(claim: Claim, folder: string, token: string): Promise<boolean> {
     const send = async () =>
-      !this.#stopping && (await this.#boat.send(id, folder, `${jobsFolder}/${token}`)).ok;
+      !this.#stopping && (await this.#boat.send(claim.id, folder, `${jobsFolder}/${token}`)).ok;
     // It may have switched off just before; once more after waking it.
     return (
       (await send()) ||
-      (!this.#stopping && (await this.#boat.wake(id, onToStartSeconds)).ok && (await send()))
+      (this.#keeps(claim) &&
+        (await this.#boat.wake(claim.id, onToStartSeconds)).ok &&
+        (await send()))
     );
   }
 
   async #follow(claim: Claim, token: string, output: Output): Promise<Outcome> {
-    if (this.#stopping) {
-      return { kind: "lost", why: "stopped", stuck: false };
+    if (!this.#keeps(claim)) {
+      return { kind: "lost", why: "a machine was no longer ours", stuck: false };
     }
     let started = false;
     let outOfMemory = false;

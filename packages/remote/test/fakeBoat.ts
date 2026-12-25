@@ -17,7 +17,7 @@ import { setTimeout as sleep } from "node:timers/promises";
  * Stands in for the `boat` command: the same arguments and output shapes, no
  * machines. `FAKE_BOAT` is its folder: `calls.log` gets every call, and
  * `next.json` can hold how the next `exec`s go: "ok", "slow", "lost", "failed". A file
- * `break-<name>` makes that command fail, and `wait-new` makes `new` take a while.
+ * `break-<name>` makes that command fail, and `wait-<name>` makes `new` or `push` take a while.
  */
 const folder = process.env["FAKE_BOAT"] ?? "";
 const args = process.argv.slice(2);
@@ -79,6 +79,9 @@ if (broken) {
   print({ event: "created", id: made });
   print({ event: "ready", id: made });
 } else if (name === "push") {
+  if (existsSync(path.join(folder, "wait-push"))) {
+    await sleep(700);
+  }
   const to = path.basename(args[args.indexOf("--to") + 1] ?? "");
   cpSync(args[2] ?? "", path.join(folder, "machines", id, to), { recursive: true });
 } else if (name === "list") {
