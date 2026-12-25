@@ -217,10 +217,10 @@ export const GenerateTitleCommand = Schema.TaggedStruct("GenerateTitle", {
   prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8_000)),
 });
 
-export const ProviderSetupStep = Schema.Literals(["install", "sign_in"]);
+export const ProviderSetupStep = Schema.Literals(["install", "sign_in", "sign_out"]);
 export type ProviderSetupStep = typeof ProviderSetupStep.Type;
 
-/** One click-started setup step for a provider Studio can install and sign in to. */
+/** One click-started setup step for a provider Studio can install, sign in to or sign out of. */
 export const RunProviderSetupCommand = Schema.TaggedStruct("RunProviderSetup", {
   probeId: StudioNonEmptyId,
   provider: StudioProvider,
@@ -409,6 +409,15 @@ export const ProviderSetupFinishedEvent = Schema.TaggedStruct("ProviderSetupFini
   message: Schema.NullOr(Schema.String.check(Schema.isMaxLength(500))),
 });
 
+/**
+ * The vendor's sign-in page for a running `sign_in` step. Main checks it and opens it;
+ * it holds the sign-in's one-time state, so it never goes to the window or a log.
+ */
+export const ProviderSignInReadyEvent = Schema.TaggedStruct("ProviderSignInReady", {
+  probeId: StudioNonEmptyId,
+  url: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16_384)),
+});
+
 /** What a setup step tells the window. */
 export type ProviderSetupResult = Pick<
   typeof ProviderSetupFinishedEvent.Type,
@@ -466,6 +475,7 @@ export const RunnerToMainMessage = Schema.Union([
   CapabilitiesReportEvent,
   TitleGeneratedEvent,
   ProviderSetupFinishedEvent,
+  ProviderSignInReadyEvent,
   ShutdownCompleteEvent,
   RunnerErrorEvent,
 ]);

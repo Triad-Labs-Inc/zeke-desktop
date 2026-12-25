@@ -80,7 +80,7 @@ import {
   startStudioDocumentMcpHttpServer,
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
-import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
+import { installVendorCli, unsupportedSetupStep } from "./vendorCliInstall.ts";
 
 /**
  * OpenCode harness adapter supporting both OpenCode 1.x (REST/SSE) and
@@ -788,7 +788,11 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             },
             abortSignal,
           )
-        : Promise.resolve(unsupportedSignInResult("opencode auth login")),
+        : Promise.resolve(
+            unsupportedSetupStep(
+              step === "sign_in" ? "opencode auth login" : "opencode auth logout",
+            ),
+          ),
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(

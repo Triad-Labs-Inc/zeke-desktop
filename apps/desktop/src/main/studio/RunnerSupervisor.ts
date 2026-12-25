@@ -231,6 +231,8 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     // A cancel can arrive while a setup step still waits for the runner to start.
     const setupCancels = new Map<StudioProvider, number>();
     const setupProbes = makeProbeChannel<ProviderSetupResult>(postToRunner);
+    /** Who opens the vendor's page, by the `sign_in` step still waiting for it. */
+    const signInUrlHandlers = new Map<string, (url: string) => void>();
 
     let isPausedByLimit: IsPausedByLimit | undefined;
     let limitToSave: LimitToSave | undefined;
@@ -448,6 +450,11 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           return;
         case "TitleGenerated":
           titleProbes.resolve(payload.probeId, payload.title);
+          ackControl();
+          return;
+        case "ProviderSignInReady":
+          signInUrlHandlers.get(payload.probeId)?.(payload.url);
+          signInUrlHandlers.delete(payload.probeId);
           ackControl();
           return;
         case "ProviderSetupFinished":
@@ -1069,8 +1076,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           }));
         }),
 
-      runProviderSetup: (provider, step) =>
+      runProviderSetup: (provider, step, onSignInUrl) =>
         Effect.gen(function* () {
+          let stepId: string | null = null;
           const cancels = setupCancels.get(provider);
           if (isShuttingDownOrStopped() || !(yield* waitUntilReadyEffect(5_000))) {
             return setupInterrupted;
@@ -1078,11 +1086,23 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           if (setupCancels.get(provider) !== cancels) {
             return { outcome: "cancelled" as const, message: null };
           }
-          return yield* setupProbes.sendEffect(
-            providerSetupTimeoutMillis,
-            setupInterrupted,
-            (probeId) => ({ _tag: "RunProviderSetup", probeId, provider, step }),
-          );
+          return yield* setupProbes
+            .sendEffect(providerSetupTimeoutMillis, setupInterrupted, (probeId) => {
+              stepId = probeId;
+              if (onSignInUrl !== undefined) {
+                signInUrlHandlers.set(probeId, onSignInUrl);
+              }
+              return { _tag: "RunProviderSetup", probeId, provider, step };
+            })
+            .pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (stepId !== null) {
+                    signInUrlHandlers.delete(stepId);
+                  }
+                }),
+              ),
+            );
         }),
 
       cancelProviderSetup: (provider) =>

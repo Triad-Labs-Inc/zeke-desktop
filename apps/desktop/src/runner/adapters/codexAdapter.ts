@@ -38,6 +38,7 @@ import {
   openOrResumeCodexThread,
   resolveCodexTurnOptions,
 } from "./codexProtocol.ts";
+import { signInToCodex, signOutOfCodex } from "./codexSignIn.ts";
 import {
   type ActiveTurnController,
   codexToolCallRefusal,
@@ -66,7 +67,7 @@ import {
 } from "./jsonRpcTransport.ts";
 import { type CodexModelCatalog, createProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
-import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
+import { installVendorCli } from "./vendorCliInstall.ts";
 
 /**
  * Codex harness adapter backed by user-installed `codex app-server --stdio`.
@@ -621,24 +622,32 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal) =>
-      step === "install"
-        ? installVendorCli(
+    runSetupStep: (step, abortSignal, onSignInUrl) => {
+      const deps = {
+        configDir: options.configDir ?? null,
+        probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
+        tracker: probeTracker,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      switch (step) {
+        case "install":
+          return installVendorCli(
             {
+              ...deps,
               provider: "codex",
               cliLabel: "Codex CLI",
               installerLabel: "OpenAI's installer",
               configDirEnvKey: "CODEX_HOME",
-              configDir: options.configDir ?? null,
-              probe: (signal) => prober.probeForRun({ bypassCache: true, signal }),
-              tracker: probeTracker,
-              ...(options.discoveryDeps !== undefined
-                ? { discoveryDeps: options.discoveryDeps }
-                : {}),
             },
             abortSignal,
-          )
-        : Promise.resolve(unsupportedSignInResult("codex login")),
+          );
+        case "sign_in":
+          return signInToCodex(deps, abortSignal, onSignInUrl);
+        case "sign_out":
+          return signOutOfCodex(deps, abortSignal);
+      }
+      return step satisfies never;
+    },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(

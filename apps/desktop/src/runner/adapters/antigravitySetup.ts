@@ -1,10 +1,16 @@
-import type { ProviderSetupResult, RunnerProviderCapability } from "@zeke/shared";
-import { resolveFinderSafePathAsync } from "../pathResolver.ts";
-import { buildProviderChildEnv, isRecord, studioClientVersion } from "./adapterUtils.ts";
+import type { ProviderSetupResult } from "@zeke/shared";
+import { isRecord, studioClientVersion } from "./adapterUtils.ts";
 import { antigravityColdStartGraceMillis } from "./antigravityProtocol.ts";
-import type { CliDiscoveryDeps } from "./cliDiscovery.ts";
 import { JsonRpcTransportError } from "./jsonRpcTransport.ts";
-import { type ProbeTracker, runJsonRpcProbe, sanitizeModelText } from "./modelDiscovery.ts";
+import { runJsonRpcProbe, sanitizeModelText } from "./modelDiscovery.ts";
+import {
+  type ProviderSignInDeps,
+  resolveSignInEnv,
+  setupCancelled as cancelled,
+  setupDone as done,
+  setupFailed as failed,
+  signInTimeoutMillis,
+} from "./providerSetupStep.ts";
 import { installVendorCli, vendorCliInstallTimeoutMillis } from "./vendorCliInstall.ts";
 
 /**
@@ -18,20 +24,10 @@ import { installVendorCli, vendorCliInstallTimeoutMillis } from "./vendorCliInst
 
 const googleSignInMethodId = "oauth-personal";
 export const antigravityInstallTimeoutMillis = vendorCliInstallTimeoutMillis;
-export const antigravitySignInTimeoutMillis = 5 * 60 * 1_000;
 
-export interface AntigravitySetupDeps {
-  readonly probe: (signal: AbortSignal) => Promise<RunnerProviderCapability>;
-  readonly tracker: ProbeTracker;
-  readonly configDir: string | null;
-  readonly discoveryDeps?: CliDiscoveryDeps;
+export interface AntigravitySetupDeps extends ProviderSignInDeps {
   readonly installTimeoutMillis?: number;
-  readonly signInTimeoutMillis?: number;
 }
-
-const done: ProviderSetupResult = { outcome: "done", message: null };
-const cancelled: ProviderSetupResult = { outcome: "cancelled", message: null };
-const failed = (message: string): ProviderSetupResult => ({ outcome: "failed", message });
 
 /** Installs `agy` with Google's installer, or updates one that is too old. */
 export const installAntigravityCli = (
@@ -78,27 +74,13 @@ export const signInToAntigravity = async (
     return failed("Install the Antigravity CLI before signing in.");
   }
 
-  const timeoutMillis = deps.signInTimeoutMillis ?? antigravitySignInTimeoutMillis;
+  const timeoutMillis = deps.signInTimeoutMillis ?? signInTimeoutMillis;
   const deadline = Date.now() + timeoutMillis;
   let reason: string | null = null;
-  const baseEnv = deps.discoveryDeps?.baseEnv ?? process.env;
-  const resolvedPath =
-    deps.discoveryDeps?.resolvedPath?.() ??
-    (await resolveFinderSafePathAsync({
-      ...(baseEnv.PATH !== undefined ? { currentPath: baseEnv.PATH } : {}),
-      ...(baseEnv.HOME !== undefined ? { home: baseEnv.HOME } : {}),
-      ...(baseEnv.SHELL !== undefined ? { shell: baseEnv.SHELL } : {}),
-    }));
   const signedIn = await runJsonRpcProbe<true>({
     binaryPath: before.binaryPath,
     args: ["acp"],
-    env: buildProviderChildEnv({
-      provider: "antigravity",
-      configDirEnvKey: "ANTIGRAVITY_HOME",
-      configDir: deps.configDir,
-      baseEnv,
-      resolvedPath,
-    }),
+    env: await resolveSignInEnv(deps, "antigravity", "ANTIGRAVITY_HOME"),
     timeoutMillis,
     tracker: deps.tracker,
     signal,

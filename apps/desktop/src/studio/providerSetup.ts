@@ -36,12 +36,52 @@ export const hasGuidedInstall = (provider: StudioProvider): provider is GuidedIn
   Object.hasOwn(vendorInstallCommands, provider);
 
 /** Providers Studio can also sign in to from the app (via the vendor's own protocol). */
-const guidedSignInProviders: ReadonlySet<StudioProvider> = new Set(["antigravity"]);
+const guidedSignInProviders: ReadonlySet<StudioProvider> = new Set(["antigravity", "codex"]);
 
 export const hasGuidedSignIn = (provider: StudioProvider): boolean =>
   guidedSignInProviders.has(provider);
 
+/**
+ * The only hosts Studio opens for a sign-in it was handed a link for. A provider
+ * not listed opens the browser itself, so Studio has no link to open again.
+ */
+const signInHosts: Partial<Record<StudioProvider, ReadonlyArray<string>>> = {
+  codex: ["auth.openai.com"],
+};
+
+export const hasSignInLink = (provider: StudioProvider): boolean =>
+  signInHosts[provider] !== undefined;
+
+/** The vendor's own sign-in page, or `null` for anything else. */
+export const validateSignInUrl = (provider: StudioProvider, rawUrl: string): string | null => {
+  const url = URL.parse(rawUrl);
+  return url !== null &&
+    url.protocol === "https:" &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === "" &&
+    signInHosts[provider]?.includes(url.hostname) === true
+    ? url.toString()
+    : null;
+};
+
+/** Providers Studio can sign out of the CLI itself, after asking. */
+const guidedSignOutProviders: ReadonlySet<StudioProvider> = new Set(["codex"]);
+
+export const hasGuidedSignOut = (provider: StudioProvider): boolean =>
+  guidedSignOutProviders.has(provider);
+
 export const hasGuidedSetupStep = (
   provider: StudioProvider,
-  step: "install" | "sign_in",
-): boolean => (step === "install" ? hasGuidedInstall(provider) : hasGuidedSignIn(provider));
+  step: "install" | "sign_in" | "sign_out",
+): boolean => {
+  switch (step) {
+    case "install":
+      return hasGuidedInstall(provider);
+    case "sign_in":
+      return hasGuidedSignIn(provider);
+    case "sign_out":
+      return hasGuidedSignOut(provider);
+  }
+  return step satisfies never;
+};

@@ -304,10 +304,15 @@ export interface HarnessAdapter extends ExecutionBackend {
    * on any failure; never throws for a provider error.
    */
   readonly generateTitle?: (input: AdapterTitleInput) => Promise<string | null>;
-  /** Installs or signs in to the CLI after a click. Optional: others copy a command instead. */
+  /**
+   * Installs, signs in to or signs out of the CLI after a click. Optional: others copy a
+   * command instead. `onSignInUrl` hands over the vendor's page when the CLI leaves opening
+   * it to its client.
+   */
   readonly runSetupStep?: (
     step: ProviderSetupStep,
     abortSignal: AbortSignal,
+    onSignInUrl: (url: string) => void,
   ) => Promise<ProviderSetupResult>;
 }
 

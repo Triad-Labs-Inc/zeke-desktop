@@ -1,5 +1,4 @@
 import type {
-  ProviderSetupStep,
   RunnerProviderCapability,
   RunTarget,
   StudioPermissionMode,
@@ -67,10 +66,12 @@ import {
   makeClientRequestId,
   newChatPermissionMode,
   sameStudioScope,
+  type StudioProviderSetupState,
+  type StudioSetupStep,
   type StudioStoreActions,
   type StudioStoreSlice,
+  type StudioStoreState,
   withSupportedPermissionMode,
-  type StudioProviderSetupState,
 } from "./studioStoreTypes.ts";
 
 export {
@@ -99,6 +100,16 @@ const talkChangedText =
 
 const defaultApiProvider: StudioWindowApiProvider = () =>
   typeof window !== "undefined" ? window.zeke : undefined;
+
+/** `providerSetup` with one provider's entry replaced, or left out when `next` is undefined. */
+const withProviderSetup = (
+  { providerSetup }: Pick<StudioStoreState, "providerSetup">,
+  provider: StudioProvider,
+  next: StudioProviderSetupState | undefined,
+): StudioStoreState["providerSetup"] => {
+  const { [provider]: _replaced, ...others } = providerSetup;
+  return next === undefined ? others : { ...others, [provider]: next };
+};
 
 export const createStudioStore = (
   getApi: StudioWindowApiProvider = defaultApiProvider,
@@ -228,7 +239,7 @@ export const createStudioStore = (
     const cancelRunningSetups = () => {
       const { providerSetup, actions } = get();
       for (const provider of setupAttempts.keys()) {
-        if (providerSetup[provider]?.phase != null) {
+        if (providerSetup[provider]?.error === null) {
           actions.cancelProviderSetup(provider);
         }
       }
@@ -888,7 +899,8 @@ export const createStudioStore = (
           action === "disconnect" ||
           action === "recheck" ||
           action === "install" ||
-          action === "sign_in";
+          action === "sign_in" ||
+          action === "sign_out";
         const reqSeq = mutatesCapabilities ? ++capabilitiesRequestSeq : capabilitiesRequestSeq;
         const startCapVersion = capabilitiesVersion;
         try {
@@ -928,56 +940,71 @@ export const createStudioStore = (
       },
 
       setUpProvider: async (provider) => {
-        if (get().providerSetup[provider]?.phase != null) {
+        const last = get().providerSetup[provider];
+        if (last !== undefined && last.error === null) {
           return;
         }
         const attempt = (setupAttempts.get(provider) ?? 0) + 1;
         setupAttempts.set(provider, attempt);
-        const update = (next: StudioProviderSetupState) => {
+        const update = (next: StudioProviderSetupState | undefined) => {
           if (setupAttempts.get(provider) === attempt) {
-            set((prev) => ({ providerSetup: { ...prev.providerSetup, [provider]: next } }));
+            set((prev) => ({ providerSetup: withProviderSetup(prev, provider, next) }));
           }
-        };
-        /** Runs one step; `true` means the next one may start. */
-        const runStep = async (step: ProviderSetupStep): Promise<boolean> => {
-          update({ phase: step === "install" ? "installing" : "signing_in", error: null });
-          const result = await get().actions.triggerProviderAction(provider, step);
-          if (setupAttempts.get(provider) !== attempt) {
-            return false;
-          }
-          if (result?.setup?.outcome === "done") {
-            return true;
-          }
-          update({
-            phase: null,
-            error:
-              result?.setup?.outcome === "cancelled"
-                ? null
-                : (result?.setup?.message ?? "Could not finish setup. Try again."),
-          });
-          return false;
         };
         const statusNow = () => get().capabilities.find((cap) => cap.provider === provider)?.status;
         const before = statusNow();
-        if (
-          (before === "not_installed" || before === "unsupported_version") &&
-          hasGuidedInstall(provider) &&
-          !(await runStep("install"))
-        ) {
-          return;
+        const needsInstall = before === "not_installed" || before === "unsupported_version";
+        const installed =
+          last?.error != null && last.step === "sign_in" && last.steps.includes("install");
+        const steps: ReadonlyArray<StudioSetupStep> = [
+          // A retried sign-in still shows the install this same setup already did.
+          ...((needsInstall && hasGuidedInstall(provider)) || installed
+            ? ["install" as const]
+            : []),
+          ...(hasGuidedSignIn(provider) ? ["sign_in" as const] : []),
+        ];
+        for (const step of steps) {
+          if (
+            (step === "install" && !needsInstall) ||
+            (step === "sign_in" && statusNow() === "ready")
+          ) {
+            continue;
+          }
+          update({ steps, step, error: null });
+          const result = await get().actions.triggerProviderAction(provider, step);
+          if (setupAttempts.get(provider) !== attempt) {
+            return;
+          }
+          if (result?.setup?.outcome !== "done") {
+            update(
+              result?.setup?.outcome === "cancelled"
+                ? undefined
+                : {
+                    steps,
+                    step,
+                    error: result?.setup?.message ?? "Could not finish setup. Try again.",
+                  },
+            );
+            return;
+          }
         }
-        if (statusNow() !== "ready" && hasGuidedSignIn(provider) && !(await runStep("sign_in"))) {
-          return;
-        }
-        update({ phase: null, error: null });
+        update(undefined);
       },
 
       cancelProviderSetup: (provider) => {
+        const atWork = get().providerSetup[provider]?.error === null;
         setupAttempts.set(provider, (setupAttempts.get(provider) ?? 0) + 1);
-        set((prev) => ({
-          providerSetup: { ...prev.providerSetup, [provider]: { phase: null, error: null } },
-        }));
-        void get().actions.triggerProviderAction(provider, "cancel_setup");
+        set((prev) => ({ providerSetup: withProviderSetup(prev, provider, undefined) }));
+        if (atWork) {
+          void get().actions.triggerProviderAction(provider, "cancel_setup");
+        }
+      },
+
+      signOutProvider: async (provider) => {
+        const result = await get().actions.triggerProviderAction(provider, "sign_out");
+        return result?.setup?.outcome === "done"
+          ? null
+          : (result?.setup?.message ?? "Could not sign out. Try again.");
       },
 
       sendPrompt: async (rawPrompt, targetOverride) => {

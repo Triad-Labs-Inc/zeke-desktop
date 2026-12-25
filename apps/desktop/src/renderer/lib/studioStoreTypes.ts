@@ -191,8 +191,13 @@ export type StudioPreviewLoadState =
       readonly message: string;
     };
 
+/** The steps one Set up click can go through, in order. */
+export type StudioSetupStep = "install" | "sign_in";
+
 export interface StudioProviderSetupState {
-  readonly phase: "installing" | "signing_in" | null;
+  readonly steps: ReadonlyArray<StudioSetupStep>;
+  /** The step at work, or the one that failed when `error` is set. */
+  readonly step: StudioSetupStep;
   readonly error: string | null;
 }
 
@@ -299,7 +304,7 @@ export interface StudioStoreState {
   readonly loadingHandoffPreview: boolean;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly actionError: string | null;
-  /** One-click setup in progress, or why it last failed. Shared by every card for the provider. */
+  /** One-click setup at work, or why it last failed; none otherwise. Shared by every card for the provider. */
   readonly providerSetup: Readonly<Partial<Record<StudioProvider, StudioProviderSetupState>>>;
 }
 
@@ -346,7 +351,10 @@ export interface StudioStoreActions {
   ) => Promise<StudioProviderActionResult | null>;
   /** Installs what is missing, then signs in. Safe to call again after a failure. */
   readonly setUpProvider: (provider: StudioProvider) => Promise<void>;
+  /** Stops setup at work, or clears why it failed. */
   readonly cancelProviderSetup: (provider: StudioProvider) => void;
+  /** Signs the CLI itself out: `null` once done, else the reason it did not. */
+  readonly signOutProvider: (provider: StudioProvider) => Promise<string | null>;
   readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;

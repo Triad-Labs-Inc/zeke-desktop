@@ -62,7 +62,7 @@ import {
   makeCredentialLock,
 } from "./credentialLock.ts";
 import { type ActiveProbeHandle, createProbeTracker } from "./modelDiscovery.ts";
-import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
+import { installVendorCli, unsupportedSetupStep } from "./vendorCliInstall.ts";
 
 /**
  * Claude Code adapter backed by `@anthropic-ai/claude-agent-sdk`.
@@ -380,7 +380,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
             },
             abortSignal,
           )
-        : Promise.resolve(unsupportedSignInResult("claude auth login")),
+        : Promise.resolve(
+            unsupportedSetupStep(step === "sign_in" ? "claude auth login" : "claude auth logout"),
+          ),
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(

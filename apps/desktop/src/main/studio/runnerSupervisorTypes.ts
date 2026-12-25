@@ -166,6 +166,7 @@ export interface RunnerSupervisorService {
   readonly runProviderSetup: (
     provider: StudioProvider,
     step: ProviderSetupStep,
+    onSignInUrl?: (url: string) => void,
   ) => Effect.Effect<ProviderSetupResult>;
   readonly cancelProviderSetup: (provider: StudioProvider) => Effect.Effect<void>;
   readonly retireSessions: (input: {

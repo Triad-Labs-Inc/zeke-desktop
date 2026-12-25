@@ -518,7 +518,7 @@ describe("Studio capability cache, provider states, and consent-guided actions",
               assert.strictEqual(rejected.error, "invalid_request");
             }
           }
-          for (const provider of ["claude-code", "codex", "opencode"] as const) {
+          for (const provider of ["claude-code", "opencode"] as const) {
             const rejectedSignIn = yield* studio.triggerProviderAction({
               provider,
               action: "sign_in",
