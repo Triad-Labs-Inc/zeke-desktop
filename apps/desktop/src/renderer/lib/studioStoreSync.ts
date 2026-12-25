@@ -262,6 +262,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           heldMailByChat: snapshot.heldMailByChat ?? {},
           questionsForPerson: snapshot.questionsForPerson ?? [],
           studioSettings: snapshot.settings,
+          runWaits: snapshot.runWaits ?? {},
           ...withoutVanishedProjects({ ...prev, ...removed.patch }, snapshot.projects),
           ...withoutVanishedCodebase(prev, snapshot.codebases),
           ...(snapshot.libraryFiles !== undefined && prunedFileCaches !== null
@@ -589,6 +590,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           heldMailByChat: state.heldMailByChat,
           questionsForPerson: state.questionsForPerson,
           studioSettings: state.studioSettings,
+          runWaits: state.runWaits,
         },
         event.patches,
       );

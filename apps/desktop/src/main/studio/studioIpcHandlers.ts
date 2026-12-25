@@ -14,6 +14,7 @@ import {
   StudioCodebaseId,
   StudioCodebaseSetupCommand,
   StudioCodebaseStorageSetting,
+  StudioMaxRunningThreads,
   StudioDocumentCreateRequestSchema,
   type StudioDocumentCreateResult,
   StudioDocumentExportRequestSchema,
@@ -347,6 +348,7 @@ const decodeUpdateSettings = Schema.decodeUnknownOption(
     autoManageClonedRepos: Schema.optionalKey(Schema.Boolean),
     autoManageCreatedProjects: Schema.optionalKey(Schema.Boolean),
     copyPrivateFiles: Schema.optionalKey(Schema.Boolean),
+    maxRunningThreads: Schema.optionalKey(StudioMaxRunningThreads),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );

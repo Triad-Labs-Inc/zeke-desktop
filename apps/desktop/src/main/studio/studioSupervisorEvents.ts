@@ -114,6 +114,15 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
             yield* dispatcher.pumpScheduler;
             yield* titleGenerator.onRunFinished(event.scope, event.chatId, event.detail.run);
           }
+          if (event.detail?.kind === "approval_updated") {
+            const { approvalId, status } = event.detail.approval;
+            if (status === "pending") {
+              scheduler.approvalAsked(event.runId, approvalId);
+              yield* dispatcher.pumpScheduler;
+            } else {
+              scheduler.approvalClosed(event.runId, approvalId);
+            }
+          }
           yield* projection.emitCommittedDetail(
             event.scope,
             event.chatId,

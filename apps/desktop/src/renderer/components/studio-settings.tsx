@@ -13,9 +13,10 @@ import type { StudioCodebaseStorageUsage } from "../../studioIpc.ts";
 import { modelsForProvider, studioProviderLabels } from "../lib/studioModels.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import { Notice } from "./notice.tsx";
-import { SettingsCard, SettingsRow } from "./settings-rows.tsx";
+import { SettingsCard, SettingsGroup, SettingsRow } from "./settings-rows.tsx";
 import { StudioAiAccounts } from "./studio/studio-ai-accounts.tsx";
 import { StudioPermissionControl } from "./studio/studio-permission-control.tsx";
+import { StudioRunningThreadsSetting } from "./studio/studio-running-threads-setting.tsx";
 import { StudioWorktreeSettings } from "./studio/studio-worktree-settings.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -44,8 +45,9 @@ const sameChoice = (
 ): boolean => a !== null && a.provider === b.provider && a.model === b.model;
 
 /**
- * Settings › Studio: AI Accounts, Thread titles, Default permissions, New
- * worktrees, and Codebases & Storage (board 05 / R4). Every preference stays on this computer.
+ * Settings › Studio: AI Accounts, Threads (titles, default permissions, how
+ * many run at once), New worktrees, and Codebases & Storage (board 05 / R4).
+ * Every preference stays on this computer.
  */
 export function StudioSettings() {
   const scope = useStudioStore((s) => s.scope);
@@ -181,91 +183,94 @@ export function StudioSettings() {
   return (
     <div className="flex flex-col gap-4">
       <StudioAiAccounts />
-      <SettingsCard as="section" aria-label="Studio" className="gap-0 divide-y py-0">
-        <SettingsRow
-          titleId={titlesTitleId}
-          descriptionId={titlesDescriptionId}
-          title="Thread titles"
-          description="Claude threads are titled automatically after the first reply. Other threads keep their first message as the title. Manual renames are always kept."
-        >
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  aria-labelledby={titlesTitleId}
-                  aria-describedby={titlesDescriptionId}
-                  className="max-w-64 justify-between gap-2"
-                />
-              }
-            >
-              <span className="min-w-0 truncate" data-title-model-label="">
-                {triggerLabel}
-              </span>
-              <ChevronDownIcon aria-hidden="true" className="text-muted-foreground" />
-            </DropdownMenuTrigger>
-            <DropdownMenuContent aria-label="Thread title model" align="end" className="w-64">
-              {choices.map((choice) => (
+      <SettingsGroup label="Threads">
+        <SettingsCard className="gap-0 divide-y py-0">
+          <SettingsRow
+            titleId={titlesTitleId}
+            descriptionId={titlesDescriptionId}
+            title="Thread titles"
+            description="Claude threads are titled automatically after the first reply. Other threads keep their first message as the title. Manual renames are always kept."
+          >
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-labelledby={titlesTitleId}
+                    aria-describedby={titlesDescriptionId}
+                    className="max-w-64 justify-between gap-2"
+                  />
+                }
+              >
+                <span className="min-w-0 truncate" data-title-model-label="">
+                  {triggerLabel}
+                </span>
+                <ChevronDownIcon aria-hidden="true" className="text-muted-foreground" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent aria-label="Thread title model" align="end" className="w-64">
+                {choices.map((choice) => (
+                  <DropdownMenuItem
+                    key={`${choice.provider}:${choice.model}`}
+                    label={modelLabelOf(choice, capabilities)}
+                    onSelect={() => {
+                      void actions.updateStudioSettings({
+                        titleModel: { provider: choice.provider, model: choice.model },
+                      });
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate">
+                      {modelLabelOf(choice, capabilities)}
+                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {studioProviderLabels[choice.provider]}
+                    </span>
+                    {sameChoice(chosen, choice) ? (
+                      <CheckIcon aria-hidden="true" className="text-muted-foreground" />
+                    ) : null}
+                  </DropdownMenuItem>
+                ))}
+                {choices.length === 0 ? (
+                  <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                    Connect Claude in AI Accounts to title its threads with a model.
+                  </p>
+                ) : null}
+                <DropdownMenuSeparator />
                 <DropdownMenuItem
-                  key={`${choice.provider}:${choice.model}`}
-                  label={modelLabelOf(choice, capabilities)}
+                  label={studioTitlesOffLabel}
                   onSelect={() => {
-                    void actions.updateStudioSettings({
-                      titleModel: { provider: choice.provider, model: choice.model },
-                    });
+                    void actions.updateStudioSettings({ titleModel: "off" });
                   }}
                 >
-                  <span className="min-w-0 flex-1 truncate">
-                    {modelLabelOf(choice, capabilities)}
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {studioProviderLabels[choice.provider]}
-                  </span>
-                  {sameChoice(chosen, choice) ? (
+                  <span className="min-w-0 flex-1 truncate">{studioTitlesOffLabel}</span>
+                  {setting === "off" ? (
                     <CheckIcon aria-hidden="true" className="text-muted-foreground" />
                   ) : null}
                 </DropdownMenuItem>
-              ))}
-              {choices.length === 0 ? (
-                <p className="px-2 py-1.5 text-xs text-muted-foreground">
-                  Connect Claude in AI Accounts to title its threads with a model.
-                </p>
-              ) : null}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                label={studioTitlesOffLabel}
-                onSelect={() => {
-                  void actions.updateStudioSettings({ titleModel: "off" });
-                }}
-              >
-                <span className="min-w-0 flex-1 truncate">{studioTitlesOffLabel}</span>
-                {setting === "off" ? (
-                  <CheckIcon aria-hidden="true" className="text-muted-foreground" />
-                ) : null}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </SettingsRow>
-        <SettingsRow
-          titleId={permissionsTitleId}
-          descriptionId={permissionsDescriptionId}
-          title="Default permissions"
-          description="The tier new threads start in. Switching a thread to Full access in the composer applies to that thread only."
-        >
-          <StudioPermissionControl
-            mode={defaultPermissionMode}
-            provider={selectedProvider}
-            supportedModes={studioPermissionModes}
-            fullAccessAcknowledged={fullAccessAcknowledged}
-            disabled={busyAction}
-            scope="default"
-            onSelect={actions.setDefaultPermissionMode}
-            onAcknowledgeFullAccess={actions.acknowledgeFullAccess}
-          />
-        </SettingsRow>
-      </SettingsCard>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </SettingsRow>
+          <SettingsRow
+            titleId={permissionsTitleId}
+            descriptionId={permissionsDescriptionId}
+            title="Default permissions"
+            description="The tier new threads start in. Switching a thread to Full access in the composer applies to that thread only."
+          >
+            <StudioPermissionControl
+              mode={defaultPermissionMode}
+              provider={selectedProvider}
+              supportedModes={studioPermissionModes}
+              fullAccessAcknowledged={fullAccessAcknowledged}
+              disabled={busyAction}
+              scope="default"
+              onSelect={actions.setDefaultPermissionMode}
+              onAcknowledgeFullAccess={actions.acknowledgeFullAccess}
+            />
+          </SettingsRow>
+          <StudioRunningThreadsSetting />
+        </SettingsCard>
+      </SettingsGroup>
 
       <StudioWorktreeSettings />
 

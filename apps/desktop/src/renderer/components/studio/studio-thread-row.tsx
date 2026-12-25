@@ -12,6 +12,7 @@ import {
   studioThreadDetail,
   studioThreadTitle,
 } from "../../lib/studioProjects.ts";
+import { studioRunWaitWords } from "../../lib/studioRunWaits.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
@@ -46,7 +47,8 @@ function StudioThreadRunTimer({ chatId }: { readonly chatId: string }) {
 const stateOf = (
   summary: StudioChatSummary,
   hasHeldMail: boolean,
-): { readonly words: string; readonly className: string } | null => {
+  waitWords: string | null,
+): { readonly words: string; readonly title?: string; readonly className: string } | null => {
   if (summary.pendingApprovalCount > 0 || summary.activeRunStatus === "waiting_approval") {
     return { words: "Needs approval", className: "text-mention" };
   }
@@ -57,7 +59,9 @@ const stateOf = (
       }
       return hasHeldMail ? { words: "Message waiting", className: "text-mention" } : null;
     case "queued":
-      return { words: "Queued", className: "" };
+      return waitWords === null
+        ? { words: "Queued", className: "" }
+        : { words: "Waiting", title: waitWords, className: "" };
     case "cancelling":
       return { words: "Stopping…", className: "" };
     default:
@@ -69,18 +73,24 @@ const stateOf = (
 function StudioThreadStatus({
   summary,
   hasHeldMail,
+  isWaiting,
 }: {
   readonly summary: StudioChatSummary;
   readonly hasHeldMail: boolean;
+  /** It waits its turn, so nothing works yet. */
+  readonly isWaiting: boolean;
 }) {
   return (
     <span aria-hidden="true" className="flex w-3.5 shrink-0 items-center justify-center">
-      {summary.pendingApprovalCount === 0 && summary.activeRunStatus !== null ? (
+      {summary.pendingApprovalCount === 0 && summary.activeRunStatus !== null && !isWaiting ? (
         <LoaderCircleIcon
           data-studio-thread-working=""
           className="size-3.5 animate-spin text-working motion-reduce:animate-none"
         />
-      ) : hasHeldMail && summary.pendingApprovalCount === 0 && !summary.hasInterruptedRun ? (
+      ) : hasHeldMail &&
+        !isWaiting &&
+        summary.pendingApprovalCount === 0 &&
+        !summary.hasInterruptedRun ? (
         <span
           title="Messages from other threads are waiting for you"
           className="size-1.5 rounded-full bg-clay"
@@ -138,10 +148,16 @@ export function StudioThreadRow({
   const actions = useStudioStore((s) => s.actions);
   const busyAction = useStudioStore((s) => s.busyAction);
   const hasHeldMail = useStudioStore((s) => (s.heldMailByChat[summary.chat.chatId] ?? 0) > 0);
+  const waitWords = useStudioStore((s) =>
+    studioRunWaitWords(
+      s,
+      s.activeRuns.find((item) => item.chatId === summary.chat.chatId),
+    ),
+  );
   const { chat } = summary;
   const title = studioThreadTitle(chat);
   const currentProjectId = activeProjectIdOf(chat.projectId, projects);
-  const state = stateOf(summary, hasHeldMail);
+  const state = stateOf(summary, hasHeldMail, waitWords);
   const detail = studioThreadDetail(chat, codebases, modelLabel);
   const oneLine = state === null && detail === null;
   const changedMs = studioTimeMs(chat.updatedAt);
@@ -171,7 +187,9 @@ export function StudioThreadRow({
         className="flex min-w-0 flex-1 items-center text-muted-foreground"
       >
         {state === null ? null : (
-          <span className={cn("shrink-0", state.className)}>{state.words}</span>
+          <span title={state.title} className={cn("shrink-0", state.className)}>
+            {state.words}
+          </span>
         )}
         {state !== null && detail !== null ? (
           <span className="shrink-0 whitespace-pre"> · </span>
@@ -190,7 +208,11 @@ export function StudioThreadRow({
           selected && "bg-sidebar-accent",
         )}
       >
-        <StudioThreadStatus summary={summary} hasHeldMail={hasHeldMail} />
+        <StudioThreadStatus
+          summary={summary}
+          hasHeldMail={hasHeldMail}
+          isWaiting={waitWords !== null}
+        />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           {/* The title's own line: the field's edge and ring stay clear of the line below. */}
           <span className="flex h-5 items-center">
@@ -228,7 +250,11 @@ export function StudioThreadRow({
         }}
         className={cn(studioRowClass, "h-14 gap-2 px-2.5")}
       >
-        <StudioThreadStatus summary={summary} hasHeldMail={hasHeldMail} />
+        <StudioThreadStatus
+          summary={summary}
+          hasHeldMail={hasHeldMail}
+          isWaiting={waitWords !== null}
+        />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
             <span className={cn("min-w-0 flex-1 truncate", titleClass)}>{title}</span>
@@ -243,6 +269,8 @@ export function StudioThreadRow({
               </span>
             ) : summary.activeRunStatus === null && summary.hasInterruptedRun ? (
               <span className="sr-only">, interrupted</span>
+            ) : waitWords !== null ? (
+              <span className="sr-only">, {waitWords.toLowerCase()}</span>
             ) : hasHeldMail ? (
               <span className="sr-only">, messages waiting for you</span>
             ) : null}

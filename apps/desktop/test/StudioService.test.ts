@@ -273,7 +273,7 @@ describe("StudioService full private-chat desktop loop", () => {
   );
 
   it.effect(
-    "enforces 1 active run per chat and 3 active runs overall, promoting queued runs cleanly",
+    "enforces 1 active run per chat and the chosen number overall, promoting queued runs cleanly",
     () =>
       Effect.gen(function* () {
         const gates = new Map<string, () => void>();
@@ -317,6 +317,7 @@ describe("StudioService full private-chat desktop loop", () => {
         const harness = makeStudioHarness({ adapters: () => [gatedAdapter()] });
         yield* Effect.gen(function* () {
           const studio = yield* Studio;
+          yield* studio.updateSettings({ maxRunningThreads: 3 });
           const chatIds: Array<string> = [];
           for (let i = 0; i < 4; i += 1) {
             const c = yield* studio.createChat({ title: `Chat ${i}` });

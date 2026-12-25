@@ -373,6 +373,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           origin: "delegation",
           parentRunId: pending.find((message) => message.fromRunId !== null)?.fromRunId ?? null,
           clearDraft: false,
+          isFromPerson: chat.isAsked || personsAnswers.length > 0,
           recoveryOfRunId: goesOnFrom,
         },
       );

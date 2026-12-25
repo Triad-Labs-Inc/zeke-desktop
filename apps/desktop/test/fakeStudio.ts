@@ -1150,6 +1150,9 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         ...(request.copyPrivateFiles !== undefined
           ? { copyPrivateFiles: request.copyPrivateFiles }
           : {}),
+        ...(request.maxRunningThreads !== undefined
+          ? { maxRunningThreads: request.maxRunningThreads }
+          : {}),
       };
       currentSnapshot = { ...currentSnapshot, settings };
       return Promise.resolve<StudioAnswer<StudioSettings>>({ ok: true, data: settings });

@@ -163,7 +163,8 @@ const makeApp = (store: StudioStoreService, world: World) =>
   Effect.gen(function* () {
     const directories = yield* StudioDirectories;
     const serviceScope = yield* Scope.make();
-    const scheduler = new StudioRunScheduler(1);
+    const scheduler = new StudioRunScheduler();
+    scheduler.setMaxRunning(1);
     const knownOpenScopes = new Map([[scopeKey, scopeA]]);
     const projection = makeStudioProjection({
       store,
@@ -292,6 +293,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
         runId: filler,
         prompt: "",
         origin: "studio",
+        isFromPerson: true,
         target: makeBaseTarget(),
         attachments: [],
         workDir: "",

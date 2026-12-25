@@ -146,6 +146,11 @@ export interface StartRunExtraOptions {
   readonly recoveryOfRunId?: string | null;
   readonly resumeGeneration?: number;
   readonly clearDraft?: boolean;
+  /**
+   * Whether the person asked for it, which puts it before agents' runs in the queue. Say so where
+   * `origin` doesn't: they retried a run nobody typed, or answered a question.
+   */
+  readonly isFromPerson?: boolean;
 }
 
 const nowIso = () => new Date().toISOString();
@@ -893,10 +898,26 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       ),
     );
 
+  /** The waits last told to each scope's window, so only a change is sent. */
+  const toldRunWaits = new Map<string, string>();
+
+  /** Tells the window which queued runs wait, and for what. */
+  const publishRunWaits: Effect.Effect<void> = Effect.gen(function* () {
+    for (const [scopeKey, scope] of Array.from(knownOpenScopes)) {
+      const runWaits = scheduler.runWaits(scopeKey);
+      const told = JSON.stringify(runWaits);
+      if (told === (toldRunWaits.get(scopeKey) ?? "{}")) {
+        continue;
+      }
+      toldRunWaits.set(scopeKey, told);
+      yield* projection.emitScopePatches(scope, [{ kind: "run_waits_changed", runWaits }]);
+    }
+  });
+
   /**
-   * Claims open scheduler slots synchronously (<= 1 per chat, <= 3 globally)
-   * and forks each dispatch into `serviceScope` so IPC mutations never block
-   * on runner readiness. Never starts new work while the runner is shutting down.
+   * Claims open scheduler slots synchronously (one per chat and shared checkout,
+   * up to `maxRunningThreads`) and forks each dispatch into `serviceScope` so IPC
+   * mutations never block on runner readiness. Never starts new work while the runner is shutting down.
    */
   const pumpScheduler: Effect.Effect<void> = Effect.gen(function* () {
     if (isShuttingDown()) {
@@ -911,6 +932,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       yield* Effect.forkIn(dispatchSingleQueued(next), serviceScope);
     }
     yield* deps.mailbox?.wakeWaiting ?? Effect.void;
+    yield* publishRunWaits;
   });
 
   /** Tells the window about a run just saved, in the chat and in the lists. */
@@ -1223,7 +1245,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         chatId: request.chatId,
         runId: run.runId,
         prompt: request.prompt,
-        origin,
+        origin: run.origin,
+        isFromPerson: extra?.isFromPerson ?? origin !== "delegation",
         ...(board !== undefined ? { board } : {}),
         target: effectiveTarget,
         requestedPermissionMode,
@@ -1301,6 +1324,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
                 serviceScope,
               );
             }
+            yield* pumpScheduler;
             return {
               kind: "done" as const,
               answer: { ok: true as const, data: { cancelled: true } },
@@ -1312,6 +1336,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           }
           return { kind: "done" as const, answer: cancelStorageError() };
         }
+        // The chat's next message may be able to start, or now waits in this one's place.
+        yield* pumpScheduler;
         return { kind: "done" as const, answer: { ok: true as const, data: { cancelled: true } } };
       }
 
@@ -1442,6 +1468,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         {
           // Asking again for a run nobody typed still says nothing in the person's name.
           origin: request.mode === "retry" ? run.origin : "studio",
+          isFromPerson: true,
           recoveryOfRunId: run.runId,
           resumeGeneration: request.mode === "continue" ? 1 : 0,
           clearDraft: false,

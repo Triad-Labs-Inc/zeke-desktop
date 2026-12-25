@@ -9,7 +9,9 @@ import {
   type StudioHandoffPreview,
   type StudioRun,
   type StudioScope,
+  type StudioSettings,
 } from "@zeke/shared";
+import { resolveStudioSettings } from "@zeke/shared/studioTitles";
 import { Context, Effect, Layer, Semaphore } from "effect";
 import type {
   StudioAnswer,
@@ -110,20 +112,18 @@ import {
 } from "./studioOrganize.ts";
 import { previewChatHandoff } from "./studioSessionHandoff.ts";
 import { makeStudioTitleGenerator } from "./studioTitleGeneration.ts";
-import { StudioRunScheduler, studioMaxGlobalConcurrentRuns } from "./studioScheduler.ts";
+import { StudioRunScheduler } from "./studioScheduler.ts";
 import {
   type DrainedShutdownEntries,
   makeStudioSupervisorEventHandler,
 } from "./studioSupervisorEvents.ts";
-
-export { studioMaxGlobalConcurrentRuns };
 
 /**
  * Main-process Agentic Studio orchestrator (`Effect 4`):
  * - Always derives the authoritative active `(accountId, workspaceId)` from
  *   Main's `Accounts` + `Workspaces` services (never trusts renderer scope IDs).
  * - Enforces concurrency limits via `StudioRunScheduler` (1 active run per
- *   chat, 3 globally).
+ *   chat, `maxRunningThreads` at once).
  * - Projects revisioned incremental updates (`studioChanged`) for the active
  *   scope and visible chat, and coalesced coarse invalidations
  *   (`studioInvalidated`) for hidden chats, scope switches, and crashes.
@@ -297,7 +297,7 @@ const makeStudio = Effect.gen(function* () {
   const runFork = Effect.runForkWith(mainContext);
 
   const scopeSyncMutex = Semaphore.makeUnsafe(1);
-  const scheduler = new StudioRunScheduler(studioMaxGlobalConcurrentRuns);
+  const scheduler = new StudioRunScheduler();
   const stagedTracker = new StudioStagedAttachmentTracker();
   const knownOpenScopes = new Map<string, StudioScope>();
   const scopeNotices = new Map<string, string>();
@@ -545,6 +545,56 @@ const makeStudio = Effect.gen(function* () {
     return { accountId: selected.accountId, workspaceId: selected.workspaceId };
   });
 
+  /** The workspace whose `maxRunningThreads` the scheduler goes by. */
+  let runningLimitScopeKey: string | null = null;
+
+  const applyRunningLimit = (scope: StudioScope, settings: StudioSettings): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      runningLimitScopeKey = scopeKeyOf(scope);
+      scheduler.setMaxRunning(resolveStudioSettings(settings).maxRunningThreads);
+      return dispatcher.pumpScheduler;
+    });
+
+  /**
+   * Goes by the number of the workspace open in the window, for the runs of all
+   * of them. With none open, the last one's number stays, or a lower one
+   * (`lowerRunningLimitWithout`).
+   */
+  const followRunningLimit = (scope: StudioScope): Effect.Effect<void> =>
+    Effect.suspend(() =>
+      runningLimitScopeKey === scopeKeyOf(scope) || !sameStudioScope(currentScope, scope)
+        ? Effect.void
+        : store.getSettings(scope).pipe(
+            Effect.flatMap((settings) => applyRunningLimit(scope, settings)),
+            // Read again at the next call that needs this workspace.
+            Effect.catch(() => Effect.void),
+          ),
+    );
+
+  /**
+   * Before the workspace whose number counts is closed. Its runs that end let those of other
+   * workspaces start, before it is known which one comes next. So the lowest number of those
+   * still open counts until then, if it is lower.
+   */
+  const lowerRunningLimitWithout = (closing: StudioScope): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (runningLimitScopeKey !== scopeKeyOf(closing)) return;
+      const others = Array.from(knownOpenScopes.values()).filter(
+        (scope) => !sameStudioScope(scope, closing),
+      );
+      yield* Effect.forEach(
+        others,
+        (scope) =>
+          store.getSettings(scope).pipe(
+            Effect.map((settings) =>
+              scheduler.lowerMaxRunning(resolveStudioSettings(settings).maxRunningThreads),
+            ),
+            Effect.catch(() => Effect.void),
+          ),
+        { discard: true },
+      );
+    });
+
   /** Must be called while holding `scopeSyncMutex` so open/close never races teardown. */
   const ensureScopeOpenLocked = (scope: StudioScope): Effect.Effect<boolean> =>
     Effect.gen(function* () {
@@ -554,6 +604,7 @@ const makeStudio = Effect.gen(function* () {
       rememberWorkspaceId(scope.accountId, scope.workspaceId);
       const sKey = scopeKeyOf(scope);
       if (knownOpenScopes.has(sKey)) {
+        yield* followRunningLimit(scope);
         return true;
       }
       const opened = yield* store.openScope(scope).pipe(
@@ -582,6 +633,7 @@ const makeStudio = Effect.gen(function* () {
       }
       yield* fileOps.enqueueIndexBackfill(scope);
       yield* questionFeed.scopeOpened(scope);
+      yield* followRunningLimit(scope);
       yield* mailbox.scopeOpened(scope);
       yield* Effect.forkIn(
         keepThreadSearchUpToDate({
@@ -599,6 +651,7 @@ const makeStudio = Effect.gen(function* () {
   const closeAndTeardownScope = (scope: StudioScope, reason: string): Effect.Effect<void> =>
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
+      yield* lowerRunningLimitWithout(scope);
       yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
       yield* mailbox.dropUnstarted(scope);
       yield* fileOps.closeScopeWatchersAndAwait(sKey);
@@ -609,6 +662,10 @@ const makeStudio = Effect.gen(function* () {
       autoCodebases.clearScopeNotes(sKey);
       knownOpenScopes.delete(sKey);
       scopeNotices.delete(sKey);
+      if (runningLimitScopeKey === sKey) {
+        // Its number is read again if this workspace is opened again.
+        runningLimitScopeKey = null;
+      }
       projection.resetScope(scope);
       questionFeed.scopeClosed(scope);
       yield* store.closeScope(scope);
@@ -918,6 +975,7 @@ const makeStudio = Effect.gen(function* () {
     onChatReopened: (scope, chatId) =>
       mailbox.lookAgain(scope, chatId).pipe(Effect.andThen(questionFeed.changed(scope))),
     validatePickedStorageFolder: codebaseService.validatePickedStorageFolder,
+    onSettingsSaved: applyRunningLimit,
   });
 
   const handleSupervisorEvent = makeStudioSupervisorEventHandler({
@@ -1077,6 +1135,7 @@ const makeStudio = Effect.gen(function* () {
             capabilities: capabilities.cached(activeScope),
             runnerPhase,
             notice: scopeNoticeFor(activeScope, runnerPhase),
+            runWaits: () => scheduler.runWaits(scopeKeyOf(activeScope)),
           })
           .pipe(
             Effect.catch((error) => {
@@ -1447,6 +1506,9 @@ const makeStudio = Effect.gen(function* () {
           }
           if (!sameStudioScope(currentScope, activeScope)) {
             currentScope = activeScope;
+            if (knownOpenScopes.has(scopeKeyOf(activeScope))) {
+              yield* followRunningLimit(activeScope);
+            }
           }
           visibleChatId = chatId;
         }),
