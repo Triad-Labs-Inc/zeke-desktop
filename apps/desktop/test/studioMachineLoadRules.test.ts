@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { folderBytesFrom } from "../src/main/studio/MachineReadings.ts";
 import {
   afterDismissal,
+  afterPause,
   afterReading,
   diskReading,
   isShowing,
@@ -77,6 +78,16 @@ describe("dismissing", () => {
     const cleared = after(dismissed, ...lasting(fine));
     expect(isShowing(cleared)).toBe(false);
     expect(isShowing(after(cleared, ...lasting(low)))).toBe(true);
+  });
+
+  it("ends with one good reading after a pause, and no other", () => {
+    const paused = afterPause(dismissed);
+    expect(isShowing(after(paused, fine, ...lasting(low)))).toBe(true);
+    expect(isShowing(after(paused, null, fine, ...lasting(low)))).toBe(true);
+    for (const reading of [low, between]) {
+      expect(isShowing(after(paused, reading, fine, ...lasting(low)))).toBe(false);
+    }
+    expect(isShowing(after(afterPause(after(quietTrack, low, low)), low, low))).toBe(false);
   });
 
   it("works on a completely full disk", () => {

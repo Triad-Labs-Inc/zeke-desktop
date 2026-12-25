@@ -224,6 +224,44 @@ describe("the low memory and disk warning", () => {
     }).pipe(Effect.provide(service));
   });
 
+  it.effect("is not dismissed any more once the Mac recovered, however short the runs", () => {
+    const { mac, setRunning, service } = makeWatched();
+    return Effect.gen(function* () {
+      const load = yield* StudioMachineLoad;
+      const runFor = (count: number) =>
+        Effect.gen(function* () {
+          setRunning(1);
+          yield* polls(count);
+          setRunning(0);
+          yield* polls(20);
+        });
+      mac.memory = lowMemory;
+      mac.diskFree = 4 * gigabyte;
+      setRunning(1);
+      yield* polls(3);
+      yield* load.dismiss(1);
+      setRunning(0);
+      yield* polls(20);
+      // Still low: it is the same warning, whatever ran in between.
+      yield* runFor(5);
+      assert.isNull(yield* load.warning);
+      const { readings } = mac;
+      yield* polls(50);
+      assert.strictEqual(mac.readings, readings, "nothing runs, so nothing is read");
+
+      mac.memory = fineMemory;
+      yield* runFor(0);
+      mac.memory = lowMemory;
+      setRunning(1);
+      yield* polls(3);
+      assert.deepStrictEqual(yield* load.warning, {
+        memoryLow: true,
+        diskFreeBytes: null,
+        appearance: 2,
+      });
+    }).pipe(Effect.provide(service));
+  });
+
   it.effect("goes on when a reading fails", () => {
     const { mac, setRunning, service } = makeWatched();
     return Effect.gen(function* () {
@@ -403,6 +441,33 @@ describe("what takes the most", () => {
       assert.deepStrictEqual(again, answer);
       assert.strictEqual(mac.measuredFolders.length, 2);
       assert.isFalse((yield* load.use({ resource: "disk", expectedScope: scopeB })).ok);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("says nothing of a workspace that is not on screen once it was measured", () => {
+    const { mac, harness, layer } = makeWhole();
+    return Effect.gen(function* () {
+      const load = yield* StudioMachineLoad;
+      yield* makeWorktree(scopeA, yield* newThread("Secret"));
+      const measured = Promise.withResolvers<null>();
+      mac.processes = Effect.promise(() => measured.promise);
+      mac.folderBytes = () => Effect.promise(() => measured.promise);
+      const ask = (resource: "memory" | "disk") => load.use({ resource, expectedScope: scopeA });
+      const asked = yield* Effect.forkChild(
+        Effect.all([ask("memory"), ask("disk")], { concurrency: 2 }),
+      );
+      yield* waitForEffect(() =>
+        Effect.sync(() => mac.listings === 1 && mac.measuredFolders.length === 1),
+      );
+      yield* harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
+      const late = yield* Effect.forkChild(ask("disk"));
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 30)));
+      measured.resolve(null);
+      const answers = [...(yield* Fiber.join(asked)), yield* Fiber.join(late)];
+      assert.deepStrictEqual(
+        answers.map((answer) => (answer.ok ? "told" : answer.error)),
+        ["scope_mismatch", "scope_mismatch", "scope_mismatch"],
+      );
     }).pipe(Effect.provide(layer));
   });
 

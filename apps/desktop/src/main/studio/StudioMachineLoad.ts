@@ -17,6 +17,7 @@ import { StudioDirectories } from "./StudioDirectories.ts";
 import { studioStoreFailed } from "./studioCallParts.ts";
 import {
   afterDismissal,
+  afterPause,
   afterReading,
   diskReading,
   isShowing,
@@ -124,9 +125,8 @@ const makeStudioMachineLoad = Effect.gen(function* () {
       return true;
     }
     polling = false;
-    // Readings from before a pause say nothing about how long a level has lasted.
-    memory = { ...memory, pending: null };
-    disk = { ...disk, pending: null };
+    memory = afterPause(memory);
+    disk = afterPause(disk);
     return false;
   };
 
@@ -237,9 +237,17 @@ const makeStudioMachineLoad = Effect.gen(function* () {
         return listener.changed(null);
       }),
     use: ({ resource, expectedScope }) =>
-      resource === "memory"
+      (resource === "memory"
         ? memoryUse(expectedScope)
-        : worktreesNow.run(scopeKeyOf(expectedScope), diskUse(expectedScope)),
+        : worktreesNow.run(scopeKeyOf(expectedScope), diskUse(expectedScope))
+      ).pipe(
+        // Measuring takes a while, and the workspace on screen may be another one by now.
+        Effect.flatMap((answer) =>
+          answer.ok
+            ? studio.inActiveScope(expectedScope, () => Effect.succeed(answer))
+            : Effect.succeed(answer),
+        ),
+      ),
   });
 });
 

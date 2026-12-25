@@ -92,6 +92,16 @@ export const afterReading = (track: LoadTrack, reading: LoadReading | null): Loa
   return { low: change !== "clear", dismissedAt: null, left: reading.left, pending: null };
 };
 
+/**
+ * The track once nothing is read for a while: readings from before that say nothing about how long
+ * a level has lasted. One good reading right after it ends a dismissed warning, though: it took
+ * minutes at least, and runs too short for `readingsToChange` would never end it.
+ */
+export const afterPause = (track: LoadTrack): LoadTrack => ({
+  ...track,
+  pending: track.low ? { change: "clear", readings: readingsToChange - 1 } : null,
+});
+
 /** Hides a warning on screen; it comes back only once worse, or after it cleared. */
 export const afterDismissal = (track: LoadTrack): LoadTrack =>
   isShowing(track) ? { ...track, dismissedAt: track.left, pending: null } : track;
