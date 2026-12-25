@@ -78,7 +78,7 @@ const seeds = [
  * These also have AI accounts run out of usage (`limitSteps`), which would give the others an
  * order of their own again. `ZEKE_THREAD_SEEDS=1-300` runs others than these, both ways.
  */
-const limitSeeds = [3, 5, 23, 202, 212, 3_042];
+const limitSeeds = [3, 8, 16, 19, 36, 212];
 const sequencesToRun = ((): ReadonlyArray<{
   readonly seed: number;
   readonly hasLimits: boolean;

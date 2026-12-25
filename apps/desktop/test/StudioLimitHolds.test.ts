@@ -1068,6 +1068,30 @@ describe("Paused work that cannot be queued", () => {
     );
   });
 
+  it.live("asks for the person at once when its agent was disconnected meanwhile", () => {
+    const agents = makeAgents();
+    return withApp(
+      agents,
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chatId = yield* cutOffThread(agents, "paused", anHour());
+        // They go on there with another agent, and that fails.
+        const typed = yield* say(chatId, "Hello", "codex");
+        yield* workingRun(agents, chatId);
+        yield* studio.triggerProviderAction({ provider: "claude-code", action: "disconnect" });
+        agents.fail(typed, null);
+        yield* waitForEffect(() =>
+          statusOf(chatId).pipe(Effect.map((status) => status === "interrupted")),
+        );
+        const asking = (yield* runsOf(chatId)).at(-1);
+        assert.strictEqual(asking?.errorCode, pausedWorkErrorCode);
+        assert.include(asking?.errorMessage ?? "", "Connect this tool");
+      }),
+      // The next try would be in an hour.
+      { providerLimitTiming: { ...agents.timing, retryMillis: [3_600_000, 3_600_000] } },
+    );
+  });
+
   it.live("asks for the person after a few tries, so nothing waits unseen", () => {
     const agents = makeAgents();
     return withApp(
@@ -1178,6 +1202,48 @@ describe("Threads that wait for a usage limit and are not wanted any more", () =
 const makeDirs = () => ({
   storageRoot: makeTempDir("zeke-limits-db-"),
   studioRoot: makeTempDir("zeke-limits-root-"),
+});
+
+/** Work on Antigravity, cut off inside a thread the person wrote in, with its next run not queued yet. */
+const cutOffOnAntigravity = (agents: Agents, hasFailedMessage: boolean) =>
+  Effect.gen(function* () {
+    const parent = yield* makeParent;
+    agents.finish(
+      yield* say(parent, "Hello", "codex").pipe(Effect.andThen(workingRun(agents, parent))),
+    );
+    const inside = yield* wakeThread("inside", "antigravity", scopeA, "supervised", {
+      parentChatId: parent,
+    });
+    agents.fail(yield* workingRun(agents, inside), anHour());
+    yield* waitForStatuses(inside, ["interrupted"]);
+    if (hasFailedMessage) {
+      const typed = yield* say(inside, "And this", "codex");
+      yield* workingRun(agents, inside);
+      agents.fail(typed, null);
+      yield* waitForStatuses(inside, ["interrupted", "failed"]);
+    }
+    assert.strictEqual(yield* statusOf(inside), "waiting_for_usage_limit");
+    return inside;
+  });
+/** The window, the store and what other agents are told say that it waits for the person. */
+const waitsForPerson = (agents: Agents, inside: string) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const started = agents.inputs.length;
+    yield* agents.pass(61);
+    yield* longEnough;
+    assert.strictEqual(agents.inputs.length, started);
+    const summaries = (yield* studio.getSnapshot).chats;
+    const shown = summaries.find(({ chat }) => chat.chatId === inside);
+    assert.isTrue(shown?.hasInterruptedRun);
+    assert.strictEqual(yield* statusOf(inside), "interrupted");
+    assert.deepStrictEqual(yield* outcomesFrom(inside), [], "it is not over");
+    return yield* statusesOf(inside);
+  });
+/** The next try to queue paused work is far away. */
+const notQueued = (agents: Agents) => ({
+  ...failing({ left: Number.POSITIVE_INFINITY }),
+  providerLimitTiming: { ...agents.timing, retryMillis: [600_000 * 60] },
 });
 
 describe("Usage limits across a restart", () => {
@@ -1333,6 +1399,75 @@ describe("Usage limits across a restart", () => {
         }),
         dirs,
       );
+    });
+  });
+
+  describe("on Antigravity, which goes on only with the person", () => {
+    it.live.each([
+      ["right after it was cut off", false],
+      ["after a message there failed", true],
+    ] as const)("waits for them once the app closed %s", ([, hasFailedMessage]) => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const inside = yield* withApp(before, cutOffOnAntigravity(before, hasFailedMessage), {
+          ...dirs,
+          ...notQueued(before),
+        });
+        const saved = yield* withApp(after, waitsForPerson(after, inside), dirs);
+        yield* withApp(
+          after,
+          Effect.gen(function* () {
+            assert.deepStrictEqual(yield* waitsForPerson(after, inside), saved, "asked once");
+            const studio = yield* Studio;
+            const store = yield* StudioStore;
+            // The thread above hears of it as of any that was interrupted.
+            const parentChatId = (yield* store.getChat(scopeA, inside))?.parentChatId ?? "";
+            const other = yield* wakeThread("other", "codex", scopeA, "supervised", {
+              parentChatId,
+            });
+            after.finish(yield* workingRun(after, other));
+            const told = yield* workingRun(after, parentChatId);
+            assert.include(
+              after.inputOf(told).prompt,
+              '"inside" (interrupted, until the person goes on',
+            );
+            after.finish(told);
+
+            const asking = (yield* runsOf(inside)).at(-1);
+            const goesOn = yield* studio.recoverRun({
+              chatId: inside,
+              runId: asking?.runId ?? "",
+              clientRequestId: "continue",
+              mode: "continue",
+            });
+            assert.isTrue(goesOn.ok);
+            after.finish(yield* workingRun(after, inside));
+            yield* waitForEffect(() =>
+              outcomesFrom(inside).pipe(Effect.map((all) => all.join() === "finished")),
+            );
+          }),
+          dirs,
+        );
+      });
+    });
+
+    it.live("waits for them once they signed out and in again", () => {
+      const agents = makeAgents();
+      const harness = makeStudioHarness({
+        adapters: () => agents.adapters,
+        mailboxDelays: { wakeMillis: 5, retryMillis: [5, 5] },
+        ...notQueued(agents),
+      });
+      return Effect.gen(function* () {
+        yield* (yield* RunnerSupervisor).waitUntilReady();
+        const inside = yield* cutOffOnAntigravity(agents, false);
+        yield* harness.signOutAccount(scopeA.accountId);
+        yield* harness.signInAccount(scopeA.accountId, scopeA.workspaceId);
+        yield* (yield* Studio).getSnapshot;
+        yield* waitsForPerson(agents, inside);
+      }).pipe(Effect.provide(harness.layer));
     });
   });
 

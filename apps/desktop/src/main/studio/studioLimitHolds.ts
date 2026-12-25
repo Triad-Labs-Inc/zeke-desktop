@@ -220,6 +220,20 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
     });
 
   /**
+   * Leaves paused work to the person, by a run that says why. It is over with that, so the window
+   * and the threads around it hear of an interrupted thread, and no more that it goes on by itself.
+   */
+  const askForPerson = (
+    scope: StudioScope,
+    chatId: string,
+    target: RunTarget,
+    errorMessage: string,
+  ): Effect.Effect<"done" | "failed"> =>
+    dispatcher
+      .recordUnstartedRun(scope, { chatId, target, errorCode: pausedWorkErrorCode, errorMessage })
+      .pipe(Effect.map((isAsked) => (isAsked ? "done" : "failed")));
+
+  /**
    * Queues what a thread that is free is to go on with, from what is saved by
    * now: much may have come in between. The request ID is that of the thread's
    * last run, so nothing gets two that go on from it.
@@ -261,13 +275,12 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
         withAccess(run.target, pausedAccessOf(runs, run)),
       );
       if (failures >= timing.retryMillis.length || (pending.length === 0 && !hasBegun(runs, run))) {
-        const isAsked = yield* dispatcher.recordUnstartedRun(scope, {
+        return yield* askForPerson(
+          scope,
           chatId,
           target,
-          errorCode: pausedWorkErrorCode,
-          errorMessage: "Zeke could not go on with this thread after the usage limit.",
-        });
-        return isAsked ? "done" : "failed";
+          "Zeke could not go on with this thread after the usage limit.",
+        );
       }
       const started = yield* dispatcher.startRun(
         scope,
@@ -283,7 +296,10 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
       );
       if (started.ok) return "done";
       yield* Effect.logWarning(`Studio could not go on with a thread: ${started.error}`);
-      return "failed";
+      // Another try helps only against a failing disk, not when its agent was disconnected, say.
+      return started.error === "storage_error"
+        ? "failed"
+        : yield* askForPerson(scope, chatId, target, started.message);
     });
 
   /** Goes on with what is due in threads that are free. */
@@ -453,7 +469,16 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
             "read a paused thread",
             Effect.gen(function* () {
               const run = pausedRunOf(yield* store.listRuns(scope, chatId));
-              if (run === null || !mayWake(run.target.provider, false)) return;
+              if (run === null) return;
+              if (!mayWake(run.target.provider, false)) {
+                yield* askForPerson(
+                  scope,
+                  chatId,
+                  supervised(run.target),
+                  "Antigravity had reached its usage limit. It goes on from here only when you say so.",
+                );
+                return;
+              }
               yield* supervise(run);
               limits.rest({ scopeKey, chatId });
               lookAtPaused(scope, chatId);

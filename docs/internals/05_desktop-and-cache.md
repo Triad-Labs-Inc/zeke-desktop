@@ -380,11 +380,13 @@
   and kept nowhere else, and while there is any, it says how the thread is doing, not a later message
   that failed: the thread above would hear of a failure. What waits is the thread, on its account,
   wherever it is moved. Its access, never more than any thread above has, is worked out as it starts,
-  and is Supervised after a restart. Whatever lets the person's Stop reach more threads must
-  take what agents queued there out of the queue (`dropWakesKeptByStop` in
-  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), or it says for hours that
-  it goes on, and then does not. A run is in `held_runs` only while a limit holds it, not while it
-  waits for a slot afterwards: the threads around it, the quit and the next start all go by that.
+  and is Supervised after a restart. Work that may not go on by itself any more (Antigravity's after
+  a restart) is left to the person by a run that says so, or other agents still count on it.
+  Whatever lets the person's Stop reach more threads must take what agents queued there out of the
+  queue (`dropWakesKeptByStop` in
+  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), or it says for hours
+  that it goes on, and then does not. A run is in `held_runs` only while a limit holds it, not while
+  it waits for a slot afterwards: the threads around it, the quit and the next start all go by that.
 - **An adapter reports a `limit` only for what waiting ends**
   ([agentLimits.ts](../../apps/desktop/src/runner/adapters/agentLimits.ts)), never for missing credit,
   a lost sign-in or an overload, though some agents give those the same error code.
