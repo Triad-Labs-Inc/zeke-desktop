@@ -22,6 +22,7 @@ import {
   sortStudioProjects,
   pruneFileCachesForLibraryFiles,
   removeChatsFromState,
+  withPageChats,
   withPatchedPageChats,
 } from "./studioPatches.ts";
 import { withoutVanishedDrafts } from "./studioNewThreadDrafts.ts";
@@ -252,6 +253,8 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           snapshotError: null,
           scopeRevision: snapshot.scopeRevision,
           chats: snapshot.chats,
+          // Main says what changed about a chat only here when the event that did was missed.
+          chatPages: withPageChats(removed.patch.chatPages ?? prev.chatPages, snapshot.chats),
           activeRuns: snapshot.activeRuns,
           pendingApprovals: snapshot.pendingApprovals,
           ...(shouldApplyCapabilities ? { capabilities: snapshot.capabilities } : {}),

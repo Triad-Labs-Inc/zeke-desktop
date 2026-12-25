@@ -433,17 +433,15 @@ const upsertThreadQuestion = (
 };
 
 /**
- * The open pages with the chats of `patches` put in, such as a thread that
- * became top-level when the one above it was deleted; `pages` when none changed.
+ * The open pages with these chats put in, such as a thread that became
+ * top-level when the one above it was deleted; `pages` when it has none of them.
  */
-export const withPatchedPageChats = (
+export const withPageChats = (
   pages: Readonly<Record<string, StudioChatPage>>,
-  patches: ReadonlyArray<StudioPatch>,
+  summaries: ReadonlyArray<StudioChatSummary>,
 ): Readonly<Record<string, StudioChatPage>> => {
   let next: Record<string, StudioChatPage> | null = null;
-  for (const patch of patches) {
-    if (patch.kind !== "chat_upserted") continue;
-    const { chat } = patch.summary;
+  for (const { chat } of summaries) {
     const page = (next ?? pages)[chat.chatId];
     if (page === undefined) continue;
     next ??= { ...pages };
@@ -451,6 +449,16 @@ export const withPatchedPageChats = (
   }
   return next ?? pages;
 };
+
+/** The same with the chats that `patches` change. */
+export const withPatchedPageChats = (
+  pages: Readonly<Record<string, StudioChatPage>>,
+  patches: ReadonlyArray<StudioPatch>,
+): Readonly<Record<string, StudioChatPage>> =>
+  withPageChats(
+    pages,
+    patches.flatMap((patch) => (patch.kind === "chat_upserted" ? [patch.summary] : [])),
+  );
 
 const upsertMessage = (
   messages: ReadonlyArray<StudioMessage>,

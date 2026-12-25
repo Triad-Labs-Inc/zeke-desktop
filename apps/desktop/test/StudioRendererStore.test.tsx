@@ -1236,6 +1236,49 @@ describe("Studio store: one event about many threads", () => {
     expect(patched["kept"]).toBe(pages.kept);
     expect(withPatchedPageChats({ kept: pages.kept }, patches)).toEqual({ kept: pages.kept });
   });
+
+  it("updates the pages it holds from the whole list too, when the event was missed", async () => {
+    const inside = chatInside("inside", 5, "main");
+    const snapshots = [
+      { scopeRevision: 2, chats: [chatInside("main", 9, null), inside] },
+      { scopeRevision: 8, chats: [chatInside("inside", 5, null)] },
+    ];
+    const page = makeChatPage(inside, 3, {
+      messages: [makeMessage("m-1", "inside", "user", "Hi")],
+    });
+    const fake = fakeStudioApi({
+      studioHandlers: {
+        getStudioSnapshot: () => {
+          const { scopeRevision, chats } = snapshots.shift()!;
+          return Promise.resolve({
+            ...emptyStudioSnapshot(scopeA),
+            scopeRevision,
+            chats: chats.map((chat) => makeSummary(chat)),
+          });
+        },
+        getStudioChatPage: () => Promise.resolve({ ok: true, data: page }),
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    store.getState().actions.setVisible(true);
+    await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(2));
+    await store.getState().actions.selectChat("inside");
+    expect(store.getState().chatPages["inside"]?.chat.parentChatId).toBe("main");
+
+    store.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 7,
+      nextRevision: 8,
+      patches: [{ kind: "chat_deleted", chatId: "main" }],
+    });
+    await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(8));
+    const updated = store.getState().chatPages["inside"];
+    expect(updated?.chat.parentChatId).toBeNull();
+    expect(updated?.messages).toBe(page.messages);
+  });
 });
 
 describe("Studio store: projects, Settled count, and settings", () => {
