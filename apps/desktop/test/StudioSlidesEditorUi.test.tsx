@@ -843,7 +843,7 @@ describe("the Slides editor in the Studio preview pane", () => {
       expect(studioStore.getState().previewDisclosure).toEqual({
         fileId: file.fileId,
         versionNumber: null,
-        title: "Exported q4-review-v1.pptx",
+        title: "Downloaded q4-review-v1.pptx",
         warnings: ["One chart was drawn as a picture."],
       });
     });

@@ -374,20 +374,18 @@ describe("a private whiteboard's header", () => {
     await waitFor(() => expect(library.items("board-1")).toHaveLength(2));
   });
 
-  it("offers an export and the file itself", async () => {
+  it("offers downloads, and never the file itself", async () => {
     const { user } = await openBoard({ body: boardOf(sticky("a", "Setup")) });
     await user.click(screen.getByRole("button", { name: "Whiteboard options" }));
     const names = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
     expect(names).toEqual([
+      "Picture.png",
+      "PDF.pdf",
       "Duplicate",
-      "Export…",
-      "Open in app",
-      "Show in Finder",
-      "Save a copy",
       "New thread with this whiteboard",
     ]);
-    await user.click(screen.getByRole("menuitem", { name: "Export…" }));
-    expect(await screen.findByRole("dialog", { name: "Export whiteboard" })).toBeTruthy();
+    await user.click(screen.getByRole("menuitem", { name: /^PDF/ }));
+    expect(await screen.findByRole("dialog", { name: "Download as a PDF" })).toBeTruthy();
   });
 });
 

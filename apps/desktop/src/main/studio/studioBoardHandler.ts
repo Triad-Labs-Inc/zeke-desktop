@@ -8,7 +8,12 @@ import {
   stringifyStudioBoardFile,
 } from "@zeke/doc-format/whiteboardFile";
 import { Effect } from "effect";
-import { makeBoardPreview, type StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
+import {
+  makeBoardDownload,
+  makeBoardPreview,
+  type StudioBoardPreviewRenderer,
+} from "./studioBoardPreview.ts";
+import { createElectronSlidesPdfPrinter, type HtmlPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 
 /**
@@ -59,11 +64,19 @@ const normalizeBoardEnvelope = (document: StudioDocumentEnvelope): StudioDocumen
 };
 
 export const makeStudioBoardHandler = (
-  options: { readonly previewRenderer?: StudioBoardPreviewRenderer } = {},
+  options: {
+    readonly previewRenderer?: StudioBoardPreviewRenderer;
+    readonly pdfPrinter?: HtmlPdfPrinter;
+  } = {},
 ): StudioDocumentKindHandler => ({
   kind: "whiteboard",
 
   preparePreview: makeBoardPreview(options.previewRenderer),
+
+  prepareExport: makeBoardDownload(
+    options.previewRenderer,
+    options.pdfPrinter ?? createElectronSlidesPdfPrinter(),
+  ),
 
   prepareEnvelope: ({ document }) =>
     Effect.sync(() => ({ ok: true as const, document: normalizeBoardEnvelope(document) })),

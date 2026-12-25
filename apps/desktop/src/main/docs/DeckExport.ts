@@ -1,4 +1,3 @@
-import { sanitizeDocumentFileStem } from "@zeke/shared";
 import { docImageContentTypeOf } from "@zeke/shared/docImageRules";
 import { studioMaxDocumentAssets } from "@zeke/shared/studioDocumentContracts";
 import {
@@ -12,6 +11,7 @@ import { uuidPattern } from "@zeke/shared/uuids";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { Context, Data, Effect, Layer, Option, Schema } from "effect";
+import { downloadNameOf } from "../../downloadFormats.ts";
 import { type DeckExportAnswer, deckNotExported, type DeckPlace } from "../../deckIpc.ts";
 import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
 import { writeDownload } from "../messageFiles/downloadFiles.ts";
@@ -207,8 +207,7 @@ export class DeckExport extends Context.Service<
             if (folder === undefined) {
               return yield* new DeckNotSaved();
             }
-            const stem = sanitizeDocumentFileStem(title);
-            const name = safeDownloadName(`${stem}.${request.format}`);
+            const name = safeDownloadName(downloadNameOf(title, request.format));
             const written = yield* Effect.tryPromise({
               try: () =>
                 writeDownload({

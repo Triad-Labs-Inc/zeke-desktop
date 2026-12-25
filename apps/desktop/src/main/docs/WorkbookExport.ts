@@ -1,5 +1,6 @@
-import { sanitizeDocumentFileStem, serializeStudioSheetToCsv } from "@zeke/shared";
+import { serializeStudioSheetToCsv } from "@zeke/shared";
 import { Context, Data, Effect, Layer, Schema } from "effect";
+import { downloadNameOf, downloadStemOf } from "../../downloadFormats.ts";
 import { type WorkbookExportAnswer, workbookNotExported } from "../../workbookIpc.ts";
 import { validateWorkbookCalcInput, WorkbookCalc } from "./WorkbookCalc.ts";
 
@@ -97,7 +98,7 @@ export class WorkbookExport extends Context.Service<
             if (!valid.ok) {
               return yield* new WorkbookExportInvalid();
             }
-            const stem = sanitizeDocumentFileStem(request.title.slice(0, exportTitleMaxLength));
+            const title = request.title.slice(0, exportTitleMaxLength);
             const workbook = yield* calc.evaluate(valid.value);
             let file: {
               readonly name: string;
@@ -105,9 +106,9 @@ export class WorkbookExport extends Context.Service<
               readonly warnings: ReadonlyArray<string>;
             };
             if (request.format === "xlsx") {
-              const written = yield* calc.exportXlsx(stem, workbook);
+              const written = yield* calc.exportXlsx(downloadStemOf(title), workbook);
               file = {
-                name: `${stem}.xlsx`,
+                name: downloadNameOf(title, "xlsx"),
                 bytes: written.bytes,
                 warnings: yield* productWarnings(written.warnings),
               };
@@ -121,8 +122,8 @@ export class WorkbookExport extends Context.Service<
               }
               const name =
                 workbook.sheets.length > 1
-                  ? `${stem}-${sanitizeDocumentFileStem(serialized.sheet.name)}.csv`
-                  : `${stem}.csv`;
+                  ? downloadNameOf(`${title} - ${serialized.sheet.name}`, "csv")
+                  : downloadNameOf(title, "csv");
               // The CSV writer's notes describe every CSV (one sheet of values),
               // so showing them would repeat at each export.
               file = { name, bytes: new TextEncoder().encode(serialized.csv), warnings: [] };

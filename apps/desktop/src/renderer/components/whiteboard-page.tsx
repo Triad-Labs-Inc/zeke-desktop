@@ -18,6 +18,7 @@ import {
 } from "react";
 import type * as Y from "yjs";
 import { boardNotDuplicated } from "../../whiteboardIpc.ts";
+import type { BoardExportFormat } from "../lib/boardExport.ts";
 import { useBoardCanvas } from "../lib/boardCanvas.ts";
 import { isCommentKey } from "../lib/commentKeys.ts";
 import type { DocShareSources } from "../lib/docShare.ts";
@@ -160,7 +161,7 @@ function OpenWhiteboardPage({
     ydoc,
     cards,
   });
-  const [isExporting, setIsExporting] = useState(false);
+  const [exportFormat, setExportFormat] = useState<BoardExportFormat | null>(null);
   const isShared = frame.doc !== undefined && !isOutsideSpaces(frame.doc);
   const isOpen = status !== null && frame.gone === null;
   return (
@@ -186,11 +187,7 @@ function OpenWhiteboardPage({
               // A board of a newer format may hold what this app would leave out of a copy.
               onDuplicate={isOpen && !status.isNewerFormat ? duplicate : null}
               onPrivateCopy={isOpen && !status.isEmpty ? privateCopy.ask : null}
-              onExport={
-                isOpen && cards !== null && history.cover === null
-                  ? () => setIsExporting(true)
-                  : null
-              }
+              onExport={isOpen && cards !== null && history.cover === null ? setExportFormat : null}
               look={
                 isOpen && history.cover === null ? (
                   <BoardLookSwitch
@@ -271,8 +268,8 @@ function OpenWhiteboardPage({
       </div>
       {cards === null ? null : (
         <WhiteboardExportDialog
-          isOpen={isExporting && isOpen}
-          onClose={() => setIsExporting(false)}
+          format={isOpen ? exportFormat : null}
+          onClose={() => setExportFormat(null)}
           place={place}
           board={board}
           cards={cards.cards}

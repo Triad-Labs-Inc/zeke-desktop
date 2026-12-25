@@ -701,6 +701,7 @@ const api: ZekeApi = {
   calculateWorkbook: (workbook) => ipcRenderer.invoke(IpcChannel.calculateWorkbook, workbook),
   exportWorkbookCopy: (request) => ipcRenderer.invoke(IpcChannel.exportWorkbookCopy, request),
   exportDeckCopy: (request) => ipcRenderer.invoke(IpcChannel.exportDeckCopy, request),
+  downloadDoc: (request) => ipcRenderer.invoke(IpcChannel.downloadDoc, request),
   showDeckExport: (exportId) => ipcRenderer.invoke(IpcChannel.showDeckExport, exportId),
   readDeckPictures: (request) => ipcRenderer.invoke(IpcChannel.readDeckPictures, request),
   loadBoardCards: (request) => ipcRenderer.invoke(IpcChannel.loadBoardCards, request),

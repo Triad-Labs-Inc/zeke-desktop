@@ -240,8 +240,19 @@ describe("A doc the person may only view", () => {
     expect(within(page).queryByRole("textbox", { name: "Title" })).toBeNull();
     expect(within(page).getByRole("heading", { level: 1, name: "Pricing" })).toBeTruthy();
     expect(body.getAttribute("contenteditable")).toBe("false");
-    // A viewer has no ⋯ at all: nothing to rename, move or delete, and no Version history.
-    expect(within(page).queryByRole("button", { name: "Doc options" })).toBeNull();
+    // A viewer's ⋯ only downloads: nothing to rename, move or delete, and no Version history.
+    await user.click(within(page).getByRole("button", { name: "Doc options" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+      "PDF.pdf",
+      "Markdown.mdPictures become their descriptions",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: /^PDF/ }));
+    await waitFor(() =>
+      expect(zeke.docCalls.find((call) => call.name === "downloadDoc")?.args[0]).toMatchObject({
+        title: "Pricing",
+        format: "pdf",
+      }),
+    );
 
     await user.click(body);
     await user.keyboard("No edits");
@@ -260,8 +271,9 @@ describe("A doc the person may only view", () => {
     render(<App />);
     const { page } = await openDoc(user, "Pricing");
     expect(within(page).getByText("You can comment")).toBeTruthy();
-    // No Version history either, so no ⋯ for a doc they can't rename, move or delete.
-    expect(within(page).queryByRole("button", { name: "Doc options" })).toBeNull();
+    // No Version history either: their ⋯ only downloads.
+    await user.click(within(page).getByRole("button", { name: "Doc options" }));
+    expect(await screen.findAllByRole("menuitem")).toHaveLength(2);
   });
 });
 

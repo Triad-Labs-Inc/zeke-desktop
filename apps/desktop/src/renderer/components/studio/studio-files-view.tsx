@@ -697,6 +697,7 @@ export function StudioFilesView({
                   onSaveCopy={(fileId, versionNumber) =>
                     actions.saveLibraryFileCopy(fileId, versionNumber)
                   }
+                  onDownload={(fileId, format) => actions.saveDocumentExport(fileId, format)}
                   onStartNewChatWithFile={(fileId) => actions.startNewChatWithFile(fileId)}
                   onOpenSourceChat={(chatId, fileId) => {
                     void actions.openSourceChat(chatId, { previewFileId: fileId });

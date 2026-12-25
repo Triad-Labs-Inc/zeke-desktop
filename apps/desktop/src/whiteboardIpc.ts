@@ -49,7 +49,7 @@ export type BoardLink =
   | { readonly kind: "doc"; readonly docId: string }
   | { readonly kind: "message"; readonly channelId: string; readonly messageId: string };
 
-export const boardNotExported = "Zeke couldn't export this whiteboard. Try again.";
+export const boardNotExported = "Zeke couldn't download this whiteboard. Try again.";
 export const boardNotDuplicated = "Zeke couldn't duplicate this whiteboard. Try again in a moment.";
 
 /** The most bytes of a board's exported picture. */

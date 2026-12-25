@@ -43,6 +43,7 @@ import type {
 } from "@zeke/shared";
 import type { RetentionChoice } from "@zeke/shared/messageRetention";
 import { DeckIpcChannel, type DeckZekeApi } from "./deckIpc.ts";
+import { DocFileIpcChannel, type DocFileZekeApi } from "./docFileIpc.ts";
 import type { StudioSavesZekeApi } from "./studioSavesIpc.ts";
 import { EditMenuIpcChannel, type EditMenuZekeApi } from "./editMenuIpc.ts";
 import { DocsIpcChannel, type DocsZekeApi } from "./docsIpc.ts";
@@ -67,6 +68,7 @@ import { WhiteboardIpcChannel, type WhiteboardZekeApi } from "./whiteboardIpc.ts
 import { WorkbookIpcChannel, type WorkbookZekeApi } from "./workbookIpc.ts";
 
 export { deckChannels, type DeckChannel } from "./deckIpc.ts";
+export { docFileChannels, type DocFileChannel } from "./docFileIpc.ts";
 export { whiteboardChannels, type WhiteboardChannel } from "./whiteboardIpc.ts";
 export {
   docMediaChannels,
@@ -341,6 +343,7 @@ export const IpcChannel = {
   ...StudioMachineLoadIpcChannel,
   ...WorkbookIpcChannel,
   ...DeckIpcChannel,
+  ...DocFileIpcChannel,
   ...WhiteboardIpcChannel,
   ...EditMenuIpcChannel,
 } as const;
@@ -752,6 +755,7 @@ export interface ZekeApi
     EditMenuZekeApi,
     StudioSavesZekeApi,
     DeckZekeApi,
+    DocFileZekeApi,
     WhiteboardZekeApi {
   getAccounts(): Promise<AccountsViewEncoded>;
   /** Opens the system browser at the sign-in page. */

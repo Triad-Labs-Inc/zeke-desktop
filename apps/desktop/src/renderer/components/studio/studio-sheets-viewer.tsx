@@ -801,8 +801,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       onSetFreeze={mutations.handleSetFreeze}
       onToggleFilter={toggleFilter}
       onToggleCharts={() => setChartsOpen((prev) => !prev)}
-      onExportXlsx={onExportSheet ? () => exportWithFlush("xlsx") : undefined}
-      onExportCsv={onExportSheet ? () => exportWithFlush("csv") : undefined}
+      onDownload={onExportSheet === undefined ? undefined : (format) => exportWithFlush(format)}
     />
   );
 

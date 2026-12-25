@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
+import type { DownloadFormatOf } from "../../downloadFormats.ts";
 import { docTitleOf, isPrivateDoc, spaceIdOf } from "../lib/docsSidebar.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
@@ -17,6 +18,7 @@ import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
+import { DownloadItems } from "./download-menu.tsx";
 import { DocPresence } from "./doc-presence.tsx";
 import { SyncWord } from "./doc-save-word.tsx";
 import { DocMenuItems, hasDocActions, RowMenu } from "./docs-sidebar-rows.tsx";
@@ -40,6 +42,8 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx"
  * in it (board A5): a Space gives one role for all of its documents. A
  * deck or a sheet outside a Space is its owner's alone, with no Share.
  *
+ * Anyone who can open the doc can download it from the ⋯.
+ *
  * Anyone who can open a Space's doc can take a private copy of it to
  * Studio (E30) from the ⋯; a viewer or commenter, who cannot share it,
  * gets "Take a private copy" where Share goes instead (D24).
@@ -55,6 +59,7 @@ export function DocPageBar({
   comments,
   readOnly,
   onPrivateCopy,
+  onDownload,
 }: {
   entry: AccountWorkspace;
   /** The doc as the list has it; `undefined` until the list does. */
@@ -77,6 +82,8 @@ export function DocPageBar({
   readOnly: boolean;
   /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
   onPrivateCopy: (() => void) | null;
+  /** Downloads the doc, for everyone who can open it; `null` while it cannot be. */
+  onDownload: ((format: DownloadFormatOf<"doc">) => void) | null;
 }) {
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const spaceId = doc === undefined ? null : spaceIdOf(doc);
@@ -114,6 +121,8 @@ export function DocPageBar({
     : doc?.hasPublicLink === true
       ? "Public link"
       : null;
+  const hasOwnItems =
+    doc !== undefined && (hasDocActions(doc, role, docs, titleEditable) || onHistory !== null);
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 px-4">
       <nav aria-label="Where this doc is" className="flex min-w-0 items-center gap-1.5">
@@ -171,13 +180,22 @@ export function DocPageBar({
           </Button>
         ) : null}
         {comments === null || !canComment ? null : <CommentsButton {...comments} />}
-        {doc !== undefined &&
-        (hasDocActions(doc, role, docs, titleEditable) ||
-          onHistory !== null ||
-          spaceId !== null) ? (
-          <RowMenu label="Doc options" className="size-7 text-muted-foreground [&_svg]:size-4">
+        {doc !== undefined ? (
+          <RowMenu
+            label="Doc options"
+            contentClassName="w-60"
+            className="size-7 text-muted-foreground [&_svg]:size-4"
+          >
             {(then) => (
               <>
+                <DownloadItems
+                  kind="doc"
+                  disabled={onDownload === null}
+                  onDownload={(format) => {
+                    if (onDownload !== null) then(() => onDownload(format));
+                  }}
+                />
+                {spaceId !== null || hasOwnItems ? <DropdownMenuSeparator /> : null}
                 {spaceId === null ? null : (
                   <>
                     <DropdownMenuItem
@@ -188,9 +206,7 @@ export function DocPageBar({
                     >
                       Take a private copy to Studio
                     </DropdownMenuItem>
-                    {hasDocActions(doc, role, docs, titleEditable) || onHistory !== null ? (
-                      <DropdownMenuSeparator />
-                    ) : null}
+                    {hasOwnItems ? <DropdownMenuSeparator /> : null}
                   </>
                 )}
                 <DocMenuItems

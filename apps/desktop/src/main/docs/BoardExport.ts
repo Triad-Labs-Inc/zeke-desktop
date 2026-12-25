@@ -1,5 +1,3 @@
-import { escapeSvgText, sanitizeDocumentFileStem } from "@zeke/shared";
-import { randomUUID } from "node:crypto";
 import { Context, Data, Effect, Layer } from "effect";
 import {
   boardNotExported,
@@ -7,11 +5,11 @@ import {
   type BoardPictureSave,
   type BoardPictureSaved,
 } from "../../whiteboardIpc.ts";
+import { downloadNameOf } from "../../downloadFormats.ts";
+import { printPicturePdf } from "../docFiles/picturePdf.ts";
 import {
   createElectronSlidesPdfPrinter,
   type HtmlPdfPrinter,
-  isValidPdfBytes,
-  studioSlidesPrintProtocolScheme,
 } from "../studio/studioSlidesPdfExport.ts";
 import type { WorkbookSaveCopy } from "./WorkbookExport.ts";
 
@@ -34,29 +32,6 @@ const isPng = (bytes: Uint8Array) =>
 
 const exportTitleMaxLength = 1000;
 
-const pdfOf = (printer: HtmlPdfPrinter, { title, png, page }: BoardPictureSave) =>
-  Effect.gen(function* () {
-    const renderToken = randomUUID();
-    const picture = `${studioSlidesPrintProtocolScheme}://render/${renderToken}/assets/0`;
-    const [width, height] = [`${page.width}in`, `${page.height}in`];
-    const html = [
-      `<!doctype html><html><head><meta charset="utf-8"><title>${escapeSvgText(title)}</title>`,
-      `<style>@page{size:${width} ${height};margin:0}html,body{margin:0;height:${height};overflow:hidden}`,
-      `img{display:block;width:${width};height:${height}}</style></head>`,
-      `<body><img alt="" src="${picture}"></body></html>`,
-    ].join("");
-    const pdf = yield* Effect.tryPromise({
-      try: () =>
-        printer({
-          html,
-          renderToken,
-          assetsByUrl: new Map([[picture, { bytes: png, mimeType: "image/png" }]]),
-        }),
-      catch: () => new BoardNotExported({ why: "the page could not be printed" }),
-    });
-    return isValidPdfBytes(pdf) ? pdf : yield* new BoardNotExported({ why: "not a PDF" });
-  });
-
 const makeBoardExport = (
   saveCopy: WorkbookSaveCopy,
   printer: HtmlPdfPrinter,
@@ -66,8 +41,13 @@ const makeBoardExport = (
       if (!isPng(request.png)) return yield* new BoardNotExported({ why: "not a picture" });
       const title = request.title.slice(0, exportTitleMaxLength);
       const bytes =
-        request.format === "png" ? request.png : yield* pdfOf(printer, { ...request, title });
-      const fileName = `${sanitizeDocumentFileStem(title)}.${request.format}`;
+        request.format === "png"
+          ? request.png
+          : yield* Effect.tryPromise({
+              try: () => printPicturePdf(printer, { ...request, title }),
+              catch: () => new BoardNotExported({ why: "the page could not be printed" }),
+            });
+      const fileName = downloadNameOf(title, request.format);
       const isSaved = yield* saveCopy(fileName, bytes).pipe(
         Effect.mapError(() => new BoardNotExported({ why: "the save failed" })),
       );

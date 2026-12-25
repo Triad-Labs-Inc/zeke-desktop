@@ -163,7 +163,7 @@ describe("Exporting a copy of a Space deck", () => {
       });
       assert.strictEqual(answer.status, "saved");
       if (answer.status !== "saved") return;
-      assert.strictEqual(answer.fileName, "Q3-review.pdf");
+      assert.strictEqual(answer.fileName, "Q3 review.pdf");
       assert.strictEqual(
         readFileSync(path.join(folder, answer.fileName)).subarray(0, 5).toString("latin1"),
         "%PDF-",

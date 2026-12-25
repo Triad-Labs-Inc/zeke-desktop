@@ -1,11 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
 import type { SlidesExportFormat, SlidesOutput } from "../../lib/slidesOutput.ts";
-import {
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuShortcut,
-} from "../ui/dropdown-menu.tsx";
 
 /** How long the confirmation stays, unless the keys are in it. */
 const toastMs = 10_000;
@@ -19,7 +13,7 @@ interface SavedExport {
 }
 
 /**
- * Export from the ⋯ menu: the output waits for every change to save and
+ * Download from the ⋯ menu: the output waits for every change to save and
  * exports the version that holds them; this confirms with the file's name
  * and Show in Finder.
  */
@@ -45,30 +39,6 @@ export const useSlidesExport = (args: {
 
   return { exportDeck, saved, dismiss: useCallback(() => setSaved(null), []) };
 };
-
-/** The ⋯ menu's Export group. */
-export function SlidesExportItems({
-  busy,
-  onExport,
-}: {
-  /** The host is busy with an action, such as an export: Export waits. */
-  readonly busy: boolean;
-  readonly onExport: (format: SlidesExportFormat) => void;
-}) {
-  return (
-    <DropdownMenuGroup>
-      <DropdownMenuLabel>Export</DropdownMenuLabel>
-      <DropdownMenuItem disabled={busy} onSelect={() => onExport("pdf")}>
-        PDF
-        <DropdownMenuShortcut>.pdf</DropdownMenuShortcut>
-      </DropdownMenuItem>
-      <DropdownMenuItem disabled={busy} onSelect={() => onExport("pptx")}>
-        PowerPoint
-        <DropdownMenuShortcut>.pptx</DropdownMenuShortcut>
-      </DropdownMenuItem>
-    </DropdownMenuGroup>
-  );
-}
 
 /**
  * The dark confirmation at the editor's bottom left once a file is saved.

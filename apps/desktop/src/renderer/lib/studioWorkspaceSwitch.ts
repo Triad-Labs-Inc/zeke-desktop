@@ -62,6 +62,12 @@ export const afterStudioSaves = async <T>(action: () => Promise<T>): Promise<T> 
   return action();
 };
 
+/** Saves what every open Studio editor holds; answers whether all of it is saved. */
+export const saveStudioEditors = async (): Promise<boolean> =>
+  (await saveEveryStudioEditor()).every(
+    (saved) => saved.status === "fulfilled" && saved.value !== false,
+  );
+
 /** Selects a workspace once every open Studio editor has saved, or failed to. */
 export const selectWorkspaceAfterStudioSaves = (accountId: string, workspaceId: string) =>
   afterStudioSaves(() => window.zeke.selectWorkspace(accountId, workspaceId));

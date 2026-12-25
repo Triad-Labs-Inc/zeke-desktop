@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { DownloadButton } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
 import { escapeClosesPreview } from "../../lib/previewEscape.ts";
@@ -163,6 +164,14 @@ function PreviewFallbackCard({
             <DownloadIcon aria-hidden="true" className="size-3.5" />
             Save copy
           </Button>
+        ) : null}
+        {actions.download !== undefined ? (
+          <DownloadButton
+            kind={actions.download.kind}
+            variant="outline"
+            disabled={busy}
+            onDownload={actions.download.run}
+          />
         ) : null}
       </div>
     </div>

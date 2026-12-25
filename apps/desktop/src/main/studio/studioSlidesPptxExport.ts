@@ -2,7 +2,6 @@ import {
   checkStudioSlidesExportBudget,
   isSafeStudioRasterDataUrl,
   resolveStudioTableColumnWidths,
-  sanitizeDocumentFileStem,
   studioChartDefaultLightPalette,
   type StudioChartLegendPosition,
   type StudioChartSpec,
@@ -21,6 +20,7 @@ import {
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
 import PptxGenJS from "pptxgenjs";
+import { downloadNameOf } from "../../downloadFormats.ts";
 import { studioMaxFileBytes } from "../../studio/fsHelpers.ts";
 import {
   finiteOr,
@@ -1039,9 +1039,8 @@ export const exportSlidesToPptxEffect = (args: {
       );
     }
 
-    const stem = sanitizeDocumentFileStem(title);
     return {
       bytes: rawBytes,
-      fileName: `${stem}.pptx`,
+      fileName: downloadNameOf(title, "pptx"),
     };
   });

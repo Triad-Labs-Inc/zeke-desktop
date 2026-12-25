@@ -105,7 +105,7 @@ export const StudioSlidesDocument = memo(function StudioSlidesDocument({
       exportDeck: async (format) => {
         const versionNumber = await session.whenSavedVersion();
         if (versionNumber === null) {
-          return { ok: false, message: "Save your changes before exporting." };
+          return { ok: false, message: "Save your changes before downloading." };
         }
         const answer = await exportToDownloads(payload.fileId, format, versionNumber);
         if (!answer.ok) {

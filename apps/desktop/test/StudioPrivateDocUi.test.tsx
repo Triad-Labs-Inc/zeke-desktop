@@ -402,6 +402,40 @@ describe("A private doc in Studio", () => {
     expect(declaring.ops.map((op) => op.op)).toEqual(["upsert_asset", "replace_body"]);
   }, 20_000);
 
+  it("saves what was just typed, then downloads that, from the preview or the file's row", async () => {
+    const { library, zeke, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const textAtDownload: Array<string> = [];
+    Object.assign(library.handlers, {
+      saveStudioDocumentExport: async () => {
+        textAtDownload.push(library.latestText("doc-1"));
+        return { ok: true, data: { saved: true, fileName: "Launch plan.pdf" } };
+      },
+    });
+    const preview = screen.getByRole("complementary", { name: /^Preview of/ });
+    for (const name of ["Open in app", "Show in Finder", "Save copy"]) {
+      expect(within(preview).queryByRole("button", { name })).toBeNull();
+    }
+    await user.click(body);
+    await user.keyboard("One more. ");
+    await user.click(within(preview).getByRole("button", { name: "Download" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^PDF/ }));
+    await waitFor(() => expect(textAtDownload).toHaveLength(1));
+    expect(textAtDownload[0]).toContain("One more.");
+
+    await user.click(body);
+    await user.keyboard("And another. ");
+    await user.click(screen.getByRole("button", { name: "Actions for Launch plan" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Markdown/ }));
+    await waitFor(() => expect(textAtDownload).toHaveLength(2));
+    expect(textAtDownload[1]).toContain("And another.");
+    expect(
+      zeke.studioCalls
+        .filter((call) => call.name === "saveStudioDocumentExport")
+        .map((call) => call.args[0]),
+    ).toEqual(["pdf", "md"].map((format) => ({ fileId: "doc-1", format, expectedScope: scope })));
+  }, 20_000);
+
   it("opens again as it was saved, with its image", async () => {
     const { library, user } = launch();
     await writeNewDoc(user, library);

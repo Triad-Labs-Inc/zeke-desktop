@@ -343,7 +343,7 @@ function useSheetHistory({
 }
 
 /**
- * "Export a copy to XLSX / CSV" from the ⋯ (AC7), for everyone who can
+ * Download from the ⋯ (AC7), for everyone who can
  * open the sheet: the inputs the grid shows now (CSV: its open sheet,
  * `activeSheetId`) go to main, which calculates them, writes the file and
  * asks where to save it (`exportWorkbookCopy`). It says something only when
@@ -362,7 +362,7 @@ function useSheetExport(
   const run = (format: "xlsx" | "csv") => {
     const inputs = workbook?.inputs();
     if (inputs === undefined || inputs.sheets.length === 0) {
-      setSaid({ kind: "problem", text: "There is nothing to export yet." });
+      setSaid({ kind: "problem", text: "There is nothing to download yet." });
       return;
     }
     setSaid(null);

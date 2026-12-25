@@ -17,6 +17,7 @@ import {
   validateStudioSlidesDeck,
 } from "@zeke/shared";
 import { isStudioBoardPath } from "@zeke/shared/studioBoards";
+import { isNativeStudioDocumentPath } from "@zeke/shared/studioDisplayNames";
 import { studioDocBodyOf, isStudioDocPath } from "@zeke/shared/studioDocs";
 import { studioFileKindForPath, studioSafeServeMimeType } from "@zeke/shared/studioFileUrls";
 import { Effect, Option, Schema } from "effect";
@@ -387,7 +388,9 @@ export const readStudioLibraryFilePreview = (args: {
         return {
           ok: false as const,
           error: "invalid_state" as const,
-          message: "This file is too large to preview here. Open in app or save a copy instead.",
+          message: isNativeStudioDocumentPath(file.relativePath)
+            ? "This file is too large to open here. Download it instead."
+            : "This file is too large to preview here. Open in app or save a copy instead.",
         };
       }
       return {
@@ -472,6 +475,9 @@ export const readStudioLibraryFilePreview = (args: {
     };
   });
 
+/** Zeke's own document that does not read: no one is shown its JSON. */
+const unreadable = (message: string) => ({ ok: false, error: "invalid_state", message }) as const;
+
 const buildSlidesPreviewPayload = (args: {
   readonly store: StudioStoreService;
   readonly directories: StudioDirectoriesService;
@@ -495,37 +501,17 @@ const buildSlidesPreviewPayload = (args: {
       bytes,
       onStoreError,
     } = args;
-    const textFallback = (notice: string): StudioAnswer<StudioLibraryFilePreviewPayload> => ({
-      ok: true,
-      data: {
-        kind: "text",
-        fileId: file.fileId,
-        versionId: version?.versionId ?? file.latestVersionId,
-        versionNumber: version?.versionNumber ?? null,
-        isLatest,
-        displayName: file.displayName,
-        relativePath: file.relativePath,
-        mimeType: safeMimeType,
-        sizeBytes: bytes.byteLength,
-        bytes,
-        notice,
-      },
-    });
 
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     } catch {
-      return textFallback(
-        "This slides document is not valid JSON. Showing raw source text instead.",
-      );
+      return unreadable("This deck could not be read.");
     }
 
     const decoded = decodeStudioDocumentEnvelope(parsedJson);
     if (Option.isNone(decoded) || decoded.value.kind !== "slides") {
-      return textFallback(
-        "This file is not a valid Studio slides document. Showing raw source text instead.",
-      );
+      return unreadable("This deck could not be read.");
     }
 
     const envelope = decoded.value;
@@ -540,9 +526,7 @@ const buildSlidesPreviewPayload = (args: {
       totalChartCount > studioMaxDocumentCharts ||
       envelope.elements.length > studioMaxDocumentElements
     ) {
-      return textFallback(
-        "This slides document exceeds preview size limits. Showing raw source text instead.",
-      );
+      return unreadable("This deck is too large to open here.");
     }
 
     const assetIds = new Set<string>(envelope.assets.map((asset) => asset.assetId));
@@ -555,9 +539,7 @@ const buildSlidesPreviewPayload = (args: {
 
     const validatedDeck = validateStudioSlidesDeck(envelope.body?.deck, { assetIds, chartIds });
     if (!validatedDeck.ok) {
-      return textFallback(
-        "This slides deck failed structure validation. Showing raw source text instead.",
-      );
+      return unreadable("This deck could not be read.");
     }
 
     const deck = validatedDeck.value;
@@ -566,9 +548,7 @@ const buildSlidesPreviewPayload = (args: {
         if (el.kind === "chart" && el.chart !== undefined) {
           totalChartCount += 1;
           if (totalChartCount > studioMaxDocumentCharts) {
-            return textFallback(
-              "This slides document exceeds preview chart limits. Showing raw source text instead.",
-            );
+            return unreadable("This deck has too many charts to open here.");
           }
         }
       }
@@ -633,38 +613,22 @@ const buildDocPreviewPayload = (args: {
 }): Effect.Effect<StudioAnswer<StudioLibraryFilePreviewPayload>> =>
   Effect.gen(function* () {
     const { file, version, isLatest, safeMimeType, bytes } = args;
-    const textFallback = (notice: string): StudioAnswer<StudioLibraryFilePreviewPayload> => ({
-      ok: true,
-      data: {
-        kind: "text",
-        fileId: file.fileId,
-        versionId: version?.versionId ?? file.latestVersionId,
-        versionNumber: version?.versionNumber ?? null,
-        isLatest,
-        displayName: file.displayName,
-        relativePath: file.relativePath,
-        mimeType: safeMimeType,
-        sizeBytes: bytes.byteLength,
-        bytes,
-        notice,
-      },
-    });
 
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
     } catch {
-      return textFallback("This doc is not valid JSON. Showing raw source text instead.");
+      return unreadable("This doc could not be read.");
     }
     const decoded = decodeStudioDocumentEnvelope(parsedJson);
     if (Option.isNone(decoded) || decoded.value.kind !== "doc") {
-      return textFallback("This file is not a valid Studio doc. Showing raw source text instead.");
+      return unreadable("This doc could not be read.");
     }
     const envelope = decoded.value;
     const body = studioDocBodyOf(envelope.body);
     const reading = body === null ? null : readPrivateDocSnapshot(body.snapshot);
     if (body === null || reading === null || envelope.assets.length > studioMaxDocumentAssets) {
-      return textFallback("This doc could not be read. Showing raw source text instead.");
+      return unreadable("This doc could not be read.");
     }
     const unavailableAssetIds: Array<string> = [];
     const resolvedAssets = yield* resolveStudioDocAssets({
@@ -731,8 +695,7 @@ const buildBoardPreviewPayload = (args: {
       ? checkStudioBoardBody(envelope.body, new Set(envelope.assets.map(({ assetId }) => assetId)))
       : null;
   if (envelope === null || checked === null || !checked.ok) {
-    const notice = "This whiteboard could not be read. Showing raw source text instead.";
-    return { ok: true, data: { kind: "text", ...shared, notice } };
+    return unreadable("This whiteboard could not be read.");
   }
   return {
     ok: true,
@@ -756,35 +719,17 @@ const buildSheetsPreviewPayload = (args: {
   readonly bytes: Uint8Array;
 }): StudioAnswer<StudioLibraryFilePreviewPayload> => {
   const { file, version, isLatest, safeMimeType, bytes } = args;
-  const textFallback = (notice: string): StudioAnswer<StudioLibraryFilePreviewPayload> => ({
-    ok: true,
-    data: {
-      kind: "text",
-      fileId: file.fileId,
-      versionId: version?.versionId ?? file.latestVersionId,
-      versionNumber: version?.versionNumber ?? null,
-      isLatest,
-      displayName: file.displayName,
-      relativePath: file.relativePath,
-      mimeType: safeMimeType,
-      sizeBytes: bytes.byteLength,
-      bytes,
-      notice,
-    },
-  });
 
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
-    return textFallback("This sheets document is not valid JSON. Showing raw source text instead.");
+    return unreadable("This sheet could not be read.");
   }
 
   const decoded = decodeStudioDocumentEnvelope(parsedJson);
   if (Option.isNone(decoded) || decoded.value.kind !== "sheets") {
-    return textFallback(
-      "This file is not a valid Studio sheets document. Showing raw source text instead.",
-    );
+    return unreadable("This sheet could not be read.");
   }
 
   const envelope = decoded.value;
@@ -793,15 +738,11 @@ const buildSheetsPreviewPayload = (args: {
     envelope.elements.length > studioMaxDocumentElements ||
     envelope.charts.length > studioMaxDocumentCharts
   ) {
-    return textFallback(
-      "This sheets document exceeds supported size limits. Showing raw source text instead.",
-    );
+    return unreadable("This sheet is too large to open here.");
   }
   const validatedWorkbook = validateStudioSheetsWorkbook(envelope.body?.workbook);
   if (!validatedWorkbook.ok) {
-    return textFallback(
-      "This sheets workbook failed structure validation. Showing raw source text instead.",
-    );
+    return unreadable("This sheet could not be read.");
   }
 
   const workbook = validatedWorkbook.value;

@@ -33,8 +33,8 @@ export type WorkbookCalcAnswer =
   | { readonly status: "done"; readonly value: StudioSheetsWorkbook }
   | { readonly status: "error"; readonly message: string };
 
-/** Said when a copy of a workbook could not be exported or saved. */
-export const workbookNotExported = "Zeke could not export a copy of this sheet. Try again.";
+/** Said when a workbook could not be downloaded. */
+export const workbookNotExported = "Zeke couldn't download this sheet. Try again.";
 
 /**
  * A copy of a Space workbook to save on this computer: the inputs the

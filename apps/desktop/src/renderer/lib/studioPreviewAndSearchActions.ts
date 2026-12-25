@@ -15,7 +15,7 @@ import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../s
 import { dataUrlOf } from "./studioDocEditing.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
 import { upsertRunFile } from "./studioPatches.ts";
-import { pendingDocSaveInFlight } from "./studioWorkspaceSwitch.ts";
+import { pendingDocSaveInFlight, saveStudioEditors } from "./studioWorkspaceSwitch.ts";
 import {
   sameStudioScope,
   type StudioApiProvider,
@@ -114,7 +114,7 @@ const exportDisclosure = (
   warnings: ReadonlyArray<string> | undefined,
 ): StudioPreviewDisclosure | null =>
   warnings !== undefined && warnings.length > 0
-    ? { fileId, versionNumber, title: `Exported ${fileName}`, warnings }
+    ? { fileId, versionNumber, title: `Downloaded ${fileName}`, warnings }
     : null;
 
 const untitledTitleOf: Readonly<Record<StudioDocumentKind, string>> = {
@@ -796,6 +796,15 @@ export const createStudioPreviewAndSearchActions = (
         const gen = state.scopeGeneration;
         set({ busyAction: true, actionError: null });
         try {
+          // Main writes the saved version: an open editor's last edits go into it first.
+          const isSaved = await saveStudioEditors();
+          if (get().scopeGeneration !== gen) {
+            return false;
+          }
+          if (!isSaved && get().previewTarget?.fileId === fileId) {
+            set({ busyAction: false, actionError: "Save your changes before downloading." });
+            return false;
+          }
           const answer = await api.saveStudioDocumentExport({
             fileId,
             format,
@@ -829,9 +838,11 @@ export const createStudioPreviewAndSearchActions = (
                 ),
               };
             }
+            // Nowhere else to say it. That a CSV is one sheet, the menu said.
+            const isNews = answer.data.saved && format !== "csv" && (warnings ?? []).length > 0;
             return {
               busyAction: false,
-              actionError: null,
+              actionError: isNews ? `Downloaded. ${warnings?.join(" ")}` : null,
             };
           });
           // Native slides PDF export caches a verified companion PDF for this version;
@@ -1525,7 +1536,7 @@ export const createStudioPreviewAndSearchActions = (
           if (stillInScope()) {
             set({ busyAction: false });
           }
-          return { ok: false, message: "Could not export this file." };
+          return { ok: false, message: "Could not download this file." };
         }
       },
 

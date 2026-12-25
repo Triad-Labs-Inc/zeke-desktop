@@ -2,6 +2,7 @@ import type { WhiteboardLook } from "@zeke/shared/whiteboard";
 import { EllipsisIcon, HistoryIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { DocEncoded } from "../../docsIpc.ts";
+import type { BoardExportFormat } from "../lib/boardExport.ts";
 import { docCapabilitiesOf, isEnded } from "../lib/docCapabilities.ts";
 import { docMenuOf, spaceIdOf } from "../lib/docsSidebar.ts";
 import type { DocsController } from "../lib/useDocs.ts";
@@ -9,6 +10,7 @@ import { type DocSessionStore, useDocSessionValue } from "../lib/useDocSession.t
 import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { DownloadItems } from "./download-menu.tsx";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { CommentsButton, type CommentsButtonState } from "./comments-button.tsx";
 import { RoleChip } from "./doc-page-bar.tsx";
@@ -24,7 +26,7 @@ import { SegmentedControl, SegmentedControlItem } from "./ui/segmented-control.t
  * Space's Members, and `look`, the Clean / Sketchy switch. Outside a Space
  * a board is its owner's alone, as a deck is: "Move to a Space" in Share's
  * place. History is for who may edit, as a deck's. The ⋯ duplicates,
- * exports and copies it into Studio for anyone who can read it, and moves, makes private or
+ * downloads and copies it into Studio for anyone who can read it, and moves, makes private or
  * deletes it, as the person may.
  */
 export function WhiteboardHeaderActions({
@@ -53,7 +55,7 @@ export function WhiteboardHeaderActions({
   comments: CommentsButtonState | null;
   /** `null` until the board shows, and while a copy is being made. */
   onDuplicate: (() => void) | null;
-  onExport: (() => void) | null;
+  onExport: ((format: BoardExportFormat) => void) | null;
   /** Asks to take a private copy into Studio; `null` while one cannot be taken. */
   onPrivateCopy: (() => void) | null;
 }) {
@@ -139,6 +141,14 @@ export function WhiteboardHeaderActions({
         >
           {(then) => (
             <>
+              <DownloadItems
+                kind="whiteboard"
+                disabled={onExport === null}
+                onDownload={(format) => {
+                  if (onExport !== null) then(() => onExport(format));
+                }}
+              />
+              <DropdownMenuSeparator />
               {onHistory !== null && isNarrow ? (
                 <DropdownMenuItem onSelect={() => then(onHistory)}>History</DropdownMenuItem>
               ) : null}
@@ -149,14 +159,6 @@ export function WhiteboardHeaderActions({
                 }}
               >
                 Duplicate
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                disabled={onExport === null}
-                onSelect={() => {
-                  if (onExport !== null) then(onExport);
-                }}
-              >
-                Export…
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={onPrivateCopy === null}
