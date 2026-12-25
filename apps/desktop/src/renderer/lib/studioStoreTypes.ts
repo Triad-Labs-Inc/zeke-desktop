@@ -363,6 +363,16 @@ export interface StudioStoreActions {
   ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
   /** One of a private whiteboard's pictures as a `data:` address; rejects when it is gone. */
   readonly readBoardPicture: (libraryFileId: string, docScope: StudioScope) => Promise<string>;
+  /**
+   * The picture in exactly that version of a library file, for a question
+   * card. Rejects when it is gone, is too large, is no PNG, JPEG, GIF or
+   * WebP by its bytes, or the workspace changed meanwhile.
+   */
+  readonly readLibraryPicture: (
+    fileId: string,
+    versionNumber: number,
+    docScope: StudioScope,
+  ) => Promise<Blob>;
   /** The newest saved version of a private whiteboard; `null` when it cannot be read. */
   readonly readLatestBoard: (
     fileId: string,
