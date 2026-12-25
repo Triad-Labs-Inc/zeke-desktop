@@ -11,6 +11,9 @@ import type { StudioMainForTests, StudioMainForTestsModule } from "./studioQuest
 
 /** The whole way: an agent's tool call, Main, its patches, the card, a click, and Main again. */
 
+// Nobody here presses twice, so no press has to wait for its card.
+vi.mock("../src/renderer/lib/pressInPlace.ts", () => ({ usePressInPlace: () => undefined }));
+
 installDialogShims();
 configure({ asyncUtilTimeout: 10_000 });
 

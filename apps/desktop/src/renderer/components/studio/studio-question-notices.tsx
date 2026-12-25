@@ -1,7 +1,6 @@
 import type { StudioThreadMessage } from "@zeke/shared";
 import { studioQuestionStatus } from "@zeke/shared/studioQuestions";
 import { memo, useEffect, useMemo, useRef } from "react";
-import { keepQuestionDraftsTo } from "../../lib/studioQuestionDrafts.ts";
 import { keepQuestionAnsweringTo } from "../../lib/studioQuestionAnswers.ts";
 import {
   forgetHeard,
@@ -52,9 +51,8 @@ export function StudioQuestionsInsideNotice({ chatId }: { readonly chatId: strin
         {inside.map((thread) => (
           <li key={thread.chatId} className="flex min-w-0 items-center gap-3 px-4 py-2">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <StudioQuestionLine>
-                {fromWords(thread.questions.length)}{" "}
-                <bdi className="text-foreground">{thread.title}</bdi>
+              <StudioQuestionLine name={thread.title}>
+                {fromWords(thread.questions.length)}
               </StudioQuestionLine>
               <InsideQuestionTitle question={thread.questions[0]} />
             </div>
@@ -85,8 +83,8 @@ function InsideQuestionTitle({ question }: { readonly question: StudioThreadMess
   );
   return title === "" ? null : (
     // In line with the words above it: a dot and its gap.
-    <p className="truncate ps-4 text-detail text-muted-foreground">
-      <bdi>{title}</bdi>
+    <p className="ps-4 text-detail text-muted-foreground">
+      <bdi className="block truncate text-left">{title}</bdi>
     </p>
   );
 }
@@ -147,7 +145,6 @@ export const StudioQuestionWatch = memo(function StudioQuestionWatch({
       forgetHeard(closed);
       voice.current?.replaceChildren();
     }
-    keepQuestionDraftsTo(scope, nowOpen);
     keepQuestionAnsweringTo(nowOpen);
   }, [scope, questionsForPerson]);
 

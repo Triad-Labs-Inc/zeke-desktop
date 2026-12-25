@@ -17,6 +17,7 @@ import {
 } from "react";
 import type { StudioQuestionReply } from "../../../studioIpc.ts";
 import { GeneratedQuestion } from "../../lib/generatedUi/generated-question.tsx";
+import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import {
   answerStudioQuestion,
   forgetQuestionAnswering,
@@ -46,14 +47,24 @@ import { studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
  */
 
 /** The app's own line over a question: amber, so nothing an agent writes looks like it. */
-export function StudioQuestionLine({ children }: { readonly children: ReactNode }) {
+export function StudioQuestionLine({
+  children,
+  name,
+}: {
+  readonly children: ReactNode;
+  /** The thread's title after the words: cut off by itself, at its own end. */
+  readonly name?: string;
+}) {
   return (
     <p
       dir="ltr"
       className="flex min-w-0 items-center gap-2 text-detail font-medium text-needs-answer"
     >
       <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-needs-answer" />
-      <span className="min-w-0 truncate">{children}</span>
+      <span className="flex min-w-0 gap-1">
+        <span className={name === undefined ? "min-w-0 truncate" : "shrink-0"}>{children}</span>{" "}
+        {name === undefined ? null : <bdi className="min-w-0 truncate text-foreground">{name}</bdi>}
+      </span>
     </p>
   );
 }
@@ -180,6 +191,7 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
   const isOpen = status === "with_person";
   const title = useMemo(() => studioQuestionTitle(question), [question]);
   const cardRef = useRef<HTMLElement>(null);
+  usePressInPlace(cardRef, isOpen);
   /** Where the focus belongs once an open question has gone. */
   const focusAfterRef = useRef<"next" | "here" | null>(null);
   const wasOpenRef = useRef(false);
@@ -205,8 +217,11 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
     if (wasOpenRef.current) {
       wasOpenRef.current = false;
       forgetQuestionAnswering(question.id);
-      const { scope } = studioStore.getState();
-      if (scope !== null) forgetQuestionDraft(scope, question.id);
+    }
+    const { scope } = studioStore.getState();
+    // One that closed another way can open again.
+    if (scope !== null && (status === "answered" || status === "skipped")) {
+      forgetQuestionDraft(scope, question.id);
     }
     if (focusAfter === "next") {
       leaveStudioQuestion();
@@ -215,7 +230,7 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
       card?.focus({ preventScroll: true });
     }
     return undefined;
-  }, [isOpen, question.id]);
+  }, [isOpen, status, question.id]);
 
   const isPersonsAnswer =
     status === "answered" && answer !== null && isThreadMessageFromPerson(answer);

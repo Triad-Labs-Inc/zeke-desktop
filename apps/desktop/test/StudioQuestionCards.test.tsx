@@ -33,7 +33,21 @@ import {
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
-const spies = vi.hoisted(() => ({ formLoads: 0, loadsWithoutQuestion: -1, draws: 0 }));
+const spies = vi.hoisted(() => ({
+  formLoads: 0,
+  loadsWithoutQuestion: -1,
+  draws: 0,
+  /** Whether a press must wait for its card, as it does in the app. Most tests press at once. */
+  waitsForPlace: false,
+}));
+
+vi.mock("../src/renderer/lib/pressInPlace.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/renderer/lib/pressInPlace.ts")>();
+  return {
+    usePressInPlace: (element: Parameters<typeof actual.usePressInPlace>[0], isOn?: boolean) =>
+      actual.usePressInPlace(element, spies.waitsForPlace && isOn),
+  };
+});
 
 vi.mock("../src/renderer/lib/generatedUi/question-form.tsx", async (importOriginal) => {
   spies.formLoads += 1;
@@ -54,6 +68,11 @@ installDialogShims();
 // The first question loads json-render, which on a busy machine takes longer than a second.
 configure({ asyncUtilTimeout: 10_000 });
 
+const realNow = performance.now.bind(performance);
+/** Sets the clock that presses go by ahead, without waiting. */
+const setClockAhead = (ms: number) =>
+  vi.spyOn(performance, "now").mockImplementation(() => realNow() + ms);
+
 const closeWindow = () => {
   cleanup();
   studioStore.getState().actions.resetForTests();
@@ -64,6 +83,7 @@ const closeWindow = () => {
 
 afterEach(() => {
   closeWindow();
+  spies.waitsForPlace = false;
   window.sessionStorage.clear();
   window.localStorage.clear();
   vi.restoreAllMocks();
@@ -209,6 +229,8 @@ interface Scene {
   readonly answer?: StudioZekeApi["answerStudioQuestion"];
   readonly openScope?: typeof scope;
   readonly readPicture?: StudioZekeApi["readStudioLibraryFilePreview"];
+  /** Main can read nothing for the first snapshot. */
+  readonly isUnreadable?: boolean;
 }
 
 /** A window on a main thread, with the thread "Landing page" inside it. */
@@ -245,19 +267,26 @@ const openWindow = async (scene: Scene = {}) => {
     ({ question, answer }) =>
       answer === null && question.state === "pending" && question.toChatId === null,
   );
+  let isUnreadable = scene.isUnreadable === true;
+  const snapshot = {
+    ...emptyStudioSnapshot(place),
+    scopeRevision: 1,
+    chats: chats.map((chat) => ({
+      chat,
+      activeRunStatus: null,
+      pendingApprovalCount: 0,
+      hasInterruptedRun: false,
+    })),
+    questionsForPerson: forPerson.map(({ question }) => question),
+  };
   const zeke = stubZeke({
-    studioSnapshot: {
-      ...emptyStudioSnapshot(place),
-      scopeRevision: 1,
-      chats: chats.map((chat) => ({
-        chat,
-        activeRunStatus: null,
-        pendingApprovalCount: 0,
-        hasInterruptedRun: false,
-      })),
-      questionsForPerson: forPerson.map(({ question }) => question),
-    },
     studioHandlers: {
+      getStudioSnapshot: () =>
+        Promise.resolve(
+          isUnreadable
+            ? { ...emptyStudioSnapshot(place), scopeRevision: 1, notice: "Unreadable" }
+            : snapshot,
+        ),
       ...(scene.readPicture === undefined
         ? {}
         : { readStudioLibraryFilePreview: scene.readPicture }),
@@ -314,7 +343,18 @@ const openWindow = async (scene: Scene = {}) => {
   };
   const startedRuns = () =>
     zeke.studioCalls.filter((call) => call.name === "startStudioRun").length;
-  return { user: userEvent.setup(), calls, changed, chatPatch, scopePatch, startedRuns };
+  const failSnapshots = () => {
+    isUnreadable = true;
+  };
+  return {
+    user: userEvent.setup(),
+    calls,
+    changed,
+    chatPatch,
+    scopePatch,
+    startedRuns,
+    failSnapshots,
+  };
 };
 
 const card = (title = "Who first?") =>
@@ -435,6 +475,53 @@ describe("answering", () => {
     changed(answered(unreadable, "Skipped this question.", { outcome: "skipped" }));
     expect(two.textContent).toBe("You skipped this question");
     expect(document.activeElement).toBe(one);
+  });
+});
+
+describe("a press meant for one question", () => {
+  it.each(["pointer", "key"])("by %s never decides the next, which took its place", async (by) => {
+    spies.waitsForPlace = true;
+    const observers: Array<ResizeObserverCallback> = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          observers.push(callback);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const resized = () => {
+      const nobody: ResizeObserver = { observe() {}, unobserve() {}, disconnect() {} };
+      for (const callback of observers) callback([], nobody);
+    };
+    const asked = [open("q1"), open("q2", { payload: { ui: name } })];
+    const { calls, changed } = await openWindow({ questions: asked });
+    const [first, second] = [await card(), await card("Who signs it off?")];
+    let top = 300;
+    first.getBoundingClientRect = () => new DOMRect(0, 0, 600, 300);
+    second.getBoundingClientRect = () => new DOMRect(0, top, 600, 300);
+    // Where the click of a key has no detail.
+    const skip = async (question: HTMLElement) =>
+      fireEvent.click(await within(question).findByRole("button", { name: "Skip" }), {
+        detail: by === "key" ? 0 : 1,
+      });
+
+    await skip(first);
+    expect(calls).toHaveLength(0);
+    setClockAhead(600);
+    await skip(first);
+    expect(calls.map(({ questionId }) => questionId)).toEqual(["q1"]);
+    changed(answered(asked[0]!, "", { outcome: "skipped" }));
+    top = 40;
+    resized();
+    await skip(second);
+    expect(calls).toHaveLength(1);
+    setClockAhead(1200);
+    await skip(second);
+    expect(calls.map(({ questionId }) => questionId)).toEqual(["q1", "q2"]);
   });
 });
 
@@ -704,7 +791,7 @@ describe("a half-filled answer", () => {
     expect(await nameField()).toHaveProperty("value", "Ada");
   });
 
-  it("stays with its workspace, and goes once the question closes anywhere", async () => {
+  it("stays with its workspace", async () => {
     const { user } = await openWindow({ questions: asked });
     await user.type(await nameField(), "Ada");
     closeWindow();
@@ -714,11 +801,50 @@ describe("a half-filled answer", () => {
     expect(keptDrafts()).toHaveLength(1);
     closeWindow();
 
-    const { scopePatch } = await openWindow({ questions: asked });
+    await openWindow({ questions: asked });
     expect(await nameField()).toHaveProperty("value", "Ada");
-    await act(() => studioStore.getState().actions.selectChat("other"));
-    scopePatch({ kind: "questions_closed", questionIds: ["q1"] });
+  });
+
+  it("outlives a snapshot main could not read, and so does what is known of other threads", async () => {
+    const inside = [open("q2", { fromChatId: "inner", fromLabel: "Landing page" })];
+    const { user, failSnapshots } = await openWindow({ questions: asked, inside });
+    await user.type(await nameField(), "Ada");
+    act(() => studioStore.setState({ heldMailByChat: { inner: 2 }, runWaits: { r9: "slot" } }));
+    const before = studioStore.getState();
+    failSnapshots();
+    await act(() => before.actions.loadSnapshot());
+    expect(studioStore.getState().notice).toBe("Unreadable");
+    const { questionsForPerson, heldMailByChat, runWaits } = studioStore.getState();
+    expect(questionsForPerson).toBe(before.questionsForPerson);
+    expect(heldMailByChat).toBe(before.heldMailByChat);
+    expect(runWaits).toBe(before.runWaits);
+    expect(keptDrafts()).toHaveLength(1);
+
+    // Not even when the first one after a reload is like that.
+    closeWindow();
+    await openWindow({ questions: asked, isUnreadable: true });
+    expect(studioStore.getState().questionsForPerson).toEqual([]);
+    expect(keptDrafts()).toHaveLength(1);
+  });
+
+  it("is there again when its question opens again, and goes once that is answered", async () => {
+    const { user, changed } = await openWindow({ questions: asked });
+    await user.type(await nameField(), "Ada");
+    changed({ ...open("q1", { payload: { ui: name }, state: "cancelled" }), closedBy: "went_on" });
+    expect(document.querySelector("[data-studio-question]")).toBeNull();
+    changed(asked[0]!);
+    expect(await nameField()).toHaveProperty("value", "Ada");
+    changed(answered(asked[0]!, "Bo", { outcome: "words" }));
     expect(keptDrafts()).toEqual([]);
+  });
+
+  it("goes with an answer that was saved after the thread was left", async () => {
+    const { user } = await openWindow({ questions: asked });
+    await user.type(await nameField(), "Ada");
+    expect(keptDrafts()).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Skip" }));
+    await act(() => studioStore.getState().actions.selectChat("other"));
+    await waitFor(() => expect(keptDrafts()).toEqual([]));
   });
 
   it("does not pull whoever types it into the message box when the question closes elsewhere", async () => {
@@ -728,7 +854,6 @@ describe("a half-filled answer", () => {
     changed(open("q1", { payload: { ui: name }, state: "cancelled" }));
     expect(one.textContent).toBe("Closed when the thread was stopped · Who signs it off?");
     expect(document.activeElement).toBe(one);
-    expect(keptDrafts()).toEqual([]);
   });
 });
 
@@ -805,8 +930,9 @@ describe("a new question", () => {
     });
     const title = within(notice).getByText("Landing page");
     expect(title.parentElement?.textContent).toBe("Question from Landing page");
-    // The title is the agent's; the amber is the app's.
-    expect(title.className).toBe("text-foreground");
+    // The title is the agent's; the amber is the app's. It is cut off at its own end.
+    expect(title.tagName).toBe("BDI");
+    expect(title.className).toBe("min-w-0 truncate text-foreground");
     expect(voice()).toBe("Question from Landing page needs your answer");
     // Its own message box answers nobody.
     expect(screen.queryByText(/goes on without answering/)).toBeNull();

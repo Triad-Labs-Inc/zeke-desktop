@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { StudioQuestionReply } from "../../studioIpc.ts";
+import { forgetQuestionDraft } from "./studioQuestionDrafts.ts";
 import { studioStore } from "./studioStore.ts";
 
 /**
@@ -44,8 +45,10 @@ export const answerStudioQuestion = async (
   reply: StudioQuestionReply,
 ): Promise<void> => {
   change(questionId, { saving: reply.kind === "skip" ? "skip" : "send", problem: null });
-  const outcome = await studioStore.getState().actions.answerQuestion(questionId, reply);
+  const { scope, actions } = studioStore.getState();
+  const outcome = await actions.answerQuestion(questionId, reply);
   if (outcome.kind === "saved") {
+    if (scope !== null) forgetQuestionDraft(scope, questionId);
     // The card changes once main tells every window.
     return;
   }

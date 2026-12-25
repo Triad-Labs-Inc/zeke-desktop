@@ -6,7 +6,6 @@ import {
   forgetQuestionDraft,
   keepQuestionDraft,
   keepQuestionDraftsOf,
-  keepQuestionDraftsTo,
   readQuestionDraft,
 } from "../src/renderer/lib/studioQuestionDrafts.ts";
 import {
@@ -29,11 +28,9 @@ describe("answers kept until they are sent", () => {
     keepQuestionDraft(ada, "r", "r");
     expect(places.map((scope) => readQuestionDraft(scope, "q"))).toEqual([0, 1, 2]);
 
-    keepQuestionDraftsTo(ada, new Set(["r"]));
+    forgetQuestionDraft(ada, "q");
     expect(places.map((scope) => readQuestionDraft(scope, "q"))).toEqual([undefined, 1, 2]);
     expect(readQuestionDraft(ada, "r")).toBe("r");
-    forgetQuestionDraft(ada, "r");
-    expect(readQuestionDraft(ada, "r")).toBeUndefined();
   });
 
   it("go with an account that signs out, and nothing else does", () => {

@@ -89,8 +89,8 @@ json-render and our own components. What is easy to undo by accident:
   line is agent text too: keep it in a `<bdi>`.
 - **A half-filled answer lives in `sessionStorage`** (`studioQuestionDrafts.ts`), by account,
   workspace and question: a reload keeps it, and it never reaches the Studio database, main or
-  another window. Whatever closes a question must take it out of `questionsForPerson`, which is what
-  forgets it.
+  another window. Only an answer, Skip or signing out forgets it, never a question that merely left
+  `questionsForPerson`: it can open again.
 - **Never throw what main said about an answer:** errors from Send and Skip are reported to
   analytics, and main's reason may quote the question.
 
@@ -111,6 +111,9 @@ json-render and our own components. What is easy to undo by accident:
   extra read; `StudioThreadSignals.test.ts` fails when only one of the two changes. An unchanged
   thread keeps its node and rows are memoized on it, so what a row is given must stay the same
   object (`StudioThreadRowContext`), or every row redraws with each change.
+
+- **A box the person decides something in goes away, and the next one slides under the pointer:**
+  give each `usePressInPlace` (`lib/pressInPlace.ts`), or a double-click decides for two.
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state
