@@ -282,6 +282,8 @@ describe("sending a message to another thread", () => {
           prompt,
           `because the person said, in that thread or one above it:\n${asked}`,
         );
+        assert.include(prompt, 'quotes_person="true"');
+        assert.include(prompt, "Do what their words quoted above ask of this thread");
         assert.notInclude(prompt, "<from_person");
 
         assert.strictEqual(yield* check(agent, 0, site, sent.messageId), "delivered");

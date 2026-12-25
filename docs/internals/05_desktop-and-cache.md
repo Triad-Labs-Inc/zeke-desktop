@@ -239,8 +239,9 @@
   for that work. Any other message never reaches a thread that may do more than its sender, and the
   run that takes it decides, since access can be raised while it waits.
 - **A quote of the person proves their words, not their permission**
-  ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)). Text Zeke puts
-  in the message box counts as theirs, so it must mark anyone else's words with `>`.
+  ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)): the thread that
+  gets it may do what they ask within its own access, but they never count as an approval. Text Zeke
+  puts in the message box counts as theirs, so it must mark anyone else's words with `>`.
 - **Only the person's own word lets threads that keep each other going start again**
   ([limits](../../packages/shared/src/studioThreadTalks.ts)): nothing else ends such a loop, so a run
   nobody typed must have origin `delegation` to be counted, and deleting or moving a thread keeps the
