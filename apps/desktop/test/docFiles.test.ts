@@ -278,18 +278,15 @@ describe("a doc as a Word file", () => {
 
   it("writes very large and odd docs in good time", async () => {
     const started = performance.now();
-    // One row of 5,000 columns over 5,000 of one: 25 million places, none of them made.
-    const ragged = await writeDocx(
-      docOf(
-        tableOfRows(
-          rowOf(...many(100, () => cellOf({ colspan: 50 }))),
-          ...many(5_000, () => rowOf(cellOf({}))),
-        ),
-      ),
-      "",
-      images,
+    // One row of 5,000 columns over 30,000 of one: 150 million places, none of them made.
+    const wide = tableOfRows(
+      rowOf(...many(100, () => cellOf({ colspan: 50 }))),
+      ...many(30_000, () => rowOf(cellOf({}))),
     );
-    expect(ragged.length).toBeLessThan(200_000);
+    const ragged = docOf(wide);
+    const laidOut = performance.now();
+    await writeDocx(ragged, "", images);
+    expect(performance.now() - laidOut).toBeLessThan(2_500);
     // As wide as Word takes, over many short rows; and tall cells over each other.
     await writeDocx(
       docOf(
