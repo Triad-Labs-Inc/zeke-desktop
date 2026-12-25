@@ -62,9 +62,12 @@ import { assertNonEmptyId } from "./studioValidation.ts";
 const talkStop = 1;
 const workStop = 2;
 
-/** `thread_talks.is_linked`: they wrote to each other, or go on in the place of two that did. */
+/** `thread_talks.is_linked`, two bits: they wrote to each other, or go on in the place of two that did. */
 const linkedByTalk = 1;
-/** One was started from the tree of the other, and that is all so far. The start counts as a run. */
+/**
+ * The newer one was started from the tree of the other, and that still counts as a run of it. It
+ * counts once, though both the thread that started it and its main one are linked with it so.
+ */
 const linkedByStart = 2;
 
 /** `is_group_stopped`, the smaller one kept: the person said Stop to this very thread. */
@@ -199,7 +202,7 @@ export const makeThreadTalkRules = (args: {
        high_runs = t.high_runs + (NOT ?3 AND t.high_run_id IS NOT ?4),
        low_run_id = iif(?3, ?4, t.low_run_id),
        high_run_id = iif(?3, t.high_run_id, ?4),
-       is_linked = iif(?5, ${linkedByTalk}, t.is_linked)`,
+       is_linked = t.is_linked | iif(?5, ${linkedByTalk}, 0)`,
   );
   const setTalkStateStmt = db.prepare(
     "UPDATE thread_talks SET state = ?3 WHERE low_chat_id = ?1 AND high_chat_id = ?2",
@@ -232,27 +235,39 @@ export const makeThreadTalkRules = (args: {
   );
   const linkStmt = db.prepare(
     `INSERT INTO thread_talks (low_chat_id, high_chat_id, is_linked) VALUES (?, ?, ${linkedByTalk})
-     ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET is_linked = ${linkedByTalk}`,
+     ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET is_linked = is_linked | ${linkedByTalk}`,
   );
   const linkStartStmt = db.prepare(
-    `INSERT INTO thread_talks AS t (low_chat_id, high_chat_id, is_linked)
+    `INSERT INTO thread_talks (low_chat_id, high_chat_id, is_linked)
      VALUES (?, ?, ${linkedByStart})
-     ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET
-       is_linked = iif(t.is_linked = 0, ${linkedByStart}, t.is_linked)`,
+     ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET is_linked = is_linked | ${linkedByStart}`,
   );
   // The one that was started is the newer of the two.
   const startsSql = (from: "low" | "high", started: "low" | "high"): string =>
     `SELECT s.chat_id FROM chats f CROSS JOIN thread_talks t ON t.${from}_chat_id = f.chat_id
        CROSS JOIN chats s ON s.chat_id = t.${started}_chat_id
-      WHERE f.chat_id IN ${treeSql} AND t.is_linked = ${linkedByStart} AND s.rowid > f.rowid`;
+      WHERE f.chat_id IN ${treeSql} AND t.is_linked & ${linkedByStart} AND s.rowid > f.rowid`;
   const listStartsStmt = db.prepare(
     `${startsSql("low", "high")} UNION ${startsSql("high", "low")}`,
   );
+  /** The links of `started` with those it was started from, not with what it started itself. */
+  const linksOfStartSql = (started: string, others = ""): string =>
+    `is_linked & ${linkedByStart} AND (${(["low", "high"] as const)
+      .map((side) => {
+        const from = `${side === "low" ? "high" : "low"}_chat_id`;
+        return `(${side}_chat_id = ${started} ${others === "" ? "" : `AND ${from} IN ${others}`}
+          AND (SELECT f.rowid < s.rowid FROM chats f, chats s
+                WHERE f.chat_id = ${from} AND s.chat_id = ${started}))`;
+      })
+      .join(" OR ")})`;
   const unlinkStartStmt = db.prepare(
-    `UPDATE thread_talks SET is_linked = 0
-      WHERE is_linked = ${linkedByStart}
-        AND ((low_chat_id = ?2 AND high_chat_id IN ${treeSql})
-          OR (high_chat_id = ?2 AND low_chat_id IN ${treeSql}))`,
+    `UPDATE thread_talks SET is_linked = is_linked & ~${linkedByStart}
+      WHERE ${linksOfStartSql("?2", treeSql)}`,
+  );
+  /** Once it is given back it is so for all it was started from. They stay in one group. */
+  const settleStartStmt = db.prepare(
+    `UPDATE thread_talks SET is_linked = (is_linked & ~${linkedByStart}) | ${linkedByTalk}
+      WHERE ${linksOfStartSql("?1")}`,
   );
   const asksInGroupStmt = db.prepare(
     `SELECT 1 FROM thread_messages
@@ -440,9 +455,11 @@ export const makeThreadTalkRules = (args: {
 
   /** `but` is left as it is, with those that only it links to this one. */
   const resetGroupInTx = (chatId: string, withTalks: boolean, but?: string): void => {
-    const group = JSON.stringify(groupBut(but, chatId));
+    const members = groupBut(but, chatId);
+    const group = JSON.stringify(members);
     resetGroupStmt.run(group);
     unlinkStmt.run(group);
+    if (but !== undefined) for (const member of members) settleStartStmt.run(member);
     if (withTalks) resetTalksAmongStmt.run(group);
   };
   /**
@@ -454,6 +471,7 @@ export const makeThreadTalkRules = (args: {
     for (const row of listStartsStmt.all(root)) {
       forgetStartStmt.run(idIn(row));
       unlinkStartStmt.run(root, idIn(row));
+      settleStartStmt.run(idIn(row));
     }
   };
   const resetTreeInTx = (root: string): void => {

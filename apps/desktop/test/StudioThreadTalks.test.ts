@@ -2,9 +2,11 @@ import { assert, describe, it } from "@effect/vitest";
 import type { StudioThreadMessage } from "@zeke/shared";
 import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
 import { Effect } from "effect";
-import type {
-  SendThreadMessageResult,
-  StudioStoreService,
+import { DatabaseSync } from "node:sqlite";
+import {
+  type SendThreadMessageResult,
+  studioDbPath,
+  type StudioStoreService,
 } from "../src/main/studio/store/StudioStore.ts";
 import { makeBaseTarget } from "./studioRunnerTestHelpers.ts";
 import { createTempRootTracker, scopeA, withStudioStore } from "./studioStoreTestHelpers.ts";
@@ -95,8 +97,9 @@ const pausedIn = (messages: ReadonlyArray<StudioThreadMessage>) =>
 
 const withTalkers = <A, E>(
   work: (store: StudioStoreService, talk: ReturnType<typeof talkers>) => Effect.Effect<A, E>,
+  root = makeTempRoot(),
 ) =>
-  withStudioStore(makeTempRoot(), (store) =>
+  withStudioStore(root, (store) =>
     Effect.gen(function* () {
       yield* store.openScope(scopeA);
       return yield* work(store, talkers(store));
@@ -685,6 +688,57 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
         }),
       ),
   );
+
+  it.effect("give the start of a thread back once, whatever was moved or said since", () => {
+    const root = makeTempRoot();
+    const countedFor = (chatId: string): unknown => {
+      const raw = new DatabaseSync(studioDbPath(root, scopeA), { readOnly: true });
+      try {
+        return raw.prepare("SELECT outside_runs FROM thread_wakes WHERE chat_id = ?").get(chatId)
+          ?.outside_runs;
+      } finally {
+        raw.close();
+      }
+    };
+    return withTalkers(
+      (store, talk) =>
+        Effect.gen(function* () {
+          const start = startsSeparate(store, talk);
+          for (const chatId of ["a", "c", "x"]) yield* talk.chat(chatId);
+          for (const [chatId, inside] of [
+            ["starter", "a"],
+            ["in-a", "a"],
+            ["in-c", "c"],
+          ] as const) {
+            yield* talk.chat(chatId, inside);
+          }
+          // It counts for the tree of the one that started it, and once that moved, for its new one.
+          yield* start("starter");
+          yield* talk.send("x", "separate-1");
+          yield* talk.inWake("separate-1");
+          assert.strictEqual(countedFor("separate-1"), 2);
+          yield* store.reparentChat(scopeA, "starter", "c");
+          yield* talk.personIn("in-c");
+          assert.strictEqual(countedFor("separate-1"), 1);
+          yield* talk.personIn("in-a");
+          assert.strictEqual(countedFor("separate-1"), 1);
+
+          // A trip under the one that started it, or a word between the two, changes nothing.
+          yield* start("a");
+          yield* start("a");
+          yield* store.reparentChat(scopeA, "separate-2", "a");
+          yield* store.reparentChat(scopeA, "separate-2", null);
+          yield* talk.send("a", "separate-3");
+          yield* talk.inWake("separate-3");
+          assert.deepStrictEqual(["separate-2", "separate-3"].map(countedFor), [1, 2]);
+          for (let word = 0; word < 2; word += 1) {
+            yield* talk.personIn("in-a");
+            assert.deepStrictEqual(["separate-2", "separate-3"].map(countedFor), [0, 1]);
+          }
+        }),
+      root,
+    );
+  });
 
   it.effect("count only runs that began, and one about to begin while it is", () =>
     withTalkers((store, talk) =>
