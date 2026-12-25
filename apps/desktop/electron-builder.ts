@@ -3,6 +3,7 @@ import { desktopLinkScheme } from "@zeke/shared/desktopSignIn";
 import type { Configuration } from "electron-builder";
 import { resolve } from "node:path";
 import { appId, installedAppName } from "./src/main/appIdentity.ts";
+import { thirdPartyNoticesFile } from "./src/thirdPartyNotices.ts";
 
 const entitlementsFile = resolve(import.meta.dirname, "build/entitlements.mac.plist");
 
@@ -61,12 +62,16 @@ export const packagerConfigFor = (env: NodeJS.ProcessEnv): Configuration => {
     // installed CLI directly via `pathToClaudeCodeExecutable`.
     files: [
       "out/**",
+      `!out/${thirdPartyNoticesFile}`,
       "!**/*.map",
       "!**/node_modules/**",
       "!**/claude-agent-sdk-*/**",
       "!**/vendor/ripgrep/**",
       "package.json",
     ],
+    // Outside the archive, so that the Help menu can open it in another app.
+    // electron-builder puts Electron's and Chromium's own licences beside it.
+    extraResources: [{ from: `out/${thirdPartyNoticesFile}`, to: thirdPartyNoticesFile }],
     // Nothing to rebuild: the app has no native module of its own.
     npmRebuild: false,
     // The installed app ignores the switches that would run its executable as

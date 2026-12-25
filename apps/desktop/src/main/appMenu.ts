@@ -89,13 +89,15 @@ const themeChoices: ReadonlyArray<{ readonly choice: ThemeChoice; readonly label
  * ad hoc): it gets no Check for Updates…, `theme` from the appearance, and
  * `openSettings`, which tells the window to open Settings. The window also
  * answers ⌘, itself, for a development run's default menu; both open
- * Settings at General, so a press seen by both acts once.
+ * Settings at General, so a press seen by both acts once. Help holds only
+ * the licences of the software in the app (`openNotices`).
  */
 export const installedAppMenu = (
   checkForUpdates: (() => void) | undefined,
   theme: ThemeMenu,
   openSettings: () => void,
   edit: EditMenu,
+  openNotices: () => void,
 ): Array<MenuItemConstructorOptions> => [
   {
     label: installedAppName,
@@ -137,4 +139,5 @@ export const installedAppMenu = (
     ],
   },
   { role: "windowMenu" },
+  { role: "help", submenu: [{ label: "Third-Party Notices", click: openNotices }] },
 ];

@@ -265,6 +265,17 @@ const button = (name: string | RegExp) => screen.queryByRole("button", { name })
 const callsOf = (zeke: Awaited<ReturnType<typeof mount>>["zeke"], name: string) =>
   zeke.studioCalls.filter((call) => call.name === name);
 
+/** As Main says where the settled thread was. */
+const putInside = (parentChatId: string, rootChatId: string) =>
+  act(() =>
+    studioStore.setState(({ chatPages }) => ({
+      chatPages: {
+        ...chatPages,
+        Pricing: { ...pageOf({ ...settledPricing, parentChatId, rootChatId }), chatRevision: 2 },
+      },
+    })),
+  );
+
 /** Everything on the page that would make the thread go on. */
 const doings = [
   "Send message",
@@ -363,25 +374,13 @@ describe("a settled thread", () => {
   it("leads back to the thread it was inside, while that one is there to go to", async () => {
     const { user } = await mount();
     expect(button(/^Back to/)).toBeNull();
-    const inside = (parentChatId: string, rootChatId: string) =>
-      act(() =>
-        studioStore.setState(({ chatPages }) => ({
-          chatPages: {
-            ...chatPages,
-            Pricing: {
-              ...chatPages["Pricing"]!,
-              chat: { ...settledPricing, parentChatId, rootChatId },
-            },
-          },
-        })),
-      );
     // Settled or gone with its main thread.
-    inside("Research", "Launch");
+    putInside("Research", "Launch");
     expect(button(/^Back to/)).toBeNull();
     // Its parent is, but not its main thread.
-    inside("Research", "Notes");
+    putInside("Research", "Notes");
     expect(button("Back to Notes")).toBeTruthy();
-    inside("Notes", "Notes");
+    putInside("Notes", "Notes");
     await user.click(screen.getByRole("button", { name: "Back to Notes" }));
     expect(studioStore.getState().selectedChatId).toBe("Notes");
   });

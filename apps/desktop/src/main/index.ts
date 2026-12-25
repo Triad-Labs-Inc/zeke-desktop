@@ -8,6 +8,7 @@ import {
   type IpcMainInvokeEvent,
   Menu,
   nativeTheme,
+  shell,
 } from "electron";
 import { Cause, Effect, Layer } from "effect";
 import path from "node:path";
@@ -101,6 +102,7 @@ import {
 import { imageCopyPoint } from "./imageCopy.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
 import { builtTelemetrySettings, telemetryIngestUrlFor } from "../telemetryBuild.ts";
+import { thirdPartyNoticesFile } from "../thirdPartyNotices.ts";
 import {
   analyticsPlatformOf,
   electronTelemetryFacts,
@@ -896,6 +898,7 @@ const runApp = (
                 send: (command) =>
                   Effect.runSync(sendToAppWindows(appPageUrl(), IpcChannel.editCommand, command)),
               },
+              () => void shell.openPath(path.join(process.resourcesPath, thirdPartyNoticesFile)),
             ),
           ),
         );
