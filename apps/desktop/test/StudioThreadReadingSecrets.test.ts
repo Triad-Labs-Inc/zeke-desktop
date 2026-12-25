@@ -31,7 +31,12 @@ import {
 } from "../src/runner/adapters/piProtocol.ts";
 import { makeProcessHost } from "../src/runner/ProcessHost.ts";
 import { cleanupTempDirs, makeBaseTarget, makeTempDir } from "./studioRunnerTestHelpers.ts";
-import { scopeA, startTestRun, withStudioStore } from "./studioStoreTestHelpers.ts";
+import {
+  noQuestionTools,
+  scopeA,
+  startTestRun,
+  withStudioStore,
+} from "./studioStoreTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -246,7 +251,11 @@ describe("what another thread learns of a command or a file", () => {
 
       yield* withStudioStore(makeTempDir(), (store) =>
         Effect.gen(function* () {
-          const tools = makeStudioZekeTools({ store, isScopeOpen: () => true });
+          const tools = makeStudioZekeTools({
+            store,
+            questions: noQuestionTools,
+            isScopeOpen: () => true,
+          });
           const caller = {
             scope: scopeA,
             chatId: "me",

@@ -101,3 +101,13 @@ export const assertInvalidInput = <A>(
     assert.strictEqual(err.entity, entity);
     assert.strictEqual(err.field, field);
   });
+
+const refusedQuestion = () =>
+  Effect.succeed({ ok: false, error: "not_found", message: "" } as const);
+/** For tests of the other Zeke tools; `StudioQuestions.test.ts` has the real ones. */
+export const noQuestionTools = {
+  askUser: refusedQuestion,
+  questionGuide: refusedQuestion,
+  answerQuestion: refusedQuestion,
+  passQuestion: refusedQuestion,
+};

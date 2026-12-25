@@ -39,6 +39,22 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
     return query === undefined ? "Searched threads" : `Searched threads for “${query}”`;
   },
   zeke_read_thread: (_args, data) => `Read ${textAt(data, "thread", "title") ?? "a thread"}`,
+  zeke_ask_user: (_args, data) => {
+    const parent = textAt(data, "asked", "title");
+    return parent === undefined ? "Asked you a question" : `Asked ${parent}`;
+  },
+  zeke_question_guide: () => "Read how to lay out a question",
+  zeke_answer_question: (_args, data) =>
+    `Answered ${textAt(data, "askedBy", "title") ?? "another thread"}`,
+  zeke_pass_question_to_person: (_args, data) =>
+    `Passed you a question from ${textAt(data, "askedBy", "title") ?? "another thread"}`,
+};
+
+/** What a failed step says, where the tool's own words would claim it was done. */
+const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
+  zeke_ask_user: "Tried to ask you a question",
+  zeke_answer_question: "Tried to answer another thread",
+  zeke_pass_question_to_person: "Tried to pass you a question",
 };
 
 const names: ReadonlySet<string> = new Set(zekeTools.map(({ name }) => name));
@@ -131,7 +147,9 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
         ...item,
         kind: "tool",
         title: clampStudioTitle(
-          step.lastTitle ?? titles[step.tool](step.args, undefined),
+          step.lastTitle ??
+            (item.status === "failed" ? failedTitles[step.tool] : undefined) ??
+            titles[step.tool](step.args, undefined),
           "Used Zeke",
         ),
         // A harness repeats the arguments here; only what went wrong adds to the title.

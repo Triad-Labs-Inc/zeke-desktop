@@ -133,7 +133,8 @@
   A thread working in one runs with that folder as its working directory, but its chat folder
   stays the managed one: attachments stage there (passed to the run as its inputs folder), and
   file capture and every clean-up only ever read or trash managed paths, so a codebase never
-  enters the library and detaching or removing an account never touches it. Paths are
+  enters the library, but for a picture its agent shows in a question
+  ([studioNamedPictures.ts](../../apps/desktop/src/main/studio/studioNamedPictures.ts)), and detaching or removing an account never touches it. Paths are
   canonicalized and checked again right before each run, and a folder inside, or holding,
   Studio's own storage is refused ([studioCodebases.ts](../../apps/desktop/src/main/studio/studioCodebases.ts)).
   A repository an agent clones into the chat folder is treated the same: capture skips any
@@ -195,6 +196,20 @@
   and no agent can answer it. An open question never waits on a thread that will not answer: it
   becomes the person's. Only an answer, stopping or deleting the asker, cancelling it by its ID, or
   the person going on in the asker's thread closes it.
+- **Asking never waits**
+  ([studioQuestions.ts](../../apps/desktop/src/main/studio/studioQuestions.ts)): the question is
+  saved and the answer starts the thread's next run, so a question holds no run slot and survives a
+  restart. Main checks an answer against the layout it saved, never against what the window drew, and
+  an answer is data: it widens no permission. A picture in a question is saved as one version of a
+  library file, and that version stays until the question is closed for good, although only a file's
+  latest is kept otherwise. An answer, or the person going on, closes it for good only once the run
+  that got it has ended: one that never reached its agent opens the question again.
+- **A question that shows pictures goes straight to the person,** also from a sub-thread: another
+  agent gets a question in words only, so it would choose between things it can't see.
+- **Whoever may have opened or closed a question calls the feed**
+  ([studioQuestionFeed.ts](../../apps/desktop/src/main/studio/studioQuestionFeed.ts)): most questions
+  move or close inside the transaction that ends a run, so it compares the store with what the window
+  was last sent, rather than have each place report its own.
 - **A message from another thread is never the person's words**
   ([studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)): a run started only to
   read messages has origin `delegation` and an empty user message, and their text is joined in from

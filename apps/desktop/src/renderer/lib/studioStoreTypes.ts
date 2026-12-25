@@ -22,6 +22,7 @@ import type {
   StudioRun,
   StudioScope,
   StudioSettings,
+  StudioThreadMessage,
 } from "@zeke/shared";
 import type {
   StudioDocumentKind,
@@ -64,6 +65,7 @@ import type {
   StudioSettledChatsView,
   StudioSlidesImageImport,
   StudioZekeApi,
+  StudioQuestionReply,
 } from "../../studioIpc.ts";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioBoardAskAnswer, StudioBoardAskInput } from "./studioBoardAskActions.ts";
@@ -209,6 +211,8 @@ export interface StudioStoreState {
   readonly archivedChatCount: number;
   /** How many messages wait in a thread until the person is there, by thread. */
   readonly heldMailByChat: Readonly<Record<string, number>>;
+  /** What threads asked the person and still wait to hear, oldest first; `fromChatId` asks. */
+  readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
   readonly studioSettings: StudioSettings;
   /** The project the sidebar is narrowed to, or `null` for All projects. */
   readonly selectedProjectId: string | null;
@@ -342,6 +346,11 @@ export interface StudioStoreActions {
   ) => Promise<void>;
   /** Lets a thread read the messages that wait for the person. */
   readonly continueWithMail: (chatId: string) => Promise<void>;
+  /**
+   * Sends the person's answer to a question, or Skip. Answers whether it counted;
+   * if not, `actionError` says why, and the question may be tried again.
+   */
+  readonly answerQuestion: (questionId: string, reply: StudioQuestionReply) => Promise<boolean>;
   readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;
   readonly deleteChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<void>;
@@ -626,6 +635,7 @@ export const initialScopedFields = (): Omit<
   codebases: [],
   archivedChatCount: 0,
   heldMailByChat: {},
+  questionsForPerson: [],
   studioSettings: defaultStudioSettings,
   selectedProjectId: null,
   sidebarPane: "threads",

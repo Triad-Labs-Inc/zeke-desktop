@@ -24,6 +24,7 @@ import {
 } from "./studioRows.ts";
 import { quoteFtsQuery } from "./studioFtsQuery.ts";
 import { StudioNotFoundError } from "./studioStoreErrors.ts";
+import { keepsPicturesSql } from "./studioThreadMessageOps.ts";
 import {
   assertBoundedString,
   assertGuard,
@@ -81,6 +82,8 @@ export interface ListLibraryFilesOptions {
   readonly projectId?: string | null;
   readonly origin?: StudioLibraryFileOrigin;
   readonly filter?: StudioLibraryFileFilter;
+  /** Only files of this name, or at this path, however its accents are put together. */
+  readonly named?: string;
   readonly includeDeleted?: boolean;
   readonly limit?: number;
   readonly after?: { readonly updatedAt: string; readonly fileId: string };
@@ -375,6 +378,21 @@ export const makeLibraryOps = (args: {
     `DELETE FROM library_file_versions
       WHERE file_id = ? AND version_id = ?
       RETURNING *`,
+  );
+  // A picture of a question is one version of a file, whatever became of the file since.
+  // `CROSS JOIN` keeps this order: the few questions first, never every version of the library.
+  const keptForQuestionsSql = `
+       FROM thread_messages q
+      CROSS JOIN json_tree(q.payload_json, '$.ui.spec.elements') preview
+      CROSS JOIN library_file_versions v
+      WHERE ${keepsPicturesSql("q")}
+        AND preview.key = 'fileId' AND preview.value = v.file_id
+        AND json_extract(q.payload_json, preview.path || '.versionNumber') = v.version_number`;
+  const isKeptForQuestionStmt = db.prepare(
+    `SELECT 1 ${keptForQuestionsSql} AND v.file_id = ? AND v.version_id = ? LIMIT 1`,
+  );
+  const listKeptForQuestionsStmt = db.prepare(
+    `SELECT DISTINCT v.version_id, v.file_id ${keptForQuestionsSql}`,
   );
   const softDeleteFileStmt = db.prepare(
     `UPDATE library_files
@@ -798,6 +816,13 @@ export const makeLibraryOps = (args: {
         if (filter !== "all") {
           conditions.push(sqlFilterClause(filter));
         }
+        if (options?.named !== undefined) {
+          const { named } = options;
+          const forms = JSON.stringify([named, named.normalize("NFC"), named.normalize("NFD")]);
+          const isNamed = "IN (SELECT value FROM json_each(?))";
+          conditions.push(`(f.display_name ${isNamed} OR f.relative_path ${isNamed})`);
+          params.push(forms, forms);
+        }
         if (options?.after !== undefined) {
           conditions.push("(f.updated_at < ? OR (f.updated_at = ? AND f.file_id > ?))");
           params.push(options.after.updatedAt, options.after.updatedAt, options.after.fileId);
@@ -860,6 +885,22 @@ export const makeLibraryOps = (args: {
         listVersionsStmt.all(fileId).map((row) => decodeLibraryFileVersionRow(dbPath, row)),
       ),
 
+    /** The file of each version that is kept for a question, by the version's ID. */
+    listVersionsKeptForQuestions: (): ReadonlyMap<string, string> =>
+      runOp(
+        "list_versions_kept_for_questions",
+        () =>
+          new Map(
+            listKeptForQuestionsStmt
+              .all()
+              .map((row) => [
+                readTextColumn(dbPath, row.version_id, "corrupt_version_id"),
+                readTextColumn(dbPath, row.file_id, "corrupt_version_file_id"),
+              ]),
+          ),
+      ),
+
+    /** Deletes versions, but never the latest, nor one kept for a question. Answers those deleted. */
     deleteLibraryFileVersions: (
       fileId: string,
       versionIds: ReadonlyArray<string>,
@@ -880,7 +921,10 @@ export const makeLibraryOps = (args: {
               : null;
           const deleted: Array<StudioLibraryFileVersion> = [];
           for (const versionId of versionIds) {
-            if (versionId === latestVersionId) {
+            if (
+              versionId === latestVersionId ||
+              isKeptForQuestionStmt.get(fileId, versionId) !== undefined
+            ) {
               continue;
             }
             const row = deleteVersionStmt.get(fileId, versionId);

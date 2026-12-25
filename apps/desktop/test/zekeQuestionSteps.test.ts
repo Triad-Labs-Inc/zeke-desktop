@@ -1,0 +1,62 @@
+import type { StudioActivityItem, ZekeToolResponse } from "@zeke/shared";
+import { describe, expect, it } from "vitest";
+import { makeZekeToolActivities } from "../src/runner/zekeToolActivity.ts";
+
+/** The titles one call's step has, as it starts and once it ended. */
+const titlesOf = (
+  tool: string,
+  args: Readonly<Record<string, unknown>>,
+  response: ZekeToolResponse,
+  nameOf: (tool: string) => string = (name) => name,
+): ReadonlyArray<string> => {
+  const activities = makeZekeToolActivities();
+  const step = (status: StudioActivityItem["status"]): string => {
+    const item: StudioActivityItem = {
+      id: "call",
+      kind: "tool",
+      title: nameOf(tool),
+      detail: JSON.stringify(args),
+      status,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      finishedAt: null,
+    };
+    const described = activities.describe(item, { name: nameOf(tool), input: args });
+    expect(described.detail).toBe(status === "failed" ? item.detail : null);
+    return described.title;
+  };
+  const first = step("running");
+  activities.answered(tool, args, response);
+  return [first, step(response.ok ? "completed" : "failed")];
+};
+const done = (data: unknown): ZekeToolResponse => ({ ok: true, data });
+const askedBy = { id: "c", title: "Check the claims" };
+
+describe("the steps about questions", () => {
+  it.each([
+    ["Claude Code", (tool: string) => `mcp__studio_documents__${tool}`],
+    ["OpenCode", (tool: string) => `studio_documents_${tool}`],
+    ["Codex and Pi", (tool: string) => tool],
+    ["Antigravity", (tool: string) => `mcp(studio_documents/${tool})`],
+  ])("read plainly for %s", (_harness, nameOf) => {
+    const asked = done({ asked: { who: "person" } });
+    expect(titlesOf("zeke_ask_user", { question: "Who?" }, asked, nameOf)).toEqual([
+      "Asked you a question",
+      "Asked you a question",
+    ]);
+  });
+
+  it("say who was asked, answered or passed on", () => {
+    const parent = done({ asked: { who: "thread_above", title: "Launch page" } });
+    expect(titlesOf("zeke_ask_user", { question: "Who?" }, parent)[1]).toBe("Asked Launch page");
+    const args = { questionId: "q" };
+    expect(titlesOf("zeke_answer_question", args, done({ askedBy }))).toEqual([
+      "Answered another thread",
+      "Answered Check the claims",
+    ]);
+    expect(titlesOf("zeke_pass_question_to_person", args, done({ askedBy }))[1]).toBe(
+      "Passed you a question from Check the claims",
+    );
+    const refused = { ok: false, error: "invalid_payload", message: "No" } as const;
+    expect(titlesOf("zeke_ask_user", {}, refused)[1]).toBe("Tried to ask you a question");
+  });
+});

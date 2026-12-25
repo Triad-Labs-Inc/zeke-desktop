@@ -292,6 +292,17 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       };
       return Promise.resolve({ ok: true, data: approval });
     },
+    answerStudioQuestion: (request) => {
+      record("answerStudioQuestion", request);
+      if (options.studioHandlers?.answerStudioQuestion !== undefined) {
+        return options.studioHandlers.answerStudioQuestion(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "This question is no longer in Studio.",
+      });
+    },
     continueStudioChatWithMail: (request) => {
       record("continueStudioChatWithMail", request);
       return Promise.resolve({ ok: true, data: { continued: true } });

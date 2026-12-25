@@ -350,15 +350,23 @@ export const buildStudioChatPage = (
     if (chat === undefined || chat.deletedAt !== null) {
       return null;
     }
-    const [messages, runs, approvals, libraryFiles, threadMessages, stoppedMessagesByRun] =
-      yield* Effect.all([
-        store.listMessages(scope, chatId),
-        store.listRuns(scope, chatId),
-        store.listApprovals(scope, { chatId }),
-        store.listLibraryFiles(scope, { sourceChatId: chatId }),
-        store.listDeliveredThreadMessages(scope, chatId),
-        store.countStoppedThreadMessages(scope, chatId),
-      ]);
+    const [
+      messages,
+      runs,
+      approvals,
+      libraryFiles,
+      threadMessages,
+      stoppedMessagesByRun,
+      questions,
+    ] = yield* Effect.all([
+      store.listMessages(scope, chatId),
+      store.listRuns(scope, chatId),
+      store.listApprovals(scope, { chatId }),
+      store.listLibraryFiles(scope, { sourceChatId: chatId }),
+      store.listDeliveredThreadMessages(scope, chatId),
+      store.countStoppedThreadMessages(scope, chatId),
+      store.listThreadQuestions(scope, chatId),
+    ]);
     const threadMessagesByRun: Record<string, Array<StudioThreadMessage>> = {};
     for (const message of threadMessages) {
       if (message.deliveredRunId !== null) {
@@ -394,6 +402,7 @@ export const buildStudioChatPage = (
       filesByRun,
       threadMessagesByRun,
       stoppedMessagesByRun,
+      questions,
     };
   });
 
@@ -690,6 +699,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           archivedChatCount: data.archivedChatCount,
           settings: data.settings,
           heldMailByChat: deps.heldMail?.(args.scope) ?? {},
+          questionsForPerson: yield* deps.store.listOpenQuestionsForPerson(args.scope),
         };
       }),
     );

@@ -13,6 +13,8 @@ import {
 import { Context, Effect, Layer, Semaphore } from "effect";
 import type {
   StudioAnswer,
+  StudioAnswerQuestionRequest,
+  StudioAnswerQuestionResult,
   StudioCancelRunRequest,
   StudioChangedEvent,
   StudioChatFolderRequest,
@@ -69,6 +71,9 @@ import {
   type StudioMailbox,
   type StudioMailboxDelays,
 } from "./studioMailbox.ts";
+import { makeStudioNamedPictures } from "./studioNamedPictures.ts";
+import { makeStudioQuestionFeed } from "./studioQuestionFeed.ts";
+import { makeStudioQuestions } from "./studioQuestions.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { keepThreadSearchUpToDate } from "./studioThreadSearchBackfill.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
@@ -241,6 +246,10 @@ export interface StudioService
   readonly continueWithMail: (
     request: StudioChatFolderRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly continued: true }>>;
+  /** The person's answer to what a thread asked, or Skip. Only the first one counts. */
+  readonly answerQuestion: (
+    request: StudioAnswerQuestionRequest,
+  ) => Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>>;
   readonly getCapabilities: (
     refresh?: boolean,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
@@ -322,6 +331,14 @@ const makeStudio = Effect.gen(function* () {
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     // Made below, before anything can be shown.
     heldMail: (scope) => mailbox.heldMail(scope),
+  });
+
+  const questionFeed = makeStudioQuestionFeed({
+    store,
+    projection,
+    // Made below, before any question can close.
+    onPicturesFreed: (scope, fileIds) => fileCapture.freeOldVersions(scope, fileIds),
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
   });
 
   const capabilities = makeStudioCapabilities({
@@ -463,12 +480,27 @@ const makeStudio = Effect.gen(function* () {
     dispatcher,
     projection,
     supervisor,
+    questions: questionFeed,
     serviceScope,
     withScopeLock: (work) => scopeSyncMutex.withPermits(1)(work),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
     isGitBusy,
     ...(config.mailboxDelays !== undefined ? { delays: config.mailboxDelays } : {}),
+  });
+
+  const questions = makeStudioQuestions({
+    store,
+    mailbox,
+    feed: questionFeed,
+    pictures: makeStudioNamedPictures({
+      store,
+      directories,
+      takeWorkFile: fileCapture.takeWorkFile,
+      workDirOf: dispatcher.workDirOf,
+    }),
+    isChatDeleting: (scope, chatId) =>
+      deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
   });
 
   const clearStaleSignOutFences = (initialAccountsView: {
@@ -549,6 +581,7 @@ const makeStudio = Effect.gen(function* () {
         yield* projection.emitScopeInvalidated(scope, "reconciled");
       }
       yield* fileOps.enqueueIndexBackfill(scope);
+      yield* questionFeed.scopeOpened(scope);
       yield* mailbox.scopeOpened(scope);
       yield* Effect.forkIn(
         keepThreadSearchUpToDate({
@@ -577,6 +610,7 @@ const makeStudio = Effect.gen(function* () {
       knownOpenScopes.delete(sKey);
       scopeNotices.delete(sKey);
       projection.resetScope(scope);
+      questionFeed.scopeClosed(scope);
       yield* store.closeScope(scope);
     });
 
@@ -823,6 +857,7 @@ const makeStudio = Effect.gen(function* () {
   supervisor.setZekeToolHandler?.(
     makeStudioZekeTools({
       store,
+      questions: questions.tools,
       isScopeOpen: (scope) => config.enabled && knownOpenScopes.has(scopeKeyOf(scope)),
       pullRequestOf: (scope, chatId) =>
         chatWorktree.readContext(scope, chatId).pipe(
@@ -880,7 +915,8 @@ const makeStudio = Effect.gen(function* () {
     runStoreAnswer,
     fileLock: fileCapture.fileLock,
     hasActiveRunForChat,
-    onChatReopened: mailbox.lookAgain,
+    onChatReopened: (scope, chatId) =>
+      mailbox.lookAgain(scope, chatId).pipe(Effect.andThen(questionFeed.changed(scope))),
     validatePickedStorageFolder: codebaseService.validatePickedStorageFolder,
   });
 
@@ -899,6 +935,7 @@ const makeStudio = Effect.gen(function* () {
     turnSnapshots,
     autoCodebases,
     mailbox,
+    questions: questionFeed,
     forkInBackground: (effect) => Effect.forkIn(effect, serviceScope).pipe(Effect.asVoid),
   });
 
@@ -1142,6 +1179,7 @@ const makeStudio = Effect.gen(function* () {
               { kind: "chat_deleted", chatId, detachLibraryFiles: false },
               ...(yield* archivedCountPatches(store, scope)),
             ]);
+            yield* questionFeed.changed(scope);
           }
           return updated;
         }),
@@ -1255,18 +1293,11 @@ const makeStudio = Effect.gen(function* () {
                   yield* projection.emitScopePatches(scope, [
                     { kind: "chat_deleted", chatId, detachLibraryFiles: true },
                     ...movedPatches,
-                    ...(deleted.data.questionsForPerson.length === 0
-                      ? []
-                      : [
-                          {
-                            kind: "questions_for_person" as const,
-                            questions: deleted.data.questionsForPerson,
-                          },
-                        ]),
                     // A settled thread deleted from the drawer lowers the Settled count.
                     ...(yield* archivedCountPatches(store, scope)),
                   ]);
                 }
+                yield* questionFeed.changed(scope);
                 return {
                   ok: true as const,
                   data: { deleted: true, trashedFolder, removedWorktree },
@@ -1487,6 +1518,13 @@ const makeStudio = Effect.gen(function* () {
                   message: "Choose a model and send a message to go on.",
                 };
           }),
+        ),
+      ),
+
+    answerQuestion: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        runStoreAnswer(scope, questions.answerAsPerson(scope, request)).pipe(
+          Effect.map((answer) => (answer.ok ? answer.data : answer)),
         ),
       ),
 

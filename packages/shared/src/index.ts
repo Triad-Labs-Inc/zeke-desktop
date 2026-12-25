@@ -1507,6 +1507,8 @@ export {
 } from "./StudioRunnerProtocol.ts";
 export {
   defineZekeTool,
+  zekeAnswerQuestionTool,
+  zekeAskUserTool,
   zekeCurrentThreadTool,
   zekeListProjectsTool,
   zekeListThreadsTool,
@@ -1519,6 +1521,8 @@ export {
   zekeSearchPageSize,
   zekeSearchThreadsTool,
   zekeThreadPageSize,
+  zekePassQuestionTool,
+  zekeQuestionGuideTool,
   type ZekeTool,
   zekeToolArgumentOptions,
   type ZekeToolDefinition,

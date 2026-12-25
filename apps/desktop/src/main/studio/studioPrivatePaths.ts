@@ -91,7 +91,8 @@ export const makeSameFileTest = (
 
 const baseNameKey = (file: string): string => privatePathKey(file.slice(file.lastIndexOf("/") + 1));
 
-const blobVariantOf = (content: Buffer, likeId: string): BlobVariant => ({
+/** `content` just as it is. */
+export const blobVariantOf = (content: Buffer, likeId: string): BlobVariant => ({
   // `likeId` is any ID of the repo, whose length names its hash.
   blobId: createHash(likeId.length === 64 ? "sha256" : "sha1")
     .update(`blob ${content.length}\0`)

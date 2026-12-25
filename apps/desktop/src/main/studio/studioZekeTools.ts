@@ -2,6 +2,8 @@ import {
   canonicalJsonStringify,
   type StudioScope,
   type ZekeTool,
+  zekeAnswerQuestionTool,
+  zekeAskUserTool,
   zekeToolArgumentOptions,
   zekeCurrentThreadTool,
   zekeListProjectsTool,
@@ -11,6 +13,8 @@ import {
   zekeMaxToolResultBytes,
   zekeReadThreadTool,
   zekeSearchThreadsTool,
+  zekePassQuestionTool,
+  zekeQuestionGuideTool,
   type ZekeToolFailureCode,
   type ZekeToolName,
   type ZekeToolResponse,
@@ -19,6 +23,7 @@ import { Effect, Schema } from "effect";
 import { createHash } from "node:crypto";
 import type { ZekeToolCaller, ZekeToolCallHandler } from "./runnerSupervisorTypes.ts";
 import type { StudioStoreError } from "./store/StudioStore.ts";
+import type { StudioQuestions } from "./studioQuestions.ts";
 import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioThreadReading.ts";
 
 /**
@@ -44,6 +49,7 @@ import { makeStudioThreadReading, type StudioThreadReadingDeps } from "./studioT
  */
 
 export interface StudioZekeToolsDeps extends StudioThreadReadingDeps {
+  readonly questions: StudioQuestions["tools"];
   readonly isScopeOpen: (scope: StudioScope) => boolean;
 }
 
@@ -171,6 +177,10 @@ export const makeStudioZekeTools = (deps: StudioZekeToolsDeps): ZekeToolCallHand
     zeke_list_threads: answerWith(zekeListThreadsTool, threads.listThreads),
     zeke_search_threads: answerWith(zekeSearchThreadsTool, threads.searchThreads),
     zeke_read_thread: answerWith(zekeReadThreadTool, threads.readThread),
+    zeke_ask_user: answerWith(zekeAskUserTool, deps.questions.askUser),
+    zeke_question_guide: answerWith(zekeQuestionGuideTool, deps.questions.questionGuide),
+    zeke_answer_question: answerWith(zekeAnswerQuestionTool, deps.questions.answerQuestion),
+    zeke_pass_question_to_person: answerWith(zekePassQuestionTool, deps.questions.passQuestion),
   };
   return dispatchZekeTools(handlers, deps.isScopeOpen);
 };

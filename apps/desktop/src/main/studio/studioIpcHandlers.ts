@@ -53,11 +53,13 @@ import {
   studioPrTitleMaxLength,
 } from "@zeke/shared/studioPrLoop";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
+import { generatedUiLimits } from "@zeke/shared/generatedUi";
 import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
 import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
+  type StudioAnswerQuestionResult,
   type StudioBoardRun,
   type StudioSettleBoardRunResult,
   type StudioStopBoardRunsResult,
@@ -267,6 +269,37 @@ const decodeRenameChat = Schema.decodeUnknownOption(
       Schema.isMaxLength(200),
       Schema.makeFilter((value) => value.trim().length > 0, { title: "NonBlankTitle" }),
     ),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+// Whether the answers fit is for main to say, from the question it saved.
+const decodeAnswerQuestion = Schema.decodeUnknownOption(
+  Schema.Struct({
+    questionId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)),
+    reply: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("answers"),
+        answers: Schema.Record(
+          Schema.String.check(Schema.isMaxLength(generatedUiLimits.idLength)),
+          Schema.NullOr(
+            Schema.Union([
+              Schema.String.check(Schema.isMaxLength(generatedUiLimits.answerLength)),
+              Schema.Finite,
+              Schema.Boolean,
+              Schema.Array(
+                Schema.String.check(Schema.isMaxLength(generatedUiLimits.answerLength)),
+              ).check(Schema.isMaxLength(100)),
+            ]),
+          ),
+        ),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("words"),
+        text: Schema.String.check(Schema.isMaxLength(generatedUiLimits.answerLength)),
+      }),
+      Schema.Struct({ kind: Schema.Literal("skip") }),
+    ]),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -727,6 +760,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.decideStudioApproval]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
+  readonly [StudioIpcChannel.answerStudioQuestion]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>>;
   readonly [StudioIpcChannel.continueStudioChatWithMail]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly continued: true }>>;
@@ -1022,6 +1058,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.recoverStudioRun]: onValid(decodeRecoverRun, "recover run request", (req) =>
       studio.recoverRun(req),
+    ),
+
+    [StudioIpcChannel.answerStudioQuestion]: onValid(
+      decodeAnswerQuestion,
+      "answer to a question",
+      (req) => studio.answerQuestion(req),
     ),
 
     [StudioIpcChannel.continueStudioChatWithMail]: onValid(

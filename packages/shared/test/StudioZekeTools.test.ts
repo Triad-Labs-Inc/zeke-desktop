@@ -88,10 +88,30 @@ describe("the Zeke tools", () => {
       assert.isAtMost(name.length, zekeMaxToolNameLength);
       assert.notInclude(documentNames, name);
     }
+    for (const tool of zekeToolDefinitions) {
+      assert.deepStrictEqual(Object.keys(tool), ["name", "description", "inputSchema"]);
+    }
+  });
+
+  it("are all offered to agents, but for those about questions", () => {
+    const offered = new Set(zekeToolDefinitions.map(({ name }) => name));
     assert.deepStrictEqual(
-      zekeToolDefinitions.map((tool) => Object.keys(tool)),
-      zekeTools.map(() => ["name", "description", "inputSchema"]),
+      zekeTools.map(({ name }) => name).filter((name) => !offered.has(name)),
+      [
+        "zeke_ask_user",
+        "zeke_question_guide",
+        "zeke_answer_question",
+        "zeke_pass_question_to_person",
+      ],
     );
+  });
+
+  it("say what they do in no more words than every harness takes", () => {
+    for (const { name, description, inputSchema } of zekeTools) {
+      assert.isAtMost(description.length, 1_024, name);
+      // Each run pays for these; the long guide has a tool of its own.
+      assert.isAtMost(JSON.stringify(inputSchema).length, 2_500, name);
+    }
   });
 
   it("show agents the schema main decodes with, down to each bound", () => {

@@ -33,7 +33,8 @@ afterEach(cleanupTempDirs);
  * scheduler, dispatcher and mailbox, and a runner that does as it is told.
  * After every step: each message is delivered once, or shown as waiting or as
  * not delivered; no wake has more access than the thread's last agent; nothing
- * goes on by itself after an interruption; and what was taken back is gone.
+ * goes on by itself after an interruption; what was taken back is gone; and
+ * no question waits on a thread that is not at work on it.
  */
 
 const seed = 20_261_225;
@@ -57,6 +58,10 @@ const steps = [
   "mail",
   "mail",
   "answer",
+  "be asked",
+  "ask",
+  "reply",
+  "reply",
   "send",
   "send",
   "take back",
@@ -90,6 +95,10 @@ const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   ["refuse in runner", "send", "fill the slots", "accept", "mail"],
   // An agent may have missed a message, and the next run waits for its turn.
   ["mail", "fail after hand-over", "fill the slots", "send"],
+  // It asked something, was cut off, and only then got its answer.
+  ["mail", "ask", "crash", "reply"],
+  // It was asked something while it could not start, and then not at all.
+  ["fill the slots", "be asked", "quit", "free the slots"],
   // Work was cut off.
   ["mail", "crash", "retry"],
   // The person began to go on from that, and thought better of it.
@@ -225,6 +234,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
       dispatcher,
       projection,
       supervisor: { state, start: Effect.void },
+      questions: { changed: () => Effect.void },
       serviceScope,
       withScopeLock: (work) => work,
       isScopeOpen: () => true,
@@ -305,6 +315,8 @@ it.effect(
       let app = yield* makeApp(store, world);
       let delivered = 0;
       let held = 0;
+      let wentOnByReply = 0;
+      let handedOver = 0;
 
       const restart = (isOrderly: boolean) =>
         Effect.gen(function* () {
@@ -338,6 +350,18 @@ it.effect(
           lastTarget: madeWith,
         });
         const { chatId: other } = yield* store.createChat(scopeA, { title: "Other" });
+        // A thread inside this one, with a run of its own to ask it things from.
+        const { chat: inside } = yield* store.createChildChat(scopeA, {
+          parentChatId: chatId,
+          title: "Inside",
+        });
+        const { run: insideRun } = yield* store.startRun(scopeA, {
+          chatId: inside.chatId,
+          clientRequestId: randomUUID(),
+          prompt: "Work",
+          target: madeWith,
+        });
+        const asked: Array<string> = [];
         const log: Array<string> = [];
         const mail: Array<string> = [];
         const givenWith = new Map<string, string>();
@@ -347,6 +371,8 @@ it.effect(
         /** Work was cut off, and the person has not gone on since. */
         let isCutOff = false;
         let hasAsked = false;
+        /** They answered a question since, which a restart does not undo. */
+        let hasReplied = false;
         let lastMode = madeWith.options.permissionMode;
 
         const runs = store.listRuns(scopeA, chatId);
@@ -368,6 +394,43 @@ it.effect(
                   kind: "message",
                   body: markOf(id),
                 });
+                return;
+              }
+              case "be asked": {
+                const id = `q${sequence}-${asked.length}`;
+                asked.push(id);
+                yield* app.mailbox.send(scopeA, {
+                  id,
+                  fromChatId: inside.chatId,
+                  fromRunId: insideRun.runId,
+                  toChatId: chatId,
+                  kind: "question",
+                  body: markOf(id),
+                });
+                return;
+              }
+              case "ask":
+                if (workingRunId !== undefined) {
+                  yield* store.askQuestion(scopeA, {
+                    id: randomUUID(),
+                    fromRunId: workingRunId,
+                    onlyPerson: true,
+                    body: "Which one?",
+                  });
+                }
+                return;
+              case "reply": {
+                const [open] = yield* store.listOpenQuestionsForPerson(scopeA, { chatId });
+                if (open === undefined) return;
+                const id = `m${sequence}-${mail.length}`;
+                mail.push(id);
+                hasReplied = true;
+                const answer = yield* store.answerQuestionAsPerson(scopeA, {
+                  id,
+                  questionId: open.id,
+                  body: markOf(id),
+                });
+                yield* app.mailbox.saved(scopeA, [answer]);
                 return;
               }
               case "send": {
@@ -431,6 +494,7 @@ it.effect(
               case "quit":
               case "crash":
                 isCutOff ||= world.working.size > 0;
+                if (world.working.size > 0) hasReplied = false;
                 // What the person asked for and had not begun has to be asked for again.
                 hasAsked &&= !app.scheduler.isChatBusy(scopeKey, chatId);
                 yield* restart(step === "quit");
@@ -487,15 +551,17 @@ it.effect(
             const mode = given.target.options.permissionMode;
             if (run.origin === "delegation") {
               assert.strictEqual(capPermissionMode(mode, lastMode), mode, "A wake widened access");
-              assert.isTrue(!isCutOff || hasAsked, "Cut-off work went on by itself");
+              assert.isTrue(!isCutOff || hasAsked || hasReplied, "Cut-off work went on by itself");
               if (isCutOff) {
                 assert.strictEqual(mode, "supervised", "Access came back without consent");
                 assert.isNotNull(run.recoveryOfRunId, "It does not say what it goes on from");
+                if (!hasAsked) wentOnByReply += 1;
               }
             }
             lastMode = mode;
             isCutOff = false;
             hasAsked = false;
+            hasReplied = false;
           });
 
         const check = Effect.gen(function* () {
@@ -525,6 +591,13 @@ it.effect(
               const isShown = waitingShown > 0 || all.at(-1)?.status === "interrupted";
               assert.isTrue(isBusy || isShown, `${id} waits and nothing says so`);
             }
+          }
+          for (const id of asked) {
+            const { question, answer } = (yield* store.getThreadQuestion(scopeA, id))!;
+            assert.isNull(answer);
+            assert.notStrictEqual(question.state, "cancelled", `${id} was lost`);
+            if (question.toChatId === null) handedOver += 1;
+            else assert.isTrue(isBusy, `${id} waits on a thread that is not at work`);
           }
           const noted = Object.values(yield* store.countStoppedThreadMessages(scopeA, chatId));
           assert.strictEqual(
@@ -568,6 +641,8 @@ it.effect(
       // It must have come to what it is about.
       assert.isAbove(delivered, 150);
       assert.isAbove(held, 50);
+      assert.isAbove(wentOnByReply, 5);
+      assert.isAbove(handedOver, 150);
     }).pipe(Effect.provide(makeStudioHarness({ enabled: false }).layer));
   },
   60_000,

@@ -11,7 +11,9 @@ import type {
   StudioProjectCodebase,
   StudioRun,
   StudioSettings,
+  StudioThreadMessage,
 } from "@zeke/shared";
+import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
 import type { StudioPendingHandoff, StudioRenameAmbiguityNotice } from "./studioStoreTypes.ts";
@@ -44,6 +46,7 @@ export interface ScopePatchTarget {
   readonly codebases?: ReadonlyArray<StudioProjectCodebase>;
   readonly archivedChatCount?: number;
   readonly heldMailByChat?: Readonly<Record<string, number>>;
+  readonly questionsForPerson?: ReadonlyArray<StudioThreadMessage>;
   readonly studioSettings?: StudioSettings;
 }
 
@@ -251,6 +254,7 @@ export const applyScopePatches = (
   let codebases = current.codebases;
   let archivedChatCount = current.archivedChatCount;
   let heldMailByChat = current.heldMailByChat;
+  let questionsForPerson = current.questionsForPerson;
   let studioSettings = current.studioSettings;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
@@ -273,6 +277,7 @@ export const applyScopePatches = (
             file.sourceChatId === patch.chatId ? { ...file, sourceChatId: null } : file,
           );
         }
+        questionsForPerson = questionsForPerson?.filter((q) => q.fromChatId !== patch.chatId);
         deletedChatIds.push(patch.chatId);
         break;
       case "run_upserted":
@@ -350,6 +355,12 @@ export const applyScopePatches = (
       case "thread_mail_held":
         heldMailByChat = { ...heldMailByChat, [patch.chatId]: patch.count };
         break;
+      case "questions_for_person":
+        questionsForPerson = addQuestions(questionsForPerson ?? [], patch.questions);
+        break;
+      case "questions_closed":
+        questionsForPerson = questionsForPerson?.filter((q) => !patch.questionIds.includes(q.id));
+        break;
       case "turn_snapshot_updated":
         break;
       case "settings_changed":
@@ -361,8 +372,7 @@ export const applyScopePatches = (
       case "handoff_receipt_recorded":
       case "thread_messages_taken":
       case "thread_messages_stopped":
-      // Nothing shows questions yet.
-      case "questions_for_person":
+      case "thread_question_changed":
         break;
     }
   }
@@ -382,11 +392,33 @@ export const applyScopePatches = (
       ...(codebases !== undefined ? { codebases } : {}),
       ...(archivedChatCount !== undefined ? { archivedChatCount } : {}),
       ...(heldMailByChat !== undefined ? { heldMailByChat } : {}),
+      ...(questionsForPerson !== undefined ? { questionsForPerson } : {}),
       ...(studioSettings !== undefined ? { studioSettings } : {}),
     },
     deletedChatIds,
     capabilitiesChanged,
   };
+};
+
+/** The open questions with `added`, the oldest first, as a snapshot lists them. */
+const addQuestions = (
+  questions: ReadonlyArray<StudioThreadMessage>,
+  added: ReadonlyArray<StudioThreadMessage>,
+): ReadonlyArray<StudioThreadMessage> => {
+  const ids = new Set(added.map(({ id }) => id));
+  return [...questions.filter(({ id }) => !ids.has(id)), ...added].toSorted((a, b) =>
+    a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0,
+  );
+};
+
+const upsertThreadQuestion = (
+  questions: ReadonlyArray<StudioThreadQuestion>,
+  changed: StudioThreadQuestion,
+): ReadonlyArray<StudioThreadQuestion> => {
+  const { id } = changed.question;
+  return questions.some(({ question }) => question.id === id)
+    ? questions.map((each) => (each.question.id === id ? changed : each))
+    : [...questions, changed];
 };
 
 const upsertMessage = (
@@ -613,6 +645,7 @@ export const applyChatPatches = (
   let filesByRun = page.filesByRun;
   let threadMessagesByRun = page.threadMessagesByRun;
   let stoppedMessagesByRun = page.stoppedMessagesByRun;
+  let questions = page.questions;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -649,6 +682,9 @@ export const applyChatPatches = (
       case "thread_messages_stopped":
         stoppedMessagesByRun = { ...stoppedMessagesByRun, [patch.runId]: patch.count };
         break;
+      case "thread_question_changed":
+        questions = upsertThreadQuestion(questions ?? [], patch.question);
+        break;
       case "library_file_upserted":
         if (patch.file.sourceChatId === page.chatId) {
           libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
@@ -671,6 +707,7 @@ export const applyChatPatches = (
       case "archived_count_changed":
       case "thread_mail_held":
       case "questions_for_person":
+      case "questions_closed":
       case "turn_snapshot_updated":
       case "settings_changed":
         break;
@@ -690,5 +727,6 @@ export const applyChatPatches = (
     ...(filesByRun !== undefined ? { filesByRun } : {}),
     ...(threadMessagesByRun !== undefined ? { threadMessagesByRun } : {}),
     ...(stoppedMessagesByRun !== undefined ? { stoppedMessagesByRun } : {}),
+    ...(questions !== undefined ? { questions } : {}),
   };
 };

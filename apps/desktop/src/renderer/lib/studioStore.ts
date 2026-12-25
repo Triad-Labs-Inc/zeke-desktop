@@ -1319,6 +1319,19 @@ export const createStudioStore = (
         });
       },
 
+      answerQuestion: async (questionId, reply) => {
+        let isAnswered = false;
+        await runScopedAction({
+          fallbackError: "Could not send your answer. Try again.",
+          run: (api, scope) =>
+            api.answerStudioQuestion({ questionId, reply, expectedScope: scope }),
+          onSuccess: () => {
+            isAnswered = true;
+          },
+        });
+        return isAnswered;
+      },
+
       recoverRun: async (chatId, runId, mode) => {
         await runScopedAction({
           busy: true,

@@ -7,6 +7,8 @@ import {
   type StudioScope,
   type StudioThreadMessage,
 } from "@zeke/shared";
+import { generatedUiQuestions, readSavedGeneratedUi } from "@zeke/shared/generatedUi";
+import { readStudioAnswer, savedStudioQuestion } from "@zeke/shared/studioQuestions";
 import { Effect, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
@@ -21,8 +23,11 @@ import type { StudioDispatcher } from "./studioDispatch.ts";
 import { formatMailPrompt, type StudioMailItem, studioMailLimit } from "./studioMailFormat.ts";
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
 import type { QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
+import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
 import {
+  answersFromPerson,
   hadAgent,
+  hasAnswerSince,
   isLastWordStop,
   isStopped,
   maxFailedWakes,
@@ -86,7 +91,7 @@ export interface StudioMailboxRunHooks {
 
 type EndedRun = Pick<
   Extract<CommittedRunEventDetail, { readonly kind: "run_finished" }>,
-  "run" | "returnedThreadMessages" | "questionsForPerson" | "reopenedQuestions"
+  "run" | "returnedThreadMessages" | "reopenedQuestions"
 >;
 
 export interface StudioMailbox {
@@ -122,6 +127,8 @@ export interface StudioMailboxDeps {
   readonly dispatcher: Pick<StudioDispatcher, "startRun" | "recordUnstartedRun">;
   readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopePatches">;
   readonly supervisor: Pick<RunnerSupervisorService, "state" | "start">;
+  /** Told whenever a question may have opened, moved or closed. */
+  readonly questions: Pick<StudioQuestionFeed, "changed">;
   readonly serviceScope: Scope.Scope;
   /**
    * Holds off opening, closing and changing scopes. A wake reads the store
@@ -171,6 +178,19 @@ const logged = <A>(
     ),
   );
 
+/** Given for a question that is there, so its answer is not taken for one to something else. */
+const unreadQuestion =
+  "[Zeke could not read the question just now. Say so if you need it to understand the answer.]";
+
+/** What an answer was to. An answer by ids needs each one's words, more than the options. */
+const askedAs = (question: StudioThreadMessage, answer: StudioThreadMessage): string => {
+  const reading = readSavedGeneratedUi(savedStudioQuestion(question));
+  const questions = reading.status === "ready" ? generatedUiQuestions(reading.spec) : [];
+  return questions.length > 1 && readStudioAnswer(answer).outcome === "answered"
+    ? questions.map(({ props }) => `${props.id}: ${props.label.slice(0, 80)}`).join("\n")
+    : question.body;
+};
+
 export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
   const { store, scheduler, projection, supervisor, delays = defaultDelays } = deps;
   const waiting = new Map<string, WaitingChat>();
@@ -205,14 +225,25 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       { kind: "thread_messages_taken", chatId, runId, messages },
     ]);
 
-  /** Tells the window of questions that became the person's to answer. */
-  const emitForPerson = (
-    scope: StudioScope,
-    questions: ReadonlyArray<StudioThreadMessage>,
-  ): Effect.Effect<void> =>
-    questions.length === 0
-      ? Effect.void
-      : projection.emitScopePatches(scope, [{ kind: "questions_for_person", questions }]);
+  /**
+   * Gives the person the questions among what waits for a thread that will not
+   * read them now, so that no other thread waits on it.
+   */
+  const askPersonInstead = (
+    { scope, chatId }: WaitingChat,
+    pending: ReadonlyArray<StudioThreadMessage>,
+  ): Effect.Effect<ReadonlyArray<StudioThreadMessage>, StudioStoreError> =>
+    Effect.gen(function* () {
+      const [others, questions] = [
+        pending.filter(({ kind }) => kind !== "question"),
+        pending.filter(({ kind }) => kind === "question"),
+      ];
+      for (const { id } of questions) {
+        yield* store.handQuestionToPerson(scope, { questionId: id, askedChatId: chatId });
+      }
+      if (questions.length > 0) yield* deps.questions.changed(scope);
+      return others;
+    });
 
   /** Says how many messages wait for the person in a thread, `0` once none do. */
   const setHeld = (scope: StudioScope, chatId: string, count: number): Effect.Effect<void> =>
@@ -300,16 +331,19 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       if (runs.some((run) => !isTerminalRunStatus(run.status))) return;
       const { interrupted, goesOnFrom, failedWakes } = readWakeHistory(runs);
       const usual = yield* usualTarget(scope, stored, runs);
+      const personsAnswers = answersFromPerson(pending);
       const mayStart =
         usual !== null &&
-        (interrupted === null || chat.isAsked) &&
+        (interrupted === null || chat.isAsked || hasAnswerSince(interrupted, personsAnswers)) &&
         mayWake(usual.provider, yield* hasPersonSpokenInTree(scope, chatId));
       if (!mayStart) {
         // Looked at again once the person speaks (`personSpoke`). An interrupted last run asks for
-        // them by itself; anything else would leave the messages waiting unseen.
+        // them by itself; anything else would leave the messages waiting unseen. What the thread
+        // was asked need not wait for that: they can answer it.
         forget(chat);
         const isAlreadyAsking = runs.at(-1)?.status === "interrupted";
-        yield* setHeld(scope, chatId, isAlreadyAsking ? 0 : pending.length);
+        const others = yield* askPersonInstead(chat, pending);
+        yield* setHeld(scope, chatId, isAlreadyAsking ? 0 : others.length);
         return;
       }
       yield* setHeld(scope, chatId, 0);
@@ -319,11 +353,16 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           ? usual
           : { ...usual, options: { ...usual.options, permissionMode: "supervised" } };
       if (failedWakes >= maxFailedWakes && !chat.isAsked) {
+        const left = yield* askPersonInstead(chat, pending);
+        if (left.length === 0) {
+          forget(chat);
+          return;
+        }
         yield* askForPerson(
           chat,
           target,
           runs.at(-1)?.errorMessage ?? "This thread could not start to read them.",
-          pending.length,
+          left.length,
         );
         return;
       }
@@ -343,7 +382,12 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       }
       // Tried again as it was asked for: the person's Continue holds until a run took it.
       if (started.error === "storage_error" && (yield* tryLater(chat))) return;
-      yield* askForPerson(chat, target, started.message, pending.length);
+      const left = yield* askPersonInstead(chat, pending);
+      if (left.length === 0) {
+        forget(chat);
+        return;
+      }
+      yield* askForPerson(chat, target, started.message, left.length);
     });
 
   /** Rests a thread the store failed for, then looks at it again; `false` once that was enough. */
@@ -486,17 +530,14 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         const cancelled = yield* store.cancelPendingThreadMessages(scope, { toChatIds: [chatId] });
         yield* noteStopped(scope, chatId, runId, cancelled);
         // Another thread's question outlives the thread it was for.
-        yield* emitForPerson(
-          scope,
-          cancelled.filter(({ state, toChatId }) => state === "pending" && toChatId === null),
-        );
+        yield* deps.questions.changed(scope);
         yield* setHeld(scope, chatId, 0);
       }),
     ).pipe(Effect.asVoid);
 
   const runEnded = (
     scope: StudioScope,
-    { run, returnedThreadMessages: returned, questionsForPerson, reopenedQuestions }: EndedRun,
+    { run, returnedThreadMessages: returned, reopenedQuestions }: EndedRun,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (!deps.isScopeOpen(scopeKeyOf(scope))) return;
@@ -509,7 +550,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       for (const { state, toChatId } of reopenedQuestions) {
         if (state === "pending" && toChatId !== null) waitFor(scope, toChatId);
       }
-      yield* emitForPerson(scope, questionsForPerson);
+      yield* deps.questions.changed(scope);
       yield* noteStopped(scope, run.chatId, run.runId, returned);
       if (isStopped(run) && (heldUnread || (isWake && !hadAgent(run)))) {
         yield* cancelFor(scope, run.chatId, run.runId);
@@ -530,9 +571,15 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     Effect.forEach(messages, (message) =>
       message.kind !== "answer" || message.inReplyTo === null
         ? Effect.succeed({ message })
-        : logged("read a question", store.getThreadMessage(scope, message.inReplyTo)).pipe(
-            Effect.map((question) => ({ message, question: question?.body })),
-          ),
+        : logged(
+            "read a question",
+            store.getThreadMessage(scope, message.inReplyTo).pipe(
+              Effect.map((question) => ({
+                message,
+                question: question === undefined ? undefined : askedAs(question, message),
+              })),
+            ),
+          ).pipe(Effect.map((item) => item ?? { message, question: unreadQuestion })),
     );
 
   const runHooks: StudioMailboxRunHooks = {
@@ -561,7 +608,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           (yield* logged("count messages", store.listPendingThreadMessages(scope, chatId))) ?? [];
         if (left.length > 0) waitFor(scope, chatId);
         yield* setHeld(scope, chatId, 0);
-        if (taken.length + before.length === 0) {
+        const closedQuestions =
+          (yield* logged("read closed questions", store.listLostQuestions(scope, runId))) ?? [];
+        const hasNoMail = taken.length + before.length === 0;
+        if (hasNoMail && (entry.origin === "delegation" || closedQuestions.length === 0)) {
           return entry.origin === "delegation"
             ? { kind: "nothing_to_say" as const }
             : { kind: "none" as const };
@@ -575,6 +625,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
               items,
               givenBefore: beforeItems,
               leftWaiting: left.length,
+              closedQuestions,
               request: request.trim() === "" ? null : request,
               isStopped: isLastWordStop(runs, runId, hearingPerson),
             }),
