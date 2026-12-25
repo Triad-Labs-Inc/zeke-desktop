@@ -469,6 +469,31 @@ describe("a call to a Zeke tool in the conversation", () => {
     expect(activities.describe(readStep("b", "completed")).title).toBe("Read Second");
   });
 
+  it.each(["before", "after"])(
+    "keeps two reads with no arguments shown in order, their steps told of %s the answers",
+    (when) => {
+      const activities = makeZekeToolActivities("own");
+      const call = { name: "zeke_read_thread", input: undefined };
+      const start = () => {
+        for (const step of ["a", "b"]) activities.describe(readStep(step, "running"), call);
+      };
+      if (when === "before") start();
+      for (const title of ["Pricing", "Launch"]) {
+        const data = { thread: { id: title, title } };
+        activities.answered("zeke_read_thread", { thread: title }, { ok: true, data }, 0);
+      }
+      if (when === "after") start();
+      expect(activities.describe(readStep("a", "completed"), call)).toMatchObject({
+        title: "Read Pricing",
+        otherThreads: { threads: [{ chatId: "Pricing" }] },
+      });
+      expect(activities.describe(readStep("b", "completed"), call)).toMatchObject({
+        title: "Read Launch",
+        otherThreads: { threads: [{ chatId: "Launch" }] },
+      });
+    },
+  );
+
   it("never puts our words on any other step", () => {
     const { describe: titled } = makeZekeToolActivities("own");
     for (const [title, input] of [

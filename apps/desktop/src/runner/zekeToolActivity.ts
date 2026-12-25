@@ -252,8 +252,8 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
 
   /**
    * The answer to a step's call. No harness tells which of two like calls was answered, and a
-   * sub-agent's may have no step at all. So it is the first since the step began; or the last, for
-   * a step that is told of only once it was answered.
+   * sub-agent's may have no step at all. So it is the first since the step began. A step
+   * told of only once it was answered takes the first one that fits what the harness says of it.
    */
   const takeAnswer = (
     { tool, args, since }: { tool: ZekeToolName; args: unknown; since: number },
@@ -266,7 +266,10 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
         (key === undefined || each.args === key) &&
         (!onlyRefused || each.refusal !== undefined),
     );
-    const answer = like.find(({ nth }) => nth >= since) ?? like.at(-1);
+    const answer =
+      like.find(({ nth }) => nth >= since) ??
+      like.find(({ refusal }) => onlyRefused || refusal === undefined) ??
+      like[0];
     if (answer !== undefined) answers.splice(answers.indexOf(answer), 1);
     return answer;
   };
