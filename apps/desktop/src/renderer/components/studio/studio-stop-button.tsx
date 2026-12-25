@@ -9,10 +9,13 @@ import { Button } from "../ui/button.tsx";
  */
 export function StudioStopButton({
   chatId,
+  isForAll = false,
   next,
   ...props
 }: {
   readonly chatId: string;
+  /** It says that all of them stop, not the task this one shows. */
+  readonly isForAll?: boolean;
   /** Keep it the same function: it is asked as the button goes. */
   readonly next: (button: HTMLElement) => HTMLElement | null | undefined;
 } & Omit<ComponentProps<typeof Button>, "type" | "variant" | "onClick" | "ref">) {
@@ -29,7 +32,7 @@ export function StudioStopButton({
       ref={ref}
       type="button"
       variant="ghost"
-      onClick={() => stopStudioThread(chatId)}
+      onClick={() => stopStudioThread(chatId, isForAll)}
     />
   );
 }

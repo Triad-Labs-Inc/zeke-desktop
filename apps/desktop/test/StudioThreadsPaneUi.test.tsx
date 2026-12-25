@@ -515,9 +515,14 @@ describe("stopping", () => {
     // Its own work is done, but not that of the two inside it.
     await user.click(screen.getByRole("button", { name: "Stop 2 threads inside Landing page" }));
     const stopped = zeke.studioCalls.filter((call) => call.name === "stopStudioThread");
-    expect(stopped.map(({ args }) => args[0])).toMatchObject([
-      { chatId: "Audience" },
-      { chatId: "Landing page" },
+    // The task the row shows is named, so that one that takes its place is left alone.
+    expect(stopped.map(({ args }) => args[0])).toEqual([
+      {
+        chatId: "Audience",
+        seen: { runId: "run-Audience", withInside: false },
+        expectedScope: scope,
+      },
+      { chatId: "Landing page", expectedScope: scope },
     ]);
     expect(studioStore.getState().selectedChatId).toBe("Launch plan");
   });
@@ -528,6 +533,28 @@ describe("stopping", () => {
     change("Audience", { activeRunStatus: "cancelling" });
     expect(screen.queryByRole("button", { name: "Stop Audience" })).toBeNull();
     expect(item(/^Audience/).textContent).toContain("Stopping…");
+  });
+
+  it("names no task when it stops all of them, and with a row's, what is inside", async () => {
+    const { zeke, user } = await show(
+      "Launch plan",
+      plan.map((thread) =>
+        ["Launch plan", "Landing page"].includes(thread.id) ? { ...thread, ...running } : thread,
+      ),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Stop Landing page and 2 threads inside" }),
+    );
+    await user.click(stopAll()!);
+    const stopped = zeke.studioCalls.filter((call) => call.name === "stopStudioThread");
+    expect(stopped.map(({ args }) => args[0])).toEqual([
+      {
+        chatId: "Landing page",
+        seen: { runId: "run-Landing page", withInside: true },
+        expectedScope: scope,
+      },
+      { chatId: "Launch plan", expectedScope: scope },
+    ]);
   });
 
   it("stops the whole tree from any thread in it, and keeps the keyboard there", async () => {

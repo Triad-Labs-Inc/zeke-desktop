@@ -144,6 +144,7 @@ function StopAll() {
     <StudioStopButton
       size="sm"
       chatId={chat.chatId}
+      isForAll
       next={openRowOf}
       aria-label={`Stop all threads in ${studioThreadTitle(chat)}`}
       className="text-muted-foreground"
