@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { StudioChat, StudioProject, StudioProjectCodebase, StudioScope } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import { parseUnifiedDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
@@ -61,6 +62,7 @@ const codingThread: StudioChat = {
   chatId: "c-fix",
   title: "Fix sidebar scroll jump",
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: payments.projectId,
   codebaseId: repo.codebaseId,
   executionMode: "worktree",
@@ -277,7 +279,7 @@ describe("Diff viewer", () => {
     expect(table.querySelectorAll('[data-diff-line="del"]')).toHaveLength(2);
     expect(calls(zeke, "getStudioChatFileDiff")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Showing →" })).toBeTruthy();
-    expect(within(pane).getByText("Isolated worktree · main unchanged")).toBeTruthy();
+    expect(within(pane).getByText("Own copy · feat/fix-sidebar-scroll-jump")).toBeTruthy();
 
     await user.click(within(pane).getByRole("radio", { name: "Split" }));
     const split = within(pane).getByRole("table", { name: "Changes in src/sidebar.tsx" });
@@ -293,7 +295,7 @@ describe("Diff viewer", () => {
 
     await user.click(within(pane).getByRole("button", { name: "Expand preview" }));
     expect(pane.getAttribute("data-preview-expanded")).toBe("true");
-    await user.click(within(pane).getByRole("button", { name: "Back to chat" }));
+    await user.click(within(pane).getByRole("button", { name: "Back to thread" }));
     expect(pane.getAttribute("data-preview-expanded")).toBeNull();
 
     await user.click(within(pane).getByRole("button", { name: "Close changed files" }));
@@ -316,6 +318,39 @@ describe("Diff viewer", () => {
 });
 
 describe("Commit & PR panel", () => {
+  it.each([
+    [
+      "Zeke left out of a commit",
+      { leftOut: [".env"], addedByHook: [] },
+      /^Committed without \.env/,
+    ],
+    [
+      "a Git hook put into a commit",
+      { leftOut: [".env"], addedByHook: [".env"] },
+      /^This commit holds \.env.*Git hooks added it.*won't push/,
+    ],
+    [
+      "it couldn't check for after a commit",
+      { leftOut: [], addedByHook: null },
+      /^Committed, but Zeke couldn't check/,
+    ],
+  ])("says which private files %s", async (_name, files, words) => {
+    const { user } = await mountStudio({
+      getStudioChatPrStatus: () => Promise.resolve({ ok: true, data: prStatus() }),
+      commitStudioChatChanges: () =>
+        Promise.resolve({
+          ok: true,
+          data: { sha: "abc1234", branch: "feat/scroll", ...files },
+        }),
+    });
+    await act(() => studioStore.getState().actions.selectChat(codingThread.chatId));
+    await user.click(await screen.findByRole("button", { name: "Commit & PR" }));
+    const panel = await screen.findByRole("complementary", { name: "Commit and PR" });
+    await user.type(await within(panel).findByRole("textbox", { name: "Commit message" }), "Fix");
+    await user.click(within(panel).getByRole("button", { name: "Commit" }));
+    expect((await within(panel).findByText(words)).getAttribute("role")).toBe("status");
+  });
+
   it("commits, then merges only after the explicit confirmation with the head it showed", async () => {
     const { zeke, user } = await mountStudio({
       getStudioChatPrStatus: () => Promise.resolve({ ok: true, data: prStatus() }),
@@ -374,7 +409,7 @@ describe("Commit & PR panel", () => {
     await user.click(await within(panel).findByRole("button", { name: "Address feedback" }));
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Studio" });
     await waitFor(() => expect(box.value).toContain("Please address the feedback on PR #7."));
-    expect(box.value).toContain("- typecheck");
+    expect(box.value).toContain("> typecheck");
     expect(box.value).toContain("greptile-apps[bot] on src/sidebar.tsx:12");
     expect(screen.queryByRole("complementary", { name: "Commit and PR" })).toBeNull();
   });

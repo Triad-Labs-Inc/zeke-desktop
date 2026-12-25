@@ -273,7 +273,7 @@ describe("StudioService full private-chat desktop loop", () => {
   );
 
   it.effect(
-    "enforces 1 active run per chat and 3 active runs overall, promoting queued runs cleanly",
+    "enforces 1 active run per chat and the chosen number overall, promoting queued runs cleanly",
     () =>
       Effect.gen(function* () {
         const gates = new Map<string, () => void>();
@@ -317,6 +317,7 @@ describe("StudioService full private-chat desktop loop", () => {
         const harness = makeStudioHarness({ adapters: () => [gatedAdapter()] });
         yield* Effect.gen(function* () {
           const studio = yield* Studio;
+          yield* studio.updateSettings({ maxRunningThreads: 3 });
           const chatIds: Array<string> = [];
           for (let i = 0; i < 4; i += 1) {
             const c = yield* studio.createChat({ title: `Chat ${i}` });
@@ -872,6 +873,9 @@ const completedFirstTurn = (chatId: string) =>
 const scopePatchKinds = (harness: { readonly changed: ReadonlyArray<StudioChangedEvent> }) =>
   harness.changed.filter((e) => e.stream === "scope").flatMap((e) => e.patches.map((p) => p.kind));
 
+/** Whether an event is about one chat's page, not the lists. */
+const isOfChat = (event: { readonly stream: string }) => event.stream !== "scope";
+
 describe("Studio projects, settled chats, and two-phase titles", () => {
   it("strips conversational filler from Phase 1 titles", () => {
     assert.strictEqual(
@@ -881,7 +885,7 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
     assert.strictEqual(deriveChatTitle("hey, could you summarize revenue"), "Summarize revenue");
     assert.strictEqual(deriveChatTitle("I want you to plan the offsite."), "Plan the offsite");
     assert.strictEqual(deriveChatTitle("Please"), "Please");
-    assert.strictEqual(deriveChatTitle("   \n\n"), "New conversation");
+    assert.strictEqual(deriveChatTitle("   \n\n"), "Untitled thread");
     assert.strictEqual(deriveChatTitle("\nWrite tests\nand more"), "Write tests");
     assert.isAtMost(deriveChatTitle("x".repeat(300)).length, 72);
   });
@@ -932,6 +936,46 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
     }),
   );
 
+  it.effect(
+    "tells an open settled chat's page of its reopening, and refuses to write to it before",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const created = yield* studio.createChat({ title: "Wrap-up notes" });
+          assert.isTrue(created.ok);
+          if (!created.ok) return;
+          const { chatId } = created.data;
+          yield* studio.setVisibleChat(chatId);
+          assert.isTrue((yield* studio.getChatPage(chatId)).ok);
+          assert.isTrue((yield* studio.archiveChat(chatId)).ok);
+          const refused = yield* studio.startRun({
+            chatId,
+            clientRequestId: "req-settled",
+            prompt: "Hello?",
+            target: makeBaseTarget(),
+          });
+          assert.deepStrictEqual(refused, {
+            ok: false,
+            error: "not_found",
+            message: "This thread is settled. Reopen it to go on.",
+          });
+          harness.changed.length = 0;
+          harness.invalidated.length = 0;
+          assert.isTrue((yield* studio.reopenChat(chatId)).ok);
+          // As changes to the page the window has open, not as news of one it doesn't show.
+          assert.deepStrictEqual(
+            harness.changed
+              .filter(isOfChat)
+              .flatMap((event) => event.patches.map(({ kind }) => kind)),
+            ["chat_upserted"],
+          );
+          assert.deepStrictEqual(harness.invalidated.filter(isOfChat), []);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
   it.effect("settles and reopens chats, keeping the Settled count current", () =>
     Effect.gen(function* () {
       const harness = makeStudioHarness();
@@ -948,6 +992,8 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
         assert.isFalse(snapshot.chats.some((summary) => summary.chat.chatId === chatId));
         const settled = yield* studio.listArchivedChats();
         assert.isTrue(settled.ok && settled.data.some((chat) => chat.chatId === chatId));
+        const found = yield* studio.findChat(chatId);
+        assert.isTrue(found.ok && found.data?.status === "archived");
 
         const reopened = yield* studio.reopenChat(chatId);
         assert.isTrue(reopened.ok && reopened.data.status === "active");
@@ -961,6 +1007,10 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
           .filter((p) => p.kind === "archived_count_changed")
           .map((p) => p.archivedChatCount);
         assert.deepStrictEqual(counts, [1, 0]);
+
+        assert.isTrue((yield* studio.deleteChat(chatId)).ok);
+        assert.deepStrictEqual(yield* studio.findChat(chatId), { ok: true, data: null });
+        assert.deepStrictEqual(yield* studio.findChat("never-was"), { ok: true, data: null });
       }).pipe(Effect.provide(harness.layer));
     }),
   );

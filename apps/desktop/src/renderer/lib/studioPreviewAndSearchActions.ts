@@ -1,5 +1,5 @@
 import type { StudioLibraryFile, StudioLibraryFileFilter, StudioScope } from "@zeke/shared";
-import { docImageContentTypeOf, docImageKindOf } from "@zeke/shared/docImageRules";
+import { docImageContentTypeOf, docImageKindOf, docImageProblem } from "@zeke/shared/docImageRules";
 import {
   extractStudioBoardBodyFromEnvelope,
   studioBoardExtension,
@@ -15,7 +15,7 @@ import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../s
 import { dataUrlOf } from "./studioDocEditing.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
 import { upsertRunFile } from "./studioPatches.ts";
-import { pendingDocSaveInFlight } from "./studioWorkspaceSwitch.ts";
+import { pendingDocSaveInFlight, saveStudioFile } from "./studioWorkspaceSwitch.ts";
 import {
   sameStudioScope,
   type StudioApiProvider,
@@ -114,7 +114,7 @@ const exportDisclosure = (
   warnings: ReadonlyArray<string> | undefined,
 ): StudioPreviewDisclosure | null =>
   warnings !== undefined && warnings.length > 0
-    ? { fileId, versionNumber, title: `Exported ${fileName}`, warnings }
+    ? { fileId, versionNumber, title: `Downloaded ${fileName}`, warnings }
     : null;
 
 const untitledTitleOf: Readonly<Record<StudioDocumentKind, string>> = {
@@ -149,6 +149,7 @@ export const createStudioPreviewAndSearchActions = (
     | "importDocImage"
     | "reportUnsaved"
     | "readBoardPicture"
+    | "readLibraryPicture"
     | "readLatestBoard"
     | "duplicateBoard"
     | "createPrivateDoc"
@@ -178,7 +179,14 @@ export const createStudioPreviewAndSearchActions = (
     readonly startedVersionId: string | null;
   } | null = null;
 
-  const openFilePreviewInternal = async (
+  // The read begun last, which is the one that fills the pane: an earlier one drops its answer.
+  let lastPreviewRead: Promise<void> = Promise.resolve();
+  const openFilePreviewInternal = (...args: Parameters<typeof readFilePreview>): Promise<void> => {
+    lastPreviewRead = readFilePreview(...args);
+    return lastPreviewRead;
+  };
+
+  const readFilePreview = async (
     fileId: string,
     versionNumber: number | null,
     retriedForVersionId: string | null,
@@ -707,7 +715,13 @@ export const createStudioPreviewAndSearchActions = (
         if (target?.fileId !== fileId || target.versionNumber !== null) {
           return;
         }
-        await openFilePreviewInternal(fileId, null, null, true);
+        let read = openFilePreviewInternal(fileId, null, null, true);
+        await read;
+        // A save arriving meanwhile starts a read of its own, which replaces this one.
+        while (read !== lastPreviewRead) {
+          read = lastPreviewRead;
+          await read;
+        }
       },
 
       closeFilePreview: () => {
@@ -795,6 +809,18 @@ export const createStudioPreviewAndSearchActions = (
         const gen = state.scopeGeneration;
         set({ busyAction: true, actionError: null });
         try {
+          // Main writes the saved version: an open editor's last edits go into it first.
+          const isSaved = await saveStudioFile(state.scope, fileId);
+          if (get().scopeGeneration !== gen) {
+            return false;
+          }
+          if (!isSaved) {
+            set({
+              busyAction: false,
+              actionError: "Your last changes to this file aren't saved, so it wasn't downloaded.",
+            });
+            return false;
+          }
           const answer = await api.saveStudioDocumentExport({
             fileId,
             format,
@@ -828,9 +854,11 @@ export const createStudioPreviewAndSearchActions = (
                 ),
               };
             }
+            // Nowhere else to say it. That a CSV is one sheet, the menu said.
+            const isNews = answer.data.saved && format !== "csv" && (warnings ?? []).length > 0;
             return {
               busyAction: false,
-              actionError: null,
+              actionError: isNews ? `Downloaded. ${warnings?.join(" ")}` : null,
             };
           });
           // Native slides PDF export caches a verified companion PDF for this version;
@@ -989,6 +1017,32 @@ export const createStudioPreviewAndSearchActions = (
           throw new Error("The picture could not be read.");
         }
         return dataUrlOf(docImageContentTypeOf(kind), bytes);
+      },
+
+      readLibraryPicture: async (fileId, versionNumber, docScope) => {
+        const { scope, scopeGeneration } = get();
+        const answer = sameStudioScope(scope, docScope)
+          ? await getApi()?.readStudioLibraryFilePreview({
+              fileId,
+              versionNumber,
+              expectedScope: docScope,
+            })
+          : undefined;
+        if (
+          answer?.ok !== true ||
+          get().scopeGeneration !== scopeGeneration ||
+          answer.data.versionNumber !== versionNumber
+        ) {
+          throw new Error("The picture could not be read.");
+        }
+        // The bytes say what it is, never the file's name or type: an SVG
+        // called `.png` is no picture here.
+        const { bytes } = answer.data;
+        const kind = docImageKindOf(bytes);
+        if (kind === null || docImageProblem(bytes) !== null) {
+          throw new Error("The file is not a picture that can be shown.");
+        }
+        return new Blob([new Uint8Array(bytes)], { type: docImageContentTypeOf(kind) });
       },
 
       reportUnsaved: (title, docScope) => {
@@ -1498,7 +1552,7 @@ export const createStudioPreviewAndSearchActions = (
           if (stillInScope()) {
             set({ busyAction: false });
           }
-          return { ok: false, message: "Could not export this file." };
+          return { ok: false, message: "Could not download this file." };
         }
       },
 

@@ -367,7 +367,7 @@ export function PptxViewer({
   if (tierMode === "pdf" && companionPdfBytes !== undefined) {
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex items-center justify-between border-b border-border bg-card px-3 py-1.5 text-xs">
+        <div className="flex items-center justify-between border-b border-border bg-background px-3 py-1.5 text-xs">
           <span className="text-muted-foreground">Companion PDF</span>
           <div
             role="group"
@@ -450,7 +450,7 @@ export function PptxViewer({
       className="flex min-h-0 flex-1 flex-col outline-none"
     >
       {/* Slide navigation, Present, Notes & optional companion PDF switcher bar */}
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5 text-xs">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-background px-3 py-1.5 text-xs">
         <div className="flex items-center gap-1.5">
           <Button
             type="button"
@@ -646,7 +646,7 @@ export function PptxViewer({
           {showNotes ? (
             <section
               aria-label="Speaker notes"
-              className="max-h-32 shrink-0 overflow-y-auto border-t border-border bg-card px-4 py-2.5 text-xs"
+              className="max-h-32 shrink-0 overflow-y-auto border-t border-border bg-background px-4 py-2.5 text-xs"
             >
               <p className="mb-1 text-xs font-medium text-muted-foreground">Speaker notes</p>
               <p className="whitespace-pre-wrap text-foreground">

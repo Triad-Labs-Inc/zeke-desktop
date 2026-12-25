@@ -124,9 +124,9 @@ export function ChannelDetailsDrawer({
       // The thread panel's width and edge (`thread-panel.tsx`): 400 pixels,
       // shrinking only when the window is narrower than its minimum; the
       // main list keeps its own minimum of 360 (`channel-page.tsx`).
-      className="flex w-[400px] min-w-0 shrink flex-col border-l border-border bg-background outline-none"
+      className="flex w-[400px] min-w-0 shrink flex-col border-l border-pane-border bg-background outline-none"
     >
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-4">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-pane-border pr-2 pl-4">
         <h2
           id={titleId}
           ref={heading}

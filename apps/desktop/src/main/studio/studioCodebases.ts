@@ -6,6 +6,7 @@ import {
   type StudioScope,
   type StudioSettings,
 } from "@zeke/shared";
+import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
 import { Data, Effect } from "effect";
 import { execFile } from "node:child_process";
@@ -28,6 +29,7 @@ import type {
   StudioCodebaseRemovalInfo,
   StudioCodebaseStorageUsage,
   StudioDetachProjectCodebaseRequest,
+  StudioFindPrivateFilesRequest,
   StudioMoveCodebaseToProjectRequest,
   StudioPatch,
   StudioPickCodebaseFolderRequest,
@@ -49,6 +51,7 @@ import {
   studioDisabledAnswer,
   type StudioProjection,
 } from "./studioProjection.ts";
+import { findPrivateFiles } from "./studioPrivateFiles.ts";
 
 /**
  * Folders and Git checkouts a project's threads may work in (`Effect 4`).
@@ -136,7 +139,7 @@ export const canonicalizeCodebaseFolder = (
   ) {
     throw new StudioCodebaseError({
       code: "containment",
-      message: "Zeke's own folders can't be attached. Choose a project folder.",
+      message: "Zeke's own folders can't be linked. Choose a project folder.",
     });
   }
   return canonical;
@@ -156,7 +159,12 @@ const isExecutableFile = (candidate: string): boolean => {
 
 export type RunFileResult =
   | { readonly ok: true; readonly stdout: string }
-  | { readonly ok: false; readonly stderr: string; readonly timedOut: boolean };
+  | {
+      readonly ok: false;
+      readonly stdout: string;
+      readonly stderr: string;
+      readonly timedOut: boolean;
+    };
 
 /** Runs `file` without a shell; never fails, and kills the child when interrupted. */
 export const runFileDetailed = (
@@ -189,6 +197,7 @@ export const runFileDetailed = (
           resume(
             Effect.succeed({
               ok: false,
+              stdout: typeof stdout === "string" ? stdout.trim() : "",
               stderr: typeof stderr === "string" ? stderr.trim() : "",
               timedOut: Boolean((error as { killed?: boolean }).killed),
             }),
@@ -419,6 +428,76 @@ export type StudioExecutionDirectory =
       readonly codebase: StudioProjectCodebase;
     };
 
+const movedCodebase = (codebase: StudioProjectCodebase) =>
+  new StudioCodebaseError({
+    code: "changed",
+    message: `${codebase.name} moved since it was linked. Link it again to keep working in it.`,
+  });
+
+/** The codebase's folder, refused unless it is still exactly where it was trusted. */
+export const requireTrustedRoot = (
+  codebase: StudioProjectCodebase,
+  guard: StudioCodebaseRootGuard,
+  scope: StudioScope | undefined,
+): Effect.Effect<string, StudioCodebaseError> =>
+  Effect.try({
+    try: () =>
+      canonicalizeCodebaseFolder(
+        codebase.rootPath,
+        guard,
+        scope !== undefined && isManagedStudioCodebaseOrigin(codebase.origin)
+          ? { allowManagedScope: scope }
+          : undefined,
+      ),
+    catch: () =>
+      new StudioCodebaseError({
+        code: "changed",
+        message: `${codebase.name} could not be found where it was linked. Link it again to keep working in it.`,
+      }),
+  }).pipe(
+    Effect.flatMap((root) =>
+      root === codebase.rootPath ? Effect.succeed(root) : Effect.fail(movedCodebase(codebase)),
+    ),
+  );
+
+/**
+ * Proves the folder is still the repository that was trusted, before anything
+ * reaches the network with its config: another one put in its place could name
+ * any remote, or run any `core.sshCommand`.
+ */
+export const requireTrustedRepository = (args: {
+  readonly git: string;
+  readonly codebase: StudioProjectCodebase;
+  readonly guard: StudioCodebaseRootGuard;
+  readonly scope: StudioScope;
+}): Effect.Effect<void, StudioCodebaseError> =>
+  Effect.gen(function* () {
+    const { git, codebase } = args;
+    const root = yield* requireTrustedRoot(codebase, args.guard, args.scope);
+    const found = yield* runFileDetailed(
+      git,
+      ["rev-parse", "--show-toplevel", "--git-common-dir"],
+      root,
+    );
+    if (!found.ok && found.timedOut) {
+      return yield* new StudioCodebaseError({
+        code: "git_inspection_failed",
+        message: `Reading ${codebase.name} took too long. Try again.`,
+      });
+    }
+    const [topLevel, commonDir] = found.ok ? found.stdout.split("\n") : [];
+    if (
+      topLevel === undefined ||
+      commonDir === undefined ||
+      realpathOrNull(topLevel) !== root ||
+      codebase.gitCommonDir === null ||
+      realpathOrNull(path.resolve(root, commonDir)) !== codebase.gitCommonDir
+    ) {
+      return yield* movedCodebase(codebase);
+    }
+    return undefined;
+  });
+
 export const resolveExecutionDirectory = (args: {
   readonly chat: StudioChat;
   readonly codebase: StudioProjectCodebase | undefined;
@@ -434,36 +513,19 @@ export const resolveExecutionDirectory = (args: {
       return yield* new StudioCodebaseError({
         code: "changed",
         message:
-          "This thread's folder is no longer attached to its project. Choose another folder or Project only.",
+          "This thread's folder is no longer linked to its project. Choose another folder or No repo.",
       });
     }
-    const canonicalizeOptions =
-      args.scope !== undefined && isManagedStudioCodebaseOrigin(codebase.origin)
-        ? { allowManagedScope: args.scope }
-        : undefined;
     if (chat.executionMode === "worktree") {
       if (!codebase.isGitRepo) {
         return yield* new StudioCodebaseError({
           code: "changed",
-          message: `Choose how this thread works in ${codebase.name} again.`,
+          message: `This thread can't work in ${codebase.name} any more. Start a new thread there.`,
         });
       }
       // The main checkout must still be where it was trusted; the worktree itself
       // is made or verified by `studioWorktrees.ts` right before the run starts.
-      const root = yield* Effect.try({
-        try: () => canonicalizeCodebaseFolder(codebase.rootPath, args.guard, canonicalizeOptions),
-        catch: () =>
-          new StudioCodebaseError({
-            code: "changed",
-            message: `${codebase.name} could not be found where it was attached. Attach it again to keep working in it.`,
-          }),
-      });
-      if (root !== codebase.rootPath) {
-        return yield* new StudioCodebaseError({
-          code: "changed",
-          message: `${codebase.name} moved since it was attached. Attach it again to keep working in it.`,
-        });
-      }
+      yield* requireTrustedRoot(codebase, args.guard, args.scope);
       return { kind: "worktree" as const, codebase };
     }
     const modeFits = codebase.isGitRepo
@@ -472,24 +534,11 @@ export const resolveExecutionDirectory = (args: {
     if (!modeFits) {
       return yield* new StudioCodebaseError({
         code: "changed",
-        message: `Choose how this thread works in ${codebase.name} again.`,
+        message: `This thread can't work in ${codebase.name} any more. Start a new thread there.`,
       });
     }
     // The folder must still be where it was trusted: never follow a swapped symlink or a moved folder.
-    const dir = yield* Effect.try({
-      try: () => canonicalizeCodebaseFolder(codebase.rootPath, args.guard, canonicalizeOptions),
-      catch: () =>
-        new StudioCodebaseError({
-          code: "changed",
-          message: `${codebase.name} could not be found where it was attached. Attach it again to keep working in it.`,
-        }),
-    });
-    if (dir !== codebase.rootPath) {
-      return yield* new StudioCodebaseError({
-        code: "changed",
-        message: `${codebase.name} moved since it was attached. Attach it again to keep working in it.`,
-      });
-    }
+    const dir = yield* requireTrustedRoot(codebase, args.guard, args.scope);
     return { kind: "codebase" as const, dir, codebase };
   });
 
@@ -499,12 +548,11 @@ export const codebaseRunNote = (managedWorkDir: string): string =>
 
 /** Plain words for the store's refusals about codebases and execution targets. */
 const codebaseRefusalMessages: Readonly<Record<string, string>> = {
-  already_attached: "That folder is already attached to this project.",
+  already_attached: "That folder is already linked to this project.",
   codebase_not_in_chat_project: "That folder belongs to another project.",
-  codebase_required: "Choose a folder for this thread, or Project only.",
+  codebase_required: "Choose a folder for this thread, or No repo.",
   mode_not_allowed_for_codebase: "That folder can't be used that way.",
-  expected_git_mode: "A Git repository starts threads in a worktree or its main folder.",
-  expected_folder_mode: "A plain folder starts threads in the folder itself.",
+  worktree_required: "Threads in a Git repository always work in their own copy.",
 };
 
 const toCodebaseAnswer =
@@ -733,6 +781,9 @@ export interface StudioCodebaseService {
   readonly getCodebaseStorageUsage: (
     request?: StudioPickCodebaseFolderRequest,
   ) => Effect.Effect<StudioAnswer<StudioCodebaseStorageUsage>>;
+  readonly findPrivateFiles: (
+    request: StudioFindPrivateFilesRequest,
+  ) => Effect.Effect<StudioAnswer<StudioPrivateFilesFound>>;
   readonly setChatExecutionTarget: (
     request: StudioSetChatExecutionTargetRequest,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -798,6 +849,8 @@ export const makeStudioCodebaseService = (deps: {
     recordInScopeSet(pickedFoldersByScope, scope, canonicalRootPath);
   const recordPickedStorageFolder = (scope: StudioScope, canonicalRootPath: string): void =>
     recordInScopeSet(pickedStorageFoldersByScope, scope, canonicalRootPath);
+  const hasPickedFolder = (scope: StudioScope, canonicalRootPath: string): boolean =>
+    pickedFoldersByScope.get(scopeKeyOf(scope))?.has(canonicalRootPath) === true;
   const consumePickedFolder = (scope: StudioScope, canonicalRootPath: string): boolean => {
     const key = scopeKeyOf(scope);
     const set = pickedFoldersByScope.get(key);
@@ -865,7 +918,29 @@ export const makeStudioCodebaseService = (deps: {
             };
           }
         }
-        const picked = yield* directories.pickFolder.pipe(
+        const linkedCodebaseId = request?.linkedCodebaseId;
+        const linked =
+          linkedCodebaseId === undefined
+            ? undefined
+            : yield* withActiveScope(request?.expectedScope ?? preScope ?? undefined, (scope) =>
+                answerOf<StudioProjectCodebase | undefined>(scope)(
+                  store.getCodebase(scope, linkedCodebaseId),
+                ),
+              );
+        if (linked?.ok === false) {
+          return linked;
+        }
+        // A folder Zeke manages is moved between projects, never linked to a second one.
+        if (
+          linked !== undefined &&
+          (linked.data === undefined || isManagedStudioCodebaseOrigin(linked.data.origin))
+        ) {
+          return { ok: false as const, error: "not_found" as const, message: "Repo not found." };
+        }
+        const known = linked?.data;
+        const picked = yield* (
+          known === undefined ? directories.pickFolder : Effect.succeed(known.rootPath)
+        ).pipe(
           Effect.map((folder) => ({ ok: true as const, folder })),
           Effect.catch((error) => Effect.succeed({ ok: false as const, message: error.message })),
         );
@@ -888,6 +963,13 @@ export const makeStudioCodebaseService = (deps: {
         );
         if (!inspected.ok || inspected.data === null) {
           return inspected;
+        }
+        if (
+          known !== undefined &&
+          (inspected.data.rootPath !== known.rootPath ||
+            inspected.data.gitCommonDir !== known.gitCommonDir)
+        ) {
+          return codebaseErrorAnswer(movedCodebase(known));
         }
         const targetGuard = request?.expectedScope ?? preScope ?? undefined;
         const verified = yield* withActiveScope(targetGuard, (scope) => {
@@ -948,7 +1030,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "invalid_request" as const,
-                message: "That folder changed while attaching. Pick it again.",
+                message: "That folder changed while linking. Pick it again.",
               };
             }
             if (!consumePickedFolder(scope, folder.rootPath)) {
@@ -971,15 +1053,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "invalid_request" as const,
-                message: `This folder overlaps with "${overlapping.name}" in this project. Attach separate folders rather than nested ones.`,
-              };
-            }
-            const defaultMode = folder.isGitRepo ? request.defaultMode : "folder";
-            if (folder.isGitRepo && defaultMode === "folder") {
-              return {
-                ok: false as const,
-                error: "invalid_request" as const,
-                message: codebaseRefusalMessages.expected_git_mode!,
+                message: `This folder overlaps with "${overlapping.name}" in this project. Link separate folders rather than nested ones.`,
               };
             }
             const setupCommand = folder.isGitRepo ? (request.setupCommand ?? null) : null;
@@ -993,9 +1067,11 @@ export const makeStudioCodebaseService = (deps: {
                 hasRemote: folder.hasRemote === true,
                 defaultBranch: folder.defaultBranch,
                 gitCommonDir: folder.gitCommonDir,
-                defaultMode,
                 setupCommand,
                 setupApproved: setupCommand !== null && request.setupApproved === true,
+                ...(request.privateFiles !== undefined
+                  ? { privateFiles: request.privateFiles }
+                  : {}),
               }),
             );
             if (attached.ok) {
@@ -1014,11 +1090,11 @@ export const makeStudioCodebaseService = (deps: {
           const updated = yield* answerOf<StudioProjectCodebase>(scope)(
             store.updateCodebase(scope, {
               codebaseId: request.codebaseId,
-              ...(request.defaultMode !== undefined ? { defaultMode: request.defaultMode } : {}),
               ...(request.setupCommand !== undefined ? { setupCommand: request.setupCommand } : {}),
               ...(request.setupApproved !== undefined
                 ? { setupApproved: request.setupApproved }
                 : {}),
+              ...(request.privateFiles !== undefined ? { privateFiles: request.privateFiles } : {}),
             }),
           );
           if (updated.ok) {
@@ -1044,7 +1120,7 @@ export const makeStudioCodebaseService = (deps: {
             return {
               ok: false as const,
               error: "not_found" as const,
-              message: "Codebase not found.",
+              message: "Repo not found.",
             };
           }
           if (existing.projectId !== request.projectId) {
@@ -1085,7 +1161,7 @@ export const makeStudioCodebaseService = (deps: {
             return {
               ok: false as const,
               error: "invalid_state" as const,
-              message: "A thread is working in this codebase. Stop it before moving it.",
+              message: "A thread is working in this repo. Stop it before moving it.",
             };
           }
           const moved = yield* answerOf<MoveCodebaseToProjectResult>(scope)(
@@ -1124,7 +1200,7 @@ export const makeStudioCodebaseService = (deps: {
             return {
               ok: false as const,
               error: "invalid_state" as const,
-              message: "A thread is working in this folder. Stop it, then detach.",
+              message: "A thread is working in this folder. Stop it, then unlink it.",
             };
           }
           const detached = yield* answerOf<DetachCodebaseResult>(scope)(
@@ -1164,7 +1240,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "not_found" as const,
-                message: "Codebase not found.",
+                message: "Repo not found.",
               };
             }
             const chats = yield* store
@@ -1271,15 +1347,14 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "not_found" as const,
-                message: "Codebase not found.",
+                message: "Repo not found.",
               };
             }
             if (!isManagedStudioCodebaseOrigin(codebase.origin)) {
               return {
                 ok: false as const,
                 error: "invalid_request" as const,
-                message:
-                  "Folders you attached stay on your computer. Use Detach instead of Remove.",
+                message: "Folders you linked stay on your computer. Use Unlink instead of Remove.",
               };
             }
             return { ok: true as const, data: codebase };
@@ -1327,15 +1402,14 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "not_found" as const,
-                message: "Codebase not found.",
+                message: "Repo not found.",
               };
             }
             if (!isManagedStudioCodebaseOrigin(codebase.origin)) {
               return {
                 ok: false as const,
                 error: "invalid_request" as const,
-                message:
-                  "Folders you attached stay on your computer. Use Detach instead of Remove.",
+                message: "Folders you linked stay on your computer. Use Unlink instead of Remove.",
               };
             }
             if (
@@ -1345,7 +1419,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "invalid_state" as const,
-                message: "This codebase changed while removing it. Try again.",
+                message: "This repo changed while removing it. Try again.",
               };
             }
             const chatsAnswer = yield* answerOf<ReadonlyArray<StudioChat>>(scope)(
@@ -1363,7 +1437,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "invalid_state" as const,
-                message: "A thread is working in this codebase. Stop it, then remove.",
+                message: "A thread is working in this repo. Stop it, then remove.",
               };
             }
             // Check overlap against EVERY codebase in the scope (including archived projects)
@@ -1474,7 +1548,7 @@ export const makeStudioCodebaseService = (deps: {
             return {
               ok: false as const,
               error: "not_found" as const,
-              message: "Codebase not found.",
+              message: "Repo not found.",
             };
           }
           if (lstatOrNull(codebase.rootPath) === null) {
@@ -1507,7 +1581,7 @@ export const makeStudioCodebaseService = (deps: {
               return {
                 ok: false as const,
                 error: "not_found" as const,
-                message: "Codebase not found.",
+                message: "Repo not found.",
               };
             }
             return { ok: true as const, data: { scope, codebase } };
@@ -1560,6 +1634,78 @@ export const makeStudioCodebaseService = (deps: {
         }
         return yield* directories.openFolderInTerminal(canonical).pipe(
           Effect.as({ ok: true as const, data: { opened: true } }),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ok: false as const,
+              error: "internal_error" as const,
+              message: error.message,
+            }),
+          ),
+        );
+      }),
+
+    findPrivateFiles: (request) =>
+      Effect.gen(function* () {
+        if (!enabled) {
+          return studioDisabledAnswer();
+        }
+        // Only a folder the person picked or attached is ever looked through.
+        const allowed = yield* withActiveScope(request.expectedScope, (scope) =>
+          Effect.gen(function* () {
+            if ("rootPath" in request) {
+              return hasPickedFolder(scope, request.rootPath)
+                ? {
+                    ok: true as const,
+                    data: { rootPath: request.rootPath, guardOptions: undefined, decided: [] },
+                  }
+                : {
+                    ok: false as const,
+                    error: "invalid_request" as const,
+                    message: "Choose this folder through the folder picker first.",
+                  };
+            }
+            const answer = yield* answerOf<StudioProjectCodebase | undefined>(scope)(
+              store.getCodebase(scope, request.codebaseId),
+            );
+            if (!answer.ok) {
+              return answer;
+            }
+            return answer.data === undefined || !answer.data.isGitRepo
+              ? { ok: false as const, error: "not_found" as const, message: "Repo not found." }
+              : {
+                  ok: true as const,
+                  data: {
+                    rootPath: answer.data.rootPath,
+                    guardOptions: isManagedStudioCodebaseOrigin(answer.data.origin)
+                      ? { allowManagedScope: scope }
+                      : undefined,
+                    decided: [
+                      ...(answer.data.privateFiles?.files ?? []),
+                      ...(answer.data.privateFiles?.skipped ?? []),
+                    ],
+                  },
+                };
+          }),
+        );
+        if (!allowed.ok) {
+          return allowed;
+        }
+        const { rootPath, guardOptions, decided } = allowed.data;
+        const isWhereItWas = yield* Effect.try(
+          () => canonicalizeCodebaseFolder(rootPath, directories, guardOptions) === rootPath,
+        ).pipe(Effect.orElseSucceed(() => false));
+        const git = deps.gitBinary !== undefined ? deps.gitBinary : yield* resolveGitBinary();
+        if (!isWhereItWas || git === null) {
+          return {
+            ok: false as const,
+            error: "invalid_state" as const,
+            message: isWhereItWas
+              ? "Git isn't installed, so Zeke can't tell which files are private."
+              : "That folder can no longer be found.",
+          };
+        }
+        return yield* findPrivateFiles({ git, root: rootPath, decided }).pipe(
+          Effect.map((data) => ({ ok: true as const, data })),
           Effect.catch((error) =>
             Effect.succeed({
               ok: false as const,

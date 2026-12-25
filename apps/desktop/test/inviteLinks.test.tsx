@@ -4,7 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import type { MembersViewEncoded, WorkspaceRole, WorkspacesViewEncoded } from "@zeke/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
-import { todayInputValue } from "../src/renderer/lib/days.ts";
+import { formatDay, todayInputValue } from "../src/renderer/lib/days.ts";
 import {
   adaAccount,
   emptyMembers,
@@ -65,12 +65,25 @@ const memberLink: InviteEncoded = {
   createdByName: "Ada Lovelace",
 };
 
+const relativeDay = (days: number) => {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return {
+    day: `${date.getFullYear()}-${month}-${day}`,
+    iso: new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12).toISOString(),
+  };
+};
+
+const { day: futureGuestEndDay, iso: futureGuestEndIso } = relativeDay(30);
+
 const guestLink: InviteEncoded = {
   id: "00000000-0000-4000-8000-0000000000a2",
   role: "guest",
   createdAt: "2026-11-27T12:00:00.000Z",
   expiresAt: "2026-12-04T12:00:00.000Z",
-  guestAccessEndsAt: "2026-12-31T12:00:00.000Z",
+  guestAccessEndsAt: futureGuestEndIso,
   createdByName: null,
 };
 
@@ -289,7 +302,7 @@ describe("Invite links", () => {
 
   it("creates a guest link with an end date, shows it once, copies it, and forgets it on Done", async () => {
     const created = membersAs("owner", {
-      createdInvite: createdLink("guest", { guestAccessEndsAt: "2026-12-31T12:00:00.000Z" }),
+      createdInvite: createdLink("guest", { guestAccessEndsAt: futureGuestEndIso }),
     });
     const zeke = stubZeke({
       view: oneAccount,
@@ -306,10 +319,10 @@ describe("Invite links", () => {
     expect(screen.getByLabelText("Last day of access (optional)").getAttribute("min")).toBe(
       todayInputValue(),
     );
-    await user.type(screen.getByLabelText("Last day of access (optional)"), "2026-12-31");
+    await user.type(screen.getByLabelText("Last day of access (optional)"), futureGuestEndDay);
     await user.click(screen.getByRole("button", { name: "Create link" }));
     expect(zeke.memberCalls).toEqual([
-      { name: "createInvite", arguments: [adaAccount.id, engine.id, "guest", "2026-12-31"] },
+      { name: "createInvite", arguments: [adaAccount.id, engine.id, "guest", futureGuestEndDay] },
     ]);
 
     const link = await screen.findByLabelText("New guest link");
@@ -320,7 +333,9 @@ describe("Invite links", () => {
       screen.getByText("Zeke will not show this link again. Copy it before you close it."),
     ).toBeTruthy();
     expect(
-      screen.getByText("Single-use · Expires in 7 days · Guest access ends 31 Dec 2026"),
+      screen.getByText(
+        `Single-use · Expires in 7 days · Guest access ends ${formatDay(futureGuestEndIso)}`,
+      ),
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Create link" })).toBeNull();
 
@@ -386,7 +401,7 @@ describe("Invite links", () => {
     await openInvite(user);
     const group = await screen.findByRole("radiogroup", { name: "Role" });
     await user.click(within(group).getByText("Guest"));
-    await user.type(screen.getByLabelText("Last day of access (optional)"), "2026-12-31");
+    await user.type(screen.getByLabelText("Last day of access (optional)"), futureGuestEndDay);
     await user.click(within(group).getByText("Member"));
     await user.click(screen.getByRole("button", { name: "Create link" }));
     expect(zeke.memberCalls).toEqual([
@@ -408,7 +423,7 @@ describe("Invite links", () => {
     const live = await screen.findByRole("list", { name: "Live links" });
     expect(liveRows()).toEqual([
       "Member linkMemberMulti-use · Expires 4 Dec 2026 · Made by Ada Lovelace",
-      "Guest linkGuestSingle-use · Expires 4 Dec 2026 · Guest access ends 31 Dec 2026 · Made by someone no longer here",
+      `Guest linkGuestSingle-use · Expires 4 Dec 2026 · Guest access ends ${formatDay(futureGuestEndIso)} · Made by someone no longer here`,
       "Member linkMemberFor someone in SlackSingle-use · Expires 4 Dec 2026 · Made by Ada Lovelace",
     ]);
     // A Slack person's link is made from their row in Settings › Slack, so it is not remade here.
@@ -534,7 +549,7 @@ describe("Invite links", () => {
     const endedGuestLink: InviteEncoded = {
       ...guestLink,
       id: "00000000-0000-4000-8000-0000000000a6",
-      guestAccessEndsAt: "2026-01-01T12:00:00.000Z",
+      guestAccessEndsAt: relativeDay(-7).iso,
     };
     stubZeke({
       view: oneAccount,

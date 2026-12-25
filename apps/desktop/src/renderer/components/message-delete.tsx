@@ -433,7 +433,7 @@ export function DeleteMessageDialog({
           <AlertDialogDescription>{words?.description}</AlertDialogDescription>
         </AlertDialogHeader>
         {shown === null ? null : (
-          <div className="flex max-h-40 min-w-0 gap-2.5 overflow-y-auto rounded-lg bg-sidebar px-3 py-2.5">
+          <div className="flex max-h-40 min-w-0 gap-2.5 overflow-y-auto rounded-lg bg-card-fill px-3 py-2.5">
             <InitialAvatar userId={shown.authorId} name={shown.authorName} size="quote" />
             <div className="flex min-w-0 flex-1 flex-col text-detail">
               <p className="flex min-w-0 items-baseline gap-2">

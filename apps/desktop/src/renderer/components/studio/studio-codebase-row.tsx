@@ -21,7 +21,7 @@ const originBadgeLabel = (origin: StudioProjectCodebase["origin"]): string | nul
  * One codebase row shared by Project Home and the All-projects Codebases view
  * (board 04, R6): shows Attached vs. Managed origin badge, Git branch, path,
  * New thread, and a `⋯` menu with Configure, Show in Finder, Move to project,
- * and Detach (attached) or Remove… (managed).
+ * and Unlink (attached) or Remove… (managed).
  */
 export function StudioCodebaseRow({
   codebase,
@@ -145,7 +145,7 @@ export function StudioCodebaseRow({
             </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent aria-label="Move codebase to project" className="w-56">
+              <DropdownMenuSubContent aria-label="Move repo to project" className="w-56">
                 {projects.map((project) => (
                   <DropdownMenuItem
                     key={project.projectId}
@@ -179,7 +179,7 @@ export function StudioCodebaseRow({
             </DropdownMenuSub>
             <DropdownMenuSeparator />
             <DropdownMenuItem variant="destructive" onSelect={() => then(onRemove)}>
-              {managed ? "Remove…" : "Detach"}
+              {managed ? "Remove…" : "Unlink"}
             </DropdownMenuItem>
           </>
         )}

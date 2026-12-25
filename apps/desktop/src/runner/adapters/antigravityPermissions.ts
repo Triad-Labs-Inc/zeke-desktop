@@ -1,4 +1,8 @@
-import { type StudioApprovalKind, studioDocumentToolSchemas } from "@zeke/shared";
+import {
+  type StudioApprovalKind,
+  studioDocumentToolSchemas,
+  zekeToolDefinitions,
+} from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
   studioProviderPermissionModes,
@@ -13,9 +17,14 @@ import {
   writeRootsOf,
 } from "../../studio/fileWritePolicy.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
-import { clampStudioTitle, isRecord, requestMediatedApproval } from "./adapterUtils.ts";
+import {
+  clampStudioTitle,
+  gitFolderQuestion,
+  isRecord,
+  requestMediatedApproval,
+} from "./adapterUtils.ts";
 import { extractAcpTargetPaths, pickAcpOptionId } from "./antigravityProtocol.ts";
-import { isStudioDocumentToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import { isStudioToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import type { JsonRpcServerRequest } from "./jsonRpcTransport.ts";
 import { evaluateShellCommandPolicy, hasExecuteCommandInput } from "./shellCommandPolicy.ts";
 
@@ -28,8 +37,8 @@ import { evaluateShellCommandPolicy, hasExecuteCommandInput } from "./shellComma
  *   or `reject_always` grants for any action, command, or MCP tool call.
  * - Auto-approves `studio_documents` MCP tool calls ONLY when this run started
  *   Studio's own loopback `studio_documents` HTTP MCP server AND the ACP request
- *   affirmatively identifies both `studio_documents` and one of the canonical
- *   `studio_document_*` tool names with zero filesystem/command targets.
+ *   affirmatively identifies both `studio_documents` and one of the tools this
+ *   run offers through it with zero filesystem/command targets.
  * - Rejects `execute` commands referencing or enclosing any protected root
  *   (`library/`, `imports/`, SQLite store dir, other account scopes) across ALL
  *   permission modes (including `full_access`).
@@ -42,14 +51,16 @@ import { evaluateShellCommandPolicy, hasExecuteCommandInput } from "./shellComma
  */
 
 export interface AcpPermissionContext {
-  readonly studioDocumentMcpActive: boolean;
+  readonly studioMcpActive: boolean;
   readonly registeredMcpServerName: string | null;
 }
 
+type StudioToolBridges = Pick<AdapterRunInput, "documentOps" | "zekeTools">;
+
 const allowedStudioDocMcpKinds: ReadonlySet<string> = new Set(["other", "tool", "read"]);
 
-const studioDocumentToolAllowedKeys: ReadonlyMap<string, ReadonlySet<string>> = new Map(
-  studioDocumentToolSchemas.map((schema) => {
+const studioToolAllowedKeys: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  [...studioDocumentToolSchemas, ...zekeToolDefinitions].map((schema) => {
     const props = isRecord(schema.inputSchema.properties)
       ? Object.keys(schema.inputSchema.properties)
       : [];
@@ -85,7 +96,8 @@ const readNonEmptyString = (value: unknown): string | null => {
  * That last, flat form cannot show where the server's name ends, so another
  * server could spell the same name. `allowFlatName` says whether to take it.
  */
-const parseQualifiedStudioDocTool = (
+const parseQualifiedStudioTool = (
+  input: StudioToolBridges,
   raw: string,
   expectedServer: string,
   allowFlatName: boolean,
@@ -112,7 +124,7 @@ const parseQualifiedStudioDocTool = (
     ]) {
       if (candidate.startsWith(prefix)) {
         const toolName = candidate.slice(prefix.length).trim();
-        if (isStudioDocumentToolName(toolName)) {
+        if (isStudioToolOf(input, toolName)) {
           return toolName;
         }
         return null;
@@ -193,14 +205,14 @@ const describesMcpCall = (
   );
 };
 
-const hasAllowedStudioDocRawInput = (toolName: string, rawInput: unknown): boolean => {
+const hasAllowedStudioToolRawInput = (toolName: string, rawInput: unknown): boolean => {
   if (rawInput === undefined) {
     return true;
   }
   if (!isRecord(rawInput)) {
     return false;
   }
-  const allowedKeys = studioDocumentToolAllowedKeys.get(toolName);
+  const allowedKeys = studioToolAllowedKeys.get(toolName);
   if (allowedKeys === undefined) {
     return false;
   }
@@ -216,7 +228,10 @@ const proxiedMcpInputKeys: ReadonlySet<string> = new Set(["ServerName", "ToolNam
  * Rewrites that to the direct form so one set of checks covers both. Returns
  * `null` unless every field describes the same MCP call and nothing else.
  */
-const unwrapProxiedMcpCall = (params: Record<string, unknown>): Record<string, unknown> | null => {
+const unwrapProxiedMcpCall = (
+  input: StudioToolBridges,
+  params: Record<string, unknown>,
+): Record<string, unknown> | null => {
   const toolCall = isRecord(params.toolCall) ? params.toolCall : {};
   const titled = /^MCP Tool (\S+?)\??$/.exec(readNonEmptyString(toolCall.title) ?? "")?.[1];
   if (titled === undefined) {
@@ -228,7 +243,7 @@ const unwrapProxiedMcpCall = (params: Record<string, unknown>): Record<string, u
   if (
     rawInput.ServerName !== studioDocumentMcpServerName ||
     rawInput.ToolName !== titled ||
-    !isStudioDocumentToolName(titled) ||
+    !isStudioToolOf(input, titled) ||
     !Object.keys(rawInput).every((key) => proxiedMcpInputKeys.has(key)) ||
     (name !== undefined && name !== "call_mcp_tool") ||
     (args !== undefined && !isDeepStrictEqual(args, rawInput))
@@ -249,25 +264,21 @@ const unwrapProxiedMcpCall = (params: Record<string, unknown>): Record<string, u
 /**
  * Verifies that an ACP `session/request_permission` request is affirmatively a
  * call to Studio's own registered loopback `studio_documents` MCP server and
- * one of the canonical `studio_document_*` tools. Fails closed on inactive
+ * one of the tools this run offers through it. Fails closed on inactive
  * MCP servers, foreign/third-party servers, contradictory fields, unexpected
  * `rawInput` keys, filesystem targets, shell commands, or bare unqualified titles.
  */
-export const isVerifiedStudioDocumentMcpCall = (
+export const isVerifiedStudioMcpCall = (
   rawParams: Record<string, unknown>,
-  input: Pick<AdapterRunInput, "documentOps">,
+  input: StudioToolBridges,
   context: AcpPermissionContext,
   options: { readonly allowFlatName?: boolean } = {},
 ): boolean => {
-  if (
-    !context.studioDocumentMcpActive ||
-    context.registeredMcpServerName !== studioDocumentMcpServerName ||
-    input.documentOps === undefined
-  ) {
+  if (!context.studioMcpActive || context.registeredMcpServerName !== studioDocumentMcpServerName) {
     return false;
   }
 
-  const params = unwrapProxiedMcpCall(rawParams);
+  const params = unwrapProxiedMcpCall(input, rawParams);
   if (params === null) {
     return false;
   }
@@ -278,7 +289,7 @@ export const isVerifiedStudioDocumentMcpCall = (
     return false;
   }
 
-  // Studio's document MCP tools never carry filesystem locations, diffs, path keys, or shell commands.
+  // Studio's MCP tools never carry filesystem locations, diffs, path keys, or shell commands.
   if (extractAcpTargetPaths(params).length > 0 || hasExecuteCommandInput(toolCall.rawInput)) {
     return false;
   }
@@ -298,9 +309,9 @@ export const isVerifiedStudioDocumentMcpCall = (
     }
     const resolvedTools = new Set<string>();
     for (const rawName of explicitNames) {
-      const matched = isStudioDocumentToolName(rawName)
+      const matched = isStudioToolOf(input, rawName)
         ? rawName
-        : parseQualifiedStudioDocTool(rawName, expectedServer, allowFlatName);
+        : parseQualifiedStudioTool(input, rawName, expectedServer, allowFlatName);
       if (matched === null) {
         return false;
       }
@@ -308,15 +319,20 @@ export const isVerifiedStudioDocumentMcpCall = (
     }
     if (title !== null) {
       if (looksLikeMcpQualifiedTitle(title)) {
-        const titleQualified = parseQualifiedStudioDocTool(title, expectedServer, allowFlatName);
+        const titleQualified = parseQualifiedStudioTool(
+          input,
+          title,
+          expectedServer,
+          allowFlatName,
+        );
         if (titleQualified === null) {
           return false;
         }
         resolvedTools.add(titleQualified);
       } else {
-        const titleMatch = isStudioDocumentToolName(title)
+        const titleMatch = isStudioToolOf(input, title)
           ? title
-          : parseQualifiedStudioDocTool(title, expectedServer, allowFlatName);
+          : parseQualifiedStudioTool(input, title, expectedServer, allowFlatName);
         if (titleMatch !== null) {
           resolvedTools.add(titleMatch);
         } else if (resolvedTools.size === 0) {
@@ -334,24 +350,24 @@ export const isVerifiedStudioDocumentMcpCall = (
     const matchedTools = new Set<string>();
     let hasQualifiedMatch = false;
     for (const rawName of explicitNames) {
-      const qualified = parseQualifiedStudioDocTool(rawName, expectedServer, allowFlatName);
+      const qualified = parseQualifiedStudioTool(input, rawName, expectedServer, allowFlatName);
       if (qualified !== null) {
         hasQualifiedMatch = true;
         matchedTools.add(qualified);
-      } else if (isStudioDocumentToolName(rawName)) {
+      } else if (isStudioToolOf(input, rawName)) {
         matchedTools.add(rawName);
       } else {
         return false;
       }
     }
     if (title !== null) {
-      const titleQualified = parseQualifiedStudioDocTool(title, expectedServer, allowFlatName);
+      const titleQualified = parseQualifiedStudioTool(input, title, expectedServer, allowFlatName);
       if (titleQualified !== null) {
         hasQualifiedMatch = true;
         matchedTools.add(titleQualified);
       } else if (looksLikeMcpQualifiedTitle(title)) {
         return false;
-      } else if (isStudioDocumentToolName(title)) {
+      } else if (isStudioToolOf(input, title)) {
         matchedTools.add(title);
       }
     }
@@ -362,7 +378,7 @@ export const isVerifiedStudioDocumentMcpCall = (
   }
 
   return (
-    resolvedToolName !== null && hasAllowedStudioDocRawInput(resolvedToolName, toolCall.rawInput)
+    resolvedToolName !== null && hasAllowedStudioToolRawInput(resolvedToolName, toolCall.rawInput)
   );
 };
 
@@ -390,7 +406,7 @@ export const handleAcpPermissionRequest = async (
   signal: AbortSignal,
   request: JsonRpcServerRequest,
   context: AcpPermissionContext = {
-    studioDocumentMcpActive: false,
+    studioMcpActive: false,
     registeredMcpServerName: null,
   },
 ): Promise<unknown> => {
@@ -438,10 +454,10 @@ export const handleAcpPermissionRequest = async (
   );
 
   // Auto-approve Studio's own registered loopback `studio_documents` MCP tool calls
-  // via one-shot `allow_once` (all mutations are strictly scoped, validated, and
-  // versioned in Electron Main's `studioDocumentOps` service).
+  // via one-shot `allow_once`: Main answers each one, scoped to this run and under its
+  // own rules.
   if (
-    isVerifiedStudioDocumentMcpCall(params, input, context, {
+    isVerifiedStudioMcpCall(params, input, context, {
       allowFlatName: mode === "full_access",
     })
   ) {
@@ -453,6 +469,7 @@ export const handleAcpPermissionRequest = async (
 
   // Enforce protected-root & directory-grant containment on EVERY non-read-only tool
   // that exposes target paths (`edit`, `write`, `delete`, `move`, `execute`, `other`, etc.).
+  let gitPath: string | null = null;
   if (!isReadOnlyOrNetwork && targetPaths.length > 0) {
     let allAllowed = true;
     const enclosingCheckRoots =
@@ -474,6 +491,9 @@ export const handleAcpPermissionRequest = async (
       }
       if (policy.decision !== "allow") {
         allAllowed = false;
+        if (isFileWrite && policy.reason === "git_folder_requires_approval") {
+          gitPath ??= policy.canonicalTarget;
+        }
       }
     }
     if (isFileWrite && allAllowed) {
@@ -581,6 +601,7 @@ export const handleAcpPermissionRequest = async (
     plainSummary,
     technicalDetails: params,
     targetPath: primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("Antigravity", gitPath) : {}),
   });
 
   if (mediated.outcome === "approved") {

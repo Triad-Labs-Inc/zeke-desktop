@@ -16,7 +16,7 @@ import {
 import type { StudioLibraryFileBoardPreviewPayload } from "../../../studioIpc.ts";
 import { useBoardCanvas } from "../../lib/boardCanvas.ts";
 import { boardPublishKind, type BoardToPublish } from "../../lib/boardContents.ts";
-import type { BoardExportSource } from "../../lib/boardExport.ts";
+import type { BoardExportFormat, BoardExportSource } from "../../lib/boardExport.ts";
 import { StudioBoardCards } from "../../lib/studioBoardCards.ts";
 import { StudioBoardSession } from "../../lib/studioBoardSession.ts";
 import { studioDocTitleOf } from "../../lib/studioDocEditing.ts";
@@ -26,6 +26,7 @@ import { useStudioBoardAsking } from "../../lib/useStudioBoardAsking.ts";
 import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { saveBeforeWorkspaceSwitch, waitForClosingSave } from "../../lib/studioWorkspaceSwitch.ts";
 import { KindTile } from "../doc-kind-mark.tsx";
+import { DownloadItems } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import {
   DropdownMenu,
@@ -123,7 +124,7 @@ export default function StudioBoardEditor({
   const [savedAs, setSavedAs] = useState<string | null>(null);
   const [status, setStatus] = useState<BoardStatus | null>(null);
   const isNarrow = useNarrowEditor();
-  const [isExporting, setIsExporting] = useState(false);
+  const [exportFormat, setExportFormat] = useState<BoardExportFormat | null>(null);
   const [isDuplicating, setIsDuplicating] = useState(false);
 
   const [session] = useState(
@@ -153,9 +154,9 @@ export default function StudioBoardEditor({
   } = useSyncExternalStore(session.subscribe, session.state);
   useEffect(() => {
     const close = session.open();
-    return () => waitForClosingSave(close());
-  }, [session]);
-  useEffect(() => saveBeforeWorkspaceSwitch(session.save), [session]);
+    return () => waitForClosingSave(fileId, close());
+  }, [fileId, session]);
+  useEffect(() => saveBeforeWorkspaceSwitch(fileId, session.save), [fileId, session]);
   useEffect(() => {
     const save = () => void session.save();
     window.addEventListener("blur", save);
@@ -286,7 +287,7 @@ export default function StudioBoardEditor({
         }
       }}
     >
-      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+      <header className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3.5">
         <div className="flex min-w-0 flex-1 items-center gap-2.5">
           <KindTile kind="whiteboard" size="header" />
           <div className="flex min-w-0 flex-1 flex-col">
@@ -302,7 +303,7 @@ export default function StudioBoardEditor({
                   onChange={(event) => session.setTitle(event.target.value)}
                   onBlur={() => void session.save()}
                   onKeyDown={onTitleKey}
-                  className="-mx-1 field-sizing-content max-w-full min-w-0 truncate rounded-sm bg-transparent px-1 outline-none placeholder:text-muted-foreground hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring"
+                  className="-mx-1 field-sizing-content max-w-full min-w-0 truncate rounded-sm bg-transparent px-1 placeholder:text-muted-foreground hover:bg-accent/60 focus-visible:outline-2 focus-visible:outline-ring"
                 />
               ) : (
                 <span className="truncate">{shownTitle}</span>
@@ -362,11 +363,10 @@ export default function StudioBoardEditor({
               <EllipsisIcon aria-hidden="true" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-52">
+              <DownloadItems kind="whiteboard" disabled={!isOpen} onDownload={setExportFormat} />
+              <DropdownMenuSeparator />
               <DropdownMenuItem disabled={!isOpen || isDuplicating} onSelect={duplicate}>
                 Duplicate
-              </DropdownMenuItem>
-              <DropdownMenuItem disabled={!isOpen} onSelect={() => setIsExporting(true)}>
-                Export…
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               {fileItems.map(({ label, disabled = false, onSelect }) => (
@@ -457,8 +457,8 @@ export default function StudioBoardEditor({
         ) : null}
       </div>
       <WhiteboardExportDialog
-        isOpen={isExporting && isOpen}
-        onClose={() => setIsExporting(false)}
+        format={isOpen ? exportFormat : null}
+        onClose={() => setExportFormat(null)}
         zeke={exportSource.zeke}
         cards={exportSource.cards}
         place={{

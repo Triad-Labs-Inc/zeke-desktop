@@ -61,6 +61,32 @@ export const studioDbFileName = (scope: StudioScope): string =>
 export const studioDbPath = (storageRoot: string, scope: StudioScope): string =>
   path.join(storageRoot, studioFolderName, studioDbFileName(scope));
 
+/**
+ * The search index beside a database (`studioThreadSearchIndex.ts`). Its name
+ * begins as the database's does, so removing an account removes it too.
+ */
+export const studioSearchFilePath = (dbPath: string): string =>
+  dbPath.replace(/\.sqlite$/, ".search.sqlite");
+
+/** Deletes a search index with its side files, or whatever else is in its place. */
+export const deleteStudioSearchFile = (filePath: string): void =>
+  withStoreIO(filePath, "delete_search_file", () => {
+    for (const suffix of sideFileSuffixes) {
+      if (lstatIfExists(filePath + suffix) !== undefined) unlinkSync(filePath + suffix);
+    }
+  });
+
+/** Makes sure a search index is an owner-only regular file, and answers whether it was there. */
+export const prepareStudioSearchFile = (filePath: string): boolean =>
+  withStoreIO(filePath, "prepare_search_file", () => {
+    if (assertRegularFileOrMissing(filePath, filePath, "prepare_search_file") === undefined) {
+      closeSync(openSync(filePath, "wx", 0o600));
+      return false;
+    }
+    chmodNoFollow(filePath, 0o600, "file", filePath, "prepare_search_file");
+    return true;
+  });
+
 const errorCodeOf = (error: unknown): string | undefined => {
   if (typeof error === "object" && error !== null && "code" in error) {
     const { code } = error;

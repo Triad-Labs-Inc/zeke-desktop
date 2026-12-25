@@ -1,8 +1,9 @@
-import type {
-  RunTarget,
-  StudioActivityItem,
-  StudioDocumentOpResponse,
-  StudioPermissionMode,
+import {
+  type RunTarget,
+  type StudioActivityItem,
+  type StudioDocumentOpResponse,
+  studioDocumentToolSchemas,
+  type StudioPermissionMode,
 } from "@zeke/shared";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -77,6 +78,8 @@ const makeRunTarget = (
 
 const makeStubEmitter = (approvalDecision: "approved" | "denied" = "approved") => {
   const texts: Array<string> = [];
+  /** How much the agent had said each time its prompt was handed over. */
+  const handOvers: Array<number> = [];
   const activities: Array<StudioActivityItem> = [];
   const approvals: Array<AdapterApprovalRequest> = [];
   const boundSessions: Array<{
@@ -91,6 +94,9 @@ const makeStubEmitter = (approvalDecision: "approved" | "denied" = "approved") =
 
   const emitter: AdapterRunEmitter = {
     emitStarted: () => undefined,
+    emitPromptHandedOver: () => {
+      handOvers.push(texts.length);
+    },
     emitTextDelta: (delta) => {
       texts.push(delta);
     },
@@ -114,7 +120,7 @@ const makeStubEmitter = (approvalDecision: "approved" | "denied" = "approved") =
     },
   };
 
-  return { emitter, texts, activities, approvals, boundSessions, terminals };
+  return { emitter, texts, handOvers, activities, approvals, boundSessions, terminals };
 };
 
 const makeStubDocumentOps = (): AdapterDocumentOpsBridge => {
@@ -193,6 +199,8 @@ const makeV2InboxUser = (sessionID: string, text: string) => ({
   time: { created: Date.now() },
 });
 
+const isStudioRule = (rule: unknown) => JSON.stringify(rule).includes("studio_documents_");
+
 describe("OpenCode 2.x protocol helpers", () => {
   it("sets OPENCODE_PASSWORD and strips inherited 1.x OPENCODE_SERVER_PASSWORD", () => {
     const env = buildOpenCode2Env({
@@ -208,12 +216,14 @@ describe("OpenCode 2.x protocol helpers", () => {
   });
 
   it("builds v2 { action, resource, effect } permission ruleset with shell/edit mediation", () => {
-    const rules = buildOpenCode2PermissionRuleset({ studioDocumentMcpActive: true });
+    const rules = buildOpenCode2PermissionRuleset(["studio_documents_zeke_current_thread"]);
     expect(rules).toContainEqual({ action: "*", resource: "*", effect: "ask" });
     expect(rules).toContainEqual({ action: "shell", resource: "*", effect: "ask" });
     expect(rules).toContainEqual({ action: "edit", resource: "*", effect: "ask" });
     expect(rules).toContainEqual({ action: "external_directory", resource: "*", effect: "ask" });
-    expect(rules).toContainEqual({ action: "studio_documents_*", resource: "*", effect: "allow" });
+    expect(rules.filter(({ action }) => action.startsWith("studio_documents"))).toEqual([
+      { action: "studio_documents_zeke_current_thread", resource: "*", effect: "allow" },
+    ]);
   });
 
   it("parses /api/model + /api/provider + /api/model/default and skips >200-char IDs", () => {
@@ -652,6 +662,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       expect(capturedGeneration).toBe("v2");
       expect(stub.terminals).toEqual([{ status: "completed" }]);
       expect(stub.texts.join("")).toBe("OpenCode 2.x finished!");
+      expect(stub.handOvers).toEqual([0]);
       expect(stub.activities.at(-1)).toMatchObject({ kind: "file", status: "completed" });
       expect(stub.boundSessions[0]?.nativeSessionRef).toBe("ses_v2_99");
 
@@ -669,11 +680,13 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
           : [];
       expect(createdPermissions).toContainEqual({ action: "shell", resource: "*", effect: "ask" });
       expect(createdPermissions).toContainEqual({ action: "edit", resource: "*", effect: "ask" });
-      expect(createdPermissions).toContainEqual({
-        action: "studio_documents_*",
-        resource: "*",
-        effect: "allow",
-      });
+      expect(createdPermissions.filter(isStudioRule)).toEqual(
+        studioDocumentToolSchemas.map(({ name }) => ({
+          action: `studio_documents_${name}`,
+          resource: "*",
+          effect: "allow",
+        })),
+      );
       expect(capturedPromptBody).toMatchObject({ text: "Run checks" });
       const badReply = permReplies.get("per_bad");
       expect(badReply).toMatchObject({ decision: "reject" });
@@ -962,6 +975,88 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
     }
   });
 
+  it.each([
+    { by: "a quit", answers: true },
+    { by: "retired sign-ins", answers: true },
+    { by: "a quit", answers: false },
+  ])(
+    "lets OpenCode end its command before $by ends the shared server (it answers: $answers)",
+    async ({ by, answers }) => {
+      const log: Array<string> = [];
+      const server = createServer((req, res) => {
+        void (async () => {
+          const { pathname } = new URL(req.url ?? "/", "http://127.0.0.1");
+          const answer = (data: unknown) =>
+            res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+          await readHttpBody(req);
+          if (pathname === "/api/info") return answer(makeV2ServerInfo(baseUrl));
+          if (pathname === "/api/session") {
+            return answer({ data: makeV2SessionInfo("ses_end_1", "/tmp") });
+          }
+          if (pathname === "/api/event") {
+            return res
+              .writeHead(200, { "Content-Type": "text/event-stream" })
+              .write(": heartbeat\n\n");
+          }
+          if (pathname === "/api/session/ses_end_1/prompt") {
+            log.push("at work");
+            return answer({ data: makeV2InboxUser("ses_end_1", "Long task") });
+          }
+          if (pathname === "/api/session/ses_end_1/interrupt") {
+            if (!answers) return undefined;
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            log.push("command ended");
+            return answer({ interrupted: true });
+          }
+          return res.writeHead(404).end();
+        })();
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+      const addr = server.address();
+      const baseUrl = `http://127.0.0.1:${addr !== null && typeof addr !== "string" ? addr.port : 0}`;
+      const adapter = makeOpenCodeAdapter({
+        v2IdleCloseMillis: 60_000,
+        discoveryDeps: {
+          findBinary: () => "/usr/local/bin/opencode",
+          resolvedPath: () => "/usr/local/bin",
+          execProbe: async () => ({ exitCode: 0, stdout: "2.2.6\n", stderr: "", timedOut: false }),
+        },
+        probeV2Inventory: async () =>
+          parseOpenCode2Catalog({
+            data: [{ providerID: "anthropic", id: "claude-opus-4-6", name: "Opus", variants: [] }],
+          }),
+        spawnServer: async ({ password }) => ({
+          baseUrl,
+          password,
+          terminate: async () => {
+            if (!log.includes("server ended")) log.push("server ended");
+          },
+        }),
+      });
+      try {
+        const abort = new AbortController();
+        const { input } = makeRunInput({ prompt: "Long task", abortSignal: abort.signal });
+        await adapter.startRun(input);
+        await vi.waitFor(() => expect(log).toContain("at work"));
+        const startedAt = Date.now();
+        if (by === "a quit") {
+          // As the runner does at a quit, both at the same moment.
+          abort.abort("runner_shutting_down");
+          adapter.dispose?.(500);
+        } else {
+          await adapter.retireSessions({ configDir: null, credentialGeneration: 2 });
+        }
+        await vi.waitFor(() => expect(log).toContain("server ended"));
+        expect(log).toEqual(["at work", ...(answers ? ["command ended"] : []), "server ended"]);
+        expect(Date.now() - startedAt).toBeLessThan(500);
+      } finally {
+        adapter.dispose?.();
+        server.closeAllConnections?.();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
+
   it("isolates concurrent same-directory runs when one uses Document MCP and interrupts on silent stream timeout", async () => {
     const workDir = makeTempDir("zeke-oc2-iso-");
     let spawnCount = 0;
@@ -1175,6 +1270,8 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       expect(stub.terminals).toHaveLength(1);
       expect(stub.terminals[0]?.status).toBe("failed");
       expect(stub.terminals[0]?.errorMessage).toContain("Studio Document MCP");
+      // Its messages can be sent again: the prompt never left.
+      expect(stub.handOvers).toEqual([]);
     } finally {
       adapter.dispose?.();
       server.closeAllConnections?.();
@@ -1300,7 +1397,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
         await evaluateOpenCodePermissionRequest({
           input,
           signal,
-          studioDocumentMcpActive: false,
+          studioMcpActive: false,
           request: {
             id: `req-${command}`,
             sessionID: "ses-1",
@@ -1318,7 +1415,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-prot",
           sessionID: "ses-1",
@@ -1358,7 +1455,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
         await evaluateOpenCodePermissionRequest({
           input,
           signal,
-          studioDocumentMcpActive: false,
+          studioMcpActive: false,
           request: req,
         }),
       ).toBe("reject");
@@ -1370,7 +1467,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-read-inputs",
           sessionID: "ses-1",
@@ -1384,7 +1481,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-read-lib",
           sessionID: "ses-1",
@@ -1401,7 +1498,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-glob-lib",
           sessionID: "ses-1",
@@ -1415,7 +1512,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-ps-prot",
           sessionID: "ses-1",
@@ -1429,7 +1526,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-diff-patterns",
           sessionID: "ses-1",
@@ -1455,7 +1552,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input: externalRun.input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-ext-inputs",
           sessionID: "ses-1",
@@ -1469,7 +1566,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       await evaluateOpenCodePermissionRequest({
         input: externalRun.input,
         signal,
-        studioDocumentMcpActive: false,
+        studioMcpActive: false,
         request: {
           id: "req-ext-root",
           sessionID: "ses-1",

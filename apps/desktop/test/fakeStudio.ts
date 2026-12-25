@@ -14,6 +14,7 @@ import type {
   StudioScope,
   StudioSettings,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import type {
   StudioAnswer,
   StudioChangedEvent,
@@ -31,6 +32,10 @@ import type {
 } from "../src/studioIpc.ts";
 import { emptyStudioDiffSummary } from "@zeke/shared/studioDiff";
 import type { StudioPrivateCopyZekeApi } from "../src/studioPrivateCopyIpc.ts";
+import type {
+  StudioMachineLoadZekeApi,
+  StudioMachineWarning,
+} from "../src/studioMachineLoadIpc.ts";
 import type { StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
 
 /**
@@ -59,12 +64,14 @@ export interface FakeStudioOptions {
   readonly studioAccountData?: ReadonlyArray<string>;
   readonly studioPublishHandlers?: Partial<StudioPublishZekeApi>;
   readonly studioPrivateCopyHandlers?: Partial<StudioPrivateCopyZekeApi>;
+  readonly studioMachineLoadHandlers?: Partial<StudioMachineLoadZekeApi>;
 }
 
 export function fakeStudioApi(options: FakeStudioOptions) {
   let currentSnapshot = options.studioSnapshot ?? emptyStudioSnapshot();
   const changedListeners = new Set<(event: StudioChangedEvent) => void>();
   const invalidatedListeners = new Set<(event: StudioInvalidatedEvent) => void>();
+  const machineWarningListeners = new Set<(warning: StudioMachineWarning | null) => void>();
   const studioCalls: Array<{ readonly name: string; readonly args: ReadonlyArray<unknown> }> = [];
   const accountData = new Set(options.studioAccountData ?? []);
   // Chats as renames and moves left them, so a later call answers with the latest.
@@ -80,7 +87,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
   const api: StudioZekeApi &
     SlidesPresenterZekeApi &
     StudioPublishZekeApi &
-    StudioPrivateCopyZekeApi = {
+    StudioPrivateCopyZekeApi &
+    StudioMachineLoadZekeApi = {
     ...fakePresenterApi().api,
     getStudioSnapshot: () => {
       record("getStudioSnapshot");
@@ -97,7 +105,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       return Promise.resolve<StudioAnswer<StudioChatPage>>({
         ok: false,
         error: "not_found",
-        message: "Studio conversation was not found.",
+        message: "This thread was not found.",
       });
     },
     createStudioChat: (request) => {
@@ -108,8 +116,9 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       const now = new Date().toISOString();
       const chat: StudioChat = {
         chatId: `chat-${studioCalls.length}`,
-        title: request?.title ?? "New conversation",
+        title: request?.title ?? "Untitled thread",
         titleSource: "auto",
+        ...topLevelStudioChatPlace,
         projectId: request?.projectId ?? null,
         codebaseId: request?.codebaseId ?? null,
         executionMode:
@@ -138,6 +147,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           chatId: request.chatId,
           title: "Conversation",
           titleSource: "auto",
+          ...topLevelStudioChatPlace,
           projectId: null,
           codebaseId: null,
           executionMode: "project_only" as const,
@@ -165,6 +175,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           chatId,
           title: "Archived",
           titleSource: "auto",
+          ...topLevelStudioChatPlace,
           projectId: null,
           codebaseId: null,
           executionMode: "project_only" as const,
@@ -264,6 +275,20 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       }
       return Promise.resolve({ ok: true, data: { cancelled: true } });
     },
+    stopStudioThread: (request) => {
+      record("stopStudioThread", request);
+      if (options.studioHandlers?.stopStudioThread !== undefined) {
+        return options.studioHandlers.stopStudioThread(request);
+      }
+      return Promise.resolve({ ok: true, data: { stopped: true, stoppedInside: 0 } });
+    },
+    moveStudioThread: (request) => {
+      record("moveStudioThread", request);
+      if (options.studioHandlers?.moveStudioThread !== undefined) {
+        return options.studioHandlers.moveStudioThread(request);
+      }
+      return Promise.resolve({ ok: true, data: { moved: true } });
+    },
     decideStudioApproval: (request) => {
       record("decideStudioApproval", request);
       if (options.studioHandlers?.decideStudioApproval !== undefined) {
@@ -287,6 +312,32 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         settledAt: null,
       };
       return Promise.resolve({ ok: true, data: approval });
+    },
+    answerStudioQuestion: (request) => {
+      record("answerStudioQuestion", request);
+      if (options.studioHandlers?.answerStudioQuestion !== undefined) {
+        return options.studioHandlers.answerStudioQuestion(request);
+      }
+      return Promise.resolve({
+        ok: false,
+        error: "not_found",
+        message: "This question is no longer in Studio.",
+      });
+    },
+    decideStudioTalk: (request) => {
+      record("decideStudioTalk", request);
+      return (
+        options.studioHandlers?.decideStudioTalk?.(request) ??
+        Promise.resolve({ ok: true, data: { decided: true } })
+      );
+    },
+    tryHeldStudioRunNow: (request) => {
+      record("tryHeldStudioRunNow", request);
+      return Promise.resolve({ ok: true, data: { tried: true } });
+    },
+    continueStudioChatWithMail: (request) => {
+      record("continueStudioChatWithMail", request);
+      return Promise.resolve({ ok: true, data: { continued: true } });
     },
     recoverStudioRun: (request) => {
       record("recoverStudioRun", request);
@@ -355,7 +406,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       }
       return Promise.resolve<StudioAnswer<ReadonlyArray<StudioLibraryFile>>>({
         ok: true,
-        data: currentSnapshot.libraryFiles ?? [],
+        data: (currentSnapshot.libraryFiles ?? []).filter(
+          (file) =>
+            request?.sourceChatId === undefined || file.sourceChatId === request.sourceChatId,
+        ),
       });
     },
     searchStudioLibraryFiles: (request) => {
@@ -376,8 +430,9 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       const now = new Date().toISOString();
       const chat: StudioChat = {
         chatId: `chat-file-${studioCalls.length}`,
-        title: request.title ?? "New conversation",
+        title: request.title ?? "Untitled thread",
         titleSource: "auto",
+        ...topLevelStudioChatPlace,
         projectId: null,
         codebaseId: null,
         executionMode: "project_only" as const,
@@ -673,6 +728,16 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       changedChats.set(renamed.chatId, renamed);
       return Promise.resolve<StudioAnswer<StudioChat>>({ ok: true, data: renamed });
     },
+    findStudioChat: (chatId, expectedScope) => {
+      record("findStudioChat", chatId, expectedScope);
+      if (options.studioHandlers?.findStudioChat !== undefined) {
+        return options.studioHandlers.findStudioChat(chatId, expectedScope);
+      }
+      return Promise.resolve<StudioAnswer<StudioChat | null>>({
+        ok: true,
+        data: chatNow(chatId) ?? null,
+      });
+    },
     reopenStudioChat: (chatId, expectedScope) => {
       record("reopenStudioChat", chatId, expectedScope);
       if (options.studioHandlers?.reopenStudioChat !== undefined) {
@@ -685,6 +750,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           chatId,
           title: "Reopened",
           titleSource: "auto",
+          ...topLevelStudioChatPlace,
           projectId: null,
           codebaseId: null,
           executionMode: "project_only" as const,
@@ -700,12 +766,25 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         },
       });
     },
-    listArchivedStudioChats: (expectedScope) => {
-      record("listArchivedStudioChats", expectedScope);
+    listArchivedStudioChats: (expectedScope, view) => {
+      record("listArchivedStudioChats", expectedScope, view);
       if (options.studioHandlers?.listArchivedStudioChats !== undefined) {
-        return options.studioHandlers.listArchivedStudioChats(expectedScope);
+        return options.studioHandlers.listArchivedStudioChats(expectedScope, view);
       }
       return Promise.resolve<StudioAnswer<ReadonlyArray<StudioChat>>>({ ok: true, data: [] });
+    },
+    countArchivedStudioChats: async (projectId, expectedScope) => {
+      record("countArchivedStudioChats", projectId, expectedScope);
+      if (options.studioHandlers?.countArchivedStudioChats !== undefined) {
+        return options.studioHandlers.countArchivedStudioChats(projectId, expectedScope);
+      }
+      const listed = await options.studioHandlers?.listArchivedStudioChats?.(expectedScope);
+      return listed?.ok === false
+        ? listed
+        : {
+            ok: true,
+            data: (listed?.data ?? []).filter((chat) => chat.projectId === projectId).length,
+          };
     },
     moveStudioChatToProject: (request) => {
       record("moveStudioChatToProject", request);
@@ -744,7 +823,6 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         return options.studioHandlers.attachStudioProjectCodebase(request);
       }
       const now = new Date().toISOString();
-      const isGitRepo = request.defaultMode !== "folder";
       const setupCommand = request.setupCommand ?? null;
       return Promise.resolve({
         ok: true as const,
@@ -754,13 +832,14 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           name: request.rootPath.split("/").at(-1) ?? "folder",
           rootPath: request.rootPath,
           origin: "attached" as const,
-          isGitRepo,
+          isGitRepo: true,
           hasRemote: false,
-          defaultBranch: isGitRepo ? "main" : null,
-          gitCommonDir: isGitRepo ? `${request.rootPath}/.git` : null,
-          defaultMode: request.defaultMode,
+          defaultBranch: "main",
+          gitCommonDir: `${request.rootPath}/.git`,
+          defaultMode: "worktree" as const,
           setupCommand,
           setupApprovedAt: setupCommand !== null && request.setupApproved === true ? now : null,
+          privateFiles: request.privateFiles ?? null,
           sourceChatId: null,
           sourceRunId: null,
           trustedAt: now,
@@ -777,7 +856,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       return Promise.resolve({
         ok: false as const,
         error: "not_found" as const,
-        message: "That folder is no longer attached to this project.",
+        message: "That folder is no longer linked to this project.",
       });
     },
     moveStudioCodebaseToProject: (request) => {
@@ -790,7 +869,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         return Promise.resolve({
           ok: false as const,
           error: "not_found" as const,
-          message: "Codebase not found.",
+          message: "Repo not found.",
         });
       }
       const updated = { ...existing, projectId: request.projectId };
@@ -819,7 +898,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         return Promise.resolve({
           ok: false as const,
           error: "not_found" as const,
-          message: "Codebase not found.",
+          message: "Repo not found.",
         });
       }
       return Promise.resolve({
@@ -891,6 +970,41 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         },
       });
     },
+    getNewStudioRepositoryOptions: (request) => {
+      record("getNewStudioRepositoryOptions", request);
+      return (
+        options.studioHandlers?.getNewStudioRepositoryOptions?.(request) ??
+        Promise.resolve({ ok: true as const, data: { github: "not_authenticated" as const } })
+      );
+    },
+    pickNewStudioRepositoryPlace: (request) => {
+      record("pickNewStudioRepositoryPlace", request);
+      return (
+        options.studioHandlers?.pickNewStudioRepositoryPlace?.(request) ??
+        Promise.resolve({ ok: true as const, data: null })
+      );
+    },
+    createStudioRepository: (request) => {
+      record("createStudioRepository", request);
+      return (
+        options.studioHandlers?.createStudioRepository?.(request) ??
+        Promise.resolve({
+          ok: false as const,
+          error: "invalid_request" as const,
+          message: "Choose where the repo goes first.",
+        })
+      );
+    },
+    findStudioPrivateFiles: (request) => {
+      record("findStudioPrivateFiles", request);
+      if (options.studioHandlers?.findStudioPrivateFiles !== undefined) {
+        return options.studioHandlers.findStudioPrivateFiles(request);
+      }
+      return Promise.resolve({
+        ok: true as const,
+        data: { source: "env_files" as const, files: [], refused: [], isComplete: true },
+      });
+    },
     setStudioChatExecutionTarget: (request) => {
       record("setStudioChatExecutionTarget", request);
       if (options.studioHandlers?.setStudioChatExecutionTarget !== undefined) {
@@ -929,6 +1043,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           worktreePath: chat?.worktreePath ?? null,
           modifiedCount: 0,
           unpushedCount: 0,
+          hasBranchlessCommits: false,
+          couldNotCheck: false,
           hasClonedRepository: false,
         },
       });
@@ -1000,7 +1116,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       if (options.studioHandlers?.commitStudioChatChanges !== undefined) {
         return options.studioHandlers.commitStudioChatChanges(request);
       }
-      return Promise.resolve({ ok: true, data: { sha: "abc1234", branch: null } });
+      return Promise.resolve({
+        ok: true,
+        data: { sha: "abc1234", branch: null, leftOut: [], addedByHook: [] },
+      });
     },
     pushStudioChatBranch: (request) => {
       record("pushStudioChatBranch", request);
@@ -1098,6 +1217,12 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         ...(request.autoManageCreatedProjects !== undefined
           ? { autoManageCreatedProjects: request.autoManageCreatedProjects }
           : {}),
+        ...(request.copyPrivateFiles !== undefined
+          ? { copyPrivateFiles: request.copyPrivateFiles }
+          : {}),
+        ...(request.maxRunningThreads !== undefined
+          ? { maxRunningThreads: request.maxRunningThreads }
+          : {}),
       };
       currentSnapshot = { ...currentSnapshot, settings };
       return Promise.resolve<StudioAnswer<StudioSettings>>({ ok: true, data: settings });
@@ -1152,6 +1277,27 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         options.studioPrivateCopyHandlers?.listStudioCopiedFrom?.(request) ?? Promise.resolve([])
       );
     },
+    getStudioMachineWarning: () => {
+      record("getStudioMachineWarning");
+      return (
+        options.studioMachineLoadHandlers?.getStudioMachineWarning?.() ?? Promise.resolve(null)
+      );
+    },
+    dismissStudioMachineWarning: (appearance) => {
+      record("dismissStudioMachineWarning", appearance);
+      return Promise.resolve();
+    },
+    getStudioMachineUse: (request) => {
+      record("getStudioMachineUse", request);
+      return (
+        options.studioMachineLoadHandlers?.getStudioMachineUse?.(request) ??
+        Promise.resolve({ ok: true, data: [] })
+      );
+    },
+    onStudioMachineWarningChanged: (listener) => {
+      machineWarningListeners.add(listener);
+      return () => machineWarningListeners.delete(listener);
+    },
   };
 
   return {
@@ -1159,6 +1305,11 @@ export function fakeStudioApi(options: FakeStudioOptions) {
     studioCalls,
     setStudioSnapshot: (next: StudioSnapshot) => {
       currentSnapshot = next;
+    },
+    pushStudioMachineWarning: (warning: StudioMachineWarning | null) => {
+      for (const listener of machineWarningListeners) {
+        listener(warning);
+      }
     },
     pushStudioChanged: (event: StudioChangedEvent) => {
       for (const listener of changedListeners) {

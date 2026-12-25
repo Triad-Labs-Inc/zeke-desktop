@@ -72,7 +72,7 @@ function StudioAiAccountRow({
       className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3"
     >
       <div className="flex min-w-0 items-start gap-2.5">
-        <StudioProviderIcon provider={provider} className="mt-0.5 size-4 text-muted-foreground" />
+        <StudioProviderIcon provider={provider} className="mt-0.5 size-4" />
         <div className="flex min-w-0 flex-col">
           <span id={titleId} className="text-detail font-medium text-foreground">
             {name}

@@ -7,10 +7,10 @@ import {
   modelLabelFor,
   modelsForProvider,
   pickDefaultModelChoice,
-  resolveEffortForModel,
-  studioModelKey,
+  resolveEffectiveModelOptions,
 } from "./studioModels.ts";
 import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
+import { isStudioThreadSettled } from "./studioSettled.ts";
 import { useStudioStore } from "./studioStore.ts";
 import { newChatPermissionMode, type StudioStoreState } from "./studioStoreTypes.ts";
 
@@ -48,7 +48,9 @@ type Chosen = Pick<
   | "selectedProvider"
   | "selectedModel"
   | "selectedReasoningEffort"
+  | "selectedModelOptions"
   | "stickyEfforts"
+  | "stickyModelOptions"
   | "capabilities"
   | "defaultPermissionMode"
 >;
@@ -60,13 +62,22 @@ const selectionFor = (provider: StudioProvider, state: Chosen) => {
       provider,
       model: state.selectedModel,
       reasoningEffort: state.selectedReasoningEffort,
+      extra: state.selectedModelOptions,
     };
   }
   const choice = pickDefaultModelChoice(modelsForProvider(provider, state.capabilities));
   const model = choice?.model ?? "";
-  const preferred =
-    state.stickyEfforts[studioModelKey(provider, model)] ?? state.selectedReasoningEffort;
-  return { provider, model, reasoningEffort: resolveEffortForModel(choice, preferred) };
+  const resolved = resolveEffectiveModelOptions({
+    choice,
+    stickyOptions: state.stickyModelOptions,
+    stickyEfforts: state.stickyEfforts,
+  });
+  return {
+    provider,
+    model,
+    reasoningEffort: resolved.reasoningEffort,
+    extra: resolved.extra,
+  };
 };
 
 const readyOf = (
@@ -85,14 +96,21 @@ export const useStudioBoardAsk = (): StudioBoardAskTarget => {
   const selectedProvider = useStudioStore((s) => s.selectedProvider);
   const selectedModel = useStudioStore((s) => s.selectedModel);
   const selectedReasoningEffort = useStudioStore((s) => s.selectedReasoningEffort);
+  const selectedModelOptions = useStudioStore((s) => s.selectedModelOptions);
   const selectedPermissionMode = useStudioStore((s) => s.selectedPermissionMode);
   const defaultPermissionMode = useStudioStore((s) => s.defaultPermissionMode);
   const stickyEfforts = useStudioStore((s) => s.stickyEfforts);
+  const stickyModelOptions = useStudioStore((s) => s.stickyModelOptions);
   const capabilities = useStudioStore((s) => s.capabilities);
   const isProbing = useStudioStore(
     (s) => s.runnerPhase !== "circuit_open" && s.runnerPhase !== "stopped",
   );
-  const beside = useStudioStore((s) => (s.activeView === "chats" ? s.selectedChatId : null));
+  // A settled thread takes no work, so what is asked beside one starts a new thread.
+  const beside = useStudioStore((s) =>
+    s.activeView !== "chats" || isStudioThreadSettled(s, s.selectedChatId)
+      ? null
+      : s.selectedChatId,
+  );
   const isBusy = useStudioStore((s) =>
     s.activeRuns.some(({ chatId, status }) => chatId === beside && !isTerminalRunStatus(status)),
   );
@@ -116,7 +134,9 @@ export const useStudioBoardAsk = (): StudioBoardAskTarget => {
       selectedProvider,
       selectedModel,
       selectedReasoningEffort,
+      selectedModelOptions,
       stickyEfforts,
+      stickyModelOptions,
       capabilities,
       defaultPermissionMode,
     };
@@ -161,9 +181,11 @@ export const useStudioBoardAsk = (): StudioBoardAskTarget => {
     selectedProvider,
     selectedModel,
     selectedReasoningEffort,
+    selectedModelOptions,
     selectedPermissionMode,
     defaultPermissionMode,
     stickyEfforts,
+    stickyModelOptions,
     capabilities,
     isProbing,
     beside,

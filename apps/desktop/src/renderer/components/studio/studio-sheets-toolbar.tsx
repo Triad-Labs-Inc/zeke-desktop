@@ -12,7 +12,6 @@ import {
   BoldIcon,
   CheckIcon,
   ChevronDownIcon,
-  DownloadIcon,
   FilterIcon,
   ItalicIcon,
   LockIcon,
@@ -24,6 +23,7 @@ import { memo, type ReactNode } from "react";
 import { studioSheetNumberFormatPresets } from "../../lib/studioSheetsGridModel.ts";
 import { useNarrowEditor } from "../../lib/useNarrowWindow.ts";
 import { cn } from "../../lib/utils.ts";
+import { DownloadButton } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import {
   DropdownMenu,
@@ -82,8 +82,7 @@ export interface StudioSheetsToolbarProps {
   readonly onSetFreeze: (frozenRows: number, frozenCols: number) => void;
   readonly onToggleFilter: () => void;
   readonly onToggleCharts: () => void;
-  readonly onExportXlsx?: (() => void) | undefined;
-  readonly onExportCsv?: (() => void) | undefined;
+  readonly onDownload?: ((format: "xlsx" | "csv") => void) | undefined;
 }
 
 const activeFormatLabel = (format: string | undefined): string => {
@@ -125,8 +124,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
   onSetFreeze,
   onToggleFilter,
   onToggleCharts,
-  onExportXlsx,
-  onExportCsv,
+  onDownload,
 }: StudioSheetsToolbarProps) {
   const isBold = activeCell?.style?.bold === true;
   const isItalic = activeCell?.style?.italic === true;
@@ -139,7 +137,7 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
     <div
       role="toolbar"
       aria-label="Spreadsheet formatting and view controls"
-      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-card px-2.5 py-1.5"
+      className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border bg-background px-2.5 py-1.5"
     >
       {!readOnly ? (
         <>
@@ -378,37 +376,10 @@ export const StudioSheetsToolbar = memo(function StudioSheetsToolbar({
         <span>Charts{chartCount > 0 ? ` (${chartCount})` : ""}</span>
       </Button>
 
-      {onExportXlsx !== undefined || onExportCsv !== undefined ? (
+      {onDownload !== undefined ? (
         <>
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />
-          {onExportXlsx !== undefined ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={exporting}
-              onClick={onExportXlsx}
-              aria-label="Export XLSX"
-              className="gap-1"
-            >
-              <DownloadIcon aria-hidden="true" />
-              <span>Export XLSX</span>
-            </Button>
-          ) : null}
-          {onExportCsv !== undefined ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={exporting}
-              onClick={onExportCsv}
-              aria-label="Export CSV"
-              className="gap-1"
-            >
-              <DownloadIcon aria-hidden="true" />
-              <span>Export CSV</span>
-            </Button>
-          ) : null}
+          <DownloadButton kind="sheets" disabled={exporting} onDownload={onDownload} />
         </>
       ) : null}
 

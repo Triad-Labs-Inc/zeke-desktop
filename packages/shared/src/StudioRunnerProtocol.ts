@@ -22,6 +22,7 @@ import {
 } from "./DesktopStudio.ts";
 import { StudioDocumentOpResponseSchema } from "./StudioDocuments.ts";
 import { runnerModelOptionLimits } from "./studioState.ts";
+import { zekeMaxToolNameLength, ZekeToolResponse } from "./StudioZekeTools.ts";
 
 /**
  * Bidirectional `UtilityProcess.postMessage` <-> `process.parentPort` wire
@@ -166,6 +167,10 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   extraWritableRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   /** Folders the run may read but never write, such as a project's other codebases. */
   readOnlyRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
+  /** The run may change nothing at all: the runner denies whatever would need an approval. */
+  readOnly: Schema.optionalKey(Schema.Boolean),
+  /** The harness loads nothing set up for it that it would use without asking. */
+  withoutOwnSetup: Schema.optionalKey(Schema.Boolean),
   inputsDir: Schema.NullOr(Schema.String),
   attachments: Schema.Array(StudioAttachmentRef),
   target: RunTarget,
@@ -243,6 +248,12 @@ export const DocumentOpResponseCommand = Schema.TaggedStruct("document_op_respon
   response: StudioDocumentOpResponseSchema,
 });
 
+export const ZekeToolResponseCommand = Schema.TaggedStruct("zeke_tool_response", {
+  requestId: StudioNonEmptyId,
+  runId: StudioRunId,
+  response: ZekeToolResponse,
+});
+
 export const MainToRunnerMessage = Schema.Union([
   InitializeCommand,
   AckCommand,
@@ -251,6 +262,7 @@ export const MainToRunnerMessage = Schema.Union([
   CancelRunCommand,
   DecideApprovalCommand,
   DocumentOpResponseCommand,
+  ZekeToolResponseCommand,
   ProbeLivenessCommand,
   ProbeCapabilitiesCommand,
   GenerateTitleCommand,
@@ -345,12 +357,32 @@ export const ProviderSessionBoundEvent = Schema.TaggedStruct("ProviderSessionBou
   workDir: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
+/**
+ * The account a run works on is out of usage, or was sent too many requests,
+ * and works again after a while. Never set for an overload, a sign-in that
+ * ended, or missing credit: waiting does not help with those.
+ */
+export const RunProviderLimit = Schema.Struct({
+  /** When the provider said it works again; `null` when it did not say. */
+  resetsAt: Schema.NullOr(StudioIsoTimestamp),
+  /** The model or model family it is about. Missing for the whole account, or when unknown. */
+  model: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200))),
+});
+export type RunProviderLimit = typeof RunProviderLimit.Type;
+
 export const RunTerminalEvent = Schema.TaggedStruct("RunTerminal", {
   runId: StudioRunId,
   status: StudioTerminalRunStatus,
   errorCode: Schema.NullOr(Schema.String),
   errorMessage: Schema.NullOr(Schema.String),
   finishedAt: StudioIsoTimestamp,
+  /**
+   * The run ended before its prompt was handed to the agent. Missing means it
+   * may have been: a crash never gets to say, so nothing is assumed.
+   */
+  neverReachedAgent: Schema.optionalKey(Schema.Boolean),
+  /** Why a `failed` run failed, when it was its account's limit. */
+  limit: Schema.optionalKey(RunProviderLimit),
 });
 
 export const LivenessReportEvent = Schema.TaggedStruct("LivenessReport", {
@@ -402,6 +434,19 @@ export const DocumentOpRequestEvent = Schema.TaggedStruct("document_op_request",
   request: Schema.Record(Schema.String, Schema.Unknown),
 });
 
+export const ZekeToolRequestEvent = Schema.TaggedStruct("zeke_tool_request", {
+  requestId: StudioNonEmptyId,
+  runId: StudioRunId,
+  tool: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(zekeMaxToolNameLength)),
+  /**
+   * Checked by main's tool registry, not here: a frame that fails to decode is
+   * dropped, and the agent would wait for an answer that never comes.
+   */
+  arguments: Schema.Record(Schema.String, Schema.Unknown),
+  /** When the runner stops waiting, in epoch milliseconds on the clock both share. */
+  deadlineAt: StudioNonNegativeInt,
+});
+
 export const RunnerToMainMessage = Schema.Union([
   HelloEvent,
   ReadyEvent,
@@ -415,6 +460,7 @@ export const RunnerToMainMessage = Schema.Union([
   ApprovalSettledEvent,
   ProviderSessionBoundEvent,
   DocumentOpRequestEvent,
+  ZekeToolRequestEvent,
   RunTerminalEvent,
   LivenessReportEvent,
   CapabilitiesReportEvent,

@@ -1,5 +1,6 @@
 import type {
   ProviderSetupResult,
+  RunProviderLimit,
   ProviderSetupStep,
   RunnerModelInfo,
   RunnerModelOptionDescriptor,
@@ -28,6 +29,8 @@ import type {
   StudioPlan,
   StudioProvider,
   StudioReasoningEffort,
+  ZekeToolDefinition,
+  ZekeToolResponse,
 } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
@@ -177,10 +180,32 @@ export interface AdapterDocumentOpsBridge {
   readonly execute: (request: Record<string, unknown>) => Promise<StudioDocumentOpResponse>;
 }
 
+/**
+ * Zeke's own tools for any harness. A call crosses to Main like a document
+ * operation, and Main answers it for the run it came from.
+ */
+export interface AdapterZekeToolsBridge {
+  readonly definitions: ReadonlyArray<ZekeToolDefinition>;
+  readonly execute: (tool: string, args: Record<string, unknown>) => Promise<ZekeToolResponse>;
+}
+
+/** A tool call as the harness reports it, by the harness's own name for the tool. */
+export interface AdapterToolCall {
+  readonly name: string;
+  readonly input?: unknown;
+}
+
 export interface AdapterRunEmitter {
+  /** The run is being set up: its process, sign-in and session may still fail. */
   readonly emitStarted: () => void;
+  /**
+   * Call it right before the prompt leaves for the agent. A run that ends
+   * without it is taken as never read, and messages it carried are sent again.
+   */
+  readonly emitPromptHandedOver: () => void;
   readonly emitTextDelta: (delta: string) => void;
-  readonly emitActivity: (item: StudioActivityItem) => void;
+  /** `call` is the tool call a step stands for, so a call to one of Zeke's own tools reads plainly. */
+  readonly emitActivity: (item: StudioActivityItem, call?: AdapterToolCall) => void;
   readonly emitPlan: (plan: StudioPlan) => void;
   readonly requestApproval: (request: AdapterApprovalRequest) => Promise<AdapterApprovalOutcome>;
   readonly emitApprovalSettled: (approvalId: string) => void;
@@ -195,6 +220,8 @@ export interface AdapterRunEmitter {
     readonly status: StudioTerminalRunStatus;
     readonly errorCode?: string | null;
     readonly errorMessage?: string | null;
+    /** Set when the run failed because its account hit a limit that ends by itself. */
+    readonly limit?: RunProviderLimit | null;
   }) => void;
 }
 
@@ -219,6 +246,18 @@ export interface AdapterRunInput {
    * (including `full_access`): a project's other attached codebases.
    */
   readonly readOnlyRoots?: ReadonlyArray<string>;
+  /**
+   * The run may change nothing. The runner denies every approval it asks for, so an
+   * adapter only has to see that its harness asks before anything that isn't a read.
+   */
+  readonly readOnly?: boolean;
+  /**
+   * An agent on another harness, or in another repository, started this thread, and it may
+   * only do unasked what that one may. So nothing loads that the folder OR the person set up
+   * for this harness and that acts unasked, be it only by starting: rules, hooks, plugins,
+   * extensions, tools, MCP servers, programs to notify. Sign-ins, models and providers stay. The same goes for `readOnly`.
+   */
+  readonly withoutOwnSetup?: boolean;
   readonly inputsDir: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly target: RunTarget;
@@ -231,6 +270,7 @@ export interface AdapterRunInput {
   readonly emitter: AdapterRunEmitter;
   readonly documentOps?: AdapterDocumentOpsBridge;
   readonly documentToolSchemas?: ReadonlyArray<StudioDocumentToolSchema>;
+  readonly zekeTools?: AdapterZekeToolsBridge;
   readonly abortSignal: AbortSignal;
 }
 

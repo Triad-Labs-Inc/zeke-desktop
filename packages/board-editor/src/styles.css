@@ -41,10 +41,10 @@
 .zeke-board[data-theme="dark"] {
   --board-text: #f2f1ef;
   --board-muted-text: #a39f9a;
-  --board-surface: #22211f;
-  --board-hover: #302e2b;
-  --board-chosen: #34312f;
-  --board-border: #34312f;
+  --board-surface: var(--popover, #22211f);
+  --board-hover: var(--accent, #302e2b);
+  --board-chosen: var(--pressed, #34312f);
+  --board-border: var(--border, #34312f);
   --board-canvas: #191816;
   --board-focus: #e08b6b;
   --board-accent: #e08b6b;

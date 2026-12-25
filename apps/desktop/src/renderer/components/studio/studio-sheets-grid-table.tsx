@@ -329,9 +329,9 @@ export const StudioSheetsGridTable = memo(function StudioSheetsGridTable({
         className={cn(
           "relative overflow-hidden border-r border-b border-border/70 px-1.5 text-xs select-none",
           isFrozenRow && isFrozenCol
-            ? "sticky z-20 bg-card"
+            ? "sticky z-20 bg-background"
             : isFrozenRow
-              ? "sticky z-10 bg-card"
+              ? "sticky z-10 bg-background"
               : isFrozenCol
                 ? "sticky z-10 bg-background"
                 : "bg-background",

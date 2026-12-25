@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { sharedAgentServerId } from "../../studio/sharedAgentServers.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { pickProviderEnv } from "../providerEnv.ts";
 import { raceWithAbort } from "./adapterUtils.ts";
@@ -247,8 +248,13 @@ export interface OpenCode2ServerPool {
   readonly retireMatching: (options: {
     readonly canonicalConfigDir: string;
     readonly beforeGeneration: number;
+    readonly turnsEnded?: Promise<unknown>;
   }) => Promise<void>;
-  readonly dispose: (graceMillis?: number) => Promise<void>;
+  /**
+   * No server starts or is lent from then on. The ones at work end once `turnsEnded` settles, as
+   * in `retireMatching`: only OpenCode can end the commands of its turns.
+   */
+  readonly dispose: (graceMillis?: number, turnsEnded?: Promise<unknown>) => Promise<void>;
 }
 
 export const createOpenCode2ServerPool = (
@@ -265,6 +271,7 @@ export const createOpenCode2ServerPool = (
   const isolatedTerminators = new Set<(graceMillis?: number) => Promise<void>>();
   const retiredBeforeByConfigDir = new Map<string, number>();
   let disposeEpoch = 0;
+  let disposeGraceMillis: number | undefined;
 
   const isGenerationRetired = (canonicalConfigDir: string, generation: number): boolean =>
     generation < (retiredBeforeByConfigDir.get(canonicalConfigDir) ?? 0);
@@ -389,7 +396,7 @@ export const createOpenCode2ServerPool = (
 
     const promise = (async (): Promise<PooledOpenCode2Server> => {
       const started = await spawnAndVerify({
-        runId: `opencode2-server-${randomUUID()}`,
+        runId: sharedAgentServerId("opencode", randomUUID()),
         binaryPath: opts.binaryPath,
         cwd: tmpdir(),
         configDir: opts.configDir,
@@ -623,7 +630,10 @@ export const createOpenCode2ServerPool = (
               disposeEpoch !== startDisposeEpoch ||
               isGenerationRetired(canonicalConfigDir, borrowOpts.credentialGeneration)
             ) {
-              await retireServer(server);
+              await retireServer(
+                server,
+                disposeEpoch === startDisposeEpoch ? undefined : disposeGraceMillis,
+              );
             } else {
               scheduleIdleClose(server);
             }
@@ -646,7 +656,7 @@ export const createOpenCode2ServerPool = (
       return null;
     },
 
-    retireMatching: async ({ canonicalConfigDir, beforeGeneration }) => {
+    retireMatching: async ({ canonicalConfigDir, beforeGeneration, turnsEnded }) => {
       const prevFloor = retiredBeforeByConfigDir.get(canonicalConfigDir) ?? 0;
       if (beforeGeneration > prevFloor) {
         retiredBeforeByConfigDir.set(canonicalConfigDir, beforeGeneration);
@@ -669,6 +679,7 @@ export const createOpenCode2ServerPool = (
           server.canonicalConfigDir === canonicalConfigDir &&
           server.credentialGeneration < beforeGeneration,
       );
+      await turnsEnded;
       await Promise.all([
         ...matchingServers.map((server) => retireServer(server)),
         ...matchingSlots.map((slot) =>
@@ -677,8 +688,9 @@ export const createOpenCode2ServerPool = (
       ]);
     },
 
-    dispose: async (graceMillis) => {
+    dispose: async (graceMillis, turnsEnded) => {
       disposeEpoch += 1;
+      disposeGraceMillis = graceMillis;
       const allSlots = Array.from(slots.values());
       slots.clear();
       for (const slot of allSlots) {
@@ -691,6 +703,7 @@ export const createOpenCode2ServerPool = (
       const allIsolated = Array.from(isolatedTerminators);
       isolatedTerminators.clear();
 
+      await turnsEnded;
       await Promise.all([
         ...allServers.map((server) => retireServer(server, graceMillis)),
         ...allSlots.map((slot) =>

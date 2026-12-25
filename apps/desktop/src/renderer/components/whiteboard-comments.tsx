@@ -299,7 +299,7 @@ export function useWhiteboardComments({
             event.stopPropagation();
             closeByKey();
           }}
-          className="flex w-[296px] shrink-0 flex-col border-l border-border bg-background"
+          className="flex w-[296px] shrink-0 flex-col border-l border-pane-border bg-background"
         >
           <AnchoredCommentsPanel
             view={view}

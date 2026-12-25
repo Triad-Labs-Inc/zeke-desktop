@@ -19,6 +19,7 @@ import {
   type WorkspaceChannels,
 } from "../lib/useChannels.ts";
 import { badgeCountOf } from "../lib/sidebarSections.ts";
+import { useStudioTrail } from "../lib/studioThreadTrail.ts";
 import { rowUnreadsIn } from "../lib/useUnread.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import type { WorkspacesController } from "../lib/useWorkspaces.ts";
@@ -208,8 +209,11 @@ function WorkspaceTitleBar({
   useShortcut(searchOtherKeys, openSearch, { when: searchByOtherKeys });
   // A doc opened from a whiteboard's card is no stop of the history: Back is the board.
   const backToBoard = pages.page === "docs" ? docs.backToBoard : null;
-  useShortcut(backKeys, backToBoard ?? pages.goBack, { when: noModalDialog });
-  useShortcut(forwardKeys, pages.goForward, { when: noModalDialog });
+  // Studio is one stop too, and its threads are walked first.
+  const inStudio = useStudioTrail();
+  const backHere = backToBoard ?? inStudio.back;
+  useShortcut(backKeys, backHere ?? pages.goBack, { when: noModalDialog });
+  useShortcut(forwardKeys, inStudio.forward ?? pages.goForward, { when: noModalDialog });
 
   const recents = pages.recents.flatMap((location) => {
     const name = recentName(location, shown, selected.accountId);
@@ -219,7 +223,7 @@ function WorkspaceTitleBar({
   return (
     <>
       <div className="flex items-center gap-1">
-        <HistoryButtons pages={pages} backToBoard={backToBoard} />
+        <HistoryButtons pages={pages} backHere={backHere} forwardHere={inStudio.forward} />
         <DropdownMenu>
           <Tooltip>
             <TooltipTrigger
@@ -327,11 +331,17 @@ function WorkspaceTitleBar({
 /** Back and Forward, with their keys in their tooltips; off at either end. */
 function HistoryButtons({
   pages,
-  backToBoard = null,
+  backHere = null,
+  forwardHere = null,
 }: {
   pages: WorkspacePageController;
-  /** Goes back to the whiteboard the open doc was opened from, before the history's own stops. */
-  backToBoard?: (() => void) | null;
+  /**
+   * Goes back inside the page on screen, before the history's own stops: to the
+   * whiteboard the open doc was opened from, or to Studio's thread before.
+   */
+  backHere?: (() => void) | null;
+  /** The same way forward again. */
+  forwardHere?: (() => void) | null;
 }) {
   const backHint = useShortcutHint(backKeys);
   const forwardHint = useShortcutHint(forwardKeys);
@@ -341,8 +351,8 @@ function HistoryButtons({
         label="Go back"
         hint={`Back ${backHint.text}`}
         keys={backHint.ariaKeyshortcuts}
-        disabled={backToBoard === null && !pages.canGoBack}
-        onClick={backToBoard ?? pages.goBack}
+        disabled={backHere === null && !pages.canGoBack}
+        onClick={backHere ?? pages.goBack}
       >
         <ChevronLeftIcon aria-hidden="true" />
       </HistoryButton>
@@ -350,8 +360,8 @@ function HistoryButtons({
         label="Go forward"
         hint={`Forward ${forwardHint.text}`}
         keys={forwardHint.ariaKeyshortcuts}
-        disabled={!pages.canGoForward}
-        onClick={pages.goForward}
+        disabled={forwardHere === null && !pages.canGoForward}
+        onClick={forwardHere ?? pages.goForward}
       >
         <ChevronRightIcon aria-hidden="true" />
       </HistoryButton>

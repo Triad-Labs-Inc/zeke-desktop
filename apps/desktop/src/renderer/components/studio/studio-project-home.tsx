@@ -1,13 +1,9 @@
 import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
 import { MessageSquareIcon, PlusIcon } from "lucide-react";
 import { useId, useMemo, useState } from "react";
-import {
-  studioCodebasesIn,
-  studioFilesIn,
-  studioThreadsIn,
-  studioThreadTitle,
-} from "../../lib/studioProjects.ts";
+import { studioCodebasesIn, studioFilesIn, studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { studioMainThreadsByProject, studioThreadForestOf } from "../../lib/studioThreadTree.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
 import { Button } from "../ui/button.tsx";
 import { DropdownMenuItem } from "../ui/dropdown-menu.tsx";
@@ -19,6 +15,7 @@ import {
 import { StudioCodebaseRow } from "./studio-codebase-row.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioFileCard } from "./studio-file-card.tsx";
+import { StudioCopyIdItem } from "./studio-copy-id.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 import { StudioRemoveCodebaseDialog } from "./studio-remove-codebase-dialog.tsx";
@@ -134,71 +131,76 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
       </p>
     );
 
+  // One place for the drawer in both: linking the first folder must not close and forget it.
   if (codebases.length === 0) {
     return (
-      <div className="flex flex-col gap-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={picking}
-          onClick={() => {
-            void addFolder();
-          }}
-          className="gap-1 self-start px-1.5 text-muted-foreground hover:text-foreground"
-        >
-          <PlusIcon aria-hidden="true" className="size-3.5" />
-          Add folder
-        </Button>
-        {errorView}
+      <>
+        <div className="flex flex-col gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={picking}
+            onClick={() => {
+              void addFolder();
+            }}
+            className="gap-1 self-start px-1.5 text-muted-foreground hover:text-foreground"
+          >
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            Add folder
+          </Button>
+          {errorView}
+        </div>
         {drawerView}
-      </div>
+      </>
     );
   }
 
   return (
-    <section aria-label="Codebases and folders" className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">
-          Codebases & folders · {codebases.length}
-        </h3>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={picking}
-          onClick={() => {
-            void addFolder();
-          }}
-          className="gap-1"
-        >
-          <PlusIcon aria-hidden="true" className="size-3.5" />
-          Add codebase
-        </Button>
-      </div>
-      {errorView}
-      <ul className="flex flex-col gap-1.5">
-        {codebases.map((codebase) => (
-          <StudioCodebaseRow
-            key={codebase.codebaseId}
-            codebase={codebase}
-            projects={projects}
-            onConfigure={() => setDrawer({ kind: "configure", codebase })}
-            onRemove={() => {
-              setRemoving(codebase);
-              setRemoveOpen(true);
+    <>
+      <section aria-label="Linked repos" className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-medium text-muted-foreground">
+            Linked repos · {codebases.length}
+          </h3>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={picking}
+            onClick={() => {
+              void addFolder();
             }}
-            onMoveError={setError}
-          />
-        ))}
-      </ul>
+            className="gap-1"
+          >
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            Link repo
+          </Button>
+        </div>
+        {errorView}
+        <ul className="flex flex-col gap-1.5">
+          {codebases.map((codebase) => (
+            <StudioCodebaseRow
+              key={codebase.codebaseId}
+              codebase={codebase}
+              projects={projects}
+              onConfigure={() => setDrawer({ kind: "configure", codebase })}
+              onRemove={() => {
+                setRemoving(codebase);
+                setRemoveOpen(true);
+              }}
+              onMoveError={setError}
+            />
+          ))}
+        </ul>
+        <StudioRemoveCodebaseDialog
+          open={removeOpen}
+          onOpenChange={setRemoveOpen}
+          codebase={removing}
+        />
+      </section>
       {drawerView}
-      <StudioRemoveCodebaseDialog
-        open={removeOpen}
-        onOpenChange={setRemoveOpen}
-        codebase={removing}
-      />
-    </section>
+    </>
   );
 }
 
@@ -208,7 +210,6 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
  */
 export function StudioProjectHome({ projectId }: { readonly projectId: string }) {
   const project = useStudioStore((s) => s.projects.find((p) => p.projectId === projectId));
-  const chats = useStudioStore((s) => s.chats);
   const projects = useStudioStore((s) => s.projects);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
   const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
@@ -217,9 +218,14 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
   const actions = useStudioStore((s) => s.actions);
   const [renaming, setRenaming] = useState(false);
 
+  const forest = useStudioStore(studioThreadForestOf);
   const threads = useMemo(
-    () => studioThreadsIn(chats, projectId, projects).slice(0, recentThreadLimit),
-    [chats, projectId, projects],
+    () =>
+      (studioMainThreadsByProject(forest, projects).get(projectId) ?? []).slice(
+        0,
+        recentThreadLimit,
+      ),
+    [forest, projectId, projects],
   );
   const files = useMemo(() => studioFilesIn(libraryFiles, projectId), [libraryFiles, projectId]);
 
@@ -266,6 +272,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                   <DropdownMenuItem onSelect={() => then(() => setRenaming(true))}>
                     Rename
                   </DropdownMenuItem>
+                  <StudioCopyIdItem id={project.projectId} />
                   <DropdownMenuItem
                     variant="destructive"
                     onSelect={() => {
@@ -316,6 +323,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                       onSaveCopy={(fileId, versionNumber) =>
                         actions.saveLibraryFileCopy(fileId, versionNumber)
                       }
+                      onDownload={(fileId, format) => actions.saveDocumentExport(fileId, format)}
                       onStartNewChatWithFile={(fileId) => actions.startNewChatWithFile(fileId)}
                       onOpenSourceChat={(chatId, fileId) => {
                         void actions.openSourceChat(chatId, { previewFileId: fileId });
@@ -342,7 +350,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
               </p>
             ) : (
               <ul className="flex flex-col gap-1">
-                {threads.map((summary) => (
+                {threads.map(({ summary }) => (
                   <li key={summary.chat.chatId}>
                     <button
                       type="button"
@@ -355,7 +363,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                         aria-hidden="true"
                         className="size-3.5 shrink-0 text-muted-foreground"
                       />
-                      <span className="min-w-0 flex-1 truncate">
+                      <span dir="auto" className="min-w-0 flex-1 truncate">
                         {studioThreadTitle(summary.chat)}
                       </span>
                     </button>

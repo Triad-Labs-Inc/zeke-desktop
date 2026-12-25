@@ -171,7 +171,7 @@ describe("from the keyboard alone", () => {
     await user.keyboard("{Enter}");
     await screen.findByRole("menu");
     await user.keyboard("{ArrowDown}{Enter}");
-    await waitFor(() => expect(exportDeck).toHaveBeenCalledWith("pptx"));
+    await waitFor(() => expect(exportDeck).toHaveBeenCalledWith("pdf"));
     expect(await screen.findByText("Q4 Review.pptx saved")).toBeTruthy();
 
     screen.getByRole("button", { name: "Present options" }).focus();

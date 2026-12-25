@@ -13,6 +13,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { DownloadButton } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import { isEditableTarget } from "../../lib/editableTarget.ts";
 import { escapeClosesPreview } from "../../lib/previewEscape.ts";
@@ -163,6 +164,14 @@ function PreviewFallbackCard({
             <DownloadIcon aria-hidden="true" className="size-3.5" />
             Save copy
           </Button>
+        ) : null}
+        {actions.download !== undefined ? (
+          <DownloadButton
+            kind={actions.download.kind}
+            variant="outline"
+            disabled={busy}
+            onDownload={actions.download.run}
+          />
         ) : null}
       </div>
     </div>
@@ -355,11 +364,11 @@ export function FilePreviewShell({
       }
       className={
         isCompactLayout
-          ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-border bg-background"
+          ? "absolute inset-0 z-20 flex min-h-0 min-w-0 flex-col border-l border-pane-border bg-background"
           : isExpanded
             ? // Not measured (a hidden column): fill the row, with no width to ease from.
               `relative flex min-h-0 min-w-0 flex-col bg-background ${hasMeasurement ? "shrink-0" : "flex-1"}`
-            : "relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background"
+            : "relative flex min-h-0 shrink-0 flex-col border-l border-pane-border bg-background"
       }
     >
       {isExpanded && focusBanner !== undefined ? focusBanner : null}

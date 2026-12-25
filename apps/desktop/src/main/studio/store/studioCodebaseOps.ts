@@ -3,10 +3,11 @@ import type {
   StudioCodebaseDefaultMode,
   StudioCodebaseOrigin,
   StudioExecutionMode,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
 } from "@zeke/shared";
+import { isStudioPrivateFilePath, studioMaxPrivateFiles } from "@zeke/shared/studioPrivateFiles";
 import {
-  isStudioCodebaseDefaultMode,
   isStudioCodebaseOrigin,
   isStudioExecutionMode,
   studioCodebaseSetupCommandMaxLength,
@@ -14,6 +15,7 @@ import {
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import type { PrivateCopyNote } from "../studioPrivatePaths.ts";
 import {
   decodeChatRow,
   decodeProjectCodebaseRow,
@@ -51,10 +53,11 @@ export interface AttachCodebaseInput {
   readonly hasRemote?: boolean;
   readonly defaultBranch: string | null;
   readonly gitCommonDir: string | null;
-  readonly defaultMode: StudioCodebaseDefaultMode;
   readonly setupCommand?: string | null;
   /** Saves `setupCommand` as approved to run; it never runs unless approved. */
   readonly setupApproved?: boolean;
+  /** Which private files the person lets new worktrees have; `null` when they haven't said. */
+  readonly privateFiles?: StudioPrivateFilesChoice | null;
   readonly sourceChatId?: string | null;
   readonly sourceRunId?: string | null;
   readonly at?: string;
@@ -62,11 +65,22 @@ export interface AttachCodebaseInput {
 
 export interface UpdateCodebaseInput {
   readonly codebaseId: string;
-  readonly defaultMode?: StudioCodebaseDefaultMode;
   /** `null` clears the command. A changed command needs approving again. */
   readonly setupCommand?: string | null;
   readonly setupApproved?: boolean;
+  readonly privateFiles?: StudioPrivateFilesChoice;
   readonly at?: string;
+}
+
+/** A private file Zeke copied into a thread's worktree of one codebase. */
+export interface ChatPrivateFile {
+  readonly codebaseId: string;
+  readonly path: string;
+  /** Its Git blob ID, or `""` when its content can't tell it apart (`studioPrivatePaths.ts`). */
+  readonly blobId: string;
+  readonly sizeBytes: number;
+  /** The commit the worktree started from. */
+  readonly startCommit: string;
 }
 
 export interface MoveCodebaseToProjectResult {
@@ -85,16 +99,10 @@ const invalid = (field: string, reason: string): never => {
   throw new StudioInvalidInputError({ entity: "project_codebase", field, reason });
 };
 
-/** The execution modes a codebase allows: a plain folder runs in place, a Git checkout in place or in a worktree. */
-export const allowedExecutionModesFor = (
+/** The one mode a thread may be given in a codebase: a Git checkout's own worktree, or the plain folder itself. */
+const newThreadModeFor = (
   codebase: Pick<StudioProjectCodebase, "isGitRepo">,
-): ReadonlyArray<StudioExecutionMode> => (codebase.isGitRepo ? ["worktree", "main"] : ["folder"]);
-
-const assertDefaultModeFits = (isGitRepo: boolean, mode: StudioCodebaseDefaultMode): void => {
-  if (!allowedExecutionModesFor({ isGitRepo }).includes(mode)) {
-    invalid("defaultMode", isGitRepo ? "expected_git_mode" : "expected_folder_mode");
-  }
-};
+): StudioCodebaseDefaultMode => (codebase.isGitRepo ? "worktree" : "folder");
 
 const normalizeSetupCommand = (value: string | null | undefined): string | null | undefined => {
   if (value === undefined || value === null) {
@@ -117,9 +125,27 @@ const normalizeSetupCommand = (value: string | null | undefined): string | null 
   return trimmed;
 };
 
+const isObjectId = (value: string): boolean => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value);
+
+const privateFilesJson = (choice: StudioPrivateFilesChoice): string => {
+  for (const [field, files] of [
+    ["privateFiles.files", choice.files],
+    ["privateFiles.skipped", choice.skipped],
+  ] as const) {
+    if (files.length > studioMaxPrivateFiles || !files.every(isStudioPrivateFilePath)) {
+      invalid(field, "expected_paths_inside_repo");
+    }
+  }
+  return JSON.stringify({
+    files: choice.files,
+    skipped: choice.skipped,
+    addsNew: choice.addsNew,
+  } satisfies StudioPrivateFilesChoice);
+};
+
 /**
- * Checks a thread's execution target against the codebase it names: the
- * codebase must be in the thread's own project, and the mode one it allows.
+ * Checks an execution target a thread is about to get: its codebase must be in
+ * the thread's own project, and the mode the one that codebase gives threads.
  */
 export const assertExecutionTarget = (args: {
   readonly chatProjectId: string | null;
@@ -155,11 +181,11 @@ export const assertExecutionTarget = (args: {
       reason: "codebase_not_in_chat_project",
     });
   }
-  if (!allowedExecutionModesFor(codebase).includes(args.executionMode)) {
+  if (args.executionMode !== newThreadModeFor(codebase)) {
     throw new StudioInvalidInputError({
       entity: "chat",
       field: "executionMode",
-      reason: "mode_not_allowed_for_codebase",
+      reason: codebase.isGitRepo ? "worktree_required" : "mode_not_allowed_for_codebase",
     });
   }
 };
@@ -205,13 +231,14 @@ export const makeCodebaseOps = (args: {
     `INSERT INTO project_codebases (
        codebase_id, project_id, name, root_path, origin, is_git_repo, has_remote,
        default_branch, git_common_dir, default_mode, setup_command, setup_approved_at,
-       source_chat_id, source_run_id, trusted_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       source_chat_id, source_run_id, trusted_at, created_at, updated_at, private_files_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING *`,
   );
   const updateCodebaseStmt = db.prepare(
     `UPDATE project_codebases
-        SET default_mode = ?, setup_command = ?, setup_approved_at = ?, updated_at = ?
+        SET setup_command = ?, setup_approved_at = ?, updated_at = ?,
+            private_files_json = COALESCE(?, private_files_json)
       WHERE codebase_id = ?
       RETURNING *`,
   );
@@ -244,7 +271,7 @@ export const makeCodebaseOps = (args: {
   const selectChatStmt = db.prepare("SELECT * FROM chats WHERE chat_id = ?");
   const setChatTargetStmt = db.prepare(
     `UPDATE chats
-        SET codebase_id = ?, execution_mode = ?, worktree_path = ?, worktree_branch = ?
+        SET codebase_id = ?, execution_mode = ?, worktree_path = NULL, worktree_branch = NULL
       WHERE chat_id = ? AND deleted_at IS NULL
       RETURNING *`,
   );
@@ -255,6 +282,26 @@ export const makeCodebaseOps = (args: {
       WHERE chat_id = ? AND deleted_at IS NULL
         AND codebase_id = ? AND execution_mode = 'worktree'
       RETURNING *`,
+  );
+
+  const insertChatPrivateFileStmt = db.prepare(
+    `INSERT OR IGNORE INTO chat_private_files
+       (chat_id, codebase_id, path, blob_id, size_bytes, start_commit)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  const selectChatStartCommitStmt = db.prepare(
+    "SELECT start_commit FROM chat_private_files WHERE chat_id = ? AND codebase_id = ? LIMIT 1",
+  );
+  const listChatPrivateFilesStmt = db.prepare(
+    `SELECT * FROM chat_private_files WHERE chat_id = ? ORDER BY codebase_id, path, blob_id`,
+  );
+
+  const insertCleanStartStmt = db.prepare(
+    `INSERT OR IGNORE INTO chat_clean_starts (chat_id, codebase_id, start_commit)
+     VALUES (?, ?, ?)`,
+  );
+  const selectCleanStartStmt = db.prepare(
+    "SELECT start_commit FROM chat_clean_starts WHERE chat_id = ? AND codebase_id = ?",
   );
 
   const getCodebaseSync = (codebaseId: string): StudioProjectCodebase | undefined => {
@@ -270,8 +317,21 @@ export const makeCodebaseOps = (args: {
     return codebase;
   };
 
+  const inheritPrivateFilesStmt = db.prepare(
+    `INSERT OR IGNORE INTO chat_private_files
+       (chat_id, codebase_id, path, blob_id, size_bytes, start_commit)
+     SELECT ?, codebase_id, path, blob_id, size_bytes, start_commit
+       FROM chat_private_files WHERE chat_id = ? AND codebase_id = ?`,
+  );
+
   return {
-    helpers: { getCodebase: getCodebaseSync },
+    helpers: {
+      getCodebase: getCodebaseSync,
+      /** Notes for one thread what was copied into another's worktree, whose commits it starts from. */
+      inheritPrivateFilesInTx: (toChatId: string, fromChatId: string, codebaseId: string): void => {
+        inheritPrivateFilesStmt.run(toChatId, fromChatId, codebaseId);
+      },
+    },
 
     ops: {
       attachCodebase: (input: AttachCodebaseInput): StudioProjectCodebase =>
@@ -315,15 +375,11 @@ export const makeCodebaseOps = (args: {
             1,
             4_096,
           );
-          assertGuard(
-            "project_codebase",
-            "defaultMode",
-            "invalid_default_mode",
-            isStudioCodebaseDefaultMode,
-            input.defaultMode,
-          );
-          assertDefaultModeFits(input.isGitRepo, input.defaultMode);
           const setupCommand = normalizeSetupCommand(input.setupCommand) ?? null;
+          const privateFiles =
+            input.isGitRepo && input.privateFiles !== undefined && input.privateFiles !== null
+              ? privateFilesJson(input.privateFiles)
+              : null;
           return inStudioTransaction(db, () => {
             if (input.projectId !== null) {
               if (selectActiveProjectStmt.get(input.projectId) === undefined) {
@@ -346,7 +402,7 @@ export const makeCodebaseOps = (args: {
               input.isGitRepo && input.hasRemote === true ? 1 : 0,
               input.isGitRepo ? input.defaultBranch : null,
               input.isGitRepo ? input.gitCommonDir : null,
-              input.defaultMode,
+              newThreadModeFor(input),
               setupCommand,
               setupCommand !== null && input.setupApproved === true ? at : null,
               input.sourceChatId ?? null,
@@ -354,6 +410,7 @@ export const makeCodebaseOps = (args: {
               at,
               at,
               at,
+              privateFiles,
             );
             return decodeProjectCodebaseRow(
               dbPath,
@@ -388,16 +445,9 @@ export const makeCodebaseOps = (args: {
         runOp("update_codebase", () => {
           assertNonEmptyId("project_codebase", "codebaseId", input.codebaseId);
           assertOptionalIsoTimestamp("project_codebase", "at", input.at);
-          if (input.defaultMode !== undefined) {
-            assertGuard(
-              "project_codebase",
-              "defaultMode",
-              "invalid_default_mode",
-              isStudioCodebaseDefaultMode,
-              input.defaultMode,
-            );
-          }
           const nextCommand = normalizeSetupCommand(input.setupCommand);
+          const privateFiles =
+            input.privateFiles === undefined ? null : privateFilesJson(input.privateFiles);
           return inStudioTransaction(db, () => {
             const existing = requireCodebase(input.codebaseId);
             if (
@@ -406,8 +456,6 @@ export const makeCodebaseOps = (args: {
             ) {
               throw new StudioNotFoundError({ entity: "project", id: existing.projectId });
             }
-            const defaultMode = input.defaultMode ?? existing.defaultMode;
-            assertDefaultModeFits(existing.isGitRepo, defaultMode);
             const at = input.at ?? nowIso();
             const setupCommand = nextCommand === undefined ? existing.setupCommand : nextCommand;
             const commandChanged = setupCommand !== existing.setupCommand;
@@ -423,10 +471,10 @@ export const makeCodebaseOps = (args: {
                     ? null
                     : existing.setupApprovedAt;
             const row = updateCodebaseStmt.get(
-              defaultMode,
               setupCommand,
               setupApprovedAt,
               at,
+              existing.isGitRepo ? privateFiles : null,
               input.codebaseId,
             );
             return decodeProjectCodebaseRow(
@@ -535,8 +583,99 @@ export const makeCodebaseOps = (args: {
         }),
 
       /**
-       * Points a thread at one of its project's codebases, or at none. A
-       * different codebase or mode forgets the thread's old worktree record.
+       * Adds to what was copied into a thread's worktree: a retried setup forgets
+       * nothing, and keeps the starting commit saved first.
+       */
+      recordChatPrivateFiles: (input: {
+        readonly chatId: string;
+        readonly codebaseId: string;
+        readonly startCommit: string;
+        readonly files: ReadonlyArray<PrivateCopyNote>;
+      }): void =>
+        runOp("record_chat_private_files", () => {
+          assertNonEmptyId("chat", "chatId", input.chatId);
+          assertNonEmptyId("chat", "codebaseId", input.codebaseId);
+          if (
+            !isObjectId(input.startCommit) ||
+            !input.files.every(
+              (file) =>
+                isStudioPrivateFilePath(file.path) &&
+                file.variants.every((variant) => isObjectId(variant.blobId)),
+            )
+          ) {
+            throw new StudioInvalidInputError({
+              entity: "chat",
+              field: "privateFiles",
+              reason: "expected_paths_and_object_ids",
+            });
+          }
+          inStudioTransaction(db, () => {
+            if (selectChatStmt.get(input.chatId) === undefined) {
+              throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
+            }
+            const startCommit =
+              selectChatStartCommitStmt.get(input.chatId, input.codebaseId)?.start_commit ??
+              input.startCommit;
+            for (const file of input.files) {
+              const variants =
+                file.variants.length > 0 ? file.variants : [{ blobId: "", sizeBytes: 0 }];
+              for (const { blobId, sizeBytes } of variants) {
+                insertChatPrivateFileStmt.run(
+                  input.chatId,
+                  input.codebaseId,
+                  file.path,
+                  blobId,
+                  sizeBytes,
+                  startCommit,
+                );
+              }
+            }
+          });
+        }),
+
+      listChatPrivateFiles: (chatId: string): ReadonlyArray<ChatPrivateFile> =>
+        runOp("list_chat_private_files", () =>
+          listChatPrivateFilesStmt.all(chatId).map((row) => ({
+            codebaseId: String(row.codebase_id),
+            path: String(row.path),
+            blobId: String(row.blob_id),
+            sizeBytes: Number(row.size_bytes),
+            startCommit: String(row.start_commit),
+          })),
+        ),
+
+      /** Notes the default branch's commit a thread's worktree was just made from. */
+      recordCleanStart: (input: {
+        readonly chatId: string;
+        readonly codebaseId: string;
+        readonly commit: string;
+      }): void =>
+        runOp("record_clean_start", () => {
+          assertNonEmptyId("chat", "chatId", input.chatId);
+          assertNonEmptyId("chat", "codebaseId", input.codebaseId);
+          if (!isObjectId(input.commit)) {
+            throw new StudioInvalidInputError({
+              entity: "chat",
+              field: "startCommit",
+              reason: "expected_object_id",
+            });
+          }
+          insertCleanStartStmt.run(input.chatId, input.codebaseId, input.commit);
+        }),
+
+      /** `undefined` where that thread's worktree started from anything else, or Zeke can't tell. */
+      getCleanStart: (input: {
+        readonly chatId: string;
+        readonly codebaseId: string;
+      }): string | undefined =>
+        runOp("get_clean_start", () => {
+          const row = selectCleanStartStmt.get(input.chatId, input.codebaseId);
+          return row === undefined ? undefined : String(row.start_commit);
+        }),
+
+      /**
+       * Points a thread at one of its project's codebases, or at none. Once a
+       * thread has its own worktree it stays there: another target is refused.
        */
       setChatExecutionTarget: (input: {
         readonly chatId: string;
@@ -555,6 +694,19 @@ export const makeCodebaseOps = (args: {
               throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
             }
             if (
+              existing.codebaseId === input.codebaseId &&
+              existing.executionMode === input.executionMode
+            ) {
+              return existing;
+            }
+            if (existing.worktreePath !== null) {
+              throw new StudioInvalidInputError({
+                entity: "chat",
+                field: "codebaseId",
+                reason: "worktree_bound",
+              });
+            }
+            if (
               existing.projectId !== null &&
               input.codebaseId !== null &&
               selectActiveProjectStmt.get(existing.projectId) === undefined
@@ -567,17 +719,10 @@ export const makeCodebaseOps = (args: {
               executionMode: input.executionMode,
               getCodebase: getCodebaseSync,
             });
-            const keepsWorktree =
-              existing.codebaseId === input.codebaseId &&
-              existing.executionMode === input.executionMode;
-            if (!keepsWorktree) {
-              retireChatSessionsStmt.run(nowIso(), input.chatId);
-            }
+            retireChatSessionsStmt.run(nowIso(), input.chatId);
             const updated = setChatTargetStmt.get(
               input.codebaseId,
               input.executionMode,
-              keepsWorktree ? existing.worktreePath : null,
-              keepsWorktree ? existing.worktreeBranch : null,
               input.chatId,
             );
             return decodeChatRow(

@@ -455,9 +455,9 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
   useLayoutEffect(() => {
     latestSaveTyped.current = saveTyped;
   });
-  useEffect(() => saveBeforeWorkspaceSwitch(() => latestSaveTyped.current()), []);
+  useEffect(() => saveBeforeWorkspaceSwitch(fileId, () => latestSaveTyped.current()), [fileId]);
   // A layout effect: a Space's page closes its doc in an effect's cleanup, and an edit after that is lost.
-  useLayoutEffect(() => () => waitForClosingSave(latestSaveTyped.current()), []);
+  useLayoutEffect(() => () => waitForClosingSave(fileId, latestSaveTyped.current()), [fileId]);
 
   const commitBeforeMove = useCallback(() => {
     if (editingRef.current !== null) commitActiveEdit(editingRef.current);
@@ -801,8 +801,7 @@ export const StudioSheetsViewer = memo(function StudioSheetsViewer({
       onSetFreeze={mutations.handleSetFreeze}
       onToggleFilter={toggleFilter}
       onToggleCharts={() => setChartsOpen((prev) => !prev)}
-      onExportXlsx={onExportSheet ? () => exportWithFlush("xlsx") : undefined}
-      onExportCsv={onExportSheet ? () => exportWithFlush("csv") : undefined}
+      onDownload={onExportSheet === undefined ? undefined : (format) => exportWithFlush(format)}
     />
   );
 

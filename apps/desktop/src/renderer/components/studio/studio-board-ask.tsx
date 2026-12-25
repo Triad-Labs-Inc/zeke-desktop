@@ -256,12 +256,12 @@ export function StudioBoardAskBox({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      aria-label={`When: ${waits ? "next in this chat" : "now, in a new chat"}`}
+                      aria-label={`When: ${waits ? "next in this thread" : "now, in a new thread"}`}
                       className="text-muted-foreground"
                     />
                   }
                 >
-                  {waits ? "Next in this chat" : "Now, in a new chat"}
+                  {waits ? "Next in this thread" : "Now, in a new thread"}
                   <ChevronDownIcon aria-hidden="true" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
@@ -274,10 +274,10 @@ export function StudioBoardAskBox({
                     onValueChange={(value) => setWaits(value === "wait")}
                   >
                     <DropdownMenuRadioItem value="now" closeOnSelect>
-                      Now, in a new chat
+                      Now, in a new thread
                     </DropdownMenuRadioItem>
                     <DropdownMenuRadioItem value="wait" closeOnSelect>
-                      Next in this chat
+                      Next in this thread
                     </DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>
@@ -305,7 +305,7 @@ export function StudioBoardAskBox({
         <button
           type="button"
           onClick={goBack}
-          className="mx-2 mt-2 flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-left text-detail text-muted-foreground outline-none hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          className="mx-2 mt-2 flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-left text-detail text-muted-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronLeftIcon aria-hidden="true" className="size-4" />
           Turn it into…

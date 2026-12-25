@@ -11,6 +11,7 @@ import {
 import {
   type AppendUserMessageInput,
   type CreateChatInput,
+  type DeleteChatResult,
   type FinalizeMessageOptions,
   makeChatOps,
   type MoveChatToProjectResult,
@@ -28,6 +29,12 @@ import {
   makeProjectOps,
   type UpdateProjectInput,
 } from "./studioProjectOps.ts";
+import {
+  type EndedProviderLimit,
+  type HeldRun,
+  makeHeldRunOps,
+  type SavedProviderLimit,
+} from "./studioHeldRunOps.ts";
 import { makeSettingsOps } from "./studioSettingsOps.ts";
 import {
   type CommitLibraryFileWithVersionInput,
@@ -64,6 +71,7 @@ import {
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
+import { makeReportOps } from "./studioReportOps.ts";
 import { classifyStudioSqliteError, inStudioTransaction } from "./studioRows.ts";
 import {
   type FinishRunInput,
@@ -79,6 +87,68 @@ import {
   type AppendRunEventInput,
   makeRunStreamOps,
 } from "./studioRunStreamOps.ts";
+import {
+  type AddThreadMessageInput,
+  type AnswerQuestionInput,
+  type CancelThreadMessagesFilter,
+  type ClaimThreadMessagesLimit,
+  type HandQuestionToPersonInput,
+  type ListThreadMessagesOptions,
+  type OpenQuestionsFilter,
+  makeThreadMessageOps,
+  type SettledRunMessages,
+} from "./studioThreadMessageOps.ts";
+import { makeThreadMailOps } from "./studioThreadMailOps.ts";
+import {
+  type AnswerAsThreadInput,
+  type AnswerAsThreadResult,
+  type AskQuestionInput,
+  type AskQuestionResult,
+  makeQuestionOps,
+} from "./studioQuestionOps.ts";
+import {
+  type DecideTalkInput,
+  makeThreadTalkOps,
+  makeThreadTalkRules,
+  type RefusedThreadMessages,
+  type SendThreadMessageInput,
+  type SendThreadMessageResult,
+} from "./studioThreadTalkOps.ts";
+import {
+  type CreateChildChatInput,
+  type CreateSeparateChatInput,
+  type CreateChildChatResult,
+  makeThreadOps,
+  makeThreadTreeWrites,
+  type ReparentChatResult,
+  type ThreadInMove,
+  type ThreadMove,
+} from "./studioThreadOps.ts";
+import {
+  makeStopOps,
+  type SeenTask,
+  type StopThreadsInput,
+  type StopThreadsResult,
+} from "./studioStopOps.ts";
+import { makeReadThreads } from "./studioThreadStates.ts";
+import {
+  type ActivityCursor,
+  makeThreadReadOps,
+  type PageThreadsOptions,
+  type ProjectOverview,
+  type ReadThreadMessage,
+  type ReadThreadMessagesOptions,
+  type ReceivedThreadMessage,
+  type TextPart,
+  type ThreadOverview,
+  type ThreadStep,
+} from "./studioThreadReadOps.ts";
+import {
+  makeThreadSearchOps,
+  type ThreadSearchHit,
+  type ThreadSearchOptions,
+  type ThreadSearchResult,
+} from "./studioThreadSearchOps.ts";
 import { StudioStoreCorruptError, StudioStoreVersionError } from "./studioStoreErrors.ts";
 import { prepareStudioDbFile, tightenStudioSideFiles } from "./studioStoreFiles.ts";
 import { assertStudioScope } from "./studioValidation.ts";
@@ -90,6 +160,41 @@ import { assertStudioScope } from "./studioValidation.ts";
  */
 
 export type {
+  ActivityCursor,
+  PageThreadsOptions,
+  ProjectOverview,
+  ReadThreadMessage,
+  ReadThreadMessagesOptions,
+  ReceivedThreadMessage,
+  TextPart,
+  ThreadOverview,
+  ThreadStep,
+  ThreadSearchHit,
+  ThreadSearchOptions,
+  ThreadSearchResult,
+  AddThreadMessageInput,
+  AnswerQuestionInput,
+  AnswerAsThreadInput,
+  AnswerAsThreadResult,
+  AskQuestionInput,
+  AskQuestionResult,
+  CancelThreadMessagesFilter,
+  ClaimThreadMessagesLimit,
+  CreateChildChatInput,
+  CreateSeparateChatInput,
+  CreateChildChatResult,
+  DecideTalkInput,
+  DeleteChatResult,
+  RefusedThreadMessages,
+  SendThreadMessageInput,
+  SendThreadMessageResult,
+  HandQuestionToPersonInput,
+  ListThreadMessagesOptions,
+  OpenQuestionsFilter,
+  SettledRunMessages,
+  ReparentChatResult,
+  ThreadInMove,
+  ThreadMove,
   PruneLibraryCheckpointsOptions,
   RecordLibraryCheckpointInput,
   RecordLibraryCheckpointResult,
@@ -126,6 +231,9 @@ export type {
   StartRunInput,
   StartRunResult,
   StartupReconciliationReport,
+  SeenTask,
+  StopThreadsInput,
+  StopThreadsResult,
   TransitionRunInput,
   UnindexedLibraryFileCursor,
   UnindexedLibraryFileEntry,
@@ -133,6 +241,9 @@ export type {
   UpdateProjectInput,
   UpsertLibraryFileInput,
   UpsertProviderSessionInput,
+  HeldRun,
+  EndedProviderLimit,
+  SavedProviderLimit,
 };
 
 const readUserVersion = (database: DatabaseSync, dbPath: string): number => {
@@ -315,18 +426,48 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
 
     const streamingMessageLengths = new Map<string, number>();
     const codebase = makeCodebaseOps({ db: database, dbPath, runOp });
+    const talkRules = makeThreadTalkRules({ db: database, dbPath });
+    const threadMessages = makeThreadMessageOps({ db: database, dbPath, runOp, talks: talkRules });
+    const threadMail = makeThreadMailOps({ db: database, dbPath, runOp });
+    const threadTalks = makeThreadTalkOps({
+      db: database,
+      dbPath,
+      runOp,
+      rules: talkRules,
+      addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
+      askAgainFor: threadMessages.helpers.askAgainFor,
+    });
+    const threadTree = makeThreadTreeWrites({ db: database, dbPath });
+    const readThreads = makeReadThreads({ db: database, dbPath });
+    const reports = makeReportOps({
+      db: database,
+      dbPath,
+      runOp,
+      readThreads,
+      addReportInTx: threadMessages.helpers.addReportInTx,
+      noteAwaitedInTx: talkRules.noteAwaitedInTx,
+    });
     const chat = makeChatOps({
       db: database,
       dbPath,
       runOp,
       streamingMessageLengths,
       getCodebase: codebase.helpers.getCodebase,
+      promoteChildrenInTx: threadTree.promoteChildrenInTx,
+      keepTreeCountInTx: talkRules.keepTreeCountInTx,
+      keepTalksOfDeletedInTx: threadTalks.helpers.keepTalksOfDeletedInTx,
+      handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
+      settleQuestionsOfDeletedInTx: threadMessages.helpers.settleQuestionsOfDeletedInTx,
+      reportDeletedInTx: reports.helpers.reportDeletedInTx,
+      saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
     });
     const reconcile = makeReconcileOps({
       db: database,
       dbPath,
       runOp,
       readChunksText: chat.helpers.readChunksText,
+      settleEndedRunsInTx: threadMessages.helpers.settleEndedRunsInTx,
+      saveAllDueReportsInTx: reports.helpers.saveAllDueReportsInTx,
     });
     const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
     const run = makeRunOps({
@@ -337,7 +478,59 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       getMessage: chat.helpers.getMessage,
       nextMessageSeq: chat.helpers.nextMessageSeq,
       joinBoardInTx: boardRuns.helpers.joinBoardInTx,
+      saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
+      moveHeldBackInTx: reports.helpers.moveHeldBackInTx,
+      settleRunInTx: threadMessages.helpers.settleRunInTx,
+      closePassedQuestionsInTx: threadMessages.helpers.closePassedQuestionsInTx,
+      noteRunStartedInTx: talkRules.noteRunStartedInTx,
+      personSpokeInTx: talkRules.personSpokeInTx,
+      handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       finalizeAssistantMessageInTx: chat.helpers.finalizeAssistantMessageInTx,
+    });
+    const threads = makeThreadOps({
+      db: database,
+      dbPath,
+      runOp,
+      readThreads,
+      getChat: chat.helpers.getChat,
+      noteToldInTx: reports.helpers.noteToldInTx,
+      isActiveProject: chat.helpers.isActiveProject,
+      insertChatInTx: chat.helpers.insertChatInTx,
+      runSummaryOf: run.helpers.runSummaryOf,
+      addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
+      handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
+      placeInTx: threadTree.placeInTx,
+      keepTreeCountInTx: talkRules.keepTreeCountInTx,
+      takeOverStopInTx: talkRules.takeOverStopInTx,
+      separateStartStateInTx: talkRules.separateStartStateInTx,
+      noteSeparateStartInTx: talkRules.noteSeparateStartInTx,
+      saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
+      takeHeldBackAlongInTx: reports.helpers.takeHeldBackAlongInTx,
+      inheritPrivateFilesInTx: codebase.helpers.inheritPrivateFilesInTx,
+    });
+    const stops = makeStopOps({
+      db: database,
+      dbPath,
+      runOp,
+      readThreads,
+      getChat: chat.helpers.getChat,
+      cancelToChatsInTx: threadMessages.helpers.cancelToChatsInTx,
+      noteWorkStoppedInTx: talkRules.noteWorkStoppedInTx,
+      recordStoppedRunInTx: run.helpers.recordStoppedRunInTx,
+      forgetAwaitedInTx: reports.helpers.forgetAwaitedInTx,
+      isHeldBackInTx: reports.helpers.isHeldBackInTx,
+      holdReportBackInTx: reports.helpers.holdReportBackInTx,
+      saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
+    });
+    const threadReads = makeThreadReadOps({ db: database, dbPath, runOp });
+    const threadSearch = makeThreadSearchOps({ db: database, dbPath, runOp });
+    const questions = makeQuestionOps({
+      db: database,
+      dbPath,
+      runOp,
+      addThreadMessageInTx: threadMessages.helpers.addThreadMessageInTx,
+      askPersonInsteadInTx: threadMessages.helpers.askPersonInsteadInTx,
+      talks: talkRules,
     });
     const runStream = makeRunStreamOps({
       db: database,
@@ -370,12 +563,14 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     const checkpoints = makeCheckpointOps({ db: database, dbPath, runOp });
     const project = makeProjectOps({ db: database, dbPath, runOp });
     const settings = makeSettingsOps({ db: database, runOp });
+    const heldRuns = makeHeldRunOps({ db: database, dbPath, runOp });
 
     return {
       dbPath,
       isOpen: () => database.isOpen,
       close: () => {
         streamingMessageLengths.clear();
+        threadSearch.closeThreadSearch();
         if (database.isOpen) {
           database.close();
         }
@@ -390,6 +585,15 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...reconcile,
       ...chat.ops,
       ...run.ops,
+      ...threads,
+      ...threadMessages.ops,
+      ...reports.ops,
+      ...stops,
+      ...threadReads,
+      ...threadSearch.ops,
+      ...questions,
+      ...threadMail,
+      ...threadTalks.ops,
       ...runStream,
       ...approval,
       ...library,
@@ -400,6 +604,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...project,
       ...codebase.ops,
       ...settings,
+      ...heldRuns,
     };
   } catch (error) {
     if (db !== undefined && db.isOpen) {

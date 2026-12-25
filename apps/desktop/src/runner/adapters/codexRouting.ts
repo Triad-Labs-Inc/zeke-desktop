@@ -1,3 +1,4 @@
+import type { RunProviderLimit } from "@zeke/shared";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
@@ -7,14 +8,17 @@ import {
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import {
   clampStudioTitle,
+  gitFolderQuestion,
   isRecord,
   raceWithAbort,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
-import { tryHandleStudioDocumentRpcRequest } from "./documentOpsTools.ts";
+import { codexLimitOf, makeCodexRateLimits } from "./agentLimits.ts";
+import { tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
   extractCodexFileChangePaths,
   isCodexAuthError,
+  codexToolCallOf,
   mapCodexItemActivity,
   mapCodexPlan,
   readCodexCommandText,
@@ -47,6 +51,7 @@ export interface TurnTerminalResult {
   readonly status: "completed" | "cancelled" | "failed";
   readonly errorCode?: string;
   readonly errorMessage?: string;
+  readonly limit?: RunProviderLimit | null;
 }
 
 export interface ActiveTurnController {
@@ -105,6 +110,35 @@ export const extractTurnId = (response: unknown): string | undefined => {
     return response.turnId;
   }
   return undefined;
+};
+
+/**
+ * Why a call to a resumed thread's tool address is not from `turnId` of `threadId`, or
+ * `null` when it is. A sub-agent inherits its parent thread's address and may outlive the
+ * turn that started it, so having the address says nothing about whose call it is.
+ *
+ * Codex names the turn since 0.117 and the thread since 0.123. A turn's ID is its own
+ * among all threads, so it decides alone where the thread is not named.
+ */
+export const codexToolCallRefusal = (
+  meta: unknown,
+  threadId: string,
+  turnId: string | undefined,
+): string | null => {
+  const call = isRecord(meta) ? meta : {};
+  const turn = isRecord(call["x-codex-turn-metadata"]) ? call["x-codex-turn-metadata"] : {};
+  if (typeof turn.turn_id !== "string") {
+    return "This version of Codex does not say which turn a tool call is from, so Studio cannot answer it. Tell the person to update Codex.";
+  }
+  const isThisThread = [call.threadId, turn.thread_id].every(
+    (named) => named === undefined || named === threadId,
+  );
+  if (!isThisThread) {
+    return "Only the thread's own agent can use Studio's tools, not a sub-agent. Leave this call to it.";
+  }
+  return turn.turn_id === turnId
+    ? null
+    : "This call is not from the turn Studio is running, so it was not answered.";
 };
 
 const mergeUniquePaths = (
@@ -278,37 +312,30 @@ const handleFileChangeApproval = async (
 
   // In `allow_edits`, `auto`, and `full_access` (when `readOnlyRoots` keep `workspace-write`),
   // auto-approve file changes strictly verified inside `workDir` (or the worktree's Git dir)
-  // and outside protected and read-only roots; anything else asks the user.
-  const grantRootSafeForAutoApprove =
-    typeof params.grantRoot !== "string" ||
-    params.grantRoot.trim().length === 0 ||
+  // and outside protected and read-only roots; anything else asks the user. `candidatePaths`
+  // holds `grantRoot` too.
+  const policies = candidatePaths.map((targetPath) =>
     evaluateStudioFileWritePolicy({
       workDir: turn.input.workDir,
-      targetPath: params.grantRoot.trim(),
+      targetPath,
       mode: "allow_edits",
       ...writeRootsOf(turn.input),
       allowCreateInSupervised: false,
       canEnforceNewFileOnly: false,
-    }).decision === "allow";
+    }),
+  );
+  // `allow_edits` asks only about Git's folder, which Full access never does.
+  const gitPath =
+    mode === "full_access"
+      ? null
+      : (policies.find((policy) => policy.decision === "prompt")?.canonicalTarget ?? null);
   if (
-    (mode === "allow_edits" || mode === "auto" || mode === "full_access") &&
-    candidatePaths.length > 0 &&
-    grantRootSafeForAutoApprove
+    mode !== "supervised" &&
+    gitPath === null &&
+    policies.length > 0 &&
+    policies.every((policy) => policy.decision !== "deny")
   ) {
-    const allAllowed = candidatePaths.every(
-      (candidate) =>
-        evaluateStudioFileWritePolicy({
-          workDir: turn.input.workDir,
-          targetPath: candidate,
-          mode: "allow_edits",
-          ...writeRootsOf(turn.input),
-          allowCreateInSupervised: false,
-          canEnforceNewFileOnly: false,
-        }).decision === "allow",
-    );
-    if (allAllowed) {
-      return { decision: "accept" };
-    }
+    return { decision: "accept" };
   }
 
   const primaryPath = candidatePaths[0] ?? null;
@@ -328,6 +355,7 @@ const handleFileChangeApproval = async (
           : "Codex wants permission to modify files.",
     technicalDetails: candidatePaths.length > 0 ? { ...params, candidatePaths } : params,
     targetPath: primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("Codex", gitPath) : {}),
   });
   if (mediated.outcome === "approved") {
     return { decision: "accept" };
@@ -398,6 +426,7 @@ const handlePermissionsApproval = async (
 };
 
 export const createCodexTurnRouter = (): CodexTurnRouter => {
+  const rateLimits = makeCodexRateLimits();
   const activeTurnsByTurnId = new Map<string, ActiveTurnController>();
   const pendingTurnByThread = new Map<string, ActiveTurnController>();
   const retiredTurnIds = new Set<string>();
@@ -552,9 +581,9 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
       const params = isRecord(request.params) ? request.params : {};
       const turn = resolveTurn(params);
       if (isTurnActive(turn)) {
-        const docOp = tryHandleStudioDocumentRpcRequest(turn.input, request);
-        if (docOp !== undefined) {
-          return docOp;
+        const toolCall = tryHandleStudioToolRpcRequest(turn.input, request);
+        if (toolCall !== undefined) {
+          return toolCall;
         }
       }
       switch (request.method) {
@@ -592,6 +621,10 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
 
     handleNotification: (notification) => {
       const params = isRecord(notification.params) ? notification.params : {};
+      if (notification.method === "account/rateLimits/updated") {
+        rateLimits.sees(params.rateLimits);
+        return;
+      }
       const turn = resolveTurn(params);
       if (turn === undefined || turn.settled) {
         return;
@@ -659,7 +692,7 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
           notification.method === "item/started" ? "running" : "completed",
         );
         if (activity !== null) {
-          turn.input.emitter.emitActivity(activity);
+          turn.input.emitter.emitActivity(activity, codexToolCallOf(item));
         }
         return;
       }
@@ -680,6 +713,13 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
             status: "failed",
             errorCode: authExpired ? "provider_signed_out" : "codex_turn_failed",
             errorMessage: errMsg,
+            limit: authExpired
+              ? null
+              : codexLimitOf(
+                  errorObj,
+                  rateLimits.newestFor(turn.input.target.model, errMsg),
+                  turn.input.target.model,
+                ),
           });
         } else {
           turn.settle({ status: "completed" });

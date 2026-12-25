@@ -8,12 +8,15 @@ import {
   StudioMessageChunk,
   studioNonTerminalApprovalStatuses,
   StudioProject,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
   studioNonTerminalRunStatuses,
+  studioTerminalRunStatuses,
   StudioProviderSession,
   StudioRun,
   StudioRunEvent,
   StudioRunStatus,
+  StudioThreadMessage,
   studioSnippetCloseSentinel,
   studioSnippetOpenSentinel,
 } from "@zeke/shared";
@@ -49,11 +52,33 @@ const corruptSqliteCodes = new Set([
 
 export const nowIso = (): string => new Date().toISOString();
 
+/**
+ * An instant as every row keeps it, now when missing: always with
+ * milliseconds, since SQLite orders them as text and `…00Z` sorts after
+ * `…00.500Z`. Callers check the text first.
+ */
+export const storedInstant = (text: string | undefined): string =>
+  text === undefined ? nowIso() : new Date(text).toISOString();
+
 export const nonTerminalRunSql = studioNonTerminalRunStatuses.map((s) => `'${s}'`).join(", ");
+
+export const terminalRunSql = studioTerminalRunStatuses.map((s) => `'${s}'`).join(", ");
 
 export const nonTerminalApprovalSql = studioNonTerminalApprovalStatuses
   .map((s) => `'${s}'`)
   .join(", ");
+
+/**
+ * Approval `alias` still waits, for the person or for its run to go on. Not once that run has
+ * ended: its approvals are settled only after that (`finalizeRunInStore`).
+ */
+export const isOpenApprovalSql = (alias: string): string => `(
+  ${alias}.status IN (${nonTerminalApprovalSql})
+  AND EXISTS (
+    SELECT 1 FROM runs asking
+     WHERE asking.run_id = ${alias}.run_id AND asking.status IN (${nonTerminalRunSql})
+  )
+)`;
 
 export const nextSeq = (maxSeqStmt: StatementSync, key: string): number => {
   const row = maxSeqStmt.get(key);
@@ -78,6 +103,8 @@ const decodeLibraryFile = Schema.decodeUnknownSync(StudioLibraryFile);
 const decodeLibraryFileVersion = Schema.decodeUnknownSync(StudioLibraryFileVersion);
 const decodeProject = Schema.decodeUnknownSync(StudioProject);
 const decodeProjectCodebase = Schema.decodeUnknownSync(StudioProjectCodebase);
+const isPrivateFilesChoice = Schema.is(StudioPrivateFilesChoice);
+const decodeThreadMessage = Schema.decodeUnknownSync(StudioThreadMessage);
 
 export interface StartRunHashPayload {
   readonly chatId: string;
@@ -162,7 +189,7 @@ export const readBoolColumn = (
   return corruptRow(dbPath, reason);
 };
 
-const parseJsonColumn = (dbPath: string, value: SQLOutputValue | undefined): unknown => {
+export const parseJsonColumn = (dbPath: string, value: SQLOutputValue | undefined): unknown => {
   if (value === null || value === undefined) {
     return null;
   }
@@ -209,6 +236,12 @@ export const decodeChatRow = (dbPath: string, row: SqlRow): StudioChat =>
           worktreePath: row.worktree_path ?? null,
           worktreeBranch: row.worktree_branch ?? null,
         }),
+    parentChatId: row.parent_chat_id,
+    rootChatId: row.root_chat_id,
+    createdBy: row.created_by,
+    spawnedByRunId: row.spawned_by_run_id,
+    access: row.access,
+    readsChatId: row.reads_chat_id,
     status: row.status,
     workDir: row.work_dir,
     draftText: row.draft_text,
@@ -230,6 +263,25 @@ export const decodeMessageRow = (dbPath: string, row: SqlRow): StudioMessage =>
     ...(row.board_json == null ? {} : { board: parseJsonColumn(dbPath, row.board_json) }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  });
+
+export const decodeThreadMessageRow = (dbPath: string, row: SqlRow): StudioThreadMessage =>
+  decodeSafe(dbPath, "corrupt_thread_message_row", decodeThreadMessage, {
+    id: row.id,
+    fromChatId: row.from_chat_id,
+    fromLabel: row.from_label,
+    fromRunId: row.from_run_id,
+    toChatId: row.to_chat_id,
+    kind: row.kind,
+    body: row.body,
+    payload: parseJsonColumn(dbPath, row.payload_json),
+    inReplyTo: row.in_reply_to,
+    state: row.state,
+    ...(row.to_label === null ? {} : { toLabel: row.to_label }),
+    ...(row.state_reason === null ? {} : { stateReason: row.state_reason }),
+    createdAt: row.created_at,
+    deliveredRunId: row.delivered_run_id,
+    deliveredAt: row.delivered_at,
   });
 
 export const decodeMessageChunkRow = (dbPath: string, row: SqlRow): StudioMessageChunk =>
@@ -343,6 +395,25 @@ export const decodeProjectRow = (dbPath: string, row: SqlRow): StudioProject =>
     archivedAt: row.archived_at,
   });
 
+/**
+ * A damaged choice reads as "copy nothing" rather than "not chosen yet", which
+ * `copyPrivateFiles` could turn into copying a file the person left out.
+ */
+const readPrivateFilesChoice = (value: unknown): StudioPrivateFilesChoice | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  try {
+    const parsed: unknown = typeof value === "string" ? JSON.parse(value) : undefined;
+    if (isPrivateFilesChoice(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Not JSON: handled below.
+  }
+  return { files: [], skipped: [], addsNew: false };
+};
+
 export const decodeProjectCodebaseRow = (dbPath: string, row: SqlRow): StudioProjectCodebase =>
   decodeSafe(dbPath, "corrupt_project_codebase_row", decodeProjectCodebase, {
     codebaseId: row.codebase_id,
@@ -357,9 +428,11 @@ export const decodeProjectCodebaseRow = (dbPath: string, row: SqlRow): StudioPro
         : readBoolColumn(dbPath, row.has_remote, "corrupt_project_codebase_remote"),
     defaultBranch: row.default_branch,
     gitCommonDir: row.git_common_dir,
-    defaultMode: row.default_mode,
+    // Saved before threads always got a worktree; new ones start in one now.
+    defaultMode: row.default_mode === "main" ? "worktree" : row.default_mode,
     setupCommand: row.setup_command,
     setupApprovedAt: row.setup_approved_at,
+    privateFiles: readPrivateFilesChoice(row.private_files_json),
     sourceChatId: row.source_chat_id ?? null,
     sourceRunId: row.source_run_id ?? null,
     trustedAt: row.trusted_at,

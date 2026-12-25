@@ -122,7 +122,7 @@ function InboxContextBar({
 }) {
   const conversation = isConversation(channel);
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2 pl-6">
+    <header className="flex h-12 shrink-0 items-center gap-2 border-b border-pane-border pr-2 pl-6">
       <h2 title={placeName(channel, viewerId)} className="min-w-0 truncate text-base font-semibold">
         {placeName(channel, viewerId)}
       </h2>

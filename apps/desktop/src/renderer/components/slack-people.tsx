@@ -466,7 +466,7 @@ function MembersBody({
       <SlackPeopleUnreachableBanner people={people} onTryAgain={onTryAgain} />
       <SlackCard as="div" data-slack-members-list="" className="gap-0 overflow-hidden p-0">
         <Table ref={tableRef} className={slackCardTableClass}>
-          <TableHeader className="bg-sidebar/60">
+          <TableHeader className="bg-card-fill/60 dark:bg-card-fill">
             <TableRow>
               {showSelectColumn ? (
                 <TableHead scope="col" className="w-9">

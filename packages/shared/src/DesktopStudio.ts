@@ -1,5 +1,6 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { studioBoardJobIds } from "./studioBoardJobs.ts";
+import { isStudioPrivateFilePath, studioMaxPrivateFiles } from "./studioPrivateFiles.ts";
 import { isUtcInstantText } from "./utcInstants.ts";
 import {
   studioActivityKinds,
@@ -7,6 +8,8 @@ import {
   studioApprovalDecisions,
   studioApprovalKinds,
   studioApprovalStatuses,
+  studioChatAccessModes,
+  studioChatCreators,
   studioChatStatuses,
   studioCodebaseDefaultModes,
   studioCodebaseOrigins,
@@ -26,8 +29,13 @@ import {
   studioRunStatuses,
   studioProjectTintCount,
   studioTerminalRunStatuses,
+  studioThreadMessageKinds,
+  studioThreadMessageStateReasons,
+  studioThreadMessageStates,
   studioTitleSources,
+  topLevelStudioChatPlace,
 } from "./studioState.ts";
+import { studioMaxRunningThreadsRange } from "./studioTitles.ts";
 
 /**
  * Wire and storage contracts for Agentic Studio.
@@ -131,6 +139,18 @@ export type StudioPlanStepStatus = typeof StudioPlanStepStatus.Type;
 export const StudioChatStatus = Schema.Literals(studioChatStatuses);
 export type StudioChatStatus = typeof StudioChatStatus.Type;
 
+export const StudioChatCreator = Schema.Literals(studioChatCreators);
+export type StudioChatCreator = typeof StudioChatCreator.Type;
+
+export const StudioChatAccess = Schema.Literals(studioChatAccessModes);
+export type StudioChatAccess = typeof StudioChatAccess.Type;
+
+export const StudioThreadMessageKind = Schema.Literals(studioThreadMessageKinds);
+export type StudioThreadMessageKind = typeof StudioThreadMessageKind.Type;
+
+export const StudioThreadMessageState = Schema.Literals(studioThreadMessageStates);
+export type StudioThreadMessageState = typeof StudioThreadMessageState.Type;
+
 export const StudioTitleSource = Schema.Literals(studioTitleSources);
 export type StudioTitleSource = typeof StudioTitleSource.Type;
 
@@ -216,10 +236,24 @@ export const StudioActivityItem = Schema.Struct({
   finishedAt: Schema.NullOr(StudioIsoTimestamp),
   /**
    * UTF-16 length of the run's assistant text when this step first appeared,
-   * stamped by Main (runners never send it). Studio splits a turn into bursts
-   * of steps and prose at these offsets; rows saved before it existed have none.
+   * stamped by Main; the runner sends one only for a step it tells of late.
+   * Studio splits a turn into bursts of steps and prose at these offsets; rows
+   * saved before it existed have none.
    */
   contentOffset: Schema.optionalKey(StudioNonNegativeInt),
+  /** The thread this step started, once Zeke answered; its title is what it had then. */
+  startedThread: Schema.optionalKey(Schema.Struct({ chatId: StudioChatId, title: Schema.String })),
+  /**
+   * The other threads this step was about, once Zeke answered: one it `read` or `answered`,
+   * or those it `looked` through, `inside` a project or thread. Titles are what they were then.
+   */
+  otherThreads: Schema.optionalKey(
+    Schema.Struct({
+      how: Schema.Literals(["read", "looked", "answered"]),
+      threads: Schema.Array(Schema.Struct({ chatId: StudioChatId, title: Schema.String })),
+      inside: Schema.optionalKey(Schema.String),
+    }),
+  ),
 });
 export type StudioActivityItem = typeof StudioActivityItem.Type;
 
@@ -258,6 +292,20 @@ export const StudioCodebaseSetupCommand = Schema.String.check(
   }),
 );
 
+const StudioPrivateFilePaths = Schema.Array(
+  Schema.String.check(
+    Schema.makeFilter((value) => isStudioPrivateFilePath(value), { title: "PrivateFilePath" }),
+  ),
+).check(Schema.isMaxLength(studioMaxPrivateFiles));
+
+/** Which private files (`.env`) the person lets Zeke copy into a repo's new worktrees. */
+export const StudioPrivateFilesChoice = Schema.Struct({
+  files: StudioPrivateFilePaths,
+  skipped: StudioPrivateFilePaths,
+  addsNew: Schema.Boolean,
+});
+export type StudioPrivateFilesChoice = typeof StudioPrivateFilesChoice.Type;
+
 /**
  * A folder or Git checkout known to Studio — either attached by the person
  * (`origin: "attached"`, never touched on disk when detached) or cloned/created
@@ -277,6 +325,8 @@ export const StudioProjectCodebase = Schema.Struct({
   defaultMode: StudioCodebaseDefaultMode,
   setupCommand: Schema.NullOr(StudioCodebaseSetupCommand),
   setupApprovedAt: Schema.NullOr(StudioIsoTimestamp),
+  /** `null` when the person hasn't chosen yet. */
+  privateFiles: Schema.optional(Schema.NullOr(StudioPrivateFilesChoice)),
   sourceChatId: Schema.optional(Schema.NullOr(StudioChatId)),
   sourceRunId: Schema.optional(Schema.NullOr(StudioRunId)),
   trustedAt: StudioIsoTimestamp,
@@ -306,6 +356,23 @@ export const StudioChat = Schema.Struct({
   executionMode: StudioExecutionMode,
   worktreePath: Schema.NullOr(Schema.String),
   worktreeBranch: Schema.NullOr(Schema.String),
+  /** Its place among other threads (`StudioChatPlace`); one saved without it is top-level. */
+  parentChatId: Schema.NullOr(StudioChatId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  rootChatId: Schema.NullOr(StudioChatId).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+  createdBy: StudioChatCreator.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(topLevelStudioChatPlace.createdBy)),
+  ),
+  spawnedByRunId: Schema.NullOr(StudioRunId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  access: StudioChatAccess.pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(topLevelStudioChatPlace.access)),
+  ),
+  readsChatId: Schema.NullOr(StudioChatId).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
   status: StudioChatStatus,
   workDir: Schema.NullOr(Schema.String),
   draftText: Schema.String,
@@ -315,6 +382,40 @@ export const StudioChat = Schema.Struct({
   deletedAt: Schema.NullOr(StudioIsoTimestamp),
 });
 export type StudioChat = typeof StudioChat.Type;
+
+/**
+ * One message from a thread to another, saved before it is delivered. What an
+ * agent sent is information for the thread that gets it, never the person's
+ * instructions.
+ */
+export const StudioThreadMessage = Schema.Struct({
+  id: StudioNonEmptyId,
+  /** The thread it came from; `null` from the person, or once that thread was deleted. */
+  fromChatId: Schema.NullOr(StudioChatId),
+  /** The sending thread's title when it was sent; empty from the person (`isThreadMessageFromPerson`). */
+  fromLabel: Schema.String,
+  fromRunId: Schema.NullOr(StudioRunId),
+  /** The thread it is for; `null` for a question to the person, or once that thread was deleted. */
+  toChatId: Schema.NullOr(StudioChatId),
+  /** The receiving thread's title when it was sent; only for a `message`. */
+  toLabel: Schema.optionalKey(Schema.String),
+  kind: StudioThreadMessageKind,
+  body: Schema.String,
+  payload: Schema.Unknown,
+  /** The message this answers. */
+  inReplyTo: Schema.NullOr(StudioNonEmptyId),
+  state: StudioThreadMessageState,
+  /** Missing for a message that simply waits, was read, or went with a run the person stopped. */
+  stateReason: Schema.optionalKey(Schema.Literals(studioThreadMessageStateReasons)),
+  createdAt: StudioIsoTimestamp,
+  /**
+   * The run that took it; `null` for a question that was answered before one
+   * did. For a `cancelled` message, the run the person stopped.
+   */
+  deliveredRunId: Schema.NullOr(StudioRunId),
+  deliveredAt: Schema.NullOr(StudioIsoTimestamp),
+});
+export type StudioThreadMessage = typeof StudioThreadMessage.Type;
 
 /** The private whiteboard a message asked about, and which of its items. */
 export const StudioBoardAsk = Schema.Struct({
@@ -541,11 +642,17 @@ export const StudioCodebaseStorageSetting = Schema.Union([
 ]);
 export type StudioCodebaseStorageSetting = typeof StudioCodebaseStorageSetting.Type;
 
+export const StudioMaxRunningThreads = Schema.Int.check(
+  Schema.isBetween(studioMaxRunningThreadsRange),
+);
+
 /** Studio preferences kept in the scope's own database, on this computer only. */
 export const StudioSettings = Schema.Struct({
   titleModel: StudioTitleModelSetting,
   codebaseStorage: Schema.optional(StudioCodebaseStorageSetting),
   autoManageClonedRepos: Schema.optional(Schema.Boolean),
   autoManageCreatedProjects: Schema.optional(Schema.Boolean),
+  copyPrivateFiles: Schema.optional(Schema.Boolean),
+  maxRunningThreads: Schema.optional(StudioMaxRunningThreads),
 });
 export type StudioSettings = typeof StudioSettings.Type;

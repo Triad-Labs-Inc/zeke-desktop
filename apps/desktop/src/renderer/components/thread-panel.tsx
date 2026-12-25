@@ -297,12 +297,12 @@ export function ThreadPanel({
       // `ph-no-capture`: never in session replay (`lib/analytics.ts`).
       className={cn(
         "ph-no-capture flex min-w-0 flex-col bg-background outline-none",
-        pane === undefined ? "w-[400px] shrink border-l border-border" : "flex-1",
+        pane === undefined ? "w-[400px] shrink border-l border-pane-border" : "flex-1",
       )}
     >
       <header
         className={cn(
-          "flex h-12 shrink-0 items-center gap-2 border-b border-border pr-2",
+          "flex h-12 shrink-0 items-center gap-2 border-b border-pane-border pr-2",
           pane === undefined ? "pl-4" : "pl-6",
         )}
       >

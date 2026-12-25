@@ -114,7 +114,7 @@ export function InviteByEmail({
   return (
     <section
       aria-labelledby={titleId}
-      className="flex flex-col gap-4 rounded-lg border border-border bg-background p-5"
+      className="flex flex-col gap-4 rounded-lg border border-border bg-card p-5"
     >
       <div className="flex flex-col gap-1">
         <h2 id={titleId} className="text-base font-semibold">
@@ -229,7 +229,7 @@ function DefaultChannels({ role }: { role: GrantableRole }) {
   return (
     <div
       data-default-channels=""
-      className="flex flex-wrap items-center gap-2 rounded-md bg-sidebar px-3.5 py-2.5 text-xs text-muted-foreground"
+      className="flex flex-wrap items-center gap-2 rounded-md bg-card-fill px-3.5 py-2.5 text-xs text-muted-foreground"
     >
       {isAlwaysInGeneral(role) ? (
         <>

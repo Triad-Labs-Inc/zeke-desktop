@@ -129,6 +129,25 @@ export const requestMediatedApproval = async (options: {
   }
 };
 
+/**
+ * A path an agent sent, in each way its CLI may read it: some trim it and some don't, and a
+ * name may end in a space. Every one must pass, so none can stand in for another.
+ */
+export const pathReadings = (value: unknown): ReadonlyArray<string> =>
+  typeof value === "string" && value.trim().length > 0
+    ? Array.from(new Set([value.trim(), value]))
+    : [];
+
+/**
+ * What to ask before an edit changes `gitPath`, in a repository's Git folder. Never in the
+ * agent's own words, which may come from a file it read.
+ */
+export const gitFolderQuestion = (agentName: string, gitPath: string) => ({
+  title: "Change Git's own files",
+  plainSummary: `${agentName} wants to change files Git keeps for itself in a repository. They can hold settings and scripts that Git uses without asking, for example when you commit. Allow this only if you expected it.`,
+  targetPath: gitPath,
+});
+
 /** Selects `fallbackPrompt` when an adapter fell back to a fresh native session after resume failed. */
 export const resolveEffectivePrompt = (
   input: Pick<AdapterRunInput, "prompt" | "fallbackPrompt">,

@@ -17,7 +17,7 @@ import {
   studioTitleModelChoices,
   studioTitlePrompt,
 } from "../src/studioTitles.ts";
-import type { StudioProvider } from "../src/studioState.ts";
+import { type StudioProvider, topLevelStudioChatPlace } from "../src/studioState.ts";
 
 const ready = (provider: StudioProvider, models: ReadonlyArray<string>, status = "ready") => ({
   provider,
@@ -33,7 +33,7 @@ describe("Phase 1 titles", () => {
     expect(deriveStudioChatTitle("Hey, could you summarize revenue")).toBe("Summarize revenue");
     expect(deriveStudioChatTitle("I'd like you to plan the offsite...")).toBe("Plan the offsite");
     expect(deriveStudioChatTitle("please")).toBe("Please");
-    expect(deriveStudioChatTitle("")).toBe("New conversation");
+    expect(deriveStudioChatTitle("")).toBe("Untitled thread");
     expect(deriveStudioChatTitle("ok")).toBe("ok");
     expect(deriveStudioChatTitle("a".repeat(200))).toHaveLength(72);
   });
@@ -142,6 +142,7 @@ describe("Studio project and title contracts", () => {
       chatId: "c-1",
       title: "T",
       titleSource: "generated",
+      ...topLevelStudioChatPlace,
       projectId: null,
       codebaseId: null,
       executionMode: "project_only",

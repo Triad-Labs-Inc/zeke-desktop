@@ -32,6 +32,7 @@ import type {
   DeckPicturesRequest,
   DeckZekeApi,
 } from "../src/deckIpc.ts";
+import type { DocDownloadAnswer, DocFileZekeApi } from "../src/docFileIpc.ts";
 
 /**
  * Docs' part of the fake `window.zeke` (`stubZeke`): a small in-memory
@@ -67,7 +68,8 @@ export type DocsCall =
       "docs" | "onDocsChanged" | "onDocSessionEvent" | "onDocCommentsChanged"
     >
   | keyof WorkbookZekeApi
-  | keyof DeckZekeApi;
+  | keyof DeckZekeApi
+  | keyof DocFileZekeApi;
 
 export interface DocsCallRecord {
   readonly name: DocsCall;
@@ -97,6 +99,8 @@ export interface FakeDocsOptions {
   readonly exportWorkbookCopy?: (
     request: WorkbookExportRequest,
   ) => Promise<WorkbookExportAnswer> | WorkbookExportAnswer;
+  /** What `downloadDoc` answers; by default saved. */
+  readonly downloadDoc?: DocDownloadAnswer;
   /** What `exportDeckCopy` answers; by default saved in Downloads under the title. */
   readonly exportDeckCopy?: (
     request: DeckExportRequest,
@@ -404,7 +408,13 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       ? { status: "done", value: workspaceLinks }
       : { status: "error", message: publicLinksFailure };
 
-  const api: DocsZekeApi & WorkbookZekeApi & DeckZekeApi = {
+  const api: DocsZekeApi & WorkbookZekeApi & DeckZekeApi & DocFileZekeApi = {
+    downloadDoc: (...args) => {
+      record("downloadDoc", args);
+      return Promise.resolve(
+        options.downloadDoc ?? { status: "saved", fileName: `doc.${args[0].format}`, warnings: [] },
+      );
+    },
     docs: () => Promise.resolve(view),
     refreshDocs: (...args) => {
       record("refreshDocs", args);
@@ -604,6 +614,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
           exportId: `export-${request.format}`,
           fileName: `${request.title}.${request.format}`,
           folderName: "Downloads",
+          warnings: [],
         },
       );
     },

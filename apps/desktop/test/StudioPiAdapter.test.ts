@@ -78,6 +78,7 @@ const makeStubEmitter = (
 ): {
   readonly emitter: AdapterRunEmitter;
   readonly texts: Array<string>;
+  readonly handOvers: Array<number>;
   readonly activities: Array<StudioActivityItem>;
   readonly approvals: Array<AdapterApprovalRequest>;
   readonly boundSessions: Array<{
@@ -91,6 +92,8 @@ const makeStubEmitter = (
   }>;
 } => {
   const texts: Array<string> = [];
+  /** How much the agent had said each time its prompt was handed over. */
+  const handOvers: Array<number> = [];
   const activities: Array<StudioActivityItem> = [];
   const approvals: Array<AdapterApprovalRequest> = [];
   const boundSessions: Array<{
@@ -105,6 +108,9 @@ const makeStubEmitter = (
 
   const emitter: AdapterRunEmitter = {
     emitStarted: () => undefined,
+    emitPromptHandedOver: () => {
+      handOvers.push(texts.length);
+    },
     emitTextDelta: (delta) => {
       texts.push(delta);
     },
@@ -128,7 +134,7 @@ const makeStubEmitter = (
     },
   };
 
-  return { emitter, texts, activities, approvals, boundSessions, terminals };
+  return { emitter, texts, handOvers, activities, approvals, boundSessions, terminals };
 };
 
 const makeRunInput = (
@@ -358,7 +364,7 @@ describe("Pi RPC protocol & model helpers", () => {
       ...makeStubDocumentOps(),
       execute: executeSpy,
     };
-    const mcpServer = await startStudioDocumentMcpHttpServer(docOps);
+    const mcpServer = await startStudioDocumentMcpHttpServer({ documentOps: docOps });
     const ext = await materializeZekePiExtension();
     try {
       process.env[zekePiGateNonceEnv] = ext.gateNonce;
@@ -889,6 +895,7 @@ describe("makePiAdapter end-to-end lifecycle", () => {
     expect(stub.terminals).toEqual([{ status: "completed" }]);
     expect(observedGateConfirmed).toBe(true);
     expect(stub.texts.join("")).toBe("All set.");
+    expect(stub.handOvers).toEqual([0]);
     expect(stub.activities).toHaveLength(2);
     expect(stub.activities[0]).toMatchObject({ kind: "file", status: "running" });
     expect(stub.activities[1]).toMatchObject({ kind: "file", status: "completed" });

@@ -118,6 +118,32 @@ jobs:
         env:
           TMPDIR: /dev/shm
 
+  # Shifts Date.now() / new Date() forward 100 years so any test that hardcodes
+  # a "future" calendar date against the live clock fails on the PR instead of
+  # quietly expiring later.
+  test-future-clock:
+    name: Future clock tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm turbo run test --force --filter=!@zeke/db --filter=!@zeke/server --concurrency=2
+        env:
+          TMPDIR: /dev/shm
+          ZEKE_TEST_FUTURE_CLOCK: "1"
+          NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-future-clock.mjs
+
   # What the desktop main process relies on from the Node bundled in
   # Electron, proven inside the real Electron binary (the jobs above never
   # download it): the local cache's own tests run with vitest under

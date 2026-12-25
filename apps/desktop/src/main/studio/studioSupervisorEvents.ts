@@ -8,6 +8,9 @@ import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher } from "./studioDispatch.ts";
 import type { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { type makeStudioProjection, scopeKeyOf } from "./studioProjection.ts";
+import type { StudioLimitHolds } from "./studioLimitHolds.ts";
+import type { StudioMailboxService } from "./studioMailbox.ts";
+import type { StudioQuestionFeed } from "./studioQuestionFeed.ts";
 import type { StudioTitleGenerator } from "./studioTitleGeneration.ts";
 import type { StudioTurnSnapshots } from "./studioTurnSnapshots.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
@@ -33,6 +36,11 @@ export interface StudioSupervisorEventDeps {
   readonly turnSnapshots?: StudioTurnSnapshots;
   /** Promotes/registers newly cloned or scaffolded codebases when a run finishes. */
   readonly autoCodebases?: Pick<StudioAutoCodebases, "beginRunEnd">;
+  /** Hears of ended runs, so messages that wait for their threads can go on. */
+  readonly mailbox: Pick<StudioMailboxService, "runEnded">;
+  readonly questions: Pick<StudioQuestionFeed, "changed">;
+  /** Hears which runs an account's usage limit ended, and which show that it is over. */
+  readonly limitHolds?: Pick<StudioLimitHolds, "runEnded" | "agentAnswered">;
   /** Runs slow follow-up work in the background, in the service's scope. */
   readonly forkInBackground?: (effect: Effect.Effect<void>) => Effect.Effect<void>;
 }
@@ -75,7 +83,15 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
             );
             return;
           }
+          if (
+            event.detail?.kind === "text_delta" ||
+            (event.detail?.kind === "activity_appended" && event.detail.item.kind !== "note")
+          ) {
+            yield* deps.limitHolds?.agentAnswered(event.runId) ?? Effect.void;
+          }
           if (event.detail?.kind === "run_finished") {
+            deps.limitHolds?.runEnded(event.scope, event.detail);
+            yield* deps.mailbox.runEnded(event.scope, event.detail);
             dispatcher.clearPendingFallbackReceipt(event.runId);
             if (
               event.detail.run.status === "failed" &&
@@ -108,12 +124,25 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
             yield* dispatcher.pumpScheduler;
             yield* titleGenerator.onRunFinished(event.scope, event.chatId, event.detail.run);
           }
+          if (event.detail?.kind === "approval_updated") {
+            const { approvalId, status } = event.detail.approval;
+            if (status === "pending") {
+              scheduler.approvalAsked(event.runId, approvalId);
+              yield* dispatcher.pumpScheduler;
+            } else {
+              scheduler.approvalClosed(event.runId, approvalId);
+            }
+          }
           yield* projection.emitCommittedDetail(
             event.scope,
             event.chatId,
             event.runId,
             event.detail,
           );
+          // The person's message at work passes over what its thread had asked.
+          if (event.detail?.kind === "run_updated" && event.detail.run.status === "running") {
+            yield* deps.questions.changed(event.scope);
+          }
           return;
         }
         case "run_dropped": {
@@ -168,6 +197,8 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
         case "state_changed": {
           if (event.state.phase === "ready") {
             yield* capabilities.resyncAllToRunner;
+            // Pumping also wakes waiting mail, and lets held runs whose time came during sleep go.
+            yield* dispatcher.pumpScheduler;
           }
           if (
             drainedShutdown !== undefined &&

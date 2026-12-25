@@ -29,6 +29,8 @@ afterEach(() => {
 });
 
 const long = "x".repeat(10_000);
+const longOnes = (name: string, count: number) =>
+  Array.from({ length: count }, (_, i) => sticky(`${name}${i}`, 0, 0, { text: long }));
 const noticeOf = (board: TestBoard) => board.controller.snapshot().notice;
 const levelOf = (board: TestBoard) => board.controller.snapshot().fullness.level;
 
@@ -71,29 +73,35 @@ describe("the room on a board", () => {
 });
 
 /** Edits that note how much room each asks for, on a board with all of it. */
-const noted = (ydoc: Y.Doc) => {
+const noted = (ydoc: Y.Doc, measureText = measure) => {
   const asked: Array<number> = [];
   const note = (bytes: number) => {
     asked.push(bytes);
     return true;
   };
+  // Weighing is nearly all these tests do, so a board nobody changed since is not weighed again.
+  let weighed: number | undefined;
+  ydoc.on("update", () => {
+    weighed = undefined;
+  });
+  const weigh = () => (weighed ??= storedBytesOf(ydoc));
   const edits = new BoardEdits(new BoardModel(ydoc), {
     canEdit: () => true,
     hasRoom: note,
     hasRoomToChange: note,
     refuse: () => undefined,
-    measure,
+    measure: measureText,
   });
   return {
     edits,
     /** What `edit` asked for, and what it then took. */
     of: (edit: () => void) => {
       asked.length = 0;
-      const before = storedBytesOf(ydoc);
+      const before = weigh();
       edit();
       return {
         asked: asked.reduce((sum, each) => sum + each, 0),
-        took: storedBytesOf(ydoc) - before,
+        took: weigh() - before,
       };
     },
   };
@@ -173,21 +181,24 @@ describe("a change to what is there", () => {
   it("lets nearly all of five thousand stickies be dragged on a board four fifths full", () => {
     const all = Array.from({ length: 5_000 }, (_, i) => `s${i}`);
     const board = openBoard(
-      filledBoard(
-        boardCapacityBytes * 0.82,
-        all.map((id, i) => sticky(id, i, 0, { text: "Some words" })),
-      ),
+      boardWith([
+        ...all.map((id, i) => sticky(id, i, 0, { text: "Some words" })),
+        ...longOnes("fill", 46),
+      ]),
     );
+    expect(board.controller.snapshot().fullness.share).toBeGreaterThanOrEqual(0.8);
     const dragged = all.slice(0, 4_999);
     board.controller.edits.move(dragged, 13.3, 7.7, dragged);
     expect(noticeOf(board)).toBeNull();
-    expect(board.box("s4998")).toEqual([5_011.25, 7.75, 100, 100]);
-    expect(board.box("s4999")).toEqual([4_999, 0, 100, 100]);
+    const items = new Map(board.items().map((item) => [item.id, item]));
+    expect(items.get("s4998")).toMatchObject({ box: [5_011.25, 7.75, 100, 100] });
+    expect(items.get("s4999")).toMatchObject({ box: [4_999, 0, 100, 100] });
     expect(storedBytesOf(board.ydoc)).toBeLessThan(docMaxEncodedBytes);
   });
 
   it("is refused where the document would outgrow what the server takes, and a delete never is", () => {
-    const all = Array.from({ length: 5_000 }, (_, i) => `s${i}`);
+    // Enough for a move of all to outgrow the part kept free; the board is weighed at every move below.
+    const all = Array.from({ length: 1_500 }, (_, i) => `s${i}`);
     const board = openBoard(
       filledBoard(
         boardCapacityBytes,
@@ -205,7 +216,7 @@ describe("a change to what is there", () => {
     expect(board.box("s0")).toEqual([10, 0, 100, 100]);
     for (let time = 0; noticeOf(board) === null; time += 1) edits.move(all.slice(0, 100), 1, 1, []);
     board.writes();
-    edits.delete(all.slice(0, 2_500));
+    edits.delete(all.slice(0, 750));
     expect(board.writes()).toBe(1);
     expect(storedBytesOf(board.ydoc)).toBeLessThan(docMaxEncodedBytes);
   });
@@ -254,9 +265,6 @@ const theyAdd = (board: TestBoard, items: ReadonlyArray<NewWhiteboardItem>) => {
   sync();
   return { other, sync };
 };
-
-const longOnes = (name: string, count: number) =>
-  Array.from({ length: count }, (_, i) => sticky(`${name}${i}`, 0, 0, { text: long }));
 
 describe("undo and redo on a full board", () => {
   it("bring back nothing the board has no room for, and keep the step for later", () => {
@@ -405,7 +413,8 @@ describe("undo and redo on a full board", () => {
       const ydoc = boardWith(
         names.map((id, i) => sticky(id, i * 200, 0, { text: long.slice(0, 900) })),
       );
-      const { edits, of } = noted(ydoc);
+      // Narrow letters: a long text still grows its box, in lines few enough to lay out quickly.
+      const { edits, of } = noted(ydoc, (...text) => measure(...text) / 5);
       const { other, sync } = copyOf(ydoc);
       const change = (id: string): ReadonlyArray<() => void> => [
         () => edits.move([id], 1 + random(9), 3, []),

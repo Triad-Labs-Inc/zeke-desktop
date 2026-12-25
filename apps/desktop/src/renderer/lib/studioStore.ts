@@ -6,13 +6,23 @@ import type {
   StudioScope,
   StudioProvider,
 } from "@zeke/shared";
-import { capPermissionMode } from "@zeke/shared/studioState";
+import {
+  capPermissionMode,
+  findOptionValueForLegacyEffort,
+  sanitizeRunTargetExtraOptions,
+  studioPrimaryThinkingOptionIds,
+} from "@zeke/shared/studioState";
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import { hasGuidedInstall, hasGuidedSignIn } from "../../studio/providerSetup.ts";
-import type { StudioAnswer, StudioDeleteChatOptions, StudioZekeApi } from "../../studioIpc.ts";
+import type {
+  StudioAnswer,
+  StudioDeleteChatOptions,
+  StudioStopThreadResult,
+  StudioZekeApi,
+} from "../../studioIpc.ts";
 import { createStudioFileStoreActions } from "./studioFileActions.ts";
 import { createStudioCodebaseActions } from "./studioCodebaseActions.ts";
 import { createStudioOrganizeActions } from "./studioOrganizeActions.ts";
@@ -20,23 +30,33 @@ import { createStudioBoardAskActions } from "./studioBoardAskActions.ts";
 import {
   buildRunTarget,
   clampPermissionModeForProvider,
+  classifyModelChoiceOptions,
+  modelOptionsForChoice,
   modelsForProvider,
   readDefaultPermissionMode,
   readFullAccessAcknowledged,
   readOnboardingCompleted,
   readStickyEfforts,
+  type LastModelByProvider,
+  readLastModels,
+  readStickyModelOptions,
   readStudioFavorites,
   reconcileModelSelection,
+  resolveEffectiveModelOptions,
   resolveEffortForModel,
   studioModelKey,
+  updateStickyModelOption,
   writeDefaultPermissionMode,
   writeFullAccessAcknowledged,
   writeOnboardingCompleted,
   writeStickyEfforts,
+  writeLastModels,
+  writeStickyModelOptions,
   writeStudioFavorites,
 } from "./studioModels.ts";
 import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
-import { removeChatsFromState } from "./studioPatches.ts";
+import { removeChatsFromState, settleChatsInState } from "./studioPatches.ts";
+import { activeProjectIdOf } from "./studioProjects.ts";
 import { createStudioPreviewAndSearchActions } from "./studioPreviewAndSearchActions.ts";
 import { createStudioStoreSync } from "./studioStoreSync.ts";
 import { flushPendingDocSavesForScope } from "./studioWorkspaceSwitch.ts";
@@ -45,7 +65,6 @@ import {
   initialScopedFields,
   initialStudioStoreState,
   makeClientRequestId,
-  newChatDraftKey,
   newChatPermissionMode,
   sameStudioScope,
   type StudioStoreActions,
@@ -72,6 +91,11 @@ export {
  * opened from Studio presents through.
  */
 type StudioWindowApiProvider = () => (StudioZekeApi & SlidesPresenterZekeApi) | undefined;
+
+/** Stop came too late for the task it was aimed at. */
+const taskOverText = "That task had already ended. Nothing that came after it was stopped.";
+const talkChangedText =
+  "These threads changed just now, so nothing was decided. Check and press again.";
 
 const defaultApiProvider: StudioWindowApiProvider = () =>
   typeof window !== "undefined" ? window.zeke : undefined;
@@ -115,10 +139,15 @@ export const createStudioStore = (
           provider: state.selectedProvider,
           model: state.selectedModel,
           reasoningEffort: state.selectedReasoningEffort,
+          extra: sanitizeRunTargetExtraOptions(state.selectedModelOptions),
         },
         userPickedModel: state.userPickedModel,
         capabilities,
-        stickyEfforts: state.stickyEfforts,
+        // Keep restored chat history isolated from global model stickies even
+        // when live capabilities arrive after `selectChat`.
+        ...(state.selectionFromChatTarget
+          ? { stickyOptions: {} }
+          : { stickyEfforts: state.stickyEfforts, stickyOptions: state.stickyModelOptions }),
       });
       // Never touches `selectedPermissionMode` or `draftsByChat`; callers pass the
       // result through `withSupportedPermissionMode`, which can only narrow the mode.
@@ -126,33 +155,44 @@ export const createStudioStore = (
         selectedProvider: nextModel.provider,
         selectedModel: nextModel.model,
         selectedReasoningEffort: nextModel.reasoningEffort,
+        selectedModelOptions: nextModel.extra ?? {},
       };
     };
 
     const applyTargetFromChat = (target: RunTarget | null) => {
       const state = get();
       if (target === null) {
-        return { selectedPermissionMode: newChatPermissionMode(state) };
+        return {
+          selectedPermissionMode: newChatPermissionMode(state),
+          selectionFromChatTarget: false,
+        };
       }
+      const explicitExtra = sanitizeRunTargetExtraOptions(target.options.extra);
       const reconciled = reconcileModelSelection({
         current: {
           provider: target.provider,
           model: target.model,
           reasoningEffort: target.options.reasoningEffort,
+          extra: explicitExtra,
         },
         userPickedModel: true,
         capabilities: state.capabilities,
+        // Keep chat history isolated from another model/thread's sticky options
+        // while still resolving descriptor defaults when live capabilities exist.
+        stickyOptions: {},
       });
       return {
         selectedProvider: reconciled.provider,
         selectedModel: reconciled.model,
         selectedReasoningEffort: reconciled.reasoningEffort,
+        selectedModelOptions: reconciled.extra ?? {},
         selectedPermissionMode: clampPermissionModeForProvider(
           target.options.permissionMode,
           reconciled.provider,
           state.capabilities,
         ),
         userPickedModel: true,
+        selectionFromChatTarget: true,
       };
     };
 
@@ -266,7 +306,7 @@ export const createStudioStore = (
       let deleted = false;
       await runScopedAction({
         busy: true,
-        fallbackError: "Could not delete this conversation.",
+        fallbackError: "Could not delete this thread.",
         run: (api, scope) => api.deleteStudioChat(chatId, scope, options),
         onSuccess: () => {
           deleted = true;
@@ -302,6 +342,19 @@ export const createStudioStore = (
       listFileVersions: fileActions.listFileVersions,
     });
 
+    /** Records a model the person picked or sent to. Opening a chat to read it does not count. */
+    const rememberModel = (provider: StudioProvider, model: string): LastModelByProvider => {
+      const state = get();
+      const next: LastModelByProvider = {
+        ...state.lastModels,
+        [provider]: model,
+      };
+      if (state.scope !== null) {
+        writeLastModels(next, state.scope);
+      }
+      return next;
+    };
+
     const actions: StudioStoreActions = {
       setScope: (nextScope) => {
         const prev = get();
@@ -312,18 +365,38 @@ export const createStudioStore = (
         resetTransientTrackers();
         const favorites = nextScope !== null ? readStudioFavorites(nextScope) : [];
         const stickyEfforts = nextScope !== null ? readStickyEfforts(nextScope) : {};
+        const stickyModelOptions = nextScope !== null ? readStickyModelOptions(nextScope) : {};
+        const lastModels = nextScope !== null ? readLastModels(nextScope) : {};
         const defaultPermissionMode =
           nextScope !== null ? readDefaultPermissionMode(nextScope) : "supervised";
         const fullAccessAcknowledged =
           nextScope !== null ? readFullAccessAcknowledged(nextScope) : false;
         const onboardingCompleted = nextScope !== null ? readOnboardingCompleted(nextScope) : false;
         const scoped = initialScopedFields();
+        const initialChoice =
+          nextScope !== null
+            ? modelsForProvider(scoped.selectedProvider, prev.capabilities).find(
+                (entry) => entry.model === scoped.selectedModel,
+              )
+            : undefined;
+        const initialOptions =
+          nextScope !== null
+            ? resolveEffectiveModelOptions({
+                choice: initialChoice,
+                stickyOptions: stickyModelOptions,
+                stickyEfforts,
+              })
+            : { extra: undefined, reasoningEffort: scoped.selectedReasoningEffort };
         set({
           scope: nextScope,
           scopeGeneration: prev.scopeGeneration + 1,
           ...scoped,
+          selectedReasoningEffort: initialOptions.reasoningEffort,
+          selectedModelOptions: initialOptions.extra ?? {},
           favorites,
           stickyEfforts,
+          stickyModelOptions,
+          lastModels,
           defaultPermissionMode,
           fullAccessAcknowledged,
           onboardingCompleted,
@@ -386,6 +459,7 @@ export const createStudioStore = (
             activeView: "chats",
             selectedChatId: null,
             selectedPermissionMode: newChatPermissionMode(state),
+            selectionFromChatTarget: false,
             selectionEpoch: nextSelectionEpoch,
             pendingHandoff: null,
             loadingHandoffPreview: false,
@@ -430,6 +504,7 @@ export const createStudioStore = (
           newChatCodebaseId: target?.codebaseId ?? null,
           newChatExecutionMode: target?.executionMode ?? "project_only",
           selectedPermissionMode: newChatPermissionMode(prev),
+          selectionFromChatTarget: false,
           selectionEpoch: prev.selectionEpoch + 1,
           pendingHandoff: null,
           loadingHandoffPreview: false,
@@ -439,8 +514,8 @@ export const createStudioStore = (
       },
 
       setDraft: (chatId, text) => {
-        const key = draftKeyOf(chatId);
         const prevState = get();
+        const key = draftKeyOf(chatId, prevState.newChatProjectId);
         if (prevState.draftsByChat[key] === text) {
           return;
         }
@@ -471,15 +546,46 @@ export const createStudioStore = (
 
       setModelSelection: (provider, model) => {
         const state = get();
+        if (
+          state.userPickedModel &&
+          state.selectedProvider === provider &&
+          state.selectedModel === model
+        ) {
+          // Picking the current model again keeps its options, which in a
+          // reopened chat can differ from the sticky ones. It is still a pick, so
+          // a chat page or handoff preview in flight must not replace it.
+          handoffPreviewSeq += 1;
+          set({
+            lastModels: rememberModel(provider, model),
+            loadingHandoffPreview: false,
+            selectionEpoch: state.selectionEpoch + 1,
+          });
+          return;
+        }
         handoffPreviewSeq += 1;
         const key = studioModelKey(provider, model);
         const choice = modelsForProvider(provider, state.capabilities).find(
           (entry) => entry.model === model,
         );
-        const nextEffort = resolveEffortForModel(
-          choice,
-          state.stickyEfforts[key] ?? state.selectedReasoningEffort,
-        );
+        const savedExtra = sanitizeRunTargetExtraOptions(state.stickyModelOptions[key]);
+        const hasNativeOptions = choice?.options !== undefined && choice.options.length > 0;
+        const resolved =
+          choice !== undefined
+            ? resolveEffectiveModelOptions({
+                choice,
+                stickyOptions: state.stickyModelOptions,
+                stickyEfforts: state.stickyEfforts,
+              })
+            : {
+                extra: savedExtra,
+                reasoningEffort: state.stickyEfforts[key],
+              };
+        // Before live capabilities load, preserve saved native sticky options
+        // (e.g. `reasoning_effort: "xhigh"`, `service_tier: "fast"`) so late
+        // capability reconciliation never clobbers them with a synthetic default.
+        const nextModelOptions = hasNativeOptions
+          ? (resolved.extra ?? {})
+          : (savedExtra ?? resolved.extra ?? {});
         const activePage =
           state.selectedChatId !== null ? state.chatPages[state.selectedChatId] : undefined;
         const baselineRun =
@@ -512,9 +618,110 @@ export const createStudioStore = (
         set({
           selectedProvider: provider,
           selectedModel: model,
-          selectedReasoningEffort: nextEffort,
+          selectedReasoningEffort: resolved.reasoningEffort,
+          selectedModelOptions: nextModelOptions,
+          lastModels: rememberModel(provider, model),
           selectedPermissionMode: nextPermissionMode,
           userPickedModel: true,
+          selectionFromChatTarget: false,
+          loadingHandoffPreview: false,
+          selectionEpoch: state.selectionEpoch + 1,
+        });
+      },
+
+      setModelOption: (optionId, valueId) => {
+        const state = get();
+        const choice = modelsForProvider(state.selectedProvider, state.capabilities).find(
+          (entry) => entry.model === state.selectedModel,
+        );
+        if (choice === undefined) {
+          return;
+        }
+        const descriptors = modelOptionsForChoice(choice);
+        const descriptor = descriptors.find((entry) => entry.id === optionId);
+        if (descriptor === undefined) {
+          return;
+        }
+        const trimmed = valueId.trim();
+        const matchedValue =
+          descriptor.values.find((entry) => entry.id === trimmed)?.id ??
+          descriptor.values.find((entry) => entry.id.toLowerCase() === trimmed.toLowerCase())?.id;
+        if (matchedValue === undefined) {
+          return;
+        }
+        const isStaticFallbackThinkingEdit =
+          choice.driverKind === undefined && descriptor.id === "reasoningEffort";
+        const withoutStaleNativeThinking = (
+          entries: Readonly<Record<string, string>> | undefined,
+        ): Record<string, string> => {
+          const out: Record<string, string> = {};
+          if (entries === undefined) {
+            return out;
+          }
+          for (const [k, v] of Object.entries(entries)) {
+            if (
+              isStaticFallbackThinkingEdit &&
+              (studioPrimaryThinkingOptionIds as ReadonlyArray<string>).includes(k)
+            ) {
+              continue;
+            }
+            out[k] = v;
+          }
+          return out;
+        };
+        const modelKey = studioModelKey(state.selectedProvider, state.selectedModel);
+        const baseStickyModelOptions = isStaticFallbackThinkingEdit
+          ? {
+              ...state.stickyModelOptions,
+              [modelKey]: withoutStaleNativeThinking(state.stickyModelOptions[modelKey]),
+            }
+          : state.stickyModelOptions;
+        const nextStickyModelOptions = updateStickyModelOption(
+          baseStickyModelOptions,
+          state.selectedProvider,
+          state.selectedModel,
+          descriptor.id,
+          matchedValue,
+        );
+        const preservedBeforeEdit = withoutStaleNativeThinking(state.selectedModelOptions);
+        const resolved = resolveEffectiveModelOptions({
+          choice,
+          stickyOptions: nextStickyModelOptions,
+          stickyEfforts: state.stickyEfforts,
+          explicitExtra: {
+            ...preservedBeforeEdit,
+            [descriptor.id]: matchedValue,
+          },
+        });
+        // While using static fallback metadata (`driverKind === undefined`), keep
+        // untouched native fields (e.g. `service_tier: "fast"`) alongside the new
+        // edit so live capability discovery can validate them instead of resetting them.
+        const nextSelectedModelOptions =
+          choice.driverKind === undefined
+            ? (sanitizeRunTargetExtraOptions({
+                ...preservedBeforeEdit,
+                ...(resolved.extra ?? { [descriptor.id]: matchedValue }),
+              }) ?? {})
+            : (resolved.extra ?? {});
+        handoffPreviewSeq += 1;
+        if (state.scope !== null) {
+          writeStickyModelOptions(nextStickyModelOptions, state.scope);
+        }
+        const classified = classifyModelChoiceOptions(choice);
+        let nextStickyEfforts = state.stickyEfforts;
+        if (classified.thinking?.id === descriptor.id && resolved.reasoningEffort !== undefined) {
+          if (state.stickyEfforts[modelKey] !== resolved.reasoningEffort) {
+            nextStickyEfforts = { ...state.stickyEfforts, [modelKey]: resolved.reasoningEffort };
+            if (state.scope !== null) {
+              writeStickyEfforts(nextStickyEfforts, state.scope);
+            }
+          }
+        }
+        set({
+          selectedModelOptions: nextSelectedModelOptions,
+          selectedReasoningEffort: resolved.reasoningEffort,
+          stickyModelOptions: nextStickyModelOptions,
+          stickyEfforts: nextStickyEfforts,
           loadingHandoffPreview: false,
           selectionEpoch: state.selectionEpoch + 1,
         });
@@ -522,17 +729,27 @@ export const createStudioStore = (
 
       setReasoningEffort: (effort) => {
         const state = get();
-        const key = studioModelKey(state.selectedProvider, state.selectedModel);
         const choice = modelsForProvider(state.selectedProvider, state.capabilities).find(
           (entry) => entry.model === state.selectedModel,
         );
+        const classified = classifyModelChoiceOptions(choice);
+        if (classified.thinking !== null) {
+          const mapped = findOptionValueForLegacyEffort(classified.thinking, effort);
+          if (mapped !== undefined) {
+            actions.setModelOption(classified.thinking.id, mapped);
+            return;
+          }
+        }
+        const key = studioModelKey(state.selectedProvider, state.selectedModel);
         const resolved = resolveEffortForModel(choice, effort);
         if (resolved === undefined) {
           return;
         }
         handoffPreviewSeq += 1;
         const nextStickyEfforts = { ...state.stickyEfforts, [key]: resolved };
-        writeStickyEfforts(nextStickyEfforts, state.scope);
+        if (state.scope !== null) {
+          writeStickyEfforts(nextStickyEfforts, state.scope);
+        }
         set({
           selectedReasoningEffort: resolved,
           stickyEfforts: nextStickyEfforts,
@@ -597,26 +814,53 @@ export const createStudioStore = (
         const choice = modelsForProvider(target.provider, state.capabilities).find(
           (entry) => entry.model === target.model,
         );
-        const resolvedEffort = resolveEffortForModel(
+        const explicitExtra = sanitizeRunTargetExtraOptions(target.options.extra);
+        const resolved = resolveEffectiveModelOptions({
           choice,
-          target.options.reasoningEffort ?? state.stickyEfforts[key],
-        );
+          stickyOptions: state.stickyModelOptions,
+          stickyEfforts: state.stickyEfforts,
+          explicitExtra,
+          explicitReasoningEffort: target.options.reasoningEffort,
+        });
         let nextStickyEfforts = state.stickyEfforts;
-        if (resolvedEffort !== undefined && state.stickyEfforts[key] !== resolvedEffort) {
-          nextStickyEfforts = { ...state.stickyEfforts, [key]: resolvedEffort };
-          writeStickyEfforts(nextStickyEfforts, state.scope);
+        if (
+          resolved.reasoningEffort !== undefined &&
+          state.stickyEfforts[key] !== resolved.reasoningEffort
+        ) {
+          nextStickyEfforts = { ...state.stickyEfforts, [key]: resolved.reasoningEffort };
+          if (state.scope !== null) {
+            writeStickyEfforts(nextStickyEfforts, state.scope);
+          }
+        }
+        let nextStickyModelOptions = state.stickyModelOptions;
+        const effectiveExtra = choice !== undefined ? resolved.extra : explicitExtra;
+        if (choice !== undefined && effectiveExtra !== undefined) {
+          let updated = nextStickyModelOptions;
+          for (const [optId, valId] of Object.entries(effectiveExtra)) {
+            updated = updateStickyModelOption(updated, target.provider, target.model, optId, valId);
+          }
+          if (updated !== nextStickyModelOptions) {
+            nextStickyModelOptions = updated;
+            if (state.scope !== null) {
+              writeStickyModelOptions(nextStickyModelOptions, state.scope);
+            }
+          }
         }
         set({
           selectedProvider: target.provider,
           selectedModel: target.model,
-          selectedReasoningEffort: resolvedEffort,
+          selectedReasoningEffort: resolved.reasoningEffort,
+          selectedModelOptions: effectiveExtra ?? {},
           selectedPermissionMode: clampPermissionModeForProvider(
             target.options.permissionMode,
             target.provider,
             state.capabilities,
           ),
           stickyEfforts: nextStickyEfforts,
+          stickyModelOptions: nextStickyModelOptions,
+          lastModels: rememberModel(target.provider, target.model),
           userPickedModel: true,
+          selectionFromChatTarget: false,
           loadingHandoffPreview: false,
           selectionEpoch: state.selectionEpoch + 1,
         });
@@ -745,7 +989,7 @@ export const createStudioStore = (
         }
         const gen = state.scopeGeneration;
         const expectedScope = state.scope;
-        const sourceDraftKey = draftKeyOf(state.selectedChatId);
+        const sourceDraftKey = draftKeyOf(state.selectedChatId, state.newChatProjectId);
         const submittedDraft = state.draftsByChat[sourceDraftKey] ?? rawPrompt;
         const submittedAttachments = state.pendingAttachmentsByChat[sourceDraftKey] ?? [];
         const target =
@@ -755,13 +999,18 @@ export const createStudioStore = (
               provider: state.selectedProvider,
               model: state.selectedModel,
               reasoningEffort: state.selectedReasoningEffort,
+              extra: state.selectedModelOptions,
             },
             state.selectedPermissionMode,
             state.capabilities,
           );
 
-        const restoreSubmittedDraft = (targetKey: string) => {
+        const restoreSubmittedDraft = (chatId: string | null) => {
           set((prev) => {
+            const targetKey = draftKeyOf(
+              chatId,
+              activeProjectIdOf(state.newChatProjectId, prev.projects),
+            );
             const hasNewDraft = (prev.draftsByChat[targetKey] ?? "").length > 0;
             const hasNewAttachments = (prev.pendingAttachmentsByChat[targetKey] ?? []).length > 0;
             if (hasNewDraft && hasNewAttachments) {
@@ -786,9 +1035,11 @@ export const createStudioStore = (
         sendInFlight = true;
         // Optimistically clear ONLY the submitted draft and attachments right away so
         // anything added while `createStudioChat`/`startStudioRun` is pending is kept.
+        const lastModels = rememberModel(target.provider, target.model);
         set((prev) => ({
           sending: true,
           actionError: null,
+          lastModels,
           draftsByChat:
             prev.draftsByChat[sourceDraftKey] === ""
               ? prev.draftsByChat
@@ -829,7 +1080,7 @@ export const createStudioStore = (
               return false;
             }
             if (!created.ok) {
-              restoreSubmittedDraft(newChatDraftKey);
+              restoreSubmittedDraft(null);
               set({ sending: false, actionError: created.message });
               return false;
             }
@@ -837,12 +1088,17 @@ export const createStudioStore = (
             createdNew = true;
             const nextChatId = activeChatId;
             set((prev) => {
-              const typedWhileCreating = prev.draftsByChat[newChatDraftKey] ?? "";
-              const attachedWhileCreating = prev.pendingAttachmentsByChat[newChatDraftKey] ?? [];
+              const typedWhileCreating = prev.draftsByChat[sourceDraftKey] ?? "";
+              const attachedWhileCreating = prev.pendingAttachmentsByChat[sourceDraftKey] ?? [];
+              // Someone who went on to another thread or project meanwhile stays, and types, there.
+              const isStillOpen =
+                prev.selectedChatId === null && prev.newChatProjectId === state.newChatProjectId;
               return {
-                selectedChatId: nextChatId,
+                ...(isStillOpen ? { selectedChatId: nextChatId } : {}),
                 // Sent from a project's home, the new thread opens in its place.
-                ...(prev.activeView === "project" ? { activeView: "chats" as const } : {}),
+                ...(isStillOpen && prev.activeView === "project"
+                  ? { activeView: "chats" as const }
+                  : {}),
                 chats: prev.chats.some((entry) => entry.chat.chatId === nextChatId)
                   ? prev.chats
                   : [
@@ -856,14 +1112,14 @@ export const createStudioStore = (
                     ],
                 draftsByChat: {
                   ...prev.draftsByChat,
-                  [newChatDraftKey]: "",
+                  [sourceDraftKey]: "",
                   ...(typedWhileCreating.length > 0 ? { [nextChatId]: typedWhileCreating } : {}),
                 },
                 ...(attachedWhileCreating.length > 0
                   ? {
                       pendingAttachmentsByChat: {
                         ...prev.pendingAttachmentsByChat,
-                        [newChatDraftKey]: [],
+                        [sourceDraftKey]: [],
                         [nextChatId]: attachedWhileCreating,
                       },
                     }
@@ -900,7 +1156,7 @@ export const createStudioStore = (
           return true;
         } catch {
           if (get().scopeGeneration === gen) {
-            restoreSubmittedDraft(activeChatId ?? newChatDraftKey);
+            restoreSubmittedDraft(activeChatId);
             set({ sending: false, actionError: "Could not send message. Try again." });
           }
           return false;
@@ -952,6 +1208,7 @@ export const createStudioStore = (
             provider: state.selectedProvider,
             model: state.selectedModel,
             reasoningEffort: state.selectedReasoningEffort,
+            extra: state.selectedModelOptions,
           },
           state.selectedPermissionMode,
           state.capabilities,
@@ -1056,12 +1313,92 @@ export const createStudioStore = (
         });
       },
 
+      stopThread: async (chatId, seen, isForAll = false) => {
+        let result: StudioStopThreadResult | null = null;
+        await runScopedAction({
+          fallbackError: "Could not stop this thread.",
+          run: (api, scope) =>
+            api.stopStudioThread({
+              chatId,
+              ...(seen === undefined ? {} : { seen }),
+              ...(isForAll ? { isForAll } : {}),
+              expectedScope: scope,
+            }),
+          onSuccess: (stopped) => {
+            result = stopped;
+            if (seen !== undefined && !stopped.stopped) set({ actionError: taskOverText });
+          },
+        });
+        return result;
+      },
+
+      moveThread: async (chatId, parentChatId) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not move this thread.",
+          run: (api, scope) => api.moveStudioThread({ chatId, parentChatId, expectedScope: scope }),
+        });
+      },
+
       decideApproval: async (runId, approvalId, decision) => {
         await runScopedAction({
           fallbackError: "Could not record approval decision.",
           run: (api, scope) =>
             api.decideStudioApproval({ runId, approvalId, decision, expectedScope: scope }),
         });
+      },
+
+      tryHeldRunNow: async (runId) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not try this task now.",
+          run: (api, scope) => api.tryHeldStudioRunNow({ runId, expectedScope: scope }),
+        });
+      },
+
+      continueWithMail: async (chatId) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not go on with this thread.",
+          run: (api, scope) => api.continueStudioChatWithMail({ chatId, expectedScope: scope }),
+        });
+      },
+
+      decideTalk: async ({ kind, threads }, decision) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not save that. Try again.",
+          run: (api, scope) =>
+            api.decideStudioTalk({
+              kind,
+              chatIds: threads.map(({ chatId }) => chatId),
+              decision,
+              expectedScope: scope,
+            }),
+          onSuccess: ({ decided }) => {
+            if (!decided) set({ actionError: talkChangedText });
+          },
+        });
+      },
+
+      answerQuestion: async (questionId, reply) => {
+        const api = getApi();
+        const { scope, scopeGeneration } = get();
+        if (api === undefined || scope === null) {
+          return { kind: "left" };
+        }
+        const answer = await api
+          .answerStudioQuestion({ questionId, reply, expectedScope: scope })
+          .catch(() => ({
+            ok: false as const,
+            message: "Could not send your answer. Try again.",
+          }));
+        if (answer.ok) {
+          return { kind: "saved" };
+        }
+        return get().scopeGeneration === scopeGeneration
+          ? { kind: "failed", reason: answer.message }
+          : { kind: "left" };
       },
 
       recoverRun: async (chatId, runId, mode) => {
@@ -1082,9 +1419,9 @@ export const createStudioStore = (
       archiveChat: async (chatId) => {
         await runScopedAction({
           busy: true,
-          fallbackError: "Could not archive this conversation.",
+          fallbackError: "Could not settle this thread.",
           run: (api, scope) => api.archiveStudioChat(chatId, scope),
-          onSuccess: () => onChatRemoved(chatId),
+          onSuccess: () => set((prev) => settleChatsInState(prev, [chatId])),
         });
       },
 

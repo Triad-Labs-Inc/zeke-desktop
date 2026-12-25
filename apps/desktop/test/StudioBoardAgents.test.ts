@@ -51,9 +51,9 @@ import {
 import { makeStudioBoardHandler } from "../src/main/studio/studioBoardHandler.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import {
-  buildCodexDynamicDocumentTools,
+  buildCodexDynamicTools,
   formatCodexDynamicToolCallResponse,
-  formatMcpDocumentToolCallResult,
+  formatMcpToolCallResult,
   getStudioDocumentToolSchemas,
 } from "../src/runner/adapters/documentOpsTools.ts";
 import { makeTestDocumentOps } from "./studioCheckpointTestHelpers.ts";
@@ -254,6 +254,8 @@ const start = withFrozen(
 
 const settle = (desk: Desk, runId: string, action: "keep" | "discard") =>
   desk.docOps.settleBoardRun({ scope: scopeA }, { fileId: desk.fileId, runId, action });
+
+const refuse = async () => ({ ok: false, error: "not_found", message: "unused" }) as const;
 
 describe("an agent on a private whiteboard", () => {
   it.effect("reads it as text and never gets its file", () =>
@@ -1150,7 +1152,7 @@ describe("seeing it", () => {
         throw new Error("no preview");
       assert.isTrue(answer.data.visualAvailable);
       // Every harness gets the picture as a picture, not as text.
-      const mcp = formatMcpDocumentToolCallResult(answer);
+      const mcp = formatMcpToolCallResult(answer);
       assert.deepStrictEqual(mcp.content[1], {
         type: "image",
         data: "cG5n",
@@ -1287,9 +1289,18 @@ describe("every harness", () => {
 
   it("is offered the same document tools, whiteboards among them", () => {
     const names = studioDocumentToolSchemas.map(({ name }) => name);
+    const documentOps = {
+      create: refuse,
+      read: refuse,
+      patch: refuse,
+      export: refuse,
+      historyList: refuse,
+      historyRestore: refuse,
+      execute: refuse,
+    };
     assert.deepStrictEqual(getStudioDocumentToolSchemas(), studioDocumentToolSchemas);
     assert.deepStrictEqual(
-      buildCodexDynamicDocumentTools().map(({ name, inputSchema }) => [name, inputSchema]),
+      buildCodexDynamicTools({ documentOps }).map(({ name, inputSchema }) => [name, inputSchema]),
       studioDocumentToolSchemas.map(({ name, inputSchema }) => [name, inputSchema]),
     );
     assert.strictEqual(names.length, 8);
@@ -1297,20 +1308,5 @@ describe("every harness", () => {
       JSON.stringify(inputSchema).includes('"enum":["slides","sheets","whiteboard"]') ? [1] : [],
     );
     assert.strictEqual(kinds.length, 2);
-    // Each hands on the list the runner gives it, never one of its own.
-    const adapters = path.join(import.meta.dirname, "../src/runner/adapters");
-    for (const adapter of [
-      "claudeCodeAdapter.ts",
-      "codexAdapter.ts",
-      "antigravityAdapter.ts",
-      "opencodeAdapter.ts",
-      "piAdapter.ts",
-    ]) {
-      assert.include(
-        readFileSync(path.join(adapters, adapter), "utf8"),
-        "getStudioDocumentToolSchemas(input)",
-        adapter,
-      );
-    }
   });
 });

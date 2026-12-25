@@ -45,7 +45,7 @@ export function PdfToolbar({
 }) {
   const { file, place } = request;
   return (
-    <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b bg-card pr-4 pl-5">
+    <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-pane-border bg-background pr-4 pl-5">
       <div className="flex min-w-0 flex-1 basis-0 items-center gap-2.5">
         <span
           aria-hidden="true"

@@ -14,7 +14,13 @@ import {
   studioExpectedSchemaAt,
   studioMigrations,
 } from "../src/main/studio/store/studioMigrations.ts";
-import { createTempRootTracker, scopeA, withStudioStore } from "./studioStoreTestHelpers.ts";
+import {
+  createTempRootTracker,
+  moveToMainFolderForTests,
+  runStudioSqlForTests,
+  scopeA,
+  withStudioStore,
+} from "./studioStoreTestHelpers.ts";
 
 const makeTempRoot = createTempRootTracker();
 const legacyAt = "2026-01-01T00:00:00.000Z";
@@ -31,18 +37,7 @@ const attachGit = (
     isGitRepo: true,
     defaultBranch: "main",
     gitCommonDir: `${rootPath}/.git`,
-    defaultMode: "worktree",
   });
-
-const runRaw = (root: string, sql: string, ...params: ReadonlyArray<string>) => {
-  const raw = new DatabaseSync(studioDbPath(root, scopeA));
-  try {
-    raw.exec("PRAGMA foreign_keys = ON;");
-    raw.prepare(sql).run(...params);
-  } finally {
-    raw.close();
-  }
-};
 
 describe("StudioStore schema v4: project codebases", () => {
   it("checks a v3 database against v3's columns, without the codebase ones", () => {
@@ -137,7 +132,6 @@ describe("StudioStore schema v4: project codebases", () => {
             isGitRepo: true,
             defaultBranch: "main",
             gitCommonDir: "/work/zeke-desktop/.git",
-            defaultMode: "worktree",
             setupCommand: "  pnpm install --frozen-lockfile  ",
             setupApproved: true,
             at: "2026-02-01T00:00:00.000Z",
@@ -153,10 +147,10 @@ describe("StudioStore schema v4: project codebases", () => {
             isGitRepo: false,
             defaultBranch: "ignored",
             gitCommonDir: "ignored",
-            defaultMode: "folder",
             setupCommand: "never saved unapproved",
             at: "2026-02-02T00:00:00.000Z",
           });
+          assert.deepStrictEqual([repo.defaultMode, folder.defaultMode], ["worktree", "folder"]);
           assert.isNull(folder.defaultBranch);
           assert.isNull(folder.setupApprovedAt);
 
@@ -166,19 +160,6 @@ describe("StudioStore schema v4: project codebases", () => {
           assert.instanceOf(twice, StudioInvalidInputError);
           assert.strictEqual(twice.reason, "already_attached");
 
-          // A plain folder cannot start threads in a worktree, nor a Git repo in place as a folder.
-          const badMode = yield* studio
-            .attachCodebase(scopeA, {
-              projectId: project.projectId,
-              name: "docs",
-              rootPath: "/work/docs",
-              isGitRepo: false,
-              defaultBranch: null,
-              gitCommonDir: null,
-              defaultMode: "worktree",
-            })
-            .pipe(Effect.flip);
-          assert.instanceOf(badMode, StudioInvalidInputError);
           const relative = yield* studio
             .attachCodebase(scopeA, {
               projectId: project.projectId,
@@ -187,7 +168,6 @@ describe("StudioStore schema v4: project codebases", () => {
               isGitRepo: false,
               defaultBranch: null,
               gitCommonDir: null,
-              defaultMode: "folder",
             })
             .pipe(Effect.flip);
           assert.instanceOf(relative, StudioInvalidInputError);
@@ -202,10 +182,8 @@ describe("StudioStore schema v4: project codebases", () => {
           // Changing the command forgets its approval until it is approved again.
           const changed = yield* studio.updateCodebase(scopeA, {
             codebaseId: repo.codebaseId,
-            defaultMode: "main",
             setupCommand: "pnpm install",
           });
-          assert.strictEqual(changed.defaultMode, "main");
           assert.isNull(changed.setupApprovedAt);
           const approved = yield* studio.updateCodebase(scopeA, {
             codebaseId: repo.codebaseId,
@@ -248,12 +226,15 @@ describe("StudioStore schema v4: project codebases", () => {
           assert.strictEqual(byDefault.codebaseId, repo.codebaseId);
           assert.strictEqual(byDefault.executionMode, "worktree");
 
-          const inMain = yield* studio.createChat(scopeA, {
-            projectId: project.projectId,
-            codebaseId: repo.codebaseId,
-            executionMode: "main",
-          });
-          assert.strictEqual(inMain.executionMode, "main");
+          const newInMain = yield* studio
+            .createChat(scopeA, {
+              projectId: project.projectId,
+              codebaseId: repo.codebaseId,
+              executionMode: "main",
+            })
+            .pipe(Effect.flip);
+          assert.instanceOf(newInMain, StudioInvalidInputError);
+          assert.strictEqual(newInMain.reason, "worktree_required");
 
           const crossProject = yield* studio
             .createChat(scopeA, { projectId: project.projectId, codebaseId: elsewhere.codebaseId })
@@ -268,16 +249,16 @@ describe("StudioStore schema v4: project codebases", () => {
 
           const folderMode = yield* studio
             .setChatExecutionTarget(scopeA, {
-              chatId: inMain.chatId,
+              chatId: byDefault.chatId,
               codebaseId: repo.codebaseId,
               executionMode: "folder",
             })
             .pipe(Effect.flip);
           assert.instanceOf(folderMode, StudioInvalidInputError);
-          assert.strictEqual(folderMode.reason, "mode_not_allowed_for_codebase");
+          assert.strictEqual(folderMode.reason, "worktree_required");
 
           const projectOnly = yield* studio.setChatExecutionTarget(scopeA, {
-            chatId: inMain.chatId,
+            chatId: byDefault.chatId,
             codebaseId: null,
             executionMode: "project_only",
           });
@@ -286,9 +267,9 @@ describe("StudioStore schema v4: project codebases", () => {
 
           const missing = yield* studio
             .setChatExecutionTarget(scopeA, {
-              chatId: inMain.chatId,
+              chatId: byDefault.chatId,
               codebaseId: "no-such-codebase",
-              executionMode: "main",
+              executionMode: "worktree",
             })
             .pipe(Effect.flip);
           assert.instanceOf(missing, StudioNotFoundError);
@@ -298,50 +279,167 @@ describe("StudioStore schema v4: project codebases", () => {
     }),
   );
 
-  it.effect("clears a thread's codebase when it moves to another project", () =>
+  it.effect("leaves an older thread in its main folder, and starts new ones in a worktree", () =>
     Effect.gen(function* () {
       const root = makeTempRoot();
       yield* withStudioStore(root, (studio) =>
         Effect.gen(function* () {
           const project = yield* studio.createProject(scopeA, { name: "Payments" });
-          const other = yield* studio.createProject(scopeA, { name: "Hiring" });
           const repo = yield* attachGit(studio, project.projectId);
-          const chat = yield* studio.createChat(scopeA, {
+          const other = yield* attachGit(studio, project.projectId, "/work/other");
+          const older = yield* studio.createChat(scopeA, {
             projectId: project.projectId,
             codebaseId: repo.codebaseId,
           });
-          // A worktree PR 2 would record; moving must forget it too.
-          runRaw(
+          moveToMainFolderForTests(root, scopeA, older.chatId);
+          runStudioSqlForTests(
             root,
-            "UPDATE chats SET worktree_path = ?, worktree_branch = ? WHERE chat_id = ?",
-            "/work/.worktrees/feat-x",
-            "feat/x",
-            chat.chatId,
+            scopeA,
+            "UPDATE project_codebases SET default_mode = 'main' WHERE codebase_id = ?",
+            repo.codebaseId,
           );
+
           assert.strictEqual(
-            (yield* studio.getChat(scopeA, chat.chatId))?.worktreeBranch,
-            "feat/x",
+            (yield* studio.getCodebase(scopeA, repo.codebaseId))?.defaultMode,
+            "worktree",
           );
-
-          const moved = yield* studio.moveChatToProject(scopeA, chat.chatId, other.projectId);
-          assert.strictEqual(moved.chat.projectId, other.projectId);
-          assert.isNull(moved.chat.codebaseId);
-          assert.strictEqual(moved.chat.executionMode, "project_only");
-          assert.isNull(moved.chat.worktreePath);
-          assert.isNull(moved.chat.worktreeBranch);
-
-          // Moving out of every project clears it as well.
-          const back = yield* studio.createChat(scopeA, {
+          const saved = yield* studio.updateCodebase(scopeA, {
+            codebaseId: repo.codebaseId,
+            setupCommand: "pnpm install",
+          });
+          assert.strictEqual(saved.defaultMode, "worktree");
+          const started = yield* studio.createChat(scopeA, {
             projectId: project.projectId,
+            codebaseId: repo.codebaseId,
+          });
+          assert.strictEqual(started.executionMode, "worktree");
+
+          // Asked for where it already works, the older thread stays; no thread is moved to one.
+          const stays = yield* studio.setChatExecutionTarget(scopeA, {
+            chatId: older.chatId,
             codebaseId: repo.codebaseId,
             executionMode: "main",
           });
-          const out = yield* studio.moveChatToProject(scopeA, back.chatId, null);
-          assert.isNull(out.chat.codebaseId);
-          assert.strictEqual(out.chat.executionMode, "project_only");
+          assert.strictEqual(stays.executionMode, "main");
+          const elsewhere = yield* studio
+            .setChatExecutionTarget(scopeA, {
+              chatId: older.chatId,
+              codebaseId: other.codebaseId,
+              executionMode: "main",
+            })
+            .pipe(Effect.flip);
+          assert.instanceOf(elsewhere, StudioInvalidInputError);
+          assert.strictEqual(elsewhere.reason, "worktree_required");
+          assert.strictEqual(
+            (yield* studio.getChat(scopeA, older.chatId))?.codebaseId,
+            repo.codebaseId,
+          );
         }),
       );
     }),
+  );
+
+  it.effect("keeps a thread in the worktree it has, and lets one without gain a codebase", () =>
+    Effect.gen(function* () {
+      const root = makeTempRoot();
+      yield* withStudioStore(root, (studio) =>
+        Effect.gen(function* () {
+          const project = yield* studio.createProject(scopeA, { name: "Payments" });
+          const repo = yield* attachGit(studio, project.projectId);
+          const other = yield* attachGit(studio, project.projectId, "/work/other");
+          const chat = yield* studio.createChat(scopeA, { projectId: project.projectId });
+          const setTarget = (codebaseId: string | null) =>
+            studio.setChatExecutionTarget(scopeA, {
+              chatId: chat.chatId,
+              codebaseId,
+              executionMode: codebaseId === null ? "project_only" : "worktree",
+            });
+
+          // Before its first message made one, the thread may still change its mind.
+          yield* setTarget(other.codebaseId);
+          yield* setTarget(null);
+          yield* setTarget(repo.codebaseId);
+          yield* studio.setChatWorktree(scopeA, {
+            chatId: chat.chatId,
+            codebaseId: repo.codebaseId,
+            worktreePath: "/studio/worktrees/feat-x",
+            worktreeBranch: "feat/x",
+          });
+
+          for (const next of [other.codebaseId, null]) {
+            const refused = yield* setTarget(next).pipe(Effect.flip);
+            assert.instanceOf(refused, StudioInvalidInputError);
+            assert.strictEqual(refused.reason, "worktree_bound");
+          }
+          const same = yield* setTarget(repo.codebaseId);
+          assert.strictEqual(same.worktreePath, "/studio/worktrees/feat-x");
+          assert.strictEqual(same.worktreeBranch, "feat/x");
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "moves a thread to another project without its codebase, unless it has a worktree",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            const project = yield* studio.createProject(scopeA, { name: "Payments" });
+            const other = yield* studio.createProject(scopeA, { name: "Hiring" });
+            const repo = yield* attachGit(studio, project.projectId);
+            const chat = yield* studio.createChat(scopeA, {
+              projectId: project.projectId,
+              codebaseId: repo.codebaseId,
+            });
+            runStudioSqlForTests(
+              root,
+              scopeA,
+              "UPDATE chats SET worktree_path = ?, worktree_branch = ? WHERE chat_id = ?",
+              "/work/.worktrees/feat-x",
+              "feat/x",
+              chat.chatId,
+            );
+            assert.strictEqual(
+              (yield* studio.getChat(scopeA, chat.chatId))?.worktreeBranch,
+              "feat/x",
+            );
+
+            const bound = yield* studio
+              .moveChatToProject(scopeA, chat.chatId, other.projectId)
+              .pipe(Effect.flip);
+            assert.instanceOf(bound, StudioInvalidInputError);
+            assert.strictEqual(bound.reason, "worktree_bound");
+            assert.strictEqual(
+              (yield* studio.getChat(scopeA, chat.chatId))?.worktreePath,
+              "/work/.worktrees/feat-x",
+            );
+
+            const unstarted = yield* studio.createChat(scopeA, {
+              projectId: project.projectId,
+              codebaseId: repo.codebaseId,
+            });
+            const moved = yield* studio.moveChatToProject(
+              scopeA,
+              unstarted.chatId,
+              other.projectId,
+            );
+            assert.strictEqual(moved.chat.projectId, other.projectId);
+            assert.isNull(moved.chat.codebaseId);
+            assert.strictEqual(moved.chat.executionMode, "project_only");
+
+            // Moving out of every project clears it as well.
+            const back = yield* studio.createChat(scopeA, {
+              projectId: project.projectId,
+              codebaseId: repo.codebaseId,
+            });
+            const out = yield* studio.moveChatToProject(scopeA, back.chatId, null);
+            assert.isNull(out.chat.codebaseId);
+            assert.strictEqual(out.chat.executionMode, "project_only");
+          }),
+        );
+      }),
   );
 
   it.effect("detaching moves its threads to the project only; the row goes", () =>
@@ -354,7 +452,6 @@ describe("StudioStore schema v4: project codebases", () => {
           const chat = yield* studio.createChat(scopeA, {
             projectId: project.projectId,
             codebaseId: repo.codebaseId,
-            executionMode: "main",
           });
           const result = yield* studio.detachCodebase(scopeA, repo.codebaseId);
           assert.strictEqual(result.codebase.codebaseId, repo.codebaseId);
@@ -387,12 +484,12 @@ describe("StudioStore schema v4: project codebases", () => {
             const chat = yield* studio.createChat(scopeA, {
               projectId: kept.projectId,
               codebaseId: keptRepo.codebaseId,
-              executionMode: "main",
             });
 
             // ON DELETE SET NULL: a codebase row removed directly leaves its thread readable as project only.
-            runRaw(
+            runStudioSqlForTests(
               root,
+              scopeA,
               "DELETE FROM project_codebases WHERE codebase_id = ?",
               keptRepo.codebaseId,
             );
@@ -401,7 +498,12 @@ describe("StudioStore schema v4: project codebases", () => {
             assert.strictEqual(orphaned?.executionMode, "project_only");
 
             // ON DELETE SET NULL (v9): deleting a project preserves its codebases under Personal (`project_id = NULL`).
-            runRaw(root, "DELETE FROM projects WHERE project_id = ?", project.projectId);
+            runStudioSqlForTests(
+              root,
+              scopeA,
+              "DELETE FROM projects WHERE project_id = ?",
+              project.projectId,
+            );
             const preserved = yield* studio.getCodebase(scopeA, repo.codebaseId);
             assert.isDefined(preserved);
             assert.isNull(preserved?.projectId);
@@ -443,13 +545,12 @@ describe("StudioStore schema v4: project codebases", () => {
             const c1 = yield* studio.createChat(scopeA, {
               projectId: p1.projectId,
               codebaseId: r1.codebaseId,
-              executionMode: "main",
             });
             yield* bindActiveSession(c1.chatId, "sess-switch");
             yield* studio.setChatExecutionTarget(scopeA, {
               chatId: c1.chatId,
               codebaseId: r2.codebaseId,
-              executionMode: "main",
+              executionMode: "worktree",
             });
             const s1 = yield* studio.listProviderSessionsForChat(scopeA, c1.chatId);
             assert.strictEqual(s1[0]?.status, "retired");
@@ -464,7 +565,6 @@ describe("StudioStore schema v4: project codebases", () => {
             const c2 = yield* studio.createChat(scopeA, {
               projectId: p1.projectId,
               codebaseId: r1.codebaseId,
-              executionMode: "main",
             });
             yield* bindActiveSession(c2.chatId, "sess-move");
             yield* studio.moveChatToProject(scopeA, c2.chatId, p2.projectId);
@@ -487,7 +587,7 @@ describe("StudioStore schema v4: project codebases", () => {
 
             // Updating a codebase in an archived project is refused.
             const updArchived = yield* studio
-              .updateCodebase(scopeA, { codebaseId: r1.codebaseId, defaultMode: "main" })
+              .updateCodebase(scopeA, { codebaseId: r1.codebaseId, setupCommand: null })
               .pipe(Effect.flip);
             assert.instanceOf(updArchived, StudioNotFoundError);
           }),

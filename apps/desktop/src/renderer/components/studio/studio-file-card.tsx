@@ -1,6 +1,6 @@
 import type { StudioLibraryFile, StudioLibraryFileVersion, StudioProject } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
-import { isNativeStudioDocumentPath, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
+import { nativeStudioDocumentKindOf, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { studioSnippetCloseSentinel, studioSnippetOpenSentinel } from "@zeke/shared/studioState";
 import {
   AlertTriangleIcon,
@@ -11,11 +11,13 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 import type { StudioCopiedFrom } from "../../../studioPrivateCopyIpc.ts";
+import type { DownloadFormat } from "../../../downloadFormats.ts";
 import { relativeTime } from "../../lib/relativeTime.ts";
 import { activeProjectIdOf } from "../../lib/studioProjects.ts";
 import type { StudioRenameAmbiguityNotice } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
+import { DownloadItems } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
 import {
@@ -103,8 +105,8 @@ export const copiedWhen = (iso: string, now: Date = new Date()): string => {
  * title (a Studio document's, never its `.slides.json` name), project, the
  * chat that made it, when it changed and its size. No revision numbers or
  * version history: earlier states are silent checkpoints an agent can bring
- * back. New chat and the ··· menu (open, show, save, move, delete) show on
- * hover or focus. 1px borders only, no coloured stripes.
+ * back. New chat and the ··· menu (open, show and save, or for Zeke's own
+ * files download; move, delete) show on hover or focus. 1px borders only, no coloured stripes.
  */
 export function StudioFileCard({
   file,
@@ -122,6 +124,7 @@ export function StudioFileCard({
   onOpenExternal,
   onReveal,
   onSaveCopy,
+  onDownload,
   onStartNewChatWithFile,
   onOpenSourceChat,
   onLoadVersions,
@@ -146,6 +149,7 @@ export function StudioFileCard({
   readonly onOpenExternal: (fileId: string, versionNumber?: number) => Promise<unknown>;
   readonly onReveal: (fileId: string, versionNumber?: number) => Promise<unknown>;
   readonly onSaveCopy: (fileId: string, versionNumber?: number) => Promise<unknown>;
+  readonly onDownload: (fileId: string, format: DownloadFormat) => Promise<unknown>;
   readonly onStartNewChatWithFile: (fileId: string) => Promise<unknown>;
   readonly onOpenSourceChat: (chatId: string, fileId: string) => void;
   /** The file's saved copy, read only when a rename needs it put back. */
@@ -159,7 +163,8 @@ export function StudioFileCard({
   const kind = studioFileDisplayKind(file);
   const updatedLabel = studioUpdatedLabel(file.updatedAt);
   // A Studio document's size is its stored data's, which says nothing to the person.
-  const showsSize = !isNativeStudioDocumentPath(file.relativePath);
+  const zekeKind = nativeStudioDocumentKindOf(file.relativePath);
+  const showsSize = zekeKind === null;
   const projectId = activeProjectIdOf(file.projectId, projects);
   const project =
     projectId === null ? undefined : projects.find((entry) => entry.projectId === projectId);
@@ -181,7 +186,7 @@ export function StudioFileCard({
       aria-label={`File: ${title}`}
       data-studio-file-row=""
       className={cn(
-        "group/file flex flex-col gap-2 rounded-lg border bg-card px-3 py-2 text-detail transition-colors hover:bg-accent/30",
+        "group/file flex flex-col gap-2 rounded-lg border bg-card px-3 py-2 text-detail transition-colors hover:bg-accent/30 dark:hover:bg-accent",
         selected || checked ? "border-ring ring-1 ring-ring" : "border-border",
       )}
     >
@@ -235,11 +240,11 @@ export function StudioFileCard({
                 </span>
                 <button
                   type="button"
-                  aria-label="Open source chat"
+                  aria-label="Open its thread"
                   title={
                     file.sourceChatTitle !== null
                       ? `Open ${file.sourceChatTitle}`
-                      : "Open source chat"
+                      : "Open its thread"
                   }
                   onClick={() => {
                     if (file.sourceChatId !== null) {
@@ -249,7 +254,7 @@ export function StudioFileCard({
                   className="inline-flex min-w-0 items-center gap-1 rounded-sm hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
-                  <span className="truncate">{file.sourceChatTitle ?? "Source chat"}</span>
+                  <span className="truncate">{file.sourceChatTitle ?? "Its thread"}</span>
                 </button>
               </>
             ) : hasDeletedSourceChat ? (
@@ -257,7 +262,7 @@ export function StudioFileCard({
                 <span aria-hidden="true" className="shrink-0">
                   ·
                 </span>
-                <span className="truncate">Source conversation deleted</span>
+                <span className="truncate">Its thread was deleted</span>
               </>
             ) : null}
           </p>
@@ -277,13 +282,13 @@ export function StudioFileCard({
             variant="outline"
             size="sm"
             disabled={busy}
-            aria-label={`New chat with ${title}`}
+            aria-label={`New thread with ${title}`}
             onClick={() => {
               void onStartNewChatWithFile(file.fileId);
             }}
           >
             <MessageSquarePlusIcon aria-hidden="true" />
-            New chat
+            New thread
           </Button>
           <RowMenu
             label={`Actions for ${title}`}
@@ -293,30 +298,43 @@ export function StudioFileCard({
           >
             {(then) => (
               <>
-                <DropdownMenuItem
-                  disabled={busy}
-                  onSelect={() => {
-                    void onOpenExternal(file.fileId);
-                  }}
-                >
-                  Open in app
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={busy}
-                  onSelect={() => {
-                    void onReveal(file.fileId);
-                  }}
-                >
-                  Show in Finder
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  disabled={busy}
-                  onSelect={() => {
-                    void onSaveCopy(file.fileId);
-                  }}
-                >
-                  Save a copy
-                </DropdownMenuItem>
+                {zekeKind === null ? (
+                  <>
+                    <DropdownMenuItem
+                      disabled={busy}
+                      onSelect={() => {
+                        void onOpenExternal(file.fileId);
+                      }}
+                    >
+                      Open in app
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={busy}
+                      onSelect={() => {
+                        void onReveal(file.fileId);
+                      }}
+                    >
+                      Show in Finder
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={busy}
+                      onSelect={() => {
+                        void onSaveCopy(file.fileId);
+                      }}
+                    >
+                      Save a copy
+                    </DropdownMenuItem>
+                  </>
+                ) : (
+                  <>
+                    <DownloadItems
+                      kind={zekeKind}
+                      disabled={busy}
+                      onDownload={(format) => void onDownload(file.fileId, format)}
+                    />
+                    {onMoveToProject === undefined ? null : <DropdownMenuSeparator />}
+                  </>
+                )}
                 {onMoveToProject !== undefined ? (
                   <DropdownMenuSub>
                     <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
@@ -382,7 +400,7 @@ export function StudioFileCard({
               <p className="text-muted-foreground">
                 {renameAmbiguity.message}
                 {renameAmbiguity.candidateNames.length > 1
-                  ? ` Found: ${renameAmbiguity.candidateNames.join(", ")}.`
+                  ? ` Found: ${renameAmbiguity.candidateNames.map((name) => studioDisplayTitle(name)).join(", ")}.`
                   : ""}
               </p>
             </div>

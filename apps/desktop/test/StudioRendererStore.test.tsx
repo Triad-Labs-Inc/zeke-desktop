@@ -6,7 +6,10 @@ import type {
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { describe, expect, it, vi } from "vitest";
+import { applyScopePatches, withPatchedPageChats } from "../src/renderer/lib/studioPatches.ts";
+import { initialStudioStoreState } from "../src/renderer/lib/studioStoreTypes.ts";
 import { createStudioStore, draftKeyOf } from "../src/renderer/lib/studioStore.ts";
 import {
   type StudioAnswer,
@@ -46,6 +49,7 @@ const makeChat = (
   chatId,
   title,
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only" as const,
@@ -555,7 +559,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(snapshotCalls).toBe(3);
   });
 
-  it("resets selectedPermissionMode to supervised when deleting or archiving active chat even if chat_deleted arrives before IPC reply", async () => {
+  it("resets selectedPermissionMode to supervised when deleting the open chat even if chat_deleted arrives before IPC reply, and keeps one that is archived", async () => {
     const chat1 = makeChat("chat-1", "Full access chat", {
       lastTarget: {
         providerInstanceId: "claude-code:default",
@@ -640,10 +644,11 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().selectedPermissionMode).toBe("full_access");
     store.getState().actions.setDraft("chat-2", "Archive draft");
     await store.getState().actions.archiveChat("chat-2");
-    expect(store.getState().selectedChatId).toBeNull();
-    expect(store.getState().selectedPermissionMode).toBe("supervised");
-    expect(store.getState().draftsByChat["chat-2"]).toBeUndefined();
-    expect(store.getState().chatPages["chat-2"]).toBeUndefined();
+    // A settled one stays open to read, with what was typed, but leaves the list.
+    expect(store.getState().selectedChatId).toBe("chat-2");
+    expect(store.getState().draftsByChat["chat-2"]).toBe("Archive draft");
+    expect(store.getState().chatPages["chat-2"]?.chat.status).toBe("archived");
+    expect(store.getState().chats).toEqual([]);
   });
 
   it("automatically discovers installed provider capabilities when snapshot returns empty capabilities", async () => {
@@ -706,7 +711,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     pendingResolvers.shift()?.({ ok: false, error: "storage_error", message: "Disk busy" });
     expect(await failedSend).toBe(false);
     expect(store.getState().draftsByChat["chat-created"]).toBe("Draft that fails");
-    expect(store.getState().draftsByChat[draftKeyOf(null)] ?? "").toBe("");
+    expect(store.getState().draftsByChat[draftKeyOf(null, null)] ?? "").toBe("");
 
     // 2. Typing new text while startStudioRun is pending must NOT be wiped when send succeeds.
     const okSend = store.getState().actions.sendPrompt("Draft that fails");
@@ -1189,6 +1194,94 @@ const scopeEvent = (baseRevision: number, patches: StudioChangedEvent["patches"]
   patches,
 });
 
+const chatInside = (id: string, minute: number, parentChatId: string | null) =>
+  makeChat(id, id, {
+    parentChatId,
+    rootChatId: parentChatId,
+    updatedAt: `2026-01-01T00:0${minute}:00.000Z`,
+  });
+
+describe("Studio store: one event about many threads", () => {
+  it("takes the deleted thread out, puts the rest in order, and updates their open pages", () => {
+    const before = [
+      chatInside("main", 9, null),
+      chatInside("b", 5, "main"),
+      chatInside("a", 5, "main"),
+    ];
+    const kept = makeSummary(chatInside("kept", 3, null));
+    const current = {
+      ...initialStudioStoreState(),
+      chats: [...before.map((entry) => makeSummary(entry)), kept],
+    };
+    const patches = [
+      { kind: "chat_deleted" as const, chatId: "main" },
+      ...[chatInside("a", 5, null), chatInside("b", 5, null), chatInside("c", 7, null)].map(
+        (moved) => ({
+          kind: "chat_upserted" as const,
+          summary: makeSummary(moved),
+        }),
+      ),
+    ];
+    const { next, deletedChatIds } = applyScopePatches(current, patches);
+    expect(next.chats.map((summary) => summary.chat.chatId)).toEqual(["c", "a", "b", "kept"]);
+    expect(next.chats.at(-1)).toBe(kept);
+    expect(deletedChatIds).toEqual(["main"]);
+    expect(applyScopePatches(current, []).next.chats).toBe(current.chats);
+
+    const pages = {
+      a: makeChatPage(chatInside("a", 5, "main"), 1),
+      kept: makeChatPage(kept.chat, 1),
+    };
+    const patched = withPatchedPageChats(pages, patches);
+    expect(patched["a"]?.chat.parentChatId).toBeNull();
+    expect(patched["kept"]).toBe(pages.kept);
+    expect(withPatchedPageChats({ kept: pages.kept }, patches)).toEqual({ kept: pages.kept });
+  });
+
+  it("updates the pages it holds from the whole list too, when the event was missed", async () => {
+    const inside = chatInside("inside", 5, "main");
+    const snapshots = [
+      { scopeRevision: 2, chats: [chatInside("main", 9, null), inside] },
+      { scopeRevision: 8, chats: [chatInside("inside", 5, null)] },
+    ];
+    const page = makeChatPage(inside, 3, {
+      messages: [makeMessage("m-1", "inside", "user", "Hi")],
+    });
+    const fake = fakeStudioApi({
+      studioHandlers: {
+        getStudioSnapshot: () => {
+          const { scopeRevision, chats } = snapshots.shift()!;
+          return Promise.resolve({
+            ...emptyStudioSnapshot(scopeA),
+            scopeRevision,
+            chats: chats.map((chat) => makeSummary(chat)),
+          });
+        },
+        getStudioChatPage: () => Promise.resolve({ ok: true, data: page }),
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    store.getState().actions.setVisible(true);
+    await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(2));
+    await store.getState().actions.selectChat("inside");
+    expect(store.getState().chatPages["inside"]?.chat.parentChatId).toBe("main");
+
+    store.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 7,
+      nextRevision: 8,
+      patches: [{ kind: "chat_deleted", chatId: "main" }],
+    });
+    await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(8));
+    const updated = store.getState().chatPages["inside"];
+    expect(updated?.chat.parentChatId).toBeNull();
+    expect(updated?.messages).toBe(page.messages);
+  });
+});
+
 describe("Studio store: projects, Settled count, and settings", () => {
   it("applies projects, the Settled count, and settings from the snapshot and scope patches", async () => {
     const fake = fakeStudioApi({
@@ -1265,6 +1358,42 @@ describe("Studio store: projects, Settled count, and settings", () => {
     expect(store.getState().newChatProjectId).toBeNull();
     store.getState().actions.startNewChat("p-a");
     expect(store.getState().newChatProjectId).toBe("p-a");
+  });
+
+  it("leaves the person where they went while a new thread was being made", async () => {
+    const created = Promise.withResolvers<StudioAnswer<StudioChat>>();
+    const fake = fakeStudioApi({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        projects: [project("p-a", "Alpha"), project("p-m", "Mid")],
+      },
+      studioHandlers: {
+        createStudioChat: () => created.promise,
+        getStudioChatPage: async () => ({
+          ok: true,
+          data: makeChatPage(makeChat("chat-a", "For Alpha"), 1),
+        }),
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    const { actions } = store.getState();
+    actions.setScope(scopeA);
+    await vi.waitFor(() => expect(store.getState().snapshotLoaded).toBe(true));
+
+    actions.startNewChat("p-a");
+    actions.setDraft(null, "For Alpha");
+    const sent = actions.sendPrompt("For Alpha");
+    actions.startNewChat("p-m");
+    actions.setDraft(null, "For Mid");
+    created.resolve({ ok: true, data: makeChat("chat-a", "For Alpha") });
+    expect(await sent).toBe(true);
+    expect(store.getState().selectedChatId).toBeNull();
+    expect(store.getState().newChatProjectId).toBe("p-m");
+    expect(store.getState().draftsByChat[draftKeyOf(null, "p-m")]).toBe("For Mid");
+    expect(fake.studioCalls.find((c) => c.name === "startStudioRun")?.args[0]).toMatchObject({
+      chatId: "chat-a",
+      prompt: "For Alpha",
+    });
   });
 
   it("keeps a renamed or reopened thread in the sidebar and the open page", async () => {

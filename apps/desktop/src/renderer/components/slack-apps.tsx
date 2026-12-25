@@ -89,7 +89,7 @@ export function SlackApps({
       ) : null}
       <SlackCard as="div" data-slack-apps-list="" className="gap-0 overflow-hidden p-0">
         <Table ref={tableRef} className={slackCardTableClass}>
-          <TableHeader className="bg-sidebar/60">
+          <TableHeader className="bg-card-fill/60 dark:bg-card-fill">
             <TableRow>
               <TableHead scope="col">App in Slack</TableHead>
             </TableRow>

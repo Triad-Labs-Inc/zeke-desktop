@@ -10,6 +10,11 @@ import {
   StudioPrivateCopyIpcChannel,
   type StudioPrivateCopyZekeApi,
 } from "../studioPrivateCopyIpc.ts";
+import {
+  StudioMachineLoadIpcChannel,
+  type StudioMachineLoadZekeApi,
+  type StudioMachineWarning,
+} from "../studioMachineLoadIpc.ts";
 
 const maxDroppedFilesPerImport = 32;
 
@@ -57,9 +62,18 @@ export const createStudioPreloadApi = (
   previewStudioHandoff: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.previewStudioHandoff, request),
   startStudioRun: (request) => ipcRenderer.invoke(StudioIpcChannel.startStudioRun, request),
+  tryHeldStudioRunNow: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.tryHeldStudioRunNow, request),
   cancelStudioRun: (request) => ipcRenderer.invoke(StudioIpcChannel.cancelStudioRun, request),
+  stopStudioThread: (request) => ipcRenderer.invoke(StudioIpcChannel.stopStudioThread, request),
+  moveStudioThread: (request) => ipcRenderer.invoke(StudioIpcChannel.moveStudioThread, request),
   decideStudioApproval: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.decideStudioApproval, request),
+  answerStudioQuestion: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.answerStudioQuestion, request),
+  decideStudioTalk: (request) => ipcRenderer.invoke(StudioIpcChannel.decideStudioTalk, request),
+  continueStudioChatWithMail: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.continueStudioChatWithMail, request),
   recoverStudioRun: (request) => ipcRenderer.invoke(StudioIpcChannel.recoverStudioRun, request),
   getStudioCapabilities: (refresh) =>
     ipcRenderer.invoke(
@@ -148,17 +162,27 @@ export const createStudioPreloadApi = (
       projectId,
       ...(expectedScope !== undefined ? { expectedScope } : {}),
     }),
+  findStudioChat: (chatId, expectedScope) =>
+    ipcRenderer.invoke(StudioIpcChannel.findStudioChat, {
+      chatId,
+      ...(expectedScope !== undefined ? { expectedScope } : {}),
+    }),
   renameStudioChat: (request) => ipcRenderer.invoke(StudioIpcChannel.renameStudioChat, request),
   reopenStudioChat: (chatId, expectedScope) =>
     ipcRenderer.invoke(StudioIpcChannel.reopenStudioChat, {
       chatId,
       ...(expectedScope !== undefined ? { expectedScope } : {}),
     }),
-  listArchivedStudioChats: (expectedScope) =>
-    ipcRenderer.invoke(
-      StudioIpcChannel.listArchivedStudioChats,
-      expectedScope !== undefined ? { expectedScope } : {},
-    ),
+  listArchivedStudioChats: (expectedScope, view) =>
+    ipcRenderer.invoke(StudioIpcChannel.listArchivedStudioChats, {
+      ...view,
+      ...(expectedScope !== undefined ? { expectedScope } : {}),
+    }),
+  countArchivedStudioChats: (projectId, expectedScope) =>
+    ipcRenderer.invoke(StudioIpcChannel.countArchivedStudioChats, {
+      projectId,
+      ...(expectedScope !== undefined ? { expectedScope } : {}),
+    }),
   moveStudioChatToProject: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.moveStudioChatToProject, request),
   moveStudioFileToProject: (request) =>
@@ -187,6 +211,14 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.pickStudioCodebaseStorageFolder, request ?? {}),
   getStudioCodebaseStorageUsage: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.getStudioCodebaseStorageUsage, request ?? {}),
+  getNewStudioRepositoryOptions: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.getNewStudioRepositoryOptions, request ?? {}),
+  pickNewStudioRepositoryPlace: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.pickNewStudioRepositoryPlace, request ?? {}),
+  createStudioRepository: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.createStudioRepository, request),
+  findStudioPrivateFiles: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.findStudioPrivateFiles, request),
   setStudioChatExecutionTarget: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.setStudioChatExecutionTarget, request),
   inspectStudioChatWorktree: (request) =>
@@ -257,4 +289,24 @@ export const createStudioPrivateCopyPreloadApi = (
     ipcRenderer.invoke(StudioPrivateCopyIpcChannel.getStudioCopiedFrom, request),
   listStudioCopiedFrom: (request) =>
     ipcRenderer.invoke(StudioPrivateCopyIpcChannel.listStudioCopiedFrom, request),
+});
+
+/** The window's calls about this computer's memory and disk (`studioMachineLoadIpc.ts`). */
+export const createStudioMachineLoadPreloadApi = (
+  ipcRenderer: StudioPreloadIpc,
+): StudioMachineLoadZekeApi => ({
+  getStudioMachineWarning: () =>
+    ipcRenderer.invoke(StudioMachineLoadIpcChannel.getStudioMachineWarning),
+  dismissStudioMachineWarning: (appearance) =>
+    ipcRenderer.invoke(StudioMachineLoadIpcChannel.dismissStudioMachineWarning, { appearance }),
+  getStudioMachineUse: (request) =>
+    ipcRenderer.invoke(StudioMachineLoadIpcChannel.getStudioMachineUse, request),
+  onStudioMachineWarningChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, warning: StudioMachineWarning | null) =>
+      listener(warning);
+    ipcRenderer.on(StudioMachineLoadIpcChannel.studioMachineWarningChanged, handler);
+    return () => {
+      ipcRenderer.off(StudioMachineLoadIpcChannel.studioMachineWarningChanged, handler);
+    };
+  },
 });

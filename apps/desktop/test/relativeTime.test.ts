@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { relativeTime, shortRelativeTime } from "../src/renderer/lib/relativeTime.ts";
+import {
+  compactRelativeTime,
+  relativeTime,
+  shortRelativeTime,
+} from "../src/renderer/lib/relativeTime.ts";
 
 // Days are this computer's days; fix the zone so "yesterday" holds.
 vi.stubEnv("TZ", "UTC");
@@ -51,5 +55,17 @@ describe("shortRelativeTime", () => {
     expect(shortRelativeTime(days(6), now)).toBe("Thu");
     expect(shortRelativeTime(days(7), now)).toBe("Nov 18");
     expect(shortRelativeTime(days(330), now)).toBe("Dec 30, 2025");
+  });
+});
+
+describe("compactRelativeTime", () => {
+  it("counts whole minutes, hours and days, then gives the date", () => {
+    expect(compactRelativeTime(now + 5_000, now)).toBe("now");
+    expect(compactRelativeTime(now - 59_999, now)).toBe("now");
+    expect(compactRelativeTime(minutes(2), now)).toBe("2m");
+    expect(compactRelativeTime(hours(23), now)).toBe("23h");
+    expect(compactRelativeTime(hours(24), now)).toBe("1d");
+    expect(compactRelativeTime(days(7) + 1, now)).toBe("6d");
+    expect(compactRelativeTime(days(7), now)).toBe("Nov 18");
   });
 });

@@ -5,7 +5,7 @@ import type {
   SpawnedProcess,
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { StudioApprovalKind, StudioPermissionMode } from "@zeke/shared";
+import { type StudioApprovalKind, type StudioPermissionMode, zekeAskUserTool } from "@zeke/shared";
 import {
   clampPermissionModeToSupported,
   studioProviderPermissionModes,
@@ -29,11 +29,16 @@ import {
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
+import { gitFoldersOf } from "../../studio/gitFolders.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
-import { clampStudioTitle, requestMediatedApproval } from "./adapterUtils.ts";
-import { isStudioDocumentMcpToolName, studioDocumentMcpServerName } from "./documentOpsTools.ts";
+import { clampStudioTitle, gitFolderQuestion, requestMediatedApproval } from "./adapterUtils.ts";
+import {
+  isStudioMcpToolOf,
+  isStudioToolOf,
+  studioDocumentMcpServerName,
+} from "./documentOpsTools.ts";
 import {
   claudeFileCreateOrWriteTools,
   claudeFileEditTools,
@@ -332,6 +337,48 @@ export const buildClaudeSandboxSettings = (
 };
 
 /**
+ * What holds a run that may only read to it, on top of the runner denying every approval.
+ * Its tools read, but for Bash, where Claude Code runs commands it knows only read (such
+ * as `git diff`) without asking: the sandbox may write nowhere in the folder, and there
+ * is no leaving it. Of its own accord it lets a linked worktree write in the Git folder of
+ * the main checkout, so that is denied by name too. With no settings read from the folder or the person (`settingSources`,
+ * `strictMcpConfig`), no hook, rule or MCP server of theirs loads. Checked against Claude
+ * Code 2.1.358 (`readOnlyAgents.ts`).
+ */
+export const readOnlyClaudeOptions = (
+  input: Pick<AdapterRunInput, "workDir" | "protectedRoots" | "readOnlyRoots">,
+): { readonly tools: Array<string>; readonly sandbox: SandboxSettings } => {
+  const workDir = path.resolve(input.workDir);
+  const canonicalWorkDir = canonicalizePathWithMissingTail(workDir) ?? workDir;
+  const usual = buildClaudeSandboxSettings("supervised", input.workDir, input.protectedRoots, {
+    readOnlyRoots: input.readOnlyRoots ?? [],
+  });
+  return {
+    tools: ["Read", "Glob", "Grep", "Bash"],
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+      filesystem: {
+        denyWrite: [
+          ...new Set([
+            workDir,
+            canonicalWorkDir,
+            ...gitFoldersOf(canonicalWorkDir),
+            ...(usual?.filesystem?.denyWrite ?? []),
+          ]),
+        ],
+      },
+    },
+  };
+};
+
+/** Whether SDK input holds more than its own set-up requests: the prompt is what it sends besides them. */
+const isBeyondSetup = (input: string): boolean =>
+  input.split("\n").some((line) => line.trim().length > 0 && !line.includes('"type":"control_re'));
+
+/**
  * Synchronous `SpawnedProcess` proxy bridging the SDK's `spawnClaudeCodeProcess`
  * callback to `ProcessHost.spawnTracked` (preserving `ChildRegisteredAck` gating,
  * detached PGID tracking, stderr draining, fast-exit stdout preservation, and
@@ -500,6 +547,14 @@ export const createTrackedSdkProcessProxy = (
       if (child.stdin !== null) {
         child.stdin.on("error", () => undefined);
         if (!killed && !exited) {
+          // What the SDK wrote so far waited for the process, so this is when the prompt leaves.
+          const watchForPrompt = (chunk: Buffer | string) => {
+            if (isBeyondSetup(String(chunk))) {
+              stdinProxy.off("data", watchForPrompt);
+              input.emitter.emitPromptHandedOver();
+            }
+          };
+          stdinProxy.on("data", watchForPrompt);
           stdinProxy.pipe(child.stdin);
         }
       }
@@ -542,14 +597,11 @@ const requestInteractiveClaudeApproval = async (
   signal: AbortSignal,
   runsUnsandboxed = false,
   commandTextOverride?: string,
+  question?: { readonly title: string; readonly plainSummary: string },
 ): Promise<PermissionResult> => {
-  const summary = summarizeToolRequest(
-    toolName,
-    toolInput,
-    targetPath,
-    runsUnsandboxed,
-    commandTextOverride,
-  );
+  const summary =
+    question ??
+    summarizeToolRequest(toolName, toolInput, targetPath, runsUnsandboxed, commandTextOverride);
   const mediated = await requestMediatedApproval({
     input,
     signal,
@@ -586,19 +638,25 @@ export const evaluateClaudeToolPermission = async (
     return { behavior: "deny", message: "Task was stopped.", interrupt: true };
   }
 
-  // Studio's in-process MCP document tools (`strictMcpConfig: true`, `settingSources: []`)
-  // execute strictly in Main's scoped, versioned `studioDocumentOps` service.
+  // Studio's in-process MCP tools (`strictMcpConfig: true`, `settingSources: []`) execute
+  // strictly in Main: `studioDocumentOps` or the Zeke tool registry, each with its own rules.
   // Require affirmative SDK provenance (`mcpServer.source === "sdk"` and exact
   // server name); if an older CLI omits `mcpServer`, fail closed and route
   // through ordinary permission approval.
-  const isVerifiedStudioDocMcp =
-    input.documentOps !== undefined &&
-    isStudioDocumentMcpToolName(toolName) &&
+  const isVerifiedStudioMcp =
+    isStudioMcpToolOf(input, toolName) &&
     mcpServer !== undefined &&
     mcpServer.source === "sdk" &&
     mcpServer.name === studioDocumentMcpServerName;
-  if (isVerifiedStudioDocMcp) {
+  if (isVerifiedStudioMcp) {
     return { behavior: "allow", updatedInput: toolInput };
+  }
+  if (toolName === "AskUserQuestion" && isStudioToolOf(input, zekeAskUserTool.name)) {
+    // Studio can only allow or refuse this one, never give its answers.
+    return {
+      behavior: "deny",
+      message: `Nobody can answer this here. Ask with ${zekeAskUserTool.name} instead.`,
+    };
   }
 
   // Claude Code has no Studio-safe `auto`: anything it cannot enforce narrows
@@ -617,6 +675,7 @@ export const evaluateClaudeToolPermission = async (
     const evaluated: Array<{
       readonly key: string;
       readonly decision: "allow" | "prompt";
+      readonly isInGitFolder: boolean;
       readonly canonicalTarget: string;
     }> = [];
     for (const field of pathFields.all) {
@@ -638,6 +697,8 @@ export const evaluateClaudeToolPermission = async (
       evaluated.push({
         key: field.key,
         decision: policy.decision,
+        isInGitFolder:
+          policy.decision === "prompt" && policy.reason === "git_folder_requires_approval",
         canonicalTarget: policy.canonicalTarget,
       });
     }
@@ -674,6 +735,11 @@ export const evaluateClaudeToolPermission = async (
       canonicalInput,
       primaryEval.canonicalTarget,
       signal,
+      false,
+      undefined,
+      primaryEval.isInGitFolder
+        ? gitFolderQuestion("Claude", primaryEval.canonicalTarget)
+        : undefined,
     );
   }
 

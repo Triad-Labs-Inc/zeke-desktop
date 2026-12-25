@@ -38,7 +38,7 @@ import { checkoutLeaseKey, type StudioCheckoutLeases } from "./studioWorktrees.t
 const notFound = {
   ok: false as const,
   error: "not_found" as const,
-  message: "Studio conversation was not found.",
+  message: "This thread was not found.",
 };
 
 const noCheckout = {
@@ -104,6 +104,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
           git: checkout.git,
           folder: checkout.folder,
           baseBranch: checkout.codebase.defaultBranch,
+          privateCopies: checkout.privateCopies,
           now,
         }),
       );
@@ -114,7 +115,14 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
     filePath: string,
   ): Effect.Effect<StudioAnswer<StudioChatFileDiff>> =>
     withCheckout(ctx, (checkout) =>
-      answer(readStudioFileDiff({ git: checkout.git, folder: checkout.folder, filePath })),
+      answer(
+        readStudioFileDiff({
+          git: checkout.git,
+          folder: checkout.folder,
+          filePath,
+          privateCopies: checkout.privateCopies,
+        }),
+      ),
     );
 
   const prStatus = (
@@ -148,6 +156,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
           gh,
           folder: checkout.folder,
           baseBranch: checkout.codebase.defaultBranch,
+          privateCopies: checkout.privateCopies,
         }),
       );
     });
@@ -184,6 +193,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
         git: checkout.git,
         folder: checkout.folder,
         message: request.message,
+        privateCopies: checkout.privateCopies,
         ...(request.stageAll !== undefined ? { stageAll: request.stageAll } : {}),
       }),
     );
@@ -207,6 +217,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
               git: checkout.git,
               folder: checkout.folder,
               baseBranch: checkout.codebase.defaultBranch,
+              privateCopies: checkout.privateCopies,
             });
           }),
         );
@@ -217,6 +228,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
         git: checkout.git,
         folder: checkout.folder,
         baseBranch: checkout.codebase.defaultBranch,
+        privateCopies: checkout.privateCopies,
       }),
     );
 
@@ -236,6 +248,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
             baseBranch: request.baseBranch ?? null,
             title: request.title,
             body: request.body,
+            privateCopies: checkout.privateCopies,
             ...(request.draft !== undefined ? { draft: request.draft } : {}),
             push: pushUnderLease(ctx!),
           }),
@@ -263,6 +276,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
             expectedHeadSha: request.expectedHeadSha,
             method: request.method ?? "squash",
             confirmed: request.confirmed,
+            privateCopies: checkout.privateCopies,
           }),
         );
       }),

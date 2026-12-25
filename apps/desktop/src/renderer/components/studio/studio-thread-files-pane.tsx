@@ -6,13 +6,7 @@ import type {
 } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { isNativeStudioDocumentPath, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
-import {
-  FileTextIcon,
-  FolderIcon,
-  GitBranchIcon,
-  MessageSquarePlusIcon,
-  XIcon,
-} from "lucide-react";
+import { FilesIcon, FolderIcon, GitBranchIcon, MessageSquarePlusIcon, XIcon } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import type { StudioChatPage } from "../../../studioIpc.ts";
 import { activeProjectIdOf } from "../../lib/studioProjects.ts";
@@ -48,7 +42,7 @@ const codebaseLocationLabel = (
       return project.name;
     }
   }
-  return codebase.projectId === null ? "Personal" : "Codebases";
+  return codebase.projectId === null ? "Personal" : "Repos";
 };
 
 /**
@@ -232,7 +226,7 @@ const collectThreadFiles = ({
 };
 
 /**
- * Quiet `Files · N` toggle in a thread's header (boards 02, 03, R5). Counts
+ * Quiet `Files N` toggle in a thread's header (boards 02, 03, R5). Counts
  * real thread files only (never codebases) and stays hidden when a thread has
  * none. Subscribes only to narrow file slices so streaming text never triggers
  * file collection or re-renders.
@@ -283,13 +277,13 @@ export const StudioThreadFilesButton = memo(function StudioThreadFilesButton() {
       aria-pressed={open}
       aria-label={`Thread files (${fileCount})`}
       onClick={() => (open ? actions.closeFilesDrawer() : actions.openFilesDrawer(chatId))}
-      className={cn(
-        "rounded-full border border-border",
-        open ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-      )}
+      className={cn(open && "bg-accent")}
     >
-      <FileTextIcon aria-hidden="true" className="size-3.5" />
-      <span>Files · {fileCount}</span>
+      <FilesIcon aria-hidden="true" className="text-muted-foreground" />
+      <span className="hidden @[560px]/page-header:inline">Files</span>
+      <span className="font-normal text-muted-foreground tabular-nums @max-[9rem]/page-header:hidden">
+        {fileCount}
+      </span>
     </Button>
   );
 });
@@ -316,7 +310,7 @@ function ThreadFileList({
         return (
           <li
             key={file.fileId}
-            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40"
+            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40 dark:hover:bg-accent"
           >
             <button
               type="button"
@@ -341,13 +335,13 @@ function ThreadFileList({
               variant="ghost"
               size="sm"
               disabled={busyAction}
-              aria-label={`Start new chat with ${title}`}
-              title="Start new chat with file"
+              aria-label={`Start a new thread with ${title}`}
+              title="Start a new thread with this file"
               onClick={() => onStartNewChatWithFile(file.fileId)}
               className="shrink-0 gap-1 text-muted-foreground opacity-0 transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 hover:text-foreground focus-visible:opacity-100"
             >
               <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
-              <span>New chat</span>
+              <span>New thread</span>
             </Button>
           </li>
         );
@@ -370,7 +364,7 @@ function ThreadCodebaseList({
   readonly onStartCodingThread: (codebase: StudioProjectCodebase) => void;
 }) {
   return (
-    <ul aria-label="Thread codebases" className="flex flex-col gap-1.5">
+    <ul aria-label="Thread repos" className="flex flex-col gap-1.5">
       {codebases.map((codebase) => {
         const Icon = codebase.isGitRepo ? GitBranchIcon : FolderIcon;
         const location = codebaseLocationLabel(codebase, projects);
@@ -382,7 +376,7 @@ function ThreadCodebaseList({
           <li
             key={codebase.codebaseId}
             data-studio-thread-codebase={codebase.codebaseId}
-            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40"
+            className="group/item flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-2 transition-colors hover:bg-accent/40 dark:hover:bg-accent"
           >
             <button
               type="button"
@@ -494,7 +488,7 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
 
   return (
     <StudioSidePane label="Thread files" defaultWidthPx={360} onClose={actions.closeFilesDrawer}>
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3.5 py-2.5">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3.5 py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="truncate text-sm font-semibold text-foreground">Thread files</h2>
           {total > 0 ? (
@@ -547,9 +541,9 @@ function StudioThreadFilesPaneBody({ chatId }: { readonly chatId: string }) {
         ) : null}
 
         {threadCodebases.length > 0 ? (
-          <section aria-label="Codebases used" className="flex flex-col gap-2">
+          <section aria-label="Repos used" className="flex flex-col gap-2">
             <h3 className="text-xs font-medium text-muted-foreground">
-              Codebases used · {threadCodebases.length}
+              Repos used · {threadCodebases.length}
             </h3>
             <ThreadCodebaseList
               codebases={threadCodebases}

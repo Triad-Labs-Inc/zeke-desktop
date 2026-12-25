@@ -1,4 +1,4 @@
-import type { RunnerModelInfo, RunnerProviderCapability } from "@zeke/shared";
+import type { RunnerModelInfo, RunnerProviderCapability, RunProviderLimit } from "@zeke/shared";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
@@ -13,6 +13,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
   buildProviderChildEnv,
   clampStudioTitle,
@@ -35,8 +36,9 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { getStudioDocumentToolSchemas } from "./documentOpsTools.ts";
+import { hasStudioTools, listStudioTools } from "./documentOpsTools.ts";
 import { createProbeTracker, type ProbeTracker } from "./modelDiscovery.ts";
+import { limitFromText } from "./providerLimit.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import {
   type MaterializedPiExtension,
@@ -60,7 +62,7 @@ import {
   type PiRpcTransport,
   probePiInventory,
   resolvePiModelSlug,
-  resolvePiThinkingLevel,
+  resolvePiTurnThinkingLevel,
 } from "./piProtocol.ts";
 import {
   startStudioDocumentMcpHttpServer,
@@ -83,6 +85,30 @@ import {
  * - Sends best-effort `clear_queue` + `abort` over RPC on cancellation before
  *   OS process-group teardown through `ProcessHost`.
  */
+
+/**
+ * A Pi run without its own setup (`AdapterRunInput.withoutOwnSetup`), beside Zeke's gate.
+ * Checked against Pi 1.0.4 and 1.11.0 (`readOnlyAgents.ts`); an older one doesn't know
+ * `--no-mcp`. An extension runs as it loads, and one can put a tool of its own in the place
+ * of `read`, which the gate lets through by that name. Pi starts the servers in `mcp.json` by
+ * itself, and installs the packages in its settings that are missing unless it is `--offline`.
+ * Its providers, models and sign-ins are in other files, which stay.
+ */
+const piArgsWithoutOwnSetup: ReadonlyArray<string> = [
+  "--no-approve",
+  "--no-extensions",
+  "--no-mcp",
+  "--no-skills",
+  "--no-prompt-templates",
+  "--offline",
+];
+
+/** What keeps a Pi run that may only read to it. */
+const readOnlyPiArgs = (input: AdapterRunInput): ReadonlyArray<string> => [
+  ...piArgsWithoutOwnSetup,
+  "--tools",
+  ["read", "grep", "find", "ls", ...listStudioTools(input).map(({ name }) => name)].join(","),
+];
 
 export const piDescriptor: HarnessAdapterDescriptor = {
   provider: "pi",
@@ -488,6 +514,9 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
+      if (refuseUnheldRun(input, capability)) {
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
       if (
         canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
         credentialLock.generationOf({ provider: "pi", configDir: capability.configDir }) !==
@@ -551,6 +580,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
         readonly status: "completed" | "cancelled" | "failed";
         readonly errorCode?: string;
         readonly errorMessage?: string;
+        readonly limit?: RunProviderLimit | null;
       }) => {
         if (terminalEmitted) {
           return;
@@ -664,12 +694,8 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
           }
 
           materializedExt = await materializeZekePiExtension();
-          if (input.documentOps !== undefined) {
-            docMcpServer = await startStudioDocumentMcpHttpServer(
-              input.documentOps,
-              getStudioDocumentToolSchemas(input),
-              cancelController.signal,
-            );
+          if (hasStudioTools(input)) {
+            docMcpServer = await startStudioDocumentMcpHttpServer(input, cancelController.signal);
           }
 
           const extraEnv: Record<string, string | undefined> = {
@@ -689,6 +715,11 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
               ...(sessionFile !== null ? ["--session", sessionFile] : []),
               "--extension",
               materializedExt!.extensionPath,
+              ...(input.readOnly === true
+                ? readOnlyPiArgs(input)
+                : input.withoutOwnSetup === true
+                  ? piArgsWithoutOwnSetup
+                  : []),
             ];
             const spawnPromise = spawnPi({
               runId: input.runId,
@@ -888,8 +919,16 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
           }
 
           const requestedEffort = input.target.options.reasoningEffort;
-          if (requestedEffort !== undefined && !cancelController.signal.aborted) {
-            const level = resolvePiThinkingLevel(requestedEffort, selectedModelRecord);
+          const requestedExtra = input.target.options.extra;
+          if (
+            (requestedEffort !== undefined || requestedExtra?.thinking_level !== undefined) &&
+            !cancelController.signal.aborted
+          ) {
+            const level = resolvePiTurnThinkingLevel({
+              requestedExtra,
+              requestedEffort,
+              model: selectedModelRecord,
+            });
             if (level !== null) {
               try {
                 const racedThinking = await raceWithAbort(
@@ -917,6 +956,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
           const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
           acceptingTurnEvents = true;
           try {
+            input.emitter.emitPromptHandedOver();
             const racedPromptAck = await raceWithAbort(
               rpc.request({ type: "prompt", message: effectivePrompt }, rpcTimeoutMillis),
               cancelController.signal,
@@ -974,6 +1014,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
                 status: "failed",
                 errorCode: "pi_provider_error",
                 errorMessage: eventState.turnErrorMessage,
+                limit: limitFromText(eventState.turnErrorMessage),
               });
               return;
             }

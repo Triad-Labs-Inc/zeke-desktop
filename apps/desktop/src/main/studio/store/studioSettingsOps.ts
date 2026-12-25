@@ -11,6 +11,7 @@ import { StudioInvalidInputError } from "./studioStoreErrors.ts";
 import {
   assertGuard,
   isStudioCodebaseStorageSetting,
+  isStudioMaxRunningThreads,
   isStudioTitleModelSetting,
 } from "./studioValidation.ts";
 
@@ -24,6 +25,8 @@ const titleModelKey = "title_model";
 const codebaseStorageKey = "codebase_storage";
 const autoManageClonedReposKey = "auto_manage_cloned_repos";
 const autoManageCreatedProjectsKey = "auto_manage_created_projects";
+const copyPrivateFilesKey = "copy_private_files";
+const maxRunningThreadsKey = "max_running_threads";
 
 const isValidStorageSetting = (value: unknown): value is StudioCodebaseStorageSetting =>
   isStudioCodebaseStorageSetting(value) &&
@@ -83,6 +86,19 @@ export const makeSettingsOps = (args: {
     }
   };
 
+  const readMaxRunningThreads = (): number => {
+    const raw = selectSettingStmt.get(maxRunningThreadsKey)?.value_json;
+    if (typeof raw !== "string") {
+      return defaultStudioSettings.maxRunningThreads;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return isStudioMaxRunningThreads(parsed) ? parsed : defaultStudioSettings.maxRunningThreads;
+    } catch {
+      return defaultStudioSettings.maxRunningThreads;
+    }
+  };
+
   const readAll = (): ResolvedStudioSettingsValue => ({
     titleModel: readTitleModel(),
     codebaseStorage: readCodebaseStorage(),
@@ -94,6 +110,11 @@ export const makeSettingsOps = (args: {
       autoManageCreatedProjectsKey,
       defaultStudioSettings.autoManageCreatedProjects,
     ),
+    copyPrivateFiles: readBooleanSetting(
+      copyPrivateFilesKey,
+      defaultStudioSettings.copyPrivateFiles,
+    ),
+    maxRunningThreads: readMaxRunningThreads(),
   });
 
   return {
@@ -139,6 +160,22 @@ export const makeSettingsOps = (args: {
             reason: "expected_boolean",
           });
         }
+        if (patch.copyPrivateFiles !== undefined && typeof patch.copyPrivateFiles !== "boolean") {
+          throw new StudioInvalidInputError({
+            entity: "settings",
+            field: "copyPrivateFiles",
+            reason: "expected_boolean",
+          });
+        }
+        if (patch.maxRunningThreads !== undefined) {
+          assertGuard(
+            "settings",
+            "maxRunningThreads",
+            "invalid_max_running_threads",
+            isStudioMaxRunningThreads,
+            patch.maxRunningThreads,
+          );
+        }
         return inStudioTransaction(db, () => {
           const at = nowIso();
           if (patch.titleModel !== undefined) {
@@ -158,6 +195,16 @@ export const makeSettingsOps = (args: {
             upsertSettingStmt.run(
               autoManageCreatedProjectsKey,
               JSON.stringify(patch.autoManageCreatedProjects),
+              at,
+            );
+          }
+          if (patch.copyPrivateFiles !== undefined) {
+            upsertSettingStmt.run(copyPrivateFilesKey, JSON.stringify(patch.copyPrivateFiles), at);
+          }
+          if (patch.maxRunningThreads !== undefined) {
+            upsertSettingStmt.run(
+              maxRunningThreadsKey,
+              JSON.stringify(patch.maxRunningThreads),
               at,
             );
           }

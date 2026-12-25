@@ -24,6 +24,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
+import { studioCardClass } from "./studio-card.tsx";
 
 const permissionLabelFor = (mode: StudioPermissionMode): string =>
   studioPermissionChoices.find((choice) => choice.value === mode)?.label ?? mode;
@@ -71,7 +72,7 @@ function HandoffDialogBody({
         <AlertDialogTitle>Switch to {toProviderLabel}?</AlertDialogTitle>
         <AlertDialogDescription>
           Switching from {fromLabel} to {toLabel} starts a separate provider session and sends
-          bounded context from this conversation.
+          bounded context from this thread.
         </AlertDialogDescription>
       </AlertDialogHeader>
 
@@ -246,16 +247,16 @@ export function StudioHandoffReceiptCard({
   return (
     <div
       data-studio-handoff-receipt={receipt.kind}
-      className="flex min-w-0 flex-col rounded-lg border border-border bg-muted/25 px-3 py-1.5 text-xs text-muted-foreground"
+      className={cn(studioCardClass, "flex flex-col px-4 py-2 text-detail text-muted-foreground")}
     >
       <Collapsible open={open} onOpenChange={setOpen}>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <ArrowRightLeftIcon aria-hidden="true" className="size-3 shrink-0" />
-          <span className="min-w-0 font-medium text-foreground/85">{titlePrefix}</span>
+          <ArrowRightLeftIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="min-w-0 font-medium text-foreground">{titlePrefix}</span>
           <span className="min-w-0 truncate">
             {countLabel} · Access: {effectiveLabel}
           </span>
-          <CollapsibleTrigger className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-xs px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <CollapsibleTrigger className="ml-auto inline-flex min-h-6 shrink-0 items-center gap-1 rounded-xs px-1.5 text-detail text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
             <ChevronRightIcon
               aria-hidden="true"
               className={cn("size-3 transition-transform", open && "rotate-90")}

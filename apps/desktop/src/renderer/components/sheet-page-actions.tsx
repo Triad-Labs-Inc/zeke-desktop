@@ -6,17 +6,12 @@ import { useNarrowEditor } from "../lib/useNarrowWindow.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { DownloadItems } from "./download-menu.tsx";
 import { CommentsButton, type CommentsButtonState } from "./comments-button.tsx";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
 import { DocLifecycleItems, RowMenu } from "./docs-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
-import {
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuShortcut,
-} from "./ui/dropdown-menu.tsx";
+import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx";
 
 /**
  * The right of a workbook's header, after its save word and faces (D23,
@@ -34,7 +29,7 @@ import {
  *   for who may edit; a viewer or commenter gets "Take a private copy"
  *   there instead, and no Share (D24). Outside a Space the sheet is its
  *   owner's alone: "Move to a Space", and no sharing anywhere (A7).
- * - The ⋯: Export (XLSX, CSV) for everyone who can open it; Take a private
+ * - The ⋯: Download (Excel, CSV) for everyone who can open it; Take a private
  *   copy to Studio, once it is open and readable (`onPrivateCopy`); then,
  *   as the person may (`docMenuOf`), Move to another Space (or to a
  *   Space), Make private, and Delete sheet.
@@ -178,17 +173,7 @@ export function SheetMenuItems({
           <DropdownMenuSeparator />
         </>
       ) : null}
-      <DropdownMenuGroup>
-        <DropdownMenuLabel>Export</DropdownMenuLabel>
-        <DropdownMenuItem aria-label="Export a copy to XLSX" onSelect={() => onExport("xlsx")}>
-          XLSX
-          <DropdownMenuShortcut>.xlsx</DropdownMenuShortcut>
-        </DropdownMenuItem>
-        <DropdownMenuItem aria-label="Export a copy to CSV" onSelect={() => onExport("csv")}>
-          CSV
-          <DropdownMenuShortcut>.csv</DropdownMenuShortcut>
-        </DropdownMenuItem>
-      </DropdownMenuGroup>
+      <DownloadItems kind="sheets" onDownload={onExport} />
       <DropdownMenuSeparator />
       <DropdownMenuItem
         disabled={onPrivateCopy === null}

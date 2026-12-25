@@ -1,4 +1,4 @@
-import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
+import { nativeStudioDocumentKindOf, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import { lazy, memo, Suspense, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
@@ -8,10 +8,11 @@ import type {
   FilePreviewLoadedState,
   FilePreviewSource,
 } from "../file-preview/file-preview-types.ts";
-import { studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
+import { isStudioMarkdownFile, studioNameWithoutExtension } from "../../../studioPublishKinds.ts";
 import { StudioCopiedFromNote } from "./studio-copied-from-note.tsx";
 import { StudioDocEditor } from "./studio-doc-editor.tsx";
 import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
+import { StudioMarkdownDoc } from "./studio-markdown-doc.tsx";
 import { StudioPublishBar } from "./studio-publish-bar.tsx";
 import { StudioSheetsViewer } from "./studio-sheets-viewer.tsx";
 import { StudioSlidesDocument } from "./studio-slides-document.tsx";
@@ -138,21 +139,40 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
     );
   }, [source]);
 
+  const zekeKind =
+    source === null ? null : nativeStudioDocumentKindOf(source.subtitlePath ?? source.displayName);
+  // An open sheet's toolbar downloads the sheet that is on screen.
+  const hasOwnDownload =
+    previewState.status === "ready" &&
+    previewState.payload.fileId === previewTarget?.fileId &&
+    previewState.payload.kind === "sheets";
   const previewActions = useMemo<FilePreviewActions | null>(() => {
     if (previewTarget === null) {
       return null;
     }
     const { fileId, versionNumber } = previewTarget;
     return {
-      onOpenExternal: async () => {
-        await actions.openLibraryFile(fileId, versionNumber ?? undefined);
-      },
-      onReveal: async () => {
-        await actions.revealLibraryFile(fileId, versionNumber ?? undefined);
-      },
-      onSaveCopy: async () => {
-        await actions.saveLibraryFileCopy(fileId, versionNumber ?? undefined);
-      },
+      ...(zekeKind === null
+        ? {
+            onOpenExternal: async () => {
+              await actions.openLibraryFile(fileId, versionNumber ?? undefined);
+            },
+            onReveal: async () => {
+              await actions.revealLibraryFile(fileId, versionNumber ?? undefined);
+            },
+            onSaveCopy: async () => {
+              await actions.saveLibraryFileCopy(fileId, versionNumber ?? undefined);
+            },
+          }
+        : hasOwnDownload
+          ? {}
+          : {
+              download: {
+                kind: zekeKind,
+                run: (format) =>
+                  void actions.saveDocumentExport(fileId, format, versionNumber ?? undefined),
+              },
+            }),
       ...(canImportAsSheet
         ? {
             onEditAsSheet: async () => {
@@ -168,7 +188,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       },
       onClose: actions.closeFilePreview,
     };
-  }, [previewTarget, actions, canImportAsSheet]);
+  }, [previewTarget, actions, canImportAsSheet, zekeKind, hasOwnDownload]);
 
   const readyPayload =
     previewTarget !== null &&
@@ -203,15 +223,12 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         fileItems.push({ label, disabled: busyAction, onSelect: () => void run() });
       }
     };
-    addItem("Open in app", previewActions.onOpenExternal);
-    addItem("Show in Finder", previewActions.onReveal);
-    addItem("Save a copy", previewActions.onSaveCopy);
-    addItem(`New chat with this ${noun}`, previewActions.onStartNewChat);
+    addItem(`New thread with this ${noun}`, previewActions.onStartNewChat);
     const sourceChat = source.sourceChat;
     if (sourceChat?.status === "active" && previewActions.onOpenSourceChat !== undefined) {
       const openSourceChat = previewActions.onOpenSourceChat;
       fileItems.push({
-        label: "Open the chat that made it",
+        label: "Open the thread that made it",
         onSelect: () => openSourceChat(sourceChat.chatId),
       });
     }
@@ -308,6 +325,14 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
           onClose={previewActions.onClose}
         />
       </Suspense>
+    ) : readyPayload !== null && isStudioMarkdownFile(readyPayload) ? (
+      <StudioMarkdownDoc
+        key={`${source.id}:${previewTarget?.versionNumber ?? "live"}`}
+        payload={readyPayload}
+        name={source.displayName.replace(/\.(?:md|markdown)$/i, "")}
+        scope={scope}
+        onRefresh={handleRefreshLatest}
+      />
     ) : undefined;
 
   const notice =

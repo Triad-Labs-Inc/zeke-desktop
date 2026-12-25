@@ -9,7 +9,10 @@ import { isStudioDocPath } from "@zeke/shared/studioDocs";
 import { Data, Effect, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
 import { sha256FileNoFollowAsync, studioMaxFileBytes } from "../../studio/fsHelpers.ts";
-import { StudioPathContainmentError } from "../../studio/pathContainment.ts";
+import {
+  resolveExistingDirectory,
+  StudioPathContainmentError,
+} from "../../studio/pathContainment.ts";
 import type { StudioAnswer, StudioPatch } from "../../studioIpc.ts";
 import {
   type StudioStoreError,
@@ -22,6 +25,7 @@ import {
   makeKeyedEffectLock,
   makeLibraryFileLock,
   promoteFileVersionToLibrary,
+  pruneExcessVersions,
   readStagedManifest,
   recordStagedManifestEntries,
   safeLstatEffect,
@@ -34,8 +38,10 @@ import {
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
 import {
   collectWorkFiles,
+  type LocatedWorkFile,
   studioMaxScanFiles,
   verifyProtectedCopyExists,
+  type WalkWorkFilesResult,
 } from "./studioWorkScan.ts";
 
 export { selectPrunableVersionIds, studioMaxLibraryVersions, studioMaxScanFiles };
@@ -81,7 +87,14 @@ export interface CaptureScanSummary {
   readonly skippedRegularFiles: number;
   readonly retryableErrorCount: number;
   readonly captured: ReadonlyArray<CapturedFileEntry>;
+  /** The library file each scanned path is, captured now or before, and the bytes it had. */
+  readonly libraryFiles: ReadonlyMap<string, TakenWorkFile>;
   readonly prunedVersionCount: number;
+}
+
+export interface TakenWorkFile {
+  readonly fileId: string;
+  readonly sha256: string;
 }
 
 export const emptyCaptureSummary: CaptureScanSummary = {
@@ -91,6 +104,7 @@ export const emptyCaptureSummary: CaptureScanSummary = {
   skippedRegularFiles: 0,
   retryableErrorCount: 0,
   captured: [],
+  libraryFiles: new Map(),
   prunedVersionCount: 0,
 };
 
@@ -110,6 +124,8 @@ export interface CaptureChatOptions {
   readonly maxScanTotalBytes?: number;
   readonly shouldContinue?: () => boolean;
   readonly excludeRelativePaths?: ReadonlySet<string>;
+  /** Captures this one file of `work/` (`locateWorkFile`) instead of scanning. */
+  readonly only?: Extract<LocatedWorkFile, { readonly kind: "found" }>;
   readonly stagedTracker?: StudioStagedAttachmentTracker;
   readonly fileLock?: StudioLibraryFileLock;
   /** When `true`, any per-file or scan failure aborts so scratch data is never deleted unverified. */
@@ -267,11 +283,20 @@ export const captureChatWorkFiles = (
       return emptyCaptureSummary;
     }
 
-    const walkResult = collectWorkFiles(
-      chatPaths.workDir,
-      options?.excludeRelativePaths,
-      directories.studioRoot,
-    );
+    const walkResult: WalkWorkFilesResult =
+      options?.only !== undefined
+        ? {
+            workReal: options.only.workReal,
+            files: [options.only.file],
+            truncated: false,
+            skippedRegularFiles: 0,
+            retryableWalkErrors: 0,
+          }
+        : collectWorkFiles(
+            chatPaths.workDir,
+            options?.excludeRelativePaths,
+            directories.studioRoot,
+          );
     if (
       strictVerify &&
       (walkResult.skippedRegularFiles > 0 || walkResult.retryableWalkErrors > 0)
@@ -279,7 +304,7 @@ export const captureChatWorkFiles = (
       return yield* Effect.fail(
         new StudioCaptureError({
           code: "io_error",
-          message: "Some generated files could not be verified before deleting this conversation.",
+          message: "Some generated files could not be verified before deleting this thread.",
         }),
       );
     }
@@ -330,6 +355,7 @@ export const captureChatWorkFiles = (
 
     const scannedRelativePaths: Array<string> = [];
     const captured: Array<CapturedFileEntry> = [];
+    const libraryFiles = new Map<string, TakenWorkFile>();
     const manifestUpdates: Array<StagedAttachmentEntry> = [];
     let prunedVersionCount = 0;
     let scannedBytes = 0;
@@ -391,6 +417,10 @@ export const captureChatWorkFiles = (
 
         const hashed = hashedResult.hash;
         scannedBytes += hashed.sizeBytes;
+        const settle = (fileId: string): void => {
+          scannedRelativePaths.push(workFile.relativePath);
+          libraryFiles.set(workFile.relativePath, { fileId, sha256: hashed.sha256 });
+        };
 
         // 1. Match existing generated file for this chat by work-relative path
         //    (falling back to direct indexed lookup when a chat exceeds the list cap).
@@ -419,7 +449,7 @@ export const captureChatWorkFiles = (
           const lastCapturedShas = matchedRef?.exactPaths.get(workFile.relativePath);
           if (lastCapturedShas?.has(hashed.sha256) === true) {
             if (!strictVerify) {
-              scannedRelativePaths.push(workFile.relativePath);
+              settle(matchedFile.fileId);
               continue;
             }
             const latestMatched = (yield* store.listLibraryFileVersions(
@@ -435,7 +465,7 @@ export const captureChatWorkFiles = (
                 hashed.sha256,
               );
               if (verifiedOnDisk) {
-                scannedRelativePaths.push(workFile.relativePath);
+                settle(matchedFile.fileId);
                 continue;
               }
               forceRepairFromWork = true;
@@ -457,7 +487,7 @@ export const captureChatWorkFiles = (
             ) {
               if (!strictVerify) {
                 // Untouched staged working copy — never duplicate or regress newer versions.
-                scannedRelativePaths.push(workFile.relativePath);
+                settle(exactRef.file.fileId);
                 continue;
               }
               const verifiedOnDisk = yield* verifyProtectedCopyExists(
@@ -468,7 +498,7 @@ export const captureChatWorkFiles = (
                 hashed.sha256,
               );
               if (verifiedOnDisk) {
-                scannedRelativePaths.push(workFile.relativePath);
+                settle(exactRef.file.fileId);
                 continue;
               }
               if (
@@ -489,7 +519,7 @@ export const captureChatWorkFiles = (
             );
             if (fallbackUntouched !== undefined) {
               if (!strictVerify) {
-                scannedRelativePaths.push(workFile.relativePath);
+                settle(fallbackUntouched.file.fileId);
                 continue;
               }
               const verifiedOnDisk = yield* verifyProtectedCopyExists(
@@ -500,7 +530,7 @@ export const captureChatWorkFiles = (
                 hashed.sha256,
               );
               if (verifiedOnDisk) {
-                scannedRelativePaths.push(workFile.relativePath);
+                settle(fallbackUntouched.file.fileId);
                 continue;
               }
               matchedFile = fallbackUntouched.file;
@@ -570,7 +600,7 @@ export const captureChatWorkFiles = (
           continue;
         }
         const finalEntry = promoteResult.entry;
-        scannedRelativePaths.push(workFile.relativePath);
+        settle(finalEntry.file.fileId);
         const capturedEntry = {
           fileId: finalEntry.file.fileId,
           stagedWorkRelPath: workFile.relativePath,
@@ -596,6 +626,7 @@ export const captureChatWorkFiles = (
         skippedRegularFiles: walkResult.skippedRegularFiles,
         retryableErrorCount: retryableErrorCount + walkResult.retryableWalkErrors,
         captured,
+        libraryFiles,
         prunedVersionCount,
       };
     }).pipe(
@@ -660,7 +691,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
     activeTokens.set(key, token);
   };
 
-  const trackInflight = (key: string, work: Effect.Effect<void>): Effect.Effect<void> =>
+  const trackInflight = <A, E>(key: string, work: Effect.Effect<A, E>): Effect.Effect<A, E> =>
     Effect.suspend(() => {
       let resolveDone!: () => void;
       const donePromise = new Promise<void>((resolve) => {
@@ -831,6 +862,143 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
   };
 
   /**
+   * Takes one file a run made into the library before the run ends, as the capture
+   * after it would: that one finds it taken, and saves it again only if it changed.
+   * A file of a checkout, which no capture reads, is taken as the chat's own under
+   * `checkout/`, so it is never confused with an attachment of the same name.
+   *
+   * The library may have moved on from the file and kept none of its bytes: an
+   * attachment nobody touched here, say, that another thread changed. Then it is
+   * taken as a file of its own, never as an old version of the one others share.
+   * Answers the version that holds exactly the bytes of `expectedSha256`.
+   */
+  const takeWorkFile = (args: {
+    readonly scope: StudioScope;
+    readonly chatId: string;
+    readonly runId: string;
+    readonly located: Extract<LocatedWorkFile, { readonly kind: "found" }>;
+    readonly expectedSha256: string;
+  }): Effect.Effect<
+    StudioLibraryFileVersion | undefined,
+    StudioStoreError | StudioCaptureError
+  > => {
+    const { scope, chatId, runId, located, expectedSha256 } = args;
+    const sKey = scopeKeyOf(scope);
+    const maxVersions = deps.maxVersions ?? studioMaxLibraryVersions;
+    const isGone = () => !deps.isScopeOpen(sKey) || deps.isChatDeleting(sKey, chatId);
+
+    const fromWork = Effect.gen(function* () {
+      const summary = yield* captureChatWorkFiles(deps.store, deps.directories, scope, chatId, {
+        runId,
+        only: located,
+        maxVersions,
+        stagedTracker: deps.stagedTracker,
+        fileLock,
+      });
+      yield* emitCapturedPatches(scope, chatId, summary.captured);
+      const taken = summary.libraryFiles.get(located.file.relativePath);
+      return taken?.sha256 === expectedSha256 ? taken.fileId : undefined;
+    });
+
+    const asOwnFile = Effect.fnUntraced(function* (relativePath: string) {
+      const { file } = located;
+      if (relativePath.length > 1024) return undefined;
+      const existing = yield* deps.store.getLibraryFileByChatPath(scope, chatId, relativePath);
+      const promoted = yield* promoteFileVersionToLibrary({
+        store: deps.store,
+        directories: deps.directories,
+        scope,
+        fileId: existing?.fileId ?? randomUUID(),
+        sourceAbsPath: file.absolutePath,
+        sourceContainmentRoot: located.workReal,
+        sourceExpectedIdentity: { dev: file.dev, ino: file.ino },
+        expectedSha256,
+        expectedSizeBytes: file.sizeBytes,
+        displayName: existing?.displayName ?? file.displayName,
+        relativePath,
+        origin: existing?.origin ?? "generated",
+        mimeType: existing?.mimeType ?? studioMimeTypeForPath(relativePath),
+        sourceChatId: chatId,
+        writeLibraryOriginal: existing === undefined,
+        runId,
+        preferCoWFromSource: false,
+        skipIfLatestMatches: true,
+        pruneMaxVersions: maxVersions,
+        fileLock,
+      }).pipe(
+        Effect.catchIf(
+          (error): error is StudioPromotionError => error instanceof StudioPromotionError,
+          (error) => Effect.fail(toCaptureError(error, "Could not save the file.")),
+        ),
+      );
+      if (!promoted.skipped) yield* emitCapturedPatches(scope, chatId, [promoted]);
+      return promoted.file.fileId;
+    });
+
+    return trackInflight(
+      captureChatKey(sKey, chatId),
+      withChatFileLock(
+        scope,
+        chatId,
+        Effect.gen(function* () {
+          if (isGone()) return undefined;
+          const workReal = resolveExistingDirectory(
+            deps.directories.chatPaths(scope, chatId).workDir,
+          );
+          const { relativePath } = located.file;
+          const versionIn = Effect.fnUntraced(function* (fileId: string | undefined) {
+            const versions =
+              fileId === undefined ? [] : yield* deps.store.listLibraryFileVersions(scope, fileId);
+            return versions.find(({ sha256 }) => sha256 === expectedSha256);
+          });
+          const taken = yield* located.workReal === workReal
+            ? fromWork
+            : asOwnFile(`checkout/${relativePath}`);
+          return (
+            (yield* versionIn(taken)) ??
+            (yield* versionIn(yield* asOwnFile(`shown in a question/${relativePath}`)))
+          );
+        }),
+      ),
+    );
+  };
+
+  /** Lets go of older versions kept only for questions that are closed now (`deleteLibraryFileVersions`). */
+  const freeOldVersions = (
+    scope: StudioScope,
+    fileIds: ReadonlyArray<string>,
+  ): Effect.Effect<void> => {
+    const sKey = scopeKeyOf(scope);
+    const freeAll = Effect.forEach(
+      fileIds,
+      (fileId) =>
+        fileLock(
+          scope,
+          fileId,
+          Effect.suspend(() =>
+            deps.isScopeOpen(sKey)
+              ? pruneExcessVersions(
+                  deps.store,
+                  deps.directories,
+                  scope,
+                  fileId,
+                  deps.maxVersions ?? studioMaxLibraryVersions,
+                )
+              : Effect.succeed(0),
+          ),
+          // The file's next save tries again.
+        ).pipe(Effect.orElseSucceed(() => 0)),
+      { discard: true },
+    );
+    return fileIds.length === 0
+      ? Effect.void
+      : Effect.forkIn(
+          trackInflight(captureChatKey(sKey, "old-versions"), freeAll),
+          deps.serviceScope,
+        ).pipe(Effect.asVoid);
+  };
+
+  /**
    * Awaits any in-flight capture scan for `chatId` and performs a strict
    * verified capture drain of ALL regular files in `workDir` BEFORE `deleteChat`
    * removes the chat row and trashes `chats/<chatId>/`.
@@ -893,7 +1061,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
                   message:
                     error instanceof StudioCaptureError
                       ? error.message
-                      : "Could not verify generated files before deleting conversation.",
+                      : "Could not verify generated files before deleting the thread.",
                 }),
               ),
             );
@@ -905,8 +1073,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
               return {
                 ok: false as const,
                 error: "storage_error" as const,
-                message:
-                  "Some generated files could not be verified before deleting this conversation.",
+                message: "Some generated files could not be verified before deleting this thread.",
               };
             }
             for (const rel of summary.scannedRelativePaths) {
@@ -928,8 +1095,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
             return {
               ok: false as const,
               error: "storage_error" as const,
-              message:
-                "Too many generated files remained unverified before deleting this conversation.",
+              message: "Too many generated files remained unverified before deleting this thread.",
             };
           }
           return { ok: true as const, data: { capturedCount: totalCaptured } };
@@ -965,6 +1131,8 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
     withChatFileLock,
     fileLock,
     schedulePostRunCapture,
+    takeWorkFile,
+    freeOldVersions,
     drainAndVerifyBeforeDelete,
     cancelScopeAndAwait,
     hasPendingCapture: (scopeKey: string, chatId: string): boolean => {

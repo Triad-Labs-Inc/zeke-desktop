@@ -71,6 +71,13 @@ const makeCap = (
   ...overrides,
 });
 
+const codexEffortOption = (ids: ReadonlyArray<string>): RunnerModelOptionDescriptor => ({
+  id: "reasoning_effort",
+  label: "Reasoning",
+  values: ids.map((id) => ({ id, label: id })),
+  default: "ultra",
+});
+
 describe("Studio capability cache, provider states, and consent-guided actions", () => {
   it("persists model catalogs and disconnected providers privately (0600), rejects symlinks/oversize, and never writes secrets or untrusted commands", async () => {
     const dir = createTempDir("zeke-cap-cache-");
@@ -1056,6 +1063,30 @@ describe("Studio capability cache, provider states, and consent-guided actions",
       "utf8",
     );
     assert.deepStrictEqual(makeFileStudioModelCache(tamperedPath).load().capabilities, []);
+  });
+
+  it("leaves Codex Persistent out of a catalog an earlier build saved with it", async () => {
+    const cache = makeFileStudioModelCache(
+      path.join(createTempDir("zeke-cap-cache-"), "studio-model-cache.json"),
+    );
+    await Effect.runPromise(
+      cache.save(() => ({
+        capabilities: [
+          makeCap("codex", {
+            modelInfos: [
+              {
+                ...liveModel("gpt-6", "GPT-6"),
+                options: [codexEffortOption(["ultra", "persistent"])],
+              },
+            ],
+          }),
+        ],
+        disconnectedByScope: {},
+      })),
+    );
+    assert.deepStrictEqual(cache.load().capabilities[0]?.modelInfos?.[0]?.options, [
+      codexEffortOption(["ultra"]),
+    ]);
   });
 
   it("bounds runner-reported option descriptors and identity fields when merging capabilities", () => {

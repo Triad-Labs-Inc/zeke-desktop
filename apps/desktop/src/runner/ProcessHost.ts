@@ -119,10 +119,12 @@ interface TrackedEntry {
 
 export const defaultKillGraceMillis = 1_500;
 const defaultNativeInterruptTimeoutMillis = 1_000;
+/** How much of a shutdown's time agents get to end their turns before a server they share ends. */
+export const shareForInterrupts = 0.6;
 const survivorCleanupGraceMillis = 250;
 const ackFailureKillGraceMillis = 500;
 
-const awaitWithDeadline = async (
+export const awaitWithDeadline = async (
   result: Promise<void> | void,
   timeoutMillis: number,
 ): Promise<void> => {
@@ -499,8 +501,27 @@ export const makeProcessHost = (callbacks: ProcessHostCallbacks): ProcessHostSer
 
     terminateAll: (graceMillis = defaultKillGraceMillis) =>
       Effect.promise(async () => {
+        const isShared = (runId: string) =>
+          Array.from(byRun.get(runId) ?? []).some((entry) => entry.sharedDaemon);
         const runIds = Array.from(new Set([...byRun.keys(), ...nativeInterrupts.keys()]));
-        await Promise.all(runIds.map((runId) => terminateRunPromise(runId, graceMillis)));
+        const servers = runIds.filter(isShared);
+        const forInterrupts = Math.floor(graceMillis * shareForInterrupts);
+        const runs = Promise.all(
+          runIds
+            .filter((runId) => !isShared(runId))
+            .map((runId) => terminateRunPromise(runId, graceMillis)),
+        );
+        if (servers.length > 0) {
+          // Only a server can end the commands of its turns, so it goes after them.
+          await awaitWithDeadline(
+            runs.then(() => undefined),
+            forInterrupts,
+          );
+        }
+        await Promise.all([
+          runs,
+          ...servers.map((runId) => terminateRunPromise(runId, graceMillis - forInterrupts)),
+        ]);
       }),
 
     hasTrackedChildren: (runId) => {

@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, utilityProcess } from "electron";
 import { Layer } from "effect";
 import { IpcChannel } from "../../ipc.ts";
 import { sendToAppWindows } from "../appWindows.ts";
+import { StudioMachineLoadListener } from "./StudioMachineLoad.ts";
 import type { RunnerProcessFactory } from "./RunnerSupervisor.ts";
 import type { ShutdownIntent } from "./ShutdownCoordinator.ts";
 import { StudioListener } from "./Studio.ts";
@@ -142,5 +143,15 @@ export const electronStudioListener = (appPageUrl: string) =>
     StudioListener.of({
       changed: (event) => sendToAppWindows(appPageUrl, IpcChannel.studioChanged, event),
       invalidated: (event) => sendToAppWindows(appPageUrl, IpcChannel.studioInvalidated, event),
+    }),
+  );
+
+/** Tells app windows when the low memory or disk warning changes. */
+export const electronStudioMachineLoadListener = (appPageUrl: string) =>
+  Layer.succeed(
+    StudioMachineLoadListener,
+    StudioMachineLoadListener.of({
+      changed: (warning) =>
+        sendToAppWindows(appPageUrl, IpcChannel.studioMachineWarningChanged, warning),
     }),
   );

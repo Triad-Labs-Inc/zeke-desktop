@@ -422,6 +422,261 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         WHERE source_chat_id IS NOT NULL;
     `);
   },
+  // 10: Threads inside threads, and the messages between them. A chat's `parent_chat_id` is
+  // the thread it works for and `root_chat_id` the top of that tree, both `NULL` for a
+  // top-level chat (`studioThreadOps.ts`). `thread_messages` is the one mailbox for briefs,
+  // reports, messages, questions and answers (`studioThreadMessageOps.ts`); a question with no
+  // `to_chat_id` is for the person, and `asked_after_seq` is the last `messages.seq` its thread
+  // had when it asked. `passed_by_run_id` is the person's run that went on without answering.
+  (database) => {
+    database.exec(`
+      ALTER TABLE chats
+        ADD COLUMN parent_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL;
+      ALTER TABLE chats
+        ADD COLUMN root_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL;
+      ALTER TABLE chats
+        ADD COLUMN created_by TEXT NOT NULL DEFAULT 'user'
+          CHECK (created_by IN ('user', 'agent'));
+      ALTER TABLE chats
+        ADD COLUMN spawned_by_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL;
+      ALTER TABLE chats
+        ADD COLUMN access TEXT NOT NULL DEFAULT 'write'
+          CHECK (access IN ('write', 'read_only'));
+      ALTER TABLE chats
+        ADD COLUMN reads_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL;
+      CREATE INDEX idx_chats_parent
+        ON chats (parent_chat_id, created_at ASC)
+        WHERE parent_chat_id IS NOT NULL;
+      CREATE INDEX idx_chats_root ON chats (root_chat_id) WHERE root_chat_id IS NOT NULL;
+      CREATE INDEX idx_chats_spawned_by_run
+        ON chats (spawned_by_run_id)
+        WHERE spawned_by_run_id IS NOT NULL;
+
+      CREATE TABLE thread_messages (
+        id TEXT PRIMARY KEY,
+        from_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL,
+        from_label TEXT NOT NULL,
+        from_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL,
+        to_chat_id TEXT REFERENCES chats (chat_id) ON DELETE CASCADE,
+        kind TEXT NOT NULL
+          CHECK (kind IN ('brief', 'report', 'message', 'question', 'answer')),
+        body TEXT NOT NULL,
+        payload_json TEXT,
+        in_reply_to TEXT REFERENCES thread_messages (id) ON DELETE SET NULL,
+        asked_after_seq INTEGER,
+        passed_by_run_id TEXT,
+        state TEXT NOT NULL DEFAULT 'pending'
+          CHECK (state IN ('pending', 'delivered', 'cancelled')),
+        created_at TEXT NOT NULL,
+        delivered_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL,
+        delivered_at TEXT,
+        CHECK (to_chat_id IS NOT NULL OR kind = 'question'),
+        CHECK (from_chat_id <> to_chat_id)
+      ) STRICT;
+      CREATE INDEX idx_thread_messages_pending
+        ON thread_messages (to_chat_id, created_at ASC)
+        WHERE state = 'pending';
+      CREATE INDEX idx_thread_messages_to ON thread_messages (to_chat_id, created_at DESC);
+      CREATE INDEX idx_thread_messages_from
+        ON thread_messages (from_chat_id, created_at DESC)
+        WHERE from_chat_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_questions
+        ON thread_messages (from_chat_id)
+        WHERE kind = 'question';
+      CREATE INDEX idx_thread_messages_to_person
+        ON thread_messages (created_at ASC)
+        WHERE kind = 'question' AND to_chat_id IS NULL;
+      CREATE INDEX idx_thread_messages_from_run
+        ON thread_messages (from_run_id)
+        WHERE from_run_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_delivered_run
+        ON thread_messages (delivered_run_id)
+        WHERE delivered_run_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_reply
+        ON thread_messages (in_reply_to)
+        WHERE in_reply_to IS NOT NULL;
+    `);
+  },
+  // 11: Which private files (`.env`) the person lets Zeke copy into a codebase's new
+  // worktrees (`studioPrivateFiles.ts`), `NULL` until they choose; and which were copied into
+  // each thread's worktree, so Zeke never commits, pushes or undoes one (`studioPrivatePaths.ts`).
+  (database) => {
+    database.exec(`
+      ALTER TABLE project_codebases ADD COLUMN private_files_json TEXT;
+      CREATE TABLE chat_private_files (
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        codebase_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        blob_id TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        start_commit TEXT NOT NULL,
+        PRIMARY KEY (chat_id, codebase_id, path, blob_id)
+      ) STRICT;
+    `);
+  },
+  // 12: What changed since the search index over threads last looked, so it never holds up or
+  // breaks a write here. The index itself is another file (`studioThreadSearchIndex.ts`), made
+  // from these tables whenever it is missing. Triggers write the log, in the transaction of
+  // whatever changed a title or a message; a migration that rebuilds `chats` or `messages` under
+  // a new name loses them and must make them again. `AUTOINCREMENT` never gives an ID twice,
+  // which is how the index knows it missed nothing.
+  (database) => {
+    database.exec(`
+      CREATE TABLE thread_search_changes (
+        change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        chat_id TEXT NOT NULL,
+        message_id TEXT
+      ) STRICT;
+
+      CREATE TRIGGER thread_search_chat_added AFTER INSERT ON chats BEGIN
+        INSERT INTO thread_search_changes (chat_id) VALUES (new.chat_id);
+      END;
+      CREATE TRIGGER thread_search_chat_renamed AFTER UPDATE OF title ON chats
+      WHEN new.title <> old.title BEGIN
+        INSERT INTO thread_search_changes (chat_id) VALUES (new.chat_id);
+      END;
+      CREATE TRIGGER thread_search_chat_deleted AFTER DELETE ON chats BEGIN
+        INSERT INTO thread_search_changes (chat_id) VALUES (old.chat_id);
+      END;
+
+      CREATE TRIGGER thread_search_message_added AFTER INSERT ON messages
+      WHEN new.finalized = 1 BEGIN
+        INSERT INTO thread_search_changes (chat_id, message_id)
+          VALUES (new.chat_id, new.message_id);
+      END;
+      CREATE TRIGGER thread_search_message_changed
+      AFTER UPDATE OF content, finalized, role ON messages
+      WHEN new.finalized = 1 AND (new.content <> old.content OR old.finalized = 0) BEGIN
+        INSERT INTO thread_search_changes (chat_id, message_id)
+          VALUES (new.chat_id, new.message_id);
+      END;
+      CREATE TRIGGER thread_search_message_deleted AFTER DELETE ON messages BEGIN
+        INSERT INTO thread_search_changes (chat_id, message_id)
+          VALUES (old.chat_id, old.message_id);
+      END;
+    `);
+  },
+  // 13: Agents writing to other threads (`studioThreadTalkOps.ts`). `thread_messages` is made
+  // anew so that a message can outlive the thread it was for (`to_chat_id` empty, its title in
+  // `to_label`). `sent_reach` is what the sender's run could do at most, compared again when a
+  // run takes the message, and `state_reason` says why one is held or was not delivered.
+  // `thread_talks` counts what two threads (by ID, the lower first) told each other since the
+  // person took part, and `thread_wakes` the runs of a thread that other threads started.
+  (database) => {
+    database.exec(`
+      CREATE TABLE thread_messages_next (
+        id TEXT PRIMARY KEY,
+        from_chat_id TEXT REFERENCES chats (chat_id) ON DELETE SET NULL,
+        from_label TEXT NOT NULL,
+        from_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL,
+        to_chat_id TEXT REFERENCES chats (chat_id) ON DELETE CASCADE,
+        kind TEXT NOT NULL
+          CHECK (kind IN ('brief', 'report', 'message', 'question', 'answer')),
+        body TEXT NOT NULL,
+        payload_json TEXT,
+        in_reply_to TEXT REFERENCES thread_messages_next (id) ON DELETE SET NULL,
+        asked_after_seq INTEGER,
+        passed_by_run_id TEXT,
+        state TEXT NOT NULL DEFAULT 'pending'
+          CHECK (state IN ('pending', 'delivered', 'cancelled')),
+        created_at TEXT NOT NULL,
+        delivered_run_id TEXT REFERENCES runs (run_id) ON DELETE SET NULL,
+        delivered_at TEXT,
+        to_label TEXT,
+        sent_reach TEXT,
+        state_reason TEXT,
+        CHECK (to_chat_id IS NOT NULL OR kind IN ('question', 'message')),
+        CHECK (from_chat_id <> to_chat_id)
+      ) STRICT;
+      INSERT INTO thread_messages_next
+        (rowid, id, from_chat_id, from_label, from_run_id, to_chat_id, kind, body, payload_json,
+         in_reply_to, asked_after_seq, passed_by_run_id, state, created_at, delivered_run_id, delivered_at)
+      SELECT rowid, id, from_chat_id, from_label, from_run_id, to_chat_id, kind, body, payload_json,
+         in_reply_to, asked_after_seq, passed_by_run_id, state, created_at, delivered_run_id, delivered_at
+        FROM thread_messages;
+      DROP TABLE thread_messages;
+      ALTER TABLE thread_messages_next RENAME TO thread_messages;
+      CREATE INDEX idx_thread_messages_pending
+        ON thread_messages (to_chat_id, created_at ASC)
+        WHERE state = 'pending';
+      CREATE INDEX idx_thread_messages_to ON thread_messages (to_chat_id, created_at DESC);
+      CREATE INDEX idx_thread_messages_from
+        ON thread_messages (from_chat_id, created_at DESC)
+        WHERE from_chat_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_questions
+        ON thread_messages (from_chat_id)
+        WHERE kind = 'question';
+      CREATE INDEX idx_thread_messages_to_person
+        ON thread_messages (created_at ASC)
+        WHERE kind = 'question' AND to_chat_id IS NULL;
+      CREATE INDEX idx_thread_messages_from_run
+        ON thread_messages (from_run_id)
+        WHERE from_run_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_delivered_run
+        ON thread_messages (delivered_run_id)
+        WHERE delivered_run_id IS NOT NULL;
+      CREATE INDEX idx_thread_messages_reply
+        ON thread_messages (in_reply_to)
+        WHERE in_reply_to IS NOT NULL;
+      CREATE INDEX idx_thread_messages_paused
+        ON thread_messages (from_chat_id, to_chat_id)
+        WHERE state_reason = 'paused';
+
+      CREATE TABLE thread_talks (
+        low_chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        high_chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        low_runs INTEGER NOT NULL DEFAULT 0,
+        high_runs INTEGER NOT NULL DEFAULT 0,
+        low_run_id TEXT,
+        high_run_id TEXT,
+        state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'paused', 'stopped')),
+        is_linked INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (low_chat_id, high_chat_id)
+      ) STRICT;
+      CREATE INDEX idx_thread_talks_high ON thread_talks (high_chat_id);
+
+      CREATE TABLE thread_wakes (
+        chat_id TEXT PRIMARY KEY REFERENCES chats (chat_id) ON DELETE CASCADE,
+        runs INTEGER NOT NULL DEFAULT 0,
+        outside_runs INTEGER NOT NULL DEFAULT 0,
+        is_tree_stopped INTEGER NOT NULL DEFAULT 0,
+        is_group_stopped INTEGER NOT NULL DEFAULT 0
+      ) STRICT;
+      CREATE INDEX idx_thread_wakes_counting
+        ON thread_wakes (chat_id)
+        WHERE runs > 0 OR outside_runs > 0;
+    `);
+  },
+  // 14: The commit a thread's worktree was made from, noted only where the default branch has it
+  // too. Zeke may run the approved setup command on that one by itself, also for a thread
+  // started from it (`studioThreadStart.ts`). Git can't say so later: an agent may move branches.
+  (database) => {
+    database.exec(`
+      CREATE TABLE chat_clean_starts (
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        codebase_id TEXT NOT NULL,
+        start_commit TEXT NOT NULL,
+        PRIMARY KEY (chat_id, codebase_id)
+      ) STRICT;
+    `);
+  },
+  // 15: Queued runs that wait for their account's usage limit to end (`studioHeldRunOps.ts`), so
+  // a restart keeps them waiting, for as long as before, instead of interrupting them.
+  (database) => {
+    database.exec(`
+      CREATE TABLE held_runs (
+        run_id TEXT PRIMARY KEY REFERENCES runs (run_id) ON DELETE CASCADE,
+        provider TEXT NOT NULL,
+        account TEXT,
+        upstream TEXT,
+        model TEXT,
+        limited_at TEXT NOT NULL,
+        wait_until TEXT NOT NULL,
+        resets_at TEXT,
+        tries INTEGER NOT NULL
+      ) STRICT;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -443,6 +698,12 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "execution_mode",
     "worktree_path",
     "worktree_branch",
+    "parent_chat_id",
+    "root_chat_id",
+    "created_by",
+    "spawned_by_run_id",
+    "access",
+    "reads_chat_id",
   ],
   messages: [
     "message_id",
@@ -580,6 +841,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "trusted_at",
     "created_at",
     "updated_at",
+    "private_files_json",
   ],
   library_file_checkpoints: [
     "checkpoint_id",
@@ -613,6 +875,51 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "size_bytes",
     "updated_at",
   ],
+  thread_messages: [
+    "id",
+    "from_chat_id",
+    "from_label",
+    "from_run_id",
+    "to_chat_id",
+    "kind",
+    "body",
+    "payload_json",
+    "in_reply_to",
+    "asked_after_seq",
+    "passed_by_run_id",
+    "state",
+    "created_at",
+    "delivered_run_id",
+    "delivered_at",
+    "to_label",
+    "sent_reach",
+    "state_reason",
+  ],
+  thread_talks: [
+    "low_chat_id",
+    "high_chat_id",
+    "low_runs",
+    "high_runs",
+    "low_run_id",
+    "high_run_id",
+    "state",
+    "is_linked",
+  ],
+  thread_wakes: ["chat_id", "runs", "outside_runs", "is_tree_stopped", "is_group_stopped"],
+  chat_private_files: ["chat_id", "codebase_id", "path", "blob_id", "size_bytes", "start_commit"],
+  thread_search_changes: ["change_id", "chat_id", "message_id"],
+  chat_clean_starts: ["chat_id", "codebase_id", "start_commit"],
+  held_runs: [
+    "run_id",
+    "provider",
+    "account",
+    "upstream",
+    "model",
+    "limited_at",
+    "wait_until",
+    "resets_at",
+    "tries",
+  ],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -628,6 +935,13 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   library_file_checkpoints: 6,
   coding_turn_snapshots: 6,
   board_run_changes: 7,
+  thread_messages: 10,
+  chat_private_files: 11,
+  thread_search_changes: 12,
+  thread_talks: 13,
+  thread_wakes: 13,
+  chat_clean_starts: 14,
+  held_runs: 15,
 };
 
 /**
@@ -643,11 +957,24 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
     execution_mode: 4,
     worktree_path: 4,
     worktree_branch: 4,
+    parent_chat_id: 10,
+    root_chat_id: 10,
+    created_by: 10,
+    spawned_by_run_id: 10,
+    access: 10,
+    reads_chat_id: 10,
   },
   library_files: { project_id: 3, created_run_id: 8 },
   messages: { board_json: 8 },
   provider_sessions: { work_dir: 5 },
-  project_codebases: { origin: 9, has_remote: 9, source_chat_id: 9, source_run_id: 9 },
+  thread_messages: { to_label: 13, sent_reach: 13, state_reason: 13 },
+  project_codebases: {
+    origin: 9,
+    has_remote: 9,
+    source_chat_id: 9,
+    source_run_id: 9,
+    private_files_json: 11,
+  },
 };
 
 /**

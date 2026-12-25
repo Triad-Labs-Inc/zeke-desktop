@@ -153,7 +153,7 @@ export function SignOutConfirmContent({
             ? uncheckedUnsentWarning(signedOut ? "Removing this account" : "Signing out")
             : unsent > 0
               ? unsentWarning(unsent, signedOut ? "Removing this account" : "Signing out")
-              : "This account has private Studio chats and files saved on this computer. They will stay on disk unless you choose to remove them below."}
+              : "This account has private Studio threads and files saved on this computer. They will stay on disk unless you choose to remove them below."}
         </AlertDialogDescription>
       </AlertDialogHeader>
       {hasStudioData ? (
@@ -164,7 +164,7 @@ export function SignOutConfirmContent({
               onCheckedChange={(checked) => setDeleteStudioFiles(checked === true)}
             />
             <span>
-              Also permanently remove this account&apos;s local Studio chats and move its files to
+              Also permanently remove this account&apos;s local Studio threads and move its files to
               Trash
             </span>
           </label>

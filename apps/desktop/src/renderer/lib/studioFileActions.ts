@@ -7,6 +7,7 @@ import type {
 import type { StoreApi } from "zustand/vanilla";
 import type { StudioRestoreLibraryFileVersionResult } from "../../studioIpc.ts";
 import { pruneFileCachesForLibraryFiles } from "./studioPatches.ts";
+import { activeProjectIdOf } from "./studioProjects.ts";
 import {
   draftKeyOf,
   newChatPermissionMode,
@@ -23,7 +24,7 @@ import {
 
 export const studioMaxPendingAttachments = 32;
 
-const mergeAttachments = (
+export const mergeAttachments = (
   existing: ReadonlyArray<StudioAttachmentRef>,
   incoming: ReadonlyArray<StudioAttachmentRef>,
 ): {
@@ -54,7 +55,7 @@ const mergeAttachments = (
   return { merged: next, added, skippedNames };
 };
 
-const formatAttachmentLimitNotice = (skippedNames: ReadonlyArray<string>): string => {
+export const formatAttachmentLimitNotice = (skippedNames: ReadonlyArray<string>): string => {
   const preview = skippedNames.slice(0, 3).join(", ");
   const extra = skippedNames.length > 3 ? ` (+${skippedNames.length - 3} more)` : "";
   return `At most ${studioMaxPendingAttachments} files can be attached per message. Not added: ${preview}${extra}.`;
@@ -133,14 +134,15 @@ export const createStudioFileStoreActions = (
     return next;
   };
 
+  /** Adds to the message box the files were picked in, even when another is open by now. */
   const appendPendingAttachments = (
-    chatId: string | null,
+    { selectedChatId, newChatProjectId }: StudioStoreSlice,
     attachments: ReadonlyArray<StudioAttachmentRef>,
   ): ReadonlyArray<StudioAttachmentRef> => {
     if (attachments.length === 0) {
       return [];
     }
-    const key = draftKeyOf(chatId);
+    const key = draftKeyOf(selectedChatId, activeProjectIdOf(newChatProjectId, get().projects));
     let addedResult: ReadonlyArray<StudioAttachmentRef> = [];
     set((prev) => {
       const { merged, added, skippedNames } = mergeAttachments(
@@ -167,10 +169,9 @@ export const createStudioFileStoreActions = (
         return [];
       }
       const gen = state.scopeGeneration;
-      const targetChatId = state.selectedChatId;
       try {
         const answer = await api.pickStudioAttachments({
-          chatId: targetChatId,
+          chatId: state.selectedChatId,
           expectedScope: state.scope,
         });
         if (get().scopeGeneration !== gen) {
@@ -180,7 +181,7 @@ export const createStudioFileStoreActions = (
           set({ actionError: answer.message });
           return [];
         }
-        return appendPendingAttachments(targetChatId, answer.data);
+        return appendPendingAttachments(state, answer.data);
       } catch {
         if (get().scopeGeneration === gen) {
           set({ actionError: "Could not attach files right now. Try again." });
@@ -196,10 +197,9 @@ export const createStudioFileStoreActions = (
         return [];
       }
       const gen = state.scopeGeneration;
-      const targetChatId = state.selectedChatId;
       try {
         const answer = await api.importStudioAttachments({
-          chatId: targetChatId,
+          chatId: state.selectedChatId,
           files,
           expectedScope: state.scope,
         });
@@ -210,7 +210,7 @@ export const createStudioFileStoreActions = (
           set({ actionError: answer.message });
           return [];
         }
-        return appendPendingAttachments(targetChatId, answer.data);
+        return appendPendingAttachments(state, answer.data);
       } catch {
         if (get().scopeGeneration === gen) {
           set({ actionError: "Could not import attached files. Try again." });
@@ -220,7 +220,7 @@ export const createStudioFileStoreActions = (
     },
 
     removePendingAttachment: (chatId, relativePath) => {
-      const key = draftKeyOf(chatId);
+      const key = draftKeyOf(chatId, get().newChatProjectId);
       set((prev) => {
         const existing = prev.pendingAttachmentsByChat[key];
         if (existing === undefined || existing.length === 0) {
@@ -310,7 +310,7 @@ export const createStudioFileStoreActions = (
         if (get().scopeGeneration === gen) {
           set({
             busyAction: false,
-            actionError: "Could not start a new conversation with this file. Try again.",
+            actionError: "Could not start a new thread with this file. Try again.",
           });
         }
         return null;

@@ -99,7 +99,7 @@ export function Rail({
   return (
     <aside
       aria-label="Zeke"
-      className="flex w-[60px] shrink-0 flex-col items-center justify-between gap-3.5 border-r border-sidebar-border bg-sidebar pt-3 pb-3.5"
+      className="flex w-[60px] shrink-0 flex-col items-center justify-between gap-3.5 border-r border-sidebar-border bg-rail pt-3 pb-3.5"
     >
       <div className="flex min-h-0 flex-col items-center gap-3.5">
         <WorkspaceMenu
@@ -280,7 +280,7 @@ function RailPlace({
               variant="count"
               aria-hidden="true"
               data-rail-count=""
-              className="absolute top-0.5 left-[calc(50%+2px)] ring-2 ring-sidebar"
+              className="absolute top-0.5 left-[calc(50%+2px)] ring-2 ring-rail"
             >
               {unreadCountLabel(badge.count)}
             </Badge>

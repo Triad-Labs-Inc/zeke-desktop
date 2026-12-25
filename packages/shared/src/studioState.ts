@@ -35,6 +35,268 @@ export const runnerModelOptionLimits = {
   maxLabelLength: 80,
 } as const;
 
+export interface StudioModelOptionValue {
+  readonly id: string;
+  readonly label: string;
+}
+
+/** Effect-free structural mirror of `RunnerModelOptionDescriptor`. */
+export interface StudioModelOptionDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly values: ReadonlyArray<StudioModelOptionValue>;
+  readonly default: string | null;
+}
+
+/** Primary thinking/reasoning option IDs emitted by Studio harnesses (plus legacy fallback). */
+export const studioPrimaryThinkingOptionIds = [
+  "reasoning_effort",
+  "effort",
+  "thought_level",
+  "variant",
+  "thinking_level",
+  "reasoningEffort",
+] as const;
+
+/** Conditional fast-mode / speed option IDs emitted only for eligible models. */
+export const studioFastModeOptionIds = ["service_tier", "fast_mode"] as const;
+
+export interface ClassifiedStudioModelOptions {
+  readonly thinking: StudioModelOptionDescriptor | null;
+  readonly fastMode: StudioModelOptionDescriptor | null;
+  readonly secondary: ReadonlyArray<StudioModelOptionDescriptor>;
+}
+
+const safeModelOptionTokenPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const forbiddenOptionObjectKeys: ReadonlySet<string> = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+
+/** Validates an option ID or option value ID against Studio's wire bounds and safe token charset. */
+export const isSafeModelOptionToken = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length >= 1 &&
+  value.length <= runnerModelOptionLimits.maxIdLength &&
+  !forbiddenOptionObjectKeys.has(value) &&
+  safeModelOptionTokenPattern.test(value);
+
+/**
+ * Sanitizes a caller-supplied `RunTarget.options.extra` map into bounded,
+ * safe `optionId -> valueId` string pairs. Returns `undefined` when empty.
+ */
+export const sanitizeRunTargetExtraOptions = (
+  extra: unknown,
+): Readonly<Record<string, string>> | undefined => {
+  if (typeof extra !== "object" || extra === null || Array.isArray(extra)) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(extra)) {
+    if (count >= runnerModelOptionLimits.maxOptionsPerModel) {
+      break;
+    }
+    if (!isSafeModelOptionToken(key) || !isSafeModelOptionToken(value)) {
+      continue;
+    }
+    out[key] = value;
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+};
+
+const knownOptionValueLabels: Readonly<Record<string, string>> = {
+  off: "Off",
+  none: "None",
+  minimal: "Minimal",
+  low: "Low",
+  med: "Medium",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  extra_high: "Extra High",
+  "extra-high": "Extra High",
+  extrahigh: "Extra High",
+  extra: "Extra",
+  max: "Max",
+  ultra: "Ultra",
+  ultrathink: "Ultrathink",
+  persistent: "Persistent",
+  standard: "Standard",
+  default: "Default",
+  fast: "Fast",
+  priority: "Fast",
+  flex: "Flex",
+  auto: "Auto",
+};
+
+/** Formats a raw wire option value ID (`xhigh`, `ultra`, `persistent`, etc.) for human display. */
+export const formatStudioModelOptionValueLabel = (rawId: string): string => {
+  const trimmed = rawId.trim();
+  const known = knownOptionValueLabels[trimmed.toLowerCase()];
+  if (known !== undefined) {
+    return known;
+  }
+  const formatted = trimmed
+    .split(/[_-]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
+    .join(" ")
+    .slice(0, runnerModelOptionLimits.maxLabelLength)
+    .trim();
+  return formatted.length > 0
+    ? formatted
+    : trimmed.slice(0, runnerModelOptionLimits.maxLabelLength);
+};
+
+const primaryThinkingOptionIdSet: ReadonlySet<string> = new Set(studioPrimaryThinkingOptionIds);
+const fastModeOptionIdSet: ReadonlySet<string> = new Set(studioFastModeOptionIds);
+
+/**
+ * Classifies a model's option descriptors into primary thinking/reasoning,
+ * conditional fast-mode/speed, and any secondary harness options.
+ */
+export const classifyStudioModelOptions = (
+  options: ReadonlyArray<StudioModelOptionDescriptor> | undefined,
+): ClassifiedStudioModelOptions => {
+  if (options === undefined || options.length === 0) {
+    return { thinking: null, fastMode: null, secondary: [] };
+  }
+  let thinking: StudioModelOptionDescriptor | null = null;
+  let fastMode: StudioModelOptionDescriptor | null = null;
+  const secondary: Array<StudioModelOptionDescriptor> = [];
+  for (const option of options) {
+    if (thinking === null && primaryThinkingOptionIdSet.has(option.id)) {
+      thinking = option;
+    } else if (fastMode === null && fastModeOptionIdSet.has(option.id)) {
+      fastMode = option;
+    } else {
+      secondary.push(option);
+    }
+  }
+  return { thinking, fastMode, secondary };
+};
+
+/**
+ * Codex's open-ended mode, which keeps a turn open and sleeps between checks.
+ * Not offered until Studio can show and steer such a turn (issue #585).
+ */
+export const codexPersistentEffort = "persistent";
+
+/**
+ * Wire effort aliases that project onto legacy `StudioReasoningEffort: "max"`
+ * (shared in both discovery and turn-execution resolution so legacy `max`
+ * never emits an unadvertised wire string).
+ */
+export const studioMaxEffortWireAliases: ReadonlyArray<string> = [
+  "xhigh",
+  "extra_high",
+  "extra-high",
+  "extrahigh",
+  "extra",
+  "ultra",
+  "ultrathink",
+  "persistent",
+];
+
+const maxEffortOptionAliases: ReadonlySet<string> = new Set(["max", ...studioMaxEffortWireAliases]);
+
+/** Projects a native thinking option value back onto Studio's legacy 4-level effort scale. */
+export const studioReasoningEffortFromOptionValue = (
+  valueId: string,
+): StudioReasoningEffort | undefined => {
+  const lower = valueId.trim().toLowerCase();
+  if (isStudioReasoningEffort(lower)) {
+    return lower;
+  }
+  if (maxEffortOptionAliases.has(lower)) {
+    return "max";
+  }
+  return undefined;
+};
+
+const effortRankOfOptionValue = (valueId: string): number | null => {
+  const lower = valueId.trim().toLowerCase();
+  switch (lower) {
+    case "off":
+    case "none":
+      return 0;
+    case "minimal":
+      return 1;
+    case "low":
+      return 2;
+    case "med":
+    case "medium":
+      return 3;
+    case "high":
+      return 4;
+    case "xhigh":
+    case "extra_high":
+    case "extra-high":
+    case "extrahigh":
+    case "extra":
+      return 5;
+    case "max":
+      return 6;
+    case "ultra":
+    case "ultrathink":
+      return 7;
+    case "persistent":
+      return 8;
+    default:
+      return null;
+  }
+};
+
+const maxLegacyAliasesOrdered: ReadonlyArray<string> = ["max", ...studioMaxEffortWireAliases];
+
+/**
+ * Resolves a legacy 4-level `StudioReasoningEffort` against a native thinking
+ * option descriptor, matching exact IDs, then `max` aliases, then clamping down.
+ */
+export const findOptionValueForLegacyEffort = (
+  option: StudioModelOptionDescriptor,
+  effort: StudioReasoningEffort,
+): string | undefined => {
+  if (option.values.length === 0) {
+    return undefined;
+  }
+  const byLower = new Map(option.values.map((v) => [v.id.toLowerCase(), v.id] as const));
+  const exact = byLower.get(effort);
+  if (exact !== undefined) {
+    return exact;
+  }
+  if (effort === "max") {
+    for (const alias of maxLegacyAliasesOrdered) {
+      const matched = byLower.get(alias);
+      if (matched !== undefined) {
+        return matched;
+      }
+    }
+  }
+  const targetRank = effortRankOfOptionValue(effort);
+  if (targetRank === null) {
+    return undefined;
+  }
+  let bestLower: { readonly id: string; readonly rank: number } | null = null;
+  let lowest: { readonly id: string; readonly rank: number } | null = null;
+  for (const val of option.values) {
+    const rank = effortRankOfOptionValue(val.id);
+    if (rank === null) {
+      continue;
+    }
+    if (rank <= targetRank && (bestLower === null || rank > bestLower.rank)) {
+      bestLower = { id: val.id, rank };
+    }
+    if (lowest === null || rank < lowest.rank) {
+      lowest = { id: val.id, rank };
+    }
+  }
+  return bestLower?.id ?? lowest?.id;
+};
+
 export const studioPermissionModes = ["supervised", "allow_edits", "auto", "full_access"] as const;
 export type StudioPermissionMode = (typeof studioPermissionModes)[number];
 
@@ -210,6 +472,196 @@ export type StudioPlanStepStatus = (typeof studioPlanStepStatuses)[number];
 export const studioChatStatuses = ["active", "archived"] as const;
 export type StudioChatStatus = (typeof studioChatStatuses)[number];
 
+/** Who started a thread: the person, or an agent working in another thread. */
+export const studioChatCreators = ["user", "agent"] as const;
+export type StudioChatCreator = (typeof studioChatCreators)[number];
+
+/** Whether a thread may change files, or only read them (a reviewer). */
+export const studioChatAccessModes = ["write", "read_only"] as const;
+export type StudioChatAccess = (typeof studioChatAccessModes)[number];
+
+/** Where a thread sits among the others, and what it may do there. */
+export interface StudioChatPlace {
+  /** The thread it works for; `null` for a top-level thread. */
+  readonly parentChatId: string | null;
+  /** The top-level thread above it; `null` when it is that thread itself. */
+  readonly rootChatId: string | null;
+  readonly createdBy: StudioChatCreator;
+  /** The run that started it. */
+  readonly spawnedByRunId: string | null;
+  readonly access: StudioChatAccess;
+  /** The thread whose worktree a reviewer reads. */
+  readonly readsChatId: string | null;
+}
+
+/** The place of a thread the person started themselves, and of every one saved before threads nested. */
+export const topLevelStudioChatPlace: StudioChatPlace = {
+  parentChatId: null,
+  rootChatId: null,
+  createdBy: "user",
+  spawnedByRunId: null,
+  access: "write",
+  readsChatId: null,
+};
+
+/** The top-level thread of the tree `chat` is in: itself when nothing is above it. */
+export const studioChatRootId = (chat: {
+  readonly chatId: string;
+  readonly rootChatId: string | null;
+}): string => chat.rootChatId ?? chat.chatId;
+
+/** What one thread sends another. */
+export const studioThreadMessageKinds = [
+  "brief",
+  "report",
+  "message",
+  "question",
+  "answer",
+] as const;
+export type StudioThreadMessageKind = (typeof studioThreadMessageKinds)[number];
+
+/**
+ * Whether the person wrote it. A missing sender alone does not say so: an
+ * agent's message loses it when its thread is deleted, but keeps its label,
+ * and only the person's is saved without one.
+ */
+export const isThreadMessageFromPerson = (message: {
+  readonly fromChatId: string | null;
+  readonly fromLabel: string;
+}): boolean => message.fromChatId === null && message.fromLabel === "";
+
+/** `delivered` once a run took the message, or once a question was answered. */
+export const studioThreadMessageStates = ["pending", "delivered", "cancelled"] as const;
+export type StudioThreadMessageState = (typeof studioThreadMessageStates)[number];
+
+/** Why a message between threads is not on its way as usual. */
+export const studioThreadMessageStateReasons = [
+  /** `pending`: the threads went back and forth, and the person is asked whether to go on. */
+  "paused",
+  /** `cancelled`: the person said they should not go on. */
+  "talk_stopped",
+  /** `pending`: a report its reader was stopped before it read. It wakes nobody; the thread's next run reads it. */
+  "reader_stopped",
+  /** `cancelled`: the thread it was for came to have more access than its sender had. */
+  "more_access",
+  /** `cancelled`: the thread it was for was settled while the person was asked whether to go on. */
+  "thread_settled",
+  /** The thread it was for was deleted; `delivered` when it had read it before that. */
+  "thread_deleted",
+] as const;
+export type StudioThreadMessageStateReason = (typeof studioThreadMessageStateReasons)[number];
+
+/**
+ * The `errorCode` of a run the person, or the thread above, stopped on purpose.
+ * Other cancelled runs (a settled thread, a disconnected tool) have their own.
+ */
+export const studioUserStopErrorCode = "user_stop";
+
+/**
+ * The `errorCode` of a run an agent started that its account's usage or rate
+ * limit cut off. Studio goes on with it by itself once the limit is over.
+ */
+export const studioProviderLimitErrorCode = "provider_limit";
+
+/**
+ * The provider behind a run, for the agents that can use several: their models
+ * are named `provider/model`. `null` for the others, and when the name does not say.
+ */
+export const studioUpstreamOf = (target: {
+  readonly provider: StudioProvider;
+  readonly model: string;
+}): string | null => {
+  if (target.provider !== "opencode" && target.provider !== "pi") {
+    return null;
+  }
+  const slash = target.model.indexOf("/");
+  return slash > 0 ? target.model.slice(0, slash).trim().toLowerCase() || null : null;
+};
+
+/** The longest message one thread may send another; a longer report is shortened. */
+export const studioThreadMessageBodyMaxLength = 50_000;
+/**
+ * The longest brief an agent may start a thread with. A run is given at most 16,000
+ * characters of any one message, and a brief cut short would be a task cut short.
+ */
+export const studioThreadBriefMaxLength = 15_000;
+/** The most a message's payload may take, as JSON text. */
+export const studioThreadMessagePayloadMaxLength = 256 * 1024;
+
+const shortenedReportNote = (left: number): string =>
+  `\n\n[Shortened by Zeke: ${left} more characters were left out.]`;
+
+/** A report within `studioThreadMessageBodyMaxLength`, saying so when some of it was left out. */
+export const shortenStudioThreadReport = (body: string): string => {
+  if (body.length <= studioThreadMessageBodyMaxLength) {
+    return body;
+  }
+  const room = studioThreadMessageBodyMaxLength - shortenedReportNote(body.length).length;
+  // `toWellFormed` would leave a replacement mark, so half a character goes instead.
+  const kept = body.slice(0, room).replace(/[\uD800-\uDBFF]$/, "");
+  return `${kept}${shortenedReportNote(body.length - kept.length)}`;
+};
+
+/**
+ * How one thread is doing, in the words agents get (`zeke_list_threads`). A
+ * thread that finished its own part is `waiting_for_threads` until everything
+ * inside it is finished too.
+ */
+export const studioThreadStatuses = [
+  /** An agent is at work, or about to be. */
+  "working",
+  /** An approval, or a question for the person. */
+  "waiting_for_person",
+  /** A question for the thread above it. */
+  "waiting_for_parent",
+  "waiting_for_threads",
+  /** Its AI account is out of usage; it goes on by itself once that is over. */
+  "waiting_for_usage_limit",
+  "done",
+  /** The app or its agent went away part-way; the person has to go on with it. */
+  "interrupted",
+  "failed",
+  /** Someone stopped it. */
+  "stopped",
+  "not_started",
+  /** The person put it away. */
+  "settled",
+] as const;
+export type StudioThreadStatus = (typeof studioThreadStatuses)[number];
+
+/** One thread's own state beside how the threads inside it are doing. */
+export interface StudioThreadSituation {
+  readonly status: StudioThreadStatus;
+  readonly inside: StudioThreadCounts;
+}
+
+/**
+ * How the threads inside one thread are doing, at every depth, without the
+ * thread itself or any settled ones. Each thread is in at most one of
+ * `running` to `finished`: one that has no run yet, or finished its own part
+ * while others inside it are still open, is only in `total`.
+ */
+export interface StudioThreadCounts {
+  readonly total: number;
+  /**
+   * `running`, `queued`, `waiting` and `interrupted` together. A thread whose
+   * own last run completed is done when this is 0.
+   */
+  readonly open: number;
+  /** An agent is at work. */
+  readonly running: number;
+  /** A run waits for its turn, or a message waits to wake the thread. */
+  readonly queued: number;
+  /** It asked for an approval, or asked its parent or the person something still unanswered. */
+  readonly waiting: number;
+  /** Its last run was interrupted, and waits for the person to go on. */
+  readonly interrupted: number;
+  /** Its last run failed or was cancelled. Its parent was told, so it is not open. */
+  readonly stopped: number;
+  /** Its last run completed, and nothing inside it is open. */
+  readonly finished: number;
+}
+
 /**
  * Where a chat's title came from: `auto` from the first message, `generated`
  * by a model after the first reply, `user` when the person renamed it. A
@@ -223,8 +675,10 @@ export const isStudioTitleSource = (value: unknown): value is StudioTitleSource 
 
 /**
  * Where a thread's agent works. `project_only` keeps it in Studio's own managed
- * folder; `folder` and `main` work directly in an attached folder or Git
- * checkout; `worktree` works in an isolated Git worktree of an attached repo.
+ * folder; `folder` works directly in an attached plain folder; `worktree` works
+ * in an isolated Git worktree of an attached repo. `main` works directly in a
+ * Git checkout: only threads from before worktrees were always used have it,
+ * and no thread can be given it now.
  */
 export const studioExecutionModes = ["project_only", "folder", "main", "worktree"] as const;
 export type StudioExecutionMode = (typeof studioExecutionModes)[number];
@@ -232,13 +686,17 @@ export type StudioExecutionMode = (typeof studioExecutionModes)[number];
 export const isStudioExecutionMode = (value: unknown): value is StudioExecutionMode =>
   typeof value === "string" && (studioExecutionModes as ReadonlyArray<string>).includes(value);
 
-/** Where new threads bound to an attached codebase start. */
-export const studioCodebaseDefaultModes = ["worktree", "main", "folder"] as const;
+/** Where new threads bound to an attached codebase start: a Git checkout's worktree, or the plain folder. */
+export const studioCodebaseDefaultModes = ["worktree", "folder"] as const;
 export type StudioCodebaseDefaultMode = (typeof studioCodebaseDefaultModes)[number];
 
-export const isStudioCodebaseDefaultMode = (value: unknown): value is StudioCodebaseDefaultMode =>
-  typeof value === "string" &&
-  (studioCodebaseDefaultModes as ReadonlyArray<string>).includes(value);
+/** Why a thread with its own worktree can't change its codebase or project. */
+export const studioWorktreeBoundMessage =
+  "This thread already has its own copy, so its folder can't change. Start a new thread to work somewhere else.";
+
+/** Why a thread inside another can't move to a project by itself. */
+export const studioThreadInsideStaysMessage =
+  "This thread belongs to the one that started it, so it can't move by itself.";
 
 /** How a codebase entered Studio: attached by the person, or cloned/created by an agent. */
 export const studioCodebaseOrigins = ["attached", "cloned", "created"] as const;
@@ -250,6 +708,10 @@ export const isStudioCodebaseOrigin = (value: unknown): value is StudioCodebaseO
 export const isManagedStudioCodebaseOrigin = (
   origin: StudioCodebaseOrigin | undefined,
 ): origin is "cloned" | "created" => origin === "cloned" || origin === "created";
+
+/** A name both a folder and a GitHub repository can have, and that never reads as a flag. */
+export const isNewStudioRepositoryName = (name: string): boolean =>
+  /^[a-z0-9_][a-z0-9._-]{0,99}$/iu.test(name) && !/\.(?:git)?$/iu.test(name);
 
 /** Longest worktree setup command a codebase may keep. */
 export const studioCodebaseSetupCommandMaxLength = 1_000;

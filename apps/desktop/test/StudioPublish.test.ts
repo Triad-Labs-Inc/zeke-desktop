@@ -1,4 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
+import {
+  decodeYDocFromUpdate,
+  extractDocBlocks,
+  readProseMirrorDocFromYDoc,
+} from "@zeke/doc-format";
+import { maxMarkdownFileChars } from "@zeke/doc-format/markdown";
 import { workbookFromYjsUpdate } from "@zeke/doc-format/workbookEditing";
 import {
   extractSheetsWorkbookFromEnvelope,
@@ -17,17 +23,24 @@ import { makeServerApiTransport } from "../src/main/serverApi/transport.ts";
 import { StudioStore, studioDbPath } from "../src/main/studio/store/StudioStore.ts";
 import { studioMigrations } from "../src/main/studio/store/studioMigrations.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import {
   makeStudioPublisher,
   makeStudioSourceDeps,
+  StudioPublish,
   type StudioPublisherDeps,
 } from "../src/main/studio/studioPublish.ts";
+import { makeStudioPublishIpcHandlers } from "../src/main/studio/studioPublishIpcHandlers.ts";
 import {
   initialStudioPublishState,
   type StudioPublishState,
   studioPublishReducer,
 } from "../src/renderer/lib/studioPublish.ts";
-import type { StudioPublishAnswer, StudioPublishRequest } from "../src/studioPublishIpc.ts";
+import {
+  type StudioPublishAnswer,
+  StudioPublishIpcChannel,
+  type StudioPublishRequest,
+} from "../src/studioPublishIpc.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA, wsAId } from "./studioServiceTestHelpers.ts";
 
@@ -1091,6 +1104,155 @@ describe("Publishing a Studio workbook to a Space", () => {
           "r2",
         );
       }).pipe(Effect.provide(StudioStore.layer({ storageRoot })));
+    }),
+  );
+});
+
+/** A Markdown file in Studio's library, as one an agent or a person added. */
+const addMarkdown = (name: string, text: string) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const source = path.join(makeTempDir("zeke-publish-md-"), name);
+    fs.writeFileSync(source, text);
+    const chat = yield* studio.createChat({ title: "Plan" });
+    if (!chat.ok) return yield* Effect.die(new Error(chat.message));
+    const added = yield* studio.importAttachments({
+      chatId: chat.data.chatId,
+      filePaths: [source],
+      expectedScope: scopeA,
+    });
+    const fileId = added.ok ? added.data[0]?.fileId : undefined;
+    return fileId ?? (yield* Effect.die(new Error("The file was not added.")));
+  });
+
+describe("Publishing a Markdown file to a Space", () => {
+  const report = [
+    "# Content plan",
+    "",
+    "Write **one** piece",
+    "a week. See [the notes](./private-notes.md).",
+    "",
+    "| Week | Publish |",
+    "| --- | --- |",
+    "| 4 Jan | Fixes |",
+  ].join("\n");
+
+  it.effect("sends the doc the file makes, and leaves the file as it was", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const server = makeServer(publishedAnswer);
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const fileId = yield* addMarkdown("content-plan.md", report);
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const answer = yield* publisher.publish(request(fileId, { title: "Content plan" }));
+        assert.strictEqual(answer.status, "published");
+
+        const { body, update, text } = bytesOf(server.sent[0]!);
+        assert.strictEqual(body.kind, "doc");
+        assert.strictEqual(body.title, "Content plan");
+        const ydoc = decodeYDocFromUpdate(new Uint8Array(update));
+        const blocks = extractDocBlocks(readProseMirrorDocFromYDoc(ydoc));
+        ydoc.destroy();
+        assert.deepStrictEqual(
+          blocks.map((block) => [block.kind, block.text]),
+          [
+            ["paragraph", "Write one piece a week. See the notes."],
+            ["table", "Week\tPublish\n4 Jan\tFixes"],
+          ],
+        );
+        // Neither the file's own name nor where a local link went leaves.
+        assert.notInclude(text, "content-plan.md");
+        assert.notInclude(text, "private-notes");
+        assert.notInclude(text, fileId);
+
+        const after = yield* studio.readLibraryFilePreview({ fileId, expectedScope: scopeA });
+        assert.isTrue(after.ok);
+        if (!after.ok) return;
+        assert.strictEqual(new TextDecoder().decode(after.data.bytes), report);
+        assert.strictEqual((yield* deps.listCopies(fileId, scopeA)).length, 1);
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("sends only the content the person was shown", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const server = makeServer(publishedAnswer);
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const fileId = yield* addMarkdown("content-plan.md", report);
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        // As the window calls it: a hash lost on the way in would turn the check off.
+        const handlers = yield* makeStudioPublishIpcHandlers.pipe(
+          Effect.provideService(StudioPublish, { ...publisher, listCopies: deps.listCopies }),
+        );
+        const publish = handlers[StudioPublishIpcChannel.publishStudioDocument];
+        const show = Effect.gen(function* () {
+          const shown = yield* studio.readLibraryFilePreview({ fileId, expectedScope: scopeA });
+          return (
+            (shown.ok && "contentSha256" in shown.data ? shown.data.contentSha256 : undefined) ??
+            (yield* Effect.die(new Error("The preview has no hash.")))
+          );
+        });
+        const before = yield* show;
+        // Edited on disk: no new version, so only the bytes tell.
+        const file = yield* (yield* StudioStore).getLibraryFile(scopeA, fileId);
+        const directories = yield* StudioDirectories;
+        fs.appendFileSync(path.join(directories.scopeDir(scopeA), file!.storagePath), "\n\nMore.");
+
+        const other = yield* publish(
+          request(fileId, { contentSha256: before, requestId: crypto.randomUUID() }),
+        );
+        assert.deepInclude(other, { status: "failed", reason: "changed" });
+        assert.strictEqual(server.sent.length, 0);
+        const same = yield* publish(request(fileId, { contentSha256: yield* show }));
+        assert.strictEqual(same.status, "published");
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("tried again after a lost answer, sends the same request id for the same words", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const server = makeServer((sent, index) =>
+          index === 0 ? Promise.resolve(json(503, {})) : publishedAnswer(sent),
+        );
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const fileId = yield* addMarkdown("content-plan.md", report);
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+        yield* publisher.publish(request(fileId, { requestId: first }));
+        yield* publisher.publish(request(fileId, { requestId: second }));
+        assert.deepStrictEqual(
+          server.sent.map((sent) => bytesOf(sent).body.requestId),
+          [first, first],
+        );
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("refuses a file too long for a doc, and any other file, before anything is sent", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const server = makeServer(publishedAnswer);
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        const long = yield* addMarkdown("long.md", "a".repeat(maxMarkdownFileChars + 1));
+        const tooLong = yield* publisher.publish(request(long));
+        assert.strictEqual(tooLong.status === "failed" ? tooLong.reason : "", "too-large");
+        // Short enough in characters, too large as a doc.
+        const heavy = yield* addMarkdown("heavy.md", "\u6f22".repeat(maxMarkdownFileChars));
+        assert.deepInclude(yield* publisher.publish(request(heavy)), { reason: "too-large" });
+        const notes = yield* addMarkdown("notes.txt", "# Words");
+        const refused = yield* publisher.publish(request(notes));
+        assert.strictEqual(refused.status === "failed" ? refused.reason : "", "not-publishable");
+        assert.strictEqual(server.sent.length, 0);
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),
   );
 });

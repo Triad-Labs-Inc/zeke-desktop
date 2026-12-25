@@ -4,16 +4,16 @@ import { Effect } from "effect";
 import { WorkbookCopyNotSaved, type WorkbookSaveCopy } from "./WorkbookExport.ts";
 
 /**
- * A Space workbook's exported copy saved where the person picks, in
- * Electron's save dialog over the focused window, as Studio's "Save a
- * copy" does (`electronStudioFileShell.ts`).
+ * A Space document's download saved where the person picks, in Electron's
+ * save dialog over the focused window, as Studio's is
+ * (`electronStudioFileShell.ts`).
  */
 export const electronWorkbookSaveCopy: WorkbookSaveCopy = (fileName, bytes) =>
   Effect.tryPromise({
     try: async () => {
       const parent = BrowserWindow.getFocusedWindow();
       const options: SaveDialogOptions = {
-        title: "Export a copy",
+        title: "Download",
         defaultPath: fileName,
         properties: ["createDirectory", "showOverwriteConfirmation"],
       };

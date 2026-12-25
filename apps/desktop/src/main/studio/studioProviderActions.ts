@@ -111,7 +111,8 @@ export const sameReadyCliIdentity = (
 ): boolean =>
   prev.binaryPath === next.binaryPath &&
   prev.version === next.version &&
-  prev.configDir === next.configDir;
+  prev.configDir === next.configDir &&
+  prev.accountFingerprint === next.accountFingerprint;
 
 const reconcileProviderCapability = (
   prev: RunnerProviderCapability | undefined,

@@ -523,7 +523,7 @@ export function StudioFilesView({
                     "h-7 rounded-md border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                     active
                       ? "border-foreground/20 bg-accent text-foreground"
-                      : "border-border bg-background text-muted-foreground hover:bg-muted/40 hover:text-foreground",
+                      : "border-input bg-quiet-button text-muted-foreground hover:bg-muted/40 dark:hover:bg-quiet-button-hover hover:text-foreground",
                   )}
                 >
                   {chip.label}
@@ -648,7 +648,7 @@ export function StudioFilesView({
             <p className="text-detail text-muted-foreground">
               {hasFiltersActive
                 ? "Try a different search term or clear your active filter."
-                : "Files you attach or create in Studio conversations stay private to this workspace."}
+                : "Files you attach or create in Studio threads stay private to this workspace."}
             </p>
             {hasFiltersActive ? (
               <Button
@@ -697,6 +697,7 @@ export function StudioFilesView({
                   onSaveCopy={(fileId, versionNumber) =>
                     actions.saveLibraryFileCopy(fileId, versionNumber)
                   }
+                  onDownload={(fileId, format) => actions.saveDocumentExport(fileId, format)}
                   onStartNewChatWithFile={(fileId) => actions.startNewChatWithFile(fileId)}
                   onOpenSourceChat={(chatId, fileId) => {
                     void actions.openSourceChat(chatId, { previewFileId: fileId });
@@ -725,7 +726,7 @@ export function StudioFilesView({
             <AlertDialogHeader>
               <AlertDialogTitle>Delete &ldquo;{confirmDelete.title}&rdquo;?</AlertDialogTitle>
               <AlertDialogDescription>
-                It leaves your private files and search. Chats that used it keep their messages.
+                It leaves your private files and search. Threads that used it keep their messages.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -761,8 +762,8 @@ export function StudioFilesView({
               </AlertDialogTitle>
               <AlertDialogDescription>
                 {confirmBulkDeleteIds.length === 1
-                  ? "It leaves your private files and search. Chats that used it keep their messages."
-                  : "They leave your private files and search. Chats that used them keep their messages."}
+                  ? "It leaves your private files and search. Threads that used it keep their messages."
+                  : "They leave your private files and search. Threads that used them keep their messages."}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

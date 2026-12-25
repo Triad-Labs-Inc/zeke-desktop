@@ -71,19 +71,19 @@ const managedCodebasesSafeNote = (
       locationKeys.add("other");
     }
   }
-  let destination = "Codebases";
+  let destination = "Repos";
   if (locationKeys.size === 1) {
     if (locationKeys.has("personal")) {
-      destination = "your Personal codebases";
+      destination = "your Personal repos";
     } else if (singleProjectName !== null) {
-      destination = `${singleProjectName} codebases`;
+      destination = `${singleProjectName} repos`;
     }
   }
   const first = items[0];
   if (items.length === 1 && first !== undefined) {
     return `“${first.name}” stays safe in ${destination}.`;
   }
-  return `${items.length} codebases from this thread stay safe in ${destination}.`;
+  return `${items.length} repos from this thread stay safe in ${destination}.`;
 };
 
 function DeleteWarning({ children }: { readonly children: ReactNode }) {
@@ -121,6 +121,11 @@ export function StudioDeleteChatDialog({
   ) => Promise<void>;
 }) {
   const codebases = useStudioStore((s) => s.codebases);
+  const insideCount = useStudioStore((s) =>
+    chat === null
+      ? 0
+      : s.chats.reduce((sum, entry) => sum + (entry.chat.parentChatId === chat.chatId ? 1 : 0), 0),
+  );
   const projects = useStudioStore((s) => s.projects);
   const actions = useStudioStore((s) => s.actions);
   // Both keyed by the thread they were made for, so another thread's dialog starts afresh.
@@ -166,6 +171,8 @@ export function StudioDeleteChatDialog({
   const worktreeCount = hasWorktree ? Math.max(1, worktree?.worktreeCount ?? 1) : 0;
   const hasMultipleWorktrees = worktreeCount > 1;
   const changes = worktree !== null && hasWorktree ? worktreeChangesSummary(worktree) : null;
+  const couldNotCheck = hasWorktree && worktree.couldNotCheck;
+  const losesCommits = hasWorktree && worktree.hasBranchlessCommits;
   const removeWorktree = hasWorktree && choice === "remove";
   const branchNote = hasMultipleWorktrees
     ? ` Its ${worktreeCount} worktree branches stay in their repositories.`
@@ -189,6 +196,11 @@ export function StudioDeleteChatDialog({
               {hasWorktree
                 ? `This removes the thread from Studio.${branchNote}`
                 : "This removes the thread from Studio and moves its working folder to Trash. Saved library files and other threads stay untouched."}
+              {insideCount === 0
+                ? null
+                : insideCount === 1
+                  ? " The thread inside it stays, as a main thread."
+                  : ` The ${insideCount} threads inside it stay, as main threads.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
 
@@ -204,11 +216,25 @@ export function StudioDeleteChatDialog({
 
           {hasWorktree ? (
             <div className="flex flex-col gap-3">
-              {changes !== null ? (
+              {changes !== null || losesCommits || couldNotCheck ? (
                 <DeleteWarning>
-                  {hasMultipleWorktrees
-                    ? `These ${worktreeCount} worktrees have ${changes}.`
-                    : `This worktree has ${changes}.`}
+                  {[
+                    ...(changes !== null
+                      ? [
+                          hasMultipleWorktrees
+                            ? `These ${worktreeCount} worktrees have ${changes}.`
+                            : `This worktree has ${changes}.`,
+                        ]
+                      : []),
+                    ...(losesCommits
+                      ? ["Some commits aren't on any branch, so removing the folder loses them."]
+                      : []),
+                    ...(couldNotCheck
+                      ? [
+                          `Zeke couldn't check for ${changes === null ? "" : "other "}uncommitted changes or unpushed commits. Look in the folder before removing it.`,
+                        ]
+                      : []),
+                  ].join(" ")}
                 </DeleteWarning>
               ) : null}
 

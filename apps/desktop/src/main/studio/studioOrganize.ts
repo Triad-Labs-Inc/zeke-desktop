@@ -5,6 +5,7 @@ import type {
   StudioScope,
   StudioSettings,
 } from "@zeke/shared";
+import { studioThreadInsideStaysMessage } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import type {
   StudioAnswer,
@@ -12,6 +13,7 @@ import type {
   StudioDeleteLibraryFileRequest,
   StudioMoveChatToProjectRequest,
   StudioMoveFileToProjectRequest,
+  StudioSettledChatsView,
   StudioPatch,
   StudioRenameChatRequest,
   StudioUpdateProjectRequest,
@@ -19,7 +21,11 @@ import type {
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioLibraryFileLock } from "./studioLibraryPromotion.ts";
-import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
+import {
+  buildPatchesInside,
+  buildSingleChatSummary,
+  type StudioProjection,
+} from "./studioProjection.ts";
 
 /**
  * Projects, chat renames, settling and reopening chats, moving chats and
@@ -54,6 +60,10 @@ export interface StudioOrganizeService {
     projectId: string,
     expectedScope?: StudioScope,
   ) => Effect.Effect<StudioAnswer<StudioProject>>;
+  readonly findChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Effect.Effect<StudioAnswer<StudioChat | null>>;
   readonly renameChat: (
     request: StudioRenameChatRequest,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -63,7 +73,12 @@ export interface StudioOrganizeService {
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
   readonly listArchivedChats: (
     expectedScope?: StudioScope,
+    view?: StudioSettledChatsView,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioChat>>>;
+  readonly countArchivedChats: (
+    projectId: string,
+    expectedScope?: StudioScope,
+  ) => Effect.Effect<StudioAnswer<number>>;
   readonly moveChatToProject: (
     request: StudioMoveChatToProjectRequest,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -94,6 +109,10 @@ export const makeStudioOrganizeOps = (deps: {
   ) => Effect.Effect<StudioAnswer<A>>;
   readonly fileLock?: StudioLibraryFileLock;
   readonly hasActiveRunForChat?: (scope: StudioScope, chatId: string) => boolean;
+  /** A settled chat came back, so what waited for it may be delivered. */
+  readonly onChatReopened?: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
+  /** Puts settings that were just saved to work, before the caller hears they were. */
+  readonly onSettingsSaved?: (scope: StudioScope, settings: StudioSettings) => Effect.Effect<void>;
   readonly validatePickedStorageFolder?: (
     scope: StudioScope,
     rawPath: string,
@@ -205,6 +224,18 @@ export const makeStudioOrganizeOps = (deps: {
         }),
       ),
 
+    findChat: (chatId, expectedScope) =>
+      withActiveScope(expectedScope, (scope) =>
+        runStoreAnswer(
+          scope,
+          store
+            .getChat(scope, chatId)
+            .pipe(
+              Effect.map((chat) => (chat === undefined || chat.deletedAt !== null ? null : chat)),
+            ),
+        ),
+      ),
+
     renameChat: (request) =>
       changeAndEmit(
         request.expectedScope,
@@ -221,13 +252,20 @@ export const makeStudioOrganizeOps = (deps: {
           Effect.gen(function* () {
             const patch = yield* emitChatChanged(scope, chat);
             const countPatches = yield* archivedCountPatches(store, scope);
-            return patch === null ? countPatches : [patch, ...countPatches];
+            yield* deps.onChatReopened?.(scope, chatId) ?? Effect.void;
+            const inside = yield* buildPatchesInside(store, scope, chatId);
+            return [...(patch === null ? [] : [patch]), ...inside, ...countPatches];
           }),
       ),
 
-    listArchivedChats: (expectedScope) =>
+    listArchivedChats: (expectedScope, view) =>
       withActiveScope(expectedScope, (scope) =>
-        runStoreAnswer(scope, store.listArchivedChats(scope)),
+        runStoreAnswer(scope, store.listArchivedChats(scope, view)),
+      ),
+
+    countArchivedChats: (projectId, expectedScope) =>
+      withActiveScope(expectedScope, (scope) =>
+        runStoreAnswer(scope, store.countArchivedChats(scope, projectId)),
       ),
 
     moveChatToProject: (request) =>
@@ -238,6 +276,14 @@ export const makeStudioOrganizeOps = (deps: {
               ok: false as const,
               error: "invalid_state" as const,
               message: "Wait for this thread's task to finish, then move it.",
+            };
+          }
+          const existing = yield* runStoreAnswer(scope, store.getChat(scope, request.chatId));
+          if (existing.ok && (existing.data?.parentChatId ?? null) !== null) {
+            return {
+              ok: false as const,
+              error: "invalid_state" as const,
+              message: studioThreadInsideStaysMessage,
             };
           }
           const answer = yield* runStoreAnswer(
@@ -334,9 +380,17 @@ export const makeStudioOrganizeOps = (deps: {
               ...(request.autoManageCreatedProjects !== undefined
                 ? { autoManageCreatedProjects: request.autoManageCreatedProjects }
                 : {}),
+              ...(request.copyPrivateFiles !== undefined
+                ? { copyPrivateFiles: request.copyPrivateFiles }
+                : {}),
+              ...(request.maxRunningThreads !== undefined
+                ? { maxRunningThreads: request.maxRunningThreads }
+                : {}),
             }),
           );
           if (updated.ok) {
+            // First: telling the window can wait, and meanwhile a run that ends lets others start.
+            yield* deps.onSettingsSaved?.(scope, updated.data) ?? Effect.void;
             yield* projection.emitScopePatches(scope, [
               { kind: "settings_changed", settings: updated.data },
             ]);

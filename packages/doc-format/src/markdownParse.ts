@@ -1,10 +1,7 @@
 import { Fragment, Mark, type Node as ProseMirrorNode, type Schema, Slice } from "@tiptap/pm/model";
-import {
-  docHeadingLevels,
-  docTableMaxSpan,
-  isSafeDocLinkUrl,
-  type DocTableAlignment,
-} from "@zeke/doc-format";
+import { isSafeDocLinkUrl } from "./docLinks.ts";
+import { docHeadingLevels } from "./docSchema.ts";
+import { docTableMaxSpan, type DocTableAlignment } from "./docTableNodes.ts";
 
 /**
  * Pure, linear-time CommonMark/GFM Markdown parser that builds a ProseMirror
@@ -24,8 +21,14 @@ import {
  *   `maxTableCells`), and inline scanning uses precomputed lookup tables +
  *   CommonMark's `openersBottom` delimiter algorithm so hostile input runs in
  *   linear time without backtracking regexes.
- * - Returns `null` when no actual Markdown construct matched so plain-text
- *   pastes and standalone URL pastes (`LinkPreviewPaste`) run untouched.
+ * - A paste returns `null` when no actual Markdown construct matched so
+ *   plain-text pastes and standalone URL pastes (`LinkPreviewPaste`) run untouched.
+ *
+ * A whole file ({@link parseMarkdownFile}) reads closer to CommonMark than a
+ * paste, since nobody is there to tidy up after it: a line break inside a
+ * paragraph is a space unless the line asks for a break, indented lines are
+ * code, and links may go through a reference (`[1]: https://…`). What a doc
+ * cannot hold leaves its words rather than its Markdown.
  */
 
 export const maxMarkdownPasteChars = 500_000;
@@ -94,6 +97,24 @@ const balancedOpeningBrackets: ReadonlySet<string> = new Set(balancedClosingBrac
 interface ParseContext {
   readonly schema: Schema;
   hasMarkdownFormatting: boolean;
+  /** Set for a whole file, `null` for a paste. */
+  readonly file: MarkdownFileContext | null;
+}
+
+interface MarkdownFileContext {
+  /** Noted as the file is read. */
+  readonly leftOut: MarkdownLeftOut;
+  /** Where each link reference goes, by {@link referenceKey}. */
+  readonly references: ReadonlyMap<string, string>;
+}
+
+/** What a Markdown file holds that its doc shows only the words of. */
+export interface MarkdownLeftOut {
+  pictures: boolean;
+  /** Links to something other than a web page or an email address, such as a file beside this one. */
+  links: boolean;
+  /** Tables over the size a doc takes, shown as they were typed. */
+  tables: boolean;
 }
 
 /**
@@ -106,7 +127,7 @@ export const parseMarkdownToSlice = (text: string, schema: Schema): Slice | null
   const source = text.replace(/\r\n?/g, "\n");
   if (source.trim() === "") return null;
 
-  const ctx: ParseContext = { schema, hasMarkdownFormatting: false };
+  const ctx: ParseContext = { schema, hasMarkdownFormatting: false, file: null };
   const lines = source.split("\n");
   const blocks = parseBlocks(lines, 0, lines.length, 0, ctx);
 
@@ -117,6 +138,18 @@ export const parseMarkdownToSlice = (text: string, schema: Schema): Slice | null
     return new Slice(Fragment.from(blocks), 1, 1);
   }
   return new Slice(Fragment.from(blocks), 0, 0);
+};
+
+/** The blocks of a whole Markdown file, and what they could not hold. The caller caps its length. */
+export const parseMarkdownFile = (
+  text: string,
+  schema: Schema,
+): { readonly blocks: ReadonlyArray<ProseMirrorNode>; readonly leftOut: MarkdownLeftOut } => {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const leftOut: MarkdownLeftOut = { pictures: false, links: false, tables: false };
+  const file = { leftOut, references: readReferences(lines) };
+  const ctx: ParseContext = { schema, hasMarkdownFormatting: false, file };
+  return { blocks: parseBlocks(lines, 0, lines.length, 0, ctx), leftOut };
 };
 
 // ---------------------------------------------------------------------------
@@ -787,6 +820,37 @@ const stripHardBreakSuffix = (line: string): string => {
   return line;
 };
 
+// The space before a title belongs to the title: two runs of spaces side by
+// side would try every split of a long one.
+const referenceLine =
+  /^ {0,3}\[([^\]\\^][^\]\\]{0,300})\]:[ \t]*<?([^\s<>]+)>?(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/;
+
+/** Whether `target` can be where a link goes, not words that happen to stand in its place. */
+const looksLikeTarget = (target: string): boolean =>
+  /^(?:[a-z][a-z\d+.-]*:|#|~?\/|\.{1,2}\/|www\.)/i.test(target) || /\.\w{1,8}$/.test(target);
+
+const referenceKey = (name: string): string => name.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** The reference `line` defines (`[1]: https://… "Title"`), or `null`. A footnote is none. */
+const readReference = (line: string) => {
+  const match = referenceLine.exec(line);
+  const [, name, target] = match ?? [];
+  return name === undefined || target === undefined || !looksLikeTarget(target)
+    ? null
+    : { key: referenceKey(name), target };
+};
+
+const readReferences = (lines: ReadonlyArray<string>): ReadonlyMap<string, string> => {
+  const references = new Map<string, string>();
+  for (const line of lines) {
+    const reference = readReference(line);
+    if (reference !== null && !references.has(reference.key)) {
+      references.set(reference.key, reference.target);
+    }
+  }
+  return references;
+};
+
 // ---------------------------------------------------------------------------
 // Block-level parser
 // ---------------------------------------------------------------------------
@@ -912,8 +976,33 @@ const parseBlocks = (
             index = parsed.nextIndex;
             continue;
           }
+          if (ctx.file !== null) {
+            ctx.file.leftOut.tables = true;
+            blocks.push(codeBlockOf(schema, lines.slice(index, parsed.skipUntil)));
+            index = parsed.skipUntil;
+            continue;
+          }
           skipTablesBefore = parsed.skipUntil;
         }
+      }
+    }
+
+    if (ctx.file !== null) {
+      if (readReference(line) !== null) {
+        index += 1;
+        continue;
+      }
+      if (indentInfo(line).columns >= 4) {
+        let next = index + 1;
+        let codeEnd = next;
+        while (next < end && (isBlankLine(lines[next]!) || indentInfo(lines[next]!).columns >= 4)) {
+          next += 1;
+          if (!isBlankLine(lines[next - 1]!)) codeEnd = next;
+        }
+        const code = lines.slice(index, codeEnd).map((codeLine) => stripIndentColumns(codeLine, 4));
+        blocks.push(codeBlockOf(schema, code));
+        index = codeEnd;
+        continue;
       }
     }
 
@@ -942,16 +1031,18 @@ const parseBlocks = (
       next += 1;
     }
 
+    const isFile = ctx.file !== null;
     const joined = paraLines
-      .map((paraLine, lineIdx) => {
+      .map((rawLine, lineIdx) => {
+        const paraLine = isFile && lineIdx > 0 ? rawLine.trimStart() : rawLine;
         if (lineIdx >= paraLines.length - 1) return paraLine;
         const stripped = stripHardBreakSuffix(paraLine);
         if (stripped !== paraLine) {
           ctx.hasMarkdownFormatting = true;
         }
-        return stripped;
+        return isFile && stripped === paraLine ? `${paraLine.trimEnd()} ` : `${stripped}\n`;
       })
-      .join("\n");
+      .join("");
     const children = parseInlines(joined, ctx);
 
     if (setextLevel !== null) {
@@ -976,6 +1067,11 @@ interface ParsedList {
   readonly node: ProseMirrorNode | null;
   readonly nextIndex: number;
 }
+
+const codeBlockOf = (schema: Schema, lines: ReadonlyArray<string>): ProseMirrorNode => {
+  const code = lines.join("\n");
+  return schema.node("codeBlock", null, code === "" ? [] : [schema.text(code)]);
+};
 
 const parseList = (
   lines: ReadonlyArray<string>,
@@ -1302,23 +1398,17 @@ interface MarkdownLinkMatch {
   readonly url: string;
 }
 
-/**
- * Reads `[label](url)`, `[label](<url>)`, or `[label](url "title")` starting at
- * `[` at `start`. Bounded & linear-time via `nextCloseBracket`, `nextCloseParen`,
- * and `maxUrlParenDepth`.
- */
-const readMarkdownLink = (
+/** Where the label opened by the `[` at `start` closes, or `-1`. */
+const readLabelEnd = (
   tables: InlineTables,
   start: number,
   to: number,
-  allowEmptyLabel = false,
-): MarkdownLinkMatch | undefined => {
+  maxNesting: number,
+): number => {
   const { source } = tables;
-  if (tables.nextCloseBracket[start + 1]! >= to) return undefined;
-
-  // Scan label `[ ... ]` rejecting unescaped nested `[`.
+  if (tables.nextCloseBracket[start + 1]! >= to) return -1;
   let i = start + 1;
-  let labelEnd = -1;
+  let nesting = 0;
   while (i < to) {
     const ch = source[i]!;
     if (ch === "\\" && i + 1 < to && escapable.has(source[i + 1]!)) {
@@ -1334,14 +1424,32 @@ const readMarkdownLink = (
       i = closing !== undefined ? closing + (runEnd - i) : runEnd;
       continue;
     }
-    if (ch === "[") return undefined;
-    if (ch === "]") {
-      labelEnd = i;
-      break;
+    if (ch === "[") {
+      nesting += 1;
+      if (nesting > maxNesting) return -1;
+    } else if (ch === "]") {
+      if (nesting === 0) return i;
+      nesting -= 1;
     }
     i += 1;
   }
+  return -1;
+};
 
+/**
+ * Reads `[label](url)`, `[label](<url>)`, or `[label](url "title")` starting at
+ * `[` at `start`. Bounded & linear-time via `nextCloseBracket`, `nextCloseParen`,
+ * `maxUrlParenDepth`, and `maxLabelNesting`.
+ */
+const readMarkdownLink = (
+  tables: InlineTables,
+  start: number,
+  to: number,
+  allowEmptyLabel = false,
+  maxLabelNesting = 0,
+): MarkdownLinkMatch | undefined => {
+  const { source } = tables;
+  const labelEnd = readLabelEnd(tables, start, to, maxLabelNesting);
   const minLabelEnd = allowEmptyLabel ? start + 1 : start + 2;
   if (labelEnd < minLabelEnd || labelEnd + 1 >= to || source[labelEnd + 1] !== "(") {
     return undefined;
@@ -1427,6 +1535,43 @@ const readMarkdownLink = (
 
   if (pos >= to || source[pos] !== ")") return undefined;
   return { labelEnd, end: pos + 1, url: rawUrl };
+};
+
+/** How many brackets a link's label may hold in a file, for a picture that is a link. */
+const maxFileLabelNesting = 2;
+const maxLooseTargetChars = 500;
+
+/**
+ * A link only a file writes: through a reference (`[label][1]`, `[1]`), or to
+ * a path CommonMark refuses because it holds spaces (`[label](./my notes.md)`).
+ */
+const readFileLink = (
+  tables: InlineTables,
+  start: number,
+  to: number,
+  references: ReadonlyMap<string, string>,
+): MarkdownLinkMatch | undefined => {
+  const { source } = tables;
+  const labelEnd = readLabelEnd(tables, start, to, maxFileLabelNesting);
+  if (labelEnd < start + 2) return undefined;
+  const after = labelEnd + 1 < to ? source[labelEnd + 1] : undefined;
+  if (after === "(") {
+    const close = tables.nextCloseParen[labelEnd + 2]!;
+    if (close >= to || close - labelEnd > maxLooseTargetChars) return undefined;
+    const target = source.slice(labelEnd + 2, close).trim();
+    return looksLikeTarget(target) ? { labelEnd, end: close + 1, url: target } : undefined;
+  }
+  if (references.size === 0) return undefined;
+  let end = labelEnd + 1;
+  let name = source.slice(start + 1, labelEnd);
+  if (after === "[") {
+    const close = tables.nextCloseBracket[labelEnd + 2]!;
+    if (close >= to || close - labelEnd > maxLooseTargetChars) return undefined;
+    end = close + 1;
+    name = close === labelEnd + 2 ? name : source.slice(labelEnd + 2, close);
+  }
+  const url = references.get(referenceKey(name));
+  return url === undefined ? undefined : { labelEnd, end, url };
 };
 
 /** Reads `<https://...>`, `<http://...>`, or `<mailto:...>`. */
@@ -1566,6 +1711,18 @@ const specialInlineChars: ReadonlySet<string> = new Set([
   "h",
   "H",
 ]);
+
+/** What a picture without a description reads as. */
+const unnamedPicture = "Picture";
+
+const lineBreakTag = /<br\s{0,8}\/?>/iy;
+
+/** Where the `<br>` at `index` ends, or `null` when there is none before `to`. */
+const lineBreakTagAt = (source: string, index: number, to: number): number | null => {
+  lineBreakTag.lastIndex = index;
+  const end = lineBreakTag.test(source) ? lineBreakTag.lastIndex : null;
+  return end !== null && end <= to ? end : null;
+};
 
 const appendPlainToken = (tokens: InlineToken[], text: string): void => {
   if (text === "") return;
@@ -1831,7 +1988,24 @@ const parseInlineRange = (
 
     if (ch === "!" && index + 1 < to && source[index + 1] === "[") {
       const imgLike = readMarkdownLink(tables, index + 1, to, true);
-      if (imgLike !== undefined) {
+      if (imgLike !== undefined && ctx.file !== null) {
+        ctx.file.leftOut.pictures = true;
+        const hasWords = source.slice(index + 2, imgLike.labelEnd).trim() !== "";
+        const isLink = allowLinks && isSafeDocLinkUrl(imgLike.url);
+        if (hasWords) {
+          const label = { labelStart: index + 2, labelEnd: imgLike.labelEnd };
+          tokens.push(
+            isLink
+              ? { kind: "link", url: imgLike.url.trim(), ...label }
+              : { kind: "inert-link", ...label },
+          );
+        } else if (isLink) {
+          tokens.push({ kind: "direct-link", url: imgLike.url.trim(), text: unnamedPicture });
+        } else {
+          appendPlainToken(tokens, unnamedPicture);
+        }
+        index = imgLike.end;
+      } else if (imgLike !== undefined) {
         // Markdown images (including empty-alt `![](url)`) never create `docImage` nodes
         // or links; keep safely literal and prevent Tiptap's link paste rule from mangling
         // the URL inside `(...)`.
@@ -1846,11 +2020,17 @@ const parseInlineRange = (
     }
 
     if (ch === "[") {
-      const link = allowLinks ? readMarkdownLink(tables, index, to) : undefined;
+      const link =
+        ctx.file !== null
+          ? (readMarkdownLink(tables, index, to, false, maxFileLabelNesting) ??
+            readFileLink(tables, index, to, ctx.file.references))
+          : allowLinks
+            ? readMarkdownLink(tables, index, to)
+            : undefined;
       if (link === undefined) {
         appendPlainToken(tokens, "[");
         index += 1;
-      } else if (isSafeDocLinkUrl(link.url)) {
+      } else if (allowLinks && isSafeDocLinkUrl(link.url)) {
         tokens.push({
           kind: "link",
           url: link.url.trim(),
@@ -1860,9 +2040,10 @@ const parseInlineRange = (
         ctx.hasMarkdownFormatting = true;
         index = link.end;
       } else if (
-        hasUnsupportedLinkScheme(link.url) &&
+        (ctx.file !== null || hasUnsupportedLinkScheme(link.url)) &&
         source.slice(index + 1, link.labelEnd).trim() !== ""
       ) {
+        if (ctx.file !== null && !isSafeDocLinkUrl(link.url)) ctx.file.leftOut.links = true;
         // Unsupported URI schemes (e.g. `t3-thread://`, `slack://`, `javascript:`)
         // render their readable label as inert text with no link mark.
         tokens.push({
@@ -1880,6 +2061,12 @@ const parseInlineRange = (
     }
 
     if (ch === "<") {
+      const lineBreak = ctx.file === null ? null : lineBreakTagAt(source, index, to);
+      if (lineBreak !== null) {
+        appendPlainToken(tokens, "\n");
+        index = lineBreak;
+        continue;
+      }
       const autolink = allowLinks ? readAutolink(source, index, to) : undefined;
       if (autolink !== undefined) {
         tokens.push({ kind: "direct-link", url: autolink.url, text: autolink.url });
@@ -2013,7 +2200,7 @@ const parseInlineRange = (
         linkMarks,
         ctx,
       );
-      out.push(...children);
+      for (const child of children) out.push(child);
       continue;
     }
     if (token.kind === "inert-link") {
@@ -2025,7 +2212,7 @@ const parseInlineRange = (
         activeMarks(),
         ctx,
       );
-      out.push(...children);
+      for (const child of children) out.push(child);
       continue;
     }
 

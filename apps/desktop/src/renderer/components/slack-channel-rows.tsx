@@ -157,7 +157,7 @@ export function ChannelsBody({
       ))}
       <SlackCard as="div" data-slack-channels-list="" className="gap-0 overflow-hidden p-0">
         <Table ref={tableRef} className={slackCardTableClass}>
-          <TableHeader className="bg-sidebar/60">
+          <TableHeader className="bg-card-fill/60 dark:bg-card-fill">
             <TableRow>
               <TableHead scope="col">Slack channel</TableHead>
               <TableHead scope="col" className="w-[190px]">

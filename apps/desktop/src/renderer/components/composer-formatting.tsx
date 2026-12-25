@@ -152,7 +152,7 @@ export function FormattingRow({
     <Toolbar
       aria-label="Formatting"
       disabled={disabled}
-      className="h-9.5 shrink-0 rounded-t-[calc(var(--radius-lg)-1px)] border-b bg-sidebar px-1.5 text-muted-foreground"
+      className="h-9.5 shrink-0 rounded-t-[calc(var(--radius-lg)-1px)] border-b bg-card-fill px-1.5 text-muted-foreground"
     >
       {formatGroups.map((group, index) => (
         <FormatGroup

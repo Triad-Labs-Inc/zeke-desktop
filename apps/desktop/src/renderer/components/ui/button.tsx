@@ -17,7 +17,8 @@ const buttonVariants = cva(
         default: "bg-primary text-primary-foreground hover:bg-primary/90",
         // An action that deletes, such as a confirmation's Delete.
         destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
-        outline: "border border-input bg-background hover:bg-accent hover:text-accent-foreground",
+        outline:
+          "border border-input bg-quiet-button hover:bg-quiet-button-hover hover:text-accent-foreground",
         // A filled button that is not the main action, such as those of a
         // picture opened large, on its dark surface.
         secondary: "bg-secondary text-secondary-foreground hover:bg-sidebar-accent",
@@ -62,7 +63,7 @@ const buttonVariants = cva(
         // that takes a file out of the message box's tray: dark, with a
         // ring of the surface colour around it. Use it with the `badge` size.
         badge: [
-          "rounded-full border-2 border-background bg-foreground text-background hover:bg-foreground/85",
+          "rounded-full border-2 border-card bg-foreground text-background hover:bg-foreground/85",
           "focus-visible:outline-offset-1",
         ],
         // The message box's Send: `default` while it can send; while it

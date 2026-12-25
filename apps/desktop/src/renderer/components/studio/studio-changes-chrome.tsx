@@ -8,21 +8,32 @@ import {
   isGitBackedChat,
   selectGitBackedChatId,
 } from "../../lib/studioGitReview.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { closeStudioWorkPane } from "../../lib/studioThreadsPane.ts";
+import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
+import { studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
+import {
+  studioColumnClass,
+  studioGutterClass,
+  studioQuietTriggerClass,
+} from "./studio-chat-layout.ts";
 import { StudioDiffCounts } from "./studio-diff-pane.tsx";
 
 /**
  * The quiet Git chrome of a coding thread: the header's changed-files and
- * Commit & PR pills, the bar above the message box, and the sidebar's
+ * Commit & PR buttons, the bar above the message box, and the sidebar's
  * `+X −Y`. Each reads only the few values it shows, so streaming text never
  * re-renders it, and none shows for a thread without a Git checkout.
  */
 
-/** `N changed files +X −Y` and `Commit & PR` (or `PR #N · Open`) in the thread header. */
-export function StudioChangesHeaderPills() {
+/**
+ * What opens the open thread's PR panel: `Commit & PR`, or its PR (`PR #N · Open`); `null` for
+ * none. A settled thread has only its PR to look at, and until that was read, the way to it.
+ */
+export const useStudioPrLabel = (): string | null => {
   const chatId = useStudioStore(selectGitBackedChatId);
-  const summary = useStudioStore((s) => changedSummaryOf(s, chatId));
   const hasRemote = useStudioStore((s) => {
     if (chatId === null) {
       return false;
@@ -54,12 +65,22 @@ export function StudioChangesHeaderPills() {
     const state = pr.state === "merged" ? "Merged" : pr.state === "closed" ? "Closed" : "Open";
     return `PR #${pr.number} · ${state}`;
   });
+  const isSettled = useStudioStore((s) => chatId !== null && isStudioThreadSettled(s, chatId));
+  const isRead = useStudioStore((s) => chatId !== null && s.prStatuses[chatId] !== undefined);
+  if (prLabel !== null || !hasRemote) return prLabel;
+  return isSettled ? (isRead ? null : "Pull request") : "Commit & PR";
+};
+
+/**
+ * `N changed files +X −Y` and `Commit & PR` (or `PR #N · Open`) in the thread
+ * header; a narrow one keeps `+X −Y` and the icon, so neither covers the title.
+ */
+export function StudioChangesHeaderPills() {
+  const chatId = useStudioStore(selectGitBackedChatId);
+  const summary = useStudioStore((s) => changedSummaryOf(s, chatId));
+  const prLabel = useStudioPrLabel();
   const actions = useStudioStore((s) => s.actions);
-  if (chatId === null) {
-    return null;
-  }
-  const showPrButton = hasRemote || prLabel !== null;
-  if (summary === null && !showPrButton) {
+  if (chatId === null || (summary === null && prLabel === null)) {
     return null;
   }
   return (
@@ -71,9 +92,9 @@ export function StudioChangesHeaderPills() {
           size="sm"
           aria-label={`Review ${changedFilesLabel(summary)}, ${summary.totalAdditions} added and ${summary.totalDeletions} removed lines`}
           onClick={() => actions.openDiffPane(chatId)}
-          className="gap-2 rounded-full border border-border text-muted-foreground hover:text-foreground"
+          className="gap-2 text-muted-foreground hover:text-foreground"
         >
-          <span>{changedFilesLabel(summary)}</span>
+          <span className="hidden @[760px]/page-header:inline">{changedFilesLabel(summary)}</span>
           <StudioDiffCounts
             additions={summary.totalAdditions}
             deletions={summary.totalDeletions}
@@ -81,16 +102,18 @@ export function StudioChangesHeaderPills() {
           />
         </Button>
       ) : null}
-      {showPrButton ? (
+      {prLabel !== null ? (
         <Button
           type="button"
           variant="ghost"
           size="sm"
+          aria-label={prLabel}
+          title={prLabel}
           onClick={() => actions.openPrPanel(chatId)}
-          className="rounded-full border border-border text-muted-foreground hover:text-foreground"
+          className="text-muted-foreground hover:text-foreground"
         >
           <GitPullRequestIcon aria-hidden="true" className="size-3.5" />
-          {prLabel ?? "Commit & PR"}
+          <span className="hidden @[700px]/page-header:inline">{prLabel}</span>
         </Button>
       ) : null}
     </>
@@ -109,12 +132,18 @@ export function StudioChangesSummaryBar() {
     return null;
   }
   return (
-    <div className="shrink-0 px-4 pb-2 sm:px-6">
+    <div className={cn("shrink-0 overflow-hidden pb-2", studioGutterClass)}>
       <div
         data-studio-changes-bar=""
-        className="mx-auto flex max-w-3xl items-center gap-3 rounded-md border border-border bg-card px-3 py-1.5 text-detail"
+        className={cn(
+          studioCardClass,
+          studioColumnClass,
+          "flex items-center gap-2.5 py-2 pr-2.5 pl-4 text-detail @max-2xs:flex-wrap @max-2xs:gap-y-0",
+        )}
       >
-        <span className="text-foreground">{changedFilesLabel(summary)}</span>
+        <span className="min-w-0 truncate font-medium text-foreground">
+          {changedFilesLabel(summary)}
+        </span>
         <StudioDiffCounts
           additions={summary.totalAdditions}
           deletions={summary.totalDeletions}
@@ -122,8 +151,11 @@ export function StudioChangesSummaryBar() {
         />
         <button
           type="button"
-          onClick={() => (showing ? actions.closeDiffPane() : actions.openDiffPane(chatId))}
-          className="ml-auto rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          onClick={() => (showing ? closeStudioWorkPane() : actions.openDiffPane(chatId))}
+          className={cn(
+            studioQuietTriggerClass,
+            "ml-auto min-h-6 shrink-0 text-muted-foreground hover:text-foreground",
+          )}
         >
           {showing ? "Showing →" : "Review diff →"}
         </button>
@@ -187,6 +219,7 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
   const working = useStudioStore(
     (s) => s.chatPages[chatId]?.runs.some((entry) => !isTerminalRunStatus(entry.status)) === true,
   );
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, chatId));
   const actions = useStudioStore((s) => s.actions);
   const [phase, setPhase] = useState<UndoTurnPhase>({ kind: "idle" });
 
@@ -203,6 +236,10 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         Undone
       </p>
     );
+  }
+
+  if (isSettled) {
+    return null;
   }
 
   const undo = async (confirmed: boolean) => {
@@ -226,7 +263,10 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         role="group"
         aria-label="Confirm undo turn"
         data-studio-undo-turn="confirm"
-        className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-card px-3 py-1.5 text-detail"
+        className={cn(
+          studioStrongCardClass,
+          "flex flex-wrap items-center gap-3 px-4 py-3 text-detail",
+        )}
       >
         <span className="text-foreground">
           {count === 1 ? "1 file changed" : `${count} files changed`} after this turn. Undoing puts
@@ -257,7 +297,7 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         size="sm"
         disabled={phase.kind === "working" || working}
         onClick={() => void undo(false)}
-        className="text-muted-foreground hover:text-foreground"
+        className="-ml-2.5 text-muted-foreground hover:text-foreground"
       >
         <RotateCcwIcon aria-hidden="true" />
         {phase.kind === "working" ? "Undoing…" : "Undo turn"}

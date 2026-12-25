@@ -11,14 +11,17 @@ import {
   type StudioRunOrigin,
   type StudioRunStatus,
   type StudioTerminalRunStatus,
+  type StudioThreadMessage,
   transitionRunStatus,
 } from "@zeke/shared";
+import { studioUserStopErrorCode } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { FinalizeAssistantMessageResult } from "./studioChatOps.ts";
 import {
   computeStartRunRequestHash,
   decodeMessageRow,
+  decodeRunEventRow,
   decodeRunRow,
   decodeRunStatus,
   inStudioTransaction,
@@ -26,7 +29,17 @@ import {
   nowIso,
   readTextColumn,
   requireRow,
+  storedInstant,
 } from "./studioRows.ts";
+import type { DueReportsScope } from "./studioReportOps.ts";
+import type { SettledRunMessages } from "./studioThreadMessageOps.ts";
+import { makeSaveLimitOf, type SavedProviderLimit } from "./studioHeldRunOps.ts";
+import {
+  isCutOffSql,
+  isTracelessRunSql,
+  makeReadPausedRun,
+  mayLeavePausedWork,
+} from "./studioThreadStates.ts";
 import {
   StudioIdempotencyConflictError,
   StudioInvalidTransitionError,
@@ -54,6 +67,15 @@ import {
  * run metadata updates for one scoped Studio SQLite database.
  */
 
+/** A run event that keeps the `lastTarget` its message replaced, when it did. */
+const replacedTargetEventKind = "replaced_target";
+
+/**
+ * How a run may have ended for its times to say how long it worked. One cut
+ * off by a quit is ended only when the app comes back, maybe days later.
+ */
+export const studioMeasuredRunStatuses = ["completed", "failed", "cancelled"] as const;
+
 export interface StartRunInput {
   readonly chatId: string;
   readonly clientRequestId: string;
@@ -71,6 +93,11 @@ export interface StartRunInput {
   readonly parentRunId?: string | null;
   readonly recoveryOfRunId?: string | null;
   readonly clearDraft?: boolean;
+  /**
+   * Leaves the model and permissions chosen for the thread's next message as
+   * they are, for a run the person did not send.
+   */
+  readonly keepLastTarget?: boolean;
   readonly runId?: string;
   readonly userMessageId?: string;
   readonly createdAt?: string;
@@ -99,14 +126,49 @@ export interface FinishRunInput {
   readonly errorCode?: string | null;
   readonly errorMessage?: string | null;
   readonly chatStatus?: StudioChatStatus;
+  /**
+   * The run started, but the caller knows its agent never got the prompt (the
+   * runner refused it, say). It counts as not started from then on: its
+   * `startedAt` is cleared and the messages it took are given back. One that
+   * never started gives them back without this.
+   */
+  readonly neverReachedAgent?: boolean;
+  /** The limit that cut it off, kept for its work to wait by after a restart. */
+  readonly limit?: SavedProviderLimit;
   readonly at?: string;
 }
 
-export interface FinishRunResult {
+export interface FinishRunResult extends SettledRunMessages {
   readonly run: StudioRun;
   readonly assistantMessage: StudioMessage | null;
   readonly compactedChunkCount: number;
+  /**
+   * What sub-threads have to tell their parents now (`studioReportOps.ts`): this
+   * thread, or one above it that waited only for this one.
+   */
+  readonly reports: ReadonlyArray<StudioThreadMessage>;
+  /** Saved because this one no longer says that its thread was stopped (`keepStopOfInTx`). */
+  readonly stoppedRun: StudioRun | null;
 }
+
+/**
+ * Only a stop on purpose takes a run through `cancelling`, and neither the
+ * runner confirming one nor its death on the way says so, so the row does: it
+ * ends as stopped, never as interrupted or failed, which would ask for the
+ * person or tell the thread above that something went wrong.
+ */
+const endOf = <Status extends StudioRunStatus>(
+  from: StudioRunStatus,
+  to: Status,
+  given: string | null,
+): { readonly status: Status | "cancelled"; readonly errorCode: string | null } =>
+  from === "cancelling" && isTerminalRunStatus(to) && to !== "completed"
+    ? { status: "cancelled", errorCode: studioUserStopErrorCode }
+    : { status: to, errorCode: given };
+
+/** Whether a message was stopped before its agent got anything. */
+const isTakenBack = (run: StudioRun): boolean =>
+  run.startedAt === null && run.errorCode === studioUserStopErrorCode;
 
 export const makeRunOps = (args: {
   readonly db: DatabaseSync;
@@ -116,6 +178,19 @@ export const makeRunOps = (args: {
   readonly getMessage: (messageId: string) => StudioMessage | undefined;
   readonly nextMessageSeq: (chatId: string) => number;
   readonly joinBoardInTx: (runId: string, fileId: string) => void;
+  readonly saveDueReportsInTx: (
+    scope: DueReportsScope,
+    at: string,
+  ) => ReadonlyArray<StudioThreadMessage>;
+  readonly moveHeldBackInTx: (fromRunId: string, toRunId: string) => void;
+  readonly settleRunInTx: (runId: string, neverReachedAgent: boolean) => SettledRunMessages;
+  readonly closePassedQuestionsInTx: (runId: string) => void;
+  readonly noteRunStartedInTx: (runId: string) => void;
+  readonly personSpokeInTx: (chatId: string) => void;
+  readonly handQuestionsToPersonInTx: (
+    askedChatId: string,
+    fromChatId: string | null,
+  ) => ReadonlyArray<StudioThreadMessage>;
   readonly finalizeAssistantMessageInTx: (
     existing: StudioMessage,
     options: { readonly content?: string | undefined; readonly at: string },
@@ -129,6 +204,10 @@ export const makeRunOps = (args: {
     getMessage,
     nextMessageSeq,
     joinBoardInTx,
+    saveDueReportsInTx,
+    settleRunInTx,
+    closePassedQuestionsInTx,
+    handQuestionsToPersonInTx,
     finalizeAssistantMessageInTx,
   } = args;
 
@@ -149,6 +228,8 @@ export const makeRunOps = (args: {
       WHERE r.status IN (${nonTerminalRunSql})
       ORDER BY COALESCE(m.seq, 0) ASC, r.rowid ASC, r.created_at ASC, r.run_id ASC`,
   );
+  const readPausedRun = makeReadPausedRun({ db, dbPath });
+  const saveLimitInTx = makeSaveLimitOf(db, isCutOffSql);
   const listLatestRunStatusByChatStmt = db.prepare(
     `SELECT chat_id, status
        FROM (
@@ -160,8 +241,21 @@ export const makeRunOps = (args: {
                 ) AS rn
            FROM runs r
            LEFT JOIN messages m ON m.message_id = r.user_message_id
+          WHERE NOT ${isTracelessRunSql("r")}
        )
       WHERE rn = 1`,
+  );
+  // Rounded for each run, as the same sum in JavaScript is (`workedMsOf`).
+  const listWorkedMsByChatStmt = db.prepare(
+    `SELECT chat_id,
+            SUM(MAX(0, CAST(ROUND(
+              (unixepoch(finished_at, 'subsec') - unixepoch(started_at, 'subsec')) * 1000
+            ) AS INTEGER))) AS worked_ms
+       FROM runs
+      WHERE started_at IS NOT NULL AND finished_at IS NOT NULL
+        AND status IN (${studioMeasuredRunStatuses.map((status) => `'${status}'`).join(", ")})
+      GROUP BY chat_id
+     HAVING worked_ms > 0`,
   );
   const insertUserMessageStmt = db.prepare(
     `INSERT INTO messages (message_id, chat_id, seq, run_id, role, content, attachments_json, finalized, created_at, updated_at, board_json)
@@ -235,6 +329,55 @@ export const makeRunOps = (args: {
     "UPDATE runs SET provider_session_id = ? WHERE run_id = ? RETURNING *",
   );
 
+  const insertReplacedTargetStmt = db.prepare(
+    `INSERT INTO run_events (event_id, run_id, seq, kind, payload_json, created_at)
+     VALUES (?, ?, 0, '${replacedTargetEventKind}', ?, ?)`,
+  );
+  const selectReplacedTargetStmt = db.prepare(
+    `SELECT * FROM run_events WHERE run_id = ? AND kind = '${replacedTargetEventKind}'`,
+  );
+  // One the same Stop ends in the queue says nothing either.
+  const selectWentOnSinceStmt = db.prepare(
+    `SELECT 1 FROM runs since
+      WHERE since.chat_id = ?1 AND since.rowid > (SELECT rowid FROM runs WHERE run_id = ?2)
+        AND NOT ${isTracelessRunSql("since")}
+        AND NOT (since.status = 'cancelling' AND since.started_at IS NULL)
+      LIMIT 1`,
+  );
+  const listSentRunsStmt = db.prepare(
+    `SELECT r.*
+       FROM runs r JOIN messages m ON m.message_id = r.user_message_id
+      WHERE r.chat_id = ? AND r.origin <> 'delegation'
+      ORDER BY m.seq ASC`,
+  );
+
+  /** What the chat's `lastTarget` was before a run's message replaced it. */
+  const targetBefore = (run: StudioRun): RunTarget | null => {
+    const row = selectReplacedTargetStmt.get(run.runId);
+    const payload = row === undefined ? run.target : decodeRunEventRow(dbPath, row).payload;
+    return isRunTarget(payload) ? payload : null;
+  };
+
+  const listSentRuns = (chatId: string): ReadonlyArray<StudioRun> =>
+    listSentRunsStmt.all(chatId).map((row) => decodeRunRow(dbPath, row));
+
+  /**
+   * A message stopped before its agent got anything was taken back, and leaves
+   * the chat with the model and access of the last message that stands, as they
+   * are now: they may have been narrowed since. Without one, with several taken
+   * back in any order, it is what stood before the first of them.
+   */
+  const undoTakenBackTargetInTx = (run: StudioRun): void => {
+    if (!isTakenBack(run)) return;
+    const sent = listSentRuns(run.chatId);
+    const lastStanding = sent.findLastIndex((each) => !isTakenBack(each));
+    const at = sent.findIndex(({ runId }) => runId === run.runId);
+    const first = sent[lastStanding + 1];
+    if (at <= lastStanding || first === undefined) return;
+    const before = sent[lastStanding]?.target ?? targetBefore(first);
+    updateChatLastTargetStmt.run(before === null ? null : JSON.stringify(before), run.chatId);
+  };
+
   const getRunSync = (runId: string): StudioRun | undefined => {
     const row = selectRunStmt.get(runId);
     return row === undefined ? undefined : decodeRunRow(dbPath, row);
@@ -300,10 +443,84 @@ export const makeRunOps = (args: {
     };
   };
 
+  /**
+   * Gives a thread that rests, but whose work goes on elsewhere, a run that is
+   * stopped already: what stands after it is that somebody stopped the thread.
+   */
+  const recordStoppedRunInTx = (chatId: string, target: RunTarget, at: string): StudioRun => {
+    const runId = randomUUID();
+    const userMessageId = randomUUID();
+    const targetJson = JSON.stringify(target);
+    const origin = "delegation";
+    insertUserMessageStmt.get(
+      userMessageId,
+      chatId,
+      nextMessageSeq(chatId),
+      runId,
+      "",
+      "[]",
+      at,
+      at,
+      null,
+    );
+    const requestHash = computeStartRunRequestHash({
+      chatId,
+      prompt: "",
+      attachments: [],
+      target,
+      origin,
+      parentRunId: null,
+      recoveryOfRunId: null,
+    });
+    insertRunStmt.get(
+      runId,
+      chatId,
+      userMessageId,
+      `stopped:${runId}`,
+      requestHash,
+      targetJson,
+      origin,
+      null,
+      null,
+      at,
+    );
+    const row = finishRunStmt.get(
+      "cancelled",
+      null,
+      null,
+      studioUserStopErrorCode,
+      null,
+      at,
+      runId,
+    );
+    return decodeRunRow(dbPath, requireRow(dbPath, row, "missing_run_after_insert"));
+  };
+
+  /**
+   * A run that was at work when its thread was stopped says so for the thread. When its agent
+   * turns out never to have had it, it leaves no trace, so another run says it from here on,
+   * unless the person's next message says how it went on. A Stop, unlike a single run's
+   * cancellation, notes when it came (`finishedAt`).
+   */
+  const keepStopOfInTx = (before: StudioRun, ended: StudioRun): StudioRun | null => {
+    const { chatId, runId } = ended;
+    const stoppedAt = before.status === "cancelling" ? before.finishedAt : null;
+    if (stoppedAt === null || before.startedAt === null) return null;
+    if (ended.origin === "delegation" || !isTakenBack(ended)) return null;
+    const chat = getChat(chatId);
+    if (chat === undefined || chat.parentChatId === null || chat.status === "archived") return null;
+    if (selectWentOnSinceStmt.get(chatId, runId) !== undefined) return null;
+    const recorded = recordStoppedRunInTx(chatId, chat.lastTarget ?? ended.target, stoppedAt);
+    args.moveHeldBackInTx(runId, recorded.runId);
+    return recorded;
+  };
+
   return {
     helpers: {
       getRun: getRunSync,
       runSummaryOf,
+
+      recordStoppedRunInTx,
     },
 
     ops: {
@@ -368,7 +585,7 @@ export const makeRunOps = (args: {
               throw new StudioNotFoundError({ entity: "run", id: recoveryOfRunId });
             }
 
-            const createdAt = input.createdAt ?? nowIso();
+            const createdAt = storedInstant(input.createdAt);
             const runId = input.runId ?? randomUUID();
             const userMessageId = input.userMessageId ?? randomUUID();
             const targetJson = JSON.stringify(input.target);
@@ -396,9 +613,17 @@ export const makeRunOps = (args: {
               recoveryOfRunId,
               createdAt,
             );
+            // In the transaction that saves it, so a crash never counts one without the other.
+            if (origin === "studio") args.personSpokeInTx(input.chatId);
             if (input.board !== undefined) joinBoardInTx(runId, input.board.fileId);
+            const replaced = JSON.stringify(chat.lastTarget);
+            if (origin !== "delegation" && replaced !== targetJson) {
+              insertReplacedTargetStmt.run(randomUUID(), runId, replaced, createdAt);
+            }
             updateChatOnStartStmt.run(
-              targetJson,
+              input.keepLastTarget === true && chat.lastTarget !== null
+                ? JSON.stringify(chat.lastTarget)
+                : targetJson,
               input.clearDraft ? "" : chat.draftText,
               createdAt,
               input.chatId,
@@ -430,9 +655,36 @@ export const makeRunOps = (args: {
           const result = new Map<string, StudioRunStatus>();
           for (const row of listLatestRunStatusByChatStmt.all()) {
             const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id");
-            result.set(chatId, decodeRunStatus(dbPath, row.status));
+            const status = decodeRunStatus(dbPath, row.status);
+            const paused = mayLeavePausedWork(status) ? readPausedRun(chatId) : null;
+            result.set(chatId, paused?.status ?? status);
           }
           return result;
+        }),
+
+      /** How long each chat's ended runs worked, together; a chat where none did has no entry. */
+      listWorkedMsByChat: (): ReadonlyMap<string, number> =>
+        runOp(
+          "list_worked_ms_by_chat",
+          () =>
+            new Map(
+              listWorkedMsByChatStmt
+                .all()
+                .map((row) => [
+                  readTextColumn(dbPath, row.chat_id, "corrupt_run_chat_id"),
+                  Number(row.worked_ms),
+                ]),
+            ),
+        ),
+
+      /**
+       * What a chat was made to run on, before any message chose something
+       * else; its `lastTarget` while nobody has sent one.
+       */
+      getMadeWithTarget: (chatId: string): RunTarget | null =>
+        runOp("get_made_with_target", () => {
+          const [first] = listSentRuns(chatId);
+          return first === undefined ? (getChat(chatId)?.lastTarget ?? null) : targetBefore(first);
         }),
 
       transitionRun: (input: TransitionRunInput): StudioRun =>
@@ -459,14 +711,28 @@ export const makeRunOps = (args: {
             const startedAt =
               existing.startedAt ?? (input.to === "starting" || input.to === "running" ? at : null);
             const finishedAt = isTerminalRunStatus(input.to) ? (existing.finishedAt ?? at) : null;
-            const row = transitionRunStmt.get(
+            const end = endOf(
+              existing.status,
               input.to,
+              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+            );
+            const row = transitionRunStmt.get(
+              end.status,
               startedAt,
               finishedAt,
-              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+              end.errorCode,
               input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
               input.runId,
             );
+            if (existing.startedAt === null && startedAt !== null) {
+              args.noteRunStartedInTx(input.runId);
+            }
+            if (input.to === "running") {
+              closePassedQuestionsInTx(input.runId);
+            }
+            if (isTerminalRunStatus(input.to)) {
+              settleRunInTx(input.runId, false);
+            }
             return decodeRunRow(dbPath, requireRow(dbPath, row, "missing_run_after_update"));
           });
         }),
@@ -522,21 +788,49 @@ export const makeRunOps = (args: {
             const nextPlan = input.plan === undefined ? existing.plan : input.plan;
             const planJson = nextPlan === null ? null : JSON.stringify(nextPlan);
 
-            const runRow = finishRunStmt.get(
+            const end = endOf(
+              existing.status,
               input.status,
+              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+            );
+            finishRunStmt.get(
+              end.status,
               nextAssistantMessageId,
               planJson,
-              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+              end.errorCode,
               input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
               existing.finishedAt ?? at,
               input.runId,
             );
+            if (input.limit !== undefined) saveLimitInTx(input.runId, input.limit);
             updateChatOnFinishStmt.run(at, input.chatStatus ?? null, existing.chatId);
+            if (input.status === "completed") {
+              closePassedQuestionsInTx(input.runId);
+            }
+            const settled = settleRunInTx(input.runId, input.neverReachedAgent === true);
+            const run = decodeRunRow(
+              dbPath,
+              requireRow(dbPath, selectRunStmt.get(input.runId), "missing_run_after_finish"),
+            );
+            undoTakenBackTargetInTx(run);
+            const stoppedRun = keepStopOfInTx(existing, run);
+            const questionsForPerson =
+              input.chatStatus === "archived"
+                ? [
+                    ...settled.questionsForPerson,
+                    ...handQuestionsToPersonInTx(existing.chatId, null),
+                  ]
+                : settled.questionsForPerson;
+            const reports = saveDueReportsInTx({ treeOf: existing.chatId }, at);
 
             return {
-              run: decodeRunRow(dbPath, requireRow(dbPath, runRow, "missing_run_after_finish")),
+              run,
               assistantMessage,
               compactedChunkCount,
+              reports,
+              stoppedRun,
+              ...settled,
+              questionsForPerson,
             };
           });
         }),
@@ -556,7 +850,12 @@ export const makeRunOps = (args: {
           });
         }),
 
-      updateRunTarget: (runId: string, target: RunTarget): StudioRun =>
+      updateRunTarget: (
+        runId: string,
+        target: RunTarget,
+        /** Leaves the model and access the thread itself is set to. */
+        options?: { readonly keepLastTarget?: boolean },
+      ): StudioRun =>
         runOp("update_run_target", () => {
           assertNonEmptyId("run", "runId", runId);
           assertGuard("run", "target", "invalid_run_target", isRunTarget, target);
@@ -569,6 +868,7 @@ export const makeRunOps = (args: {
             const updated = decodeRunRow(dbPath, row);
             const latestRow = selectLatestRunIdForChatStmt.get(updated.chatId);
             if (
+              options?.keepLastTarget !== true &&
               latestRow !== undefined &&
               readTextColumn(dbPath, latestRow.run_id, "corrupt_latest_run_id") === updated.runId
             ) {

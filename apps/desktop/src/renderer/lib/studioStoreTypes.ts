@@ -5,9 +5,7 @@ import type {
   StudioApprovalDecision,
   StudioAttachmentRef,
   StudioChat,
-  StudioCodebaseDefaultMode,
   StudioDocumentAssetRef,
-  StudioDocumentExportFormat,
   StudioExecutionMode,
   StudioHandoffPreview,
   StudioLibraryFile,
@@ -16,13 +14,16 @@ import type {
   StudioPermissionMode,
   StudioPickedCodebaseFolder,
   StudioProject,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
   StudioProvider,
   StudioReasoningEffort,
   StudioRun,
   StudioScope,
   StudioSettings,
+  StudioThreadMessage,
 } from "@zeke/shared";
+import type { StudioPausedTalk, StudioTalkDecision } from "@zeke/shared/studioThreadTalks";
 import type {
   StudioDocumentKind,
   StudioDocumentPatchRequest,
@@ -30,6 +31,7 @@ import type {
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
+import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import { sameStudioScope } from "@zeke/shared/studioState";
 import { defaultStudioSettings } from "@zeke/shared/studioTitles";
 import type {
@@ -41,6 +43,9 @@ import type {
   StudioChatWorktreeInfo,
   StudioCodebaseRemovalInfo,
   StudioCodebaseStorageUsage,
+  StudioCreateRepositoryRequest,
+  StudioCreateRepositoryResult,
+  StudioNewRepositoryOptions,
   StudioCommitResult,
   StudioCreatePrResult,
   StudioTurnSnapshotSummary,
@@ -59,13 +64,23 @@ import type {
   StudioRecoverMode,
   StudioRemoveManagedCodebaseResult,
   StudioRestoreLibraryFileVersionResult,
+  StudioRunWaits,
   StudioSavedExport,
+  StudioSettledChatsView,
   StudioSlidesImageImport,
+  StudioStopThreadRequest,
+  StudioStopThreadResult,
   StudioZekeApi,
+  StudioQuestionReply,
 } from "../../studioIpc.ts";
+import type { DownloadFormat } from "../../downloadFormats.ts";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioBoardAskAnswer, StudioBoardAskInput } from "./studioBoardAskActions.ts";
-import { clampPermissionModeForProvider } from "./studioModels.ts";
+import {
+  clampPermissionModeForProvider,
+  type LastModelByProvider,
+  type StickyModelOptionsMap,
+} from "./studioModels.ts";
 
 /**
  * State, action, and initial-slice definitions for Studio's scoped Zustand store.
@@ -73,9 +88,17 @@ import { clampPermissionModeForProvider } from "./studioModels.ts";
 
 export { sameStudioScope };
 
+/** Where an unsent new thread in no project keeps its draft and attachments. */
 export const newChatDraftKey = "__new__";
 
-export const draftKeyOf = (chatId: string | null): string => chatId ?? newChatDraftKey;
+/**
+ * Where a message box keeps its draft and attachments: its thread's own place
+ * or, for a new thread, one per project, so words written for one project are
+ * never sent into another.
+ */
+export const draftKeyOf = (chatId: string | null, newChatProjectId: string | null): string =>
+  chatId ??
+  (newChatProjectId === null ? newChatDraftKey : `${newChatDraftKey}:${newChatProjectId}`);
 
 export const makeClientRequestId = (): string => {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -193,12 +216,20 @@ export interface StudioStoreState {
   /** Folders attached to the active projects, oldest first within each. */
   readonly codebases: ReadonlyArray<StudioProjectCodebase>;
   readonly archivedChatCount: number;
+  /** How many messages wait in a thread until the person is there, by thread. */
+  readonly heldMailByChat: Readonly<Record<string, number>>;
+  /** What threads asked the person and still wait to hear, oldest first; `fromChatId` asks. */
+  readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+  /** Threads that went back and forth for long, and wait for the person to say whether to go on. */
+  readonly pausedTalks: ReadonlyArray<StudioPausedTalk>;
   readonly studioSettings: StudioSettings;
+  /** Why queued runs have not begun yet, by run. */
+  readonly runWaits: StudioRunWaits;
   /** The project the sidebar is narrowed to, or `null` for All projects. */
   readonly selectedProjectId: string | null;
   readonly sidebarPane: StudioSidebarPane;
   readonly sidebarMode: StudioSidebarMode;
-  /** Settled (archived) threads, loaded when the drawer opens; `null` before that. */
+  /** The settled (archived) threads read so far, newest first; `null` before any. */
   readonly settledChats: ReadonlyArray<StudioChat> | null;
   readonly settledLoading: boolean;
   /** The project a new thread starts in when its first message is sent. */
@@ -247,6 +278,7 @@ export interface StudioStoreState {
   readonly selectedProvider: StudioProvider;
   readonly selectedModel: string;
   readonly selectedReasoningEffort: StudioReasoningEffort | undefined;
+  readonly selectedModelOptions: Readonly<Record<string, string>>;
   readonly selectedPermissionMode: StudioPermissionMode;
   /** Sticky per-scope mode new chats start in; non-Full-access composer picks and Settings › Studio update it. */
   readonly defaultPermissionMode: StudioPermissionMode;
@@ -256,7 +288,11 @@ export interface StudioStoreState {
   readonly onboardingCompleted: boolean;
   readonly favorites: ReadonlyArray<string>;
   readonly stickyEfforts: Readonly<Record<string, StudioReasoningEffort>>;
+  readonly stickyModelOptions: StickyModelOptionsMap;
+  readonly lastModels: LastModelByProvider;
   readonly userPickedModel: boolean;
+  /** True while the current model/options came from a restored chat's `lastTarget`. */
+  readonly selectionFromChatTarget: boolean;
   readonly selectionEpoch: number;
   readonly busyAction: boolean;
   readonly sending: boolean;
@@ -270,6 +306,13 @@ export interface StudioStoreState {
 export type StudioDownloadsExportAnswer =
   | { readonly ok: true; readonly saved: StudioSavedExport }
   | { readonly ok: false; readonly message: string };
+
+export type StudioQuestionOutcome =
+  | { readonly kind: "saved" }
+  /** It may be tried again. */
+  | { readonly kind: "failed"; readonly reason: string }
+  /** The window went to another workspace first, so a refusal says nothing about the answer. */
+  | { readonly kind: "left" };
 
 export interface StudioStoreActions {
   readonly setScope: (nextScope: StudioScope | null) => void;
@@ -285,6 +328,7 @@ export interface StudioStoreActions {
   readonly setDraft: (chatId: string | null, text: string) => void;
   readonly flushDraft: (chatId: string) => Promise<void>;
   readonly setModelSelection: (provider: StudioProvider, model: string) => void;
+  readonly setModelOption: (optionId: string, valueId: string) => void;
   readonly setReasoningEffort: (effort: StudioReasoningEffort) => void;
   /** Sets the current thread's mode; non-Full-access picks also update the sticky default for new threads. */
   readonly setPermissionMode: (mode: StudioPermissionMode) => void;
@@ -312,12 +356,36 @@ export interface StudioStoreActions {
     input: StudioBoardAskInput,
     boardScope: StudioScope,
   ) => Promise<StudioBoardAskAnswer>;
+  /** Ends one run, such as a message still in the queue. */
   readonly cancelRun: (runId: string) => Promise<void>;
+  /** Stops a thread with everything inside it, and says how much that was; `null` when it could not. */
+  readonly stopThread: (
+    chatId: string,
+    /** The task it is aimed at, when it is; past that by now, the person is told so. */
+    seen?: StudioStopThreadRequest["seen"],
+    isForAll?: boolean,
+  ) => Promise<StudioStopThreadResult | null>;
+  /** Moves a thread, with everything inside it, under another one, or out to the top (`null`). */
+  readonly moveThread: (chatId: string, parentChatId: string | null) => Promise<void>;
   readonly decideApproval: (
     runId: string,
     approvalId: string,
     decision: StudioApprovalDecision,
   ) => Promise<void>;
+  /** Lets a run that waits for its AI account's usage limit go now. */
+  readonly tryHeldRunNow: (runId: string) => Promise<void>;
+  /** Lets a thread read the messages that wait for the person. */
+  readonly continueWithMail: (chatId: string) => Promise<void>;
+  /** Says whether threads that went on for long may keep going. */
+  readonly decideTalk: (talk: StudioPausedTalk, decision: StudioTalkDecision) => Promise<void>;
+  /**
+   * Sends the person's answer to a question, or Skip. Whoever asks shows the
+   * outcome; the page's own error line does not.
+   */
+  readonly answerQuestion: (
+    questionId: string,
+    reply: StudioQuestionReply,
+  ) => Promise<StudioQuestionOutcome>;
   readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;
   readonly deleteChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<void>;
@@ -336,9 +404,10 @@ export interface StudioStoreActions {
   readonly openLibraryFile: (fileId: string, versionNumber?: number) => Promise<boolean>;
   readonly revealLibraryFile: (fileId: string, versionNumber?: number) => Promise<boolean>;
   readonly saveLibraryFileCopy: (fileId: string, versionNumber?: number) => Promise<boolean>;
+  /** Saves what is open, then downloads the file in a format of its kind where the person picks. */
   readonly saveDocumentExport: (
     fileId: string,
-    format: StudioDocumentExportFormat,
+    format: DownloadFormat,
     versionNumber?: number,
     sheetId?: string,
   ) => Promise<boolean>;
@@ -354,6 +423,16 @@ export interface StudioStoreActions {
   ) => Promise<StudioAnswer<StudioSlidesImageImport>>;
   /** One of a private whiteboard's pictures as a `data:` address; rejects when it is gone. */
   readonly readBoardPicture: (libraryFileId: string, docScope: StudioScope) => Promise<string>;
+  /**
+   * The picture in exactly that version of a library file, for a question
+   * card. Rejects when it is gone, is too large, is no PNG, JPEG, GIF or
+   * WebP by its bytes, or the workspace changed meanwhile.
+   */
+  readonly readLibraryPicture: (
+    fileId: string,
+    versionNumber: number,
+    docScope: StudioScope,
+  ) => Promise<Blob>;
   /** The newest saved version of a private whiteboard; `null` when it cannot be read. */
   readonly readLatestBoard: (
     fileId: string,
@@ -405,7 +484,7 @@ export interface StudioStoreActions {
   /** Exports to the Downloads folder; the answer names the file and how to show it. */
   readonly exportDocumentToDownloads: (
     fileId: string,
-    format: StudioDocumentExportFormat,
+    format: DownloadFormat,
     versionNumber?: number,
   ) => Promise<StudioDownloadsExportAnswer>;
   /** Shows an export from `exportDocumentToDownloads` in Finder. */
@@ -414,7 +493,10 @@ export interface StudioStoreActions {
   readonly slidesPresenter: () => SlidesPresenterZekeApi | undefined;
   readonly setActiveView: (view: StudioActiveView) => void;
   readonly openFilePreview: (fileId: string, versionNumber?: number | null) => Promise<void>;
-  /** Reloads the open live preview in place, without a loading state. */
+  /**
+   * Reloads the open live preview in place, without a loading state. Ends
+   * once the pane holds the newest content, or that could not be read.
+   */
   readonly refreshLivePreview: (fileId: string) => Promise<void>;
   readonly closeFilePreview: () => void;
   readonly openSourceChat: (
@@ -433,7 +515,16 @@ export interface StudioStoreActions {
   readonly selectProject: (projectId: string | null) => void;
   readonly openProjectHome: (projectId: string) => void;
   readonly setSidebarPane: (pane: StudioSidebarPane) => void;
-  readonly openSettled: () => Promise<void>;
+  readonly openSettled: () => void;
+  /**
+   * Reads the newest settled threads of `view` into `settledChats`, and says
+   * whether it has older ones; `null` when they cannot be read.
+   */
+  readonly refreshSettled: (
+    view?: StudioSettledChatsView,
+  ) => Promise<{ readonly hasMore: boolean } | null>;
+  /** How many settled threads a project has; `null` when that cannot be read. */
+  readonly countSettled: (projectId: string) => Promise<number | null>;
   readonly closeSettled: () => void;
   readonly createProject: (input: {
     readonly name: string;
@@ -460,24 +551,36 @@ export interface StudioStoreActions {
   /** Sets the sticky mode new threads start in, as the composer's pill does. */
   readonly setDefaultPermissionMode: (mode: StudioPermissionMode) => void;
   /** Opens the system folder picker; answers what Main found, or `null` when closed. */
-  readonly pickCodebaseFolder: () => Promise<
-    StudioCodebaseResult<StudioPickedCodebaseFolder | null>
+  /** Asks the person for a folder, or takes the one of a repo linked to another project. */
+  readonly pickCodebaseFolder: (
+    linkedCodebaseId?: string,
+  ) => Promise<StudioCodebaseResult<StudioPickedCodebaseFolder | null>>;
+  readonly newRepositoryOptions: () => Promise<StudioCodebaseResult<StudioNewRepositoryOptions>>;
+  readonly pickNewRepositoryPlace: () => Promise<
+    StudioCodebaseResult<{ readonly parentPath: string } | null>
   >;
+  readonly createRepository: (
+    input: Omit<StudioCreateRepositoryRequest, "expectedScope">,
+  ) => Promise<StudioCodebaseResult<StudioCreateRepositoryResult>>;
   readonly attachProjectCodebase: (input: {
     readonly projectId: string | null;
     readonly rootPath: string;
-    readonly defaultMode: StudioCodebaseDefaultMode;
     readonly setupCommand: string | null;
     readonly setupApproved: boolean;
+    readonly privateFiles?: StudioPrivateFilesChoice;
   }) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
   readonly updateProjectCodebase: (
     codebaseId: string,
     patch: {
-      readonly defaultMode?: StudioCodebaseDefaultMode;
       readonly setupCommand?: string | null;
       readonly setupApproved?: boolean;
+      readonly privateFiles?: StudioPrivateFilesChoice;
     },
   ) => Promise<StudioCodebaseResult<StudioProjectCodebase>>;
+  /** The private files new worktrees of a just-picked folder or an attached codebase could get. */
+  readonly findPrivateFiles: (
+    where: { readonly rootPath: string } | { readonly codebaseId: string },
+  ) => Promise<StudioCodebaseResult<StudioPrivateFilesFound>>;
   readonly moveCodebaseToProject: (
     codebaseId: string,
     projectId: string | null,
@@ -578,7 +681,11 @@ export const initialScopedFields = (): Omit<
   projects: [],
   codebases: [],
   archivedChatCount: 0,
+  heldMailByChat: {},
+  questionsForPerson: [],
+  pausedTalks: [],
   studioSettings: defaultStudioSettings,
+  runWaits: {},
   selectedProjectId: null,
   sidebarPane: "threads",
   sidebarMode: "active",
@@ -618,13 +725,17 @@ export const initialScopedFields = (): Omit<
   selectedProvider: "claude-code",
   selectedModel: "claude-sonnet-4-6",
   selectedReasoningEffort: "medium",
+  selectedModelOptions: {},
   selectedPermissionMode: "supervised",
   defaultPermissionMode: "supervised",
   fullAccessAcknowledged: false,
   onboardingCompleted: false,
   favorites: [],
   stickyEfforts: {},
+  stickyModelOptions: {},
+  lastModels: {},
   userPickedModel: false,
+  selectionFromChatTarget: false,
   selectionEpoch: 0,
   busyAction: false,
   sending: false,

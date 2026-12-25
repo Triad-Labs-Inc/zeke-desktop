@@ -12,6 +12,7 @@ import {
   XIcon,
 } from "lucide-react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { DownloadButton } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import type { FilePreviewActions, FilePreviewSource } from "./file-preview-types.ts";
 
@@ -50,7 +51,7 @@ export function FilePreviewHeader({
       ? source.subtitlePath
       : undefined;
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b border-border bg-card px-3.5 py-2.5">
+    <header className="flex shrink-0 flex-col gap-2 border-b border-pane-border bg-background px-3.5 py-2.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold text-foreground">{source.displayName}</h2>
@@ -77,7 +78,7 @@ export function FilePreviewHeader({
 
       <div className="flex flex-wrap items-center gap-1">
         {supportsZoom ? (
-          <div className="mr-1 inline-flex items-center gap-0.5 rounded-md border border-border bg-background px-1">
+          <div className="mr-1 inline-flex items-center gap-0.5 rounded-md border border-input bg-quiet-button px-1">
             <Button
               type="button"
               variant="ghost"
@@ -150,6 +151,14 @@ export function FilePreviewHeader({
             <DownloadIcon aria-hidden="true" />
             Save copy
           </Button>
+        ) : null}
+
+        {actions.download !== undefined ? (
+          <DownloadButton
+            kind={actions.download.kind}
+            disabled={busy}
+            onDownload={actions.download.run}
+          />
         ) : null}
 
         {actions.onEditAsSheet !== undefined ? (

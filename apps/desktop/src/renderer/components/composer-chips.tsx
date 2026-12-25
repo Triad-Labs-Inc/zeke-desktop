@@ -35,6 +35,8 @@ export function ComposerChips({
   selected,
   readerId,
   slackPeople,
+  look: onlyLook,
+  textClass = composerTextClass,
   textarea,
 }: {
   text: string;
@@ -50,6 +52,10 @@ export function ComposerChips({
    * width of its own.
    */
   slackPeople: ReadonlySet<string>;
+  /** The one look of every chip, in a box that names no people (Studio's). */
+  look?: MentionChip;
+  /** The text area's own padding and type, when they are not a message's. */
+  textClass?: string;
   textarea: RefObject<HTMLTextAreaElement | null>;
 }) {
   const inner = useRef<HTMLDivElement>(null);
@@ -79,7 +85,8 @@ export function ComposerChips({
   let from = 0;
   for (const chip of chips) {
     pieces.push(text.slice(from, chip.start));
-    const look = chip === selected ? "selected" : chipLook(chip, readerId, slackPeople);
+    const look =
+      chip === selected ? "selected" : (onlyLook ?? chipLook(chip, readerId, slackPeople));
     const words = text.slice(chip.start, chip.end);
     const inSlack = slackPeople.has(chip.userId) && words.startsWith("@");
     pieces.push(
@@ -108,7 +115,7 @@ export function ComposerChips({
     >
       <div
         ref={inner}
-        className={cn(composerTextClass, "wrap-break-word whitespace-pre-wrap text-foreground")}
+        className={cn(textClass, "wrap-break-word whitespace-pre-wrap text-foreground")}
       >
         {pieces}
       </div>

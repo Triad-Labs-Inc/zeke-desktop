@@ -65,6 +65,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../ui/alert-dialog.tsx";
+import { DownloadItems } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import {
   DropdownMenu,
@@ -83,7 +84,7 @@ import { StudioSlidesNotes } from "./studio-slides-notes.tsx";
 import { StudioSlidesPresentation } from "./studio-slides-present.tsx";
 import { presentKeyStart, SlidesPresentMenu } from "./studio-slides-present-menu.tsx";
 import { useSlidesPresenting } from "./studio-slides-presenting.ts";
-import { SlidesExportItems, SlidesExportToast, useSlidesExport } from "./studio-slides-export.tsx";
+import { SlidesExportToast, useSlidesExport } from "./studio-slides-export.tsx";
 import { StudioSlidesRail } from "./studio-slides-rail.tsx";
 import { StudioSlidesFilmstrip } from "./studio-slides-filmstrip.tsx";
 import { SlidesNarrowReadOnlyBar } from "./studio-slides-narrow-bar.tsx";
@@ -161,9 +162,9 @@ export interface StudioSlidesEditorProps {
   readonly resolvedAssets: Readonly<Record<string, StudioSlideResolvedAsset>>;
   /** Presenter view and export, which the host supplies like the session. */
   readonly output: SlidesOutput;
-  /** The host is busy with an action, such as an export: Export waits. */
+  /** The host is busy with an action, such as a download: Download waits. */
   readonly busy: boolean;
-  /** More of the host's own actions for the ⋯ menu, after Export. */
+  /** More of the host's own actions for the ⋯ menu, after Download. */
   readonly menuGroups?: ReadonlyArray<SlidesEditorMenuGroup>;
   /**
    * More of the host's own items at the ⋯ menu's end, such as a Space
@@ -1099,7 +1100,7 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
       {hideHeader ? null : (
         <header
           {...outsideDeckKeys}
-          className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-border px-3.5"
+          className="flex h-[52px] shrink-0 items-center justify-between gap-2 border-b border-pane-border px-3.5"
         >
           {headerLead ?? (
             <div className="flex min-w-0 items-center gap-2.5">
@@ -1143,9 +1144,10 @@ export const StudioSlidesEditor = memo(function StudioSlidesEditor({
                 <EllipsisIcon aria-hidden="true" />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="min-w-52">
-                <SlidesExportItems
-                  busy={busy}
-                  onExport={(format) => void exports.exportDeck(format)}
+                <DownloadItems
+                  kind="slides"
+                  disabled={busy}
+                  onDownload={(format) => void exports.exportDeck(format)}
                 />
                 {compact ? (
                   // A narrow pane's toolbar has no room for zoom, as in the design.

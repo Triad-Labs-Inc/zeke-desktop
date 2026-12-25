@@ -186,5 +186,7 @@ upgraded deliberately: `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`
 `apps/desktop/src/renderer/styles.css`), `yjs`, `y-protocols`, `lib0`, `@tiptap/*`,
 `@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand` and `@fontsource-variable/shantell-sans`
 (another version could redraw every saved stroke, or make text outgrow its stored box),
-`@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and `expo-share-intent`. Local pnpm patches (`patches/` via `pnpm-workspace.yaml`) currently apply to
+`@anthropic-ai/claude-agent-sdk`, `react-native-webview`, `expo-share-intent`, `@json-render/*`
+(its checks accept more than ours do, see [06_ui-and-tokens.md](06_ui-and-tokens.md)) and `zod`
+(keep it at the version the Claude Agent SDK and Better Auth resolve to, or two copies ship). Local pnpm patches (`patches/` via `pnpm-workspace.yaml`) currently apply to
 `pptxgenjs` and `react-native-webview`.

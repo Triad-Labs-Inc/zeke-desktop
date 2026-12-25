@@ -87,16 +87,22 @@ export const studioPrUnavailableText = (reason: StudioPrUnavailableReason | null
 const maxFeedbackComments = 12;
 const maxFeedbackCommentChars = 600;
 
+/** Every line marked as quoted: `studioPersonsWords.ts` takes the rest of a message as the person's own. */
+const quoteLines = (text: string): string =>
+  text
+    // A message box turns each of these into a line of its own.
+    .replace(/\r\n?|[\v\f\u0085\u2028\u2029]/gu, "\n")
+    .split("\n")
+    .map((line) => `  > ${line}`)
+    .join("\n");
+
 const quoteBody = (body: string): string => {
   const trimmed = body.trim().replace(/\s+\n/gu, "\n");
   const short =
     trimmed.length > maxFeedbackCommentChars
       ? `${trimmed.slice(0, maxFeedbackCommentChars).trimEnd()}…`
       : trimmed;
-  return short
-    .split("\n")
-    .map((line) => `  > ${line}`)
-    .join("\n");
+  return quoteLines(short);
 };
 
 /**
@@ -113,7 +119,7 @@ export const buildStudioAddressFeedbackPrompt = (pr: StudioChatPullRequest): str
   const parts: Array<string> = [`Please address the feedback on PR #${pr.number}.`];
   if (failing.length > 0) {
     parts.push(
-      ["Failing checks:", ...failing.map((check) => `- ${check.name}`)].join("\n") +
+      ["Failing checks:", ...failing.map((check) => quoteLines(check.name))].join("\n") +
         "\nFind out why each one fails and fix it.",
     );
   }
@@ -127,9 +133,11 @@ export const buildStudioAddressFeedbackPrompt = (pr: StudioChatPullRequest): str
             comment.path !== null
               ? ` on ${comment.path}${comment.line !== null ? `:${comment.line}` : ""}`
               : "";
-          return `- ${comment.author}${where}:\n${quoteBody(comment.body)}`;
+          return `${quoteLines(`${comment.author}${where}:`)}\n${quoteBody(comment.body)}\n`;
         }),
-      ].join("\n"),
+      ]
+        .join("\n")
+        .trimEnd(),
     );
   }
   parts.push("Fix what still applies, then summarize what you changed.");

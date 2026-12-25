@@ -181,7 +181,7 @@ describe("Studio Slides PDF & Editable PPTX Exports (#387)", () => {
             pptxRes.data.mimeType,
             "application/vnd.openxmlformats-officedocument.presentationml.presentation",
           );
-          assert.strictEqual(pptxRes.data.fileName, "Q4-Board-Deck.pptx");
+          assert.strictEqual(pptxRes.data.fileName, "Q4 Board Deck.pptx");
           assert.strictEqual(pptxRes.data.encoding, "base64");
           assert.isDefined(pptxRes.data.contentBase64);
 
@@ -302,7 +302,7 @@ describe("Studio Slides PDF & Editable PPTX Exports (#387)", () => {
           if (!pdfRes.ok) return;
           assert.strictEqual(pdfRes.data.format, "pdf");
           assert.strictEqual(pdfRes.data.mimeType, "application/pdf");
-          assert.strictEqual(pdfRes.data.fileName, "Q4-Board-Deck.pdf");
+          assert.strictEqual(pdfRes.data.fileName, "Q4 Board Deck.pdf");
           assert.strictEqual(pdfRes.data.encoding, "base64");
           assert.strictEqual(capturedPrintRequests.length, 1);
 
@@ -685,7 +685,7 @@ describe("Studio Slides PDF & Editable PPTX Exports (#387)", () => {
             return fakePdfBytes;
           },
         });
-        assert.strictEqual(repeatedPdf.fileName, "Shared-Background-Deck.pdf");
+        assert.strictEqual(repeatedPdf.fileName, "Shared Background Deck.pdf");
         assert.isDefined(capturedRepeated);
         assert.strictEqual(capturedRepeated.assetsByUrl?.size, 1);
         assert.isBelow(Buffer.byteLength(capturedRepeated.html, "utf8"), 32 * 1024);

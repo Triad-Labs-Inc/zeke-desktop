@@ -10,6 +10,7 @@ import {
   type StudioProvider,
   type StudioScope,
   studioRunnerProtocolVersion,
+  type ZekeToolResponse,
 } from "@zeke/shared";
 import { Context, Effect, Layer, Schema } from "effect";
 import { makeEpochPgidRegistry } from "./pgidRegistry.ts";
@@ -18,6 +19,8 @@ import {
   type CommittedRunEventDetail,
   commitRunPayload,
   finalizeTracksAsInterrupted,
+  type IsPausedByLimit,
+  type LimitToSave,
   type ProviderSessionBindingPolicy,
 } from "./runnerEventCommitter.ts";
 import { makeRunnerPowerLifecycle } from "./runnerPowerLifecycle.ts";
@@ -29,7 +32,8 @@ import {
 } from "./runnerSupervisorControls.ts";
 import {
   type ActiveRunTrack,
-  makeInFlightDocOpTracker,
+  type InFlightRunCallTracker,
+  makeInFlightRunCallTracker,
   type RunnerProcessHandle,
   type RunnerSupervisorOptions,
   type RunnerSupervisorPhase,
@@ -37,6 +41,8 @@ import {
   type RunnerSupervisorState,
   studioTitleProbeTimeoutMillis,
   type SupervisedStudioEvent,
+  type VerifiedRunCaller,
+  type ZekeToolCallHandler,
 } from "./runnerSupervisorTypes.ts";
 import { StudioNotFoundError, StudioStore } from "./store/StudioStore.ts";
 
@@ -115,7 +121,11 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const overflowedRuns = new Map<string, { readonly code: string; readonly message: string }>();
     const forgetStopWaiters = new Map<string, () => void>();
     const inFlightForgets = new Map<string, Promise<void>>();
-    const docOpTracker = makeInFlightDocOpTracker();
+    const docOpTracker = makeInFlightRunCallTracker();
+    const zekeToolTracker = makeInFlightRunCallTracker();
+    const drainRunCalls = async () => {
+      await Promise.all([docOpTracker.drainAll(), zekeToolTracker.drainAll()]);
+    };
     const listeners = new Set<(event: SupervisedStudioEvent) => void>();
     const readyWaiters = new Set<(ready: boolean) => void>();
 
@@ -222,8 +232,11 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const setupCancels = new Map<StudioProvider, number>();
     const setupProbes = makeProbeChannel<ProviderSetupResult>(postToRunner);
 
+    let isPausedByLimit: IsPausedByLimit | undefined;
+    let limitToSave: LimitToSave | undefined;
     let sessionPolicyProvider:
       ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined;
+    let zekeToolHandler: ZekeToolCallHandler | undefined;
     let documentOpHandler:
       | ((args: {
           readonly scope: StudioScope;
@@ -238,7 +251,16 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       getCurrentEpoch: () => epoch,
       isStopped: isShuttingDownOrStopped,
       commit: (track, payload) =>
-        runPromise(commitRunPayload(store, track, payload, sessionPolicyProvider)),
+        runPromise(
+          commitRunPayload(
+            store,
+            track,
+            payload,
+            sessionPolicyProvider,
+            isPausedByLimit,
+            limitToSave,
+          ),
+        ),
       onCommitted: (track, payload, detail) => {
         if (payload["_tag"] === "RunTerminal") {
           completeRun(payload.runId);
@@ -339,6 +361,51 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       emitStateChanged,
     });
 
+    /**
+     * Answers something a run asks Main. The caller is always Main's own record of
+     * the active run in this epoch, never what the request says about itself.
+     */
+    const answerRunCall = <Response>(call: {
+      readonly messageEpoch: number;
+      readonly runId: string;
+      readonly tracker: InFlightRunCallTracker;
+      readonly tag: RunnerToMainMessage["_tag"];
+      readonly handle: ((caller: VerifiedRunCaller) => Effect.Effect<Response>) | undefined;
+      readonly reply: (response: Response) => MainToRunnerMessage;
+      readonly refusals: Readonly<Record<"inactive" | "busy" | "failed", Response>>;
+    }) => {
+      const { messageEpoch, handle, refusals } = call;
+      const isLive = () => messageEpoch === epoch && !isShuttingDownOrStopped();
+      const sendReply = (response: Response) => {
+        if (isLive()) {
+          postToRunner(call.reply(response), messageEpoch);
+        }
+      };
+      const track = activeRuns.get(call.runId);
+      if (
+        !isLive() ||
+        track === undefined ||
+        track.epoch !== messageEpoch ||
+        handle === undefined
+      ) {
+        sendReply(refusals.inactive);
+        return;
+      }
+      const { scope, chatId, runId } = track;
+      const isActive = () => isLive() && isRunActiveInEpoch(runId, messageEpoch);
+      const accepted = call.tracker.tryTrack(runId, () =>
+        runPromise(Effect.suspend(() => handle({ scope, chatId, runId, isActive })))
+          .then(sendReply)
+          .catch((err) => {
+            logSupervisorError(call.tag, err);
+            sendReply(refusals.failed);
+          }),
+      );
+      if (!accepted) {
+        sendReply(refusals.busy);
+      }
+    };
+
     const commitRunnerPayload = async (
       messageEpoch: number,
       seq: number,
@@ -395,67 +462,85 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           shutdownResolver = undefined;
           return;
         case "document_op_request": {
-          const candidate = activeRuns.get(payload.runId);
-          const track =
-            candidate !== undefined && candidate.epoch === messageEpoch ? candidate : undefined;
           const handler = documentOpHandler;
           ackControl();
-          const sendReply = (response: StudioDocumentOpResponse) => {
-            if (messageEpoch === epoch && !isShuttingDownOrStopped()) {
-              postToRunner(
-                {
-                  _tag: "document_op_response",
-                  requestId: payload.requestId,
-                  runId: payload.runId,
-                  response,
-                },
-                messageEpoch,
-              );
-            }
-          };
-          if (
-            messageEpoch !== epoch ||
-            isShuttingDownOrStopped() ||
-            track === undefined ||
-            handler === undefined
-          ) {
-            sendReply({
-              ok: false,
-              error: "not_found",
-              message: "No active run or document handler is available for this request.",
-            });
-            return;
-          }
-          const accepted = docOpTracker.tryTrack(track.runId, () =>
-            runPromise(
-              handler({
-                scope: track.scope,
-                chatId: track.chatId,
-                runId: track.runId,
-                request: payload.request,
-                isActive: () =>
-                  epoch === messageEpoch &&
-                  activeRuns.get(track.runId)?.epoch === messageEpoch &&
-                  !isShuttingDownOrStopped(),
-              }),
-            )
-              .then(sendReply)
-              .catch((err) => {
-                logSupervisorError("document_op_request", err);
-                sendReply({
-                  ok: false,
-                  error: "storage_error",
-                  message: "Document operation failed unexpectedly.",
-                });
-              }),
-          );
-          if (!accepted) {
-            sendReply({
-              ok: false,
-              error: "limit_exceeded",
-              message: "Too many concurrent document operations are already in flight.",
-            });
-          }
+          answerRunCall<StudioDocumentOpResponse>({
+            messageEpoch,
+            runId: payload.runId,
+            tracker: docOpTracker,
+            tag: payload["_tag"],
+            handle:
+              handler === undefined
+                ? undefined
+                : (caller) => handler({ ...caller, request: payload.request }),
+            reply: (response) => ({
+              _tag: "document_op_response",
+              requestId: payload.requestId,
+              runId: payload.runId,
+              response,
+            }),
+            refusals: {
+              inactive: {
+                ok: false,
+                error: "not_found",
+                message: "No active run or document handler is available for this request.",
+              },
+              busy: {
+                ok: false,
+                error: "limit_exceeded",
+                message: "Too many concurrent document operations are already in flight.",
+              },
+              failed: {
+                ok: false,
+                error: "storage_error",
+                message: "Document operation failed unexpectedly.",
+              },
+            },
+          });
+          return;
+        }
+        case "zeke_tool_request": {
+          const handler = zekeToolHandler;
+          ackControl();
+          answerRunCall<ZekeToolResponse>({
+            messageEpoch,
+            runId: payload.runId,
+            tracker: zekeToolTracker,
+            tag: payload["_tag"],
+            handle:
+              handler === undefined
+                ? undefined
+                : (caller) =>
+                    handler(
+                      { ...caller, deadlineAt: payload.deadlineAt },
+                      payload.tool,
+                      payload.arguments,
+                    ),
+            reply: (response) => ({
+              _tag: "zeke_tool_response",
+              requestId: payload.requestId,
+              runId: payload.runId,
+              response,
+            }),
+            refusals: {
+              inactive: {
+                ok: false,
+                error: "not_found",
+                message: "This run is no longer active, so Zeke did not answer.",
+              },
+              busy: {
+                ok: false,
+                error: "limit_exceeded",
+                message: "Too many tool calls are already in flight. Wait for one to finish.",
+              },
+              failed: {
+                ok: false,
+                error: "outcome_unknown",
+                message:
+                  "The tool call broke off part-way. Check whether it went through before you call it again.",
+              },
+            },
+          });
           return;
         }
         case "RunnerError": {
@@ -530,10 +615,10 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       // Flush pre-crash writes with retry scheduling active so SQLITE_BUSY writes
       // from `deadEpoch` are retained and retried rather than discarded.
       await drainCommitChainAndFlush(deadEpoch);
-      // Fence and drain all tracked in-flight document operations from `deadEpoch`
+      // Fence and drain all tracked in-flight document operations and tool calls from `deadEpoch`
       // (`epoch` was already incremented synchronously on crash) before killing
       // descendants or releasing interrupted runs in the scheduler.
-      await docOpTracker.drainAll();
+      await drainRunCalls();
       await pgids.killForEpoch(deadEpoch);
       const interruptedRunIds: Array<string> = [];
       await enqueueCommit(async () => {
@@ -766,7 +851,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
 
         await recoveryInFlight;
         await drainCommitChainAndFlush(undefined);
-        await docOpTracker.drainAll();
+        await drainRunCalls();
         overflowedRuns.clear();
         ackTracker.clearAll();
         await pgids.killAll();
@@ -804,6 +889,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       waitUntilReady: (timeoutMillis) => waitUntilReadyEffect(timeoutMillis),
       state: currentState,
       activeRunCount: () => activeRuns.size,
+      processGroups: () => pgids.forEpoch(epoch),
 
       dispatchRun: (scope, payload) =>
         Effect.gen(function* () {
@@ -908,6 +994,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
             }
             await pgids.killForRun(targetEpoch, runId);
             await docOpTracker.drainRun(runId);
+            await zekeToolTracker.drainRun(runId);
             await drainCommitChain();
             ackTracker.dropRun(runId);
             await pgids.killForRun(targetEpoch, runId);
@@ -1014,12 +1101,20 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           });
         }),
 
+      setIsPausedByLimit: (isPaused, toSave) => {
+        isPausedByLimit = isPaused;
+        limitToSave = toSave;
+      },
       setSessionPolicyProvider: (provider) => {
         sessionPolicyProvider = provider;
       },
 
       setDocumentOpHandler: (handler) => {
         documentOpHandler = handler;
+      },
+
+      setZekeToolHandler: (handler) => {
+        zekeToolHandler = handler;
       },
 
       onSuspend: Effect.promise(() => powerLifecycle.onSuspend()),

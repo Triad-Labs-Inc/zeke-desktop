@@ -343,7 +343,7 @@ function useSheetHistory({
 }
 
 /**
- * "Export a copy to XLSX / CSV" from the ⋯ (AC7), for everyone who can
+ * Download from the ⋯ (AC7), for everyone who can
  * open the sheet: the inputs the grid shows now (CSV: its open sheet,
  * `activeSheetId`) go to main, which calculates them, writes the file and
  * asks where to save it (`exportWorkbookCopy`). It says something only when
@@ -362,7 +362,7 @@ function useSheetExport(
   const run = (format: "xlsx" | "csv") => {
     const inputs = workbook?.inputs();
     if (inputs === undefined || inputs.sheets.length === 0) {
-      setSaid({ kind: "problem", text: "There is nothing to export yet." });
+      setSaid({ kind: "problem", text: "There is nothing to download yet." });
       return;
     }
     setSaid(null);
@@ -497,7 +497,7 @@ function SheetHeader({
     .filter((part) => part !== null)
     .join(" · ");
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-border px-4">
+    <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-pane-border px-4">
       <DocsSidebarToggle />
       <KindTile kind="sheets" size="header" />
       <div className="flex min-w-0 flex-1 flex-col">

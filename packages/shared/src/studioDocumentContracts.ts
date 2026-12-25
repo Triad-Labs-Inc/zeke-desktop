@@ -36,7 +36,9 @@ export const studioDocumentElementKinds = [
 ] as const;
 export type StudioDocumentElementKind = (typeof studioDocumentElementKinds)[number];
 
-export const studioDocumentExportFormats = ["json", "svg", "pdf", "pptx", "xlsx", "csv"] as const;
+/** What an agent's export tool offers. */
+const agentExportFormats = ["json", "svg", "pdf", "pptx", "xlsx", "csv"] as const;
+export const studioDocumentExportFormats = [...agentExportFormats, "docx", "md", "png"] as const;
 export type StudioDocumentExportFormat = (typeof studioDocumentExportFormats)[number];
 
 export const studioDocumentFailureCodes = [
@@ -416,6 +418,14 @@ export const studioDocumentToolNames = {
   export: "studio_document_export",
   historyList: "document_history_list",
   historyRestore: "document_history_restore",
+} as const;
+
+/** The operations that save something, and their tools: a thread that may only read has neither. */
+export const studioDocumentWriteTools = {
+  create: studioDocumentToolNames.create,
+  patch: studioDocumentToolNames.patch,
+  export: studioDocumentToolNames.export,
+  history_restore: studioDocumentToolNames.historyRestore,
 } as const;
 
 export type StudioDocumentToolName =
@@ -805,7 +815,7 @@ export const studioDocumentToolSchemas: ReadonlyArray<StudioDocumentToolSchema> 
           description:
             "Canonical Studio document fileId (preferred) or unique scoped relativePath / displayName within the current workspace.",
         },
-        format: { type: "string", enum: [...studioDocumentExportFormats] },
+        format: { type: "string", enum: [...agentExportFormats] },
         versionNumber: { type: "integer", minimum: 1 },
         chartId: { type: "string", minLength: 1, maxLength: studioMaxDocumentIdLength },
         sheetId: {

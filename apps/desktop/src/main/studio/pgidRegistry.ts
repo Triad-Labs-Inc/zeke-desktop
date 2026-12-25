@@ -13,6 +13,8 @@ export const defaultMaxTrackedPgids = 256;
 
 export interface EpochPgidRegistry {
   readonly count: () => number;
+  /** The groups one epoch's runner has registered, by the id each was registered under. */
+  readonly forEpoch: (targetEpoch: number) => ReadonlyMap<string, ReadonlyArray<number>>;
   readonly record: (targetEpoch: number, runId: string, pgid: number) => boolean;
   readonly remove: (targetEpoch: number, runId: string, pgid: number) => void;
   readonly killForRun: (targetEpoch: number, runId: string) => Promise<void>;
@@ -43,6 +45,9 @@ export const makeEpochPgidRegistry = (
     }
     return total;
   };
+
+  const forEpoch = (targetEpoch: number): ReadonlyMap<string, ReadonlyArray<number>> =>
+    new Map(Array.from(byEpoch.get(targetEpoch) ?? [], ([runId, set]) => [runId, Array.from(set)]));
 
   const record = (targetEpoch: number, runId: string, pgid: number): boolean => {
     if (!isSafeTargetPgid(pgid)) {
@@ -152,5 +157,5 @@ export const makeEpochPgidRegistry = (
     await Promise.all(tasks);
   };
 
-  return { count, record, remove, killForRun, killForEpoch, killAll };
+  return { count, forEpoch, record, remove, killForRun, killForEpoch, killAll };
 };

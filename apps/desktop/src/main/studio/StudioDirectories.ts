@@ -440,7 +440,7 @@ const makeStudioDirectories = Effect.gen(function* () {
           ensurePrivateDir(path.join(scopeDir, "codebases")),
         );
       },
-      catch: (error) => toDirectoryError(error, "Failed to prepare Studio codebases folder."),
+      catch: (error) => toDirectoryError(error, "Failed to prepare Studio's repos folder."),
     });
 
   const ensureScopeRoots = (
@@ -503,7 +503,7 @@ const makeStudioDirectories = Effect.gen(function* () {
           workDir,
         };
       },
-      catch: (error) => toDirectoryError(error, "Failed to prepare Studio chat working directory."),
+      catch: (error) => toDirectoryError(error, "Could not prepare this thread's folder."),
     });
 
   const ensureLibraryFileDirectories = (
@@ -661,7 +661,7 @@ const makeStudioDirectories = Effect.gen(function* () {
           if (rootPath.length === 0 || rootPath.includes("\0") || !path.isAbsolute(rootPath)) {
             throw new StudioPathContainmentError({
               reason: "invalid_path",
-              message: "Managed codebase path must be absolute.",
+              message: "The repo's path must be absolute.",
             });
           }
           const stat = lstatIfExists(rootPath);
@@ -671,7 +671,7 @@ const makeStudioDirectories = Effect.gen(function* () {
           if (!isRealDirectory(stat)) {
             throw new StudioPathContainmentError({
               reason: "symlink_rejected",
-              message: "Refusing to trash a symlink or non-directory codebase path.",
+              message: "Refusing to trash a symlink or something that is not a folder.",
             });
           }
           const canonical = realpathSync.native(rootPath);
@@ -679,7 +679,7 @@ const makeStudioDirectories = Effect.gen(function* () {
           if (canonical !== rootPath) {
             throw new StudioPathContainmentError({
               reason: "symlink_rejected",
-              message: "Refusing to trash a codebase whose path changed or traverses a symlink.",
+              message: "Refusing to trash a repo whose path changed or goes through a symlink.",
             });
           }
           if (path.dirname(canonical) === canonical) {
@@ -721,7 +721,8 @@ const makeStudioDirectories = Effect.gen(function* () {
             if (path.dirname(canonical) !== canonicalCodebasesRoot) {
               throw new StudioPathContainmentError({
                 reason: "outside_root",
-                message: "Refusing to trash a path that is not a direct managed codebase folder.",
+                message:
+                  "Refusing to trash a folder that is not directly in Studio's repos folder.",
               });
             }
             return canonical;
@@ -735,7 +736,7 @@ const makeStudioDirectories = Effect.gen(function* () {
             if (canonicalCustom === null) {
               throw new StudioPathContainmentError({
                 reason: "outside_root",
-                message: "Could not verify the configured custom codebases folder.",
+                message: "Could not check the folder you chose for repos.",
               });
             }
             if (
@@ -744,13 +745,13 @@ const makeStudioDirectories = Effect.gen(function* () {
             ) {
               throw new StudioPathContainmentError({
                 reason: "outside_root",
-                message: "Refusing to trash the configured custom codebases folder.",
+                message: "Refusing to trash the folder you chose for repos.",
               });
             }
           }
           return canonical;
         },
-        catch: (error) => toDirectoryError(error, "Failed to validate managed codebase folder."),
+        catch: (error) => toDirectoryError(error, "Could not check the repo's folder."),
       });
       if (target === null) {
         return false;

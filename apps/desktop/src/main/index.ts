@@ -8,6 +8,7 @@ import {
   type IpcMainInvokeEvent,
   Menu,
   nativeTheme,
+  shell,
 } from "electron";
 import { Cause, Effect, Layer } from "effect";
 import path from "node:path";
@@ -38,12 +39,14 @@ import {
   studioChannels,
   studioPublishChannels,
   studioPrivateCopyChannels,
+  studioMachineLoadChannels,
   customEmojiChannels,
   docMediaChannels,
   docsChannels,
   spacesChannels,
   workbookChannels,
   deckChannels,
+  docFileChannels,
   whiteboardChannels,
   workspaceStorageChannels,
   messageRetentionChannels,
@@ -100,6 +103,7 @@ import {
 import { imageCopyPoint } from "./imageCopy.ts";
 import { startMacOptions } from "./macOptions/electronServices.ts";
 import { builtTelemetrySettings, telemetryIngestUrlFor } from "../telemetryBuild.ts";
+import { thirdPartyNoticesFile } from "../thirdPartyNotices.ts";
 import {
   analyticsPlatformOf,
   electronTelemetryFacts,
@@ -130,6 +134,7 @@ import { DocSync } from "./docs/DocSync.ts";
 import { type DocsIpcHandlers, makeDocsIpcHandlers } from "./docs/docsIpc.ts";
 import { WorkbookCalc } from "./docs/WorkbookCalc.ts";
 import { DeckExport } from "./docs/DeckExport.ts";
+import { DocExport, type DocFileIpcHandlers, makeDocFileIpcHandlers } from "./docs/DocExport.ts";
 import { electronDeckExportShell } from "./docs/deckExportShell.ts";
 import { type DeckIpcHandlers, makeDeckIpcHandlers } from "./docs/deckIpcHandlers.ts";
 import { BoardCards } from "./docs/BoardCards.ts";
@@ -236,6 +241,10 @@ import {
   makeStudioPublishIpcHandlers,
   type StudioPublishIpcHandlers,
 } from "./studio/studioPublishIpcHandlers.ts";
+import {
+  makeStudioMachineLoadIpcHandlers,
+  type StudioMachineLoadIpcHandlers,
+} from "./studio/studioMachineLoadIpcHandlers.ts";
 import { StudioPrivateCopy } from "./studio/studioPrivateCopy.ts";
 import {
   makeStudioPrivateCopyIpcHandlers,
@@ -551,6 +560,7 @@ const servicesLayer = (
   const boardExport = BoardExport.layer(electronWorkbookSaveCopy);
   // A Space deck's export and its pictures for presenter view, read with the account's token.
   const deckExport = DeckExport.layer(electronDeckExportShell);
+  const docExport = DocExport.layer(electronWorkbookSaveCopy);
   const studio = studioServiceLayer({
     build,
     storageFolder,
@@ -582,6 +592,7 @@ const servicesLayer = (
     boardCards,
     boardExport,
     deckExport,
+    docExport,
     studio,
     studioPublish,
     // A private copy of a Space document goes into Studio's library alone;
@@ -705,10 +716,12 @@ const runApp = (
     const docMediaHandlers = Promise.withResolvers<DocMediaIpcHandlers>();
     const workbookHandlers = Promise.withResolvers<WorkbookIpcHandlers>();
     const deckHandlers = Promise.withResolvers<DeckIpcHandlers>();
+    const docFileHandlers = Promise.withResolvers<DocFileIpcHandlers>();
     const whiteboardHandlers = Promise.withResolvers<WhiteboardIpcHandlers>();
     const studioHandlers = Promise.withResolvers<StudioIpcHandlers>();
     const studioPublishHandlers = Promise.withResolvers<StudioPublishIpcHandlers>();
     const studioPrivateCopyHandlers = Promise.withResolvers<StudioPrivateCopyIpcHandlers>();
+    const studioMachineLoadHandlers = Promise.withResolvers<StudioMachineLoadIpcHandlers>();
     // The window's doc edits come by `send`, not `invoke` (typing never
     // waits on main). Until the services are ready no doc is open, so
     // nothing is lost.
@@ -763,10 +776,12 @@ const runApp = (
     answerWindowCalls(docMediaChannels, docMediaHandlers.promise);
     answerWindowCalls(workbookChannels, workbookHandlers.promise);
     answerWindowCalls(deckChannels, deckHandlers.promise);
+    answerWindowCalls(docFileChannels, docFileHandlers.promise);
     answerWindowCalls(whiteboardChannels, whiteboardHandlers.promise);
     answerWindowCalls(studioChannels, studioHandlers.promise);
     answerWindowCalls(studioPublishChannels, studioPublishHandlers.promise);
     answerWindowCalls(studioPrivateCopyChannels, studioPrivateCopyHandlers.promise);
+    answerWindowCalls(studioMachineLoadChannels, studioMachineLoadHandlers.promise);
 
     // Apart from the services below, so it never waits for a Keychain prompt.
     // Its settings, like the theme below, belong to the computer. The
@@ -889,6 +904,7 @@ const runApp = (
                 send: (command) =>
                   Effect.runSync(sendToAppWindows(appPageUrl(), IpcChannel.editCommand, command)),
               },
+              () => void shell.openPath(path.join(process.resourcesPath, thirdPartyNoticesFile)),
             ),
           ),
         );
@@ -964,12 +980,14 @@ const runApp = (
       docMediaHandlers.resolve(yield* makeDocMediaIpcHandlers);
       workbookHandlers.resolve(yield* makeWorkbookIpcHandlers);
       deckHandlers.resolve(yield* makeDeckIpcHandlers);
+      docFileHandlers.resolve(yield* makeDocFileIpcHandlers);
       whiteboardHandlers.resolve(yield* makeWhiteboardIpcHandlers);
       const studioService = yield* Studio;
       studioBootstrap.setActiveRunCountSource(() => studioService.activeRunCount());
       studioHandlers.resolve(yield* makeStudioIpcHandlers);
       studioPublishHandlers.resolve(yield* makeStudioPublishIpcHandlers);
       studioPrivateCopyHandlers.resolve(yield* makeStudioPrivateCopyIpcHandlers);
+      studioMachineLoadHandlers.resolve(yield* makeStudioMachineLoadIpcHandlers);
       // Electron calls these outside this Effect; they run with its services.
       const services = yield* Effect.context<
         Accounts | Join | Unread | SlackReads | Attachments | Slack | DocSync

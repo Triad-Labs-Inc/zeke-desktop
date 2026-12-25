@@ -16,6 +16,8 @@ import {
   RefreshCwIcon,
   XIcon,
 } from "lucide-react";
+import type { StudioCommitResult } from "../../../studioIpc.ts";
+import { listStudioPrivateFileNames } from "@zeke/shared/studioPrivateFiles";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { memo, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -23,6 +25,7 @@ import {
   changedSummaryOf,
   selectGitBackedChatId,
 } from "../../lib/studioGitReview.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -74,6 +77,23 @@ const checkWords: Readonly<Record<StudioPrCheck["status"], string>> = {
   skipped: "skipped",
 };
 
+/** What a commit did with the private files Zeke had copied into the worktree. */
+const privateFilesNotice = ({
+  leftOut,
+  addedByHook,
+}: Pick<StudioCommitResult, "leftOut" | "addedByHook">): string | null => {
+  if (addedByHook === null) {
+    return "Committed, but Zeke couldn't check whether one of the repo's Git hooks added a private file. Look at the commit yourself. Zeke checks it again before it pushes.";
+  }
+  if (addedByHook.length > 0) {
+    const it = addedByHook.length === 1 ? "it" : "them";
+    return `This commit holds ${listStudioPrivateFileNames(addedByHook, 5)}, private and copied here by Zeke, because one of the repo's Git hooks added ${it}. Zeke won't push the commit until you take ${it} out.`;
+  }
+  return leftOut.length > 0
+    ? `Committed without ${listStudioPrivateFileNames(leftOut, 5)}. Private files Zeke copied into this worktree stay out of commits.`
+    : null;
+};
+
 const prStateLabel = (pr: StudioChatPullRequest): string =>
   pr.state === "merged"
     ? "Merged"
@@ -109,6 +129,7 @@ function MergeConfirmBar({
       </p>
       <SegmentedControl<StudioPrMergeMethod>
         aria-label="Merge method"
+        on="page"
         value={method}
         onValueChange={(next) => {
           if (next === "squash" || next === "merge" || next === "rebase") {
@@ -147,6 +168,7 @@ function PullRequestStatus({
   readonly busy: boolean;
   readonly onRun: (work: () => Promise<string | null>) => void;
 }) {
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, chatId));
   const actions = useStudioStore((s) => s.actions);
   const [confirmTarget, setConfirmTarget] = useState<{
     readonly prNumber: number;
@@ -179,7 +201,7 @@ function PullRequestStatus({
           </span>
         </div>
         <p className="text-detail text-foreground">{pr.title}</p>
-        {pr.state === "open" && status.aheadCount > 0 ? (
+        {pr.state === "open" && status.aheadCount > 0 && !isSettled ? (
           <Button
             type="button"
             variant="outline"
@@ -258,7 +280,7 @@ function PullRequestStatus({
         </Section>
       ) : null}
 
-      {pr.state === "open" ? (
+      {pr.state === "open" && !isSettled ? (
         <div className="space-y-2.5 px-4 py-3.5">
           <div className="flex flex-wrap items-center gap-2">
             {feedback !== null ? (
@@ -397,7 +419,8 @@ function OpenPrForm({
  * The minimum GitHub loop for a coding thread (board 04): commit what changed,
  * push the branch, open a PR, follow its checks and review comments, and
  * merge it after an explicit confirmation. Without GitHub CLI, commit and
- * push still work and a calm note says what PRs need.
+ * push still work and a calm note says what PRs need. A settled thread only
+ * shows how its PR is doing.
  */
 export const StudioPrPanel = memo(function StudioPrPanel() {
   const chatId = useStudioStore((s) => {
@@ -416,10 +439,14 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
       s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat;
     return chat?.title ?? "";
   });
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, chatId));
   const actions = useStudioStore((s) => s.actions);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ readonly chatId: string; readonly text: string } | null>(
+    null,
+  );
   const [message, setMessage] = useState("");
   const readSeqRef = useRef(0);
 
@@ -509,6 +536,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
     (work: () => Promise<string | null>) => {
       setBusy(true);
       setError(null);
+      setNotice(null);
       void work()
         .then((failure) => {
           setError(failure);
@@ -523,6 +551,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
     status !== undefined ? studioPrUnavailableText(status.unavailableReason) : null;
   const canPush =
     status !== undefined &&
+    !isSettled &&
     status.unavailableReason !== "on_default_branch" &&
     status.unavailableReason !== "no_remote" &&
     status.unavailableReason !== "no_git" &&
@@ -531,9 +560,15 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
   const pr = status?.pr ?? null;
 
   return (
-    <StudioSidePane label="Commit and PR" defaultWidthPx={400} onClose={actions.closePrPanel}>
+    <StudioSidePane
+      label={isSettled ? "Pull request" : "Commit and PR"}
+      defaultWidthPx={400}
+      onClose={actions.closePrPanel}
+    >
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-2">
-        <h2 className="text-sm font-semibold text-foreground">Commit & PR</h2>
+        <h2 className="text-sm font-semibold text-foreground">
+          {isSettled ? "Pull request" : "Commit & PR"}
+        </h2>
         {status?.branch !== null && status?.branch !== undefined ? (
           <span className="truncate font-mono text-xs text-muted-foreground">{status.branch}</span>
         ) : null}
@@ -556,7 +591,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label="Close Commit & PR"
+            aria-label={isSettled ? "Close pull request" : "Close Commit & PR"}
             onClick={actions.closePrPanel}
             className="text-muted-foreground"
           >
@@ -574,6 +609,14 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
             {error}
           </p>
         ) : null}
+        {notice?.chatId === chatId ? (
+          <p
+            role="status"
+            className="border-b border-border bg-muted/40 px-4 py-2 text-detail wrap-anywhere text-foreground"
+          >
+            {notice.text}
+          </p>
+        ) : null}
 
         {status === undefined ? (
           <div className="flex items-center justify-center p-8 text-detail text-muted-foreground">
@@ -582,7 +625,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
           </div>
         ) : (
           <>
-            {status.hasUncommittedChanges ? (
+            {status.hasUncommittedChanges && !isSettled ? (
               <Section title="Commit changes">
                 {changes !== null ? (
                   <p className="flex items-center gap-2 text-detail text-foreground">
@@ -606,6 +649,10 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                       const committed = await actions.commitChatChanges(chatId, text);
                       if (committed.ok) {
                         setMessage("");
+                        const told = privateFilesNotice(committed.data);
+                        if (told !== null) {
+                          setNotice({ chatId, text: told });
+                        }
                         return null;
                       }
                       return committed.message;
@@ -645,7 +692,7 @@ function StudioPrPanelBody({ chatId }: { readonly chatId: string }) {
                     </Button>
                   </Section>
                 ) : null}
-                {status.available && (pr === null || pr.state === "closed") ? (
+                {status.available && !isSettled && (pr === null || pr.state === "closed") ? (
                   <OpenPrForm
                     key={chatId}
                     chatId={chatId}

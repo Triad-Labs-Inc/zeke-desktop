@@ -3,7 +3,11 @@ import { LockIcon } from "lucide-react";
 import { memo, type ReactNode, use, useCallback, useEffect, useMemo, useState } from "react";
 import type { StudioPublishedCopy, StudioPublishZekeApi } from "../../../studioPublishIpc.ts";
 import { type StudioPublishKind, studioPublishKindOf } from "../../../studioPublishKinds.ts";
-import { publishedDay, publishSpacesFor } from "../../lib/studioPublish.ts";
+import {
+  publishedDay,
+  publishSpacesFor,
+  type StudioShownContent,
+} from "../../lib/studioPublish.ts";
 import { useMainProcessView } from "../../lib/useMainProcessView.ts";
 import { OpenDocContext } from "../doc-message-card.tsx";
 import { Button } from "../ui/button.tsx";
@@ -40,6 +44,7 @@ export interface StudioPublishState {
   /** The newest copy this computer published, if any. */
   readonly latest: StudioPublishedCopy | undefined;
   readonly onPublished: (copy: StudioPublishedCopy) => void;
+  readonly content?: StudioShownContent | undefined;
 }
 
 /**
@@ -184,6 +189,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
         scope={publish.scope}
         spaces={publish.spaces}
         api={publish.api}
+        content={publish.content}
         onPublished={publish.onPublished}
         onOpenDoc={openDoc ?? undefined}
       />
@@ -198,10 +204,12 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   scope,
   status = null,
   onBeforePublish,
+  notes,
+  content,
   api = window.zeke,
 }: {
   readonly fileId: string;
-  /** The Studio document's kind (`slides`, `sheets`, `doc`). */
+  /** The Studio document's kind (`slides`, `sheets`, `doc`), or `markdown`. */
   readonly documentKind: string;
   readonly title: string;
   readonly scope: StudioScope | null;
@@ -212,9 +220,23 @@ export const StudioPublishBar = memo(function StudioPublishBar({
    * saved version; the dialog opens only once they are saved.
    */
   readonly onBeforePublish?: () => Promise<boolean>;
+  /** What to know before publishing this very file, a sentence each. */
+  readonly notes?: ReadonlyArray<string>;
+  readonly content?: StudioShownContent | undefined;
   readonly api?: StudioPublishBarApi;
 }) {
-  const publish = useStudioPublish({ fileId, documentKind, scope, api });
+  const state = useStudioPublish({ fileId, documentKind, scope, api });
+  const publish = useMemo(
+    () =>
+      state === null
+        ? null
+        : {
+            ...state,
+            content,
+            kind: notes === undefined ? state.kind : { ...state.kind, notes },
+          },
+    [state, notes, content],
+  );
   if (publish === null) {
     return null;
   }

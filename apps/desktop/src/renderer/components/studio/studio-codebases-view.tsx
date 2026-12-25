@@ -99,7 +99,7 @@ export function StudioCodebasesView() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-col gap-0.5">
               <p className="text-detail text-muted-foreground">
-                Attached folders stay untouched on disk when detached. Repositories cloned or
+                Folders you linked stay untouched on disk when you unlink them. Repos cloned or
                 created by Studio can be moved to Trash here.
               </p>
             </div>
@@ -127,15 +127,15 @@ export function StudioCodebasesView() {
           {codebases.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border py-12 text-center">
               <FolderGit2Icon aria-hidden="true" className="size-6 text-muted-foreground" />
-              <p className="text-sm font-medium text-foreground">No codebases yet</p>
+              <p className="text-sm font-medium text-foreground">No repos yet</p>
               <p className="max-w-sm text-detail text-muted-foreground">
-                Attach a local folder or ask an agent to clone a repository in any thread.
+                Link a folder on this computer, or ask an agent to clone a repo in any thread.
               </p>
             </div>
           ) : null}
 
           {personalCodebases.length > 0 ? (
-            <section aria-label="Personal codebases" className="flex flex-col gap-2">
+            <section aria-label="Personal repos" className="flex flex-col gap-2">
               <h3 className="text-xs font-medium text-muted-foreground">
                 Personal (No project) · {personalCodebases.length}
               </h3>
@@ -164,7 +164,7 @@ export function StudioCodebasesView() {
           {projectGroups.map(({ project, items }) => (
             <section
               key={project.projectId}
-              aria-label={`${project.name} codebases`}
+              aria-label={`${project.name} repos`}
               className="flex flex-col gap-2"
             >
               <div className="flex items-center gap-2">

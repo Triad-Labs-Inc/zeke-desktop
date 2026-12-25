@@ -21,8 +21,8 @@ export const deckChannels = [
 
 export type DeckChannel = (typeof deckChannels)[number];
 
-/** Said when a copy of a deck could not be exported or saved. */
-export const deckNotExported = "Zeke couldn't export a copy of this deck. Try again.";
+/** Said when a deck could not be downloaded. */
+export const deckNotExported = "Zeke couldn't download this deck. Try again.";
 
 /** The doc a deck's pictures belong to, by ids, as the window has them. */
 export interface DeckPlace {
@@ -48,6 +48,8 @@ export type DeckExportAnswer =
       readonly exportId: string;
       readonly fileName: string;
       readonly folderName: string;
+      /** What the file leaves out, such as a picture that did not load. */
+      readonly warnings: ReadonlyArray<string>;
     }
   | { readonly status: "error"; readonly message: string };
 

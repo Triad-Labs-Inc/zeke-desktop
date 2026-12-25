@@ -59,7 +59,7 @@ export interface CardContext {
   readonly people: ReadonlyArray<NamedPerson>;
 }
 
-const cardClass = "flex flex-col gap-2 rounded-lg border border-border bg-background px-4 py-3";
+const cardClass = "flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3";
 
 /** The card's first line: where, and when. */
 function WhereAndWhen({
@@ -236,7 +236,7 @@ export function DocCard({
       type="button"
       data-search-hit="doc"
       onClick={onOpen}
-      className="flex w-full flex-col gap-1.5 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="flex w-full flex-col gap-1.5 rounded-lg border border-border bg-card px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       <span className="flex min-w-0 items-center gap-2">
         <FileTextIcon
@@ -304,7 +304,7 @@ export function ChannelRow({
       type="button"
       data-search-hit="channel"
       onClick={onOpen}
-      className="flex w-full items-center gap-2 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="flex w-full items-center gap-2 rounded-lg border border-border bg-card px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       <ChannelMark visibility={hit.visibility} className="w-[18px]" />
       <span className="min-w-0 flex-1 truncate text-detail font-medium">
@@ -352,7 +352,7 @@ export function PersonRow({
       onClick={() => {
         if (!disabled) onOpen();
       }}
-      className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-background px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:hover:bg-background"
+      className="flex w-full items-center gap-2.5 rounded-lg border border-border bg-card px-4 py-3 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring aria-disabled:cursor-default aria-disabled:hover:bg-card"
     >
       <InitialAvatar userId={hit.userId} name={hit.name} size="row" />
       <span className="min-w-0 flex-1 truncate text-detail font-medium">

@@ -61,7 +61,7 @@ export const publicDocStyles = `@font-face {
     --page: #191816;
     --foreground: #f2f1ef;
     --muted-foreground: #a39f9a;
-    --border: #2e2c2a;
+    --border: #373532;
     --code: #22211f;
     --link: #f2f1ef;
     --check: #5fbf93;

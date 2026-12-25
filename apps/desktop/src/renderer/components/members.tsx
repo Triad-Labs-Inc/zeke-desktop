@@ -180,7 +180,7 @@ function MembersDirectory({
       {shown.status === "unreachable" ? <CouldNotLoadPeople members={members} /> : null}
       <CandidatesProblem entry={entry} channels={channels} />
       {shown.members.length > 0 && matching.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 rounded-md border border-border px-6 py-8">
+        <div className="flex flex-col items-center gap-3 rounded-md border border-border bg-card px-6 py-8">
           <p role="status" className="text-center text-sm text-muted-foreground">
             {query.trim() === ""
               ? `No ${roleFilterPlurals[filter]} in this workspace.`
@@ -194,7 +194,7 @@ function MembersDirectory({
       {matching.length === 0 ? null : (
         <ul
           aria-label="People"
-          className="flex flex-col divide-y divide-border rounded-md border border-border bg-background"
+          className="flex flex-col divide-y divide-border rounded-md border border-border bg-card"
         >
           {matching.map((member) => (
             <MemberRow

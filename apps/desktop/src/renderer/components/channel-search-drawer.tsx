@@ -59,7 +59,7 @@ function FilterPill({
         "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5",
         pressed
           ? "border-clay/40 bg-clay/12 font-medium text-foreground"
-          : "border-border bg-background text-muted-foreground hover:text-foreground",
+          : "border-input bg-quiet-button text-muted-foreground hover:text-foreground",
       )}
     >
       {icon}
@@ -105,7 +105,7 @@ function FromFilter({
         render={
           <button
             type="button"
-            className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5"
+            className="flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-input bg-quiet-button px-2.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&_svg]:size-3.5"
           />
         }
       >
@@ -165,7 +165,7 @@ function HitCard({
         aria-current={selected ? "true" : undefined}
         onClick={onJump}
         className={cn(
-          "flex w-full flex-col gap-1.5 rounded-lg border bg-background px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
+          "flex w-full flex-col gap-1.5 rounded-lg border bg-card px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
           selected ? "border-clay/40 bg-message-hover" : "border-border hover:bg-message-hover",
           active && !selected && "border-foreground/30",
         )}

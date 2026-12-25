@@ -129,13 +129,13 @@ export function StudioRemoveCodebaseDialog({
               {managed ? (
                 <>Remove &ldquo;{codebase.name}&rdquo;?</>
               ) : (
-                <>Detach &ldquo;{codebase.name}&rdquo;?</>
+                <>Unlink &ldquo;{codebase.name}&rdquo;?</>
               )}
             </AlertDialogTitle>
             <AlertDialogDescription>
               {managed
                 ? "This removes it from Studio and moves only this folder to Trash. Nothing else in its parent folder is touched."
-                : "Detaching removes this folder from Studio. Your folder and files on this computer are never moved, changed, or deleted."}
+                : "Unlinking removes this folder from Studio. Your folder and files on this computer are never moved, changed, or deleted."}
             </AlertDialogDescription>
           </AlertDialogHeader>
 
@@ -187,7 +187,7 @@ export function StudioRemoveCodebaseDialog({
 
               {activeRuns > 0 ? (
                 <p role="alert" className="text-xs text-destructive">
-                  A thread is currently working in this codebase. Stop it before removing.
+                  A thread is currently working in this repo. Stop it before removing.
                 </p>
               ) : null}
             </div>
@@ -206,7 +206,7 @@ export function StudioRemoveCodebaseDialog({
               disabled={managed && (inspecting || activeRuns > 0 || linkedWorktrees > 0)}
               action={handleConfirm}
             >
-              {managed ? "Move to Trash" : "Detach"}
+              {managed ? "Move to Trash" : "Unlink"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

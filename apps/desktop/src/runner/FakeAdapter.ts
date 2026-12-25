@@ -214,6 +214,7 @@ export const makeFakeAdapter = (options: FakeAdapterOptions = {}): HarnessAdapte
           configDir: null,
           credentialGeneration: input.resumeGeneration,
         });
+        input.emitter.emitPromptHandedOver();
 
         if (scenario === "normal" || scenario === "resume_failure_fallback") {
           const effectivePrompt = resolveEffectivePrompt(input, isResumeFallback);

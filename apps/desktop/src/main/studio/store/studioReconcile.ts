@@ -1,3 +1,4 @@
+import { studioUserStopErrorCode } from "@zeke/shared/studioState";
 import type { DatabaseSync } from "node:sqlite";
 import {
   inStudioTransaction,
@@ -6,6 +7,8 @@ import {
   nowIso,
   readTextColumn,
 } from "./studioRows.ts";
+import { cutOffRunsSql } from "./studioHeldRunOps.ts";
+import type { SettledRunMessages } from "./studioThreadMessageOps.ts";
 import { assertIsoTimestamp } from "./studioValidation.ts";
 
 /**
@@ -15,7 +18,11 @@ import { assertIsoTimestamp } from "./studioValidation.ts";
  * stale nonterminal runs, recovers & compacts unfinalized assistant messages
  * from `message_chunks`, orphans unsettled approvals (preserving recorded
  * decisions), and idles `warm`/`busy` provider sessions (preserving
- * `native_session_ref`).
+ * `native_session_ref`). Messages taken by a run whose agent never got them are
+ * given back as when a run ends (`studioThreadMessageOps.ts`), and sub-threads
+ * report what they had not (`studioReportOps.ts`). A run that waits for its
+ * account's limit stays queued (`studioHeldRunOps.ts`), except on Antigravity,
+ * which never goes on without the person (`mayWake`).
  */
 
 export interface StartupReconciliationReport {
@@ -23,6 +30,12 @@ export interface StartupReconciliationReport {
   readonly recoveredMessageIds: ReadonlyArray<string>;
   readonly orphanedApprovalIds: ReadonlyArray<string>;
   readonly idledSessionIds: ReadonlyArray<string>;
+  /** Messages between threads that wait to be delivered again. */
+  readonly releasedThreadMessageIds: ReadonlyArray<string>;
+  /** Messages an unstarted run held that went with a run somebody stopped on purpose. */
+  readonly cancelledThreadMessageIds: ReadonlyArray<string>;
+  /** Questions no thread will answer any more, now for the person. */
+  readonly questionForPersonIds: ReadonlyArray<string>;
 }
 
 export const makeReconcileOps = (args: {
@@ -30,15 +43,30 @@ export const makeReconcileOps = (args: {
   readonly dbPath: string;
   readonly runOp: <A>(operation: string, work: () => A) => A;
   readonly readChunksText: (messageId: string) => string;
+  readonly settleEndedRunsInTx: () => SettledRunMessages;
+  readonly saveAllDueReportsInTx: (at: string) => unknown;
 }) => {
-  const { db, dbPath, runOp, readChunksText } = args;
+  const { db, dbPath, runOp, readChunksText, settleEndedRunsInTx } = args;
 
+  const forgetHeldRunsStmt = db.prepare(
+    `DELETE FROM held_runs
+      WHERE provider = 'antigravity'
+         OR run_id NOT IN (
+           SELECT r.run_id FROM runs r JOIN chats c ON c.chat_id = r.chat_id
+            WHERE r.status = 'queued' AND c.status = 'active' AND c.deleted_at IS NULL
+           UNION SELECT r.run_id ${cutOffRunsSql}
+         )`,
+  );
+  // A run that was being stopped is stopped: nobody has to go on with it.
   const interruptRunsStmt = db.prepare(
     `UPDATE runs
-        SET status = 'interrupted',
+        SET status = CASE status WHEN 'cancelling' THEN 'cancelled' ELSE 'interrupted' END,
             finished_at = COALESCE(finished_at, ?),
-            error_code = COALESCE(error_code, 'app_restarted')
-      WHERE status IN (${nonTerminalRunSql})
+            error_code = COALESCE(
+              error_code,
+              CASE status WHEN 'cancelling' THEN '${studioUserStopErrorCode}' ELSE 'app_restarted' END
+            )
+      WHERE status IN (${nonTerminalRunSql}) AND run_id NOT IN (SELECT run_id FROM held_runs)
       RETURNING run_id`,
   );
 
@@ -85,6 +113,7 @@ export const makeReconcileOps = (args: {
       runOp("reconcile_startup", () => {
         assertIsoTimestamp("run", "at", now);
         return inStudioTransaction(db, () => {
+          forgetHeldRunsStmt.run();
           const interruptedRunIds = interruptRunsStmt
             .all(now)
             .map((row) => readTextColumn(dbPath, row.run_id, "corrupt_run_id"));
@@ -117,11 +146,22 @@ export const makeReconcileOps = (args: {
               readTextColumn(dbPath, row.provider_session_id, "corrupt_provider_session_id"),
             );
 
+          // Also for a run that ended just before the app did.
+          const { returnedThreadMessages: returned, questionsForPerson } = settleEndedRunsInTx();
+          args.saveAllDueReportsInTx(now);
+
           return {
             interruptedRunIds,
             recoveredMessageIds,
             orphanedApprovalIds,
             idledSessionIds,
+            releasedThreadMessageIds: returned
+              .filter((message) => message.state === "pending" && message.toChatId !== null)
+              .map((message) => message.id),
+            cancelledThreadMessageIds: returned
+              .filter((message) => message.state === "cancelled")
+              .map((message) => message.id),
+            questionForPersonIds: questionsForPerson.map((message) => message.id),
           };
         });
       }),

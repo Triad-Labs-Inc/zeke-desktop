@@ -38,18 +38,21 @@ const cardsLine = (count: number) =>
 
 /** Saving a whiteboard, or what is selected on it, as a picture or a one-page PDF. */
 export function WhiteboardExportDialog({
-  isOpen,
+  format,
   onClose,
   ...rest
-}: Parameters<typeof ExportForm>[0] & { isOpen: boolean }) {
+}: Omit<Parameters<typeof ExportForm>[0], "format"> & {
+  /** What the person asked for; `null` while they ask for nothing. */
+  format: BoardExportFormat | null;
+}) {
   return (
     <Dialog
-      open={isOpen}
+      open={format !== null}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
     >
-      {isOpen ? <ExportForm {...rest} onClose={onClose} /> : null}
+      {format === null ? null : <ExportForm {...rest} format={format} onClose={onClose} />}
     </Dialog>
   );
 }
@@ -60,6 +63,7 @@ function ExportForm({
   board,
   cards,
   title,
+  format,
   onClose,
   onSaved,
 }: {
@@ -69,6 +73,7 @@ function ExportForm({
   board: RefObject<BoardEditorHandle | null>;
   cards: BoardExportSource["cards"];
   title: string;
+  format: BoardExportFormat;
   onClose: () => void;
   onSaved: (fileName: string) => void;
 }) {
@@ -78,7 +83,6 @@ function ExportForm({
     selection: board.current?.partToExport("selection") ?? null,
   }));
   const [which, setWhich] = useState<Which>("whole");
-  const [format, setFormat] = useState<BoardExportFormat>("png");
   const [working, setWorking] = useState<{
     readonly step: keyof typeof steps;
     readonly share: number;
@@ -131,14 +135,16 @@ function ExportForm({
   return (
     <DialogContent className="sm:max-w-[440px]">
       <DialogHeader>
-        <DialogTitle>Export whiteboard</DialogTitle>
+        <DialogTitle>
+          {format === "png" ? "Download as a picture" : "Download as a PDF"}
+        </DialogTitle>
         <DialogDescription>
           {part === null ? "There is nothing on this board yet." : sizeLine(part)}
         </DialogDescription>
       </DialogHeader>
       {parts.selection === null ? null : (
         <Choice
-          name="What to export"
+          name="What to download"
           value={which}
           disabled={isBusy}
           onChange={(next: Which) => {
@@ -151,16 +157,6 @@ function ExportForm({
           ]}
         />
       )}
-      <Choice
-        name="Format"
-        value={format}
-        disabled={isBusy}
-        onChange={(next: BoardExportFormat) => setFormat(next)}
-        options={[
-          ["png", "PNG picture"],
-          ["pdf", "PDF, on one page"],
-        ]}
-      />
       {part === null || part.cards.length === 0 ? null : (
         <p className="text-detail text-muted-foreground">{cardsLine(part.cards.length)}</p>
       )}
@@ -175,7 +171,7 @@ function ExportForm({
         <div className="grid gap-1.5" role="status">
           <span className="text-detail text-muted-foreground">{steps[working.step]}</span>
           <Progress
-            aria-label="Exporting"
+            aria-label="Downloading"
             tone="meter"
             value={working.step === "saving" ? null : Math.round(working.share * 100)}
           />
@@ -186,7 +182,7 @@ function ExportForm({
           Cancel
         </Button>
         <Button disabled={part === null || isBusy} onClick={() => void run()}>
-          {missing > 0 ? "Export anyway" : "Export"}
+          {missing > 0 ? "Download anyway" : "Download"}
         </Button>
       </DialogFooter>
     </DialogContent>

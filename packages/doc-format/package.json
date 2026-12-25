@@ -9,6 +9,8 @@
     "./deck": "./src/deck.ts",
     "./deckMedia": "./src/deckMediaYjs.ts",
     "./deckEditing": "./src/deckEditing.ts",
+    "./docMarkdown": "./src/docMarkdown.ts",
+    "./markdown": "./src/markdown.ts",
     "./studioBoardAgents": "./src/studioBoardAgents.ts",
     "./whiteboard": "./src/whiteboard.ts",
     "./whiteboardCardParts": "./src/whiteboardCardParts.ts",

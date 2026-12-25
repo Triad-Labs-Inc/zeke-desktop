@@ -8,6 +8,7 @@ import {
   studioProviderPermissionModes,
   type StudioScope,
 } from "@zeke/shared";
+import { codexPersistentEffort } from "@zeke/shared/studioState";
 import { Effect, Option, Schema } from "effect";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync } from "node:fs";
@@ -187,6 +188,23 @@ const sanitizePermissionModes = (
   return valid.length > 0 ? valid : undefined;
 };
 
+/** Catalogs saved before discovery left Persistent out can still list it. */
+const withoutPersistentEffort = (info: RunnerModelInfo): RunnerModelInfo =>
+  info.options === undefined
+    ? info
+    : {
+        ...info,
+        options: info.options.map((option) =>
+          option.id === "reasoning_effort"
+            ? {
+                ...option,
+                values: option.values.filter((value) => value.id !== codexPersistentEffort),
+                default: option.default === codexPersistentEffort ? null : option.default,
+              }
+            : option,
+        ),
+      };
+
 const toSeedCapability = (entry: CachedProviderModels): RunnerProviderCapability => ({
   provider: entry.provider,
   driverKind: sanitizeDriverKind(entry.driverKind, entry.provider),
@@ -200,7 +218,10 @@ const toSeedCapability = (entry: CachedProviderModels): RunnerProviderCapability
     ? { accountFingerprint: entry.accountFingerprint }
     : {}),
   models: entry.modelInfos.map((m) => m.id),
-  modelInfos: entry.modelInfos.map(sanitizeModelInfoOptions),
+  modelInfos: entry.modelInfos.map((info) => {
+    const safe = sanitizeModelInfoOptions(info);
+    return entry.provider === "codex" ? withoutPersistentEffort(safe) : safe;
+  }),
   supportedPermissionModes:
     sanitizePermissionModes(entry.supportedPermissionModes, entry.provider) ??
     studioProviderPermissionModes[entry.provider],

@@ -15,6 +15,7 @@
     "src/ipc.ts",
     "src/titleBar.ts",
     "src/telemetryBuild.ts",
+    "src/thirdPartyNotices.ts",
     "src/windowContentSecurityPolicy.ts",
     "scripts/**/*.ts",
     "test/**/*.ts"

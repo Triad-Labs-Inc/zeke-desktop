@@ -133,7 +133,7 @@ const endingOf = (run: StudioBoardRun, name: string): string | null => {
       return `${name} ${words}${files === "" ? "" : `, and made ${files}`}.${refused}`;
     }
     if (files !== "") return `${name} made ${files}.${refused}`;
-    return `${name} finished and changed nothing on the board. Its answer is in the chat.${refused}`;
+    return `${name} finished and changed nothing on the board. Its answer is in the thread.${refused}`;
   }
   const partly = files === "" ? "" : ` What it made is unfinished: ${files}.`;
   const before = `${words === "" ? " Nothing on the board changed." : ` Before that it ${words}.`}${partly}`;
