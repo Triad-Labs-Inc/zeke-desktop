@@ -646,13 +646,38 @@ describe("the person's word on threads that wait", () => {
     ),
   );
 
-  it.effect("gives two all their rounds again when their tree had few runs left", () =>
+  /** How many more runs other threads may start in the tree of `chatId`; starts them all. */
+  const runsLeft = (store: StudioStoreService, talk: Talkers, chatId: string) =>
+    Effect.gen(function* () {
+      for (let count = 0; ; count += 1) {
+        if (yield* isFull(store, chatId)) return count;
+        yield* runs(talk, chatId, 1);
+      }
+    });
+
+  it.effect("gives two all their rounds again, and their tree no more runs than those", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        yield* talk.chat("root");
+        // The count is spread over them, and no one of them has as much as is missing.
+        for (const chatId of ["a", "b", "c", "d"]) yield* talk.chat(chatId, "root");
+        yield* runs(talk, "c", 80);
+        yield* runs(talk, "d", 10);
+        yield* runs(talk, "root", runsInTree - 90 - roundsInTree - 10);
+        assert.strictEqual(yield* talk.untilPaused("a", "b"), roundsInTree);
+        yield* deciding(store)("keep_going", "pair", "a", "b");
+        assert.strictEqual(yield* runsLeft(store, talk, "c"), 2 * roundsInTree);
+      }),
+    ),
+  );
+
+  it.effect("lets the two use the rounds it gave them, though their tree had few runs left", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {
         yield* talk.chat("root");
         for (const chatId of ["a", "b"]) yield* talk.chat(chatId, "root");
         yield* runs(talk, "root", runsInTree - roundsInTree - 10);
-        assert.strictEqual(yield* talk.untilPaused("a", "b"), roundsInTree);
+        yield* talk.untilPaused("a", "b");
         yield* deciding(store)("keep_going", "pair", "a", "b");
         // The one let go on is the first of them.
         assert.strictEqual(yield* talk.untilPaused("a", "b"), roundsInTree - 1);
@@ -661,27 +686,64 @@ describe("the person's word on threads that wait", () => {
     ),
   );
 
-  it.effect("gives two separate threads theirs, and leaves a full tree to its own question", () =>
+  it.effect("gives the trees of two separate threads their rounds, and no more", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        for (const chatId of ["a", "b"]) {
+          yield* talk.chat(chatId);
+          yield* talk.chat(`inside ${chatId}`, chatId);
+        }
+        yield* runs(talk, "inside a", runsInTree - rounds - 6);
+        yield* runs(talk, "inside b", runsInTree - 5);
+        yield* talk.untilPaused("a", "b");
+        assert.lengthOf((yield* deciding(store)("keep_going", "pair", "a", "b")) ?? [], 1);
+        assert.strictEqual(yield* runsLeft(store, talk, "inside a"), rounds);
+        assert.strictEqual(yield* runsLeft(store, talk, "inside b"), rounds);
+      }),
+    ),
+  );
+
+  it.effect("takes nothing off a tree that has room for the two", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        for (const chatId of ["a", "b"]) yield* talk.chat(chatId);
+        yield* runs(talk, "b", runsInTree - rounds - 3);
+        yield* talk.untilPaused("a", "b");
+        yield* deciding(store)("keep_going", "pair", "a", "b");
+        assert.strictEqual(yield* runsLeft(store, talk, "b"), rounds + 3);
+      }),
+    ),
+  );
+
+  it.effect("gives separate threads beside the two no more than their rounds", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {
         const decide = deciding(store);
-        for (const chatId of ["a", "b"]) yield* talk.chat(chatId);
-        yield* runs(talk, "b", runsInTree - 5);
-        yield* talk.untilPaused("a", "b");
+        for (const chatId of ["a", "b", "c", "d"]) yield* talk.chat(chatId);
+        yield* fill(talk, ["c", "a"], ["d", "c"], ["a", "b"]);
+        yield* talk.send("a", "b");
+        assert.deepStrictEqual(yield* talk.talks, [["pair", "a", "b"]]);
         assert.lengthOf((yield* decide("keep_going", "pair", "a", "b")) ?? [], 1);
-        for (let count = 1; count < rounds; count += 1) {
-          yield* talk.inWake("b");
-          assert.strictEqual(stateOf(yield* talk.send("a", "b")), "pending");
-        }
-        assert.strictEqual(stateOf(yield* talk.send("a", "b")), "paused");
+        // Two more of the others' rounds are all there is room for.
+        yield* fill(talk, ["c", "d"], ["a", "c"]);
+        assert.strictEqual(stateOf(yield* talk.send("d", "a")), "paused");
+        assert.deepStrictEqual(yield* talk.talks, [["group", "a", "b", "c", "d"]]);
+      }),
+    ),
+  );
 
+  it.effect("leaves a full tree to its own question", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        for (const chatId of ["a", "b"]) yield* talk.chat(chatId);
+        yield* talk.untilPaused("a", "b");
         assert.strictEqual(stateOf(yield* talk.send("b", "a")), "paused");
         yield* runs(talk, "a", runsInTree);
         assert.deepStrictEqual(yield* talk.talks, [
           ["pair", "a", "b"],
           ["tree", "a"],
         ]);
-        const released = yield* decide("keep_going", "pair", "a", "b");
+        const released = yield* deciding(store)("keep_going", "pair", "a", "b");
         assert.deepStrictEqual(
           (released ?? []).map(({ toChatId }) => toChatId),
           ["b"],

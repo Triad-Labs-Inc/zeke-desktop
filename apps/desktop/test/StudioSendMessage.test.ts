@@ -1168,7 +1168,8 @@ describe("threads that go back and forth", () => {
           yield* rest;
           assert.strictEqual(yield* wakesOf(pong), rounds * 2);
 
-          assert.isTrue(yield* decide(ping, pong, "stop"));
+          // By now they have started as many runs together as separate threads may, too.
+          assert.isTrue(yield* decideOn("group", [ping, pong], "stop"));
           assert.strictEqual(pausedByPatches(harness), 0);
           yield* rest;
           assert.strictEqual(yield* wakesOf(pong), rounds * 2);
@@ -1481,6 +1482,89 @@ describe("threads that go back and forth", () => {
       );
     },
     40_000,
+  );
+
+  it.live(
+    "of one stopped tree start for no report, and leave what they were asked to the person",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const root = yield* makeChat("Root");
+          const child = yield* makeChat("Child", { inside: root });
+          const late = yield* makeChat("Late", { inside: root });
+          yield* begin(agent, root);
+          const index = yield* begin(agent, child);
+          // Both wait for the main thread, which is at work.
+          const asking = yield* agent.call(index, "zeke_ask_user", { question: "Which one?" });
+          const questionId = String(dataOf(asking).questionId);
+          const report = yield* studio.mailbox.send(scopeA, {
+            fromChatId: child,
+            toChatId: root,
+            kind: "report",
+            body: "Half of it is done",
+          });
+          const wake = (count: number) =>
+            store
+              .startRun(scopeA, {
+                chatId: late,
+                clientRequestId: `late-${count}`,
+                prompt: "",
+                target: targetWith(),
+                origin: "delegation",
+              })
+              .pipe(Effect.map(({ run }) => run.runId));
+          for (let count = 1; count < studioTalkLimits.runsInTree; count += 1) {
+            const runId = yield* wake(count);
+            yield* store.transitionRun(scopeA, { runId, to: "starting" });
+            yield* store.finishRun(scopeA, { runId, status: "completed" });
+          }
+          const queued = yield* wake(studioTalkLimits.runsInTree);
+          assert.isTrue(yield* decideOn("tree", [root], "stop"));
+          // It never began, so the tree has a run left, and is stopped all the same.
+          yield* store.finishRun(scopeA, {
+            runId: queued,
+            status: "cancelled",
+            errorCode: "user_stop",
+            neverReachedAgent: true,
+          });
+          assert.isFalse(yield* store.isTreeAtLimit(scopeA, root));
+
+          yield* finish(agent, 0);
+          const isForPerson = store
+            .listOpenQuestionsForPerson(scopeA, { chatId: child })
+            .pipe(Effect.map((open) => open.map(({ id }) => id).includes(questionId)));
+          yield* waitForEffect(() => isForPerson);
+          yield* settle;
+          assert.lengthOf(agent.inputs, 2);
+          assert.strictEqual((yield* store.getThreadMessage(scopeA, report.id))?.state, "pending");
+
+          yield* finish(agent, index);
+          yield* studio.answerQuestion({
+            questionId,
+            reply: { kind: "words", text: "The left one" },
+          });
+          yield* waitForEffect(() =>
+            Effect.sync(() =>
+              agent.inputs
+                .slice(2)
+                .some((input) => input.chatId === child && input.prompt.includes("The left one")),
+            ),
+          );
+          yield* say(root);
+          yield* waitForEffect(() =>
+            Effect.sync(() =>
+              agent.inputs.some(
+                (input) => input.chatId === root && input.prompt.includes("Half of it is done"),
+              ),
+            ),
+          );
+        }),
+      );
+    },
+    20_000,
   );
 
   it.live("are shown as they are when the person pressed on what is not so any more", () => {

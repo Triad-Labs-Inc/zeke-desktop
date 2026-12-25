@@ -218,6 +218,16 @@ export const makeThreadTalkRules = (args: {
       WHERE r.status IN (${nonTerminalRunSql}) AND r.origin = 'delegation'
         AND r.started_at IS NULL`,
   );
+  /** Takes `?2` off what these threads counted together: from one after another, as far as each has. */
+  const takeOffSql = (column: "runs" | "outside_runs"): string =>
+    `UPDATE thread_wakes AS w SET ${column} = w.${column} - min(w.${column}, max(0, ?2 - before))
+       FROM (
+         SELECT chat_id AS id, SUM(${column}) OVER (ORDER BY chat_id) - ${column} AS before
+           FROM thread_wakes WHERE chat_id IN ${idsSql}
+       )
+      WHERE id = w.chat_id`;
+  const takeOffTreeStmt = db.prepare(takeOffSql("runs"));
+  const takeOffGroupStmt = db.prepare(takeOffSql("outside_runs"));
   const resetTreeStmt = db.prepare(`UPDATE thread_wakes SET runs = 0 WHERE chat_id IN ${treeSql}`);
   const resetGroupStmt = db.prepare(
     `UPDATE thread_wakes SET outside_runs = 0 WHERE chat_id IN ${idsSql}`,
@@ -260,19 +270,17 @@ export const makeThreadTalkRules = (args: {
     return [...group];
   };
 
-  /** `more` runs from now, when given. */
-  const isTreeFull = (root: string, more = 0): boolean =>
+  const runsInTree = (root: string): number =>
     Number(sumTreeStmt.get(root)?.runs) +
-      listQueuedWakesStmt.all().filter((row) => row.root === root).length +
-      more >=
-    studioTalkLimits.runsInTree;
-  const isGroupFull = (group: ReadonlyArray<string>, more = 0): boolean =>
+    listQueuedWakesStmt.all().filter((row) => row.root === root).length;
+  const isTreeFull = (root: string): boolean => runsInTree(root) >= studioTalkLimits.runsInTree;
+  const runsInGroup = (group: ReadonlyArray<string>): number =>
     Number(sumGroupStmt.get(JSON.stringify(group))?.runs) +
-      listQueuedWakesStmt
-        .all()
-        .filter((row) => row.is_from_outside === 1 && group.includes(idIn(row))).length +
-      more >=
-    studioTalkLimits.runsInGroup;
+    listQueuedWakesStmt
+      .all()
+      .filter((row) => row.is_from_outside === 1 && group.includes(idIn(row))).length;
+  const isGroupFull = (group: ReadonlyArray<string>): boolean =>
+    runsInGroup(group) >= studioTalkLimits.runsInGroup;
   const isStopped = (chatId: string, what: "tree" | "group"): boolean =>
     selectWakesStmt.get(chatId)?.[`is_${what}_stopped`] === 1;
 
@@ -320,21 +328,26 @@ export const makeThreadTalkRules = (args: {
     resetGroupInTx,
     resetTreeInTx,
     /**
-     * Two threads count from new, and so do the runs of their trees or group that would end the
-     * two before their own rounds do. A tree that is full already asks for itself, and nothing
-     * that others are held or stopped by changes.
+     * Two threads count from new. Where their trees or group have fewer runs left than the two
+     * may now start there, only what is missing is made up for: the person said nothing of the
+     * others, who share those runs. A tree that is full already asks for itself.
      */
     resetTalkInTx: (pair: Pair): void => {
       resetTalkStmt.run(...sorted(pair.from, pair.to));
       const { rounds, roundsInTree } = studioTalkLimits;
       const isInTree = isOneTree(pair);
+      // Each round starts a run of the one written to, which counts in the tree that one is in.
+      const more = isInTree ? 2 * roundsInTree : rounds;
       for (const root of new Set([rootOf(pair.from), rootOf(pair.to)])) {
-        const more = isInTree ? 2 * roundsInTree : rounds;
-        if (!isTreeFull(root) && isTreeFull(root, more)) resetTreeStmt.run(root);
+        const missing = runsInTree(root) + more - studioTalkLimits.runsInTree;
+        if (!isTreeFull(root) && missing > 0) {
+          takeOffTreeStmt.run(JSON.stringify(treeOf(root)), missing);
+        }
       }
-      if (!isInTree && isGroupFull(groupOf(pair.from, pair.to), 2 * rounds)) {
-        resetGroupInTx(pair.from, false);
-      }
+      if (isInTree) return;
+      const group = groupOf(pair.from, pair.to);
+      const missing = runsInGroup(group) + 2 * rounds - studioTalkLimits.runsInGroup;
+      if (missing > 0) takeOffGroupStmt.run(JSON.stringify(group), missing);
     },
     setTalkStateInTx: ({ from, to }: Pair, state: "paused" | "stopped"): void => {
       setTalkStateStmt.run(...sorted(from, to), state);
@@ -836,7 +849,8 @@ export const makeThreadTalkOps = (args: {
       /**
        * Pauses what waits for a thread from others that together started as many
        * runs as they may, or ends it when the person said Stop to them. `isHeld`
-       * when its whole tree did: no other thread's words start a run of it then.
+       * when its whole tree did, or was stopped, which holds though a run that never began
+       * takes the count down again: no other thread's words start a run of it then.
        */
       holdAtLimit: (
         chatId: string,
@@ -858,7 +872,9 @@ export const makeThreadTalkOps = (args: {
             return {
               paused: full.length === 0 ? [] : setReasonStmt.all(idsOf(full), "paused").map(decode),
               ended: stopped.length === 0 ? [] : endStmt.all(idsOf(stopped)).map(decode),
-              isHeld: rules.isTreeFull(rules.rootOf(chatId)),
+              isHeld:
+                rules.isTreeFull(rules.rootOf(chatId)) ||
+                rules.isStopped(rules.rootOf(chatId), "tree"),
             };
           }),
         ),
