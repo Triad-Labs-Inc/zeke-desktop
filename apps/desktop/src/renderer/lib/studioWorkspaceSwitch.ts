@@ -11,8 +11,8 @@ const savers = new Map<() => Promise<unknown>, string>();
 /** The last saves of editors that have closed, until each has answered; and whose file each is. */
 const closingSaves = new Map<Promise<unknown>, string>();
 
-/** Held saves on their way, by doc (`flushPendingDocSavesForScope`). */
-const replaying = new Map<string, Promise<void>>();
+/** Held saves on their way, by doc (`flushPendingDocSavesForScope`); each answers `false` once one was lost. */
+const replaying = new Map<string, Promise<boolean>>();
 
 const saveEveryStudioEditor = () =>
   Promise.allSettled([
@@ -172,27 +172,30 @@ export const patchInOpeningScope = async (
   return answer;
 };
 
-/** Sends the save held under `key`, and what is to follow it, until one cannot be saved now. */
+/**
+ * Sends the save held under `key`, and what is to follow it, until one cannot
+ * be saved now. Answers `false` when one can never be saved, so its edit is lost.
+ */
 const replay = async (
   key: string,
   patchDocument: PatchDocument,
   onLost: (fileId: string) => void,
-): Promise<void> => {
+): Promise<boolean> => {
   let pending = pendingDocSaves.get(key);
   while (pending !== undefined) {
     const { scope, request, later } = pending;
     const answer = await patchDocument(request, scope);
     // A newer edit took its place meanwhile, or it was dropped: this one no longer matters.
-    if (pendingDocSaves.get(key) !== pending) return;
-    if (!answer.ok && isTransientPendingDocSaveError(answer.error)) return;
+    if (pendingDocSaves.get(key) !== pending) return true;
+    if (!answer.ok && isTransientPendingDocSaveError(answer.error)) return true;
     pendingDocSaves.delete(key);
     if (!answer.ok) {
       console.error("A held Studio doc edit could not be saved", answer.message);
       onLost(request.fileId);
-      return;
+      return false;
     }
     const [ops, ...rest] = later;
-    if (ops === undefined) return;
+    if (ops === undefined) return true;
     const expectedBaseVersionNumber = answer.data.version.versionNumber;
     pending = {
       scope,
@@ -201,6 +204,7 @@ const replay = async (
     };
     pendingDocSaves.set(key, pending);
   }
+  return true;
 };
 
 /** Sends every save held for `scope`, now the active workspace; `onLost` hears of one that can never be saved. */
@@ -211,7 +215,7 @@ export const flushPendingDocSavesForScope = (
 ): Promise<void> => {
   signedOutAccounts.delete(scope.accountId);
   const scopeKey = scopeKeyOf(scope);
-  const sends: Array<Promise<void>> = [];
+  const sends: Array<Promise<boolean>> = [];
   for (const [key, held] of pendingDocSaves) {
     if (scopeKeyOf(held.scope) !== scopeKey) continue;
     if (replaying.has(key)) {
@@ -220,16 +224,18 @@ export const flushPendingDocSavesForScope = (
       continue;
     }
     const send = (async () => {
+      let keptAll = true;
       do {
         replayAgain.delete(key);
         try {
-          await replay(key, patchDocument, onLost);
+          if (!(await replay(key, patchDocument, onLost))) keptAll = false;
         } catch (error: unknown) {
           console.error("A held Studio doc edit could not be saved", error);
         }
       } while (replayAgain.has(key));
       replaying.delete(key);
       followWhatIsLeft();
+      return keptAll;
     })();
     replaying.set(key, send);
     followWhatIsLeft();
@@ -242,7 +248,7 @@ export const flushPendingDocSavesForScope = (
 export const pendingDocSaveInFlight = (
   scope: StudioScope,
   fileId: string,
-): Promise<void> | undefined => replaying.get(pendingKeyOf(scope, fileId));
+): Promise<unknown> | undefined => replaying.get(pendingKeyOf(scope, fileId));
 
 /**
  * Saves every edit of `fileId` this window holds: in its open editor, on its
@@ -252,17 +258,21 @@ export const pendingDocSaveInFlight = (
 export const saveStudioFile = async (scope: StudioScope, fileId: string): Promise<boolean> => {
   const of = <Key>(saves: ReadonlyMap<Key, string>) =>
     [...saves].filter(([, savedId]) => savedId === fileId).map(([key]) => key);
+  const heldKey = pendingKeyOf(scope, fileId);
+  const onTheirWay = (): ReadonlyArray<Promise<unknown>> => {
+    const replay = replaying.get(heldKey);
+    return replay === undefined ? of(closingSaves) : [...of(closingSaves), replay];
+  };
   const waited = new Set<Promise<unknown>>();
   let isSaved = true;
-  let next = [...of(closingSaves), ...of(savers).map((save) => save())];
+  let next = [...onTheirWay(), ...of(savers).map((save) => save())];
   while (next.length > 0) {
     for (const save of next) waited.add(save);
     const answers = await Promise.allSettled(next);
     isSaved &&= answers.every((answer) => answer.status === "fulfilled" && answer.value !== false);
-    next = of(closingSaves).filter((save) => !waited.has(save));
+    next = onTheirWay().filter((save) => !waited.has(save));
   }
-  await replaying.get(pendingKeyOf(scope, fileId));
-  return isSaved && !pendingDocSaves.has(pendingKeyOf(scope, fileId));
+  return isSaved && !pendingDocSaves.has(heldKey);
 };
 
 /** Drops every save held for `accountId`, so a signed-out account keeps nothing. */
