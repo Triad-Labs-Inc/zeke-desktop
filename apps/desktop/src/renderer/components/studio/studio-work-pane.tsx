@@ -1,5 +1,13 @@
 import { ListTreeIcon, XIcon } from "lucide-react";
-import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  memo,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { changedSummaryOf, selectGitBackedChatId } from "../../lib/studioGitReview.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import {
@@ -15,7 +23,11 @@ import { studioThreadLine } from "../../lib/studioThreadTree.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Tabs, TabsList, TabsTrigger } from "../ui/tabs.tsx";
-import { StudioChangesView, StudioDiffCounts } from "./studio-diff-pane.tsx";
+import {
+  type StudioChangesPlace,
+  StudioChangesView,
+  StudioDiffCounts,
+} from "./studio-diff-pane.tsx";
 import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
 import type { StudioPreviewFocus } from "./studio-preview-pane.tsx";
 import { isStudioPageCompact, StudioSidePane } from "./studio-side-pane.tsx";
@@ -159,11 +171,14 @@ export const StudioWorkPane = memo(function StudioWorkPane({
   const isOpen = showsDiff || showsThreads;
   useRoomForThread(pageRef);
   const treePlaceRef = useRef<StudioTreePlace | null>(null);
-  // Kept from tab to tab; opened anew, the tree starts at the open thread.
+  const [changesPlace, setChangesPlace] = useState<StudioChangesPlace | null>(null);
+  // Both are kept from tab to tab; opened anew, the tree starts at the open thread, and the
+  // changes at the first file.
   useEffect(() => {
     if (!isOpen) treePlaceRef.current = null;
   }, [isOpen]);
   if (!isOpen) {
+    if (changesPlace !== null) setChangesPlace(null);
     return null;
   }
 
@@ -244,6 +259,8 @@ export const StudioWorkPane = memo(function StudioWorkPane({
           ) : (
             <StudioChangesView
               chatId={diffChatId}
+              place={changesPlace}
+              onPlace={setChangesPlace}
               // In tabs, the bar above has its name and these buttons.
               hasOwnBar={!hasTabs}
               expandToggle={expandToggle}

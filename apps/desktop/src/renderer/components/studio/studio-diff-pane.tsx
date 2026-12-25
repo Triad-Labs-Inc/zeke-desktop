@@ -244,6 +244,13 @@ function CopyBranchButton({ branch }: { readonly branch: string }) {
   );
 }
 
+/** Where the person was in a thread's changes. */
+export interface StudioChangesPlace {
+  readonly chatId: string;
+  readonly filePath: string | null;
+  readonly mode: StudioDiffViewMode;
+}
+
 /**
  * The diff viewer beside a coding thread (board 03): every uncommitted change
  * in the thread's checkout, one file at a time, Unified or Split, in the
@@ -252,17 +259,25 @@ function CopyBranchButton({ branch }: { readonly branch: string }) {
  */
 export const StudioChangesView = memo(function StudioChangesView({
   chatId,
+  place,
+  onPlace,
   hasOwnBar,
   expandToggle,
   onClose,
 }: {
   readonly chatId: string;
+  /** Kept outside, so that the person comes back from the Threads tab to where they were. */
+  readonly place: StudioChangesPlace | null;
+  readonly onPlace: (place: StudioChangesPlace) => void;
   /** Whether it is on its own, and names and closes itself. */
   readonly hasOwnBar: boolean;
   readonly expandToggle: ReactNode;
   readonly onClose: () => void;
 }) {
-  const filePath = useStudioStore((s) => s.diffPane?.filePath ?? null);
+  const kept = place?.chatId === chatId ? place : null;
+  const keptPath = kept?.filePath ?? null;
+  const filePath = useStudioStore((s) => s.diffPane?.filePath ?? null) ?? keptPath;
+  const mode = kept?.mode ?? "unified";
   const summary = useStudioStore((s) => s.diffSummaries[chatId]);
   const summaryError = useStudioStore((s) => s.diffSummaryErrors[chatId]);
   const executionMode = useStudioStore((s) => {
@@ -271,7 +286,6 @@ export const StudioChangesView = memo(function StudioChangesView({
     return chat?.executionMode ?? null;
   });
   const actions = useStudioStore((s) => s.actions);
-  const [mode, setMode] = useState<StudioDiffViewMode>("unified");
   const [refreshing, setRefreshing] = useState(false);
 
   const refresh = useCallback(() => {
@@ -283,6 +297,10 @@ export const StudioChangesView = memo(function StudioChangesView({
   useEffect(() => {
     void actions.refreshDiffSummary(chatId);
   }, [actions, chatId]);
+
+  useEffect(() => {
+    if (filePath !== keptPath) onPlace({ chatId, filePath, mode });
+  }, [onPlace, chatId, filePath, keptPath, mode]);
 
   const files = summary?.hasGitRepo === true ? summary.files : [];
   const selected = files.find((file) => file.path === filePath) ?? files[0] ?? null;
@@ -318,7 +336,7 @@ export const StudioChangesView = memo(function StudioChangesView({
             value={mode}
             onValueChange={(next) => {
               if (next === "unified" || next === "split") {
-                setMode(next);
+                onPlace({ chatId, filePath, mode: next });
               }
             }}
           >

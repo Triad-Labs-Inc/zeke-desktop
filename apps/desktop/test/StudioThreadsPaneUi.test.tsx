@@ -103,6 +103,7 @@ const plan: ReadonlyArray<FakeThread> = [
 const mount = async (
   threads: ReadonlyArray<FakeThread> = plan,
   overrides: Partial<StudioSnapshot> = {},
+  changes: StudioChatDiffSummary = diff,
 ) => {
   const chats = threads.map(fakeThread);
   const zeke = stubZeke({
@@ -135,7 +136,7 @@ const mount = async (
           },
         });
       },
-      getStudioChatDiffSummary: () => Promise.resolve({ ok: true, data: diff }),
+      getStudioChatDiffSummary: () => Promise.resolve({ ok: true, data: changes }),
       getStudioChatFileDiff: () => new Promise(() => undefined),
     },
   });
@@ -151,8 +152,12 @@ const mount = async (
 
 const go = (chatId: string | null) => act(() => studioStore.getState().actions.selectChat(chatId));
 
-const show = async (chatId: string, threads?: ReadonlyArray<FakeThread>) => {
-  const mounted = await mount(threads);
+const show = async (
+  chatId: string,
+  threads?: ReadonlyArray<FakeThread>,
+  changes?: StudioChatDiffSummary,
+) => {
+  const mounted = await mount(threads, {}, changes);
   await go(chatId);
   act(openStudioThreadsPane);
   return mounted;
@@ -309,6 +314,13 @@ describe("too narrow for both", () => {
   });
 });
 
+const changesTab = () => screen.findByRole("tab", { name: /^Changes/ });
+/** The file whose changes show, and how. */
+const shownChange = () => [
+  screen.getByRole("button", { pressed: true, name: /page\.tsx|notes\.md/ }).title,
+  screen.getByRole("radio", { checked: true }).textContent,
+];
+
 describe("beside Changes in a coding thread", () => {
   it("is a tab in the same pane, which keeps the focus and its width", async () => {
     layOut(1200);
@@ -356,6 +368,35 @@ describe("beside Changes in a coding thread", () => {
     await user.keyboard("{Escape}");
     act(openStudioThreadsPane);
     expect(treeScroller().scrollTop).toBe(0);
+  });
+
+  it("comes back to the file and the layout the person was on, in that thread only", async () => {
+    const file = diff.files[0]!;
+    const notes = { ...file, path: "docs/notes.md", additions: 0, deletions: 0 };
+    const threads = [
+      ...plan,
+      { id: "Footer", parent: "Launch plan", started: 7, ...completed, ...inSite },
+    ];
+    const { user } = await show("Landing page", threads, { ...diff, files: [file, notes] });
+    await user.click(await changesTab());
+    expect(shownChange()).toEqual(["src/page.tsx", "Unified"]);
+    await user.click(screen.getByRole("button", { name: /notes\.md/ }));
+    await user.click(screen.getByRole("radio", { name: "Split" }));
+    await user.click(screen.getByRole("tab", { name: /^Threads/ }));
+    await user.click(await changesTab());
+    expect(shownChange()).toEqual(["docs/notes.md", "Split"]);
+
+    await user.click(screen.getByRole("tab", { name: /^Threads/ }));
+    await go("Footer");
+    await user.click(await changesTab());
+    expect(shownChange()).toEqual(["src/page.tsx", "Unified"]);
+
+    // Closed and opened, it starts at the first file.
+    await user.click(screen.getByRole("button", { name: /notes\.md/ }));
+    await user.click(screen.getByRole("button", { name: "Close changed files" }));
+    act(openStudioThreadsPane);
+    await user.click(await changesTab());
+    expect(shownChange()).toEqual(["src/page.tsx", "Unified"]);
   });
 
   it("keeps the changes of a thread without a tree as they were", async () => {
