@@ -1,13 +1,9 @@
 import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
 import { MessageSquareIcon, PlusIcon } from "lucide-react";
 import { useId, useMemo, useState } from "react";
-import {
-  studioCodebasesIn,
-  studioFilesIn,
-  studioThreadsIn,
-  studioThreadTitle,
-} from "../../lib/studioProjects.ts";
+import { studioCodebasesIn, studioFilesIn, studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { studioMainThreadsByProject, studioThreadForestOf } from "../../lib/studioThreadTree.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
 import { Button } from "../ui/button.tsx";
 import { DropdownMenuItem } from "../ui/dropdown-menu.tsx";
@@ -213,7 +209,6 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
  */
 export function StudioProjectHome({ projectId }: { readonly projectId: string }) {
   const project = useStudioStore((s) => s.projects.find((p) => p.projectId === projectId));
-  const chats = useStudioStore((s) => s.chats);
   const projects = useStudioStore((s) => s.projects);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
   const fileVersionsById = useStudioStore((s) => s.fileVersionsById);
@@ -222,9 +217,14 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
   const actions = useStudioStore((s) => s.actions);
   const [renaming, setRenaming] = useState(false);
 
+  const forest = useStudioStore(studioThreadForestOf);
   const threads = useMemo(
-    () => studioThreadsIn(chats, projectId, projects).slice(0, recentThreadLimit),
-    [chats, projectId, projects],
+    () =>
+      (studioMainThreadsByProject(forest, projects).get(projectId) ?? []).slice(
+        0,
+        recentThreadLimit,
+      ),
+    [forest, projectId, projects],
   );
   const files = useMemo(() => studioFilesIn(libraryFiles, projectId), [libraryFiles, projectId]);
 
@@ -347,7 +347,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
               </p>
             ) : (
               <ul className="flex flex-col gap-1">
-                {threads.map((summary) => (
+                {threads.map(({ summary }) => (
                   <li key={summary.chat.chatId}>
                     <button
                       type="button"

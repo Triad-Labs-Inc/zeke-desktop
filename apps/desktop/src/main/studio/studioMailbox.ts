@@ -102,8 +102,9 @@ export interface StudioMailbox {
   ) => Effect.Effect<StudioThreadMessage, StudioStoreError>;
   /**
    * Wakes the threads of messages a store operation saved in its own
-   * transaction (`createChildChat`'s brief, `finishRun`'s report). Call it
-   * once that transaction committed; missing it only delays them.
+   * transaction (`createChildChat`'s brief, `finishRun`'s report), and brings
+   * the rows of every thread it reached up to date. Call it once that
+   * transaction committed; missing it only delays them.
    */
   readonly saved: (
     scope: StudioScope,
@@ -125,7 +126,10 @@ export interface StudioMailboxDeps {
   readonly store: StudioStoreService;
   readonly scheduler: StudioRunScheduler;
   readonly dispatcher: Pick<StudioDispatcher, "startRun" | "recordUnstartedRun">;
-  readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopePatches">;
+  readonly projection: Pick<
+    StudioProjection,
+    "emitChatPatchesOrInvalidate" | "emitScopePatches" | "emitChangedThreadMail"
+  >;
   readonly supervisor: Pick<RunnerSupervisorService, "state" | "start">;
   /** Told whenever a question may have opened, moved or closed. */
   readonly questions: Pick<StudioQuestionFeed, "changed">;
@@ -484,6 +488,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     messages: ReadonlyArray<StudioThreadMessage | null>,
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
+      yield* projection.emitChangedThreadMail(scope);
       for (const message of messages) {
         // An answer of the person's is a message of theirs like any other.
         if (message !== null && message.toChatId !== null && isThreadMessageFromPerson(message)) {
@@ -533,6 +538,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         // Another thread's question outlives the thread it was for.
         yield* deps.questions.changed(scope);
         yield* setHeld(scope, chatId, 0);
+        yield* projection.emitChangedThreadMail(scope);
       }),
     ).pipe(Effect.asVoid);
 
@@ -542,6 +548,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
   ): Effect.Effect<void> =>
     Effect.gen(function* () {
       if (!deps.isScopeOpen(scopeKeyOf(scope))) return;
+      yield* projection.emitChangedThreadMail(scope);
       const heldUnread = claims.delete(run.runId);
       const isWake = run.origin === "delegation";
       if (returned.length > 0) {
@@ -603,6 +610,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         if (taken.length > 0) {
           claims.set(runId, { scopeKey: entry.scopeKey, chatId });
           yield* emitTaken(scope, chatId, runId, taken);
+          yield* projection.emitChangedThreadMail(scope);
         }
         // From here on nothing may fail: the run holds the messages.
         const left =
@@ -743,6 +751,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           heldByScope.delete(scopeKey);
         } else {
           yield* setHeld(scope, chatId, 0);
+          yield* projection.emitChangedThreadMail(scope);
         }
       }),
   };

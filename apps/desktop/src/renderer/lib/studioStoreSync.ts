@@ -22,6 +22,7 @@ import {
   sortStudioProjects,
   pruneFileCachesForLibraryFiles,
   removeChatsFromState,
+  withPatchedPageChats,
 } from "./studioPatches.ts";
 import { withoutVanishedDrafts } from "./studioNewThreadDrafts.ts";
 import {
@@ -612,6 +613,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           scopeRevision: event.nextRevision,
           ...removed.patch,
           ...applied.next,
+          chatPages: withPatchedPageChats(removed.patch.chatPages ?? prev.chatPages, event.patches),
           ...modelUpdate,
           ...(applied.next.projects !== undefined
             ? withoutVanishedProjects({ ...prev, ...removed.patch }, applied.next.projects)

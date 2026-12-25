@@ -121,6 +121,11 @@ export function StudioDeleteChatDialog({
   ) => Promise<void>;
 }) {
   const codebases = useStudioStore((s) => s.codebases);
+  const insideCount = useStudioStore((s) =>
+    chat === null
+      ? 0
+      : s.chats.reduce((sum, entry) => sum + (entry.chat.parentChatId === chat.chatId ? 1 : 0), 0),
+  );
   const projects = useStudioStore((s) => s.projects);
   const actions = useStudioStore((s) => s.actions);
   // Both keyed by the thread they were made for, so another thread's dialog starts afresh.
@@ -191,6 +196,11 @@ export function StudioDeleteChatDialog({
               {hasWorktree
                 ? `This removes the thread from Studio.${branchNote}`
                 : "This removes the thread from Studio and moves its working folder to Trash. Saved library files and other threads stay untouched."}
+              {insideCount === 0
+                ? null
+                : insideCount === 1
+                  ? " The thread inside it stays, as a main thread."
+                  : ` The ${insideCount} threads inside it stay, as main threads.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
 

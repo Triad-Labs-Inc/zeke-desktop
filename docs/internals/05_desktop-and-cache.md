@@ -210,6 +210,11 @@
   ([studioQuestionFeed.ts](../../apps/desktop/src/main/studio/studioQuestionFeed.ts)): most questions
   move or close inside the transaction that ends a run, so it compares the store with what the window
   was last sent, rather than have each place report its own.
+- **One change to the mailbox reaches the rows of other threads,** so nothing keeps a list of whose:
+  triggers of the store's own connection note every thread whose mail changed
+  ([studioThreadMailOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMailOps.ts)), and
+  the next scope patch, whatever it is about, carries their rows. A change that no scope patch
+  follows must go through `mailbox.saved` or call `emitChangedThreadMail`.
 - **A message from another thread is never the person's words**
   ([studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)): a run started only to
   read messages has origin `delegation` and an empty user message, and their text is joined in from

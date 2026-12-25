@@ -14,8 +14,12 @@ import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { StudioSidebar } from "../src/renderer/components/studio/studio-sidebar.tsx";
-import { studioThreadDetail } from "../src/renderer/lib/studioProjects.ts";
+import { studioThreadDetail, studioThreadsAtRest } from "../src/renderer/lib/studioProjects.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import {
+  growStudioThreadForest,
+  isStudioTreeAtWork,
+} from "../src/renderer/lib/studioThreadTree.ts";
 import type { StudioAnswer, StudioChatSummary, StudioSnapshot } from "../src/studioIpc.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
@@ -290,24 +294,30 @@ describe("Show N more", () => {
     expect(screen.getByRole("button", { name: "Show 2 more, Hiring threads" })).toBeTruthy();
   });
 
-  it("never folds away a thread that is open, at work, or waiting on the person", async () => {
-    const threads = manyThreads(12).map((summary, index) =>
-      index === 7
+  it("never folds away a thread that is open, at work, or waiting on the person", () => {
+    const threads = manyThreads(9).map((summary, index) =>
+      index === 5
         ? { ...summary, activeRunStatus: "running" as const }
-        : index === 8
+        : index === 6
           ? { ...summary, pendingApprovalCount: 1 }
-          : index === 9
+          : index === 7
             ? { ...summary, hasInterruptedRun: true }
             : summary,
     );
-    await mount({ chats: threads });
-    act(() => void studioStore.getState().actions.selectChat("c-11"));
-    const list = screen.getByRole("list", { name: "Spring launch threads" });
-    expect(
-      within(list)
-        .getAllByRole("button", { name: /^Actions for/ })
-        .map((button) => button.getAttribute("aria-label")?.replace("Actions for Thread ", "")),
-    ).toEqual(["0", "1", "2", "3", "4", "7", "8", "9", "11"]);
+    const { mains } = growStudioThreadForest(threads);
+    const inSight = studioThreadsAtRest(
+      mains,
+      2,
+      (thread) => thread.summary.chat.chatId === "c-8" || isStudioTreeAtWork(thread),
+    );
+    expect(inSight.map(({ summary }) => summary.chat.chatId)).toEqual([
+      "c-0",
+      "c-1",
+      "c-5",
+      "c-6",
+      "c-7",
+      "c-8",
+    ]);
   });
 
   it("keeps the row being renamed, and what was typed, when newer threads push it down", async () => {
@@ -318,7 +328,8 @@ describe("Show N more", () => {
     await user.clear(field);
     await user.type(field, "Spring pl");
     const [last, ...others] = studioStore.getState().chats.toReversed();
-    act(() => studioStore.setState({ chats: [last!, ...others.toReversed()] }));
+    const moved = { ...last!, chat: { ...last!.chat, updatedAt: minutesAgo(0) } };
+    act(() => studioStore.setState({ chats: [moved, ...others.toReversed()] }));
     expect(screen.queryByRole("button", { name: "Thread 5" })).not.toBeNull();
     await user.type(screen.getByRole("textbox", { name: "Rename Thread 4" }), "an{Enter}");
     expect(

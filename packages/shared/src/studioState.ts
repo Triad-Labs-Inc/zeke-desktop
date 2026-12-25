@@ -649,6 +649,10 @@ export type StudioCodebaseDefaultMode = (typeof studioCodebaseDefaultModes)[numb
 export const studioWorktreeBoundMessage =
   "This thread already has its own copy, so its folder can't change. Start a new thread to work somewhere else.";
 
+/** Why a thread inside another can't move to a project by itself. */
+export const studioThreadInsideStaysMessage =
+  "This thread belongs to the one that started it, so it can't move by itself.";
+
 /** How a codebase entered Studio: attached by the person, or cloned/created by an agent. */
 export const studioCodebaseOrigins = ["attached", "cloned", "created"] as const;
 export type StudioCodebaseOrigin = (typeof studioCodebaseOrigins)[number];

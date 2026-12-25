@@ -63,14 +63,6 @@ export const activeProjectIdOf = (
     ? projectId
     : null;
 
-/** The threads of one project, or (`null`) those in no active project. */
-export const studioThreadsIn = (
-  chats: ReadonlyArray<StudioChatSummary>,
-  projectId: string | null,
-  projects: ReadonlyArray<StudioProject>,
-): ReadonlyArray<StudioChatSummary> =>
-  chats.filter((summary) => activeProjectIdOf(summary.chat.projectId, projects) === projectId);
-
 /** Live files of one project. */
 export const studioFilesIn = (
   files: ReadonlyArray<StudioLibraryFile>,
@@ -155,36 +147,71 @@ export const studioThreadDetail = (
 export interface StudioNeedsYou {
   /** Approvals to answer, over all of them. */
   readonly approvals: number;
+  /** Questions to answer, over all of them. */
+  readonly questions: number;
   /** Threads that were cut off, at rest until the person continues or retries. */
   readonly interrupted: number;
+  /**
+   * Threads inside others whose last run failed. A main thread's own failure
+   * is told in its conversation, which the person was in.
+   */
+  readonly failed: number;
+  /** Messages from other threads that a thread at rest reads once the person is there. */
+  readonly messages: number;
 }
 
+export const noStudioNeeds: StudioNeedsYou = {
+  approvals: 0,
+  questions: 0,
+  interrupted: 0,
+  failed: 0,
+  messages: 0,
+};
+
+export const addStudioNeeds = (one: StudioNeedsYou, other: StudioNeedsYou): StudioNeedsYou => ({
+  approvals: one.approvals + other.approvals,
+  questions: one.questions + other.questions,
+  interrupted: one.interrupted + other.interrupted,
+  failed: one.failed + other.failed,
+  messages: one.messages + other.messages,
+});
+
+export const studioNeedsAnything = (needs: StudioNeedsYou): boolean =>
+  Object.values<number>({ ...needs }).some((count) => count > 0);
+
 /**
- * What `threads` need from the person: for one row, or for whatever hides
- * several (a folded group). It must show wherever they do not.
+ * What one thread needs from the person, itself. It must show wherever the
+ * thread does not. `heldMail` is how many messages wait in it for the person.
  */
-export const studioNeedsYou = (threads: ReadonlyArray<StudioChatSummary>): StudioNeedsYou => {
-  let approvals = 0;
-  let interrupted = 0;
-  for (const summary of threads) {
-    approvals += summary.pendingApprovalCount;
-    if (summary.activeRunStatus === null && summary.hasInterruptedRun) {
-      interrupted += 1;
-    }
-  }
-  return { approvals, interrupted };
+export const studioNeedsYou = (summary: StudioChatSummary, heldMail = 0): StudioNeedsYou => {
+  const { chat, mail } = summary;
+  const isAtRest = summary.activeRunStatus === null;
+  const interrupted = isAtRest && summary.hasInterruptedRun;
+  const failed =
+    isAtRest &&
+    summary.lastRunStatus === "failed" &&
+    chat.parentChatId !== null &&
+    mail?.hasPending !== true;
+  return {
+    approvals: summary.pendingApprovalCount,
+    questions: mail?.questionsForPerson ?? 0,
+    interrupted: interrupted ? 1 : 0,
+    failed: failed ? 1 : 0,
+    messages: isAtRest && !interrupted ? heldMail : 0,
+  };
 };
 
 /** `needs` in words, for a screen reader: "2 pending approvals, 1 interrupted thread"; `null` for nothing. */
-export const studioNeedsYouWords = ({ approvals, interrupted }: StudioNeedsYou): string | null => {
-  const parts = [
-    ...(approvals > 0
-      ? [unreadCountWords(approvals, "pending approval", "pending approvals")]
-      : []),
-    ...(interrupted > 0
-      ? [unreadCountWords(interrupted, "interrupted thread", "interrupted threads")]
-      : []),
-  ];
+export const studioNeedsYouWords = (needs: StudioNeedsYou): string | null => {
+  const parts = (
+    [
+      [needs.approvals, "pending approval", "pending approvals"],
+      [needs.questions, "question to answer", "questions to answer"],
+      [needs.interrupted, "interrupted thread", "interrupted threads"],
+      [needs.failed, "failed thread", "failed threads"],
+      [needs.messages, "message waiting for you", "messages waiting for you"],
+    ] as const
+  ).flatMap(([count, one, many]) => (count > 0 ? [unreadCountWords(count, one, many)] : []));
   return parts.length > 0 ? parts.join(", ") : null;
 };
 

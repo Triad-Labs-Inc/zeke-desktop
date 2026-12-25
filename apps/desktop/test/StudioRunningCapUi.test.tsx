@@ -10,6 +10,7 @@ import { StudioActiveBurstCard } from "../src/renderer/components/studio/studio-
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { StudioThreadRow } from "../src/renderer/components/studio/studio-thread-row.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
+import { studioThreadForestOf } from "../src/renderer/lib/studioThreadTree.ts";
 import type { StudioRunWaits, StudioZekeApi } from "../src/studioIpc.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
@@ -173,31 +174,42 @@ describe("Settings › Studio: Threads running at once", () => {
   });
 });
 
-const renderThread = () =>
-  render(
+const renderThread = () => {
+  const queued = {
+    chat,
+    activeRunStatus: "queued",
+    pendingApprovalCount: 0,
+    hasInterruptedRun: false,
+  } as const;
+  const { mains } = studioThreadForestOf({ ...studioStore.getState(), chats: [queued] });
+  return render(
     <ul>
-      <StudioThreadRow
-        summary={{
-          chat,
-          activeRunStatus: "queued",
-          pendingApprovalCount: 0,
-          hasInterruptedRun: false,
-        }}
-        selected={false}
-        projects={[]}
-        codebases={[]}
-        modelLabel={null}
-        renaming={false}
-        now={Date.parse(now)}
-        onOpen={() => {}}
-        onDelete={() => {}}
-        onRename={() => {}}
-      />
+      {mains.map((node) => (
+        <li key={node.summary.chat.chatId}>
+          <StudioThreadRow
+            node={node}
+            shape="main"
+            current={undefined}
+            strong={false}
+            renaming={false}
+            now={Date.parse(now)}
+            context={{
+              projects: [],
+              codebasesOf: () => [],
+              capabilities: [],
+              onOpen: () => {},
+              onDelete: () => {},
+              onRename: () => {},
+            }}
+          />
+        </li>
+      ))}
       <li>
         <StudioActiveBurstCard run={run} items={[]} sinceMs={0} />
       </li>
     </ul>,
   );
+};
 
 /** Changes the run in the open chat's page. */
 const setRun = (change: Partial<StudioRun>) =>

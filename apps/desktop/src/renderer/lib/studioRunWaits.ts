@@ -1,12 +1,7 @@
 import type { StudioRun } from "@zeke/shared";
-import type { StudioRunWait } from "../../studioIpc.ts";
+import { studioRunWaitText } from "./studioRunWaitWords.ts";
 import { useStudioStore } from "./studioStore.ts";
 import type { StudioStoreState } from "./studioStoreTypes.ts";
-
-const words: Readonly<Record<StudioRunWait, string>> = {
-  slot: "Waiting for a free slot",
-  folder: "Waiting for another thread in this folder",
-};
 
 /**
  * What a queued run waits for, in plain words; `null` for one that is not
@@ -18,7 +13,7 @@ export const studioRunWaitWords = (
   run: StudioRun | undefined,
 ): string | null => {
   const wait = run?.status === "queued" ? state.runWaits[run.runId] : undefined;
-  return wait === undefined ? null : words[wait];
+  return wait === undefined ? null : studioRunWaitText[wait];
 };
 
 export const useStudioRunWaitWords = (run: StudioRun | undefined): string | null =>
