@@ -600,7 +600,10 @@ export interface CreatePrArgs {
   readonly folder: string;
   /** The repository's default branch as the codebase recorded it. */
   readonly defaultBranch: string | null;
-  /** The branch the PR merges into; missing uses the default branch. */
+  /**
+   * The branch the person chose to merge into; `null` leaves it to `gh`, whose
+   * repository may be a fork's parent with another default branch.
+   */
   readonly baseBranch: string | null;
   readonly title: string;
   readonly body: string;
@@ -625,9 +628,8 @@ export const createStudioPr = (
         message: "Give the PR a one-line title first.",
       });
     }
-    const baseBranch =
-      args.baseBranch ?? (yield* resolveDefaultBranch(args.git, args.folder, args.defaultBranch));
-    if (!isGitRefName(baseBranch)) {
+    const { baseBranch } = args;
+    if (baseBranch !== null && !isGitRefName(baseBranch)) {
       return yield* new StudioGitError({
         code: "pr_failed",
         message: "That base branch name isn't one Git allows.",
@@ -642,20 +644,26 @@ export const createStudioPr = (
       });
     }
     const upstream = yield* readUpstream(args.git, args.folder);
-    const ahead =
-      upstream === null ? 1 : (yield* aheadBehind(args.git, args.folder, "@{upstream}")).ahead;
-    if (upstream === null || ahead > 0) {
+    const counts =
+      upstream === null ? null : yield* aheadBehind(args.git, args.folder, "@{upstream}");
+    if (counts === null || counts.ahead > 0) {
       yield* args.push;
+    } else if (counts.behind > 0) {
+      return yield* new StudioGitError({
+        code: "pr_failed",
+        message: "This branch has newer commits on GitHub. Pull them first, then open the PR.",
+      });
     }
-    // Title and branches go as single `--flag=value` arguments and the body on
+    // No `--head`: a bare branch name there means one in the repository the PR
+    // goes to, so `gh` finds it by the upstream the push set, a fork's too.
+    // Title and base go as single `--flag=value` arguments and the body on
     // stdin: none of them can become a flag or a command.
     const created = yield* runStudioGitCommand(
       gh,
       [
         "pr",
         "create",
-        `--head=${branch}`,
-        `--base=${baseBranch}`,
+        ...(baseBranch !== null ? [`--base=${baseBranch}`] : []),
         `--title=${title}`,
         "--body-file=-",
         ...(args.draft === true ? ["--draft"] : []),

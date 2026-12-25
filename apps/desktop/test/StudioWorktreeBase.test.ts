@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
-import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { isGitRefName } from "../src/main/studio/studioGitRemotes.ts";
@@ -211,7 +211,7 @@ describe.skipIf(gitBinary === null)("studioWorktreeBase: what a new worktree sta
         "the last known upstream/trunk, because fetching from upstream failed",
       );
 
-      // Config that names the new branch does move it, and so does removing the saved remote.
+      // Config that names the saved branch does move it, and so does removing the saved remote.
       git(fork.bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
       git(repo, "config", "branch.trunk.remote", "origin");
       const moved = yield* resolveNext(repo, first.remoteDefault);
@@ -220,6 +220,30 @@ describe.skipIf(gitBinary === null)("studioWorktreeBase: what a new worktree sta
       git(repo, "remote", "remove", "upstream");
       const removed = yield* resolveNext(repo, first.remoteDefault);
       assert.strictEqual(removed.base.label, "the latest origin/trunk");
+    }),
+  );
+
+  it.effect("saves only what the remote it asked says, whatever config the new branch has", () =>
+    Effect.gen(function* () {
+      const repo = makeGitRepo();
+      const origin = addRemoteAhead(repo, "origin");
+      const upstream = addRemoteAhead(repo, "upstream");
+      git(origin.bare, "branch", "-m", "main", "trunk");
+      git(origin.bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
+      git(repo, "push", "--quiet", "upstream", "main:refs/heads/trunk");
+      git(repo, "branch", "trunk", "main");
+      git(repo, "config", "branch.trunk.remote", "upstream");
+      git(repo, "remote", "set-url", "upstream", `${upstream.bare}-gone`);
+      const learned = yield* resolveBase(repo);
+      assert.strictEqual(learned.base.label, "the latest origin/trunk");
+      assert.deepStrictEqual(learned.remoteDefault, { branch: "trunk", remote: "origin" });
+
+      // The next thread asks `upstream`, as config says, and saves nothing until that answers.
+      const next = yield* resolveNext(repo, learned.remoteDefault);
+      assert.isNull(next.remoteDefault);
+      git(repo, "remote", "set-url", "upstream", upstream.bare);
+      const answered = yield* resolveNext(repo, learned.remoteDefault);
+      assert.deepStrictEqual(answered.remoteDefault, { branch: "main", remote: "upstream" });
     }),
   );
 
@@ -395,6 +419,69 @@ describe.skipIf(gitBinary === null)("studioWorktreeBase: what a new worktree sta
 
 const inspectDetached = (worktreePath: string, defaultBranch: string | null) =>
   inspectWorktreeChanges({ git: gitBinary!, worktreePath, defaultBranch, branch: null });
+
+describe.skipIf(gitBinary === null)("studioWorktreeBase: attached more than once", () => {
+  it.effect("gives each attachment its own remote's answer, asked at the same time", () =>
+    Effect.gen(function* () {
+      const repo = makeGitRepo();
+      addRemoteAhead(repo, "origin");
+      addRemoteAhead(repo, "upstream");
+      const bases = makeStudioWorktreeBases();
+      const answers = yield* Effect.all(
+        ["origin", "upstream"].map((remote) => resolveBase(repo, "main", bases, remote)),
+        { concurrency: "unbounded" },
+      );
+      assert.deepStrictEqual(
+        answers.map(({ base, remoteDefault }) => [base.label, remoteDefault]),
+        ["origin", "upstream"].map((remote) => [
+          `the latest ${remote}/main`,
+          { branch: "main", remote },
+        ]),
+      );
+    }),
+  );
+
+  it.effect("fetches one branch from two threads at once without either failing", () =>
+    Effect.gen(function* () {
+      const repo = makeGitRepo();
+      const { bare } = addRemoteAhead(repo);
+      const teammate = path.join(path.dirname(repo), "teammate-origin");
+      git(bare, "branch", "-m", "main", "trunk");
+      git(bare, "symbolic-ref", "HEAD", "refs/heads/trunk");
+      const bases = makeStudioWorktreeBases();
+      for (let round = 0; round < 6; round += 1) {
+        const latest = commitFile(teammate, `round-${round}.md`, `Round ${round}`);
+        git(teammate, "push", "--quiet", "origin", "HEAD:trunk");
+        const answers = yield* Effect.all(
+          ["main", "trunk", null].map((saved) => resolveBase(repo, saved, bases)),
+          { concurrency: "unbounded" },
+        );
+        for (const { base } of answers) {
+          assert.strictEqual(base.label, "the latest origin/trunk");
+        }
+        assert.strictEqual(git(repo, "rev-parse", "refs/remotes/origin/trunk"), latest);
+      }
+
+      // Git refuses a write that another fetch got to first: once, deterministically.
+      const flag = path.join(path.dirname(repo), "refused");
+      const racingGit = path.join(path.dirname(repo), "racing-git");
+      writeFileSync(
+        racingGit,
+        `#!/bin/sh\ncase " $* " in *" fetch "*) if [ ! -f '${flag}' ]; then touch '${flag}'; echo "error: cannot lock ref" >&2; exit 1; fi;; esac\nexec '${gitBinary}' "$@"\n`,
+      );
+      chmodSync(racingGit, 0o755);
+      const raced = yield* bases.resolve({
+        git: racingGit,
+        repoRoot: repo,
+        repoKey: repo,
+        savedDefaultBranch: "main",
+        savedRemote: null,
+      });
+      assert.isTrue(existsSync(flag));
+      assert.strictEqual(raced.base.label, "the latest origin/trunk");
+    }),
+  );
+});
 
 describe.skipIf(gitBinary === null)("inspectWorktreeChanges: work that could be lost", () => {
   it.effect("finds commits on a detached HEAD, and says when Git can't tell", () =>

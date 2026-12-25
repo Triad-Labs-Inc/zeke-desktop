@@ -39,20 +39,6 @@ export const listRemotes = (git: string, folder: string): Effect.Effect<Readonly
     ),
   );
 
-/** The remote Git's own config says a branch follows, when the repository still has it. */
-export const configuredBranchRemote = (
-  git: string,
-  folder: string,
-  branch: string,
-  remotes: ReadonlyArray<string>,
-): Effect.Effect<string | null> =>
-  gitRead(git, folder, ["config", "--get", `branch.${branch}.remote`]).pipe(
-    Effect.map((result) => {
-      const configured = firstOutputLine(result);
-      return remotes.includes(configured) ? configured : null;
-    }),
-  );
-
 /**
  * The remote the default branch follows (in a fork, often `upstream`), else the
  * one its name was learned from, else `origin`, else the only one. Several with
@@ -68,12 +54,13 @@ export const defaultBranchRemote = (args: {
   Effect.gen(function* () {
     const { git, folder, defaultBranch, savedRemote } = args;
     const remotes = yield* listRemotes(git, folder);
-    const configured =
-      defaultBranch === null || remotes.length === 0
-        ? null
-        : yield* configuredBranchRemote(git, folder, defaultBranch, remotes);
-    if (configured !== null) {
-      return configured;
+    if (remotes.length > 0 && defaultBranch !== null) {
+      const configured = firstOutputLine(
+        yield* gitRead(git, folder, ["config", "--get", `branch.${defaultBranch}.remote`]),
+      );
+      if (remotes.includes(configured)) {
+        return configured;
+      }
     }
     if (savedRemote !== null && remotes.includes(savedRemote)) {
       return savedRemote;
