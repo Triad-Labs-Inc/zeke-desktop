@@ -407,6 +407,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         yield* projection.emitChangedThreadMail(scope);
         if (pending.length === 0) {
           forget(chat);
+          yield* setHeld(scope, chatId, 0);
           return;
         }
       }
@@ -559,13 +560,37 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     ).pipe(Effect.asVoid);
   };
 
-  /** Lets messages between threads go on that no longer have to wait for the person's word. */
+  /** What a thread held for the person may just have been cancelled, and then is not held any more. */
+  const recountHeld = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
+    heldByScope.get(scopeKeyOf(scope))?.has(chatId) === true
+      ? logged("count held messages", store.listPendingThreadMessages(scope, chatId)).pipe(
+          Effect.flatMap((left) =>
+            left === undefined ? Effect.void : setHeld(scope, chatId, left.length),
+          ),
+        )
+      : Effect.void;
+
+  /**
+   * Takes up what became of messages between threads: those that no longer have to wait
+   * for the person's word go on, and those a Stop ended are not waited for.
+   */
   const goOnWith = (
     scope: StudioScope,
     released: ReadonlyArray<StudioThreadMessage>,
   ): Effect.Effect<void> =>
     deps.talks.changed(scope, released).pipe(
       Effect.andThen(projection.emitChangedThreadMail(scope)),
+      Effect.andThen(
+        Effect.forEach(
+          new Set(
+            released.flatMap(({ state, toChatId }) =>
+              state === "cancelled" && toChatId !== null ? [toChatId] : [],
+            ),
+          ),
+          (chatId) => recountHeld(scope, chatId),
+          { discard: true },
+        ),
+      ),
       Effect.andThen(
         lookAt(
           scope,
@@ -871,23 +896,27 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       input: DecideTalkInput,
     ): Effect.Effect<boolean, StudioStoreError> =>
       Effect.gen(function* () {
-        const before = heldByScope.get(scopeKeyOf(scope));
+        const { kind, chatIds: asking } = input;
+        const [top] = asking;
         const inTree =
-          input.kind === "tree" && input.chatIds[0] !== undefined
-            ? yield* store.listChatTree(scope, input.chatIds[0])
-            : [];
-        const held = inTree.filter(({ chatId }) => before?.has(chatId) === true);
+          kind === "tree" && top !== undefined ? yield* store.listChatTree(scope, top) : [];
+        const mayGoOn = new Set([...asking, ...inTree.map(({ chatId }) => chatId)]);
+        const held = [...(heldByScope.get(scopeKeyOf(scope))?.keys() ?? [])].filter((chatId) =>
+          mayGoOn.has(chatId),
+        );
         const decided = yield* store.decideTalk(scope, input);
         if (decided === undefined) {
           yield* deps.talks.tellAgain(scope);
           return false;
         }
         if (input.decision === "keep_going") {
-          for (const chatId of input.chatIds) spokenIn.add(`${scopeKeyOf(scope)}:${chatId}`);
-          for (const { toChatId } of decided) {
-            if (toChatId !== null) waitFor(scope, toChatId).isLetGoOn = true;
+          const letGoOn = decided.flatMap(({ state, toChatId }) =>
+            state === "pending" && toChatId !== null ? [toChatId] : [],
+          );
+          for (const chatId of [...asking, ...letGoOn]) {
+            spokenIn.add(`${scopeKeyOf(scope)}:${chatId}`);
           }
-          for (const { chatId } of held) waitFor(scope, chatId).isLetGoOn = true;
+          for (const chatId of [...letGoOn, ...held]) waitFor(scope, chatId).isLetGoOn = true;
         }
         yield* goOnWith(scope, decided);
         yield* wakeWaiting;

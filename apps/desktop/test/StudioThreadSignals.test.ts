@@ -157,12 +157,15 @@ describe("the window's counts and the store's", () => {
         // Asked the person, asked its parent, and has something to read.
         yield* ask(store, "t3", null);
         yield* ask(store, "t5", (yield* store.getChat(scopeA, "t5"))?.parentChatId ?? null);
-        yield* store.addThreadMessage(scopeA, {
-          fromChatId: null,
-          toChatId: "t8",
-          kind: "message",
-          body: "Hi",
-        });
+        // One of them was interrupted, so it reads nothing until the person goes on.
+        for (const toChatId of ["t8", "t15"]) {
+          yield* store.addThreadMessage(scopeA, {
+            fromChatId: null,
+            toChatId,
+            kind: "message",
+            body: "Hi",
+          });
+        }
 
         const { chats } = yield* buildStudioScopeData(store, scopeA);
         const { byId } = growStudioThreadForest(chats);
@@ -171,6 +174,7 @@ describe("the window's counts and the store's", () => {
           chats.map((summary) => summary.chat.chatId),
         );
         assert.strictEqual(byId.size, 60);
+        assert.strictEqual(byId.get("t15")?.state, "interrupted");
         for (const [chatId, counts] of inStore) {
           assert.deepStrictEqual(byId.get(chatId)?.inside, counts, chatId);
         }

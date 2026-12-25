@@ -19,6 +19,7 @@ import {
 import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
 import { defaultStudioSettings, deriveStudioChatTitle } from "@zeke/shared/studioTitles";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import type { StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
 import { Effect, Option, Schema, Semaphore } from "effect";
 import {
   type RunnerSupervisorPhase,
@@ -469,6 +470,14 @@ export interface StudioProjectionDeps {
   readonly isScopeOpen: (scopeKey: string) => boolean;
   /** How many messages wait for the person, by thread. */
   readonly heldMail?: (scope: StudioScope) => Readonly<Record<string, number>>;
+  /** Hears what each snapshot gives the window, in order with the patches it is sent. */
+  readonly onSnapshot?: (
+    scope: StudioScope,
+    given: {
+      readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+      readonly pausedTalks: ReadonlyArray<StudioPausedTalk>;
+    },
+  ) => void;
   /** No question needs a version of these files any more that one did, so it may go. */
   readonly onPicturesFreed?: (
     scope: StudioScope,
@@ -537,7 +546,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
    */
   const emitScope = (
     scope: StudioScope,
-    patches: ReadonlyArray<StudioPatch>,
+    readPatches: Effect.Effect<ReadonlyArray<StudioPatch>>,
   ): Effect.Effect<void> =>
     emitMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -545,6 +554,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           if (deps.isScopeOpen(scopeKeyOf(scope))) yield* sendChangedQuestions(scope);
           return;
         }
+        const patches = yield* readPatches;
         const changedMail = yield* deps.store
           .takeChangedThreadMail(scope)
           .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
@@ -570,13 +580,24 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   const emitScopePatches = (
     scope: StudioScope,
     patches: ReadonlyArray<StudioPatch>,
-  ): Effect.Effect<void> => (patches.length === 0 ? Effect.void : emitScope(scope, patches));
+  ): Effect.Effect<void> =>
+    patches.length === 0 ? Effect.void : emitScope(scope, Effect.succeed(patches));
+
+  /**
+   * Sends what `readPatches` finds changed since the window was last told. Read and sent as one,
+   * so a snapshot falls before both or after both. It must send nothing itself.
+   */
+  const emitScopeChanges = (
+    scope: StudioScope,
+    readPatches: Effect.Effect<ReadonlyArray<StudioPatch>>,
+  ): Effect.Effect<void> => emitScope(scope, readPatches);
 
   /**
    * Brings the rows and questions of threads whose mail changed up to date. Any other scope
    * patch does it too, so only a change that none follows needs this.
    */
-  const emitChangedThreadMail = (scope: StudioScope): Effect.Effect<void> => emitScope(scope, []);
+  const emitChangedThreadMail = (scope: StudioScope): Effect.Effect<void> =>
+    emitScope(scope, Effect.succeed([]));
 
   /** The caller holds `emitMutex`. */
   const sendChatPatches = (
@@ -842,6 +863,9 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
     emitMutex.withPermits(1)(
       Effect.gen(function* () {
         const data = yield* buildStudioScopeData(deps.store, args.scope);
+        const questionsForPerson = yield* deps.store.listOpenQuestionsForPerson(args.scope);
+        const pausedTalks = yield* deps.store.listPausedTalks(args.scope);
+        deps.onSnapshot?.(args.scope, { questionsForPerson, pausedTalks });
         return {
           enabled: true,
           scope: args.scope,
@@ -858,9 +882,9 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           archivedChatCount: data.archivedChatCount,
           settings: data.settings,
           heldMailByChat: deps.heldMail?.(args.scope) ?? {},
-          questionsForPerson: yield* deps.store.listOpenQuestionsForPerson(args.scope),
+          questionsForPerson,
           runWaits: args.runWaits(),
-          pausedTalks: yield* deps.store.listPausedTalks(args.scope),
+          pausedTalks,
         };
       }),
     );
@@ -897,6 +921,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
     resetScope,
     clearHiddenDirty,
     emitScopePatches,
+    emitScopeChanges,
     emitChangedThreadMail,
     emitChatPatchesOrInvalidate,
     emitScopeInvalidated,

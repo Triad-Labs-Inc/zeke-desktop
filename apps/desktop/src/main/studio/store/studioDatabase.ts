@@ -460,6 +460,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       placeInTx: threadTree.placeInTx,
       keepTreeCountInTx: talkRules.keepTreeCountInTx,
+      takeOverStopInTx: talkRules.takeOverStopInTx,
     });
     const threadReads = makeThreadReadOps({ db: database, dbPath, runOp });
     const threadSearch = makeThreadSearchOps({ db: database, dbPath, runOp });

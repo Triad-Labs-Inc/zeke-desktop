@@ -338,14 +338,14 @@ const makeStudio = Effect.gen(function* () {
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     // Made below, before anything can be shown.
     heldMail: (scope) => mailbox.heldMail(scope),
+    onSnapshot: (scope, { questionsForPerson, pausedTalks }) => {
+      questionFeed.given(scope, questionsForPerson);
+      talkFeed.given(scope, pausedTalks);
+    },
     onPicturesFreed: (scope, fileIds) => fileCapture.freeOldVersions(scope, fileIds),
   });
 
-  const questionFeed = makeStudioQuestionFeed({
-    store,
-    projection,
-    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
-  });
+  const questionFeed = makeStudioQuestionFeed({ store, projection });
 
   const talkFeed = makeStudioTalkFeed({
     store,

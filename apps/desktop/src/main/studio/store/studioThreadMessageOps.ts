@@ -198,6 +198,18 @@ export const isPassedOverByRunSql = (alias: string, runId: string): string => `(
   )
 )`;
 
+/**
+ * The last run the thread that asked question `alias` had when a Stop closes it, kept in its
+ * `delivered_run_id`: the next run to start is told, and none after it (`listLostQuestions`).
+ * One taken back before it began is not it: another that was queued earlier may be the next.
+ */
+const closedAfterRunSql = (alias: string): string => `(
+  SELECT r.run_id FROM runs r
+   WHERE r.chat_id = ${alias}.from_chat_id AND r.status <> 'queued'
+     AND NOT (r.started_at IS NULL AND r.status IN (${terminalRunSql}))
+   ORDER BY r.rowid DESC LIMIT 1
+)`;
+
 /** Asks the person what a thread was asked, over an `UPDATE`'s own columns. */
 const askPersonSql =
   "to_chat_id = NULL, state = 'pending', delivered_run_id = NULL, delivered_at = NULL";
@@ -244,7 +256,8 @@ const settleSql = (which: "one" | "all") => {
          )
       ${withPosition}`,
     cancelAskedByStopped: `
-      UPDATE thread_messages AS q SET state = 'cancelled'
+      UPDATE thread_messages AS q
+         SET state = 'cancelled', delivered_run_id = ${closedAfterRunSql("q")}
        WHERE ${which === "one" ? "q.from_run_id = ?1 AND" : ""} ${isOpenQuestionSql("q")}
          AND EXISTS (
            SELECT 1 FROM runs r
@@ -414,7 +427,8 @@ export const makeThreadMessageOps = (args: {
   );
   // An answer their queued run holds was not read, and will not be: that run is being stopped.
   const cancelAskedByChatsStmt = db.prepare(
-    `UPDATE thread_messages AS q SET state = 'cancelled'
+    `UPDATE thread_messages AS q
+        SET state = 'cancelled', delivered_run_id = ${closedAfterRunSql("q")}
       WHERE q.kind = 'question' AND q.state <> 'cancelled'
         AND q.from_chat_id IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (
@@ -438,7 +452,11 @@ export const makeThreadMessageOps = (args: {
             to_chat_id = CASE
               WHEN m.kind = 'question'
                 AND m.from_chat_id NOT IN (SELECT value FROM json_each(?1)) THEN NULL
-              ELSE m.to_chat_id END
+              ELSE m.to_chat_id END,
+            delivered_run_id = CASE
+              WHEN m.kind = 'question'
+                AND m.from_chat_id IN (SELECT value FROM json_each(?1))
+                THEN ${closedAfterRunSql("m")} END
       WHERE m.state = 'pending' AND m.to_chat_id IN (SELECT value FROM json_each(?1))
       ${withPosition}`,
   );

@@ -10,7 +10,8 @@ import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.t
  * Whether an agent that quotes the person really does. Only what they typed or
  * answered counts, in the agent's own thread or one above it: never what an
  * agent or a file said, nor what they quote (`> `). It proves the words, not what they were meant for, so
- * whoever shows a quote leaves that to its reader.
+ * whoever shows a quote leaves that to its reader. What is shown is the person's own text, never
+ * the agent's spelling of it: a "/", a "?" or a line break changes what words say.
  */
 
 /** Words alone, so quotes, punctuation, spaces and capitals make no difference. */
@@ -18,6 +19,8 @@ const plainWords = (text: string): string =>
   text
     .normalize("NFKC")
     .toLowerCase()
+    // The one letter whose lower case goes by its place in the word.
+    .replace(/ς/gu, "σ")
     .replace(/['’‘ʼ`]/gu, "")
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
     .trim();
@@ -37,15 +40,57 @@ const ownWords = (text: string): string =>
     .filter((line) => !/^\s*>/u.test(line))
     .join("\n");
 
-/** Whether the person's own part of `text` holds the quote, whole words of it. */
-const holds = (text: string, quote: string): boolean => {
-  const words = plainWords(ownWords(text));
+/** Where plain `words` hold the plain quote, whole words of it; -1 where they don't. */
+const placeOf = (words: string, quote: string): number =>
   // Without spaces between words there is no telling where one ends.
-  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
     quote,
   )
-    ? words.includes(quote)
-    : ` ${words} `.includes(` ${quote} `);
+    ? words.indexOf(quote)
+    : ` ${words} `.indexOf(` ${quote} `);
+
+/** Whether the person's own part of `text` holds the quote. */
+const holds = (text: string, quote: string): boolean =>
+  placeOf(plainWords(ownWords(text)), quote) !== -1;
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+const brackets = "\"'“”‘’`()[\\]{}«»";
+/** Signs that belong to the word after them, as in "-500" or "/clear", but not to one before. */
+const signsBefore = new RegExp(
+  `(?:^|[\\s${brackets}])([^\\s\\p{L}\\p{M}\\p{N}${brackets}]+)$`,
+  "u",
+);
+/** Those of the word before them, as in "50%", and the end of its sentence. */
+const signsAfter = new RegExp(
+  `^[^\\s\\p{L}\\p{M}\\p{N},;:${brackets}]+(?=$|[\\s,;:${brackets}])`,
+  "u",
+);
+
+/**
+ * The part of the person's own text that `quote` is, which `holds` found there: as they wrote
+ * it, with the signs at its first and last word.
+ */
+const pieceOf = (text: string, quote: string): string | undefined => {
+  const own = ownWords(text);
+  let words = "";
+  /** For each character of `words`, where what it came from starts and ends in `own`. */
+  const places: Array<readonly [start: number, end: number]> = [];
+  for (const { segment, index } of graphemes.segment(own)) {
+    const plain = plainWords(segment);
+    // An apostrophe is no gap between two words.
+    const isGap = plain === "" && !/^['’‘ʼ`]+$/u.test(segment);
+    const added = isGap ? (words === "" || words.endsWith(" ") ? "" : " ") : plain;
+    for (let at = 0; at < added.length; at += 1) places.push([index, index + segment.length]);
+    words += added;
+  }
+  const at = placeOf(words, quote);
+  const first = places[at];
+  const last = places[at + quote.length - 1];
+  if (first === undefined || last === undefined) return undefined;
+  const before = signsBefore.exec(own.slice(Math.max(0, first[0] - 20), first[0]))?.[1] ?? "";
+  const after = signsAfter.exec(own.slice(last[1], last[1] + 20))?.[0] ?? "";
+  return before + own.slice(first[0], last[1]) + after;
 };
 
 /** What the person answered, without the question's own words, which an agent wrote. */
@@ -100,8 +145,10 @@ export const findPersonsWords = (
         if (answersIn(asked).some((each) => holds(each, words))) return quoted(asked);
       }
       if (questionId !== undefined) continue;
-      const typed = yield* store.listTypedMessages(scope, thread);
-      if (typed.some((text) => holds(text, words))) return { askedFor: quote };
+      for (const text of yield* store.listTypedMessages(scope, thread)) {
+        const piece = holds(text, words) ? pieceOf(text, words) : undefined;
+        if (piece !== undefined) return { askedFor: excerpt(piece) };
+      }
     }
     return undefined;
   });

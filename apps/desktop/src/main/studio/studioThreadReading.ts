@@ -13,6 +13,7 @@ import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { readStudioReference } from "@zeke/shared/studioLinks";
 import type { StudioChatPullRequest } from "@zeke/shared/studioPrLoop";
 import { Effect } from "effect";
+import { answeredQuestionLength } from "./store/studioThreadReadOps.ts";
 import { cleanAgentText } from "./studioAgentText.ts";
 import type {
   ActivityCursor,
@@ -227,6 +228,21 @@ const senderOf = (message: ReceivedThreadMessage) =>
         thread: { id: message.fromChatId, title: threadTitle(message.fromLabel) },
       };
 
+/** What an answer is to: "Yes" alone could agree to anything. An agent wrote it, not whoever answered. */
+const questionOf = ({ question }: ReceivedThreadMessage) => {
+  if (question === null) return {};
+  const shown = Array.from(question.text);
+  const text = shown.slice(0, answeredQuestionLength).join("");
+  return {
+    inReplyTo: {
+      id: question.id,
+      kind: "question",
+      from: "agent",
+      text: cleanAgentText(shown.length > answeredQuestionLength ? `${text.trimEnd()}…` : text),
+    },
+  };
+};
+
 /**
  * What a message holds, one entry for each who wrote part of it, the newest
  * first, in at most `room` characters of text. What came with it from other
@@ -266,13 +282,15 @@ const messageEntries = (thread: string, message: ReadThreadMessage, room: number
   }
   let shown = 0;
   for (const each of message.received) {
-    if (entries.length > 0 && size + each.text.length > room) break;
-    size += each.text.length;
+    const length = each.text.length + (each.question?.text.length ?? 0);
+    if (entries.length > 0 && size + length > room) break;
+    size += length;
     shown += 1;
     entries.push({
       position,
       ...senderOf(each),
       kind: each.kind,
+      ...questionOf(each),
       ...textOf(each, { thread, message: each.id }),
     });
   }
@@ -663,6 +681,7 @@ export const makeStudioThreadReading = ({
               id: message.id,
               ...senderOf(message),
               kind: message.kind,
+              ...questionOf(message),
               ...textOf(message, { thread: thread.chatId, message: message.id }),
               ...(delivery === undefined ? {} : { delivery }),
             },

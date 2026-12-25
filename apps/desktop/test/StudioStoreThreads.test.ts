@@ -1998,6 +1998,7 @@ describe("StudioStore thread query plans", () => {
       addThreadMessageInTx: unused,
       handQuestionsToPersonInTx: unused,
       keepTreeCountInTx: unused,
+      takeOverStopInTx: unused,
     });
     assert.isAbove(statements.length, 20);
     for (const sql of statements) {

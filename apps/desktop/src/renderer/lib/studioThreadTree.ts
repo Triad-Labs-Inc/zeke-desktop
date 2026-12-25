@@ -76,7 +76,9 @@ const stateOf = (summary: StudioChatSummary): StudioThreadState => {
     default:
   }
   const mail = summary.mail;
-  if (summary.activeRunStatus === "queued" || mail?.hasPending === true) return "queued";
+  // Mail never restarts interrupted work: that waits for the person, whatever came for it.
+  const readsMail = mail?.hasPending === true && !summary.hasInterruptedRun;
+  if (summary.activeRunStatus === "queued" || readsMail) return "queued";
   if (mail !== undefined && (mail.questionsForPerson > 0 || mail.awaitsThread)) return "waiting";
   if (summary.hasInterruptedRun) return "interrupted";
   switch (summary.lastRunStatus) {
