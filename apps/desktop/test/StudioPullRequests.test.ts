@@ -1248,6 +1248,41 @@ exec '${gitBinary!}' "$@"
     }),
   );
 
+  it.effect("pushes over a file that the destination has, on a branch that moved on since", () =>
+    Effect.gen(function* () {
+      const { repo, fork, upstream, start, commit } = makeFork();
+      const copies = secretCopies(repo, start);
+      const theirs = path.join(path.dirname(repo), "theirs");
+      git(path.dirname(repo), "clone", "--quiet", "--branch", "main", fork, theirs);
+      const goOn = (name: string, content: string) => {
+        writeFileSync(path.join(theirs, name), content);
+        git(theirs, "add", "--force", "--", name);
+        git(theirs, "commit", "--quiet", "-m", name);
+      };
+      // A teammate's file has the copy's very content, and the thread merged their branch.
+      git(theirs, "checkout", "--quiet", "-b", "feat/theirs");
+      goOn("sample.txt", secret);
+      git(theirs, "push", "--quiet", "origin", "feat/theirs");
+      git(repo, "checkout", "--quiet", "-b", "feat/mine", start);
+      commit({ "a.txt": "a\n" }, "Own work");
+      git(repo, "fetch", "--quiet", "origin");
+      git(repo, "merge", "--quiet", "--no-edit", "origin/feat/theirs");
+
+      // Only elsewhere, moved on or not: it would be sent.
+      goOn("b.txt", "b\n");
+      git(theirs, "push", "--quiet", "origin", ":feat/theirs");
+      git(theirs, "push", "--quiet", upstream, "HEAD:main");
+      const refused = failureOf(yield* Effect.exit(pushOf(repo, copies)));
+      assert.include(refused?.message ?? "", "hold sample.txt, a private file");
+      assert.deepStrictEqual(branchesOf(fork), ["main"]);
+
+      // At the destination, though the commit its branch has now isn't here.
+      git(theirs, "push", "--quiet", "origin", "feat/theirs");
+      yield* pushOf(repo, copies);
+      assert.deepStrictEqual(branchesOf(fork), ["feat/mine", "feat/theirs", "main"]);
+    }),
+  );
+
   it.effect("finds a teammate's merged branch on GitHub, also in a clone of a single branch", () =>
     Effect.gen(function* () {
       const made = makePr();

@@ -672,12 +672,14 @@ interface Voucher {
   readonly heads: Effect.Effect<ReadonlyArray<RemoteHead> | null>;
   /** The repo's own history, so the thread may also edit its files; else other people's branches. */
   readonly isDefault: boolean;
+  /** What is there isn't sent, so it also settles a copy's content, which nothing else excuses. */
+  readonly isDestination?: boolean;
 }
 
 /**
  * Refuses to send or merge commits that hold a private file Zeke copied into the worktree.
- * `vouchers` are asked one by one, and only while some file has nothing but a copy's place or name
- * against it, so a branch without one costs no request.
+ * `vouchers` are asked one by one, and only while they can settle a file that looks like a copy, so
+ * a branch without one costs no request.
  */
 const refuseCopies = (args: {
   readonly git: string;
@@ -711,20 +713,22 @@ const refuseCopies = (args: {
       );
     let found = yield* find();
     let unsure: string | null = null;
-    for (const { place, heads: ask, isDefault } of args.vouchers) {
-      if (found.byName.length === 0) {
-        break;
+    for (const { place, heads: ask, isDefault, isDestination } of args.vouchers) {
+      const canSettle = () =>
+        found.byName.length > 0 || (isDestination === true && found.byContent.length > 0);
+      if (!canSettle()) {
+        continue;
       }
       const heads = yield* ask;
       if (heads !== null) {
         (isDefault ? published : othersBranches).push(...heads.map((head) => head.commit));
         found = yield* find();
       }
-      if (found.byName.length > 0) {
-        const commits = found.nameCommits;
+      if (canSettle()) {
+        const { commits } = found;
         if (heads !== null && (yield* fetchHeads({ git, folder, place, heads, commits }))) {
           found = yield* find();
-        } else {
+        } else if (found.byName.length > 0) {
           unsure ??= place.remote;
         }
       }
@@ -1132,7 +1136,10 @@ export const pushStudioBranch = (args: PushArgs): Effect.Effect<StudioPushResult
           atDestination: heads.map((there) => there.commit),
           published: [],
           // Last, what the destination has already but isn't here, such as a branch that moved on.
-          vouchers: [...vouchers, { place, heads: Effect.succeed(heads), isDefault: false }],
+          vouchers: [
+            ...vouchers,
+            { place, heads: Effect.succeed(heads), isDefault: false, isDestination: true },
+          ],
           code: "push_failed",
         });
       }

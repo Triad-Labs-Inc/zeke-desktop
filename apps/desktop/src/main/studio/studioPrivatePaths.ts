@@ -490,8 +490,8 @@ export interface CopiesInCommits {
   readonly byContent: ReadonlyArray<string>;
   /** At a copy's place or with its name, unless the repo's own history has them. */
   readonly byName: ReadonlyArray<string>;
-  /** The commits that hold those. */
-  readonly nameCommits: ReadonlyArray<string>;
+  /** The commits that hold any of these. */
+  readonly commits: ReadonlyArray<string>;
 }
 
 /** Copies held by the commits that would be sent; `null` when Git can't say. */
@@ -500,7 +500,7 @@ export const privateCopiesInCommits = (
 ): Effect.Effect<CopiesInCommits | null> =>
   Effect.gen(function* () {
     const { git, folder, copies } = args;
-    const none = { byContent: [], byName: [], nameCommits: [] };
+    const none = { byContent: [], byName: [], commits: [] };
     if (copies.files.length === 0) {
       return none;
     }
@@ -539,9 +539,8 @@ export const privateCopiesInCommits = (
     if (!sent.some(matcher.isCopy)) {
       return none;
     }
-    const byContent = new Set(
-      sent.filter((entry) => matcher.blobIds.has(entry.blobId)).map((entry) => entry.name),
-    );
+    const sameContent = sent.filter((entry) => matcher.blobIds.has(entry.blobId));
+    const byContent = new Set(sameContent.map((entry) => entry.name));
     const own = yield* listSent([...start, ...atDestination, ...published, ...others]);
     if (own === null) {
       return null;
@@ -565,7 +564,7 @@ export const privateCopiesInCommits = (
     return {
       byContent: [...byContent],
       byName: [...new Set(named.map((entry) => entry.name))],
-      nameCommits: [...new Set(named.map((entry) => entry.commit))],
+      commits: [...new Set([...sameContent, ...named].map((entry) => entry.commit))],
     };
   });
 
