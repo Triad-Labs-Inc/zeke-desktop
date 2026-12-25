@@ -51,6 +51,7 @@ export const StudioMarkdownDoc = memo(function StudioMarkdownDoc({
           title={title}
           scope={scope}
           notes={shown?.notes ?? []}
+          contentSha256={"contentSha256" in payload ? payload.contentSha256 : undefined}
         />
       ) : null}
       {shown === null ? (

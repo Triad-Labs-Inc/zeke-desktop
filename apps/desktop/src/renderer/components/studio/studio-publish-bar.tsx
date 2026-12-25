@@ -40,6 +40,8 @@ export interface StudioPublishState {
   /** The newest copy this computer published, if any. */
   readonly latest: StudioPublishedCopy | undefined;
   readonly onPublished: (copy: StudioPublishedCopy) => void;
+  /** Of the content shown, where publishing sends no other (`StudioPublishRequest`). */
+  readonly contentSha256?: string | undefined;
 }
 
 /**
@@ -184,6 +186,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
         scope={publish.scope}
         spaces={publish.spaces}
         api={publish.api}
+        contentSha256={publish.contentSha256}
         onPublished={publish.onPublished}
         onOpenDoc={openDoc ?? undefined}
       />
@@ -199,6 +202,7 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   status = null,
   onBeforePublish,
   notes,
+  contentSha256,
   api = window.zeke,
 }: {
   readonly fileId: string;
@@ -215,13 +219,20 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   readonly onBeforePublish?: () => Promise<boolean>;
   /** What to know before publishing this very file, a sentence each. */
   readonly notes?: ReadonlyArray<string>;
+  readonly contentSha256?: string | undefined;
   readonly api?: StudioPublishBarApi;
 }) {
   const state = useStudioPublish({ fileId, documentKind, scope, api });
   const publish = useMemo(
     () =>
-      state === null || notes === undefined ? state : { ...state, kind: { ...state.kind, notes } },
-    [state, notes],
+      state === null
+        ? null
+        : {
+            ...state,
+            contentSha256,
+            kind: notes === undefined ? state.kind : { ...state.kind, notes },
+          },
+    [state, notes, contentSha256],
   );
   if (publish === null) {
     return null;

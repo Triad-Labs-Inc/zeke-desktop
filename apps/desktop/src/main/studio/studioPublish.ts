@@ -111,6 +111,7 @@ export interface StudioPublisherDeps {
   readonly readSource: (
     fileId: string,
     expectedScope: StudioScope | undefined,
+    contentSha256: string | undefined,
   ) => Effect.Effect<StudioPublishSource>;
   readonly tokenFor: (
     accountId: string,
@@ -367,7 +368,11 @@ export const makeStudioPublisher = (deps: StudioPublisherDeps, scope: Scope.Scop
     settled: RunningPublish["settled"],
   ): Effect.Effect<StudioPublishAnswer> =>
     Effect.gen(function* () {
-      const source = yield* deps.readSource(request.fileId, request.expectedScope);
+      const source = yield* deps.readSource(
+        request.fileId,
+        request.expectedScope,
+        request.contentSha256,
+      );
       if (!source.ok) {
         return failed(source.reason, source.message);
       }
@@ -561,7 +566,7 @@ export const makeStudioSourceDeps = (
     studio
       .readLibraryDocImage({ expectedScope: studioScope, libraryFileId })
       .pipe(Effect.map((answer) => (answer.ok ? answer.data : null))),
-  readSource: (fileId, expectedScope) =>
+  readSource: (fileId, expectedScope, contentSha256) =>
     Effect.gen(function* () {
       // The document is read in the scope found here, so the workspace
       // it is published to is the one it was read in.
@@ -576,7 +581,10 @@ export const makeStudioSourceDeps = (
         } as const;
       }
       const active = found.data;
-      const markdown = yield* readMarkdownAsDoc(studio, store, active, fileId);
+      const markdown = yield* readMarkdownAsDoc(studio, store, active, {
+        fileId,
+        contentSha256,
+      });
       if (markdown !== null) {
         return markdown.ok ? { ...markdown, scope: active } : markdown;
       }

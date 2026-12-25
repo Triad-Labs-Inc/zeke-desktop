@@ -187,6 +187,19 @@ describe("A Markdown file as a doc", () => {
     expect(markdownToDoc("a<br>".repeat(90_000))).toBeNull();
   });
 
+  it("reads a hostile line in time that grows with its length alone", () => {
+    const spaces = " ".repeat(400_000);
+    for (const line of [
+      `[a]: ./b${spaces}x`,
+      `[a]: ./b "t"${spaces}x`,
+      `---${spaces}x`,
+      `<br${spaces}x`,
+      `[a](./b${spaces}x`,
+    ]) {
+      expect(markdownToDoc(line)).not.toBeNull();
+    }
+  });
+
   it("makes a valid doc of any mix of Markdown, the same one each time", () => {
     const parts = [
       "# ", "#### ", "- ", "  - ", "1. ", "> ", "```", "---", "| a | b |", "|---|---|", "**", "_",

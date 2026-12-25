@@ -7,6 +7,7 @@ import type { StudioPublishFailureReason } from "../../studioPublishIpc.ts";
 import { isStudioMarkdownFile, studioPublishNotices } from "../../studioPublishKinds.ts";
 import type { StudioStore } from "./store/StudioStore.ts";
 import type { Studio } from "./Studio.ts";
+import { sha256Hex } from "./studioDocImages.ts";
 
 export type MarkdownAsDoc =
   | { readonly ok: true; readonly envelope: StudioDocumentEnvelope }
@@ -22,7 +23,14 @@ export const readMarkdownAsDoc = (
   studio: Studio["Service"],
   store: StudioStore["Service"],
   scope: StudioScope,
-  fileId: string,
+  {
+    fileId,
+    contentSha256,
+  }: {
+    readonly fileId: string;
+    /** Of the content the person was shown; anything the agent wrote since is not theirs to send yet. */
+    readonly contentSha256: string | undefined;
+  },
 ): Effect.Effect<MarkdownAsDoc | null> =>
   Effect.gen(function* () {
     const file = yield* store
@@ -37,6 +45,9 @@ export const readMarkdownAsDoc = (
       return read.error === "invalid_state"
         ? { ok: false, reason: "too-large", message: studioPublishNotices.markdownTooLong }
         : { ok: false, reason: "not-publishable", message: read.message };
+    }
+    if (contentSha256 !== undefined && sha256Hex(read.data.bytes) !== contentSha256) {
+      return { ok: false, reason: "changed", message: studioPublishNotices.changed };
     }
     const doc = markdownToDoc(new TextDecoder().decode(read.data.bytes));
     if (doc === null || doc.update.byteLength > docMaxEncodedBytes) {

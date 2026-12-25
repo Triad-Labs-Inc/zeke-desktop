@@ -215,6 +215,8 @@ export function useStudioPublish(options: {
   readonly title: string;
   readonly spaceId: string | null;
   readonly expectedScope: StudioScope | null;
+  /** Of the content now shown, where publishing sends no other. */
+  readonly contentSha256?: string | undefined;
   readonly onPublished?: (copy: StudioPublishedCopy) => void;
   readonly newRequestId?: () => string;
 }): StudioPublishController {
@@ -226,6 +228,8 @@ export function useStudioPublish(options: {
   useEffect(() => {
     latest.current = { state, options };
   });
+  // What the person has seen: as the dialog opened, and again once told that it changed.
+  const seen = useRef({ title: options.title, contentSha256: options.contentSha256 });
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -251,6 +255,9 @@ export function useStudioPublish(options: {
       spaceId: now.spaceId,
       title: now.title,
       ...(current.expectedScope === null ? {} : { expectedScope: current.expectedScope }),
+      ...(seen.current.contentSha256 === undefined
+        ? {}
+        : { contentSha256: seen.current.contentSha256 }),
     };
     current.api.publishStudioDocument(request).then(
       (answer) => {
@@ -299,7 +306,17 @@ export function useStudioPublish(options: {
     ),
     publish,
     cancel,
-    back: useCallback(() => dispatch({ type: "back" }), []),
+    back: useCallback(() => {
+      const { state: now, options: current } = latest.current;
+      dispatch({ type: "back" });
+      if (now.current.step === "failed" && now.current.reason === "changed") {
+        // A name the person never touched follows the file's title.
+        if (now.title === seen.current.title) {
+          dispatch({ type: "edit-title", title: current.title, requestId: newRequestId() });
+        }
+        seen.current = { title: current.title, contentSha256: current.contentSha256 };
+      }
+    }, [newRequestId]),
   };
 }
 

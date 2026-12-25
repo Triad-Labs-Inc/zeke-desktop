@@ -70,6 +70,7 @@ const open = async (first: string, isLatest = true) => {
             mimeType: file.mimeType,
             sizeBytes: bytes.byteLength,
             bytes,
+            contentSha256: `sha-${version}`,
           },
         };
       },
@@ -77,7 +78,10 @@ const open = async (first: string, isLatest = true) => {
     studioPublishHandlers: {
       publishStudioDocument: (request) => {
         published.push(request);
-        return new Promise(() => {});
+        // As Main: any content but the latest is refused, and the rest never answers here.
+        return request.contentSha256 === `sha-${version}`
+          ? new Promise(() => {})
+          : Promise.resolve({ status: "failed", reason: "changed", message: "It changed." });
       },
     },
   });
@@ -130,7 +134,13 @@ describe("A Markdown file in Studio", () => {
     expect(dialog.textContent).not.toContain("become plain text");
     await user.click(within(dialog).getByRole("button", { name: "Publish to Operations" }));
     expect(published).toMatchObject([
-      { fileId: "file-plan", spaceId: "s-ops", title: "Content plan", expectedScope: scope },
+      {
+        fileId: "file-plan",
+        spaceId: "s-ops",
+        title: "Content plan",
+        expectedScope: scope,
+        contentSha256: "sha-1",
+      },
     ]);
   });
 
@@ -138,17 +148,30 @@ describe("A Markdown file in Studio", () => {
     const { pane, change, user } = await open(report);
     await user.click(within(pane).getByRole("button", { name: "Publish to a Space" }));
     const dialog = await screen.findByRole("dialog");
-    await user.type(within(dialog).getByRole("textbox", { name: "Name in the Space" }), " v2");
+    await user.click(within(dialog).getByRole("button", { name: "Publish to Operations" }));
     await change(report.replace("Week 1", "Week 2"));
     await waitFor(() => expect(pane.querySelector("h2")?.textContent).toBe("Week 2"));
-    expect(within(dialog).getByRole("textbox", { name: "Name in the Space" })).toHaveProperty(
-      "value",
-      "Content plan v2",
-    );
-    await user.click(within(dialog).getByRole("button", { name: "Publish to Operations" }));
-    await change(report.replace("Week 1", "Week 3"));
-    await waitFor(() => expect(pane.querySelector("h2")?.textContent).toBe("Week 3"));
     expect(screen.getByRole("dialog").textContent).toContain("Publishing to Operations");
+  });
+
+  it("has the person look again when the file changed after the dialog opened", async () => {
+    const { pane, change, published, user } = await open(report);
+    await user.click(within(pane).getByRole("button", { name: "Publish to a Space" }));
+    await screen.findByRole("dialog");
+    await change(`# New plan\n\n![Chart](./chart.png)`);
+    await waitFor(() => expect(pane.textContent).toContain("New plan"));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Publish to Operations" }));
+    // It says so, and offers no way to send it unseen.
+    expect((await screen.findByRole("alert")).textContent).toBe("It changed.");
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByRole("dialog").textContent).toContain("Pictures aren't copied");
+    await user.click(screen.getByRole("button", { name: "Publish to Operations" }));
+    expect(published).toMatchObject([
+      { title: "Content plan", contentSha256: "sha-1" },
+      { title: "New plan", contentSha256: "sha-2" },
+    ]);
   });
 
   it("names a file without a title after itself, and offers no Publish for an older version", async () => {

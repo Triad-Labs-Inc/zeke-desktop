@@ -26,14 +26,20 @@ import { Studio } from "../src/main/studio/Studio.ts";
 import {
   makeStudioPublisher,
   makeStudioSourceDeps,
+  StudioPublish,
   type StudioPublisherDeps,
 } from "../src/main/studio/studioPublish.ts";
+import { makeStudioPublishIpcHandlers } from "../src/main/studio/studioPublishIpcHandlers.ts";
 import {
   initialStudioPublishState,
   type StudioPublishState,
   studioPublishReducer,
 } from "../src/renderer/lib/studioPublish.ts";
-import type { StudioPublishAnswer, StudioPublishRequest } from "../src/studioPublishIpc.ts";
+import {
+  type StudioPublishAnswer,
+  StudioPublishIpcChannel,
+  type StudioPublishRequest,
+} from "../src/studioPublishIpc.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA, wsAId } from "./studioServiceTestHelpers.ts";
 
@@ -1165,6 +1171,36 @@ describe("Publishing a Markdown file to a Space", () => {
         if (!after.ok) return;
         assert.strictEqual(new TextDecoder().decode(after.data.bytes), report);
         assert.strictEqual((yield* deps.listCopies(fileId, scopeA)).length, 1);
+      }).pipe(Effect.scoped, Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("sends only the content the person was shown", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const server = makeServer(publishedAnswer);
+        const deps = yield* makePublisherDeps(server, { published: 0, spacesChanged: 0 });
+        const fileId = yield* addMarkdown("content-plan.md", report);
+        const publisher = makeStudioPublisher(deps, yield* Effect.scope);
+        // As the window calls it: a hash lost on the way in would turn the check off.
+        const handlers = yield* makeStudioPublishIpcHandlers.pipe(
+          Effect.provideService(StudioPublish, { ...publisher, listCopies: deps.listCopies }),
+        );
+        const publish = handlers[StudioPublishIpcChannel.publishStudioDocument];
+        const shown = yield* studio.readLibraryFilePreview({ fileId, expectedScope: scopeA });
+        const contentSha256 =
+          (shown.ok && "contentSha256" in shown.data ? shown.data.contentSha256 : undefined) ??
+          (yield* Effect.die(new Error("The preview has no hash.")));
+
+        const other = yield* publish(
+          request(fileId, { contentSha256: "0".repeat(64), requestId: crypto.randomUUID() }),
+        );
+        assert.deepInclude(other, { status: "failed", reason: "changed" });
+        assert.strictEqual(server.sent.length, 0);
+        const same = yield* publish(request(fileId, { contentSha256 }));
+        assert.strictEqual(same.status, "published");
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),
   );

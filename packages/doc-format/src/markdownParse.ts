@@ -820,8 +820,10 @@ const stripHardBreakSuffix = (line: string): string => {
   return line;
 };
 
+// The space before a title belongs to the title: two runs of spaces side by
+// side would try every split of a long one.
 const referenceLine =
-  /^ {0,3}\[([^\]\\^][^\]\\]{0,300})\]:[ \t]*<?([^\s<>]+)>?[ \t]*(?:"[^"]*"|'[^']*'|\([^()]*\))?[ \t]*$/;
+  /^ {0,3}\[([^\]\\^][^\]\\]{0,300})\]:[ \t]*<?([^\s<>]+)>?(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$/;
 
 /** Whether `target` can be where a link goes, not words that happen to stand in its place. */
 const looksLikeTarget = (target: string): boolean =>
