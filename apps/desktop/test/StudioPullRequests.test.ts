@@ -865,8 +865,8 @@ exec '${gitBinary!}' "$@"
       // GitHub may still name the base's older commit, and the thread knows nothing of all this.
       publish(updated, start);
 
-      // With a second remote, which one is GitHub is told by its address alone. When none has it,
-      // the copy's content in the base is not taken on trust.
+      // GitHub says where its base is, whether or not a remote's address names that repository.
+      assert.isTrue((yield* merge(updated)).merged);
       const github = path.join(path.dirname(repo), "example", "repo.git");
       mkdirSync(path.dirname(github));
       symlinkSync(path.join(path.dirname(repo), "origin.git"), github);
@@ -883,11 +883,6 @@ exec '${gitBinary!}' "$@"
       git(repo, "update-ref", "-d", "refs/remotes/origin/main");
       assert.isTrue((yield* merge(updated)).merged);
       git(repo, "config", "remote.origin.fetch", everyBranch);
-      git(repo, "remote", "set-url", "origin", path.join(path.dirname(repo), "origin.git"));
-      const unsure = failureOf(yield* Effect.exit(merge(updated)));
-      assert.include(unsure?.message ?? "", "hold sample.txt, a private file");
-
-      git(repo, "remote", "set-url", "origin", github);
       // A copy beside it is found all the same.
       const leaked = commitAsTeammate({ "config.txt": secret }, "Oops");
       git(teammate, "push", "--quiet", "origin", "feat/pr");
@@ -895,6 +890,33 @@ exec '${gitBinary!}' "$@"
       const refused = failureOf(yield* Effect.exit(merge(leaked)));
       assert.include(refused?.message ?? "", "hold config.txt, a private file");
       assert.strictEqual(failureOf(yield* Effect.exit(open))?.code, "pr_failed");
+    }),
+  );
+
+  it.effect("takes no other remote's branches for the PR's base", () =>
+    Effect.gen(function* () {
+      const { repo, start, commit, fake, publish, merge, open } = makePr();
+      // The copy, edited, so only its name tells; an agent put it on another remote's `main`.
+      const leaked = commit({ ".env": `${secret}MORE=1\n` }, "Oops");
+      git(repo, "push", "--quiet", "upstream", "HEAD:main", "HEAD:feat/other");
+      git(repo, "push", "--quiet", "--set-upstream", "origin", "feat/pr");
+      publish(leaked);
+      const everyBranch = git(repo, "config", "remote.upstream.fetch");
+      for (const fetches of [everyBranch, "+refs/heads/feat/pr:refs/remotes/upstream/feat/pr"]) {
+        git(repo, "config", "remote.upstream.fetch", fetches);
+        if (fetches !== everyBranch) git(repo, "update-ref", "-d", "refs/remotes/upstream/main");
+        const refused = failureOf(yield* Effect.exit(merge(leaked)));
+        assert.include(refused?.message ?? "", "hold .env, a private file");
+        assert.include(failureOf(yield* Effect.exit(open))?.message ?? "", "hold .env");
+      }
+      assert.isNull(fake.read("merge-args"));
+
+      // Without GitHub's word on its base, nothing is merged on a guess.
+      fake.failApi();
+      const unsure = failureOf(yield* Effect.exit(merge(leaked)));
+      assert.include(unsure?.message ?? "", "couldn't check");
+      assert.include(unsure?.message ?? "", "it wasn't merged");
+      assert.strictEqual(git(repo, "rev-parse", "HEAD~1"), start);
     }),
   );
 
