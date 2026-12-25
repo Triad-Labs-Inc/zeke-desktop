@@ -544,6 +544,8 @@ export const studioThreadMessageStateReasons = [
   "reader_stopped",
   /** `cancelled`: the thread it was for came to have more access than its sender had. */
   "more_access",
+  /** `cancelled`: the thread it was for was settled while the person was asked whether to go on. */
+  "thread_settled",
   /** The thread it was for was deleted; `delivered` when it had read it before that. */
   "thread_deleted",
 ] as const;

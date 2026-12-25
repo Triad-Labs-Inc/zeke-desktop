@@ -132,10 +132,29 @@ describe("what a parent agent is told of the threads under it", () => {
   });
 
   it("names the ones stopped along with it, a few of many", () => {
-    const stoppedWith = Array.from({ length: 12 }, (_, index) => `T${index}`);
+    const stoppedWith = Array.from({ length: 12 }, (_, index) => ({
+      title: `T${index}`,
+      by: "person" as const,
+    }));
     const note = formatSubThreads({ standing: [], stoppedWith });
     expect(note).toContain('"T9" and 2 more');
     expect(note).toContain("they send no report");
+  });
+
+  it("says who stopped the ones that went with it", () => {
+    const note = formatSubThreads({
+      standing: [],
+      stoppedWith: [
+        { title: "Header", by: "thread" },
+        { title: "Footer", by: "person" },
+      ],
+    });
+    expect(note).toContain(
+      'The person stopped these along with this thread, so they send no report: "Footer".',
+    );
+    expect(note).toContain(
+      'The thread above stopped these along with this thread, so they send no report: "Header".',
+    );
   });
 
   it("comes before the person's own words when no message came with them", () => {

@@ -76,14 +76,34 @@ describe("a thread's mailbox, for its row", () => {
         yield* ask(store, "a", null);
         yield* ask(store, "b", "main");
         assert.deepStrictEqual(Object.fromEntries(yield* store.listThreadMail(scopeA)), {
-          a: { questionsForPerson: 2, hasPending: false, awaitsThread: false },
-          b: { questionsForPerson: 0, hasPending: false, awaitsThread: true },
-          main: { questionsForPerson: 0, hasPending: true, awaitsThread: false },
+          a: {
+            questionsForPerson: 2,
+            hasPending: false,
+            awaitsThread: false,
+            hasPausedMessage: false,
+          },
+          b: {
+            questionsForPerson: 0,
+            hasPending: false,
+            awaitsThread: true,
+            hasPausedMessage: false,
+          },
+          main: {
+            questionsForPerson: 0,
+            hasPending: true,
+            awaitsThread: false,
+            hasPausedMessage: false,
+          },
         });
 
         yield* store.answerQuestionAsPerson(scopeA, { questionId: first.id, body: "This one" });
         // The answer now waits for the thread that asked.
-        const mail = { questionsForPerson: 1, hasPending: true, awaitsThread: false };
+        const mail = {
+          questionsForPerson: 1,
+          hasPending: true,
+          awaitsThread: false,
+          hasPausedMessage: false,
+        };
         assert.deepStrictEqual(yield* store.getThreadMail(scopeA, "a"), mail);
         assert.deepStrictEqual((yield* store.listThreadMail(scopeA)).get("a"), mail);
         assert.isUndefined(yield* store.getThreadMail(scopeA, "missing"));

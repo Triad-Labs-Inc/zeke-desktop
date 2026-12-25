@@ -34,7 +34,6 @@ import {
   answersFromPerson,
   hadAgent,
   hasAnswerSince,
-  isStopped,
   lastWordStop,
   maxFailedWakes,
   mayWake,
@@ -300,17 +299,22 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       return projection.emitScopePatches(scope, [{ kind: "thread_mail_held", chatId, count }]);
     });
 
-  const hasPersonSpokenInTree = (
+  /** Whether a thread in this one's tree may start on `provider` without the person (`mayWake`). */
+  const mayStartOn = (
     scope: StudioScope,
     chatId: string,
+    provider: StudioProvider,
   ): Effect.Effect<boolean, StudioStoreError> =>
-    store
-      .listChatTree(scope, chatId)
-      .pipe(
-        Effect.map((tree) =>
-          tree.some((chat) => spokenIn.has(`${scopeKeyOf(scope)}:${chat.chatId}`)),
-        ),
-      );
+    // Only one harness needs to know, and every wake asks.
+    mayWake(provider, false)
+      ? Effect.succeed(true)
+      : store
+          .listChatTree(scope, chatId)
+          .pipe(
+            Effect.map((tree) =>
+              tree.some((chat) => spokenIn.has(`${scopeKeyOf(scope)}:${chat.chatId}`)),
+            ),
+          );
 
   /**
    * Records why the thread cannot be woken as an interrupted run, which waits for the person.
@@ -349,8 +353,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       const madeWith = yield* store.getMadeWithTarget(scope, chatId);
       const targets = { lastTarget, madeWith };
       const usual = wakeTargetOf(targets, runs);
-      const mayStart =
-        usual !== null && mayWake(usual.provider, yield* hasPersonSpokenInTree(scope, chatId));
+      const mayStart = usual !== null && (yield* mayStartOn(scope, chatId, usual.provider));
       return { ...readWakeHistory(runs), targets, usual, mayStart };
     });
 
@@ -372,7 +375,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       if (questionsForPerson.length > 0) yield* deps.questions.changed(scope);
       if (refused.length > 0) {
         if (runId !== undefined) yield* noteStopped(scope, chatId, runId, refused);
-        yield* deps.talks.changed(scope, refused);
+        yield* tellSenders(scope, refused);
         yield* projection.emitChangedThreadMail(scope);
       }
       return new Set(refused.map(({ id }) => id));
@@ -408,12 +411,12 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         pending = pending.filter(({ id }) => !taken.has(id));
         const lastRun = runs.at(-1);
         if (lastRun !== undefined) yield* noteStopped(scope, chatId, lastRun.runId, ended);
-        yield* deps.talks.changed(scope, [...paused, ...ended]);
+        yield* tellSenders(scope, [...paused, ...ended]);
         yield* projection.emitChangedThreadMail(scope);
         if (pending.length === 0) {
           forget(chat);
           yield* setHeld(scope, chatId, 0);
-          yield* lostMail(scope, chatId);
+          yield* reportIfDone(scope, chatId);
           return;
         }
       }
@@ -442,7 +445,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       pending = pending.filter(({ id }) => !refused.has(id));
       if (pending.length === 0) {
         forget(chat);
-        yield* lostMail(scope, chatId);
+        yield* reportIfDone(scope, chatId);
         return;
       }
       if (failedWakes >= maxFailedWakes && !chat.isAsked) {
@@ -584,7 +587,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     scope: StudioScope,
     released: ReadonlyArray<StudioThreadMessage>,
   ): Effect.Effect<void> =>
-    deps.talks.changed(scope, released).pipe(
+    tellSenders(scope, released).pipe(
       Effect.andThen(projection.emitChangedThreadMail(scope)),
       Effect.andThen(
         Effect.forEach(
@@ -593,7 +596,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
               state === "cancelled" && toChatId !== null ? [toChatId] : [],
             ),
           ),
-          (chatId) => recountHeld(scope, chatId).pipe(Effect.andThen(lostMail(scope, chatId))),
+          (chatId) => recountHeld(scope, chatId).pipe(Effect.andThen(reportIfDone(scope, chatId))),
           { discard: true },
         ),
       ),
@@ -650,13 +653,37 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     });
 
   /**
-   * What waited for a thread was cancelled, refused or paused. With nothing left to
-   * read, its work may be over only now, and the thread above has to hear of it.
+   * What waited for a thread was cancelled, refused or paused, or what it sent waits
+   * for the person no longer. Its work may be over only now, and the thread above
+   * has to hear of it.
    */
-  const lostMail = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
+  const reportIfDone = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
     logged("save reports", store.saveDueReports(scope, chatId)).pipe(
-      Effect.flatMap((reports = []) => saved(scope, reports)),
+      Effect.flatMap((reports = []) =>
+        reports.length === 0 ? Effect.void : saved(scope, reports),
+      ),
     );
+
+  /** Says what became of messages where they were sent, for whom that may be the end of the work. */
+  const tellSenders = (
+    scope: StudioScope,
+    messages: ReadonlyArray<StudioThreadMessage>,
+  ): Effect.Effect<void> =>
+    deps.talks
+      .changed(scope, messages)
+      .pipe(
+        Effect.andThen(
+          Effect.forEach(
+            new Set(
+              messages.flatMap(({ kind, stateReason, fromChatId }) =>
+                kind === "message" && stateReason !== "paused" ? (fromChatId ?? []) : [],
+              ),
+            ),
+            (chatId) => reportIfDone(scope, chatId),
+            { discard: true },
+          ),
+        ),
+      );
 
   /** Shows under a run the person stopped how many messages went undelivered with it. */
   const noteStopped = (
@@ -684,18 +711,21 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         ).pipe(Effect.asVoid);
   };
 
-  /** What waits for a stopped thread goes; the store sees to the questions it asked. */
+  /**
+   * What waits for a stopped thread goes; the store sees to the questions it asked. Only as it
+   * is stopped, never once its run has ended: what came in between is new work for it.
+   */
   const cancelFor = (scope: StudioScope, chatId: string, runId: string): Effect.Effect<void> =>
     logged(
       "cancel messages",
       Effect.gen(function* () {
         const cancelled = yield* store.cancelPendingThreadMessages(scope, { toChatIds: [chatId] });
         yield* noteStopped(scope, chatId, runId, cancelled);
-        yield* deps.talks.changed(scope, cancelled);
+        yield* tellSenders(scope, cancelled);
         // Another thread's question outlives the thread it was for.
         yield* deps.questions.changed(scope);
         yield* setHeld(scope, chatId, 0);
-        yield* lostMail(scope, chatId);
+        yield* reportIfDone(scope, chatId);
       }),
     ).pipe(Effect.asVoid);
 
@@ -715,7 +745,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           if (runId !== undefined) yield* noteStopped(scope, chatId, runId, messages);
           yield* setHeld(scope, chatId, 0);
         }
-        yield* deps.talks.changed(scope, stopped.messages);
+        yield* tellSenders(scope, stopped.messages);
         yield* deps.questions.changed(scope);
         yield* saved(scope, stopped.reports);
       }),
@@ -728,10 +758,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     Effect.gen(function* () {
       if (!deps.isScopeOpen(scopeKeyOf(scope))) return;
       yield* projection.emitChangedThreadMail(scope);
-      const heldUnread = claims.delete(run.runId);
+      claims.delete(run.runId);
       const isWake = run.origin === "delegation";
       if (returned.length > 0) {
-        yield* deps.talks.changed(scope, returned);
+        yield* tellSenders(scope, returned);
         yield* emitTaken(scope, run.chatId, run.runId, []);
         waitFor(scope, run.chatId);
       }
@@ -740,9 +770,6 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       }
       yield* deps.questions.changed(scope);
       yield* noteStopped(scope, run.chatId, run.runId, returned);
-      if (isStopped(run) && (heldUnread || (isWake && !hadAgent(run)))) {
-        yield* cancelFor(scope, run.chatId, run.runId);
-      }
       if (reports.length > 0) yield* saved(scope, reports);
       const chat = waiting.get(`${scopeKeyOf(scope)}:${run.chatId}`);
       if (chat !== undefined) {
@@ -793,19 +820,24 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       "read the threads under one",
       Effect.gen(function* () {
         const children = yield* store.listChatChildren(scope, chatId);
-        const stoppedWith = yield* store.listStoppedWith(scope, runId);
+        const heldBack = yield* store.listHeldBackThreads(scope, runId);
+        const stoppedWith = heldBack.filter(({ isNews }) => isNews);
         // The person's own message needs no news of threads that go on as they did.
         if (stoppedWith.length === 0 && (children.length === 0 || !hasMail)) return null;
         const situations = yield* store.describeThreads(
           scope,
           children.map((child) => child.chatId),
         );
+        // Nothing comes from these, though one may look at work until it has ended.
+        const isSilent = new Set(heldBack.map((stopped) => stopped.chatId));
         return formatSubThreads({
           standing: children.flatMap((child) => {
             const status = situations.get(child.chatId)?.status;
-            return status === undefined ? [] : [{ title: child.title, status }];
+            return status === undefined || isSilent.has(child.chatId)
+              ? []
+              : [{ title: child.title, status }];
           }),
-          stoppedWith: stoppedWith.map(({ fromLabel }) => fromLabel),
+          stoppedWith,
         });
       }),
     ).pipe(Effect.map((note) => note ?? null));
@@ -867,12 +899,23 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         const items = yield* read(taken);
         const beforeItems = yield* read(before);
         const chat = yield* logged("read a thread", store.getChat(scope, chatId));
-        const stop = lastWordStop(runs, runId, hearingPerson);
-        const stoppedBy =
-          stop === null
-            ? null
-            : ((yield* logged("read who stopped a thread", store.whoStopped(scope, stop.runId))) ??
-              "person");
+        const stoppedRun = lastWordStop(runs, runId, hearingPerson);
+        const stop =
+          stoppedRun === null
+            ? undefined
+            : ((yield* logged(
+                "read who stopped a thread",
+                store.whoStopped(scope, stoppedRun.runId),
+              )) ?? { by: "person" as const, at: stoppedRun.finishedAt ?? "" });
+        const parentChatId = chat?.parentChatId ?? null;
+        /** What the thread above asked for since the Stop, also of runs before this one. */
+        const workSince =
+          stop === undefined || parentChatId === null
+            ? []
+            : [...delivered, ...taken].filter(
+                ({ kind, fromChatId, createdAt }) =>
+                  kind === "message" && fromChatId === parentChatId && createdAt >= stop.at,
+              );
         return {
           kind: "mail" as const,
           promptWith: (request: string) =>
@@ -882,9 +925,9 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
               leftWaiting: left.length,
               closedQuestions,
               subThreads,
-              parentChatId: chat?.parentChatId ?? null,
+              parentChatId,
               request: request.trim() === "" ? null : request,
-              stoppedBy,
+              stop: stop === undefined ? null : { ...stop, workSince },
             }),
         };
       }).pipe(
@@ -984,8 +1027,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       input: DecideTalkInput,
     ): Effect.Effect<boolean, StudioStoreError> =>
       Effect.gen(function* () {
-        const { kind, chatIds: asking } = input;
-        const [top] = asking;
+        const { kind, chatIds } = input;
+        const [top] = chatIds;
+        // A tree also asks where a message to it is from, and that thread is not let go on.
+        const asking = kind === "tree" ? chatIds.slice(0, 1) : chatIds;
         const inTree =
           kind === "tree" && top !== undefined ? yield* store.listChatTree(scope, top) : [];
         const mayGoOn = new Set([...asking, ...inTree.map(({ chatId }) => chatId)]);
@@ -1011,15 +1056,21 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         return true;
       }),
 
+    /**
+     * A thread was settled. It reads nothing, so nobody needs to say whether a message to it may
+     * go on, and its end may have saved reports.
+     */
+    threadSettled: (scope: StudioScope): Effect.Effect<void> =>
+      releasePaused(scope).pipe(Effect.andThen(lookForAll(scope))),
+
     /** A thread is gone: what it had sent waits for nobody's word, and what it was sent is lost. */
     threadDeleted: (
       scope: StudioScope,
       sentToIt: ReadonlyArray<StudioThreadMessage>,
     ): Effect.Effect<void> =>
-      releasePaused(scope).pipe(Effect.andThen(deps.talks.changed(scope, sentToIt))),
-    /** Whether a thread in this one's tree may start on `provider` without the person (`mayWake`). */
-    mayStart: (scope: StudioScope, chatId: string, provider: StudioProvider) =>
-      hasPersonSpokenInTree(scope, chatId).pipe(Effect.map((spoke) => mayWake(provider, spoke))),
+      releasePaused(scope).pipe(Effect.andThen(tellSenders(scope, sentToIt))),
+
+    mayStart: mayStartOn,
 
     threadsStopped,
 
@@ -1032,7 +1083,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       // The app may have gone away between the person's word and what it lets go on.
       releasePaused(scope).pipe(Effect.andThen(lookEverywhere(scope))),
 
-    /** After a change that may have saved reports without saying whose: a thread settled or deleted. */
+    /** After a change that may have saved reports without saying whose: a thread was deleted. */
     lookForAll,
 
     /** Looks again at a thread that could not be woken for a while: it was settled, or being deleted. */

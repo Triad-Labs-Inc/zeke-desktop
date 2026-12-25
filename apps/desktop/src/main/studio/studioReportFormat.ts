@@ -1,5 +1,6 @@
 import type { StudioThreadMessage, StudioThreadStatus } from "@zeke/shared";
 import { readStudioReport, type StudioReportOutcome } from "@zeke/shared/studioThreadProgress";
+import type { HeldBackThread } from "./store/StudioStore.ts";
 import { sanitizeInlineLabel } from "./studioHandoffFormat.ts";
 
 /**
@@ -42,22 +43,33 @@ export const reportAttributes = (
   };
 };
 
-/** How to read on where a report ends; nothing when all of the answer is in it. */
-export const reportReadOn = (message: StudioThreadMessage): ReadonlyArray<string> => {
+/** A report's words, with where the rest of the answer is when not all of it is there. */
+export const withReadOn = (message: StudioThreadMessage, body: string): ReadonlyArray<string> => {
   const { more } = readStudioReport(message);
-  if (more === null || message.fromChatId === null) return [];
-  const call = JSON.stringify({ thread: message.fromChatId, ...more });
-  return [`[Its answer goes on. Read the rest with zeke_read_thread ${call}.]`];
+  if (more === null) return [body];
+  const { from, offset, isEnd } = more;
+  const call =
+    message.fromChatId === null
+      ? null
+      : `zeke_read_thread ${JSON.stringify({ thread: message.fromChatId, from, offset })}`;
+  if (isEnd === true) {
+    const how = call === null ? "" : ` Read it from the beginning with ${call}.`;
+    return [`[This is the end of what it wrote; the beginning is left out.${how}]`, body];
+  }
+  return call === null ? [body] : [body, `[Its answer goes on. Read the rest with ${call}.]`];
 };
+
+const unlessTheyAsk = "Do not start that work again unless they ask you to.";
+/** A stopped thread is told not to take its work up again, unless it can see that they said so since. */
+const howToGoOn =
+  "If they do, write to that thread and quote their words in `askedFor`, or it will not take the work up again.";
 
 const outcomeRules: Readonly<Record<StudioReportOutcome, string | null>> = {
   finished: null,
   failed: `"failed": its last turn broke off, so the work may be unfinished. Decide what to do: ${waysOn}. Do not pass over it.`,
-  stopped: '"stopped": the person stopped it. Do not start that work again unless they ask you to.',
-  settled:
-    '"settled": the person put it away before it was done. Do not start that work again unless they ask you to.',
-  deleted:
-    '"deleted": the person deleted it before it was done, so it can no longer be read. Do not start that work again unless they ask you to.',
+  stopped: `"stopped": the person stopped it. ${unlessTheyAsk} ${howToGoOn}`,
+  settled: `"settled": the person put it away before it was done. ${unlessTheyAsk}`,
+  deleted: `"deleted": the person deleted it before it was done, so it can no longer be read. ${unlessTheyAsk}`,
 };
 
 export const reportRules = (reports: ReadonlyArray<StudioThreadMessage>): ReadonlyArray<string> => {
@@ -99,14 +111,23 @@ const named = (items: ReadonlyArray<string>): string =>
     ? items.join(", ")
     : `${items.slice(0, maxNamed).join(", ")} and ${items.length - maxNamed} more`;
 
+const stoppedAlongWords: Readonly<
+  Record<HeldBackThread["by"], { readonly who: string; readonly rule: string }>
+> = {
+  person: { who: "The person", rule: `${unlessTheyAsk} ${howToGoOn}` },
+  thread: {
+    who: "The thread above",
+    rule: "Do not start that work again unless what that thread asks of you now needs it.",
+  },
+};
+
 /**
- * Which threads an agent still waits for, and which will never report because the
- * person stopped them along with it. `null` when there is nothing to say.
+ * Which threads an agent still waits for, and which will never report because they
+ * were stopped along with it. `null` when there is nothing to say.
  */
 export const formatSubThreads = (threads: {
   readonly standing: ReadonlyArray<SubThreadStanding>;
-  /** Titles. */
-  readonly stoppedWith: ReadonlyArray<string>;
+  readonly stoppedWith: ReadonlyArray<Pick<HeldBackThread, "title" | "by">>;
 }): string | null => {
   const open = threads.standing.flatMap(({ title, status }) => {
     const words = openWords[status];
@@ -115,13 +136,17 @@ export const formatSubThreads = (threads: {
   if (threads.standing.length + threads.stoppedWith.length === 0) return null;
   return [
     "<threads_under_this_one>",
-    ...(threads.stoppedWith.length === 0
-      ? []
-      : [
-          `The person stopped these along with this thread, so they send no report: ${named(
-            threads.stoppedWith.map((title) => `"${threadLabel(title)}"`),
-          )}. Do not start that work again unless they ask you to.`,
-        ]),
+    ...(["person", "thread"] as const).flatMap((by) => {
+      const titles = threads.stoppedWith
+        .filter((stopped) => stopped.by === by)
+        .map(({ title }) => `"${threadLabel(title)}"`);
+      const { who, rule } = stoppedAlongWords[by];
+      return titles.length === 0
+        ? []
+        : [
+            `${who} stopped these along with this thread, so they send no report: ${named(titles)}. ${rule}`,
+          ];
+    }),
     open.length === 0
       ? "You wait for no thread under this one."
       : `You still wait for ${open.length === 1 ? "1 thread" : `${open.length} threads`}: ${named(open)}. Each reports by itself, and its report starts your next turn. When you can do nothing useful without them, end your turn; do not check on them or wait.`,

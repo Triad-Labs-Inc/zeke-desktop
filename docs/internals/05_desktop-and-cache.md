@@ -201,7 +201,17 @@
 - **Stop closes a whole tree in one transaction before it ends any run**
   ([studioStopOps.ts](../../apps/desktop/src/main/studio/store/studioStopOps.ts)). From then on its
   runs can end only as stopped, start no thread and send nothing, so nothing slips past while they
-  end. A new kind of waiting must be closed there as well.
+  end. A new kind of waiting must be closed there as well. Only Stop itself cancels what waits for a
+  thread: what comes while its runs still end is new work, often from the agent that stopped it.
+- **Who stopped a thread, and when, decides what it may take up again**
+  ([studioMailFormat.ts](../../apps/desktop/src/main/studio/studioMailFormat.ts)): what an agent
+  stopped, that agent may ask for again; what the person stopped, only with words of theirs from after
+  the Stop. So a quote is saved with the time it was said, and a run being stopped has its
+  `finished_at` from the moment of the Stop.
+- **A message that waits for "Keep going?" keeps its sender open**, or that would report "finished"
+  with its last words undelivered. So whatever ends that wait must look for the sender's report
+  (`tellSenders` in [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), and the
+  sender must be among the threads that ask.
 - **A question with no receiving thread is for the person**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)),
   and no agent can answer it. An open question never waits on a thread that will not answer: it
@@ -290,10 +300,11 @@
   ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
   agent or version is listed only once its real CLI held against them. A sub-thread on another harness
-  than its parent's runs without that setup too (`withoutOwnSetup`), or its parent could do through it
-  what it must ask for itself. Both go without the person's own setup as well: a plugin or MCP server
-  acts by merely starting, before anything is asked. Only sign-ins, models and providers stay, so an
-  agent whose CLI has no switch for the rest is shown a config folder made for the run
+  than any thread above it runs without that setup too (`withoutOwnSetup`), or that one could do
+  through it what it must ask for itself. Each run asks anew, since the person can switch either.
+  Both go without the person's own setup as well: a plugin or MCP server acts by merely starting,
+  before anything is asked. Only sign-ins, models and providers stay, so an agent whose CLI has no
+  switch for the rest is shown a config folder made for the run
   ([opencodeOwnSetup.ts](../../apps/desktop/src/runner/adapters/opencodeOwnSetup.ts)). A new minor
   version can load things in a new way that no old switch stops, as OpenCode's did.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,

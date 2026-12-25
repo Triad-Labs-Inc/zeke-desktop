@@ -61,7 +61,7 @@ export const running = { activeRunStatus: "running", lastRunStatus: "running" } 
 export const completed = { lastRunStatus: "completed" } as const;
 export const asksPerson = {
   lastRunStatus: "completed",
-  mail: { questionsForPerson: 1, hasPending: false, awaitsThread: false },
+  mail: { questionsForPerson: 1, hasPending: false, awaitsThread: false, hasPausedMessage: false },
 } as const;
 
 export const fakeRun = (chatId: string, status: StudioRun["status"] = "running"): StudioRun => ({

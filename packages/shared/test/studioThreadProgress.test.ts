@@ -147,6 +147,20 @@ const cases: ReadonlyArray<Case> = [
     told: "settled",
   },
   {
+    name: "done, but for a message that waits for the person's word",
+    facts: { ...last("completed"), hasPausedMessage: true },
+    state: "waiting",
+    status: "waiting_for_person",
+    told: null,
+  },
+  {
+    name: "stopped or failed, whatever its message waits for",
+    facts: { ...last("failed"), hasPausedMessage: true },
+    state: "stopped",
+    status: "failed",
+    told: "failed",
+  },
+  {
     name: "settled, whatever it was at",
     facts: { ...last("interrupted"), isSettled: true, hasWorkWaiting: true },
     openInside: 1,
@@ -164,6 +178,7 @@ describe("how a thread is doing, and when its parent is told", () => {
       isAtWork: false,
       hasWorkWaiting: false,
       hasOpenQuestion: false,
+      hasPausedMessage: false,
       lastRunStatus: null,
       ...facts,
     };
@@ -224,17 +239,21 @@ describe("what a report says", () => {
     expect(studioFinalAnswerOf(`Looking.\n\n${answer}`, 8)).toEqual({
       text: answer.trim(),
       start: 10,
+      endsShort: false,
     });
     expect(studioFinalAnswerOf(`${answer}Done.`, answer.length)).toEqual({
       text: `${answer}Done.`,
       start: 0,
+      endsShort: true,
     });
-    expect(studioFinalAnswerOf("", 0)).toEqual({ text: "", start: 0 });
+    expect(studioFinalAnswerOf("", 0)).toEqual({ text: "", start: 0, endsShort: true });
   });
 
   it("reads back what was saved, and anything else as a plain report", () => {
     const saved = { outcome: "failed", branch: "feat/x", more: { from: 3, offset: 40 } };
     expect(readStudioReport({ payload: saved })).toEqual(saved);
+    const cut = { ...saved, more: { from: 3, offset: 0, isEnd: true } };
+    expect(readStudioReport({ payload: cut })).toEqual(cut);
     const plain = { outcome: "finished", branch: null, more: null };
     for (const payload of [null, "x", { outcome: "?" }, { more: { from: "3" }, branch: 4 }]) {
       expect(readStudioReport({ payload })).toEqual(plain);

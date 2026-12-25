@@ -96,9 +96,11 @@ export const makeStudioSendMessage = ({
               ? "That thread has more access than yours had when you sent this."
               : message.stateReason === "talk_stopped"
                 ? "The person stopped other threads from writing to that one."
-                : message.toChatId === null
-                  ? "That thread was deleted before it read this."
-                  : "The person stopped that thread before it read this.",
+                : message.stateReason === "thread_settled"
+                  ? "The person settled that thread before it read this."
+                  : message.toChatId === null
+                    ? "That thread was deleted before it read this."
+                    : "That thread was stopped before it read this.",
         };
       }
       if (message.stateReason === "paused") {

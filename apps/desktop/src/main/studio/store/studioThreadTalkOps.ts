@@ -77,7 +77,7 @@ export type SendThreadMessageResult =
 
 export interface DecideTalkInput {
   readonly kind: StudioPausedTalk["kind"];
-  /** Every thread the person was shown as asking (`StudioPausedTalk.threads`), in any order. */
+  /** Every thread the person was shown as asking (`StudioPausedTalk.threads`), a tree's own first. */
   readonly chatIds: ReadonlyArray<string>;
   readonly decision: StudioTalkDecision;
 }
@@ -100,6 +100,18 @@ interface Pair {
 export type ThreadTalkState = "open" | "paused" | "full" | "stopped";
 
 const isPausedSql = "state = 'pending' AND state_reason = 'paused'";
+/**
+ * Whether the thread that sent message `alias` waits for the person's word on it. Not once it
+ * reported since: that is not taken back, and no other would follow.
+ */
+export const holdsUpSenderSql = (alias: string): string => `(
+  ${alias}.state = 'pending' AND ${alias}.state_reason = 'paused'
+  AND NOT EXISTS (
+    SELECT 1 FROM thread_messages told
+     WHERE told.from_chat_id = ${alias}.from_chat_id AND told.kind = 'report'
+       AND told.rowid > ${alias}.rowid
+  )
+)`;
 const pairSql =
   "((from_chat_id = ?1 AND to_chat_id = ?2) OR (from_chat_id = ?2 AND to_chat_id = ?1))";
 const treeSql = "(SELECT ?1 UNION ALL SELECT chat_id FROM chats WHERE root_chat_id = ?1)";
@@ -535,7 +547,11 @@ export const makeThreadTalkOps = (args: {
       WHERE id IN (SELECT value FROM json_each(?)) RETURNING *`,
   );
   const listPausedStmt = db.prepare(
-    `SELECT id, from_chat_id, to_chat_id FROM thread_messages
+    `SELECT id, from_chat_id, to_chat_id,
+            EXISTS (
+              SELECT 1 FROM chats c WHERE c.chat_id = to_chat_id AND c.status = 'archived'
+            ) AS is_settled
+       FROM thread_messages
       WHERE ${isPausedSql} ORDER BY created_at ASC, rowid ASC`,
   );
   // `state` is set though it stays: what follows whose mail changed goes by that column.
@@ -544,8 +560,8 @@ export const makeThreadTalkOps = (args: {
       WHERE id IN (SELECT value FROM json_each(?1)) RETURNING *`,
   );
   const endStmt = db.prepare(
-    `UPDATE thread_messages SET state = 'cancelled', state_reason = 'talk_stopped'
-      WHERE id IN (SELECT value FROM json_each(?)) RETURNING *`,
+    `UPDATE thread_messages SET state = 'cancelled', state_reason = ?2
+      WHERE id IN (SELECT value FROM json_each(?1)) RETURNING *`,
   );
   const listUnreadStmt = db.prepare(
     `SELECT id, from_chat_id, to_chat_id FROM thread_messages
@@ -562,9 +578,13 @@ export const makeThreadTalkOps = (args: {
       WHERE to_chat_id = ? AND state = 'pending' AND state_reason IS NULL
         AND kind = 'message' AND from_chat_id IS NOT NULL`,
   );
+  // A settled thread reads nothing, whatever the person says.
   const countWaitingInTreeStmt = db.prepare(
     `SELECT count(*) AS count FROM thread_messages
-      WHERE to_chat_id IN ${treeSql} AND state = 'pending' AND from_label <> ''
+      WHERE to_chat_id IN (
+              SELECT chat_id FROM chats WHERE chat_id IN ${treeSql} AND status = 'active'
+            )
+        AND state = 'pending' AND from_label <> ''
         AND state_reason IS NOT 'reader_stopped'`,
   );
   const listCountedStmt = db.prepare(
@@ -576,7 +596,7 @@ export const makeThreadTalkOps = (args: {
   // Zeke writes the words of a run that goes on from another, and one stopped before its agent
   // had it was taken back.
   const listTypedStmt = db.prepare(
-    `SELECT m.content FROM messages m JOIN runs r ON r.run_id = m.run_id
+    `SELECT m.content, m.created_at FROM messages m JOIN runs r ON r.run_id = m.run_id
       WHERE m.chat_id = ? AND m.role = 'user' AND m.content <> ''
         AND r.origin = 'studio' AND r.recovery_of_run_id IS NULL
         AND NOT (r.started_at IS NULL AND r.error_code IS '${studioUserStopErrorCode}')
@@ -609,6 +629,8 @@ export const makeThreadTalkOps = (args: {
       ? []
       : [{ chatId, title: readTextColumn(dbPath, row.title, "corrupt_chat_title") }];
   };
+  const activeThreadOf = (chatId: string): ReadonlyArray<StudioTalkThread> =>
+    selectChatStmt.get(chatId)?.status === "active" ? threadOf(chatId) : [];
   /** Where a tree asks: at its top, or in each thread still open once that is settled. */
   const askingIn = (root: string): ReadonlyArray<StudioTalkThread> => {
     const active = listActiveInTreeStmt.all(root).map((row) => ({
@@ -634,18 +656,25 @@ export const makeThreadTalkOps = (args: {
       const pair = pairIn(row);
       return pair !== undefined && rules.isStoppedFor(pair);
     });
-    return stopped.length === 0 ? [] : endStmt.all(idsOf(stopped)).map(decode);
+    return stopped.length === 0 ? [] : endStmt.all(idsOf(stopped), "talk_stopped").map(decode);
   };
 
   /**
    * Lets go on what is paused and has no reason to be any more, its sender's
-   * deletion included, and ends what a Stop reached by a move. What stays
-   * paused is always in a talk that is shown (`listTalks`).
+   * deletion included, and ends what a Stop reached by a move, or what is for a
+   * settled thread, which reads nothing. What stays paused is always in a talk
+   * that is shown (`listTalks`).
    */
   const releaseInTx = (): ReadonlyArray<StudioThreadMessage> => {
     const paused = listPausedStmt.all();
     if (paused.length === 0) return [];
-    const ended = endStoppedInTx();
+    const forSettled = paused.filter((row) => row.is_settled === 1);
+    const ended = [
+      ...(forSettled.length === 0
+        ? []
+        : endStmt.all(idsOf(forSettled), "thread_settled").map(decode)),
+      ...endStoppedInTx(),
+    ];
     const endedIds = new Set<unknown>(ended.map(({ id }) => id));
     const free = paused.filter((row) => {
       if (endedIds.has(row.id)) return false;
@@ -729,7 +758,9 @@ export const makeThreadTalkOps = (args: {
       ({ kind: asked, threads }) =>
         asked === kind &&
         threads.length === new Set(chatIds).size &&
-        threads.every(({ chatId }) => chatIds.includes(chatId)),
+        threads.every(({ chatId }) => chatIds.includes(chatId)) &&
+        // Two trees that wrote to each other name the same threads.
+        (kind !== "tree" || threads[0]?.chatId === chatIds[0]),
     );
     const [from, to] = talk?.threads.map(({ chatId }) => chatId) ?? [];
     if (from === undefined) return undefined;
@@ -753,6 +784,15 @@ export const makeThreadTalkOps = (args: {
 
   const listTalks = (): ReadonlyArray<StudioPausedTalk> => {
     const paused = listPausedStmt.all().flatMap((row) => pairIn(row) ?? []);
+    /** The top asks for its whole tree, and beside it whoever waits to hear about a message to it. */
+    const askingFor = (root: string): ReadonlyArray<StudioTalkThread> => {
+      const asking = askingIn(root);
+      const senders = new Set(
+        paused.flatMap(({ from, to }) => (rules.rootOf(to) === root ? [from] : [])),
+      );
+      for (const { chatId } of asking) senders.delete(chatId);
+      return [...asking, ...[...senders].flatMap(activeThreadOf)];
+    };
     const counted = listCountedStmt.all().map((row) => ({
       chatId: readTextColumn(dbPath, row.chat_id, "corrupt_thread_message_chat"),
       root: readTextColumn(dbPath, row.root, "corrupt_root_chat_id"),
@@ -763,7 +803,7 @@ export const makeThreadTalkOps = (args: {
       .filter((root) => rules.isTreeFull(root) && !rules.isTreeStopped(root))
       .map((root): StudioPausedTalk => ({
         kind: "tree",
-        threads: askingIn(root),
+        threads: askingFor(root),
         waiting: Number(countWaitingInTreeStmt.get(root)?.count),
       }));
 
@@ -775,11 +815,18 @@ export const makeThreadTalkOps = (args: {
       for (const each of group) seen.add(each);
       if (!rules.isGroupFull(group) || group.every((each) => rules.isStopped(each, "group")))
         continue;
+      const waiting = paused.filter((pair) => group.includes(pair.to) && !rules.isOneTree(pair));
+      const senders = new Set(waiting.map(({ from }) => from));
+      const isOut = (each: string): boolean => rules.isStopped(each, "group");
       groups.push({
         kind: "group",
-        // One they said Stop to stays out of it, whatever they say to the others.
-        threads: group.filter((each) => !rules.isStopped(each, "group")).flatMap(threadOf),
-        waiting: paused.filter((pair) => group.includes(pair.to) && !rules.isOneTree(pair)).length,
+        // One they said Stop to stays out of it, whatever they say to the others, and asks
+        // only while it waits to hear about a message of its own.
+        threads: [
+          ...group.filter((each) => !isOut(each)),
+          ...group.filter((each) => isOut(each) && senders.has(each)),
+        ].flatMap(threadOf),
+        waiting: waiting.length,
       });
     }
 
@@ -895,7 +942,8 @@ export const makeThreadTalkOps = (args: {
             const full = which((pair) => !rules.isStoppedFor(pair) && rules.isFull(pair));
             return {
               paused: full.length === 0 ? [] : setReasonStmt.all(idsOf(full), "paused").map(decode),
-              ended: stopped.length === 0 ? [] : endStmt.all(idsOf(stopped)).map(decode),
+              ended:
+                stopped.length === 0 ? [] : endStmt.all(idsOf(stopped), "talk_stopped").map(decode),
               isHeld: rules.isTreeFull(rules.rootOf(chatId)) || rules.isStopped(chatId, "tree"),
             };
           }),
@@ -912,11 +960,14 @@ export const makeThreadTalkOps = (args: {
         runOp("release_paused_messages", () => inStudioTransaction(db, releaseInTx)),
 
       /** Everything the person typed in a thread, the newest first. */
-      listTypedMessages: (chatId: string): ReadonlyArray<string> =>
+      listTypedMessages: (
+        chatId: string,
+      ): ReadonlyArray<{ readonly text: string; readonly at: string }> =>
         runOp("list_typed_messages", () =>
-          listTypedStmt
-            .all(chatId)
-            .map((row) => readTextColumn(dbPath, row.content, "corrupt_message_content")),
+          listTypedStmt.all(chatId).map((row) => ({
+            text: readTextColumn(dbPath, row.content, "corrupt_message_content"),
+            at: readTextColumn(dbPath, row.created_at, "corrupt_message_created_at"),
+          })),
         ),
 
       /** The person went on in a thread without typing: Continue, or Retry. */

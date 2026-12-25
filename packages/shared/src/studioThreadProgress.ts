@@ -12,9 +12,10 @@ import { studioUserStopErrorCode } from "./studioState.ts";
  * parent, so that none of them can disagree. Pure and Effect-free.
  *
  * A run that ends is not always the end of the work. A thread that asked
- * something, was interrupted (by a restart, or by its account's usage limit), or
- * still has a message to read is open. One that finished its own part is done
- * only once nothing inside it, at any depth, is open.
+ * something, was interrupted (by a restart, or by its account's usage limit),
+ * still has a message to read, or sent one that waits for the person's word is
+ * open. One that finished its own part is done only once nothing inside it, at
+ * any depth, is open.
  */
 
 /** A queued wake the person's own message made needless: that run takes the messages. */
@@ -56,6 +57,8 @@ export interface StudioThreadFacts {
   /** A run waits for its turn, or a message to be read. */
   readonly hasWorkWaiting: boolean;
   readonly hasOpenQuestion: boolean;
+  /** A message it sent waits for the person to say whether to keep going. */
+  readonly hasPausedMessage: boolean;
   /** How its last run ended, looking past the traceless ones; `null` when it never had one. */
   readonly lastRunStatus: StudioRunStatus | null;
 }
@@ -82,8 +85,9 @@ export const studioThreadStateOf = (facts: StudioThreadFacts): StudioThreadState
     case null:
       return "none";
     case "completed":
+      return facts.hasPausedMessage ? "waiting" : "completed";
     case "interrupted":
-      return facts.lastRunStatus;
+      return "interrupted";
     default:
       return "stopped";
   }
@@ -206,8 +210,13 @@ export interface StudioReportPayload {
   readonly outcome: StudioReportOutcome;
   /** The thread's branch when it reported; its folder may have changed since. */
   readonly branch: string | null;
-  /** Where the part of its answer that did not fit goes on (`zeke_read_thread`); `null` when all did. */
-  readonly more: { readonly from: number; readonly offset: number } | null;
+  /** Where to read on (`zeke_read_thread`) when not all of its answer fit; `null` when it did. */
+  readonly more: {
+    readonly from: number;
+    readonly offset: number;
+    /** `body` is the end of what it wrote, and `offset` where that begins. */
+    readonly isEnd?: boolean;
+  } | null;
 }
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -216,11 +225,14 @@ const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
 export const readStudioReport = (message: { readonly payload: unknown }): StudioReportPayload => {
   const payload = isRecord(message.payload) ? message.payload : {};
   const more = isRecord(payload["more"]) ? payload["more"] : {};
-  const { from, offset } = more;
+  const { from, offset, isEnd } = more;
   return {
     outcome: studioReportOutcomes.find((each) => each === payload["outcome"]) ?? "finished",
     branch: typeof payload["branch"] === "string" ? payload["branch"] : null,
-    more: typeof from === "number" && typeof offset === "number" ? { from, offset } : null,
+    more:
+      typeof from === "number" && typeof offset === "number"
+        ? { from, offset, ...(isEnd === true ? { isEnd } : {}) }
+        : null,
   };
 };
 
@@ -232,15 +244,16 @@ const shortAnswerLength = 400;
 /**
  * The part of what an agent wrote in a run that is its answer: the text after its
  * last step or, when that is only a few words, all of it. `start` is where that
- * part begins in `content`.
+ * part begins in `content`. `endsShort` when it is all of it for those few words:
+ * they say how the work ended, so they must stay whatever else is cut.
  */
 export const studioFinalAnswerOf = (
   content: string,
   lastStepAt: number,
-): { readonly text: string; readonly start: number } => {
-  const last = content.slice(lastStepAt);
-  const start = last.trim().length >= shortAnswerLength ? lastStepAt : 0;
+): { readonly text: string; readonly start: number; readonly endsShort: boolean } => {
+  const endsShort = content.slice(lastStepAt).trim().length < shortAnswerLength;
+  const start = endsShort ? 0 : lastStepAt;
   const part = content.slice(start);
   const blank = part.length - part.trimStart().length;
-  return { text: part.trim(), start: start + blank };
+  return { text: part.trim(), start: start + blank, endsShort };
 };

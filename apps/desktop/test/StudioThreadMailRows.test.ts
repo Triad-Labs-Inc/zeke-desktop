@@ -161,9 +161,24 @@ const setUp = <E>(
     }).pipe(Effect.provide(harness.layer));
   });
 
-const asksPerson = { questionsForPerson: 1, hasPending: false, awaitsThread: false };
-const awaitsThread = { questionsForPerson: 0, hasPending: false, awaitsThread: true };
-const pending = { questionsForPerson: 0, hasPending: true, awaitsThread: false };
+const asksPerson = {
+  questionsForPerson: 1,
+  hasPending: false,
+  awaitsThread: false,
+  hasPausedMessage: false,
+};
+const awaitsThread = {
+  questionsForPerson: 0,
+  hasPending: false,
+  awaitsThread: true,
+  hasPausedMessage: false,
+};
+const pending = {
+  questionsForPerson: 0,
+  hasPending: true,
+  awaitsThread: false,
+  hasPausedMessage: false,
+};
 
 describe("the rows a change to the mailbox reaches", () => {
   it.live("saving, delivering and answering a question", () =>

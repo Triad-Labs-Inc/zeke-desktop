@@ -53,6 +53,8 @@ export const mayStudioThreadReach = (
 /** What the person said that a message was sent for. Main found it among their own words. */
 export interface StudioSentPayload {
   readonly askedFor: string;
+  /** When they said it: only words from after a Stop take that back. */
+  readonly saidAt?: string;
   /** The question it answered, which an agent wrote; missing for what they typed. */
   readonly question?: string;
 }
@@ -69,10 +71,15 @@ export const readStudioAskedFor = ({
   payload,
 }: Pick<StudioThreadMessage, "payload">): StudioSentPayload | null => {
   const askedFor = textIn(payload, "askedFor");
+  const saidAt = textIn(payload, "saidAt");
   const question = textIn(payload, "question");
   return askedFor === undefined
     ? null
-    : { askedFor, ...(question === undefined ? {} : { question }) };
+    : {
+        askedFor,
+        ...(saidAt === undefined ? {} : { saidAt }),
+        ...(question === undefined ? {} : { question }),
+      };
 };
 
 /** Threads that went on for long enough, and wait for the person to say whether to keep going. */
@@ -81,7 +88,8 @@ export interface StudioPausedTalk {
   readonly kind: "pair" | "tree" | "group";
   /**
    * The threads that ask: both, every one of the group, or the one at the top of
-   * the tree, and once that is settled the open ones in it.
+   * the tree, and once that is settled the open ones in it. After those of a tree
+   * come the threads whose messages to it wait, for they wait with them.
    */
   readonly threads: ReadonlyArray<StudioTalkThread>;
   /** How many messages are saved and not delivered. */

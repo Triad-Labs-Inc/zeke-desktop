@@ -241,7 +241,7 @@ export const zekeSendMessageTool = defineZekeTool({
     ),
     askedFor: Schema.optionalKey(
       words(
-        "The person's request, word for word: at least three words they wrote or answered in this thread or one above it. Needed outside your own tree, unless this answers a message from there. The person sees it.",
+        "The person's request, word for word: at least three words they wrote or answered in this thread or one above it. Needed outside your own tree, unless this answers a message from there, and to have a thread take up work the person stopped: then words from after they did. The person sees it.",
       ),
     ),
     questionId: Schema.optionalKey(

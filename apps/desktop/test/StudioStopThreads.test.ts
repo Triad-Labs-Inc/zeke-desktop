@@ -28,6 +28,8 @@ afterEach(cleanupTempDirs);
 const makeAgent = () => {
   const inputs: Array<AdapterRunInput> = [];
   const endings = new Map<string, (status: "completed" | "failed", words: string) => void>();
+  /** What a stopped run waits for before it ends. */
+  const control: { cancelling: Promise<void> | undefined } = { cancelling: undefined };
   const adapter: HarnessAdapter = {
     ...makeFakeAdapter({ provider: "claude-code", generateTitle: null }),
     startRun: async (input) => {
@@ -41,7 +43,13 @@ const makeAgent = () => {
           resolve();
         });
       });
-      return { cancel: async () => input.emitter.emitTerminal({ status: "cancelled" }), done };
+      return {
+        cancel: async () => {
+          await control.cancelling;
+          input.emitter.emitTerminal({ status: "cancelled" });
+        },
+        done,
+      };
     },
   };
   const inputOf = (chatId: string) => inputs.findLast((input) => input.chatId === chatId);
@@ -49,6 +57,7 @@ const makeAgent = () => {
     endings.get(inputOf(chatId)?.runId ?? "")?.(status, words);
   return {
     adapters: [adapter],
+    control,
     inputs,
     inputOf,
     promptOf: (chatId: string) => inputOf(chatId)?.prompt ?? "",
@@ -707,6 +716,250 @@ describe("after Stop", () => {
         assert.include(agent.promptOf(outer), "Inner is ready.");
         assert.include(agent.promptOf(outer), "Where were you?");
       }),
+    );
+  });
+});
+
+const stopFrom = (agent: Agent, chatId: string, thread: string) =>
+  callTool(agent, chatId, "zeke_stop_thread", { thread }).pipe(
+    Effect.map((answer) => assert.isTrue(answer.ok)),
+  );
+/** `main`'s agent sends `outer` new work while that ends, and hears when it is read. */
+const sendWork = (agent: Agent, main: string, outer: string) =>
+  callTool(agent, main, "zeke_send_message", { thread: outer, message: "Do this instead." }).pipe(
+    Effect.map((answer) => {
+      assert.include(JSON.stringify(answer), "reads this next");
+    }),
+  );
+const checkRead = (agent: Agent, outer: string, count: number) =>
+  Effect.gen(function* () {
+    yield* waitForRun(agent, outer, count);
+    assert.include(agent.promptOf(outer), "Do this instead.");
+    assert.include(agent.promptOf(outer), "The thread above stopped the work");
+    assert.strictEqual(yield* statusOf(outer), "working");
+  });
+
+describe("while stopped runs still end", () => {
+  it.live("a thread reads what its parent sends it then", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const main = yield* makeMain(agent);
+        const outer = yield* startIn(agent, main, "Outer");
+        const gate = Promise.withResolvers<void>();
+        agent.control.cancelling = gate.promise;
+        yield* stopFrom(agent, main, outer);
+        yield* sendWork(agent, main, outer);
+        gate.resolve();
+        yield* checkRead(agent, outer, 2);
+        agent.finish(main, "Waiting.");
+        agent.finish(outer, "Did that instead.");
+        yield* waitForRun(agent, main, 2);
+        assert.include(agent.promptOf(main), "Did that instead.");
+      }),
+    );
+  });
+
+  it.live("so does one whose folder was still being made", () => {
+    const agent = makeAgent();
+    const gate = Promise.withResolvers<void>();
+    let isHeld = false;
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const main = yield* makeMain(agent);
+        isHeld = true;
+        const outer = idOf(
+          yield* callTool(agent, main, "zeke_start_thread", { title: "Outer", brief: "Work." }),
+        );
+        yield* waitForEffect(() =>
+          store
+            .listRuns(scopeA, outer)
+            .pipe(Effect.map((runs) => runs.at(-1)?.status === "starting")),
+        );
+        yield* stopFrom(agent, main, outer);
+        yield* sendWork(agent, main, outer);
+        isHeld = false;
+        gate.resolve();
+        yield* checkRead(agent, outer, 1);
+      }),
+      {
+        wrapStore: (real) => ({
+          transitionRun: (scope, input) =>
+            real
+              .transitionRun(scope, input)
+              .pipe(
+                Effect.tap(() =>
+                  isHeld && input.to === "starting"
+                    ? Effect.promise(() => gate.promise)
+                    : Effect.void,
+                ),
+              ),
+        }),
+      },
+    );
+  });
+
+  it.live("its parent waits for no report from it", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const main = yield* makeMain(agent);
+        const outer = yield* startIn(agent, main, "Outer");
+        const beside = yield* startIn(agent, main, "Beside");
+        const gate = Promise.withResolvers<void>();
+        agent.control.cancelling = gate.promise;
+        yield* stopFrom(agent, main, outer);
+        agent.finish(main, "Waiting.");
+        agent.finish(beside, "Beside is ready.");
+        yield* waitForRun(agent, main, 2);
+        assert.strictEqual(yield* statusOf(outer), "working");
+        assert.include(agent.promptOf(main), "You wait for no thread under this one.");
+        gate.resolve();
+        yield* waitForStatus(outer, "stopped");
+      }),
+    );
+  });
+});
+
+describe("what the threads are told once they go on", () => {
+  it.live("a main thread waits for the one the person went on in, and not for the others", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const main = yield* makeMain(agent);
+        const outer = yield* startIn(agent, main, "Outer");
+        const beside = yield* startIn(agent, main, "Beside");
+        yield* stop(main);
+        for (const chatId of [main, outer, beside]) yield* waitForStatus(chatId, "stopped");
+        yield* say(agent, outer, "You go on, though.");
+        yield* say(agent, main, "Where are we?");
+        const prompt = agent.promptOf(main);
+        assert.include(prompt, 'so they send no report: "Beside".');
+        assert.include(prompt, 'You still wait for 1 thread: "Outer" (working).');
+      }),
+    );
+  });
+
+  it.live("one its parent stopped hears that the threads inside it were stopped too", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        assert.isTrue((yield* callTool(agent, main, "zeke_stop_thread", { thread: outer })).ok);
+        yield* waitForStatus(inner, "stopped");
+        yield* callTool(agent, main, "zeke_send_message", { thread: outer, message: "Go on." });
+        yield* waitForRun(agent, outer, 2);
+        assert.include(
+          agent.promptOf(outer),
+          'The thread above stopped these along with this thread, so they send no report: "Inner".',
+        );
+      }),
+    );
+  });
+
+  it.live("a stopped thread goes on only for what the person said after that", () => {
+    const agent = makeAgent();
+    const askedFor = "Please finish the footer soon";
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const main = yield* makeMain(agent);
+        agent.finish(main, "What shall I do?");
+        yield* waitForStatus(main, "done");
+        yield* say(agent, main, askedFor);
+        const outer = yield* startIn(agent, main, "Outer");
+        const inner = yield* startIn(agent, outer, "Inner");
+        const stopAll = Effect.gen(function* () {
+          yield* stop(main);
+          for (const chatId of [main, outer]) yield* waitForStatus(chatId, "stopped");
+        });
+        const send = callTool(agent, main, "zeke_send_message", {
+          thread: outer,
+          message: "Finish the footer.",
+          askedFor,
+        }).pipe(Effect.map((answer) => assert.isTrue(answer.ok)));
+
+        yield* stopAll;
+        yield* say(agent, main, "What happened there?");
+        assert.include(agent.promptOf(main), "quote their words in `askedFor`");
+        yield* send;
+        yield* waitForRun(agent, outer, 2);
+        assert.include(agent.promptOf(outer), "Do not take that work up again");
+
+        yield* stopAll;
+        yield* say(agent, main, `${askedFor}, after all.`);
+        yield* send;
+        yield* waitForRun(agent, outer, 3);
+        const prompt = agent.promptOf(outer);
+        assert.include(prompt, "after they stopped this thread's work");
+        assert.include(prompt, "Take that work up again as far as those words ask for it.");
+        assert.notInclude(prompt, "Do not take that work up again");
+
+        // Nor is it sent home when a thread inside it reports.
+        agent.finish(outer, "Waiting for Inner.");
+        yield* say(agent, inner, "Go on");
+        agent.finish(inner, "Inner is ready.");
+        yield* waitForRun(agent, outer, 4);
+        const later = agent.promptOf(outer).split("<thread_messages>").at(-1);
+        assert.include(later, "Inner is ready.");
+        assert.include(later, "Go on with your work in this thread");
+        assert.notInclude(later, "Do not take that work up again");
+      }),
+    );
+  });
+
+  it.live("a sender hears that a thread was stopped, and not by whom", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        const sent = yield* callTool(agent, inner, "zeke_send_message", {
+          thread: outer,
+          message: "Look at this.",
+        });
+        const { messageId } = Schema.decodeUnknownSync(Schema.Struct({ messageId: Schema.String }))(
+          sent.ok ? sent.data : undefined,
+        );
+        // Out of the tree, or it would be stopped along.
+        yield* (yield* StudioStore).reparentChat(scopeA, inner, main);
+        assert.isTrue((yield* callTool(agent, main, "zeke_stop_thread", { thread: outer })).ok);
+        const read = yield* callTool(agent, inner, "zeke_read_thread", {
+          thread: outer,
+          message: messageId,
+        });
+        assert.include(JSON.stringify(read), "That thread was stopped before it read this.");
+      }),
+    );
+  });
+
+  it.live("waking a thread reads no tree for a harness that may always start", () => {
+    const agent = makeAgent();
+    let trees = 0;
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        agent.finish(main, "Waiting.");
+        agent.finish(outer, "Waiting too.");
+        agent.finish(inner, "Inner is ready.");
+        yield* waitForRun(agent, outer, 2);
+        assert.strictEqual(trees, 0);
+      }),
+      {
+        wrapStore: (real) => ({
+          listChatTree: (scope, chatId) =>
+            real
+              .listChatTree(scope, chatId)
+              .pipe(Effect.tap(() => Effect.sync(() => (trees += 1)))),
+        }),
+      },
     );
   });
 });

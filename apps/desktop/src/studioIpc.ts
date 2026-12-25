@@ -309,6 +309,8 @@ export interface StudioThreadMail {
   readonly hasPending: boolean;
   /** It asked another thread something and has no answer yet. */
   readonly awaitsThread: boolean;
+  /** A message it sent waits for the person to say whether to keep going. */
+  readonly hasPausedMessage: boolean;
 }
 
 export interface StudioChatSummary {

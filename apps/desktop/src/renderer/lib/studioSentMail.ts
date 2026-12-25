@@ -20,9 +20,11 @@ export const studioSentWords = (
       ? "Not delivered: that thread has more access than this one had"
       : message.stateReason === "talk_stopped"
         ? "Not delivered: you stopped these threads"
-        : message.toChatId === null
-          ? "Not delivered: that thread was deleted"
-          : "Not delivered: that thread was stopped first";
+        : message.stateReason === "thread_settled"
+          ? "Not delivered: that thread was settled first"
+          : message.toChatId === null
+            ? "Not delivered: that thread was deleted"
+            : "Not delivered: that thread was stopped first";
   }
   if (message.stateReason === "paused") return "Not delivered yet: it waits for you";
   if (receiver === undefined) return "It's settled, and will read this if you reopen it";

@@ -222,6 +222,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       reparentChat: lift((db) => db.reparentChat),
       listChatChildren: lift((db) => db.listChatChildren),
       listChatAncestors: lift((db) => db.listChatAncestors),
+      listProvidersAbove: lift((db) => db.listProvidersAbove),
       listChatDescendants: lift((db) => db.listChatDescendants),
       listChatTree: lift((db) => db.listChatTree),
       countThreadsInside: lift((db) => db.countThreadsInside),
@@ -253,7 +254,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       cancelPendingThreadMessages: lift((db) => db.cancelPendingThreadMessages),
       saveDueReports: lift((db) => db.saveDueReports),
       whoStopped: lift((db) => db.whoStopped),
-      listStoppedWith: lift((db) => db.listStoppedWith),
+      listHeldBackThreads: lift((db) => db.listHeldBackThreads),
       stopThreads: lift((db) => db.stopThreads),
       listOpenQuestionsForPerson: lift((db) => db.listOpenQuestionsForPerson),
       handQuestionToPerson: lift((db) => db.handQuestionToPerson),
@@ -486,6 +487,7 @@ export {
   studioFolderName,
   studioScopeHash,
 } from "./studioStoreFiles.ts";
+export type { HeldBackThread } from "./studioReportOps.ts";
 export { studioSchemaVersion } from "./studioMigrations.ts";
 export type {
   StudioCheckpointEncoding,

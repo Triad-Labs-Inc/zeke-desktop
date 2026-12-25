@@ -178,10 +178,12 @@ function StudioPausedTalkNotice({
 }) {
   const actions = useStudioStore((s) => s.actions);
   const busyAction = useStudioStore((s) => s.busyAction);
-  // The top of a tree asks for what is inside it; once that is settled, its other threads do.
+  // The top of a tree asks for what is inside it. Once that is settled its other threads do, and
+  // beside it any that wrote to one inside it.
   const isInside = useThread(chatId)?.chat.parentChatId != null;
+  const isTop = !isInside && talk.threads[0]?.chatId === chatId;
   const question =
-    talk.kind === "tree" && isInside ? pausedQuestions.group : pausedQuestions[talk.kind];
+    talk.kind === "tree" && !isTop ? pausedQuestions.group : pausedQuestions[talk.kind];
   const others = talk.threads.filter((thread) => thread.chatId !== chatId);
   const more = others.length - maxThreadsNamed;
   const box = useRef<HTMLElement>(null);

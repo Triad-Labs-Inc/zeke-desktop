@@ -1,7 +1,7 @@
 import type { RunTarget, StudioChat, StudioRun, StudioThreadMessage } from "@zeke/shared";
 import { isStudioThreadStateOpen } from "@zeke/shared/studioThreadProgress";
 import type { DatabaseSync } from "node:sqlite";
-import type { DueReportsScope } from "./studioReportOps.ts";
+import type { DueReportsScope, HoldReportBackInput, StoppedBy } from "./studioReportOps.ts";
 import {
   decodeRunRow,
   inStudioTransaction,
@@ -21,7 +21,7 @@ import { assertNonEmptyId } from "./studioValidation.ts";
 export interface StopThreadsInput {
   readonly chatId: string;
   /** `thread` when the agent of the thread above stops it, which needs no report of it. */
-  readonly by: "person" | "thread";
+  readonly by: StoppedBy;
   readonly at?: string;
 }
 
@@ -38,6 +38,8 @@ export interface StopThreadsResult {
   readonly messages: ReadonlyArray<StudioThreadMessage>;
   /** What the thread above is told, unless a run that is still ending tells it. */
   readonly reports: ReadonlyArray<StudioThreadMessage>;
+  /** An agent stopped a thread the person was stopping already, whose report still comes. */
+  readonly stillReports: boolean;
 }
 
 /** A message of the person's that waits in the queue. */
@@ -51,15 +53,11 @@ const isUnsent = (run: StudioRun): boolean =>
 const mayLeaveNoTrace = (run: StudioRun): boolean =>
   run.origin !== "delegation" && run.assistantMessageId === null;
 
-/**
- * Whether a thread whose runs do not say so must be saved as stopped: it waits
- * for something other than a run of its own.
- */
-const waitsElsewhere = (thread: ReadThread): boolean =>
-  thread.hasPending ||
-  thread.hasOpenQuestion ||
-  thread.state === "interrupted" ||
-  ((thread.state === "completed" || thread.state === "queued") && thread.inside.open > 0);
+/** Whether a thread has yet to report, so that it must be saved as stopped if no run of its says so. */
+const isUnfinished = (thread: ReadThread): boolean =>
+  isStudioThreadStateOpen(thread.state) || (thread.state === "completed" && thread.inside.open > 0);
+
+const isEnding = (run: StudioRun): boolean => run.status === "cancelling";
 
 export const makeStopOps = (args: {
   readonly db: DatabaseSync;
@@ -71,13 +69,8 @@ export const makeStopOps = (args: {
     chatIds: ReadonlyArray<string>,
   ) => ReadonlyArray<StudioThreadMessage>;
   readonly recordStoppedRunInTx: (chatId: string, target: RunTarget, at: string) => StudioRun;
-  readonly holdReportBackInTx: (input: {
-    readonly fromChatId: string;
-    readonly fromRunId: string;
-    readonly toChatId: string;
-    readonly stoppedBy: "person" | "thread";
-    readonly at: string;
-  }) => void;
+  readonly isHeldBackInTx: (runId: string) => boolean;
+  readonly holdReportBackInTx: (input: HoldReportBackInput) => void;
   readonly saveDueReportsInTx: (
     scope: DueReportsScope,
     at: string,
@@ -91,9 +84,14 @@ export const makeStopOps = (args: {
         AND r.chat_id IN (SELECT value FROM json_each(?))
       ORDER BY r.status = 'queued', COALESCE(m.seq, 0) ASC, r.rowid ASC`,
   );
+  // It is over when it is stopped, however long it takes to end. An agent that stops what is
+  // being stopped already changes nothing.
   const stopRunsStmt = db.prepare(
-    `UPDATE runs SET status = 'cancelling'
-      WHERE run_id IN (SELECT value FROM json_each(?))
+    `UPDATE runs
+        SET status = 'cancelling',
+            finished_at = CASE WHEN status = 'cancelling' AND ?3 = 'thread'
+                               THEN COALESCE(finished_at, ?2) ELSE ?2 END
+      WHERE run_id IN (SELECT value FROM json_each(?1))
       RETURNING *`,
   );
 
@@ -127,38 +125,53 @@ export const makeStopOps = (args: {
           );
           const goesOn = unfinished.length > toStop.length;
           const runs = stopRunsStmt
-            .all(JSON.stringify(toStop.map(({ runId }) => runId)))
+            .all(JSON.stringify(toStop.map(({ runId }) => runId)), at, input.by)
             .map((row) => decodeRunRow(dbPath, row));
           const messages = args.cancelToChatsInTx([...threads.keys()]);
 
           const recorded: Array<StudioRun> = [];
+          let stillReports = false;
           for (const thread of threads.values()) {
             // A main thread owes nobody a report, and its own Continue stays of use.
             if (thread.parentId === null || thread.state === "settled") continue;
+            const isTop = thread.chatId === input.chatId;
             const ending = toStop.filter((run) => run.chatId === thread.chatId);
-            let endedBy = ending.findLast((run) => !mayLeaveNoTrace(run));
-            // The person's next message in the thread itself will say how it went on.
-            const isLast = thread.chatId !== input.chatId || !goesOn;
-            if (endedBy === undefined && isLast && (ending.length > 0 || waitsElsewhere(thread))) {
+            /** Stopped before, and that has yet to end. */
+            const wasEnding = ending.length > 0 && ending.every(isEnding);
+            const isAtRest = ending.length === 0 && !isUnfinished(thread);
+            let endedBy = ending.findLast((run) => !mayLeaveNoTrace(run))?.runId ?? null;
+            if (endedBy === null && (wasEnding || isAtRest)) {
+              endedBy = thread.lastRunId;
+            } else if (endedBy === null && !(isTop && goesOn)) {
+              // The person's next message in the thread itself will say how it went on.
               const target = getChat(thread.chatId)?.lastTarget ?? null;
               if (target !== null) {
-                endedBy = args.recordStoppedRunInTx(thread.chatId, target, at);
-                recorded.push(endedBy);
+                const run = args.recordStoppedRunInTx(thread.chatId, target, at);
+                recorded.push(run);
+                endedBy = run.runId;
               }
             }
-            const isTold = thread.chatId === input.chatId && input.by === "person";
-            if (endedBy !== undefined && !isTold) {
-              args.holdReportBackInTx({
-                fromChatId: thread.chatId,
-                fromRunId: endedBy.runId,
-                toChatId: thread.parentId,
-                stoppedBy: input.by,
-                at,
-              });
+            if (endedBy === null) continue;
+            const isHeldBack = args.isHeldBackInTx(endedBy);
+            // It said how it ended, or was stopped long ago.
+            if (isAtRest && !(isHeldBack && thread.inside.open > 0)) continue;
+            // Whatever is being stopped with nothing held back, the person stopped by itself.
+            const isPersons = input.by === "person" || (wasEnding && !isHeldBack);
+            if (isTop && isPersons && !isHeldBack) {
+              stillReports = input.by === "thread";
+              continue;
             }
+            args.holdReportBackInTx({
+              fromChatId: thread.chatId,
+              fromRunId: endedBy,
+              toChatId: thread.parentId,
+              heldBackFor: isPersons ? "person" : "thread",
+              stoppedAlong: !isTop,
+              at,
+            });
           }
           const reports = args.saveDueReportsInTx({ treeOf: input.chatId }, at);
-          return { wasOpen, openInside, runs, recorded, messages, reports };
+          return { wasOpen, openInside, runs, recorded, messages, reports, stillReports };
         });
       }),
   };

@@ -817,7 +817,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         store,
         entry.scope,
         entry.chatId,
-        effectiveTarget.options.permissionMode,
+        effectiveTarget,
       );
       const projectInstructions = yield* readProjectInstructions(entry.scope, entry.chatId);
       const runNotes = [
@@ -1327,6 +1327,18 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     | { readonly kind: "await_starting"; readonly chatId: string; readonly runId: string }
   > =>
     Effect.gen(function* () {
+      /** Ends a run the runner does not have. What woke it goes too, or it would only do so again. */
+      const endUnstarted = (
+        { origin, chatId }: Pick<StudioRun, "origin" | "chatId">,
+        input: Parameters<typeof finalizeAndEmit>[2],
+      ) =>
+        finalizeAndEmit(scope, chatId, input).pipe(
+          Effect.tap(({ outcome, runPersistedTerminal }) =>
+            origin === "delegation" && (outcome === "committed" || runPersistedTerminal === true)
+              ? (deps.mailbox?.threadStopped(scope, chatId, input.runId) ?? Effect.void)
+              : Effect.void,
+          ),
+        );
       const removedQueue = scheduler.removeQueuedMatching(request.runId, (entry) =>
         sameStudioScope(entry.scope, scope),
       );
@@ -1337,7 +1349,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           errorCode: studioUserStopErrorCode,
           errorMessage: null,
         };
-        const result = yield* finalizeAndEmit(scope, removedQueue.entry.chatId, cancelInput);
+        const result = yield* endUnstarted(removedQueue.entry, cancelInput);
         if (result.outcome !== "committed") {
           if (result.runPersistedTerminal === true) {
             // Cancellation is already durably saved in SQLite; retry transient post-finish
@@ -1387,7 +1399,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           errorCode: studioUserStopErrorCode,
           errorMessage: null,
         };
-        const result = yield* finalizeAndEmit(scope, storedRun.chatId, cancelInput);
+        const result = yield* endUnstarted(storedRun, cancelInput);
         if (result.outcome !== "committed") {
           if (result.runPersistedTerminal === true) {
             if (result.outcome === "retryable_error") {

@@ -77,6 +77,7 @@ const stateOf = (summary: StudioChatSummary): StudioThreadState => {
     isAtWork: active === "starting" || active === "running" || active === "cancelling",
     hasWorkWaiting: active === "queued" || mail?.hasPending === true,
     hasOpenQuestion: mail !== undefined && (mail.questionsForPerson > 0 || mail.awaitsThread),
+    hasPausedMessage: mail?.hasPausedMessage === true,
     lastRunStatus: summary.hasInterruptedRun ? "interrupted" : (summary.lastRunStatus ?? null),
   });
 };

@@ -175,7 +175,8 @@ describe("StudioStore schema v10: threads inside threads", () => {
           assert.strictEqual((yield* store.getChat(scopeA, "old"))?.draftText, "draft");
           assert.strictEqual((yield* store.listMessages(scopeA, "old"))[0]?.content, "Hello");
           // An old chat takes sub-threads like a new one.
-          yield* store.createChildChat(scopeA, { parentChatId: "old", spawnedByRunId: "r1" });
+          yield* startTestRun(store, scopeA, "old", "req-2", "Go on", { runId: "r2" });
+          yield* store.createChildChat(scopeA, { parentChatId: "old", spawnedByRunId: "r2" });
           assert.strictEqual(
             (yield* store.countThreadsInside(scopeA, ["old"])).get("old")?.total,
             1,
@@ -1921,6 +1922,7 @@ describe("StudioStore thread query plans", () => {
       getChat: unused,
       cancelToChatsInTx: unused,
       recordStoppedRunInTx: unused,
+      isHeldBackInTx: unused,
       holdReportBackInTx: unused,
       saveDueReportsInTx: unused,
     });

@@ -18,6 +18,7 @@ import {
   readTextColumn,
 } from "./studioRows.ts";
 import { isOpenQuestionSql, waitsForRunSql } from "./studioThreadMessageOps.ts";
+import { holdsUpSenderSql } from "./studioThreadTalkOps.ts";
 
 /**
  * How threads are doing, read from their runs and messages in two queries
@@ -96,7 +97,11 @@ export const makeReadThreads = (args: {
               SELECT 1 FROM thread_messages q
                WHERE q.from_chat_id = t.chat_id AND q.kind = 'question'
                  AND ${isOpenQuestionSql("q")}
-            ) AS has_open_question
+            ) AS has_open_question,
+            EXISTS (
+              SELECT 1 FROM thread_messages s
+               WHERE s.from_chat_id = t.chat_id AND ${holdsUpSenderSql("s")}
+            ) AS has_paused
        FROM threads t LEFT JOIN runs r ON r.run_id = t.last_run_id`,
   );
   // Few runs are unfinished at once, so all of them are cheaper to read than each thread's.
@@ -131,6 +136,7 @@ export const makeReadThreads = (args: {
           isAtWork: active.has("running") || active.has("starting") || active.has("cancelling"),
           hasWorkWaiting: active.has("queued") || hasPending,
           hasOpenQuestion,
+          hasPausedMessage: row.has_paused === 1,
           lastRunStatus,
         }),
         lastRunId: readNullableTextColumn(dbPath, row.last_run_id),

@@ -9,13 +9,14 @@ import {
 } from "@zeke/shared/studioThreadProgress";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  decodeThreadMessageRow,
   inStudioTransaction,
   readNullableTextColumn,
   readTextColumn,
+  requireRow,
+  type SqlRow,
 } from "./studioRows.ts";
-import type { ThreadReportInput } from "./studioThreadMessageOps.ts";
-import type { ReadThread, ReadThreads } from "./studioThreadStates.ts";
+import { isTracelessRunSql, type ReadThread, type ReadThreads } from "./studioThreadStates.ts";
+import { type ThreadReportInput, waitsForRunSql } from "./studioThreadMessageOps.ts";
 
 /**
  * A sub-thread's report to the thread directly above it.
@@ -33,6 +34,34 @@ import type { ReadThread, ReadThreads } from "./studioThreadStates.ts";
 /** What a report says when the thread is stopped before it could write one. */
 const stoppedReportBody = "This thread was stopped.";
 
+/** Who stopped a thread on purpose: the person, or the agent of the thread above it. */
+export type StoppedBy = "person" | "thread";
+
+/** What a report that was held back has beside its outcome. */
+interface HeldBack {
+  readonly heldBackFor: StoppedBy;
+  /** The thread it is for was stopped along with it, and does not know. */
+  readonly stoppedAlong: boolean;
+}
+
+export interface HoldReportBackInput extends HeldBack {
+  readonly fromChatId: string;
+  /** The run that says the thread was stopped. */
+  readonly fromRunId: string;
+  readonly toChatId: string;
+  readonly at: string;
+}
+
+/** A sub-thread that was stopped, and will not tell the thread above it. */
+export interface HeldBackThread {
+  /** `null` once it is deleted. */
+  readonly chatId: string | null;
+  readonly title: string;
+  readonly by: StoppedBy;
+  /** It was stopped along with the thread above since that one's last turn, so that has yet to hear of it. */
+  readonly isNews: boolean;
+}
+
 export interface DueReportsScope {
   /** Any thread of the tree to look through. */
   readonly treeOf: string;
@@ -40,6 +69,9 @@ export interface DueReportsScope {
 
 const hasWork = (thread: ReadThread): boolean =>
   thread.lastRunId !== null || thread.hasPending || thread.hasOpenQuestion;
+
+const readStoppedBy = (row: SqlRow | undefined): StoppedBy =>
+  row?.held_back_for === "thread" ? "thread" : "person";
 
 export const makeReportOps = (args: {
   readonly db: DatabaseSync;
@@ -63,6 +95,7 @@ export const makeReportOps = (args: {
         AND NOT EXISTS (
           SELECT 1 FROM thread_messages p
            WHERE p.to_chat_id = ?1 AND p.state = 'pending' AND p.state_reason IS NULL
+             AND p.kind = 'message'
              AND p.from_chat_id = ?3
              AND p.rowid > r.rowid
         )`,
@@ -87,24 +120,51 @@ export const makeReportOps = (args: {
   const holdBackStmt = db.prepare(
     "UPDATE thread_messages SET state = 'cancelled' WHERE id = ? AND state = 'pending'",
   );
-  const listStoppedWithStmt = db.prepare(
-    `SELECT told.* FROM thread_messages told
-      WHERE told.to_chat_id = (SELECT chat_id FROM runs WHERE run_id = ?1)
-        AND told.kind = 'report' AND told.state = 'cancelled'
-        AND json_extract(told.payload_json, '$.heldBackFor') = 'person'
-        AND told.created_at >= COALESCE((
-          SELECT before.started_at FROM runs now
-            JOIN runs before ON before.chat_id = now.chat_id AND before.rowid < now.rowid
-           WHERE now.run_id = ?1 AND before.started_at IS NOT NULL
-           ORDER BY before.rowid DESC LIMIT 1
-        ), '')
-      ORDER BY told.created_at ASC, told.rowid ASC`,
+  const isHeldBackSql =
+    "kind = 'report' AND state = 'cancelled' AND json_extract(payload_json, '$.heldBackFor') IS NOT NULL";
+  const selectHeldBackStmt = db.prepare(
+    `SELECT id, created_at, json_extract(payload_json, '$.heldBackFor') AS held_back_for
+       FROM thread_messages WHERE from_run_id = ? AND ${isHeldBackSql}`,
   );
-
-  const selectStoppedByThreadStmt = db.prepare(
-    `SELECT 1 FROM thread_messages
-      WHERE from_run_id = ? AND kind = 'report' AND state = 'cancelled'
-        AND json_extract(payload_json, '$.heldBackFor') = 'thread'`,
+  const stopAgainStmt = db.prepare(
+    "UPDATE thread_messages SET created_at = ?, payload_json = json_patch(payload_json, ?) WHERE id = ?",
+  );
+  const forgetOldStopsStmt = db.prepare(
+    `UPDATE thread_messages SET payload_json = json_patch(payload_json, '{"stoppedAlong":false}')
+      WHERE from_chat_id = ? AND from_run_id IS NOT ? AND ${isHeldBackSql}`,
+  );
+  const selectStopStmt = db.prepare(
+    `SELECT r.finished_at, c.created_by = 'agent' AND c.parent_chat_id IS NULL AS lost_parent
+       FROM runs r JOIN chats c ON c.chat_id = r.chat_id
+      WHERE r.run_id = ?`,
+  );
+  // Only while the Stop is the last thing to say of a thread: one that went on since, or has more
+  // to read, reports again. A message the person had queued ends without a trace of its own.
+  const listHeldBackStmt = db.prepare(
+    `SELECT told.from_chat_id, told.from_label,
+            json_extract(told.payload_json, '$.heldBackFor') AS held_back_for,
+            json_extract(told.payload_json, '$.stoppedAlong') = 1
+              AND told.created_at >= COALESCE((
+                SELECT before.started_at FROM runs now
+                  JOIN runs before ON before.chat_id = now.chat_id AND before.rowid < now.rowid
+                 WHERE now.run_id = ?1 AND before.started_at IS NOT NULL
+                 ORDER BY before.rowid DESC LIMIT 1
+              ), '') AS is_news
+       FROM (SELECT rowid AS position, * FROM thread_messages
+              WHERE to_chat_id = (SELECT chat_id FROM runs WHERE run_id = ?1)
+                AND ${isHeldBackSql}) told
+      WHERE NOT EXISTS (
+              SELECT 1 FROM thread_messages
+               WHERE to_chat_id = told.from_chat_id AND ${waitsForRunSql}
+            )
+        AND NOT EXISTS (
+              SELECT 1 FROM runs stopped JOIN runs since
+                  ON since.chat_id = stopped.chat_id AND since.rowid > stopped.rowid
+               WHERE stopped.run_id = told.from_run_id
+                 AND NOT ${isTracelessRunSql("since")}
+                 AND NOT (since.status = 'cancelling' AND since.started_at IS NULL)
+            )
+      ORDER BY told.created_at ASC, told.position ASC`,
   );
 
   const isReported = (thread: ReadThread): boolean =>
@@ -115,8 +175,12 @@ export const makeReportOps = (args: {
   ): { readonly body: string } & Pick<StudioReportPayload, "more"> => {
     const row = selectAnswerStmt.get(chatId);
     const content = row?.is_told === 1 ? "" : (readNullableTextColumn(dbPath, row?.content) ?? "");
-    const { text, start } = studioFinalAnswerOf(content, Number(row?.last_step_at ?? 0));
+    const { text, start, endsShort } = studioFinalAnswerOf(content, Number(row?.last_step_at ?? 0));
     if (text.length <= studioReportAnswerMaxLength) return { body: text, more: null };
+    if (endsShort) {
+      const end = text.slice(-studioReportAnswerMaxLength).replace(/^[\uDC00-\uDFFF]/, "");
+      return { body: end, more: { from: Number(row?.seq), offset: 0, isEnd: true } };
+    }
     // Half a character at the cut would be lost to both parts.
     const kept = text.slice(0, studioReportAnswerMaxLength).replace(/[\uD800-\uDBFF]$/, "");
     return {
@@ -194,35 +258,45 @@ export const makeReportOps = (args: {
       /** Before a thread is deleted: its parent must not wait for work that is gone. */
       reportDeletedInTx: (chatId: string): StudioThreadMessage | null => {
         const thread = readThreads([chatId]).get(chatId);
-        return thread === undefined ||
-          thread.parentId === null ||
-          !hasWork(thread) ||
-          isReported(thread)
-          ? null
-          : reportInTx(thread, thread.parentId, "deleted", undefined);
+        if (thread === undefined || thread.parentId === null || !hasWork(thread)) return null;
+        const isTold = isReported(thread);
+        // With its runs gone, nothing shows any more that it went on after a Stop.
+        forgetOldStopsStmt.run(chatId, isTold ? thread.lastRunId : null);
+        return isTold ? null : reportInTx(thread, thread.parentId, "deleted", undefined);
       },
 
-      /** Notes that a run's end is not to be told to the thread above. */
-      holdReportBackInTx: (input: {
-        readonly fromChatId: string;
-        readonly fromRunId: string;
-        readonly toChatId: string;
-        readonly stoppedBy: "person" | "thread";
-        readonly at: string;
-      }): void => {
+      /** Whether a run's end is already not to be told to the thread above. */
+      isHeldBackInTx: (runId: string): boolean => selectHeldBackStmt.get(runId) !== undefined,
+
+      /**
+       * Notes that a run's end is not to be told to the thread above, once however often it is
+       * stopped. The person's Stop is the one that counts, also over an agent's before it.
+       */
+      holdReportBackInTx: ({
+        heldBackFor,
+        stoppedAlong,
+        at,
+        ...from
+      }: HoldReportBackInput): void => {
+        const before = selectHeldBackStmt.get(from.fromRunId);
+        if (before !== undefined) {
+          if (heldBackFor === "thread") return;
+          const again = { heldBackFor, ...(stoppedAlong ? { stoppedAlong } : {}) };
+          stopAgainStmt.run(at, JSON.stringify(again), before.id ?? null);
+          return;
+        }
         const payload = {
           outcome: "stopped",
           branch: null,
           more: null,
-          heldBackFor: input.stoppedBy,
-        } satisfies StudioReportPayload & Readonly<Record<string, unknown>>;
+          heldBackFor,
+          stoppedAlong,
+        } satisfies StudioReportPayload & HeldBack;
         const report = addReportInTx({
-          fromChatId: input.fromChatId,
-          fromRunId: input.fromRunId,
-          toChatId: input.toChatId,
+          ...from,
           body: stoppedReportBody,
           payload,
-          createdAt: input.at,
+          createdAt: at,
         });
         holdBackStmt.run(report.id);
       },
@@ -235,19 +309,32 @@ export const makeReportOps = (args: {
           inStudioTransaction(db, () => saveDueReportsInTx({ treeOf: chatId })),
         ),
 
-      /** Who stopped a run on purpose, by the report held back for it: `thread` for the one above. */
-      whoStopped: (runId: string): "person" | "thread" =>
-        runOp("who_stopped", () =>
-          selectStoppedByThreadStmt.get(runId) === undefined ? "person" : "thread",
-        ),
+      /**
+       * Who stopped a run on purpose, by the report held back for it, and when. `null` when that
+       * went with the thread it was for: an agent there may have done it, or the person.
+       */
+      whoStopped: (runId: string): { readonly by: StoppedBy | null; readonly at: string } =>
+        runOp("who_stopped", () => {
+          const held = selectHeldBackStmt.get(runId);
+          const stop = requireRow(dbPath, selectStopStmt.get(runId), "missing_stopped_run");
+          return {
+            by: held === undefined && stop.lost_parent === 1 ? null : readStoppedBy(held),
+            at: readTextColumn(dbPath, held?.created_at ?? stop.finished_at, "corrupt_stop_time"),
+          };
+        }),
 
       /**
-       * The sub-threads the person stopped along with this run's thread since its
-       * last turn, by the reports held back then. Nobody told the thread.
+       * The threads directly under this run's that were stopped and will send no report of it,
+       * the first to be stopped first.
        */
-      listStoppedWith: (runId: string): ReadonlyArray<StudioThreadMessage> =>
-        runOp("list_stopped_with", () =>
-          listStoppedWithStmt.all(runId).map((row) => decodeThreadMessageRow(dbPath, row)),
+      listHeldBackThreads: (runId: string): ReadonlyArray<HeldBackThread> =>
+        runOp("list_held_back_threads", () =>
+          listHeldBackStmt.all(runId).map((row) => ({
+            chatId: readNullableTextColumn(dbPath, row.from_chat_id),
+            title: readTextColumn(dbPath, row.from_label, "corrupt_thread_message_label"),
+            by: readStoppedBy(row),
+            isNews: row.is_news === 1,
+          })),
         ),
     },
   };

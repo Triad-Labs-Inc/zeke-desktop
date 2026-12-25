@@ -618,7 +618,14 @@ describe("threads that wait", () => {
         ...completed,
         activeRunStatus: null,
         ...(thread.id === "Code review"
-          ? { mail: { questionsForPerson: 0, hasPending: true, awaitsThread: false } }
+          ? {
+              mail: {
+                questionsForPerson: 0,
+                hasPending: true,
+                awaitsThread: false,
+                hasPausedMessage: false,
+              },
+            }
           : {}),
       })),
       { heldMailByChat: { "Code review": 1 } },

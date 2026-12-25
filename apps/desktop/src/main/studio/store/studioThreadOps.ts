@@ -7,13 +7,14 @@ import type {
   StudioThreadMessage,
   StudioThreadSituation,
 } from "@zeke/shared";
-import { studioChatRootId } from "@zeke/shared/studioState";
+import { isTerminalRunStatus, studioChatRootId } from "@zeke/shared/studioState";
 import { studioThreadStatusOf } from "@zeke/shared/studioThreadProgress";
 import type { DatabaseSync } from "node:sqlite";
 import type { CreateChatInput } from "./studioChatOps.ts";
 import {
   decodeChatRow,
   inStudioTransaction,
+  nonTerminalRunSql,
   readTextColumn,
   requireRow,
   type SqlRow,
@@ -180,6 +181,20 @@ export const makeThreadOps = (args: {
      )
      SELECT c.* FROM above JOIN chats c ON c.chat_id = above.chat_id`,
   );
+  const listProvidersAboveStmt = db.prepare(
+    `WITH RECURSIVE above(chat_id) AS (
+       SELECT parent_chat_id FROM chats WHERE chat_id = ?
+       UNION
+       SELECT c.parent_chat_id FROM above JOIN chats c ON c.chat_id = above.chat_id
+     )
+     SELECT json_extract(c.last_target_json, '$.provider') AS provider
+       FROM above JOIN chats c ON c.chat_id = above.chat_id
+     UNION
+     SELECT json_extract(r.target_json, '$.provider')
+       FROM above JOIN runs r ON r.chat_id = above.chat_id
+      WHERE r.status IN (${nonTerminalRunSql})
+         OR r.rowid = (SELECT max(newest.rowid) FROM runs newest WHERE newest.chat_id = r.chat_id)`,
+  );
   // `CROSS JOIN` keeps SQLite starting from the tree, not from every chat there is.
   const listDescendantsStmt = db.prepare(
     `${insideSql}
@@ -261,12 +276,17 @@ export const makeThreadOps = (args: {
           ) {
             return { chat: made, brief: null, replayed: true };
           }
-          // Stop has already gone through this tree, so a thread added now would escape it.
-          if (spawnedBy?.status === "cancelling") {
+          // Stop has gone through this tree already, or the report that all of it is done: a
+          // thread added now would escape the one and belie the other.
+          const runStatus = spawnedBy?.status;
+          if (
+            runStatus !== undefined &&
+            (runStatus === "cancelling" || isTerminalRunStatus(runStatus))
+          ) {
             throw new StudioInvalidInputError({
               entity: "chat",
               field: "spawnedByRunId",
-              reason: "run_stopping",
+              reason: "run_over",
             });
           }
           if (
@@ -367,6 +387,18 @@ export const makeThreadOps = (args: {
     /** The threads above one: its parent first, the top-level thread last. */
     listChatAncestors: (chatId: string): ReadonlyArray<StudioChat> =>
       runOp("list_chat_ancestors", () => ancestorsOf(chatId)),
+
+    /** What the threads above one run on now: at work, last, and as chosen for the next message. */
+    listProvidersAbove: (chatId: string): ReadonlySet<unknown> =>
+      runOp(
+        "list_providers_above",
+        () =>
+          new Set(
+            listProvidersAboveStmt
+              .all(chatId)
+              .flatMap(({ provider }) => (provider === null ? [] : [provider])),
+          ),
+      ),
 
     /** Every thread inside one at any depth, settled ones too, without itself, oldest first. */
     listChatDescendants: (chatId: string): ReadonlyArray<StudioChat> =>

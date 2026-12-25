@@ -48,13 +48,28 @@ const promptLeavingOut = (leftOut: number): string =>
   });
 
 /** What a stopped thread is told of a message from `fromChatId`, inside "above". */
-const promptAfter = (stoppedBy: "person" | "thread", fromChatId: string) =>
-  formatMailPrompt({
-    items: [{ message: mail({ kind: "message", fromChatId }) }],
+const promptAfter = (
+  by: "person" | "thread",
+  fromChatId: string,
+  { payload = null, before }: { readonly payload?: unknown; readonly before?: unknown } = {},
+) => {
+  const work = mail({ kind: "message", fromChatId, payload });
+  const isFromAbove = fromChatId === "above";
+  const earlier = mail({ id: "earlier", kind: "message", fromChatId: "above", payload: before });
+  return formatMailPrompt({
+    items: [{ message: work }],
     request: null,
     parentChatId: "above",
-    stoppedBy,
+    stop: {
+      by,
+      at,
+      workSince: [...(before === undefined ? [] : [earlier]), ...(isFromAbove ? [work] : [])],
+    },
   });
+};
+/** A quote of what the person said then. */
+const said = (saidAt: string) => ({ payload: { askedFor: "Finish the footer", saidAt } });
+const stopBy = (by: "person" | "thread") => ({ by, at, workSince: [] });
 
 describe("what an agent is told about messages from other threads", () => {
   it.each([
@@ -173,13 +188,15 @@ describe("what an agent is told about messages from other threads", () => {
 
   it("does not send an agent back to work the person stopped", () => {
     const items = [{ message: mail() }];
-    const stopped = formatMailPrompt({ items, request: null, stoppedBy: "person" });
+    const stopped = formatMailPrompt({ items, request: null, stop: stopBy("person") });
     expect(stopped).toContain("Do not take that work up again");
     expect(stopped).not.toContain("Go on with your work");
     expect(formatMailPrompt({ items, request: null })).toContain("Go on with your work");
     // The person's own words are the last word again.
     for (const stoppedBy of ["person", "thread"] as const) {
-      expect(formatMailPrompt({ items, request: "Go", stoppedBy })).not.toContain("stopped");
+      expect(formatMailPrompt({ items, request: "Go", stop: stopBy(stoppedBy) })).not.toContain(
+        "stopped",
+      );
     }
   });
 
@@ -196,6 +213,35 @@ describe("what an agent is told about messages from other threads", () => {
       expect(promptAfter(stoppedBy, "beside")).toContain("Do not take that work up");
       expect(promptAfter(stoppedBy, "beside")).toContain("end your turn");
     }
+  });
+
+  it("lets a stopped thread go on once the person asked for that after the Stop", () => {
+    const later = "2026-01-01T00:00:01.000Z";
+    const fresh = promptAfter("person", "above", said(later));
+    expect(fresh).toContain("because the person said, after they stopped this thread's work, in");
+    expect(fresh).toContain("Take that work up again as far as those words ask for it.");
+    expect(fresh).not.toContain("Do not take that work up again");
+    for (const extra of [said(at), said("2025-12-31T00:00:00.000Z"), said("soon"), {}]) {
+      const old = promptAfter("person", "above", extra);
+      expect(old).toContain("Do not take that work up again");
+      expect(old).not.toContain("after they stopped");
+    }
+    // Another thread's quote lets nothing go on.
+    expect(promptAfter("person", "beside", said(later))).toContain("Do not take that work up");
+  });
+
+  it("still knows in a later turn what the thread above gave it after the Stop", () => {
+    const fresh = { askedFor: "Finish the footer", saidAt: "2026-01-01T00:00:01.000Z" };
+    for (const prompt of [
+      promptAfter("person", "beside", { before: fresh }),
+      promptAfter("thread", "beside", { before: null }),
+    ]) {
+      expect(prompt).toContain("Go on with your work in this thread");
+      expect(prompt).not.toContain("end your turn");
+    }
+    const other = promptAfter("person", "beside", { before: null });
+    expect(other).toContain("Go on with the work the thread above gave you after that, and only");
+    expect(other).toContain("Do not take that work up again");
   });
 
   it("tells again of as much as one run may take, newest first", () => {

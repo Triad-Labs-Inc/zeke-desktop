@@ -298,9 +298,10 @@ describe("sending a message to another thread", () => {
         assert.strictEqual(card?.fromRunId, agent.inputs[0]?.runId);
         const [wake] = yield* runsOf(site);
         const got = (yield* pageOf(site)).threadMessagesByRun?.[wake!.runId] ?? [];
+        const [{ createdAt: saidAt } = { createdAt: "" }] = (yield* pageOf(plan)).messages;
         assert.deepStrictEqual(
           got.map(({ fromChatId, payload }) => ({ fromChatId, payload })),
-          [{ fromChatId: plan, payload: { askedFor: asked } }],
+          [{ fromChatId: plan, payload: { askedFor: asked, saidAt } }],
         );
       }),
     );
@@ -1378,10 +1379,12 @@ describe("threads that go back and forth", () => {
           // Nothing of it waits for a run now, so neither thread looks queued.
           const paused = (yield* studio.getSnapshot).chats.map(({ mail }) => mail?.hasPending);
           assert.notInclude(paused, true);
-          assert.isTrue(
-            [...(yield* store.describeThreads(scopeA, [ping, pong])).values()].every(
-              ({ status }) => status === "done",
+          // The one that wrote last waits for the person's word on it.
+          assert.sameMembers(
+            [...(yield* store.describeThreads(scopeA, [ping, pong])).values()].map(
+              ({ status }) => status,
             ),
+            ["done", "waiting_for_person"],
           );
 
           agent.control.onRun = undefined;
@@ -1652,7 +1655,7 @@ describe("threads that go back and forth", () => {
             yield* quietRun(right, () => Effect.void);
           }
           yield* quietSend(right, left);
-          assert.isTrue(yield* decideOn("tree", [root], "stop"));
+          assert.isTrue(yield* decideOn("tree", [root, right], "stop"));
           const late = yield* makeChat("Started since", { inside: right });
 
           const inLeft = yield* begin(agent, left);
@@ -1696,13 +1699,18 @@ describe("threads that go back and forth", () => {
           assert.isTrue(yield* decide(one, two, "stop"));
           yield* untilPaused(one, three);
           assert.isTrue(yield* decide(one, three, "keep_going"));
-          yield* waitForPrompts(agent, 1);
-          assert.strictEqual(agent.inputs[0]!.chatId, three);
+          // Beside these, the main thread hears that each is done.
+          const turnOf = (chatId: string) =>
+            Effect.sync(() => agent.inputs.findLastIndex((input) => input.chatId === chatId));
+          const waitForTurn = (chatId: string) =>
+            waitForEffect(() => turnOf(chatId).pipe(Effect.map((index) => index !== -1))).pipe(
+              Effect.andThen(turnOf(chatId)),
+            );
+          const inThree = yield* waitForTurn(three);
           // The person writes beside the two, which is no word on them either.
-          yield* begin(agent, root);
-          assert.strictEqual(errorOf(yield* write(agent, 0, two, {})), "ok");
-          yield* waitForEffect(() => Effect.sync(() => agent.inputs.at(-1)?.chatId === two));
-          const stopped = yield* write(agent, agent.inputs.length - 1, one, {});
+          yield* say(yield* makeChat("Beside", { inside: root }));
+          assert.strictEqual(errorOf(yield* write(agent, inThree, two, {})), "ok");
+          const stopped = yield* write(agent, yield* waitForTurn(two), one, {});
           assert.include(messageOf(stopped), "the person stopped other threads from writing");
         }),
       );
@@ -1732,6 +1740,29 @@ describe("threads that go back and forth", () => {
           yield* waitForEffect(() =>
             Effect.sync(() => agent.inputs.some(({ chatId }) => chatId === google)),
           );
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
+    "let a tree go on, and not a thread on Antigravity that only wrote to it",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const root = yield* makeChat("Root");
+          const google = yield* makeChat("Google", { provider: "antigravity" });
+          for (let count = 0; count < studioTalkLimits.runsInTree; count += 1) {
+            yield* quietRun(root, () => Effect.void);
+          }
+          yield* quietSend(google, root);
+          assert.deepStrictEqual(yield* pausedPairs, [["Google", "Root"]]);
+          assert.isTrue(yield* decideOn("tree", [root, google], "keep_going"));
+          const index = yield* begin(agent, yield* makeChat("Caller"));
+          assert.strictEqual(errorOf(yield* write(agent, index, google)), "ok");
+          yield* waitForEffect(() => heldIn(google).pipe(Effect.map((held) => held === 1)));
         }),
       );
     },

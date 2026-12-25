@@ -345,7 +345,12 @@ describe("what a row says", () => {
           parent: "sub",
           root: "main",
           ...completed,
-          mail: { questionsForPerson: 0, hasPending: true, awaitsThread: false },
+          mail: {
+            questionsForPerson: 0,
+            hasPending: true,
+            awaitsThread: false,
+            hasPausedMessage: false,
+          },
         }),
       ],
       undefined,
@@ -396,8 +401,8 @@ describe("what a row says", () => {
     expect(wordsOf(queued, "main", "main")).toBe("Waiting for 1 thread");
     // Something on its way to it, or a question to its parent, keeps a thread open too.
     for (const mail of [
-      { questionsForPerson: 0, hasPending: true, awaitsThread: false },
-      { questionsForPerson: 0, hasPending: false, awaitsThread: true },
+      { questionsForPerson: 0, hasPending: true, awaitsThread: false, hasPausedMessage: false },
+      { questionsForPerson: 0, hasPending: false, awaitsThread: true, hasPausedMessage: false },
     ]) {
       expect(isStudioThreadDone(nodeOf(withDeep({ ...completed, mail }), "sub"))).toBe(false);
     }

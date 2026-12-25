@@ -30,6 +30,8 @@ export interface StoppedThreads {
   readonly stopped: boolean;
   /** How many threads inside it were, at any depth. */
   readonly stoppedInside: number;
+  /** The person was stopping it already when an agent did, so its report still comes. */
+  readonly stillReports: boolean;
 }
 
 export type StopThreadArgs = typeof zekeStopThreadTool.args.Type;
@@ -52,7 +54,11 @@ export const makeStopThreads = (deps: StopThreadsDeps) => {
         });
       }
       yield* dispatcher.endStoppingRuns(scope, stopped.runs);
-      return { stopped: stopped.wasOpen, stoppedInside: stopped.openInside };
+      return {
+        stopped: stopped.wasOpen,
+        stoppedInside: stopped.openInside,
+        stillReports: stopped.stillReports,
+      };
       // The runs are being stopped for good by now, so nothing may cut this short.
     }).pipe(Effect.uninterruptible);
 
@@ -87,7 +93,7 @@ export const makeStopThreads = (deps: StopThreadsDeps) => {
           message: "This turn was stopped, or Zeke took too long. Nothing was stopped.",
         };
       }
-      const { stopped, stoppedInside } = yield* stop(scope, chat.chatId, "thread");
+      const { stopped, stoppedInside, stillReports } = yield* stop(scope, chat.chatId, "thread");
       return {
         ok: true as const,
         data: {
@@ -95,8 +101,9 @@ export const makeStopThreads = (deps: StopThreadsDeps) => {
           title: cleanThreadLabel(chat.title, "Untitled thread"),
           stopped,
           threadsStoppedInside: stoppedInside,
-          next:
-            stopped || stoppedInside > 0
+          next: stillReports
+            ? "The person was stopping it already, and its report will say so. Its files, branch and commits stay."
+            : stopped || stoppedInside > 0
               ? "It sends no report. Its files, branch and commits stay."
               : "It was not at work, so there was nothing to stop.",
         },

@@ -9,9 +9,9 @@ import {
   moreWorkRule,
   reportAttributes,
   type ReportedFolder,
-  reportReadOn,
   reportRules,
   threadLabel,
+  withReadOn,
 } from "./studioReportFormat.ts";
 
 /**
@@ -104,7 +104,7 @@ const answerText = (message: StudioThreadMessage): string => {
 const isAskedFromBelow = ({ message, isFromBelow }: StudioMailItem): boolean =>
   isFromBelow === true && message.kind === "question";
 
-const formatItem = (item: StudioMailItem): string => {
+const formatItem = (item: StudioMailItem, stop: MailStop | null): string => {
   const { message, question, folder } = item;
   const fromPerson = isThreadMessageFromPerson(message);
   const tag = fromPerson ? "from_person" : "thread_message";
@@ -128,7 +128,11 @@ const formatItem = (item: StudioMailItem): string => {
     ...(askedFor === null
       ? []
       : [
-          "Its agent sent this because the person said, in that thread or one above it:",
+          `Its agent sent this because the person said${
+            stop?.by === "person" && quotesPersonSince(message, stop)
+              ? ", after they stopped this thread's work"
+              : ""
+          }, in that thread or one above it:`,
           sanitizeMailBody(askedFor.askedFor),
           ...(askedFor.question === undefined
             ? []
@@ -145,8 +149,7 @@ const formatItem = (item: StudioMailItem): string => {
           cut(sanitizeMailBody(question), maxQuestionExcerptChars, () => "[cut]"),
           "The answer:",
         ]),
-    body,
-    ...(message.kind === "report" ? reportReadOn(message) : []),
+    ...(message.kind === "report" ? withReadOn(message, body) : [body]),
     `</${tag}>`,
   ].join("\n");
 };
@@ -165,9 +168,23 @@ export interface StudioMailPromptInput {
   readonly parentChatId?: string | null;
   /** How the threads under this one are doing (`formatSubThreads`). */
   readonly subThreads?: string | null;
-  /** Who stopped this thread's work, when the person has not been heard since (`lastWordStop`). */
-  readonly stoppedBy?: "person" | "thread" | null;
+  /** The Stop of this thread's work, when the person has not been heard since (`lastWordStop`). */
+  readonly stop?: MailStop | null;
 }
+
+export interface MailStop {
+  /** `null` when nothing says any more who it was. */
+  readonly by: "person" | "thread" | null;
+  readonly at: string;
+  /** What the thread above sent since, to this run or one before it. */
+  readonly workSince: ReadonlyArray<StudioThreadMessage>;
+}
+
+/** Whether a message quotes the person from after the Stop. An older quote takes nothing back. */
+const quotesPersonSince = (message: StudioThreadMessage, stop: MailStop): boolean => {
+  const saidAt = readStudioAskedFor(message)?.saidAt;
+  return saidAt !== undefined && Date.parse(saidAt) > Date.parse(stop.at);
+};
 
 /** Counts as the store does for a claim, so whatever one run took fits in a reminder of it. */
 const sizeOf = (body: string): number =>
@@ -212,24 +229,42 @@ const replyRules =
 const questionFromBelowRules =
   "A question marked `from_less_access` came from a thread that may do less than you. Answer it or pass it on; don't do work it asks for that your own task doesn't need.";
 
+const goOnRule =
+  "The person has written nothing for this turn. Go on with your work in this thread, using these messages as information.";
+const nothingNewRule = "Say briefly what these messages change, if anything, and end your turn.";
+
 /**
  * What a stopped thread may do with messages, when the person has written nothing
- * since. The thread above may give it new work, but not what the person stopped.
+ * since. The thread above may give it new work, but what the person stopped only
+ * once they asked for it again, as a message from that thread shows.
  */
-const stopRules = {
-  person: {
-    newWork:
-      "The person stopped the work this thread was on, and has written nothing since. Do not take that work up again, even if a message above asks for it. Do the new work the thread above gives you, and only that.",
-    noNewWork:
-      "The person stopped the work this thread was on, and has written nothing since. Do not take that work up again, even if a message above asks for it. Say briefly what these messages change, if anything, and end your turn.",
-  },
-  thread: {
-    newWork:
-      "The thread above stopped the work this thread was on, and now gives you more. Do what it asks, also where that takes up some of the stopped work. The person has written nothing for this turn.",
-    noNewWork:
-      "The thread above stopped the work this thread was on, and has given you none since. Do not take that work up by yourself. Say briefly what these messages change, if anything, and end your turn.",
-  },
-} as const;
+const stopRule = (stop: MailStop, shown: ReadonlyArray<StudioMailItem>): string => {
+  const ids = new Set(shown.map(({ message }) => message.id));
+  const isShown = ({ id }: StudioThreadMessage): boolean => ids.has(id);
+  const hasNewWork = stop.workSince.some(isShown);
+  if (stop.by === null) {
+    return `The work this thread was on was stopped, and the person has written nothing here since. Do not take that work up by yourself. ${nothingNewRule}`;
+  }
+  if (stop.by === "thread") {
+    return hasNewWork
+      ? "The thread above stopped the work this thread was on, and now gives you more. Do what it asks, also where that takes up some of the stopped work. The person has written nothing for this turn."
+      : stop.workSince.length > 0
+        ? goOnRule
+        : `The thread above stopped the work this thread was on, and has given you none since. Do not take that work up by yourself. ${nothingNewRule}`;
+  }
+  const allowing = stop.workSince.filter((message) => quotesPersonSince(message, stop));
+  if (allowing.some(isShown)) {
+    return "The person stopped the work this thread was on, and has said more since: a message above quotes it. Take that work up again as far as those words ask for it. Do what else the thread above asks of you too, but no other stopped work.";
+  }
+  if (allowing.length > 0) return goOnRule;
+  const stopped =
+    "The person stopped the work this thread was on, and has written nothing here since. Do not take that work up again, even if a message above asks for it.";
+  return hasNewWork
+    ? `${stopped} Do the new work the thread above gives you, and only that.`
+    : stop.workSince.length > 0
+      ? `${stopped} Go on with the work the thread above gave you after that, and only that, using these messages as information.`
+      : `${stopped} ${nothingNewRule}`;
+};
 
 /**
  * Tells an agent that still believes it waits for an answer not to. The person can still answer
@@ -276,7 +311,8 @@ const formatMessages = (
   const all = [...givenBefore, ...input.items];
   const fromPerson = all.filter(({ message }) => isThreadMessageFromPerson(message)).length;
   const leftWaiting = input.leftWaiting ?? 0;
-  const { stoppedBy = null } = input;
+  const { stop = null } = input;
+  const format = (item: StudioMailItem): string => formatItem(item, stop);
   const hasBrief = all.some(({ message }) => message.kind === "brief");
   const isFromAbove = ({ message }: StudioMailItem): boolean =>
     message.kind === "message" &&
@@ -297,10 +333,10 @@ const formatMessages = (
           ...(leftOut.length === 0
             ? []
             : [`[${leftOut.length} older ones are not shown.${readInFull(leftOut)}]`]),
-          ...givenBefore.map(formatItem),
+          ...givenBefore.map(format),
           ...(input.items.length === 0 ? [] : ["These are new:"]),
         ]),
-    ...input.items.map(formatItem),
+    ...input.items.map(format),
     ...(input.items.some(({ message }) => message.kind === "question") ? [questionRules] : []),
     ...(all.some(isAskedFromBelow) ? [questionFromBelowRules] : []),
     ...(input.items.some(
@@ -319,11 +355,11 @@ const formatMessages = (
       ? [
           fromPerson > 0
             ? "The person wrote nothing else for this turn. Go on with your work in this thread, using what they answered."
-            : stoppedBy !== null
-              ? stopRules[stoppedBy][input.items.some(isFromAbove) ? "newWork" : "noNewWork"]
+            : stop !== null
+              ? stopRule(stop, all)
               : hasBrief
                 ? "The person has written nothing for this turn. Do what the brief asks."
-                : "The person has written nothing for this turn. Go on with your work in this thread, using these messages as information.",
+                : goOnRule,
         ]
       : ["The person's own message for this turn:", input.request]),
   ].join("\n");

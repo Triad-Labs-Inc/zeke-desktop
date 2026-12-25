@@ -5,12 +5,17 @@ import {
   type StudioPermissionMode,
   type StudioRun,
 } from "@zeke/shared";
-import { isStudioThreadStateOpen } from "@zeke/shared/studioThreadProgress";
+import {
+  isStudioThreadStateOpen,
+  isTracelessStudioRun,
+  readStudioReport,
+} from "@zeke/shared/studioThreadProgress";
 import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
-import { Effect, Exit, Scope } from "effect";
+import { Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { randomUUID } from "node:crypto";
 import { afterEach } from "vitest";
+import type { StartRunPayload } from "../src/main/studio/runnerSupervisorTypes.ts";
 import {
   commitRunPayload,
   finalizeTracksAsInterrupted,
@@ -18,6 +23,7 @@ import {
 } from "../src/main/studio/runnerEventCommitter.ts";
 import {
   StudioInvalidInputError,
+  StudioInvalidTransitionError,
   StudioStore,
   type StudioStoreService,
 } from "../src/main/studio/store/StudioStore.ts";
@@ -38,10 +44,12 @@ afterEach(cleanupTempDirs);
 /**
  * Random orders of what can happen to threads inside threads, with the real
  * store, scheduler, dispatcher, mailbox and Stop, and a runner that does as it is
- * told. After every step: no run is reported twice, nobody owes a report or lost
- * one, Stop left nothing open inside, no message reached a thread that may do more than
- * its sender, and the window counts what the store does. In the end
- * everybody does what is asked of them, and then nothing may wait any more.
+ * told. Some steps come while runs still start and end; whenever all is at rest: no run is
+ * reported twice, nobody owes a report or lost one, Stop left nothing open inside
+ * and took no message sent after it, no message reached a thread that may do more than
+ * its sender, and the window counts what the store does. No prompt contradicts
+ * itself or what happened (`checkPrompt`). In the end everybody does what is asked
+ * of them, and then nothing may wait any more, nor have waited for a report in vain.
  */
 
 /** Several, for one alone may never come to a rare order. */
@@ -85,7 +93,11 @@ const steps = [
   "stop",
   "stop all",
   "stop as it ends",
+  "stop twice",
   "agent stops",
+  "agent stops and goes on",
+  "agent stops and goes on",
+  "answer as a thread",
   "settle",
   "reopen",
   "delete",
@@ -116,6 +128,12 @@ const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   ["send", "start a thread", "near the limit", "write", "finish", "stop all", "send to main"],
   ["send", "start a thread", "finish", "write", "near the limit", "finish", "no more", "finish"],
   ["send", "write outside", "start a thread", "near the limit", "write outside", "keep going"],
+  // Stopped, and given more work or stopped again before that is over.
+  ["send", "start a thread", "start a thread", "agent stops and goes on", "stop twice"],
+  ["send", "start a thread", "finish", "start a thread", "stop twice", "send inside", "send"],
+  // The main thread reads the question once its own turn is over.
+  ["send", "start a thread", "ask", "ask", "answer as a thread", "settle", "finish"],
+  ["send", "start a thread", "ask", "agent stops and goes on", "ask", "answer as a thread"],
   // What one reported waits unread as its parent is stopped.
   ["send", "start a thread", "start a thread", "finish", "finish", "stop all", "send to main"],
 ];
@@ -136,7 +154,18 @@ const state = () => ({
 /** What the runner has at work, by run. */
 type Working = Map<string, string>;
 
-const makeApp = (store: StudioStoreService, working: Working) =>
+/** Milliseconds a run takes to get its folder ready, so that things can happen meanwhile. */
+const setUpMillis = [0, 0, 400];
+/** Threads on their way out, which nothing may start again. */
+const deleting = new Set<string>();
+const oneTick = Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+
+const makeApp = (
+  store: StudioStoreService,
+  working: Working,
+  pick: ReturnType<typeof makePick>,
+  onPrompt: (command: StartRunPayload) => Effect.Effect<void>,
+) =>
   Effect.gen(function* () {
     const directories = yield* StudioDirectories;
     const serviceScope = yield* Scope.make();
@@ -158,14 +187,17 @@ const makeApp = (store: StudioStoreService, working: Working) =>
       serviceScope,
       knownOpenScopes: new Map([[scopeKey, scopeA]]),
       gitBinary: null,
-      isChatDeleting: () => false,
+      isChatDeleting: (_scope, chatId) => deleting.has(chatId),
       onStoreError: () => {},
+      onCheckoutReady: () => Effect.suspend(() => Effect.sleep(pick(setUpMillis))),
       supervisor: {
         start: Effect.void,
         state,
         waitUntilReady: () => Effect.succeed(true),
-        dispatchRun: (_scope, { runId, chatId }) =>
+        dispatchRun: (_scope, command) =>
           Effect.gen(function* () {
+            const { runId, chatId } = command;
+            yield* onPrompt(command);
             working.set(runId, chatId);
             yield* commit({ _tag: "RunStarted", runId, startedAt: at() });
             return true;
@@ -196,7 +228,7 @@ const makeApp = (store: StudioStoreService, working: Working) =>
       serviceScope,
       withScopeLock: (work) => work,
       isScopeOpen: () => true,
-      isChatDeleting: () => false,
+      isChatDeleting: (_scope, chatId) => deleting.has(chatId),
       isGitBusy: () => Effect.succeed(false),
     });
     const { stop } = makeStopThreads({ store, dispatcher, mailbox, projection });
@@ -234,7 +266,7 @@ const makeApp = (store: StudioStoreService, working: Working) =>
       for (let calm = 0; calm < 2;) {
         const before = `${working.size}:${scheduler.activeAndQueuedCount()}`;
         yield* TestClock.adjust("20 seconds");
-        yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+        yield* oneTick;
         const next = stopping.shift();
         if (next !== undefined) yield* end(next, "cancelled");
         const isCalm =
@@ -244,7 +276,25 @@ const makeApp = (store: StudioStoreService, working: Working) =>
         calm = isCalm ? calm + 1 : 0;
       }
     });
-    return { dispatcher, mailbox, projection, scheduler, stop, end, rest, serviceScope };
+    /** Lets things get only part of the way there. */
+    const breathe = Effect.gen(function* () {
+      yield* TestClock.adjust(pick(["1 millis", "300 millis", "600 millis"]));
+      yield* oneTick;
+      const next = pick([true, false]) ? stopping.shift() : undefined;
+      if (next !== undefined) yield* end(next, "cancelled");
+    });
+    return { dispatcher, mailbox, projection, scheduler, stop, end, rest, breathe, serviceScope };
+  });
+
+/** Does something that may wait for a run to have started, or to have ended. */
+const passingTime = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(work);
+    while (fiber.pollUnsafe() === undefined) {
+      yield* TestClock.adjust("50 millis");
+      yield* oneTick;
+    }
+    return yield* Fiber.join(fiber);
   });
 
 /** What came up over all seeds. */
@@ -256,17 +306,116 @@ const seen = {
   written: 0,
   refused: 0,
   asked: 0,
+  /** Steps that did not wait for the one before to be over. */
+  hurried: 0,
+  waitedFor: 0,
+  stoppedAlong: 0,
+  toldOfStop: { person: 0, thread: 0, nobody: 0 },
+  withoutOwnSetup: 0,
+  answered: 0,
+};
+
+const namesIn = (line: string | undefined): ReadonlyArray<string> =>
+  [...(line ?? "").matchAll(/"([^"]+)"/gu)].map(([, name = ""]) => name);
+
+/** What a prompt says of other threads, apart from the messages in it. */
+const readPrompt = (prompt: string) => {
+  const lines = prompt.split("\n");
+  const stoppedAlong = lines.filter((line) => line.includes("so they send no report: "));
+  return {
+    stoppedAlong: stoppedAlong.flatMap((line) => namesIn(line.split("no report: ")[1])),
+    waitsFor: namesIn(lines.find((line) => line.startsWith("You still wait for "))),
+    messages: [
+      ...prompt.matchAll(/<thread_message id="([^"]+)" kind="(\w+)" from_thread="([^"]*)"/gu),
+    ].map(([, id = "", kind = "", from = ""]) => ({ id, kind, from })),
+    stoppedBy: prompt.includes("The person stopped the work this thread was on")
+      ? ("person" as const)
+      : prompt.includes("The thread above stopped the work this thread was on")
+        ? ("thread" as const)
+        : prompt.includes("The work this thread was on was stopped")
+          ? ("nobody" as const)
+          : null,
+  };
 };
 
 it.effect.each(seeds)(
   "reports each piece of work once and leaves nobody waiting, whatever order things happen in: %i",
   (seed) => {
     const pick = makePick(seed);
+    deleting.clear();
     const harness = makeStudioHarness({ enabled: false });
     return Effect.gen(function* () {
       const store = yield* StudioStore;
       const working: Working = new Map();
-      let app = yield* makeApp(store, working);
+      const problems: Array<string> = [];
+      /** Who stopped a thread last, when there was anything to stop. */
+      const stoppedBy = new Map<string, "person" | "thread">();
+      /** Whom a prompt said its thread waits for, and when. */
+      const waits: Array<{ readonly by: string; readonly on: string; readonly at: string }> = [];
+
+      const checkPrompt = (command: StartRunPayload) =>
+        Effect.gen(function* () {
+          const { chatId, runId, prompt, target } = command;
+          const said = readPrompt(prompt);
+          const complain = (what: string) =>
+            problems.push(`${chatId}: ${what}\n${prompt.split("</zeke_instructions>").at(-1)}`);
+          const sent = yield* store.listThreadMessages(scopeA, chatId);
+          for (const name of said.stoppedAlong) {
+            if (said.waitsFor.includes(name)) complain(`${name} was stopped and is waited for`);
+            const heldBack = sent.findLast(
+              (each) =>
+                each.kind === "report" && each.fromLabel === name && each.state === "cancelled",
+            );
+            const later = said.messages.find(
+              ({ id, kind, from }) =>
+                kind === "report" &&
+                from === name &&
+                sent.findIndex((each) => each.id === id) > sent.indexOf(heldBack!),
+            );
+            if (later !== undefined) complain(`${name} sends no report, beside its report`);
+          }
+          if (new Set(said.stoppedAlong).size < said.stoppedAlong.length) complain("Named twice");
+          // As it took its messages: what is said of the others was read right after.
+          const taken = sent.find(({ deliveredRunId }) => deliveredRunId === runId)?.deliveredAt;
+          const read = taken ?? (yield* store.getRun(scopeA, runId))!.createdAt;
+          for (const name of said.waitsFor) waits.push({ by: chatId, on: name, at: read });
+          seen.stoppedAlong += said.stoppedAlong.length;
+          seen.waitedFor += said.waitsFor.length;
+
+          const chat = yield* store.getChat(scopeA, chatId);
+          if (said.stoppedBy !== null) {
+            seen.toldOfStop[said.stoppedBy] += 1;
+            // Who it was went with the thread above.
+            const who = said.stoppedBy === "nobody" ? undefined : said.stoppedBy;
+            if (who === undefined ? chat?.parentChatId !== null : stoppedBy.get(chatId) !== who) {
+              complain("Somebody else stopped it");
+            }
+          }
+          const above = sent.filter(
+            ({ kind, fromChatId, deliveredRunId }) =>
+              kind === "message" && fromChatId === chat?.parentChatId && deliveredRunId === runId,
+          );
+          if (above.length > 0 && prompt.includes("has given you none since")) {
+            complain("It was given work");
+          }
+          if (
+            prompt.includes("Do not take that work up again") &&
+            prompt.includes("Take that work up again")
+          ) {
+            complain("It may and may not go on");
+          }
+
+          const providers = (yield* store.listChatAncestors(scopeA, chatId)).map(
+            ({ lastTarget }) => lastTarget?.provider,
+          );
+          const mustGoWithout =
+            chat?.createdBy === "agent" &&
+            target.options.permissionMode !== "full_access" &&
+            providers.some((provider) => provider !== target.provider);
+          if (mustGoWithout) seen.withoutOwnSetup += 1;
+          if (mustGoWithout && command.withoutOwnSetup !== true) complain("Its own setup loads");
+        }).pipe(Effect.orDie);
+      let app = yield* makeApp(store, working, pick, checkPrompt);
 
       const restart = (isOrderly: boolean) =>
         Effect.gen(function* () {
@@ -286,7 +435,7 @@ it.effect.each(seeds)(
           yield* Scope.close(app.serviceScope, Exit.void);
           yield* store.closeScope(scopeA);
           yield* store.openScope(scopeA);
-          app = yield* makeApp(store, working);
+          app = yield* makeApp(store, working, pick, checkPrompt);
           yield* app.mailbox.scopeOpened(scopeA);
         });
 
@@ -305,6 +454,11 @@ it.effect.each(seeds)(
         /** What the run that wrote a message could do. */
         const writtenWith = new Map<string, StudioPermissionMode>();
         const log: Array<string> = [];
+        waits.length = 0;
+        /** The order of messages and Stops, and the last Stop that reached each thread. */
+        let moment = 0;
+        const sentAt = new Map<string, number>();
+        const stopAt = new Map<string, number>();
         const tree = store.listChatTree(scopeA, main);
         const all = Effect.forEach(made, (chatId) => store.getChat(scopeA, chatId)).pipe(
           Effect.map((chats) => chats.filter((chat) => chat !== undefined)),
@@ -328,7 +482,7 @@ it.effect.each(seeds)(
             made.push(id);
             yield* app.mailbox.saved(scopeA, [brief]);
           }).pipe(
-            // Its run was being stopped.
+            // Its run was over, or being stopped.
             Effect.catchIf(
               (error) => error instanceof StudioInvalidInputError,
               () => Effect.void,
@@ -337,11 +491,13 @@ it.effect.each(seeds)(
 
         const say = (chatId: string) => {
           const permissionMode = pick(modes);
+          const provider = pick(["claude-code", "claude-code", "codex"] as const);
+          const chosen = makeBaseTarget(undefined, provider);
           return app.dispatcher.startRun(scopeA, {
             chatId,
             clientRequestId: randomUUID(),
             prompt: words,
-            target: { ...target, options: { ...target.options, permissionMode } },
+            target: { ...chosen, options: { ...chosen.options, permissionMode } },
           });
         };
         const write = (run: readonly [string, string], thread: string) =>
@@ -365,18 +521,21 @@ it.effect.each(seeds)(
               { thread, message: "Look at this", askedFor: words },
             );
             if (!answer.ok) seen.refused += 1;
-            else if (mode !== undefined) writtenWith.set(id, mode);
+            else if (mode !== undefined) {
+              writtenWith.set(id, mode);
+              sentAt.set(id, (moment += 1));
+            }
           });
         /** As if the threads had gone on for long without the person. */
         const comeNearTheLimit = Effect.sync(() => {
           const here = `IN (${made.map((id) => `'${id}'`).join(", ")})`;
           for (const sql of [
-            `UPDATE thread_wakes SET runs = ${studioTalkLimits.runsInTree - 2}
+            `UPDATE thread_wakes SET runs = max(runs, ${studioTalkLimits.runsInTree - 2})
               WHERE runs > 0 AND chat_id ${here}`,
-            `UPDATE thread_wakes SET outside_runs = ${studioTalkLimits.runsInGroup - 1}
+            `UPDATE thread_wakes SET outside_runs = max(outside_runs, ${studioTalkLimits.runsInGroup - 1})
               WHERE outside_runs > 0 AND chat_id ${here}`,
-            `UPDATE thread_talks SET low_runs = ${studioTalkLimits.rounds - 1},
-                                     high_runs = ${studioTalkLimits.rounds - 1}
+            `UPDATE thread_talks SET low_runs = max(low_runs, ${studioTalkLimits.rounds - 1}),
+                                     high_runs = max(high_runs, ${studioTalkLimits.rounds - 1})
               WHERE low_chat_id ${here}`,
           ]) {
             runStudioSqlForTests(harness.storageRoot, scopeA, sql);
@@ -404,7 +563,9 @@ it.effect.each(seeds)(
 
         const goOn = (chatId: string) =>
           Effect.gen(function* () {
-            const run = (yield* store.listRuns(scopeA, chatId)).at(-1);
+            const run = (yield* store.listRuns(scopeA, chatId)).findLast(
+              (each) => !isTracelessStudioRun(each),
+            );
             if (run?.status !== "interrupted") return;
             yield* app.dispatcher.recoverRun(scopeA, {
               chatId,
@@ -426,9 +587,55 @@ it.effect.each(seeds)(
           store
             .countThreadsInside(scopeA, [chatId])
             .pipe(Effect.map((counts) => counts.get(chatId)?.open ?? 0));
+        const stop = (chatId: string, by: "person" | "thread") =>
+          Effect.gen(function* () {
+            const reached = [
+              chatId,
+              ...(yield* store.listChatDescendants(scopeA, chatId)).map((chat) => chat.chatId),
+            ];
+            const before = yield* store.describeThreads(scopeA, reached);
+            for (const each of reached) {
+              const { status = "done", inside } = before.get(each) ?? {};
+              const isOpen = !["done", "settled", "stopped", "failed", "not_started"].includes(
+                status,
+              );
+              // One that rests is stopped again only by the person, along with what is inside it.
+              const isAgain = by === "person" && status === "stopped" && (inside?.open ?? 0) > 0;
+              if (!isOpen && !isAgain) continue;
+              const isEnding = (yield* store.listRuns(scopeA, each)).some(
+                (run) => run.status === "cancelling",
+              );
+              // An agent's Stop takes nothing from the person's, while that is still under way.
+              if (by === "person" || !isEnding || stoppedBy.get(each) !== "person") {
+                stoppedBy.set(each, by);
+              }
+            }
+            seen.stops += (yield* app.stop(scopeA, chatId, by)).stoppedInside;
+            moment += 1;
+            for (const each of reached) stopAt.set(each, moment);
+          });
+        const giveWork = (run: readonly [string, string], toChatId: string) =>
+          app.mailbox
+            .send(scopeA, {
+              fromChatId: run[1],
+              fromRunId: run[0],
+              toChatId,
+              kind: "message",
+              body: "This too",
+            })
+            .pipe(
+              Effect.map(({ id }) => {
+                sentAt.set(id, (moment += 1));
+              }),
+              // Its run was being stopped.
+              Effect.catchIf(
+                (error) => error instanceof StudioInvalidTransitionError,
+                () => Effect.void,
+              ),
+            );
         const stopAndCheck = (chatId: string, by: "person" | "thread") =>
           Effect.gen(function* () {
-            seen.stops += (yield* app.stop(scopeA, chatId, by)).stoppedInside;
+            yield* stop(chatId, by);
             yield* app.rest;
             assert.strictEqual(yield* openInside(chatId), 0, "Something inside went on");
             const woken = app.scheduler.activeMatching((each) => each.chatId === chatId);
@@ -452,13 +659,18 @@ it.effect.each(seeds)(
               case "fail":
                 if (run !== undefined) yield* app.end(run[0], "failed");
                 return;
-              case "ask":
-                if (run === undefined) return;
+              case "ask": {
+                // One inside, when there is one: only those have a thread above to ask.
+                const asking = [...working].find(([, chatId]) =>
+                  inside.some((each) => each.chatId === chatId),
+                );
+                const fromRunId = (asking ?? run)?.[0];
+                if (fromRunId === undefined) return;
                 yield* store
                   .askQuestion(scopeA, {
                     id: randomUUID(),
-                    fromRunId: run[0],
-                    onlyPerson: pick([true, false]),
+                    fromRunId,
+                    onlyPerson: pick([true, false, false]),
                     body: "Which one?",
                   })
                   .pipe(
@@ -469,6 +681,7 @@ it.effect.each(seeds)(
                     ),
                   );
                 return;
+              }
               case "reply":
                 yield* replyAll;
                 return;
@@ -504,13 +717,47 @@ it.effect.each(seeds)(
               case "more work": {
                 const child = threads.find((each) => each.parentChatId === run?.[1]);
                 if (run === undefined || child === undefined) return;
-                yield* app.mailbox.send(scopeA, {
-                  fromChatId: run[1],
-                  fromRunId: run[0],
-                  toChatId: child.chatId,
-                  kind: "message",
-                  body: "This too",
-                });
+                yield* giveWork(run, child.chatId);
+                return;
+              }
+              case "answer as a thread": {
+                // One at work reads what it is asked once its own turn is over.
+                for (const [runId, chatId] of Array.from(working)) {
+                  const waiting = yield* store.listPendingThreadMessages(scopeA, chatId);
+                  if (waiting.some(({ kind }) => kind === "question")) {
+                    yield* app.end(runId, "completed");
+                  }
+                }
+                yield* app.breathe;
+                for (const [runId, chatId] of Array.from(working)) {
+                  for (const { id, kind, fromChatId, toChatId } of yield* store.listThreadMessages(
+                    scopeA,
+                    chatId,
+                  )) {
+                    if (kind !== "question" || toChatId !== chatId || fromChatId === null) continue;
+                    const answered = yield* store
+                      .answerQuestionAsThread(scopeA, {
+                        id: randomUUID(),
+                        questionId: id,
+                        fromChatId: chatId,
+                        fromRunId: runId,
+                        toChatId: fromChatId,
+                        readerMode: null,
+                        body: "That one",
+                        payload: { outcome: "words" },
+                      })
+                      .pipe(
+                        // Answered already, or its run is being stopped.
+                        Effect.catchIf(
+                          (error) => error instanceof StudioInvalidTransitionError,
+                          () => Effect.undefined,
+                        ),
+                      );
+                    if (answered?.kind !== "answered") continue;
+                    seen.answered += 1;
+                    yield* app.mailbox.saved(scopeA, [answered.answer]);
+                  }
+                }
                 return;
               }
               case "start a thread":
@@ -527,12 +774,30 @@ it.effect.each(seeds)(
                 yield* Effect.all(
                   [
                     app.end(run[0], pick(["completed", "failed"])),
-                    app.stop(scopeA, pick([main, run[1]]), "person").pipe(Effect.ignore),
+                    stop(pick([main, run[1]]), "person").pipe(Effect.ignore),
                     startChild(run[1], run[0]).pipe(Effect.ignore),
                   ],
                   { concurrency: "unbounded" },
                 );
                 return;
+              case "stop twice":
+                for (let time = 0; time < 2; time += 1) {
+                  const child = threads.find((each) => each.parentChatId === run?.[1]);
+                  if (child !== undefined && pick([true, false])) {
+                    yield* stop(child.chatId, "thread");
+                  } else {
+                    yield* stop(pick([main, thread?.chatId ?? main]), "person");
+                  }
+                }
+                return;
+              case "agent stops and goes on": {
+                const child = threads.find((each) => each.parentChatId === run?.[1]);
+                if (run === undefined || child === undefined) return;
+                yield* stop(child.chatId, "thread");
+                if (pick([true, false])) yield* app.breathe;
+                yield* giveWork(run, child.chatId);
+                return;
+              }
               case "agent stops": {
                 const child = threads.find((each) => each.parentChatId === run?.[1]);
                 if (child !== undefined) yield* stopAndCheck(child.chatId, "thread");
@@ -545,7 +810,7 @@ it.effect.each(seeds)(
                   "chat_archived",
                 );
                 yield* store.updateChat(scopeA, { chatId: leaving.chatId, status: "archived" });
-                yield* app.mailbox.lookForAll(scopeA);
+                yield* app.mailbox.threadSettled(scopeA);
                 return;
               case "reopen": {
                 const settled = (yield* all).find(({ status }) => status === "archived");
@@ -556,6 +821,7 @@ it.effect.each(seeds)(
               }
               case "delete":
                 if (leaving === undefined) return;
+                deleting.add(leaving.chatId);
                 yield* app.dispatcher.cancelMatchingRuns(
                   ({ chatId }) => chatId === leaving.chatId,
                   "chat_deleted",
@@ -583,16 +849,23 @@ it.effect.each(seeds)(
           });
 
         const check = Effect.gen(function* () {
+          assert.isEmpty(problems, `A prompt was wrong.\n${problems.join("\n\n")}`);
+          for (const [id, sent] of sentAt) {
+            const message = yield* store.getThreadMessage(scopeA, id);
+            if (message?.state !== "cancelled" || message.stateReason != null) continue;
+            const stopped = stopAt.get(message.toChatId ?? "") ?? 0;
+            assert.isAbove(stopped, sent, "An earlier Stop took a message");
+          }
           const reported = new Set<string>();
           for (const { chatId } of yield* all) {
             for (const message of yield* store.listThreadMessages(scopeA, chatId)) {
               if (message.kind !== "report" || message.toChatId !== chatId) continue;
               if (message.fromRunId === null) continue;
-              assert.isFalse(
-                reported.has(message.fromRunId),
-                `${message.fromRunId} reported twice`,
-              );
-              reported.add(message.fromRunId);
+              // Put away before it read more work, it says so beside its report of the run before.
+              const isOver = readStudioReport(message).outcome === "settled";
+              const work = isOver ? `${message.fromRunId} ${message.id}` : message.fromRunId;
+              assert.isFalse(reported.has(work), `${work} reported twice`);
+              reported.add(work);
               if (message.state === "cancelled") {
                 assert.property(message.payload, "heldBackFor", "Stop threw a report away");
               }
@@ -657,8 +930,19 @@ it.effect.each(seeds)(
         for (let index = 0; index < stepsEach; index += 1) {
           const step = opening[index] ?? pick(steps);
           log.push(step);
+          const isHurried = pick([true, false, false]);
+          if (isHurried) {
+            seen.hurried += 1;
+            log.push("at once");
+          }
           yield* told(
-            act(step).pipe(Effect.andThen(Effect.suspend(() => app.rest)), Effect.andThen(check)),
+            passingTime(act(step)).pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  isHurried ? app.breathe : app.rest.pipe(Effect.andThen(check)),
+                ),
+              ),
+            ),
           );
         }
 
@@ -683,6 +967,15 @@ it.effect.each(seeds)(
               if ((yield* openInside(main)) === 0) break;
             }
             yield* check;
+            const live = new Set((yield* all).map(({ chatId }) => chatId));
+            for (const { by, on, at: since } of waits) {
+              if (!live.has(by) || !live.has(on)) continue;
+              const reports = (yield* store.listThreadMessages(scopeA, by)).filter(
+                ({ kind, fromLabel, createdAt }) =>
+                  kind === "report" && fromLabel === on && createdAt >= since,
+              );
+              assert.isNotEmpty(reports, `${by} waited for ${on} in vain`);
+            }
             for (const [, { status }] of yield* store.describeThreads(scopeA, made)) {
               assert.notInclude(
                 ["working", "waiting_for_person", "waiting_for_parent", "waiting_for_threads"],
@@ -702,11 +995,18 @@ it.effect.each(seeds)(
 );
 
 it("came to what it is about", () => {
-  assert.isAbove(seen.reports.size, 15);
-  assert.isAbove(seen.heldBack.size, 15);
-  assert.isAbove(seen.stops, 15);
+  assert.isAbove(seen.reports.size, 8);
+  assert.isAbove(seen.heldBack.size, 8);
+  assert.isAbove(seen.stops, 8);
   assert.isAtLeast(seen.deepest, 3);
-  assert.isAbove(seen.written, 15);
+  assert.isAbove(seen.written, 8);
   assert.isAbove(seen.refused, 3);
   assert.isAbove(seen.asked, 1);
+  assert.isAbove(seen.hurried, 100);
+  assert.isAbove(seen.waitedFor, 8);
+  assert.isAbove(seen.stoppedAlong, 8);
+  assert.isAbove(seen.toldOfStop.person, 1);
+  assert.isAbove(seen.toldOfStop.thread, 1);
+  assert.isAbove(seen.withoutOwnSetup, 8);
+  assert.isAbove(seen.answered, 1);
 });

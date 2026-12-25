@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { StudioThreadMail } from "../../../studioIpc.ts";
 import { readNullableTextColumn, readTextColumn, type SqlRow } from "./studioRows.ts";
 import { isOpenQuestionSql, waitsForRunSql } from "./studioThreadMessageOps.ts";
+import { holdsUpSenderSql } from "./studioThreadTalkOps.ts";
 
 /**
  * What the mailbox (`studioThreadMessageOps.ts`) says about each thread, for
@@ -82,18 +83,24 @@ export interface ChangedQuestion {
   readonly askedBy: string | null;
 }
 
-/** Both halves use a partial index: what is pending, and the questions threads asked. */
+/** Each part uses a partial index: what is pending, what is paused, and the questions threads asked. */
 const mailSql = (only: "one" | "all"): string => {
   const of = (column: string) => (only === "one" ? `AND ${column} = ?1` : "");
   return `
     SELECT chat_id, SUM(for_person) AS questions_for_person,
-           MAX(is_pending) AS has_pending, MAX(awaits_thread) AS awaits_thread
+           MAX(is_pending) AS has_pending, MAX(awaits_thread) AS awaits_thread,
+           MAX(is_paused) AS has_paused
       FROM (
-        SELECT to_chat_id AS chat_id, 0 AS for_person, 1 AS is_pending, 0 AS awaits_thread
+        SELECT to_chat_id AS chat_id, 0 AS for_person, 1 AS is_pending, 0 AS awaits_thread,
+               0 AS is_paused
           FROM thread_messages
          WHERE ${waitsForRunSql} AND to_chat_id IS NOT NULL ${of("to_chat_id")}
         UNION ALL
-        SELECT q.from_chat_id, q.to_chat_id IS NULL, 0, q.to_chat_id IS NOT NULL
+        SELECT p.from_chat_id, 0, 0, 0, 1
+          FROM thread_messages p
+         WHERE ${holdsUpSenderSql("p")} AND p.from_chat_id IS NOT NULL ${of("p.from_chat_id")}
+        UNION ALL
+        SELECT q.from_chat_id, q.to_chat_id IS NULL, 0, q.to_chat_id IS NOT NULL, 0
           FROM thread_messages q
          WHERE q.kind = 'question' AND q.from_chat_id IS NOT NULL ${of("q.from_chat_id")}
            AND ${isOpenQuestionSql("q")}
@@ -105,6 +112,7 @@ const decodeMail = (row: SqlRow): StudioThreadMail => ({
   questionsForPerson: Number(row.questions_for_person),
   hasPending: row.has_pending === 1,
   awaitsThread: row.awaits_thread === 1,
+  hasPausedMessage: row.has_paused === 1,
 });
 
 export const makeThreadMailOps = (args: {

@@ -1203,7 +1203,12 @@ const makeStudio = Effect.gen(function* () {
 
   const stopThread: StudioService["stopThread"] = ({ chatId, expectedScope }) =>
     withActiveScope(expectedScope, (scope) =>
-      runStoreAnswer(scope, stopThreads.stop(scope, chatId, "person")),
+      runStoreAnswer(
+        scope,
+        stopThreads
+          .stop(scope, chatId, "person")
+          .pipe(Effect.map(({ stopped, stoppedInside }) => ({ stopped, stoppedInside }))),
+      ),
     );
 
   const service: StudioService = {
@@ -1345,7 +1350,7 @@ const makeStudio = Effect.gen(function* () {
             yield* questionFeed.changed(scope);
             // Its tree may have asked there whether to keep going, and asks elsewhere now.
             yield* talkFeed.changed(scope, []);
-            yield* mailbox.lookForAll(scope);
+            yield* mailbox.threadSettled(scope);
           }
           return updated;
         }),

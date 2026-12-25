@@ -1,9 +1,4 @@
-import type {
-  StudioChat,
-  StudioPermissionMode,
-  StudioProjectCodebase,
-  StudioScope,
-} from "@zeke/shared";
+import type { RunTarget, StudioChat, StudioProjectCodebase, StudioScope } from "@zeke/shared";
 import { Effect, Option, Schema } from "effect";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { WorktreeBase } from "./studioWorktreeBase.ts";
@@ -29,7 +24,7 @@ const ThreadStart = Schema.Struct({
   /** What its parent was told besides, so a repeated call hears the same. */
   notes: Schema.Array(Schema.String),
   /**
-   * An agent on another harness is above it, so below Full access it is run without what
+   * An agent on another harness was above it, so below Full access it is run without what
    * the folder or the person set up for its own (`whyItMightNotAsk`).
    */
   withoutOwnSetup: Schema.optionalKey(Schema.Boolean),
@@ -59,25 +54,26 @@ export const readThreadStart = (
     ),
   );
 
-/** Whether a run in this mode goes without its harness's own setup; yes when Zeke can't tell. */
+/**
+ * Whether a run goes without its harness's own setup; yes when Zeke can't tell. Asked again for
+ * each one: the person may have put a thread above on another provider since this one started.
+ */
 export const runsWithoutOwnSetup = (
-  store: Pick<StudioStoreService, "getThreadMessage" | "getChat">,
+  store: Pick<StudioStoreService, "getThreadMessage" | "getChat" | "listProvidersAbove">,
   scope: StudioScope,
   chatId: string,
-  permissionMode: StudioPermissionMode,
+  target: RunTarget,
 ): Effect.Effect<boolean> =>
-  permissionMode === "full_access"
+  target.options.permissionMode === "full_access"
     ? Effect.succeed(false)
-    : store.getChat(scope, chatId).pipe(
-        Effect.flatMap((chat) =>
-          chat?.createdBy === "agent"
-            ? readThreadStart(store, scope, chatId).pipe(
-                Effect.map((start) => start?.withoutOwnSetup === true),
-              )
-            : Effect.succeed(false),
-        ),
-        Effect.orElseSucceed(() => true),
-      );
+    : Effect.gen(function* () {
+        const chat = yield* store.getChat(scope, chatId);
+        if (chat?.createdBy !== "agent") return false;
+        const start = yield* readThreadStart(store, scope, chatId);
+        if (start?.withoutOwnSetup === true) return true;
+        const above = yield* store.listProvidersAbove(scope, chatId);
+        return [...above].some((provider) => provider !== target.provider);
+      }).pipe(Effect.orElseSucceed(() => true));
 
 /** What a thread's new worktree in `codebase` starts from, and whether Git's hooks may run for it. */
 export const readWorktreeStart = (
