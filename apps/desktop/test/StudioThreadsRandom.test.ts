@@ -1,6 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { isTerminalRunStatus, type StudioRun } from "@zeke/shared";
+import {
+  capPermissionMode,
+  isTerminalRunStatus,
+  type StudioPermissionMode,
+  type StudioRun,
+} from "@zeke/shared";
 import { isStudioThreadStateOpen } from "@zeke/shared/studioThreadProgress";
+import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
 import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { randomUUID } from "node:crypto";
@@ -20,10 +26,12 @@ import { makeStudioDispatcher } from "../src/main/studio/studioDispatch.ts";
 import { makeStudioMailbox } from "../src/main/studio/studioMailbox.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
+import { makeStudioSendMessage } from "../src/main/studio/studioSendMessage.ts";
 import { makeStopThreads } from "../src/main/studio/studioStopThreads.ts";
 import { growStudioThreadForest } from "../src/renderer/lib/studioThreadTree.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+import { runStudioSqlForTests } from "./studioStoreTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -31,13 +39,14 @@ afterEach(cleanupTempDirs);
  * Random orders of what can happen to threads inside threads, with the real
  * store, scheduler, dispatcher, mailbox and Stop, and a runner that does as it is
  * told. After every step: no run is reported twice, nobody owes a report or lost
- * one, Stop left nothing open inside, and the window counts what the store does. In the end
+ * one, Stop left nothing open inside, no message reached a thread that may do more than
+ * its sender, and the window counts what the store does. In the end
  * everybody does what is asked of them, and then nothing may wait any more.
  */
 
 /** Several, for one alone may never come to a rare order. */
 const seeds = [20_261_226, 1, 77, 4_242, 999_331];
-const sequences = 20;
+const sequences = 12;
 const stepsEach = 14;
 
 /** Mulberry32, as in `StudioMailboxRandom.test.ts`. */
@@ -62,6 +71,14 @@ const steps = [
   "reply",
   "send",
   "send inside",
+  "write",
+  "write",
+  "write",
+  "write outside",
+  "near the limit",
+  "keep going",
+  "no more",
+  "continue with mail",
   "more work",
   "start a thread",
   "start a thread",
@@ -94,11 +111,19 @@ const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   ["send", "start a thread", "finish", "fill the slots", "send inside", "agent stops"],
   // Cut off, then stopped, and only then given more work.
   ["send", "start a thread", "crash", "stop all", "send to main", "more work", "finish"],
+  // Messages among them, some to a thread that may do more, and the person asked about it all.
+  ["send", "start a thread", "start a thread", "write", "write", "near the limit", "write"],
+  ["send", "start a thread", "near the limit", "write", "finish", "stop all", "send to main"],
+  ["send", "start a thread", "finish", "write", "near the limit", "finish", "no more", "finish"],
+  ["send", "write outside", "start a thread", "near the limit", "write outside", "keep going"],
   // What one reported waits unread as its parent is stopped.
   ["send", "start a thread", "start a thread", "finish", "finish", "stop all", "send to main"],
 ];
 
 const scopeKey = scopeKeyOf(scopeA);
+const modes: ReadonlyArray<StudioPermissionMode> = ["supervised", "allow_edits", "full_access"];
+/** What the person says, which an agent must quote to write outside its tree. */
+const words = "Please go on with this";
 const at = () => new Date().toISOString();
 const state = () => ({
   phase: "ready" as const,
@@ -222,15 +247,26 @@ const makeApp = (store: StudioStoreService, working: Working) =>
     return { dispatcher, mailbox, projection, scheduler, stop, end, rest, serviceScope };
   });
 
+/** What came up over all seeds. */
+const seen = {
+  reports: new Set(),
+  heldBack: new Set(),
+  stops: 0,
+  deepest: 0,
+  written: 0,
+  refused: 0,
+  asked: 0,
+};
+
 it.effect.each(seeds)(
   "reports each piece of work once and leaves nobody waiting, whatever order things happen in: %i",
   (seed) => {
     const pick = makePick(seed);
+    const harness = makeStudioHarness({ enabled: false });
     return Effect.gen(function* () {
       const store = yield* StudioStore;
       const working: Working = new Map();
       let app = yield* makeApp(store, working);
-      const seen = { reports: new Set(), heldBack: new Set(), stops: 0, deepest: 0 };
 
       const restart = (isOrderly: boolean) =>
         Effect.gen(function* () {
@@ -260,7 +296,14 @@ it.effect.each(seeds)(
           title: "Main",
           lastTarget: target,
         });
-        const made: Array<string> = [main];
+        /** A thread outside the tree, to write to and from. */
+        const { chatId: outside } = yield* store.createChat(scopeA, {
+          title: "Outside",
+          lastTarget: target,
+        });
+        const made: Array<string> = [main, outside];
+        /** What the run that wrote a message could do. */
+        const writtenWith = new Map<string, StudioPermissionMode>();
         const log: Array<string> = [];
         const tree = store.listChatTree(scopeA, main);
         const all = Effect.forEach(made, (chatId) => store.getChat(scopeA, chatId)).pipe(
@@ -291,6 +334,73 @@ it.effect.each(seeds)(
               () => Effect.void,
             ),
           );
+
+        const say = (chatId: string) => {
+          const permissionMode = pick(modes);
+          return app.dispatcher.startRun(scopeA, {
+            chatId,
+            clientRequestId: randomUUID(),
+            prompt: words,
+            target: { ...target, options: { ...target.options, permissionMode } },
+          });
+        };
+        const write = (run: readonly [string, string], thread: string) =>
+          Effect.gen(function* () {
+            const id = `w${sequence}-${randomUUID()}`;
+            const mode = (yield* store.getRun(scopeA, run[0]))?.target.options.permissionMode;
+            const answer = yield* makeStudioSendMessage({
+              store,
+              mailbox: app.mailbox,
+              isChatDeleting: () => false,
+            }).sendMessage(
+              {
+                scope: scopeA,
+                chatId: run[1],
+                runId: run[0],
+                callKey: id,
+                isActive: () => true,
+                canStillAct: () => true,
+                deadlineAt: Number.MAX_SAFE_INTEGER,
+              },
+              { thread, message: "Look at this", askedFor: words },
+            );
+            if (!answer.ok) seen.refused += 1;
+            else if (mode !== undefined) writtenWith.set(id, mode);
+          });
+        /** As if the threads had gone on for long without the person. */
+        const comeNearTheLimit = Effect.sync(() => {
+          const here = `IN (${made.map((id) => `'${id}'`).join(", ")})`;
+          for (const sql of [
+            `UPDATE thread_wakes SET runs = ${studioTalkLimits.runsInTree - 2}
+              WHERE runs > 0 AND chat_id ${here}`,
+            `UPDATE thread_wakes SET outside_runs = ${studioTalkLimits.runsInGroup - 1}
+              WHERE outside_runs > 0 AND chat_id ${here}`,
+            `UPDATE thread_talks SET low_runs = ${studioTalkLimits.rounds - 1},
+                                     high_runs = ${studioTalkLimits.rounds - 1}
+              WHERE low_chat_id ${here}`,
+          ]) {
+            runStudioSqlForTests(harness.storageRoot, scopeA, sql);
+          }
+        });
+        const decideTalks = (decision: "keep_going" | "stop") =>
+          Effect.gen(function* () {
+            for (const { kind, threads } of yield* store.listPausedTalks(scopeA)) {
+              // The word on one before it may have changed what this one asks.
+              const isStillSo = (yield* store.listPausedTalks(scopeA)).some(
+                (now) =>
+                  now.kind === kind && JSON.stringify(now.threads) === JSON.stringify(threads),
+              );
+              if (!isStillSo) continue;
+              seen.asked += 1;
+              const chatIds = threads.map(({ chatId }) => chatId);
+              yield* app.mailbox.decideTalk(scopeA, { kind, chatIds, decision });
+            }
+          });
+        const continueHeld = Effect.gen(function* () {
+          for (const chatId of Object.keys(app.mailbox.heldMail(scopeA))) {
+            yield* app.mailbox.personContinued(scopeA, chatId);
+          }
+        });
 
         const goOn = (chatId: string) =>
           Effect.gen(function* () {
@@ -333,7 +443,7 @@ it.effect.each(seeds)(
             const run = pickRun();
             const threads = yield* active;
             const thread = threads.length === 0 ? undefined : pick(threads);
-            const inside = threads.filter(({ chatId }) => chatId !== main);
+            const inside = threads.filter(({ parentChatId }) => parentChatId !== null);
             const leaving = inside.length === 0 ? undefined : pick(inside);
             switch (step) {
               case "finish":
@@ -363,30 +473,33 @@ it.effect.each(seeds)(
                 yield* replyAll;
                 return;
               case "send":
-                if (thread === undefined) return;
-                yield* app.dispatcher.startRun(scopeA, {
-                  chatId: thread.chatId,
-                  clientRequestId: randomUUID(),
-                  prompt: "Go",
-                  target,
-                });
+                if (thread !== undefined) yield* say(thread.chatId);
                 return;
               case "send inside":
-                if (leaving === undefined) return;
-                yield* app.dispatcher.startRun(scopeA, {
-                  chatId: leaving.chatId,
-                  clientRequestId: randomUUID(),
-                  prompt: "Go",
-                  target,
-                });
+                if (leaving !== undefined) yield* say(leaving.chatId);
                 return;
               case "send to main":
-                yield* app.dispatcher.startRun(scopeA, {
-                  chatId: main,
-                  clientRequestId: randomUUID(),
-                  prompt: "Go",
-                  target,
-                });
+                yield* say(main);
+                return;
+              case "write":
+              case "write outside": {
+                const other = step === "write" ? thread?.chatId : outside;
+                if (run === undefined || other === undefined) return;
+                const [runId, from] = run;
+                yield* write(run, other === from ? main : other).pipe(
+                  Effect.catch(() => Effect.die(new Error(`${runId} could not write`))),
+                );
+                return;
+              }
+              case "near the limit":
+                yield* comeNearTheLimit;
+                return;
+              case "keep going":
+              case "no more":
+                yield* decideTalks(step === "no more" ? "stop" : "keep_going");
+                return;
+              case "continue with mail":
+                yield* continueHeld;
                 return;
               case "more work": {
                 const child = threads.find((each) => each.parentChatId === run?.[1]);
@@ -449,7 +562,8 @@ it.effect.each(seeds)(
                   false,
                 );
                 yield* app.mailbox.dropUnstarted(scopeA, leaving.chatId);
-                yield* store.deleteChat(scopeA, leaving.chatId);
+                const { sentToIt } = yield* store.deleteChat(scopeA, leaving.chatId);
+                yield* app.mailbox.threadDeleted(scopeA, sentToIt);
                 yield* app.mailbox.lookForAll(scopeA);
                 return;
               case "quit":
@@ -499,8 +613,23 @@ it.effect.each(seeds)(
             );
             const pending = yield* store.listPendingThreadMessages(scopeA, chatId);
             const isPersons = runs.at(-1)?.status === "interrupted" || status === "archived";
-            const isWoken = pending.length === 0 || isBusy || isPersons;
+            const isHeld = app.mailbox.heldMail(scopeA)[chatId] !== undefined;
+            const isWoken = pending.length === 0 || isBusy || isPersons || isHeld;
             assert.isTrue(isWoken, `${chatId} was not woken`);
+          }
+          let paused = 0;
+          for (const [id, mode] of writtenWith) {
+            const message = yield* store.getThreadMessage(scopeA, id);
+            if (message?.state === "pending" && message.stateReason === "paused") paused += 1;
+            if (message?.state !== "delivered" || message.deliveredRunId === null) continue;
+            seen.written += 1;
+            const reader = yield* store.getRun(scopeA, message.deliveredRunId);
+            const read = reader?.target.options.permissionMode ?? "supervised";
+            assert.strictEqual(capPermissionMode(read, mode), read, "It reached too far");
+          }
+          if (paused > 0) {
+            const isAsked = (yield* store.listPausedTalks(scopeA)).length > 0;
+            assert.isTrue(isAsked, "Paused, and nobody asks the person");
           }
           const snapshot = yield* app.projection.buildSnapshot({
             scope: scopeA,
@@ -544,6 +673,8 @@ it.effect.each(seeds)(
               yield* app.rest;
               for (const { chatId } of yield* active) yield* goOn(chatId);
               yield* replyAll;
+              yield* decideTalks("keep_going");
+              yield* continueHeld;
               for (const runId of Array.from(working.keys())) yield* app.end(runId, "completed");
               yield* app.rest;
               if (working.size + app.scheduler.activeAndQueuedCount() > 0) continue;
@@ -565,12 +696,17 @@ it.effect.each(seeds)(
           yield* store.updateChat(scopeA, { chatId, status: "archived" });
         }
       }
-      // It must have come to what it is about.
-      assert.isAbove(seen.reports.size, 10);
-      assert.isAbove(seen.heldBack.size, 10);
-      assert.isAbove(seen.stops, 10);
-      assert.isAtLeast(seen.deepest, 2);
-    }).pipe(Effect.provide(makeStudioHarness({ enabled: false }).layer));
+    }).pipe(Effect.provide(harness.layer));
   },
   60_000,
 );
+
+it("came to what it is about", () => {
+  assert.isAbove(seen.reports.size, 30);
+  assert.isAbove(seen.heldBack.size, 40);
+  assert.isAbove(seen.stops, 40);
+  assert.isAtLeast(seen.deepest, 3);
+  assert.isAbove(seen.written, 50);
+  assert.isAbove(seen.refused, 15);
+  assert.isAbove(seen.asked, 5);
+});

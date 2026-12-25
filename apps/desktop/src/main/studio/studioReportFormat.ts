@@ -9,7 +9,8 @@ import { sanitizeInlineLabel } from "./studioHandoffFormat.ts";
  */
 
 /** What an agent can do about work a sub-thread did not finish. */
-const waysOn = "start another thread for it, do it yourself, or tell the person";
+const waysOn =
+  'send it more work with zeke_send_message {"thread": "<its from_thread_id>", "message": "<what to do next>"}, start another thread for it, do it yourself, or tell the person';
 
 /** A thread's title inside a sentence or an attribute, unable to end either. */
 export const threadLabel = (label: string): string =>
