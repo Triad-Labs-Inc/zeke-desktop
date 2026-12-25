@@ -279,6 +279,8 @@ export const studioProviderActionKinds = [
   "sign_in",
   "sign_out",
   "open_sign_in",
+  "open_sign_in_code",
+  "submit_sign_in_code",
   "cancel_setup",
 ] as const;
 
@@ -1011,6 +1013,8 @@ export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
 export interface StudioProviderActionRequest extends StudioExpectedScopeGuard {
   readonly provider: StudioProvider;
   readonly action: StudioProviderActionKind;
+  /** The one-time code a person pasted, with `submit_sign_in_code` only. */
+  readonly code?: string;
 }
 
 export interface StudioProviderActionResult {
@@ -1019,6 +1023,8 @@ export interface StudioProviderActionResult {
   readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
   /** How an `install`, `sign_in` or `sign_out` step ended. */
   readonly setup?: ProviderSetupResult;
+  /** Why a pasted code can't be used, or `null` once the CLI has it. */
+  readonly codeRefusal?: string | null;
 }
 
 export interface StudioPickAttachmentsRequest extends StudioExpectedScopeGuard {

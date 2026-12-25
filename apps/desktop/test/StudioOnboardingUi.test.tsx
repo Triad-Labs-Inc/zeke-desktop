@@ -220,7 +220,7 @@ describe("Studio first-run setup", () => {
     expect(setup.textContent).toContain("Nothing installs or signs in until you click");
     const needs = within(setup).getByRole("list", { name: "What each AI needs" });
     expect(needs.textContent).toContain(
-      "Claude — Studio installs its command-line tool, then you sign in",
+      "Claude — Studio installs its command-line tool, then opens sign-in in your browser",
     );
     expect(needs.textContent).toContain("ChatGPT — Sign in, in your browser");
     await user.click(within(setup).getByRole("button", { name: "Continue" }));
@@ -396,8 +396,8 @@ describe("Studio recovery cards", () => {
       capWith("claude-code", { status: "not_installed", binaryPath: null, version: null }),
     );
     card = screen.getByRole("region", { name: "Claude setup" });
-    expect(card.textContent).toContain("Install Claude Code to use Claude");
-    expect(within(card).getByRole("button", { name: "Install Claude Code" })).toBeTruthy();
+    expect(card.textContent).toContain("Set up Claude");
+    expect(within(card).getByRole("button", { name: "Set up Claude" })).toBeTruthy();
     await user.click(within(card).getByRole("button", { name: "Use Terminal instead" }));
     await user.click(within(card).getByRole("button", { name: "Copy install command" }));
     expect(onAction).toHaveBeenLastCalledWith("claude-code", "copy_install");
@@ -426,14 +426,6 @@ describe("Studio recovery cards", () => {
     await user.click(within(card).getByRole("button", { name: "Use Terminal instead" }));
     await user.click(within(card).getByRole("button", { name: "Copy sign-in command" }));
     expect(onAction).toHaveBeenLastCalledWith("codex", "copy_login");
-    cleanup();
-
-    // A provider Studio cannot sign in to itself gets the command first.
-    onAction = renderCard("claude-code", capWith("claude-code", { status: "signed_out" }));
-    card = screen.getByRole("region", { name: "Claude setup" });
-    expect(card.textContent).toContain("never stores your password or tokens");
-    await user.click(within(card).getByRole("button", { name: "Copy sign-in command" }));
-    expect(onAction).toHaveBeenLastCalledWith("claude-code", "copy_login");
     cleanup();
 
     // OpenCode and Pi have no account to sign in to: they ask for a key or a local model.
@@ -520,7 +512,7 @@ function LiveCodexCard() {
 }
 
 describe("Settings › Studio › AI Accounts", () => {
-  it("lists each AI with plain status and runs Disconnect, a copied sign-out, Connect, and Refresh", async () => {
+  it("lists each AI with plain status and runs Disconnect, a copied command, Connect, and Refresh", async () => {
     const { zeke, user, accounts } = await mountSettings([
       readyCap("claude-code"),
       readyCap("codex"),
@@ -528,6 +520,7 @@ describe("Settings › Studio › AI Accounts", () => {
         status: "signed_out",
         detail: null,
       }),
+      readyCap("opencode"),
     ]);
 
     const rows = within(accounts).getAllByRole("listitem");
@@ -542,10 +535,10 @@ describe("Settings › Studio › AI Accounts", () => {
     expect(within(accounts).getByRole("button", { name: "Sign in with Google" })).toBeTruthy();
 
     await user.click(
-      within(accounts).getByRole("button", { name: "Copy sign-out command for Claude" }),
+      within(accounts).getByRole("button", { name: "Copy remove-key command for OpenCode" }),
     );
     expect(providerActions(zeke).at(-1)).toMatchObject({
-      provider: "claude-code",
+      provider: "opencode",
       action: "copy_logout",
     });
     expect(await within(accounts).findByText("Copied")).toBeTruthy();
@@ -637,6 +630,64 @@ describe("Settings › Studio › AI Accounts", () => {
     await user.click(within(dialog).getByRole("button", { name: "Sign out" }));
     await within(accounts).findByRole("button", { name: "Sign in to ChatGPT" });
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  });
+
+  it("takes a pasted code for Claude, keeps a refused one to fix, and offers none for ChatGPT", async () => {
+    const caps = [
+      capWith("claude-code", { status: "signed_out" }),
+      capWith("codex", { status: "signed_out" }),
+    ];
+    const zeke = stubZeke({
+      studioSnapshot: snapshotWith({ capabilities: caps }),
+      studioHandlers: {
+        triggerStudioProviderAction: (request) =>
+          request.action === "sign_in"
+            ? new Promise(() => {})
+            : Promise.resolve({
+                ok: true,
+                data:
+                  request.action === "submit_sign_in_code"
+                    ? { codeRefusal: request.code === "half" ? "Copy all of it." : null }
+                    : {},
+              }),
+      },
+    });
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(
+      <StudioProviderSetupCard
+        provider="claude-code"
+        capability={caps[0]}
+        onAction={async () => null}
+      />,
+    );
+    const card = screen.getByRole("region", { name: "Claude setup" });
+    await user.click(within(card).getByRole("button", { name: "Sign in to Claude" }));
+    await user.click(within(card).getByRole("button", { name: "Use a code instead" }));
+    const field = within(card).getByRole("textbox", { name: "Code from Claude" });
+    await user.type(field, "half{Enter}");
+    expect((await within(card).findByRole("alert")).textContent).toBe("Copy all of it.");
+    expect(field).toHaveProperty("value", "half");
+    await user.type(field, "#rest{Enter}");
+    await waitFor(() => expect(field).toHaveProperty("value", ""));
+    expect(within(card).queryByRole("alert")).toBeNull();
+    expect(providerActions(zeke).map((a) => [a.action, a.code])).toEqual([
+      ["sign_in", undefined],
+      ["open_sign_in_code", undefined],
+      ["submit_sign_in_code", "half"],
+      ["submit_sign_in_code", "half#rest"],
+    ]);
+    cleanup();
+
+    render(
+      <StudioProviderSetupCard provider="codex" capability={caps[1]} onAction={async () => null} />,
+    );
+    await user.click(screen.getByRole("button", { name: "Sign in to ChatGPT" }));
+    expect(screen.getByRole("button", { name: "Open again" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use a code instead" })).toBeNull();
   });
 
   it("shows each setup step on the card, keeps the finished install, and retries only the sign-in", async () => {
@@ -824,7 +875,7 @@ describe("Settings › Studio › AI Accounts", () => {
     await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
     render(<StudioSettings />);
     const accounts = await screen.findByRole("list", { name: "AI Accounts" });
-    expect(within(accounts).getByRole("button", { name: "Install Claude Code" })).toBeTruthy();
+    expect(within(accounts).getByRole("button", { name: "Set up Claude" })).toBeTruthy();
 
     // Codex signs in after its install; OpenCode only installs; Pi has a command to copy.
     expect(within(accounts).getByRole("button", { name: "Set up ChatGPT" })).toBeTruthy();

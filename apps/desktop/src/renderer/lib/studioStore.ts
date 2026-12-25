@@ -1000,6 +1000,26 @@ export const createStudioStore = (
         }
       },
 
+      submitSignInCode: async (provider, code) => {
+        const failed = "Studio could not pass that code on. Try again.";
+        const { scope } = get();
+        const api = getApi();
+        if (api === undefined || scope === null) {
+          return failed;
+        }
+        try {
+          const answer = await api.triggerStudioProviderAction({
+            provider,
+            action: "submit_sign_in_code",
+            code,
+            expectedScope: scope,
+          });
+          return answer.ok ? (answer.data.codeRefusal ?? null) : answer.message;
+        } catch {
+          return failed;
+        }
+      },
+
       signOutProvider: async (provider) => {
         const result = await get().actions.triggerProviderAction(provider, "sign_out");
         return result?.setup?.outcome === "done"

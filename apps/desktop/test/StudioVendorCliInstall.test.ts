@@ -25,6 +25,8 @@ import {
   vendorInstallCommands,
 } from "../src/studio/providerSetup.ts";
 
+const noBrowser = { openPage: () => {}, onCode: () => {} };
+
 const execOk = (stdout = "ok"): CliExecResult => ({
   exitCode: 0,
   stdout,
@@ -86,8 +88,8 @@ const runAdapterInstallCheck = async (
     if (!setup) {
       throw new Error(`Expected runSetupStep on ${kind} adapter`);
     }
-    const installResult = await setup("install", new AbortController().signal, () => {});
-    const signInResult = await setup("sign_in", new AbortController().signal, () => {});
+    const installResult = await setup("install", new AbortController().signal, noBrowser);
+    const signInResult = await setup("sign_in", new AbortController().signal, noBrowser);
     return { installResult, installerCalls, signInResult };
   } finally {
     adapter.dispose?.();
@@ -95,7 +97,7 @@ const runAdapterInstallCheck = async (
 };
 
 describe("providerSetup capability matrix", () => {
-  it("enables guided install for all curl-installable CLIs and guided sign-in for Antigravity and Codex", () => {
+  it("enables guided install for all curl-installable CLIs and guided sign-in for all but the bring-your-own-key ones", () => {
     for (const provider of ["claude-code", "codex", "antigravity", "opencode"] as const) {
       assert.isTrue(hasGuidedInstall(provider));
       assert.isTrue(hasGuidedSetupStep(provider, "install"));
@@ -104,16 +106,15 @@ describe("providerSetup capability matrix", () => {
     assert.isFalse(hasGuidedSetupStep("pi", "install"));
     assert.isFalse(hasGuidedSetupStep("pi", "sign_in"));
 
-    for (const provider of ["antigravity", "codex"] as const) {
+    for (const provider of ["antigravity", "claude-code", "codex"] as const) {
       assert.isTrue(hasGuidedSignIn(provider));
       assert.isTrue(hasGuidedSetupStep(provider, "sign_in"));
     }
     assert.isTrue(hasGuidedSetupStep("codex", "sign_out"));
     assert.isFalse(hasGuidedSetupStep("antigravity", "sign_out"));
-    for (const provider of ["claude-code", "opencode"] as const) {
-      assert.isFalse(hasGuidedSignIn(provider));
-      assert.isFalse(hasGuidedSetupStep(provider, "sign_in"));
-    }
+    assert.isTrue(hasGuidedSetupStep("claude-code", "sign_out"));
+    assert.isFalse(hasGuidedSignIn("opencode"));
+    assert.isFalse(hasGuidedSetupStep("opencode", "sign_in"));
   });
 });
 
@@ -282,7 +283,7 @@ describe("installVendorCli across Claude Code, Codex, and OpenCode", () => {
     try {
       const setup = adapter.runSetupStep;
       assert.isDefined(setup);
-      const res = await setup("install", controller.signal, () => {});
+      const res = await setup("install", controller.signal, noBrowser);
       assert.strictEqual(seenSignal, controller.signal);
       assert.deepStrictEqual(res, { outcome: "cancelled", message: null });
     } finally {
@@ -290,10 +291,7 @@ describe("installVendorCli across Claude Code, Codex, and OpenCode", () => {
     }
   });
 
-  it.each([
-    ["claude-code", "2.1.0\n"],
-    ["opencode", "2.6.7\n"],
-  ] as const)(
+  it.each([["opencode", "2.6.7\n"]] as const)(
     "wires runSetupStep('install') on %s and rejects 'sign_in'",
     async (kind, versionOut) => {
       const { installResult, installerCalls, signInResult } = await runAdapterInstallCheck(
@@ -364,7 +362,7 @@ describe("installVendorCli across Claude Code, Codex, and OpenCode", () => {
         // Run one-click update: installs ~/.local/bin/codex while oldCodex stays first on PATH.
         const setup = adapter.runSetupStep;
         assert.isDefined(setup);
-        const result = await setup("install", new AbortController().signal, () => {});
+        const result = await setup("install", new AbortController().signal, noBrowser);
         assert.deepStrictEqual(result, { outcome: "done", message: null });
 
         // Subsequent probes keep selecting the newly installed supported binary.
@@ -440,7 +438,7 @@ describe("installVendorCli across Claude Code, Codex, and OpenCode", () => {
 
         const setup = adapter.runSetupStep;
         assert.isDefined(setup);
-        const result = await setup("install", new AbortController().signal, () => {});
+        const result = await setup("install", new AbortController().signal, noBrowser);
         assert.deepStrictEqual(result, { outcome: "done", message: null });
 
         const after = await adapter.probeCapability();

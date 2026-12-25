@@ -10,7 +10,12 @@ import {
   RefreshCwIcon,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
-import { hasGuidedInstall, hasGuidedSignIn, hasSignInLink } from "../../../studio/providerSetup.ts";
+import {
+  hasGuidedInstall,
+  hasGuidedSignIn,
+  hasSignInCode,
+  hasSignInLink,
+} from "../../../studio/providerSetup.ts";
 import type { StudioProviderActionKind, StudioProviderActionResult } from "../../../studioIpc.ts";
 import {
   studioProviderConsumerLabels,
@@ -21,6 +26,7 @@ import { useStudioStore } from "../../lib/studioStore.ts";
 import type { StudioSetupStep } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
+import { Input } from "../ui/input.tsx";
 import { studioCardClass } from "./studio-card.tsx";
 import { studioColumnClass } from "./studio-chat-layout.ts";
 import { StudioProviderIcon } from "./studio-provider-icons.tsx";
@@ -174,8 +180,87 @@ export const useStudioGuidedSetup = (
             void actions.triggerProviderAction(provider, "open_sign_in");
           }
         : null,
+    /** Opens the page that ends in a code to paste; `null` when this sign-in has none. */
+    openCodePage:
+      running && step === "sign_in" && hasSignInCode(provider)
+        ? () => {
+            void actions.triggerProviderAction(provider, "open_sign_in_code");
+          }
+        : null,
   };
 };
+
+/**
+ * The way on when a sign-in's page can't come back to this Mac by itself: a
+ * page that ends in a code, and a field to paste it in.
+ */
+export function StudioSignInCode({
+  provider,
+  onOpenPage,
+}: {
+  readonly provider: StudioProvider;
+  readonly onOpenPage: () => void;
+}) {
+  const submitSignInCode = useStudioStore((s) => s.actions.submitSignInCode);
+  const [code, setCode] = useState("");
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const refusalId = useId();
+  const name = studioProviderConsumerLabels[provider];
+  const submit = async () => {
+    if (sending || code.trim().length === 0) {
+      return;
+    }
+    setSending(true);
+    setRefusal(null);
+    const why = await submitSignInCode(provider, code);
+    setRefusal(why);
+    setSending(false);
+    if (why === null) {
+      setCode("");
+    }
+  };
+  return (
+    <form
+      className="flex w-full flex-col items-start gap-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <div className="flex w-full items-center gap-2">
+        <Input
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={`Code from ${name}`}
+          aria-invalid={refusal !== null || undefined}
+          aria-describedby={refusal !== null ? refusalId : undefined}
+          placeholder={`Code from ${name}`}
+          value={code}
+          onChange={(event) => setCode(event.target.value)}
+        />
+        <Button type="submit" disabled={sending || code.trim().length === 0}>
+          {sending ? "Checking…" : "Finish"}
+        </Button>
+      </div>
+      {refusal !== null ? (
+        <span id={refusalId} role="alert" className="text-destructive">
+          {refusal}
+        </span>
+      ) : null}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="-ml-2.5 text-muted-foreground"
+        onClick={onOpenPage}
+      >
+        Open the page again
+      </Button>
+    </form>
+  );
+}
 
 export type StudioGuidedSetup = NonNullable<ReturnType<typeof useStudioGuidedSetup>>;
 
@@ -275,6 +360,8 @@ const recoveryCopy = (
   return { heading: `${name} is ready`, body: `Studio can use ${name} on this Mac.` };
 };
 
+type SetupStepState = "done" | "running" | "asking" | "failed" | "todo";
+
 /** One numbered line of setup at work: done, at work, failed, or still to come. */
 function SetupStep({
   state,
@@ -282,7 +369,7 @@ function SetupStep({
   title,
   children,
 }: {
-  readonly state: "done" | "running" | "failed" | "todo";
+  readonly state: SetupStepState;
   readonly number: number;
   readonly title: string;
   readonly children?: ReactNode;
@@ -290,13 +377,14 @@ function SetupStep({
   return (
     <li
       className="flex items-start gap-2.5"
-      aria-current={state === "running" || state === "failed" ? "step" : undefined}
+      aria-current={state === "done" || state === "todo" ? undefined : "step"}
     >
       <span
         aria-hidden="true"
         className={cn(
           "flex size-4.5 shrink-0 items-center justify-center rounded-full",
           state === "todo" && "border border-border-strong text-xs text-muted-foreground",
+          state === "asking" && "bg-primary text-xs font-medium text-primary-foreground",
         )}
       >
         {state === "done" ? (
@@ -331,7 +419,7 @@ function SetupStep({
 const stepTitle = (
   provider: StudioProvider,
   step: StudioSetupStep,
-  state: "done" | "running" | "failed" | "todo",
+  state: SetupStepState,
   updating: boolean,
 ): string => {
   const name = studioProviderConsumerLabels[provider];
@@ -349,6 +437,8 @@ const stepTitle = (
   switch (state) {
     case "running":
       return `Finish signing in to ${name}`;
+    case "asking":
+      return `Paste your code from ${name}`;
     case "failed":
       return "Sign-in didn't finish";
     default:
@@ -366,6 +456,10 @@ function SetupSteps({
   readonly guided: StudioGuidedSetup;
   readonly terminal: ReactNode;
 }) {
+  const name = studioProviderConsumerLabels[provider];
+  const [codeAsked, setCodeAsked] = useState(false);
+  const { openCodePage } = guided;
+  const askingCode = codeAsked && openCodePage !== null;
   const current = guided.step === null ? -1 : guided.steps.indexOf(guided.step);
   return (
     <ol aria-label="Setup steps" className="flex flex-col gap-3.5 pl-6.5">
@@ -377,7 +471,9 @@ function SetupSteps({
               ? "todo"
               : guided.error !== null
                 ? "failed"
-                : "running";
+                : askingCode
+                  ? "asking"
+                  : "running";
         return (
           <SetupStep
             key={step}
@@ -393,12 +489,35 @@ function SetupSteps({
                     : "Your browser opens the sign-in page. This updates when you're done."}
                 </span>
                 {guided.openAgain !== null ? (
-                  <span className="pt-2">
+                  <div className="flex flex-wrap items-center gap-2 pt-2">
                     <Button type="button" variant="outline" size="sm" onClick={guided.openAgain}>
                       Open again
                     </Button>
-                  </span>
+                    {openCodePage !== null ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="text-muted-foreground"
+                        onClick={() => {
+                          setCodeAsked(true);
+                          openCodePage();
+                        }}
+                      >
+                        Use a code instead
+                      </Button>
+                    ) : null}
+                  </div>
                 ) : null}
+              </>
+            ) : null}
+            {state === "asking" && openCodePage !== null ? (
+              <>
+                <span className="pb-2 text-muted-foreground">
+                  {name} shows a code after you sign in. Zeke only passes it to{" "}
+                  {studioProviderLabels[provider]}.
+                </span>
+                <StudioSignInCode provider={provider} onOpenPage={openCodePage} />
               </>
             ) : null}
             {state === "failed" ? (

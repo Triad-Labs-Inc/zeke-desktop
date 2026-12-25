@@ -4,6 +4,7 @@ import { Effect, Fiber } from "effect";
 import { assert, describe } from "vitest";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
+import type { StudioProviderActionKind } from "../src/studioIpc.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { waitForEffect } from "./studioRunnerTestHelpers.ts";
@@ -34,7 +35,7 @@ const makeCodex = (url: string, startStatus: RunnerProviderCapability["status"])
       });
       return { cancel: async () => {}, done: ended };
     },
-    runSetupStep: (step, signal, onSignInUrl) => {
+    runSetupStep: (step, signal, browser) => {
       if (step === "sign_out") {
         return new Promise((resolve) => {
           seen.signOut = () => {
@@ -52,7 +53,7 @@ const makeCodex = (url: string, startStatus: RunnerProviderCapability["status"])
           seen.aborted = true;
           resolve({ outcome: "cancelled", message: null });
         });
-        onSignInUrl(url);
+        browser.openPage({ url });
       });
     },
   };
@@ -113,6 +114,57 @@ describe("Signing in to a provider from Studio", () => {
     }),
   );
 
+  it.effect("opens Claude's code page and passes a pasted code on, never a broken one", () =>
+    Effect.gen(function* () {
+      const codePage = "https://claude.ai/oauth/authorize?code=true";
+      const codes: Array<string> = [];
+      const adapter: HarnessAdapter = {
+        ...makeFakeAdapter({ provider: "claude-code" }),
+        runSetupStep: (_step, signal, browser) =>
+          new Promise((resolve) => {
+            signal.addEventListener("abort", () =>
+              resolve({ outcome: "cancelled", message: null }),
+            );
+            browser.onCode(async (code) => {
+              codes.push(code);
+              return code.includes("#") ? null : "Copy all of it.";
+            });
+            browser.openPage({ url: "https://claude.com/cai/oauth/authorize", codeUrl: codePage });
+          }),
+      };
+      const harness = makeStudioHarness({ adapters: () => [adapter] });
+      yield* Effect.gen(function* () {
+        const studio = yield* Studio;
+        const act = (action: StudioProviderActionKind, code?: string) =>
+          studio.triggerProviderAction({
+            provider: "claude-code",
+            action,
+            ...(code !== undefined ? { code } : {}),
+          });
+        const refusalOf = (code: string) =>
+          act("submit_sign_in_code", code).pipe(
+            Effect.map((answer) => (answer.ok ? answer.data.codeRefusal : answer.message)),
+          );
+        yield* studio.getCapabilities(false);
+        assert.include((yield* refusalOf("abc#def")) ?? "", "has ended");
+
+        const signIn = yield* Effect.forkChild(act("sign_in"));
+        yield* waitForEffect(() => Effect.sync(() => harness.openedUrls.length === 1));
+        assert.isTrue((yield* act("open_sign_in_code")).ok);
+        assert.strictEqual(harness.openedUrls.at(-1), codePage);
+
+        assert.strictEqual(yield* refusalOf("half"), "Copy all of it.");
+        // One line is one code: a break in it would reach Claude as two.
+        assert.include((yield* refusalOf("abc\ndef#ghi")) ?? "", "no spaces");
+        assert.isNull(yield* refusalOf("  abc#def \n"));
+        assert.deepStrictEqual(codes, ["half", "abc#def"]);
+
+        yield* act("cancel_setup");
+        yield* Fiber.join(signIn);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
   it.effect(
     "signing out ends the provider's runs, starts no other, and lets no session resume",
     () =>
@@ -123,9 +175,9 @@ describe("Signing in to a provider from Studio", () => {
           adapters: () => [
             {
               ...adapter,
-              runSetupStep: (step, signal, onSignInUrl) => {
+              runSetupStep: (step, signal, browser) => {
                 signOutAsked.value ||= step === "sign_out";
-                return adapter.runSetupStep!(step, signal, onSignInUrl);
+                return adapter.runSetupStep!(step, signal, browser);
               },
             },
           ],

@@ -25,6 +25,7 @@ import {
 import type { SystemBrowser } from "../accounts/Accounts.ts";
 import type { Clipboard } from "../members/Members.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
+import type { SignInPage } from "./runnerSupervisorTypes.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher, PreparedRunCancellation } from "./studioDispatch.ts";
@@ -308,7 +309,7 @@ export const executeStudioProviderAction = (
   });
 
 /** The vendor pages of the sign-ins running now, for the person to open again. */
-export type OpenSignInPages = Map<StudioProvider, string>;
+export type OpenSignInPages = Map<StudioProvider, SignInPage>;
 
 const setupFailed = (message: string): ProviderSetupResult => ({ outcome: "failed", message });
 
@@ -325,16 +326,21 @@ const runSetupStep = (deps: {
     if (step !== "sign_in") {
       return yield* supervisor.runProviderSetup(provider, step);
     }
-    const handedOver = yield* Deferred.make<string>();
-    let opened: string | null = null;
+    const handedOver = yield* Deferred.make<SignInPage>();
+    let opened: SignInPage | null = null;
     let problem: string | null = null;
     const openPage = Effect.gen(function* () {
-      const url = validateSignInUrl(provider, yield* Deferred.await(handedOver));
+      const page = yield* Deferred.await(handedOver);
+      const url = validateSignInUrl(provider, page.url);
       if (url === null) {
         problem = `Studio didn't recognize that sign-in page, so it didn't open it. Run \`${fallbackAuthCommands[provider]}\` in Terminal instead.`;
       } else {
-        opened = url;
-        signInPages.set(provider, url);
+        const known: SignInPage = {
+          url,
+          codeUrl: page.codeUrl === null ? null : validateSignInUrl(provider, page.codeUrl),
+        };
+        opened = known;
+        signInPages.set(provider, known);
         yield* browser.open(url).pipe(
           Effect.catch(() =>
             Effect.sync(() => {
@@ -350,8 +356,8 @@ const runSetupStep = (deps: {
     const result = yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Effect.forkScoped(openPage);
-        return yield* supervisor.runProviderSetup(provider, step, (url) => {
-          Deferred.doneUnsafe(handedOver, Effect.succeed(url));
+        return yield* supervisor.runProviderSetup(provider, step, (page) => {
+          Deferred.doneUnsafe(handedOver, Effect.succeed(page));
         });
       }),
     ).pipe(
@@ -380,7 +386,7 @@ const runProviderAction = (deps: {
   readonly dispatcher: ReturnType<typeof makeStudioDispatcher>;
   readonly supervisor: Pick<
     RunnerSupervisorService,
-    "start" | "runProviderSetup" | "cancelProviderSetup"
+    "start" | "runProviderSetup" | "cancelProviderSetup" | "submitSignInCode"
   >;
   readonly browser: typeof SystemBrowser.Service;
   readonly clipboard: typeof Clipboard.Service;
@@ -428,7 +434,8 @@ const runProviderAction = (deps: {
           /** The runs a sign-out ends: the CLI is signed out for every workspace at once. */
           readonly preparedCancel: PreparedRunCancellation | null;
         }
-      | { readonly kind: "open_sign_in"; readonly url: string };
+      | { readonly kind: "open_sign_in"; readonly url: string }
+      | { readonly kind: "sign_in_code"; readonly code: string };
 
     const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -496,9 +503,23 @@ const runProviderAction = (deps: {
           yield* capabilities.prepareRecheckProvider(request.provider);
           return { kind: "probe" as const, activeScope };
         }
-        if (request.action === "open_sign_in") {
-          const url = signInPages.get(request.provider);
-          return url === undefined
+        if (request.action === "submit_sign_in_code") {
+          // Claude takes one line, so a code with a break in it would be read as two.
+          const code = request.code?.trim() ?? "";
+          return code.length === 0 || /\s/.test(code)
+            ? {
+                kind: "answer" as const,
+                answer: {
+                  ok: true as const,
+                  data: { codeRefusal: "Paste the whole code, with no spaces in it." },
+                },
+              }
+            : { kind: "sign_in_code" as const, code };
+        }
+        if (request.action === "open_sign_in" || request.action === "open_sign_in_code") {
+          const page = signInPages.get(request.provider);
+          const url = request.action === "open_sign_in" ? page?.url : page?.codeUrl;
+          return url === undefined || url === null
             ? {
                 kind: "answer" as const,
                 answer: {
@@ -582,6 +603,10 @@ const runProviderAction = (deps: {
         );
       }
       return { ok: true as const, data: { capabilities: phase.updated } };
+    }
+    if (phase.kind === "sign_in_code") {
+      const codeRefusal = yield* supervisor.submitSignInCode(request.provider, phase.code);
+      return { ok: true as const, data: { codeRefusal } };
     }
     if (phase.kind === "open_sign_in") {
       return yield* browser.open(phase.url).pipe(
