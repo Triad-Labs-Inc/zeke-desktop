@@ -497,6 +497,23 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         WHERE in_reply_to IS NOT NULL;
     `);
   },
+  // 11: Which private files (`.env`) the person lets Zeke copy into a codebase's new
+  // worktrees (`studioPrivateFiles.ts`), `NULL` until they choose; and which were copied into
+  // each thread's worktree, so Zeke never commits, pushes or undoes one (`studioPrivatePaths.ts`).
+  (database) => {
+    database.exec(`
+      ALTER TABLE project_codebases ADD COLUMN private_files_json TEXT;
+      CREATE TABLE chat_private_files (
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        codebase_id TEXT NOT NULL,
+        path TEXT NOT NULL,
+        blob_id TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        start_commit TEXT NOT NULL,
+        PRIMARY KEY (chat_id, codebase_id, path, blob_id)
+      ) STRICT;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -661,6 +678,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "trusted_at",
     "created_at",
     "updated_at",
+    "private_files_json",
   ],
   library_file_checkpoints: [
     "checkpoint_id",
@@ -711,6 +729,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
     "delivered_run_id",
     "delivered_at",
   ],
+  chat_private_files: ["chat_id", "codebase_id", "path", "blob_id", "size_bytes", "start_commit"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -727,6 +746,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   coding_turn_snapshots: 6,
   board_run_changes: 7,
   thread_messages: 10,
+  chat_private_files: 11,
 };
 
 /**
@@ -752,7 +772,13 @@ const studioColumnAddedIn: Readonly<Record<string, Readonly<Record<string, numbe
   library_files: { project_id: 3, created_run_id: 8 },
   messages: { board_json: 8 },
   provider_sessions: { work_dir: 5 },
-  project_codebases: { origin: 9, has_remote: 9, source_chat_id: 9, source_run_id: 9 },
+  project_codebases: {
+    origin: 9,
+    has_remote: 9,
+    source_chat_id: 9,
+    source_run_id: 9,
+    private_files_json: 11,
+  },
 };
 
 /**

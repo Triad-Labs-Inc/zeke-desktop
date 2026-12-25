@@ -95,6 +95,9 @@ const commandEnv = (
     LC_ALL: "C",
     // A changed file named `[id].tsx` or `:x` is that file, never a pattern.
     GIT_LITERAL_PATHSPECS: "1",
+    // History as it is and as a push sends it, not as `refs/replace` or a grafts file retells it.
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_GRAFT_FILE: "",
     ...(readOnly ? { GIT_OPTIONAL_LOCKS: "0" } : {}),
     ...(unattended ? { GCM_INTERACTIVE: "never", SSH_ASKPASS_REQUIRE: "never" } : {}),
     ...extra,

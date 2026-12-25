@@ -8,6 +8,7 @@ import {
   StudioMessageChunk,
   studioNonTerminalApprovalStatuses,
   StudioProject,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
   studioNonTerminalRunStatuses,
   studioTerminalRunStatuses,
@@ -90,6 +91,7 @@ const decodeLibraryFile = Schema.decodeUnknownSync(StudioLibraryFile);
 const decodeLibraryFileVersion = Schema.decodeUnknownSync(StudioLibraryFileVersion);
 const decodeProject = Schema.decodeUnknownSync(StudioProject);
 const decodeProjectCodebase = Schema.decodeUnknownSync(StudioProjectCodebase);
+const isPrivateFilesChoice = Schema.is(StudioPrivateFilesChoice);
 const decodeThreadMessage = Schema.decodeUnknownSync(StudioThreadMessage);
 
 export interface StartRunHashPayload {
@@ -379,6 +381,25 @@ export const decodeProjectRow = (dbPath: string, row: SqlRow): StudioProject =>
     archivedAt: row.archived_at,
   });
 
+/**
+ * A damaged choice reads as "copy nothing" rather than "not chosen yet", which
+ * `copyPrivateFiles` could turn into copying a file the person left out.
+ */
+const readPrivateFilesChoice = (value: unknown): StudioPrivateFilesChoice | null => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  try {
+    const parsed: unknown = typeof value === "string" ? JSON.parse(value) : undefined;
+    if (isPrivateFilesChoice(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Not JSON: handled below.
+  }
+  return { files: [], skipped: [], addsNew: false };
+};
+
 export const decodeProjectCodebaseRow = (dbPath: string, row: SqlRow): StudioProjectCodebase =>
   decodeSafe(dbPath, "corrupt_project_codebase_row", decodeProjectCodebase, {
     codebaseId: row.codebase_id,
@@ -397,6 +418,7 @@ export const decodeProjectCodebaseRow = (dbPath: string, row: SqlRow): StudioPro
     defaultMode: row.default_mode === "main" ? "worktree" : row.default_mode,
     setupCommand: row.setup_command,
     setupApprovedAt: row.setup_approved_at,
+    privateFiles: readPrivateFilesChoice(row.private_files_json),
     sourceChatId: row.source_chat_id ?? null,
     sourceRunId: row.source_run_id ?? null,
     trustedAt: row.trusted_at,

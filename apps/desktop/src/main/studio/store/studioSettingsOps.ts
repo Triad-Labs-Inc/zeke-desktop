@@ -24,6 +24,7 @@ const titleModelKey = "title_model";
 const codebaseStorageKey = "codebase_storage";
 const autoManageClonedReposKey = "auto_manage_cloned_repos";
 const autoManageCreatedProjectsKey = "auto_manage_created_projects";
+const copyPrivateFilesKey = "copy_private_files";
 
 const isValidStorageSetting = (value: unknown): value is StudioCodebaseStorageSetting =>
   isStudioCodebaseStorageSetting(value) &&
@@ -94,6 +95,10 @@ export const makeSettingsOps = (args: {
       autoManageCreatedProjectsKey,
       defaultStudioSettings.autoManageCreatedProjects,
     ),
+    copyPrivateFiles: readBooleanSetting(
+      copyPrivateFilesKey,
+      defaultStudioSettings.copyPrivateFiles,
+    ),
   });
 
   return {
@@ -139,6 +144,13 @@ export const makeSettingsOps = (args: {
             reason: "expected_boolean",
           });
         }
+        if (patch.copyPrivateFiles !== undefined && typeof patch.copyPrivateFiles !== "boolean") {
+          throw new StudioInvalidInputError({
+            entity: "settings",
+            field: "copyPrivateFiles",
+            reason: "expected_boolean",
+          });
+        }
         return inStudioTransaction(db, () => {
           const at = nowIso();
           if (patch.titleModel !== undefined) {
@@ -160,6 +172,9 @@ export const makeSettingsOps = (args: {
               JSON.stringify(patch.autoManageCreatedProjects),
               at,
             );
+          }
+          if (patch.copyPrivateFiles !== undefined) {
+            upsertSettingStmt.run(copyPrivateFilesKey, JSON.stringify(patch.copyPrivateFiles), at);
           }
           return readAll();
         });

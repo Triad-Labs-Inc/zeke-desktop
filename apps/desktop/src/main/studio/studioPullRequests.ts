@@ -13,7 +13,28 @@ import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
-import { countUnpushedCommits, readCurrentBranch, StudioGitError } from "./studioGitDiff.ts";
+import {
+  countUnpushedCommits,
+  parsePorcelainStatusZ,
+  readCurrentBranch,
+  StudioGitError,
+  withoutPrivateCopies,
+} from "./studioGitDiff.ts";
+import {
+  foldsNames,
+  forgetIndexPaths,
+  listCommittedEntries,
+  listStagedEntries,
+  namePrivateCopies,
+  noPrivateCopies,
+  pickPrivateCopies,
+  type BranchPoint,
+  type CopiesInCommits,
+  type PrivateCopies,
+  privateCopiesInCommits,
+  readBranchPoint,
+  resolveCommits,
+} from "./studioPrivatePaths.ts";
 
 /**
  * The minimum GitHub loop for a coding thread (`Effect 4`): commit, push, open
@@ -162,10 +183,23 @@ const aheadBehind = (
     }),
   );
 
-const hasUncommittedChanges = (git: string, folder: string): Effect.Effect<boolean> =>
-  gitRead(git, folder, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]).pipe(
-    Effect.map((result) => result.ok && result.stdout.length > 0),
-  );
+const hasUncommittedChanges = (
+  git: string,
+  folder: string,
+  copies: PrivateCopies,
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    // Git names a new folder rather than the private file in it unless asked for all.
+    const untracked = copies.files.length > 0 ? "all" : "normal";
+    const status = yield* gitRead(git, folder, [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      `--untracked-files=${untracked}`,
+    ]);
+    const entries = status.ok ? parsePorcelainStatusZ(status.stdout) : [];
+    return (yield* withoutPrivateCopies(git, folder, copies, entries)).length > 0;
+  });
 
 const ghAuthenticated = (gh: string, folder: string): Effect.Effect<boolean> =>
   runStudioGitCommand(gh, ["auth", "status"], {
@@ -379,6 +413,8 @@ export interface PrStatusArgs {
   readonly gh: string | null;
   readonly folder: string;
   readonly baseBranch: string | null;
+  /** Private files Zeke copied into the worktree. */
+  readonly privateCopies?: PrivateCopies;
 }
 
 export const inspectStudioPrStatus = (
@@ -390,7 +426,7 @@ export const inspectStudioPrStatus = (
     const branch = yield* readCurrentBranch(git, folder);
     const remotes = yield* listRemotes(git, folder);
     const upstream = yield* readUpstream(git, folder);
-    const dirty = yield* hasUncommittedChanges(git, folder);
+    const dirty = yield* hasUncommittedChanges(git, folder, args.privateCopies ?? noPrivateCopies);
     // Before its first push the branch has no copy to be behind.
     const counts =
       upstream !== null
@@ -456,12 +492,494 @@ export interface CommitArgs {
   readonly message: string;
   /** Stage every change (new files too) first. Missing means `true`. */
   readonly stageAll?: boolean;
+  /** Private files Zeke copied into the worktree: never committed unless the branch has them. */
+  readonly privateCopies?: PrivateCopies;
 }
 
 export interface StudioCommitResult {
   readonly sha: string;
   readonly branch: string | null;
+  /** Copied private files that would have been committed, had Zeke not left them out. */
+  readonly leftOut: ReadonlyArray<string>;
+  /**
+   * Copied private files the commit holds all the same, because a Git hook added them;
+   * `null` when Zeke couldn't check.
+   */
+  readonly addedByHook: ReadonlyArray<string> | null;
 }
+
+const cannotCheckStaged = new StudioGitError({
+  code: "commit_failed",
+  message: "Zeke couldn't check these changes for private files, so nothing was committed.",
+});
+
+/**
+ * Takes copied private files out of what is staged, whoever staged them, and
+ * answers which. Done after staging: `git add` with an exclude fails while
+ * the file is still ignored.
+ */
+const unstagePrivateCopies = (
+  git: string,
+  folder: string,
+  copies: PrivateCopies,
+  point: BranchPoint,
+): Effect.Effect<ReadonlyArray<string>, StudioGitError> =>
+  Effect.gen(function* () {
+    const entries = yield* listStagedEntries(git, folder);
+    const leftOut =
+      entries === null ? null : yield* pickPrivateCopies({ git, folder, copies, entries, point });
+    return leftOut !== null && (yield* forgetIndexPaths({ git, folder, names: leftOut }))
+      ? leftOut
+      : yield* cannotCheckStaged;
+  });
+
+const couldNotCheck = (
+  code: "push_failed" | "pr_failed",
+  where: string,
+  outcome: string,
+): StudioGitError =>
+  new StudioGitError({
+    code,
+    message: `Zeke couldn't check this branch's commits for private files${where}, so ${outcome}. Try again.`,
+  });
+
+/** How Git reaches a remote: by its name, or at one address of it. */
+interface RemotePlace {
+  readonly remote: string;
+  readonly config: ReadonlyArray<string>;
+  readonly address: string;
+}
+
+/** By its name, so that everything set for the remote (a proxy, `uploadpack`) counts. */
+const placeOf = (remote: string): RemotePlace => ({ remote, config: [], address: remote });
+
+/**
+ * At the very `url` Git answered with. Given as it is, Git would apply the person's `insteadOf`
+ * rules to it once more; the stand-in's own rule is the longest that matches, so the only one used.
+ */
+const placeAt = (remote: string, url: string): RemotePlace => {
+  const standIn = "zeke-remote-address";
+  return { remote, config: ["-c", `url.${url}.insteadOf=${standIn}`], address: standIn };
+};
+
+interface RemoteHead {
+  readonly commit: string;
+  readonly branch: string;
+}
+
+/**
+ * The branches a remote has right now, or its default ones alone (the one it names, and
+ * `defaultBranch`), asked of the remote itself: `refs/remotes` may be out of date, comes from the
+ * fetch URL alone, and an agent can write it. `null` without an answer, or without all of it.
+ */
+const readRemoteHeads = (
+  git: string,
+  folder: string,
+  place: RemotePlace,
+  defaultBranch?: string,
+): Effect.Effect<ReadonlyArray<RemoteHead> | null> =>
+  runStudioGitCommand(
+    git,
+    [
+      ...place.config,
+      "ls-remote",
+      defaultBranch === undefined ? "--heads" : "--symref",
+      "--",
+      place.address,
+      ...(defaultBranch === undefined ? [] : ["HEAD", `refs/heads/${defaultBranch}`]),
+    ],
+    {
+      cwd: folder,
+      timeoutMillis: gitWriteTimeoutMillis,
+      maxStdoutBytes: 64 * 1024 * 1024,
+      readOnly: true,
+    },
+  ).pipe(
+    Effect.map((result) => {
+      if (!result.ok || result.truncated) {
+        return null;
+      }
+      const named = /^ref: refs\/heads\/(.+)\tHEAD$/mu.exec(result.stdout)?.[1];
+      return result.stdout.split("\n").flatMap((line) => {
+        const [commit = "", ref = ""] = line.split("\t");
+        const branch = ref === "HEAD" ? named : /^refs\/heads\/(.+)$/u.exec(ref)?.[1];
+        // A pattern also finds `refs/heads/any/HEAD`.
+        const isAsked = defaultBranch === undefined || branch === defaultBranch || branch === named;
+        return branch !== undefined && isAsked && !commit.startsWith("ref:")
+          ? [{ commit, branch }]
+          : [];
+      });
+    }),
+  );
+
+/** Of a repository's branches, how many that aren't here are fetched to look for a file. */
+const maxFetchedHeads = 50;
+
+/**
+ * Fetches, in one request, those of `heads` that aren't here, first the ones whose branch had one
+ * of `commits` when it was last fetched; says whether that worked.
+ */
+const fetchHeads = (args: {
+  readonly git: string;
+  readonly folder: string;
+  readonly place: RemotePlace;
+  readonly heads: ReadonlyArray<RemoteHead>;
+  readonly commits: ReadonlyArray<string>;
+}): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const { git, folder, place } = args;
+    const ids = args.heads.map((head) => head.commit);
+    const here = new Set(yield* resolveCommits(git, folder, ids));
+    let missing = args.heads.filter((head) => !here.has(head.commit));
+    if (missing.length > maxFetchedHeads) {
+      const prefix = `refs/remotes/${place.remote}/`;
+      const had = yield* gitRead(git, folder, [
+        "for-each-ref",
+        "--format=%(refname)",
+        ...args.commits.slice(0, maxFetchedHeads).map((commit) => `--contains=${commit}`),
+        prefix,
+      ]);
+      const first = new Set(had.stdout.split("\n").map((ref) => ref.slice(prefix.length)));
+      missing = [
+        ...missing.filter((head) => first.has(head.branch)),
+        ...missing.filter((head) => !first.has(head.branch)),
+      ].slice(0, maxFetchedHeads);
+    }
+    if (missing.length === 0) {
+      return true;
+    }
+    const fetched = yield* runStudioGitCommand(
+      git,
+      [
+        ...place.config,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--",
+        place.address,
+        ...new Set(missing.map((head) => head.commit)),
+      ],
+      { cwd: folder, timeoutMillis: gitWriteTimeoutMillis },
+    );
+    return fetched.ok;
+  });
+
+/** Branches that may show a file with a copy's name to be the repo's own. */
+interface Voucher {
+  readonly place: RemotePlace;
+  readonly heads: Effect.Effect<ReadonlyArray<RemoteHead> | null>;
+  /** The repo's own history, so the thread may also edit its files; else other people's branches. */
+  readonly isDefault: boolean;
+  /** What is there isn't sent, so it also settles a copy's content, which nothing else excuses. */
+  readonly isDestination?: boolean;
+}
+
+/**
+ * Refuses to send or merge commits that hold a private file Zeke copied into the worktree.
+ * `vouchers` are asked one by one, and only while they can settle a file that looks like a copy, so
+ * a branch without one costs no request.
+ */
+const refuseCopies = (args: {
+  readonly git: string;
+  readonly folder: string;
+  readonly copies: PrivateCopies;
+  readonly tips: ReadonlyArray<string>;
+  /** What the destination has, of which `published` is the repo's own. */
+  readonly atDestination: ReadonlyArray<string>;
+  readonly published: ReadonlyArray<string>;
+  readonly vouchers: ReadonlyArray<Voucher>;
+  readonly code: "push_failed" | "pr_failed";
+  readonly outcome: string;
+}): Effect.Effect<void, StudioGitError> =>
+  Effect.gen(function* () {
+    const { git, folder, copies, tips, atDestination, code, outcome } = args;
+    const published = [...args.published];
+    const othersBranches: Array<string> = [];
+    const find = (): Effect.Effect<CopiesInCommits, StudioGitError> =>
+      privateCopiesInCommits({
+        git,
+        folder,
+        copies,
+        tips,
+        atDestination,
+        published,
+        othersBranches,
+      }).pipe(
+        Effect.flatMap((found) =>
+          found === null ? Effect.fail(couldNotCheck(code, "", outcome)) : Effect.succeed(found),
+        ),
+      );
+    let found = yield* find();
+    let unsure: string | null = null;
+    for (const { place, heads: ask, isDefault, isDestination } of args.vouchers) {
+      const canSettle = () =>
+        found.byName.length > 0 || (isDestination === true && found.byContent.length > 0);
+      if (!canSettle()) {
+        continue;
+      }
+      const heads = yield* ask;
+      if (heads !== null) {
+        (isDefault ? published : othersBranches).push(...heads.map((head) => head.commit));
+        found = yield* find();
+      }
+      if (canSettle()) {
+        const { commits } = found;
+        if (heads !== null && (yield* fetchHeads({ git, folder, place, heads, commits }))) {
+          found = yield* find();
+        } else if (found.byName.length > 0) {
+          unsure ??= place.remote;
+        }
+      }
+    }
+    if (found.byName.length > 0 && found.byContent.length === 0 && unsure !== null) {
+      return yield* new StudioGitError({
+        code,
+        message: `Zeke couldn't check with ${unsure} if the repo itself has ${namePrivateCopies(found.byName)}, which this branch's commits hold, so ${outcome}. Try again.`,
+      });
+    }
+    const held = [...found.byContent, ...(unsure === null ? found.byName : [])];
+    if (held.length === 0) {
+      return yield* Effect.void;
+    }
+    const [it, files] = held.length > 1 ? ["them", "private files"] : ["it", "a private file"];
+    return yield* new StudioGitError({
+      code,
+      message: `This branch's commits hold ${namePrivateCopies(held)}, ${files} Zeke copied into this worktree, so ${outcome}. Take ${it} out of those commits, then try again. A new commit that deletes ${it} isn't enough.`,
+    });
+  });
+
+/** Where a push to `remote` goes, which may be several places and none that it fetches from. */
+const pushUrlsOf = (
+  git: string,
+  folder: string,
+  remote: string,
+): Effect.Effect<ReadonlyArray<string>> =>
+  gitRead(git, folder, ["remote", "get-url", "--push", "--all", remote]).pipe(
+    Effect.map((result) =>
+      result.ok ? result.stdout.split("\n").filter((line) => line !== "") : [],
+    ),
+  );
+
+/** The remote the branch is pushed to: its own, else `origin`, else the first one. */
+const pushRemoteOf = (
+  git: string,
+  folder: string,
+  branch: string,
+): Effect.Effect<string | undefined> =>
+  Effect.gen(function* () {
+    const remotes = yield* listRemotes(git, folder);
+    const configured = firstOutputLine(
+      yield* gitRead(git, folder, ["config", "--get", `branch.${branch}.remote`]),
+    );
+    return remotes.includes(configured)
+      ? configured
+      : remotes.includes("origin")
+        ? "origin"
+        : remotes[0];
+  });
+
+interface GitHubRepository {
+  readonly host: string;
+  /** `owner/repo` */
+  readonly name: string;
+}
+
+/** The repository a page on GitHub belongs to: its own, or a PR's. */
+const repositoryOfPage = (url: string | null): GitHubRepository | null => {
+  const found = /^https:\/\/([^/]+)\/([\w.-]+\/[\w.-]+)(?:\/|$)/u.exec(url ?? "");
+  return found === null ? null : { host: found[1]!, name: found[2]! };
+};
+
+/**
+ * The remotes that may be the PR's repository: those whose address, over HTTPS or SSH, is that
+ * repository's, else (a rewritten address, say) all of them. A mirror is not asked when the
+ * repository itself is there.
+ */
+const remotesOfRepository = (
+  git: string,
+  folder: string,
+  repository: GitHubRepository,
+): Effect.Effect<{ readonly remotes: ReadonlyArray<string>; readonly isCertain: boolean }> =>
+  Effect.gen(function* () {
+    const remotes = yield* listRemotes(git, folder);
+    if (remotes.length === 1) {
+      return { remotes, isCertain: true };
+    }
+    const host = repository.host.toLowerCase();
+    const onHost: Array<string> = [];
+    const onAlias: Array<string> = [];
+    for (const remote of remotes) {
+      const url = yield* gitRead(git, folder, ["config", "--get", `remote.${remote}.url`]);
+      const address = firstOutputLine(url).toLowerCase();
+      const found =
+        /^(?:(?:https?|ssh|git):\/\/)?(?:[^/@]*@)?([^/:]+)(?::\d+(?=\/))?[/:]\/?(.+?)(?:\.git)?\/*$/u.exec(
+          address,
+        );
+      if (found?.[2] !== repository.name.toLowerCase()) {
+        continue;
+      }
+      // GitHub's SSH over the HTTPS port.
+      if (found[1] === host || found[1] === `ssh.${host}`) {
+        onHost.push(remote);
+      } else if (/^(?:ssh:\/\/(?:[^/@]*@)?[^/:.]+[/:]|(?:[^/@]*@)?[^/:.]+:(?!\/))/u.test(address)) {
+        // `git@github-work:owner/repo`: without a dot, a name from the person's SSH settings.
+        onAlias.push(remote);
+      }
+    }
+    const named = onHost.length > 0 ? onHost : onAlias;
+    return named.length > 0 ? { remotes: named, isCertain: true } : { remotes, isCertain: false };
+  });
+
+const hasCommit = (git: string, folder: string, commit: string): Effect.Effect<boolean> =>
+  resolveCommits(git, folder, [commit]).pipe(
+    Effect.map((found) => found !== null && found.length === 1),
+  );
+
+/** Fetches `ref` from `remotes`, one after the other, until `commit` is here; says whether it is. */
+const fetchCommit = (args: {
+  readonly git: string;
+  readonly folder: string;
+  readonly remotes: ReadonlyArray<string>;
+  readonly ref: string;
+  readonly commit: string;
+}): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    const { git, folder, commit } = args;
+    for (const remote of args.remotes) {
+      if (yield* hasCommit(git, folder, commit)) {
+        return true;
+      }
+      yield* runStudioGitCommand(
+        git,
+        ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, args.ref],
+        { cwd: folder, timeoutMillis: ghReadTimeoutMillis },
+      );
+    }
+    return yield* hasCommit(git, folder, commit);
+  });
+
+type PrOutcome = "nothing was sent" | "it wasn't merged";
+
+/** The repository `gh` opens a PR in, which in a fork may be any of the remotes', or another. */
+const readPrRepository = (
+  gh: string,
+  folder: string,
+): Effect.Effect<GitHubRepository, StudioGitError> =>
+  runStudioGitCommand(gh, ["repo", "view", "--json", "url"], {
+    cwd: folder,
+    timeoutMillis: ghReadTimeoutMillis,
+    maxStdoutBytes: 64 * 1024,
+  }).pipe(
+    Effect.flatMap((read) => {
+      const repository = read.ok
+        ? repositoryOfPage(asString(asRecord(parseJson(read.stdout))?.url))
+        : null;
+      return repository === null
+        ? Effect.fail(couldNotCheck("pr_failed", " on GitHub", "nothing was sent"))
+        : Effect.succeed(repository);
+    }),
+  );
+
+/**
+ * The commit a branch has on GitHub now, or `null` without such a branch. No remote can stand in
+ * for this answer, and the repository is always named: `gh api` would pick one by other rules
+ * than `gh pr` does.
+ */
+const readBranchOnGitHub = (args: {
+  readonly gh: string;
+  readonly folder: string;
+  readonly repository: GitHubRepository;
+  readonly branch: string;
+  readonly outcome: PrOutcome;
+}): Effect.Effect<string | null, StudioGitError> =>
+  Effect.gen(function* () {
+    const { host, name } = args.repository;
+    const read = yield* runStudioGitCommand(
+      args.gh,
+      ["api", `repos/${name}/git/ref/heads/${args.branch}`, `--hostname=${host}`],
+      { cwd: args.folder, timeoutMillis: ghReadTimeoutMillis, maxStdoutBytes: 64 * 1024 },
+    );
+    if (!read.ok && /HTTP (?:404|409)/u.test(read.stderr)) {
+      return null;
+    }
+    const data = read.ok ? asRecord(parseJson(read.stdout)) : null;
+    return (
+      asString(asRecord(data?.object)?.sha) ??
+      (yield* couldNotCheck("pr_failed", " on GitHub", args.outcome))
+    );
+  });
+
+/**
+ * Refuses a PR, to open or to merge, whose commits hold a private copy. `heads` are the commits
+ * it offers. They are checked with what is here; GitHub is asked for its base only when something
+ * looks like a copy, since a base that moved on may have brought that file in itself.
+ */
+const refusePrivateCopiesInPr = (args: {
+  readonly git: string;
+  readonly gh: string;
+  readonly folder: string;
+  readonly copies: PrivateCopies;
+  readonly heads: ReadonlyArray<{ readonly commit: string; readonly ref: string | null }>;
+  readonly branch: string;
+  readonly baseBranch: string;
+  /** The base's commit as the PR names it, which may be an older one. */
+  readonly baseCommit: string | null;
+  readonly repository: GitHubRepository;
+  readonly outcome: PrOutcome;
+}): Effect.Effect<void, StudioGitError> =>
+  Effect.gen(function* () {
+    const { git, gh, folder, copies, branch, baseBranch, repository, outcome } = args;
+    const { remotes, isCertain } = yield* remotesOfRepository(git, folder, repository);
+    for (const { commit, ref } of args.heads) {
+      // A teammate's commit, or one GitHub made itself ("Update branch"), may not be here yet.
+      if (ref !== null) {
+        yield* fetchCommit({ git, folder, remotes, ref, commit });
+      }
+    }
+    const tips = args.heads.map((head) => head.commit);
+    const check = { git, folder, copies, tips };
+    const base = args.baseCommit !== null ? [args.baseCommit] : [];
+    const found = yield* privateCopiesInCommits({ ...check, atDestination: base, published: base });
+    if (found !== null && found.byContent.length + found.byName.length === 0) {
+      return yield* Effect.void;
+    }
+    const commit = yield* readBranchOnGitHub({
+      gh,
+      folder,
+      repository,
+      outcome,
+      branch: baseBranch,
+    });
+    if (commit !== null) {
+      const ref = `refs/heads/${baseBranch}`;
+      if (!(yield* fetchCommit({ git, folder, remotes, ref, commit }))) {
+        return yield* couldNotCheck("pr_failed", ` against ${baseBranch}`, outcome);
+      }
+      base.push(commit);
+    }
+    // A teammate's branch merged in may hold a file with a copy's name; the thread's own can't
+    // speak for itself, nor can a remote that may be another repository.
+    const upstream = firstOutputLine(
+      yield* gitRead(git, folder, ["config", "--get", `branch.${branch}.merge`]),
+    );
+    const own = new Set([branch, upstream.replace(/^refs\/heads\//u, "")]);
+    return yield* refuseCopies({
+      ...check,
+      atDestination: base,
+      published: base,
+      vouchers: (isCertain ? remotes : []).map((remote) => ({
+        place: placeOf(remote),
+        heads: readRemoteHeads(git, folder, placeOf(remote)).pipe(
+          Effect.map((heads) => heads?.filter((head) => !own.has(head.branch)) ?? null),
+        ),
+        isDefault: false,
+      })),
+      code: "pr_failed",
+      outcome,
+    });
+  });
 
 export const commitStudioChanges = (
   args: CommitArgs,
@@ -475,8 +993,13 @@ export const commitStudioChanges = (
       });
     }
     const write = { cwd: args.folder, timeoutMillis: gitWriteTimeoutMillis };
+    const copies = args.privateCopies ?? noPrivateCopies;
+    const isGuarded = copies.files.length > 0;
     if (args.stageAll !== false) {
-      const added = yield* runStudioGitCommand(args.git, ["add", "--all"], write);
+      // Where `env` and `ENV` are two files, a wrong `core.ignorecase`, which an agent can set,
+      // would have Git stage a copy's content under the name of the repo's own file.
+      const disk = isGuarded ? ["-c", `core.ignorecase=${foldsNames(args.folder)}`] : [];
+      const added = yield* runStudioGitCommand(args.git, [...disk, "add", "--all"], write);
       if (!added.ok) {
         return yield* new StudioGitError({
           code: "commit_failed",
@@ -484,6 +1007,13 @@ export const commitStudioChanges = (
         });
       }
     }
+    // Read before the commit, which ends a merge and may itself add a copy to HEAD.
+    const point = isGuarded ? yield* readBranchPoint(args.git, args.folder) : null;
+    if (isGuarded && point === null) {
+      return yield* cannotCheckStaged;
+    }
+    const leftOut =
+      point !== null ? yield* unstagePrivateCopies(args.git, args.folder, copies, point) : [];
     const staged = yield* runStudioGitCommand(
       args.git,
       ["diff", "--cached", "--quiet", "--no-ext-diff"],
@@ -492,7 +1022,10 @@ export const commitStudioChanges = (
     if (staged.ok) {
       return yield* new StudioGitError({
         code: "nothing_to_commit",
-        message: "There's nothing to commit.",
+        message:
+          leftOut.length > 0
+            ? `There's nothing else to commit. Zeke left out ${namePrivateCopies(leftOut)}, copied into this worktree and private.`
+            : "There's nothing to commit.",
       });
     }
     if (staged.exitCode !== 1) {
@@ -515,9 +1048,26 @@ export const commitStudioChanges = (
       });
     }
     const sha = yield* gitRead(args.git, args.folder, ["rev-parse", "HEAD"]);
+    // A `pre-commit` hook that stages files itself runs after they were left out.
+    const entries =
+      point === null
+        ? []
+        : yield* listCommittedEntries(args.git, args.folder, ["-1", firstOutputLine(sha)]);
+    const addedByHook =
+      entries === null || (isGuarded && !sha.ok)
+        ? null
+        : yield* pickPrivateCopies({
+            git: args.git,
+            folder: args.folder,
+            copies,
+            entries,
+            point,
+          });
     return {
       sha: firstOutputLine(sha),
       branch: yield* readCurrentBranch(args.git, args.folder),
+      leftOut,
+      addedByHook,
     };
   });
 
@@ -525,6 +1075,8 @@ export interface PushArgs {
   readonly git: string;
   readonly folder: string;
   readonly baseBranch: string | null;
+  /** Private files Zeke copied into the worktree: a commit holding one is never pushed. */
+  readonly privateCopies?: PrivateCopies;
 }
 
 export interface StudioPushResult {
@@ -535,27 +1087,66 @@ export interface StudioPushResult {
 export const pushStudioBranch = (args: PushArgs): Effect.Effect<StudioPushResult, StudioGitError> =>
   Effect.gen(function* () {
     const branch = yield* requireFeatureBranch(args.git, args.folder, args.baseBranch);
-    const remotes = yield* listRemotes(args.git, args.folder);
-    const configured = yield* gitRead(args.git, args.folder, [
-      "config",
-      "--get",
-      `branch.${branch}.remote`,
-    ]);
-    const configuredRemote = firstOutputLine(configured);
-    const remote = remotes.includes(configuredRemote)
-      ? configuredRemote
-      : remotes.includes("origin")
-        ? "origin"
-        : remotes[0];
+    const remote = yield* pushRemoteOf(args.git, args.folder, branch);
     if (remote === undefined) {
       return yield* new StudioGitError({
         code: "no_remote",
         message: "This repository has no remote to push to yet.",
       });
     }
+    // One commit is checked and that same one is pushed, whatever is committed in between.
+    const [head] = (yield* resolveCommits(args.git, args.folder, ["HEAD"])) ?? [];
+    if (head === undefined) {
+      return yield* new StudioGitError({
+        code: "push_failed",
+        message: "Git couldn't read this branch's latest commit. Try again.",
+      });
+    }
+    const copies = args.privateCopies ?? noPrivateCopies;
+    if (copies.files.length > 0) {
+      const { git, folder } = args;
+      const outcome = "nothing was sent";
+      const urls = yield* pushUrlsOf(git, folder, remote);
+      if (urls.length === 0) {
+        return yield* couldNotCheck("push_failed", "", outcome);
+      }
+      const defaultBranch = yield* resolveDefaultBranch(git, folder, args.baseBranch);
+      // Any remote's default branch vouches for a file's name, never for its content. An agent
+      // that pushes its copy there by itself is out of scope.
+      const vouchers = (yield* listRemotes(git, folder)).map((name) => ({
+        place: placeOf(name),
+        heads: readRemoteHeads(git, folder, placeOf(name), defaultBranch).pipe(
+          Effect.map((heads) => heads?.filter((there) => there.branch !== branch) ?? null),
+        ),
+        isDefault: true,
+      }));
+      const fetchUrl = firstOutputLine(yield* gitRead(git, folder, ["remote", "get-url", remote]));
+      for (const url of urls) {
+        const place = url === fetchUrl ? placeOf(remote) : placeAt(remote, url);
+        const heads = yield* readRemoteHeads(git, folder, place);
+        if (heads === null) {
+          return yield* couldNotCheck("push_failed", ` with ${remote}`, outcome);
+        }
+        yield* refuseCopies({
+          git,
+          folder,
+          copies,
+          outcome,
+          tips: [head],
+          atDestination: heads.map((there) => there.commit),
+          published: [],
+          // Last, what the destination has already but isn't here, such as a branch that moved on.
+          vouchers: [
+            ...vouchers,
+            { place, heads: Effect.succeed(heads), isDefault: false, isDestination: true },
+          ],
+          code: "push_failed",
+        });
+      }
+    }
     const pushed = yield* runStudioGitCommand(
       args.git,
-      ["push", "--set-upstream", remote, `HEAD:refs/heads/${branch}`],
+      ["push", remote, `${head}:refs/heads/${branch}`],
       { cwd: args.folder, timeoutMillis: gitWriteTimeoutMillis },
     );
     if (!pushed.ok) {
@@ -567,6 +1158,16 @@ export const pushStudioBranch = (args: PushArgs): Effect.Effect<StudioPushResult
           : detail.length > 0
             ? `Git couldn't push this branch: ${detail}`
             : "Git couldn't push this branch. Check your access to the repository and try again.",
+      });
+    }
+    // What `--set-upstream` does, which needs a branch's name rather than its commit.
+    for (const [key, value] of [
+      ["remote", remote],
+      ["merge", `refs/heads/${branch}`],
+    ] as const) {
+      yield* runStudioGitCommand(args.git, ["config", `branch.${branch}.${key}`, value], {
+        cwd: args.folder,
+        timeoutMillis: gitReadTimeoutMillis,
       });
     }
     return { branch, remote };
@@ -600,6 +1201,8 @@ export interface CreatePrArgs {
   readonly title: string;
   readonly body: string;
   readonly draft?: boolean;
+  /** Private files Zeke copied into the worktree: a PR never offers a commit holding one. */
+  readonly privateCopies?: PrivateCopies;
   /** Pushes the branch first; the caller holds the checkout lease around it. */
   readonly push: Effect.Effect<StudioPushResult, StudioGitError>;
 }
@@ -636,6 +1239,37 @@ export const createStudioPr = (
         message: "A PR needs a base branch other than the one it comes from.",
       });
     }
+    const copies = args.privateCopies ?? noPrivateCopies;
+    let checked: GitHubRepository | null = null;
+    if (copies.files.length > 0) {
+      // An agent may have pushed a copy there and dropped it here since. Other places the branch
+      // is pushed to are no part of a PR, and Push checks each of them itself.
+      const outcome = "nothing was sent";
+      const repository = yield* readPrRepository(gh, args.folder);
+      checked = repository;
+      const there = yield* readBranchOnGitHub({
+        gh,
+        folder: args.folder,
+        repository,
+        branch,
+        outcome,
+      });
+      yield* refusePrivateCopiesInPr({
+        git: args.git,
+        gh,
+        folder: args.folder,
+        copies,
+        heads: [
+          { commit: "HEAD", ref: null },
+          ...(there !== null ? [{ commit: there, ref: `refs/heads/${branch}` }] : []),
+        ],
+        branch,
+        baseBranch,
+        baseCommit: null,
+        repository,
+        outcome,
+      });
+    }
     const upstream = yield* readUpstream(args.git, args.folder);
     const ahead =
       upstream === null ? 1 : (yield* aheadBehind(args.git, args.folder, "@{upstream}")).ahead;
@@ -649,6 +1283,8 @@ export const createStudioPr = (
       [
         "pr",
         "create",
+        // The one that was checked, whatever `GH_REPO` says.
+        ...(checked !== null ? [`--repo=${checked.host}/${checked.name}`] : []),
         `--head=${branch}`,
         `--base=${baseBranch}`,
         `--title=${title}`,
@@ -687,6 +1323,8 @@ export interface MergePrArgs {
   readonly method: StudioPrMergeMethod;
   /** Only an explicit Confirm merge passes `true`. */
   readonly confirmed: boolean;
+  /** Private files Zeke copied into the worktree: a PR holding one, opened elsewhere, isn't merged. */
+  readonly privateCopies?: PrivateCopies;
 }
 
 export const mergeStudioPr = (
@@ -716,7 +1354,13 @@ export const mergeStudioPr = (
     const prRef = String(args.prNumber);
     const view = yield* runStudioGitCommand(
       gh,
-      ["pr", "view", prRef, "--json", "number,state,headRefOid,headRefName"],
+      [
+        "pr",
+        "view",
+        prRef,
+        "--json",
+        "number,state,url,headRefOid,headRefName,baseRefName,baseRefOid",
+      ],
       { cwd: args.folder, timeoutMillis: ghReadTimeoutMillis, maxStdoutBytes: 64 * 1024 },
     );
     const data = view.ok ? asRecord(parseJson(view.stdout)) : null;
@@ -739,10 +1383,40 @@ export const mergeStudioPr = (
     if (asString(data.headRefOid)?.toLowerCase() !== args.expectedHeadSha.toLowerCase()) {
       return yield* new StudioGitError({ code: "stale_head", message: studioStaleMergeMessage });
     }
+    const copies = args.privateCopies ?? noPrivateCopies;
+    const url = asString(data.url);
+    const repository = repositoryOfPage(url);
+    if (copies.files.length > 0) {
+      if (repository === null) {
+        return yield* couldNotCheck("pr_failed", " on GitHub", "it wasn't merged");
+      }
+      yield* refusePrivateCopiesInPr({
+        git: args.git,
+        gh,
+        folder: args.folder,
+        copies,
+        // Exactly what `--match-head-commit` lets GitHub merge, wherever else the branch is.
+        heads: [{ commit: args.expectedHeadSha, ref: `refs/pull/${args.prNumber}/head` }],
+        branch,
+        baseBranch:
+          asString(data.baseRefName) ??
+          (yield* resolveDefaultBranch(args.git, args.folder, args.defaultBranch)),
+        baseCommit: asString(data.baseRefOid),
+        repository,
+        outcome: "it wasn't merged",
+      });
+    }
     // `--match-head-commit` makes GitHub refuse too if a push lands in between.
     const merged = yield* runStudioGitCommand(
       gh,
-      ["pr", "merge", prRef, `--${args.method}`, `--match-head-commit=${args.expectedHeadSha}`],
+      // By its page, which no `GH_REPO` can turn into another repository's PR.
+      [
+        "pr",
+        "merge",
+        repository !== null && url !== null ? url : prRef,
+        `--${args.method}`,
+        `--match-head-commit=${args.expectedHeadSha}`,
+      ],
       { cwd: args.folder, timeoutMillis: ghWriteTimeoutMillis },
     );
     if (!merged.ok) {

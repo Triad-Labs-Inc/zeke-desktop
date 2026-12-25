@@ -334,6 +334,9 @@ export const makeStudioOrganizeOps = (deps: {
               ...(request.autoManageCreatedProjects !== undefined
                 ? { autoManageCreatedProjects: request.autoManageCreatedProjects }
                 : {}),
+              ...(request.copyPrivateFiles !== undefined
+                ? { copyPrivateFiles: request.copyPrivateFiles }
+                : {}),
             }),
           );
           if (updated.ok) {

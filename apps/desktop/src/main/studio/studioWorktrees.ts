@@ -8,7 +8,14 @@ import { escalateKillProcessGroup, isSafeTargetPgid } from "../../runner/Process
 import { isSafeIdSegment } from "../../studio/fsHelpers.ts";
 import { isWithinDirectory } from "../../studio/pathContainment.ts";
 import { type ListedWorktree, parseWorktreeList, runFileDetailed } from "./studioCodebases.ts";
-import { countCommitsNotOn, countUnpushedCommits } from "./studioGitDiff.ts";
+import { runStudioGitCommand } from "./studioGitCommand.ts";
+import {
+  countCommitsNotOn,
+  countUnpushedCommits,
+  parsePorcelainStatusZ,
+  withoutPrivateCopies,
+} from "./studioGitDiff.ts";
+import { noPrivateCopies, type PrivateCopies } from "./studioPrivatePaths.ts";
 
 export { parseWorktreeList };
 
@@ -469,9 +476,6 @@ export interface WorktreeChanges {
   readonly couldNotCheck: boolean;
 }
 
-const countLines = (text: string): number =>
-  text.split("\n").filter((line) => line.trim().length > 0).length;
-
 /**
  * What a worktree holds that no remote has: uncommitted files, and commits.
  */
@@ -481,22 +485,38 @@ export const inspectWorktreeChanges = (args: {
   readonly defaultBranch: string | null;
   /** The branch checked out there, or `null` on a detached HEAD. */
   readonly branch: string | null;
+  /** Private files copied in, which are not the thread's work. */
+  readonly privateCopies?: PrivateCopies;
 }): Effect.Effect<WorktreeChanges> =>
   Effect.gen(function* () {
     const { git, worktreePath, defaultBranch } = args;
-    const status = yield* runFileDetailed(
+    const privateCopies = args.privateCopies ?? noPrivateCopies;
+    const status = yield* runStudioGitCommand(
       git,
-      ["status", "--porcelain", "--untracked-files=normal"],
-      worktreePath,
-      gitQueryTimeoutMillis,
+      // Git names a new folder rather than the private file in it unless asked for all.
+      [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        `--untracked-files=${privateCopies.files.length > 0 ? "all" : "normal"}`,
+      ],
+      { cwd: worktreePath, timeoutMillis: gitQueryTimeoutMillis, readOnly: true },
     );
+    const modifiedCount = status.ok
+      ? (yield* withoutPrivateCopies(
+          git,
+          worktreePath,
+          privateCopies,
+          parsePorcelainStatusZ(status.stdout),
+        )).length
+      : 0;
     const unpushedCount = yield* countUnpushedCommits(git, worktreePath, defaultBranch);
     const branchlessCount =
       args.branch === null
         ? yield* countCommitsNotOn(git, worktreePath, ["--branches", "--remotes"])
         : 0;
     return {
-      modifiedCount: status.ok ? countLines(status.stdout) : 0,
+      modifiedCount,
       unpushedCount: unpushedCount ?? 0,
       hasBranchlessCommits: (branchlessCount ?? 0) > 0,
       couldNotCheck: !status.ok || unpushedCount === null || branchlessCount === null,

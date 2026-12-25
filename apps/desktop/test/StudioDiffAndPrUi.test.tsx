@@ -318,6 +318,39 @@ describe("Diff viewer", () => {
 });
 
 describe("Commit & PR panel", () => {
+  it.each([
+    [
+      "Zeke left out of a commit",
+      { leftOut: [".env"], addedByHook: [] },
+      /^Committed without \.env/,
+    ],
+    [
+      "a Git hook put into a commit",
+      { leftOut: [".env"], addedByHook: [".env"] },
+      /^This commit holds \.env.*Git hooks added it.*won't push/,
+    ],
+    [
+      "it couldn't check for after a commit",
+      { leftOut: [], addedByHook: null },
+      /^Committed, but Zeke couldn't check/,
+    ],
+  ])("says which private files %s", async (_name, files, words) => {
+    const { user } = await mountStudio({
+      getStudioChatPrStatus: () => Promise.resolve({ ok: true, data: prStatus() }),
+      commitStudioChatChanges: () =>
+        Promise.resolve({
+          ok: true,
+          data: { sha: "abc1234", branch: "feat/scroll", ...files },
+        }),
+    });
+    await act(() => studioStore.getState().actions.selectChat(codingThread.chatId));
+    await user.click(await screen.findByRole("button", { name: "Commit & PR" }));
+    const panel = await screen.findByRole("complementary", { name: "Commit and PR" });
+    await user.type(await within(panel).findByRole("textbox", { name: "Commit message" }), "Fix");
+    await user.click(within(panel).getByRole("button", { name: "Commit" }));
+    expect((await within(panel).findByText(words)).getAttribute("role")).toBe("status");
+  });
+
   it("commits, then merges only after the explicit confirmation with the head it showed", async () => {
     const { zeke, user } = await mountStudio({
       getStudioChatPrStatus: () => Promise.resolve({ ok: true, data: prStatus() }),

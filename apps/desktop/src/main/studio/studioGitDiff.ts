@@ -13,6 +13,11 @@ import { lstat, open, realpath } from "node:fs/promises";
 import path from "node:path";
 import { isWithinDirectory } from "../../studio/pathContainment.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
+import {
+  noPrivateCopies,
+  type PrivateCopies,
+  privateCopiesAmongFiles,
+} from "./studioPrivatePaths.ts";
 
 /**
  * What a coding thread changed in its Git checkout (`Effect 4`): staged,
@@ -100,6 +105,40 @@ export const parsePorcelainStatusZ = (output: string): ReadonlyArray<StudioStatu
   return entries;
 };
 
+/**
+ * `entries` without the private files Zeke copied in. Git may pair a new one
+ * with a file the thread deleted and call it a rename: that delete stays.
+ */
+export const withoutPrivateCopies = (
+  git: string,
+  folder: string,
+  copies: PrivateCopies,
+  entries: ReadonlyArray<StudioStatusEntry>,
+): Effect.Effect<ReadonlyArray<StudioStatusEntry>> =>
+  privateCopiesAmongFiles(
+    git,
+    folder,
+    copies,
+    entries.map((entry) => entry.path),
+  ).pipe(
+    Effect.map((hidden) =>
+      entries.flatMap((entry) =>
+        !hidden.has(entry.path)
+          ? [entry]
+          : entry.origPath !== null && (entry.x === "R" || entry.y === "R")
+            ? [
+                {
+                  x: entry.x === "R" ? "D" : " ",
+                  y: entry.y === "R" ? "D" : " ",
+                  path: entry.origPath,
+                  origPath: null,
+                },
+              ]
+            : [],
+      ),
+    ),
+  );
+
 export interface StudioNumstatEntry {
   readonly path: string;
   readonly oldPath: string | null;
@@ -155,6 +194,7 @@ const gitFailed = (message: string) => new StudioGitError({ code: "git_failed", 
 const readStatus = (
   git: string,
   folder: string,
+  copies: PrivateCopies = noPrivateCopies,
 ): Effect.Effect<
   { readonly entries: ReadonlyArray<StudioStatusEntry>; readonly cut: boolean },
   StudioGitError
@@ -180,7 +220,9 @@ const readStatus = (
         // Drop the entry the cap cut in half.
         output = output.slice(0, output.lastIndexOf("\0") + 1);
       }
-      return Effect.succeed({ entries: parsePorcelainStatusZ(output), cut: result.truncated });
+      return withoutPrivateCopies(git, folder, copies, parsePorcelainStatusZ(output)).pipe(
+        Effect.map((entries) => ({ entries, cut: result.truncated })),
+      );
     }),
   );
 
@@ -463,6 +505,8 @@ export interface InspectDiffSummaryArgs {
   readonly git: string;
   readonly folder: string;
   readonly baseBranch: string | null;
+  /** Private files Zeke copied into the worktree, left out unless the branch tracks them. */
+  readonly privateCopies?: PrivateCopies;
   readonly limits?: Partial<StudioDiffLimits>;
   readonly now?: () => Date;
 }
@@ -472,7 +516,7 @@ export const inspectStudioDiffSummary = (
 ): Effect.Effect<StudioChatDiffSummary, StudioGitError> =>
   Effect.gen(function* () {
     const limits = { ...defaultStudioDiffLimits, ...args.limits };
-    const status = yield* readStatus(args.git, args.folder);
+    const status = yield* readStatus(args.git, args.folder, args.privateCopies);
     const { entries, skippedUnsafe } = changedEntries(status.entries);
     const branch = yield* readCurrentBranch(args.git, args.folder);
     const hasRemote = yield* readHasRemote(args.git, args.folder);
@@ -569,6 +613,7 @@ export interface ReadFileDiffArgs {
   readonly git: string;
   readonly folder: string;
   readonly filePath: string;
+  readonly privateCopies?: PrivateCopies;
   readonly limits?: Partial<StudioDiffLimits>;
 }
 
@@ -593,7 +638,7 @@ export const readStudioFileDiff = (
       });
     }
     const limits = { ...defaultStudioDiffLimits, ...args.limits };
-    const status = yield* readStatus(args.git, args.folder);
+    const status = yield* readStatus(args.git, args.folder, args.privateCopies);
     const entry = changedEntries(status.entries).entries.find(
       (item) => item.path === args.filePath,
     );

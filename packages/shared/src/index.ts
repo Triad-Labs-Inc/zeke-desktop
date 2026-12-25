@@ -1399,6 +1399,7 @@ export {
   StudioCodebaseStorageSetting,
   StudioExecutionMode,
   StudioPickedCodebaseFolder,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
   StudioFileId,
   StudioHandoffPreview,

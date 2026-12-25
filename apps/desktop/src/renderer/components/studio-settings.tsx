@@ -16,6 +16,7 @@ import { Notice } from "./notice.tsx";
 import { SettingsCard, SettingsRow } from "./settings-rows.tsx";
 import { StudioAiAccounts } from "./studio/studio-ai-accounts.tsx";
 import { StudioPermissionControl } from "./studio/studio-permission-control.tsx";
+import { StudioWorktreeSettings } from "./studio/studio-worktree-settings.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -43,8 +44,8 @@ const sameChoice = (
 ): boolean => a !== null && a.provider === b.provider && a.model === b.model;
 
 /**
- * Settings › Studio: AI Accounts, Thread titles, Default permissions, and
- * Codebases & Storage (board 05 / R4). Every preference stays on this computer.
+ * Settings › Studio: AI Accounts, Thread titles, Default permissions, New
+ * worktrees, and Codebases & Storage (board 05 / R4). Every preference stays on this computer.
  */
 export function StudioSettings() {
   const scope = useStudioStore((s) => s.scope);
@@ -265,6 +266,8 @@ export function StudioSettings() {
           />
         </SettingsRow>
       </SettingsCard>
+
+      <StudioWorktreeSettings />
 
       <SettingsCard
         as="section"

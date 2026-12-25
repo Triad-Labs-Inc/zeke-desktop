@@ -30,6 +30,7 @@ import {
   type StudioLibraryFileVersion,
   type StudioLibrarySearchMatch,
   type StudioPickedCodebaseFolder,
+  StudioPrivateFilesChoice,
   type StudioProject,
   type StudioProjectCodebase,
   StudioProjectId,
@@ -51,6 +52,7 @@ import {
   studioPrMergeMethods,
   studioPrTitleMaxLength,
 } from "@zeke/shared/studioPrLoop";
+import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
 import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
 import { Effect, Option, Schema } from "effect";
@@ -179,6 +181,7 @@ const decodeAttachProjectCodebase = Schema.decodeUnknownOption(
     rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
     setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
     setupApproved: Schema.optionalKey(Schema.Boolean),
+    privateFiles: Schema.optionalKey(StudioPrivateFilesChoice),
     trustConfirmed: Schema.Literal(true),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
@@ -189,8 +192,22 @@ const decodeUpdateProjectCodebase = Schema.decodeUnknownOption(
     codebaseId: SafeStudioCodebaseId,
     setupCommand: Schema.optionalKey(Schema.NullOr(StudioCodebaseSetupCommand)),
     setupApproved: Schema.optionalKey(Schema.Boolean),
+    privateFiles: Schema.optionalKey(StudioPrivateFilesChoice),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
+);
+
+const decodeFindPrivateFiles = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({
+      codebaseId: SafeStudioCodebaseId,
+      expectedScope: Schema.optionalKey(ExpectedScope),
+    }),
+    Schema.Struct({
+      rootPath: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4_096)),
+      expectedScope: Schema.optionalKey(ExpectedScope),
+    }),
+  ]),
 );
 
 const decodeMoveCodebaseToProject = Schema.decodeUnknownOption(
@@ -287,6 +304,7 @@ const decodeUpdateSettings = Schema.decodeUnknownOption(
     codebaseStorage: Schema.optionalKey(StudioCodebaseStorageSetting),
     autoManageClonedRepos: Schema.optionalKey(Schema.Boolean),
     autoManageCreatedProjects: Schema.optionalKey(Schema.Boolean),
+    copyPrivateFiles: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -848,6 +866,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.getStudioCodebaseStorageUsage]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioCodebaseStorageUsage>>;
+  readonly [StudioIpcChannel.findStudioPrivateFiles]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioPrivateFilesFound>>;
   readonly [StudioIpcChannel.setStudioChatExecutionTarget]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -1297,6 +1318,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodePickCodebaseFolder,
       "storage usage request",
       (req) => studio.getCodebaseStorageUsage(req),
+    ),
+
+    [StudioIpcChannel.findStudioPrivateFiles]: onValid(
+      decodeFindPrivateFiles,
+      "private files request",
+      (req) => studio.findPrivateFiles(req),
     ),
 
     [StudioIpcChannel.setStudioChatExecutionTarget]: onValid(
