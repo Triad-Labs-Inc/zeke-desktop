@@ -38,6 +38,7 @@ import {
 } from "../../lib/studioQuestionFocus.ts";
 import { type StudioQuestionGroup, studioQuestionTitle } from "../../lib/studioQuestionView.ts";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { studioCardClass, studioStrongCardClass } from "./studio-card.tsx";
@@ -164,10 +165,14 @@ const quoted = (name: string) => (
 function QuestionOutcome({ entry }: { readonly entry: StudioThreadQuestion }) {
   const { question, answer, closedBy } = entry;
   const status = studioQuestionStatus(entry);
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, question.fromChatId));
   const parentTitle = useStudioStore((s) => {
     const parent = s.chats.find(({ chat }) => chat.chatId === question.toChatId);
     return parent === undefined ? null : studioThreadTitle(parent.chat);
   });
+  if (isSettled && (status === "with_person" || status === "with_parent")) {
+    return <>Not answered</>;
+  }
   switch (status) {
     case "with_parent":
       return parentTitle === null ? (
@@ -202,7 +207,8 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
 }) {
   const { question, answer } = entry;
   const status = studioQuestionStatus(entry);
-  const isOpen = status === "with_person";
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, question.fromChatId));
+  const isOpen = status === "with_person" && !isSettled;
   const title = useMemo(() => studioQuestionTitle(question), [question]);
   const cardRef = useRef<HTMLElement>(null);
   usePressInPlace(cardRef, isOpen);

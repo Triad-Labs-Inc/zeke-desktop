@@ -119,6 +119,10 @@ json-render and our own components. What is easy to undo by accident:
 - **A card of started threads comes from the threads (`spawnedByRunId`), not from the steps,** so it is
   right after a restart and whatever the harness reported. Its rows say what `studioThreadTree.ts`
   says, as the sidebar's and the pane's do, so the three never disagree.
+- **A settled thread's page is there to read, and does nothing else.** What on it would make the
+  thread go on asks `isStudioThreadSettled`, the one rule, and hides: the message box, answers to
+  questions and approvals, picking up a task, Undo turn, commits and PRs. Settling the open thread
+  leaves it open, so nothing may take "not in the list of threads" for "deleted".
 - **The window lists only the newest settled threads and files.** What is missing from those lists is
   not gone: ask Main for the one thread (`studioLookups.ts`).
 

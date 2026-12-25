@@ -2,6 +2,8 @@ import type { StudioApproval, StudioApprovalDecision, StudioRun } from "@zeke/sh
 import { ChevronRightIcon, RotateCcwIcon, ShieldAlertIcon } from "lucide-react";
 import { useState } from "react";
 import type { StudioRecoverMode } from "../../../studioIpc.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
+import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
@@ -34,7 +36,7 @@ const approvalOutcomeLabel = (approval: StudioApproval): string => {
     case "decided":
       return "Completed";
     case "pending":
-      return "Pending";
+      return "Not answered";
     default:
       return "Completed";
   }
@@ -54,7 +56,8 @@ export function StudioApprovalCard({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
-  const isPending = approval.status === "pending";
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, approval.chatId));
+  const isPending = approval.status === "pending" && !isSettled;
   const hasTechnicalDetails =
     approval.technicalDetails !== null && Object.keys(approval.technicalDetails).length > 0;
 
@@ -158,8 +161,15 @@ export function StudioInterruptedBanner({
 }: {
   readonly run: StudioRun;
   readonly busy: boolean;
-  readonly onRecover: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
+  /** Missing in a settled thread, which only says what happened. */
+  readonly onRecover:
+    ((chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>) | undefined;
 }) {
+  const detail =
+    run.errorMessage ??
+    (onRecover === undefined
+      ? null
+      : "Choose whether to continue from the saved session or retry the prompt.");
   return (
     <section
       aria-label="Interrupted task recovery"
@@ -175,37 +185,40 @@ export function StudioInterruptedBanner({
         />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <p className={studioCardTitleClass}>This task was interrupted before it finished.</p>
-          <p className={cn("wrap-anywhere", studioCardDetailClass)}>
-            {run.errorMessage ??
-              "Choose whether to continue from the saved session or retry the prompt."}
-            {run.target.options.permissionMode !== "supervised"
-              ? " Resumes in Supervised mode."
-              : null}
-          </p>
+          {detail === null ? null : (
+            <p className={cn("wrap-anywhere", studioCardDetailClass)}>
+              {detail}
+              {onRecover !== undefined && run.target.options.permissionMode !== "supervised"
+                ? " Resumes in Supervised mode."
+                : null}
+            </p>
+          )}
         </div>
       </div>
 
-      <div className="ml-auto flex shrink-0 items-center gap-2">
-        <Button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            void onRecover(run.chatId, run.runId, "continue");
-          }}
-        >
-          Continue
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          disabled={busy}
-          onClick={() => {
-            void onRecover(run.chatId, run.runId, "retry");
-          }}
-        >
-          Retry
-        </Button>
-      </div>
+      {onRecover === undefined ? null : (
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              void onRecover(run.chatId, run.runId, "continue");
+            }}
+          >
+            Continue
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy}
+            onClick={() => {
+              void onRecover(run.chatId, run.runId, "retry");
+            }}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
     </section>
   );
 }

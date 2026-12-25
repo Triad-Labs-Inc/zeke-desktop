@@ -45,6 +45,7 @@ import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
 import { placeStudioQuestions } from "../../lib/studioQuestionView.ts";
 import { studioRunWaitWords, useStudioRunWaitWords } from "../../lib/studioRunWaits.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import type { StudioStoreState } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
@@ -76,7 +77,7 @@ import { StudioQuestionWatch } from "./studio-question-notices.tsx";
 import { StudioStartedThreads } from "./studio-started-threads.tsx";
 import { StudioTaskBrief } from "./studio-task-brief.tsx";
 import { StudioThreadHeaderMenu } from "./studio-copy-id.tsx";
-import { StudioComposer } from "./studio-composer.tsx";
+import { StudioMessageBox } from "./studio-message-box.tsx";
 import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { studioAskStudioShortcut, studioExpandPreviewShortcut } from "./studio-focus-controls.tsx";
@@ -511,6 +512,8 @@ function StudioMessageTimeline({
   }, [libraryFiles, onPreviewFile]);
 
   const latestRun = runs.at(-1);
+  // What only a thread that goes on can do: the next message, and picking up an interrupted task.
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, s.selectedChatId));
   const asked = useMemo(
     () => placeStudioQuestions(questions, messages, threadMessagesByRun),
     [questions, messages, threadMessagesByRun],
@@ -703,7 +706,7 @@ function StudioMessageTimeline({
         ...asked.unplaced.map((group) => <StudioQuestionCards key={group.key} group={group} />),
       ]}
 
-      {switches.pendingHandoff !== null ? (
+      {switches.pendingHandoff !== null && !isSettled ? (
         <div
           role="separator"
           aria-label={`Next message will switch from ${switches.pendingHandoff.fromLabel} to ${switches.pendingHandoff.toLabel}`}
@@ -719,7 +722,11 @@ function StudioMessageTimeline({
       ) : null}
 
       {latestRun?.status === "interrupted" ? (
-        <StudioInterruptedBanner run={latestRun} busy={busyAction} onRecover={onRecoverRun} />
+        <StudioInterruptedBanner
+          run={latestRun}
+          busy={busyAction}
+          onRecover={isSettled ? undefined : onRecoverRun}
+        />
       ) : null}
     </div>
   );
@@ -1104,6 +1111,12 @@ const StudioEmptyConversation = memo(function StudioEmptyConversation({
   readonly coveredBySettings: boolean;
 }) {
   const onboarding = useStudioStore(isStudioOnboardingActive);
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, chatId));
+  if (isSettled) {
+    return (
+      <p className="m-auto text-detail text-muted-foreground">Nothing was said in this thread.</p>
+    );
+  }
   return onboarding ? (
     <StudioOnboarding coveredBySettings={coveredBySettings} />
   ) : (
@@ -1121,13 +1134,14 @@ const StudioProviderSetupSlot = memo(function StudioProviderSetupSlot() {
   const capabilities = useStudioStore((s) => s.capabilities);
   const runnerPhase = useStudioStore((s) => s.runnerPhase);
   const onboarding = useStudioStore(isStudioOnboardingActive);
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, s.selectedChatId));
   const actions = useStudioStore((s) => s.actions);
   const cap = capabilities.find((entry) => entry.provider === selectedProvider);
   // With no answer yet there is nothing to recover; once others answered, or
   // the helper stopped, a missing AI is unavailable.
   const unanswered =
     capabilities.length === 0 && runnerPhase !== "circuit_open" && runnerPhase !== "stopped";
-  if (onboarding || cap?.status === "ready" || (cap === undefined && unanswered)) {
+  if (onboarding || isSettled || cap?.status === "ready" || (cap === undefined && unanswered)) {
     return null;
   }
   return (
@@ -1207,7 +1221,8 @@ export function StudioPage({
   const expandKey: object | string | null = previewTarget ?? diffPaneKey;
   const [expandedTarget, setExpandedTarget] = useState<object | string | null>(null);
   const expanded = expandKey !== null && expandedTarget === expandKey;
-  const hasComposer = activeView !== "files" && activeView !== "codebases";
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, s.selectedChatId));
+  const hasComposer = activeView !== "files" && activeView !== "codebases" && !isSettled;
   // Closing or replacing the pane forgets its expansion, so the next one opens beside the chat.
   const [lastExpandKey, setLastExpandKey] = useState(expandKey);
   if (lastExpandKey !== expandKey) {
@@ -1331,7 +1346,7 @@ export function StudioPage({
 
                   <StudioChangesSummaryBar />
 
-                  <StudioComposer />
+                  <StudioMessageBox />
                 </div>
               </div>
             </div>

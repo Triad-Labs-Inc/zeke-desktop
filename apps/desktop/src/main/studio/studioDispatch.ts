@@ -1100,7 +1100,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return {
           ok: false as const,
           error: "not_found" as const,
-          message: "Studio conversation was not found.",
+          message:
+            chat?.deletedAt === null
+              ? "This thread is settled. Reopen it to go on."
+              : "Studio conversation was not found.",
         };
       }
 

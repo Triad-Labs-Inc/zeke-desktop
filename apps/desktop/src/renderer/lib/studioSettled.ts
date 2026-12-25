@@ -1,9 +1,29 @@
 import type { StudioChat } from "@zeke/shared";
 import type { StudioSettledChatsView } from "../../studioIpc.ts";
 import { studioTitleHas } from "../../studio/threadTitles.ts";
+import type { StudioStoreState } from "./studioStoreTypes.ts";
 
 /** How many settled threads the drawer reads at first, and again with each Show more. */
 export const studioSettledPage = 500;
+
+/**
+ * Whether a thread is settled: there to read, with nothing going on in it until it is
+ * reopened. The one rule for everything on its page. The window lists every active
+ * thread, so a listed one is not settled, whatever was read of it before.
+ */
+export const isStudioThreadSettled = (
+  {
+    chats,
+    chatPages,
+    settledChats,
+  }: Pick<StudioStoreState, "chats" | "chatPages" | "settledChats">,
+  chatId: string | null,
+): boolean => {
+  if (chatId === null) return false;
+  const known =
+    chatPages[chatId]?.chat ?? settledChats?.find((settled) => settled.chatId === chatId);
+  return known?.status === "archived" && !chats.some(({ chat }) => chat.chatId === chatId);
+};
 
 const newestFirst = (a: StudioChat, b: StudioChat): number =>
   b.updatedAt.localeCompare(a.updatedAt) || a.chatId.localeCompare(b.chatId);

@@ -244,6 +244,7 @@ export const applyScopePatches = (
 ): {
   readonly next: ScopePatchTarget;
   readonly deletedChatIds: ReadonlyArray<string>;
+  readonly settledChatIds: ReadonlyArray<string>;
   readonly capabilitiesChanged: boolean;
 } => {
   let activeRuns = current.activeRuns;
@@ -264,6 +265,7 @@ export const applyScopePatches = (
   let runWaits = current.runWaits;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
+  const settledChatIds: Array<string> = [];
   // One event may change thousands of chats, so they are looked up by ID and sorted once.
   let chatsById: Map<string, StudioChatSummary> | null = null;
   const editedChats = (): Map<string, StudioChatSummary> =>
@@ -288,7 +290,7 @@ export const applyScopePatches = (
           );
         }
         questionsForPerson = questionsForPerson?.filter((q) => q.fromChatId !== patch.chatId);
-        deletedChatIds.push(patch.chatId);
+        (patch.detachLibraryFiles === false ? settledChatIds : deletedChatIds).push(patch.chatId);
         break;
       case "run_upserted":
         activeRuns = upsertActiveRun(activeRuns, patch.run);
@@ -416,6 +418,7 @@ export const applyScopePatches = (
       ...(runWaits !== undefined ? { runWaits } : {}),
     },
     deletedChatIds,
+    settledChatIds,
     capabilitiesChanged,
   };
 };
@@ -552,6 +555,7 @@ export interface RemovableChatSlice {
   readonly selectedChatId: string | null;
   readonly selectedPermissionMode: StudioPermissionMode;
   readonly selectionFromChatTarget?: boolean;
+  readonly selectionEpoch?: number;
   readonly chatPages: Readonly<Record<string, StudioChatPage>>;
   readonly chatRevisions: Readonly<Record<string, number>>;
   readonly chatLoading: Readonly<Record<string, boolean>>;
@@ -573,8 +577,8 @@ export interface RemovableChatSlice {
 }
 
 /**
- * Pure helper shared by `deleteChat`, `archiveChat`, `applyChangedEvent("chat_deleted")`,
- * and `loadSnapshot` whenever chats disappear. Resets `selectedPermissionMode` to
+ * Pure helper shared by `deleteChat`, `applyChangedEvent("chat_deleted")`,
+ * and `loadSnapshot` whenever chats are deleted. Resets `selectedPermissionMode` to
  * `newChatMode` (the sticky default; `"supervised"` when omitted) if `selectedChatId`
  * transitions from non-null to `null`, so the next new chat never inherits the
  * removed chat's mode.
@@ -794,5 +798,43 @@ export const applyChatPatches = (
     ...(stoppedMessagesByRun !== undefined ? { stoppedMessagesByRun } : {}),
     ...(questions !== undefined ? { questions } : {}),
     ...(sentThreadMessages !== undefined ? { sentThreadMessages } : {}),
+  };
+};
+
+/**
+ * Settled chats leave the lists of what is active. A page of one stays, as settled, for
+ * whoever has it open, and so does what was typed and attached there for when it is reopened.
+ */
+export const settleChatsInState = (
+  prev: RemovableChatSlice,
+  chatIds: ReadonlyArray<string>,
+): Partial<RemovableChatSlice> => {
+  if (chatIds.length === 0) {
+    return {};
+  }
+  const ids = new Set(chatIds);
+  const chatPages = { ...prev.chatPages };
+  for (const id of ids) {
+    const page = chatPages[id];
+    if (page !== undefined) {
+      chatPages[id] = { ...page, chat: { ...page.chat, status: "archived" } };
+    }
+  }
+  const { selectedChatId } = prev;
+  const isOpenPage =
+    selectedChatId !== null && ids.has(selectedChatId) && chatPages[selectedChatId] !== undefined;
+  return {
+    chats: prev.chats.filter(({ chat }) => !ids.has(chat.chatId)),
+    activeRuns: prev.activeRuns.filter((run) => !ids.has(run.chatId)),
+    pendingApprovals: prev.pendingApprovals.filter((approval) => !ids.has(approval.chatId)),
+    chatPages,
+    ...(prev.prPanelChatId != null && ids.has(prev.prPanelChatId) ? { prPanelChatId: null } : {}),
+    ...(prev.pendingHandoff !== null && ids.has(prev.pendingHandoff.chatId)
+      ? { pendingHandoff: null }
+      : {}),
+    // A switch of agents that is still being looked at must not ask about it any more.
+    ...(isOpenPage
+      ? { loadingHandoffPreview: false, selectionEpoch: (prev.selectionEpoch ?? 0) + 1 }
+      : {}),
   };
 };

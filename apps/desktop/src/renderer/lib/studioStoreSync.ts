@@ -22,6 +22,7 @@ import {
   sortStudioProjects,
   pruneFileCachesForLibraryFiles,
   removeChatsFromState,
+  settleChatsInState,
   withPageChats,
   withPatchedPageChats,
 } from "./studioPatches.ts";
@@ -187,6 +188,36 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
     capabilitiesRequestedForScope = false;
   };
 
+  /** The open chat is not among the active ones: it was settled, and stays open, or deleted. */
+  const followUnlistedChat = async (chatId: string, gen: number): Promise<void> => {
+    const { scope } = get();
+    const api = getApi();
+    if (api === undefined || scope === null) {
+      return;
+    }
+    const answer = await api.findStudioChat(chatId, scope).catch(() => undefined);
+    const now = get();
+    if (
+      answer?.ok !== true ||
+      now.scopeGeneration !== gen ||
+      now.chats.some(({ chat }) => chat.chatId === chatId)
+    ) {
+      return;
+    }
+    if (answer.data === null) {
+      set((prev) =>
+        withSupportedPermissionMode(
+          prev,
+          removeChatsFromState(prev, [chatId], newChatPermissionMode(prev)).patch,
+        ),
+      );
+      clearChatCaches([chatId]);
+      syncMainVisibility();
+    } else if (answer.data.status === "archived") {
+      set((prev) => settleChatsInState(prev, [chatId]));
+    }
+  };
+
   const fetchSnapshot = async (forceReset = false): Promise<boolean> => {
     const api = getApi();
     const state = get();
@@ -230,13 +261,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         onCapabilitiesPublished();
       }
       const snapshotChatIds = new Set(snapshot.chats.map((entry) => entry.chat.chatId));
-      const disappearedIds: Array<string> = [];
-      if (latest.selectedChatId !== null && !snapshotChatIds.has(latest.selectedChatId)) {
-        disappearedIds.push(latest.selectedChatId);
-      }
-
       set((prev) => {
-        const removed = removeChatsFromState(prev, disappearedIds, newChatPermissionMode(prev));
         const prunedFileCaches =
           snapshot.libraryFiles !== undefined
             ? pruneFileCachesForLibraryFiles(
@@ -246,7 +271,6 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
               )
             : null;
         return withSupportedPermissionMode(prev, {
-          ...removed.patch,
           enabled: snapshot.enabled,
           loadingSnapshot: false,
           snapshotLoaded: true,
@@ -254,7 +278,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           scopeRevision: snapshot.scopeRevision,
           chats: snapshot.chats,
           // Main says what changed about a chat only here when the event that did was missed.
-          chatPages: withPageChats(removed.patch.chatPages ?? prev.chatPages, snapshot.chats),
+          chatPages: withPageChats(prev.chatPages, snapshot.chats),
           activeRuns: snapshot.activeRuns,
           pendingApprovals: snapshot.pendingApprovals,
           ...(shouldApplyCapabilities ? { capabilities: snapshot.capabilities } : {}),
@@ -269,7 +293,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           pausedTalks: snapshot.pausedTalks ?? prev.pausedTalks,
           studioSettings: snapshot.settings,
           runWaits: snapshot.runWaits ?? prev.runWaits,
-          ...withoutVanishedProjects({ ...prev, ...removed.patch }, snapshot.projects),
+          ...withoutVanishedProjects(prev, snapshot.projects),
           ...withoutVanishedCodebase(prev, snapshot.codebases),
           ...(snapshot.libraryFiles !== undefined && prunedFileCaches !== null
             ? {
@@ -281,9 +305,6 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           ...modelUpdate,
         });
       });
-      if (disappearedIds.length > 0) {
-        clearChatCaches(disappearedIds);
-      }
       if (snapshot.libraryFiles !== undefined) {
         onLibraryFilesReconciled?.(snapshot.libraryFiles);
       }
@@ -300,6 +321,13 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
         }
       }
       initialSnapshotRetryCount = 0;
+      const openChatId = get().selectedChatId;
+      if (openChatId !== null && !snapshotChatIds.has(openChatId)) {
+        await followUnlistedChat(openChatId, gen);
+        if (get().scopeGeneration !== gen) {
+          return false;
+        }
+      }
       const pendingScopeRev = pendingScopeHighestRev;
       pendingScopeHighestRev = 0;
       if (pendingScopeRev > snapshot.scopeRevision) {
@@ -615,11 +643,14 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           newChatPermissionMode(prev),
         );
         selectionCleared = removed.selectionCleared;
+        const kept = { ...prev, ...removed.patch };
+        const settled = settleChatsInState(kept, applied.settledChatIds);
         return withSupportedPermissionMode(prev, {
           scopeRevision: event.nextRevision,
           ...removed.patch,
+          ...settled,
           ...applied.next,
-          chatPages: withPatchedPageChats(removed.patch.chatPages ?? prev.chatPages, event.patches),
+          chatPages: withPatchedPageChats(settled.chatPages ?? kept.chatPages, event.patches),
           ...modelUpdate,
           ...(applied.next.projects !== undefined
             ? withoutVanishedProjects({ ...prev, ...removed.patch }, applied.next.projects)

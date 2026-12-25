@@ -14,6 +14,7 @@ import {
   studioQuestionsInside,
   studioQuestionTitle,
 } from "../../lib/studioQuestionView.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { openStudioThread } from "../../lib/studioThreadOpen.ts";
 import { cn } from "../../lib/utils.ts";
@@ -118,7 +119,9 @@ export const StudioQuestionWatch = memo(function StudioQuestionWatch({
 }) {
   const chatId = useStudioStore((s) => (s.activeView === "chats" ? s.selectedChatId : null));
   const asked = useStudioStore((s) =>
-    chatId === null ? undefined : s.chatPages[chatId]?.questions,
+    chatId === null || isStudioThreadSettled(s, chatId)
+      ? undefined
+      : s.chatPages[chatId]?.questions,
   );
   const inside = useQuestionsInside(chatId);
   const voice = useRef<HTMLParagraphElement>(null);

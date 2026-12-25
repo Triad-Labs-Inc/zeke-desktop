@@ -10,6 +10,7 @@ import {
   resolveEffectiveModelOptions,
 } from "./studioModels.ts";
 import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
+import { isStudioThreadSettled } from "./studioSettled.ts";
 import { useStudioStore } from "./studioStore.ts";
 import { newChatPermissionMode, type StudioStoreState } from "./studioStoreTypes.ts";
 
@@ -104,7 +105,12 @@ export const useStudioBoardAsk = (): StudioBoardAskTarget => {
   const isProbing = useStudioStore(
     (s) => s.runnerPhase !== "circuit_open" && s.runnerPhase !== "stopped",
   );
-  const beside = useStudioStore((s) => (s.activeView === "chats" ? s.selectedChatId : null));
+  // A settled thread takes no work, so what is asked beside one starts a new thread.
+  const beside = useStudioStore((s) =>
+    s.activeView !== "chats" || isStudioThreadSettled(s, s.selectedChatId)
+      ? null
+      : s.selectedChatId,
+  );
   const isBusy = useStudioStore((s) =>
     s.activeRuns.some(({ chatId, status }) => chatId === beside && !isTerminalRunStatus(status)),
   );

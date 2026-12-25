@@ -55,7 +55,7 @@ import {
   writeStudioFavorites,
 } from "./studioModels.ts";
 import { findLastEligibleBaselineRun } from "./studioModelSwitch.ts";
-import { removeChatsFromState } from "./studioPatches.ts";
+import { removeChatsFromState, settleChatsInState } from "./studioPatches.ts";
 import { activeProjectIdOf } from "./studioProjects.ts";
 import { createStudioPreviewAndSearchActions } from "./studioPreviewAndSearchActions.ts";
 import { createStudioStoreSync } from "./studioStoreSync.ts";
@@ -1405,7 +1405,7 @@ export const createStudioStore = (
           busy: true,
           fallbackError: "Could not archive this conversation.",
           run: (api, scope) => api.archiveStudioChat(chatId, scope),
-          onSuccess: () => onChatRemoved(chatId),
+          onSuccess: () => set((prev) => settleChatsInState(prev, [chatId])),
         });
       },
 
