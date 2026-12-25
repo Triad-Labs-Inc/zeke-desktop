@@ -16,19 +16,65 @@ const request: StudioDocumentPatchRequest = {
   expectedBaseVersionNumber: 1,
   ops: [],
 };
-// Only `ok`, `error` and the new version's number are read here.
-const saved = { ok: true, data: { version: { versionNumber: 2 } } } as unknown as PatchAnswer;
-const refused = (error: string) =>
-  ({ ok: false, error, message: "Not saved" }) as unknown as PatchAnswer;
+const now = "2026-12-26T00:00:00Z";
+const saved: PatchAnswer = {
+  ok: true,
+  data: {
+    file: {
+      fileId: "file",
+      sourceChatId: null,
+      projectId: null,
+      sourceChatTitle: null,
+      origin: "native_document",
+      relativePath: "Notes.doc.json",
+      storagePath: "library/file/current/Notes.doc.json",
+      originalPath: null,
+      displayName: "Notes.doc.json",
+      mimeType: "application/json",
+      sizeBytes: 1,
+      latestVersionId: "version-2",
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    },
+    version: {
+      versionId: "version-2",
+      fileId: "file",
+      versionNumber: 2,
+      snapshotPath: "library/file/versions/v2.json",
+      sha256: "sha",
+      sizeBytes: 1,
+      pinned: false,
+      runId: null,
+      createdAt: now,
+    },
+    document: {
+      schemaVersion: 1,
+      kind: "doc",
+      docId: "file",
+      title: "Notes",
+      elements: [],
+      assets: [],
+      charts: [],
+      metadata: {},
+      body: {},
+    },
+    previousVersionNumber: 1,
+  },
+};
+const refused = (error: "version_conflict" | "scope_mismatch"): PatchAnswer => ({
+  ok: false,
+  error,
+  message: "Not saved",
+});
 
 /** Starts the replay of a held save that answers when `answer` is called. */
 const replayHeldSave = () => {
   stashPendingDocSave(scope, request);
-  let answer: (value: PatchAnswer) => void = () => undefined;
-  const patch: PatchDocument = () => new Promise((resolve) => (answer = resolve));
-  const lost = vi.fn();
-  void flushPendingDocSavesForScope(scope, patch, lost);
-  return { answer: (value: PatchAnswer) => answer(value), lost };
+  const { promise, resolve: answer } = Promise.withResolvers<PatchAnswer>();
+  const lost = vi.fn<(fileId: string) => void>();
+  void flushPendingDocSavesForScope(scope, () => promise, lost);
+  return { answer, lost };
 };
 
 describe("saveStudioFile while a held save is on its way", () => {
