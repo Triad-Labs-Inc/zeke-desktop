@@ -27,9 +27,10 @@ import {
   namePrivateCopies,
   noPrivateCopies,
   pickPrivateCopies,
+  type BranchPoint,
   type PrivateCopies,
   privateCopiesInCommits,
-  readTrackedKeys,
+  readBranchPoint,
 } from "./studioPrivatePaths.ts";
 
 /**
@@ -510,12 +511,12 @@ const unstagePrivateCopies = (
   git: string,
   folder: string,
   copies: PrivateCopies,
-  tracked: ReadonlySet<string>,
+  point: BranchPoint,
 ): Effect.Effect<ReadonlyArray<string>, StudioGitError> =>
   Effect.gen(function* () {
     const entries = yield* listStagedEntries(git, folder);
     const leftOut =
-      entries === null ? null : pickPrivateCopies({ folder, copies, entries, tracked });
+      entries === null ? null : yield* pickPrivateCopies({ git, folder, copies, entries, point });
     return leftOut !== null && (yield* forgetIndexPaths({ git, folder, names: leftOut }))
       ? leftOut
       : yield* new StudioGitError({
@@ -549,6 +550,23 @@ const refusePrivateCopiesIn = (args: {
           }),
         );
   });
+
+/**
+ * Revisions for `--not`: what any remote branch has, other than the thread's
+ * own, where an agent may have pushed a copy by itself.
+ */
+const otherRemoteBranches = (
+  git: string,
+  folder: string,
+  branch: string,
+): Effect.Effect<ReadonlyArray<string>> =>
+  readUpstream(git, folder).pipe(
+    Effect.map((upstream) => [
+      `--exclude=*/${branch}`,
+      ...(upstream !== null ? [`--exclude=${upstream}`] : []),
+      "--remotes",
+    ]),
+  );
 
 /** The remote-tracking refs of `branch`, on every remote: a fork has more than one. */
 const remoteRefsOf = (
@@ -590,13 +608,10 @@ export const commitStudioChanges = (
       }
     }
     const copies = args.privateCopies ?? noPrivateCopies;
-    const isGuarded = copies.files.length > 0;
-    const tracked = isGuarded
-      ? yield* readTrackedKeys(args.git, args.folder, copies)
-      : new Set<string>();
-    const leftOut = isGuarded
-      ? yield* unstagePrivateCopies(args.git, args.folder, copies, tracked)
-      : [];
+    // Read before the commit, which ends a merge and may itself add a copy to HEAD.
+    const point = copies.files.length > 0 ? yield* readBranchPoint(args.git, args.folder) : null;
+    const leftOut =
+      point !== null ? yield* unstagePrivateCopies(args.git, args.folder, copies, point) : [];
     const staged = yield* runStudioGitCommand(
       args.git,
       ["diff", "--cached", "--quiet", "--no-ext-diff"],
@@ -632,19 +647,21 @@ export const commitStudioChanges = (
     }
     const sha = yield* gitRead(args.git, args.folder, ["rev-parse", "HEAD"]);
     // A `pre-commit` hook that stages files itself runs after they were left out.
-    const committedEntries = isGuarded
-      ? yield* listCommittedEntries(args.git, args.folder, ["-1", "HEAD"])
-      : null;
+    const addedByHook =
+      point === null
+        ? []
+        : yield* pickPrivateCopies({
+            git: args.git,
+            folder: args.folder,
+            copies,
+            entries: (yield* listCommittedEntries(args.git, args.folder, ["-1", "HEAD"])) ?? [],
+            point,
+          });
     return {
       sha: firstOutputLine(sha),
       branch: yield* readCurrentBranch(args.git, args.folder),
       leftOut,
-      addedByHook: pickPrivateCopies({
-        folder: args.folder,
-        copies,
-        entries: committedEntries ?? [],
-        tracked,
-      }),
+      addedByHook,
     };
   });
 
@@ -689,7 +706,10 @@ export const pushStudioBranch = (args: PushArgs): Effect.Effect<StudioPushResult
         git: args.git,
         folder: args.folder,
         copies,
-        notOn: [`--remotes=${remote}`],
+        notOn: [
+          ...(yield* otherRemoteBranches(args.git, args.folder, branch)),
+          `--remotes=${remote}`,
+        ],
         publishedRefs: yield* remoteRefsOf(args.git, args.folder, defaultBranch),
         code: "push_failed",
       });
@@ -787,7 +807,7 @@ export const createStudioPr = (
         git: args.git,
         folder: args.folder,
         copies,
-        notOn: [],
+        notOn: yield* otherRemoteBranches(args.git, args.folder, branch),
         publishedRefs: yield* remoteRefsOf(args.git, args.folder, baseBranch),
         code: "pr_failed",
       });

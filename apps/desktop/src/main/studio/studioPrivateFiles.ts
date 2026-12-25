@@ -47,6 +47,8 @@ const maxIncludeFileBytes = 64 * 1024;
 const maxSearchMillis = 3_000;
 const maxSearchedFolders = 20_000;
 const foldersReadAtOnce = 32;
+/** Shorter content (`{}`) is in too many files to say that one of them is a copy. */
+const minTellingBytes = 16;
 /** The most bytes copied into one worktree. */
 export const maxPrivateFilesTotalBytes = 100 * 1024 * 1024;
 
@@ -434,7 +436,7 @@ const readBytes = (file: string): Effect.Effect<Buffer> =>
  * What to save about `files` before copying them: the commit the worktree is
  * at, and each file's content by its Git blob ID, both as the main folder has
  * it and as an earlier try left it. Content that commit already holds, such as
- * an `.env` just made from `.env.example`, tells nothing apart.
+ * an `.env` just made from `.env.example`, tells nothing apart, nor does `{}`.
  */
 const noteCopies = (args: {
   readonly git: string;
@@ -471,7 +473,10 @@ const noteCopies = (args: {
         const content = yield* readBytes(from);
         files.push({
           path: file,
-          blobIds: blobIdsOf(content, startCommit).filter((id) => !publicBlobIds.has(id)),
+          blobIds:
+            content.toString("latin1").trim().length < minTellingBytes
+              ? []
+              : blobIdsOf(content, startCommit).filter((id) => !publicBlobIds.has(id)),
           sizeBytes: content.length,
         });
       }

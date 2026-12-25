@@ -462,6 +462,128 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
       }),
   );
 
+  it.effect(
+    "keeps a merged-in repo file that holds a copy's very content, but not an agent's",
+    () =>
+      Effect.gen(function* () {
+        const secret = "TOKEN=0123456789abcdef\n";
+        // `main` gains the file on a remote, or only in the person's own checkout.
+        for (const isPublished of [true, false]) {
+          const { repo } = makeRepoWithRemote({ remote: isPublished });
+          const start = git(repo, "rev-parse", "HEAD");
+          const worktree = path.join(path.dirname(repo), "worktree");
+          git(repo, "worktree", "add", "--quiet", "-b", "feat/thread", worktree);
+          const addFiles = (folder: string, names: ReadonlyArray<string>, message: string) => {
+            for (const name of names) {
+              mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+              writeFileSync(path.join(folder, name), secret);
+            }
+            git(folder, "add", "--force", "--", ...names);
+            git(folder, "commit", "--quiet", "-m", message);
+          };
+          addFiles(repo, [".env", ".env.example"], "Ship env files");
+          if (isPublished) {
+            git(repo, "push", "--quiet", "origin", "main");
+            // The person's checkout is elsewhere by now, so only the remote vouches for it.
+            git(repo, "checkout", "--quiet", "--detach", start);
+          }
+          const blobId = git(repo, "rev-parse", "main:.env");
+          const args = {
+            git: gitBinary!,
+            folder: worktree,
+            privateCopies: {
+              files: [{ path: ".env", blobId, sizeBytes: secret.length }],
+              startCommit: start,
+            },
+          };
+          git(worktree, "commit", "--quiet", "--allow-empty", "-m", "Own work");
+          git(worktree, "merge", "--quiet", "--no-commit", "main");
+          const merged = yield* commitStudioChanges({ ...args, message: "Merge main" });
+          assert.deepStrictEqual(merged.leftOut, []);
+          assert.deepStrictEqual(merged.addedByHook, []);
+          assert.deepStrictEqual(git(worktree, "ls-tree", "--name-only", "HEAD").split("\n"), [
+            ".env",
+            ".env.example",
+            "README.md",
+          ]);
+
+          // An agent commits the copy on a branch of its own, then merges that.
+          git(worktree, "checkout", "--quiet", "-b", "agent", start);
+          addFiles(worktree, ["config/moved.txt"], "Oops");
+          git(worktree, "checkout", "--quiet", "-b", "feat/second", start);
+          git(worktree, "commit", "--quiet", "--allow-empty", "-m", "Own work");
+          writeFileSync(path.join(worktree, "page.ts"), "export {};\n");
+          git(worktree, "merge", "--quiet", "--no-commit", "agent");
+          const second = yield* commitStudioChanges({ ...args, message: "Merge agent" });
+          assert.deepStrictEqual(second.leftOut, ["config/moved.txt"]);
+        }
+      }),
+  );
+
+  it.effect("opens a PR after merging a teammate's pushed branch, but not over its own copy", () =>
+    Effect.gen(function* () {
+      const { repo } = makeRepoWithRemote();
+      const fake = makeFakeGh();
+      const start = git(repo, "rev-parse", "HEAD");
+      const commitEnv = (content: string) => {
+        writeFileSync(path.join(repo, ".env"), content);
+        git(repo, "add", ".env");
+        git(repo, "commit", "--quiet", "-m", "Env");
+      };
+      git(repo, "checkout", "--quiet", "-b", "teammate");
+      commitEnv("THEIRS=1\n");
+      git(repo, "push", "--quiet", "origin", "teammate");
+      git(repo, "checkout", "--quiet", "-b", "feat/both", start);
+      git(repo, "commit", "--quiet", "--allow-empty", "-m", "Own work");
+      git(repo, "merge", "--quiet", "--no-edit", "teammate");
+      const args = {
+        git: gitBinary!,
+        folder: repo,
+        baseBranch: "main",
+        privateCopies: copiesAt([".env"], start),
+      };
+      const openPr = createStudioPr({
+        ...args,
+        gh: fake.gh,
+        defaultBranch: "main",
+        title: "Both",
+        body: "",
+        push: pushStudioBranch(args),
+      });
+      assert.strictEqual((yield* openPr).number, 7);
+
+      // Pushed by the agent itself, also under another name: still the thread's own upstream.
+      for (const pushedAs of ["feat/leak", "backup"]) {
+        git(repo, "checkout", "--quiet", "-B", "feat/leak", start);
+        commitEnv("SECRET=1\n");
+        git(repo, "push", "--quiet", "--set-upstream", "origin", `feat/leak:${pushedAs}`);
+        assert.strictEqual(failureOf(yield* Effect.exit(openPr))?.code, "pr_failed");
+        git(repo, "push", "--quiet", "origin", `:${pushedAs}`);
+      }
+    }),
+  );
+
+  it.effect("still checks and pushes when the starting commit is gone", () =>
+    Effect.gen(function* () {
+      const { repo } = makeRepoWithRemote();
+      git(repo, "checkout", "--quiet", "-b", "feat/orphaned");
+      writeFileSync(path.join(repo, "a.txt"), "a\n");
+      git(repo, "add", "a.txt");
+      git(repo, "commit", "--quiet", "-m", "Add a");
+      const push = pushStudioBranch({
+        git: gitBinary!,
+        folder: repo,
+        baseBranch: "main",
+        privateCopies: copiesAt([".env"], "d".repeat(40)),
+      });
+      assert.strictEqual((yield* push).branch, "feat/orphaned");
+      writeFileSync(path.join(repo, ".env"), "SECRET=1\n");
+      git(repo, "add", ".env");
+      git(repo, "commit", "--quiet", "-m", "Oops");
+      assert.strictEqual(failureOf(yield* Effect.exit(push))?.code, "push_failed");
+    }),
+  );
+
   it.effect("says at once when a Git hook puts a copy into the commit, and won't push it", () =>
     Effect.gen(function* () {
       const { repo } = makeRepoWithRemote();

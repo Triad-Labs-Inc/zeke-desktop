@@ -21,7 +21,6 @@ import {
   pickLikelyCopies,
   pickPrivateCopies,
   privatePathKey,
-  readTrackedKeys,
 } from "./studioPrivatePaths.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
 import { checkoutLeaseKey, type StudioCheckoutLeases } from "./studioWorktrees.ts";
@@ -277,11 +276,10 @@ const captureTree = (
       const copies = folder.privateCopies;
       if (copies.files.length > 0) {
         const entries = yield* listIndexEntries(git, workDir, env);
-        const tracked = yield* readTrackedKeys(git, workDir, copies);
         const names =
           entries === null
             ? null
-            : pickPrivateCopies({ folder: workDir, copies, entries, tracked });
+            : yield* pickPrivateCopies({ git, folder: workDir, copies, entries });
         if (names === null || !(yield* forgetIndexPaths({ git, folder: workDir, names, env }))) {
           yield* removeIndexFiles(indexFile);
           return { ok: false as const, message: "Could not leave out private files." };
@@ -363,9 +361,8 @@ const prepareRestoreTree = (
         if (!(yield* forgetIndexPaths({ git, folder: workDir, names, env: currentEnv }))) {
           return { ok: false as const };
         }
-        const tracked = yield* readTrackedKeys(git, workDir, copies);
         droppedNames.push(
-          ...pickPrivateCopies({ folder: workDir, copies, entries: target, tracked }),
+          ...(yield* pickPrivateCopies({ git, folder: workDir, copies, entries: target })),
         );
       }
       if (droppedNames.length === 0) {

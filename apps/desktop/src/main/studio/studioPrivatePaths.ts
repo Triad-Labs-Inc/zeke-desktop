@@ -152,46 +152,73 @@ const copyMatcher = (folder: string, copies: PrivateCopies) => {
   };
 };
 
-/** Commits a merge, cherry-pick, rebase or revert under way brings in, whose files are the repo's. */
-const commitsBeingBroughtIn = (git: string, folder: string): Effect.Effect<ReadonlyArray<string>> =>
+/** Where a branch stands: its commit, and what a merge under way brings in. */
+export interface BranchPoint {
+  readonly head: string;
+  readonly incoming: ReadonlyArray<string>;
+}
+
+export const readBranchPoint = (git: string, folder: string): Effect.Effect<BranchPoint> =>
   Effect.gen(function* () {
-    const gitDir = firstOutputLine(
-      yield* runStudioGitCommand(git, ["rev-parse", "--absolute-git-dir"], {
-        cwd: folder,
-        timeoutMillis: gitTimeoutMillis,
-        readOnly: true,
-      }),
-    );
-    if (gitDir === "") {
-      return [];
-    }
+    const read = yield* runStudioGitCommand(git, ["rev-parse", "--absolute-git-dir", "HEAD"], {
+      cwd: folder,
+      timeoutMillis: gitTimeoutMillis,
+      readOnly: true,
+    });
+    const [gitDir = "", head = ""] = read.stdout.split("\n");
     const idsIn = (name: string) =>
       Effect.tryPromise(() => readFile(path.join(gitDir, name), "utf8")).pipe(
         Effect.map((text) => text.split("\n").filter((line) => /^[0-9a-f]{40,64}$/u.test(line))),
         Effect.orElseSucceed((): ReadonlyArray<string> => []),
       );
+    if (gitDir === "") {
+      return { head: "HEAD", incoming: [] };
+    }
     const brought = yield* Effect.forEach(["MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD"], idsIn);
     const reverted = yield* idsIn("REVERT_HEAD");
-    return [...brought.flat(), ...reverted.map((id) => `${id}^`)];
+    return {
+      head: read.ok && head !== "" ? head : "HEAD",
+      incoming: [...brought.flat(), ...reverted.map((id) => `${id}^`)],
+    };
   });
 
 /**
- * The keys of every file the repo tracks here. When Git can't read HEAD that is
- * none: leaving a file out is the safe mistake.
+ * The keys of every file the repo tracks at `point`. When Git can't read that
+ * is none: leaving a file out is the safe mistake. Slow in a very large repo,
+ * so only for something that already looks like a copy.
  */
-export const readTrackedKeys = (
+const readTrackedKeys = (
   git: string,
   folder: string,
   copies: PrivateCopies,
+  point: BranchPoint,
 ): Effect.Effect<ReadonlySet<string>> =>
   Effect.gen(function* () {
-    const head = (yield* listTreeEntries(git, folder, "HEAD")) ?? [];
+    const head = (yield* listTreeEntries(git, folder, point.head)) ?? [];
     const keys = new Set(head.map((entry) => privatePathKey(entry.name)));
-    const ownBlobIds = new Set(copies.files.map((file) => file.blobId));
-    for (const commit of yield* commitsBeingBroughtIn(git, folder)) {
-      for (const entry of (yield* listTreeEntries(git, folder, commit)) ?? []) {
-        // An agent's own commit of a copy doesn't make it the repo's file.
-        if (!ownBlobIds.has(entry.blobId)) {
+    const blobIds = new Set(copies.files.map((file) => file.blobId).filter((id) => id !== ""));
+    for (const commit of point.incoming) {
+      const brought = (yield* listTreeEntries(git, folder, commit)) ?? [];
+      const suspects = brought.filter((entry) => blobIds.has(entry.blobId));
+      // The repo may well hold a copy's very content. It is an agent's doing only when a commit
+      // that nobody published, and that the person's own checkout lacks, added it.
+      const unpublished =
+        suspects.length === 0
+          ? []
+          : yield* listCommittedEntries(git, folder, [
+              commit,
+              "--not",
+              ...(copies.startCommit !== null ? [copies.startCommit] : []),
+              "main-worktree/HEAD",
+              "--remotes",
+            ]);
+      const added = new Set(
+        (unpublished ?? suspects)
+          .filter((entry) => blobIds.has(entry.blobId))
+          .map((entry) => entry.name),
+      );
+      for (const entry of brought) {
+        if (!added.has(entry.name)) {
           keys.add(privatePathKey(entry.name));
         }
       }
@@ -199,18 +226,24 @@ export const readTrackedKeys = (
     return keys;
   });
 
-/** Which of `entries` are copies the repo doesn't track. */
+/** Which of `entries` are copies the repo doesn't track, now or at an earlier `point`. */
 export const pickPrivateCopies = (args: {
+  readonly git: string;
   readonly folder: string;
   readonly copies: PrivateCopies;
   readonly entries: ReadonlyArray<GitFileEntry>;
-  readonly tracked: ReadonlySet<string>;
-}): ReadonlyArray<string> => {
-  const { isCopy } = copyMatcher(args.folder, args.copies);
-  return args.entries
-    .filter((entry) => !args.tracked.has(privatePathKey(entry.name)) && isCopy(entry))
-    .map((entry) => entry.name);
-};
+  readonly point?: BranchPoint;
+}): Effect.Effect<ReadonlyArray<string>> =>
+  Effect.gen(function* () {
+    const { git, folder, copies } = args;
+    const likely = pickLikelyCopies(folder, copies, args.entries);
+    if (likely.length === 0) {
+      return [];
+    }
+    const point = args.point ?? (yield* readBranchPoint(git, folder));
+    const tracked = yield* readTrackedKeys(git, folder, copies, point);
+    return likely.map((entry) => entry.name).filter((name) => !tracked.has(privatePathKey(name)));
+  });
 
 /** Which of `entries` look like copies, whether or not the repo tracks them by now. */
 export const pickLikelyCopies = (
@@ -262,15 +295,8 @@ export const privateCopiesAmongFiles = (
     if (copies.files.length === 0 || names.length === 0) {
       return new Set<string>();
     }
-    const tracked = yield* readTrackedKeys(git, folder, copies);
-    const entries = yield* Effect.promise(() =>
-      readWorkingEntries(
-        folder,
-        copies,
-        names.filter((name) => !tracked.has(privatePathKey(name))),
-      ),
-    );
-    return new Set(pickPrivateCopies({ folder, copies, entries, tracked }));
+    const entries = yield* Effect.promise(() => readWorkingEntries(folder, copies, names));
+    return new Set(yield* pickPrivateCopies({ git, folder, copies, entries }));
   });
 
 /** Takes `names` out of the index; the files themselves stay. */
@@ -336,6 +362,8 @@ export const listCommittedEntries = (
       "-c",
       "log.showRoot=true",
       "log",
+      // The commit a worktree started from may be gone, after a force push and a clean-up.
+      "--ignore-missing",
       "-z",
       "--format=",
       "--raw",

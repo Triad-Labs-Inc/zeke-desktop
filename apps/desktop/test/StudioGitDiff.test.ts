@@ -1,7 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { Studio } from "../src/main/studio/Studio.ts";
@@ -246,6 +253,32 @@ describe.skipIf(gitBinary === null)("studioGitDiff: real Git checkouts", () => {
         privateCopies: copiesAt([".env"]),
       });
       assert.strictEqual(kept.deletions, 4);
+    }),
+  );
+
+  it.effect("lists the whole repo only when a changed file looks like a private copy", () =>
+    Effect.gen(function* () {
+      const repo = makeGitRepo();
+      const folder = makeTempDir("zeke-git-log-");
+      const log = path.join(folder, "calls.log");
+      const logging = path.join(folder, "git");
+      writeFileSync(logging, `#!/bin/sh\necho "$*" >> '${log}'\nexec '${gitBinary!}' "$@"\n`);
+      chmodSync(logging, 0o755);
+      writeFileSync(path.join(repo, "page.ts"), "export {};\n");
+      const changes = inspectStudioDiffSummary({
+        git: logging,
+        folder: repo,
+        baseBranch: "main",
+        privateCopies: copiesAt([".env"]),
+      }).pipe(Effect.map((summary) => summary.files.map((file) => file.path)));
+      writeFileSync(path.join(repo, ".env"), "");
+      git(repo, "config", "core.excludesFile", path.join(folder, "ignores"));
+      writeFileSync(path.join(folder, "ignores"), ".env\n");
+      assert.deepStrictEqual(yield* changes, ["page.ts"]);
+      assert.notInclude(readFileSync(log, "utf8"), "ls-tree");
+      writeFileSync(path.join(folder, "ignores"), "");
+      assert.deepStrictEqual(yield* changes, ["page.ts"]);
+      assert.include(readFileSync(log, "utf8"), "ls-tree");
     }),
   );
 

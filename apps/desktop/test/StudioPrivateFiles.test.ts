@@ -417,15 +417,16 @@ describe.skipIf(gitBinary === null)("private files Git or a big repo could hide"
     }),
   );
 
-  it.effect("notes nothing about content the repo has publicly, or that is empty", () =>
+  it.effect("notes nothing about content the repo has publicly, or that is empty or tiny", () =>
     Effect.gen(function* () {
       const repo = makeRepo();
-      write(repo, ".env.example", "PORT=1\n");
+      write(repo, ".env.example", "PORT=3000 HOST=localhost\n");
       git(repo, "add", ".env.example");
       git(repo, "commit", "--quiet", "-m", "Add an example");
-      write(repo, ".env", "PORT=1\n");
+      write(repo, ".env", "PORT=3000 HOST=localhost\n");
       write(repo, ".env.empty", "");
-      write(repo, ".env.windows", "A=1\r\nB=2\r\n");
+      write(repo, ".env.tiny", `{}${" ".repeat(40)}\n`);
+      write(repo, ".env.windows", "FIRST=0123456789\r\nB=2\r\n");
       const noted = new Map<string, ReadonlyArray<string>>();
       yield* copy(repo, makeWorktree(repo), {
         always: true,
@@ -439,6 +440,7 @@ describe.skipIf(gitBinary === null)("private files Git or a big repo could hide"
       });
       assert.deepStrictEqual(noted.get(".env"), []);
       assert.deepStrictEqual(noted.get(".env.empty"), []);
+      assert.deepStrictEqual(noted.get(".env.tiny"), []);
       const raw = git(repo, "hash-object", "--no-filters", ".env.windows");
       const stored = git(repo, "-c", "core.autocrlf=input", "hash-object", ".env.windows");
       assert.notStrictEqual(raw, stored);
@@ -631,8 +633,8 @@ const threadWith = (edit: (workDir: string, turn: number) => void) =>
     git(path.dirname(repo), "init", "--quiet", "--bare", "--initial-branch=main", bare);
     git(repo, "remote", "add", "origin", bare);
     git(repo, "push", "--quiet", "origin", "main");
-    write(repo, ".env", "TOKEN=main\n");
-    write(repo, "apps/web/.env", "TOKEN=web\n");
+    write(repo, ".env", "TOKEN=main-0123456789\n");
+    write(repo, "apps/web/.env", "TOKEN=web-0123456789\n");
     let turn = 0;
     const base = makeFakeAdapter({ provider: "claude-code" });
     const harness = makeStudioHarness({
@@ -679,7 +681,7 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
         git(repo, "config", "user.name", "Zeke Test");
         git(repo, "config", "user.email", "test@example.invalid");
         git(repo, "config", "commit.gpgsign", "false");
-        write(repo, ".env", "TOKEN=main\n");
+        write(repo, ".env", "TOKEN=main-0123456789\n");
         const harness = makeStudioHarness({
           adapters: () => [editingAdapter(runs)],
           pickFolder: () => Effect.succeed(repo),
@@ -696,7 +698,7 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
           const runId = yield* runTurn(chatId, "req-1", "completed");
           assert.strictEqual(
             readFileSync(path.join(worktree, "dist", "seen"), "utf8"),
-            "TOKEN=main\n",
+            "TOKEN=main-0123456789\n",
           );
           const titles = (yield* activityOf(runId)).map((item) => item.title);
           const copiedAt = titles.indexOf("Copied 1 private file");
@@ -749,7 +751,10 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
           );
           const files = yield* store.listLibraryFiles(scopeA);
           assert.isFalse(files.some((file) => file.displayName.startsWith(".env")));
-          assert.strictEqual(readFileSync(path.join(repo, ".env"), "utf8"), "TOKEN=main\n");
+          assert.strictEqual(
+            readFileSync(path.join(repo, ".env"), "utf8"),
+            "TOKEN=main-0123456789\n",
+          );
         }).pipe(Effect.provide(harness.layer));
       }),
     45_000,
@@ -761,7 +766,7 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
       Effect.gen(function* () {
         const runs: Array<AdapterRunInput> = [];
         const repo = makeRepo();
-        write(repo, ".env", "TOKEN=main\n");
+        write(repo, ".env", "TOKEN=main-0123456789\n");
         chmodSync(write(repo, ".env.sealed"), 0o000);
         const harness = makeStudioHarness({
           adapters: () => [editingAdapter(runs)],
@@ -904,7 +909,7 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
           assert.isFalse(existsSync(path.join(worktree, "apps/web/page.ts")));
           assert.strictEqual(
             readFileSync(path.join(worktree, "apps/web/.env"), "utf8"),
-            "TOKEN=web\n",
+            "TOKEN=web-0123456789\n",
           );
           assert.include(
             readdirSync(worktree).map((name) => name.toLowerCase()),
@@ -1062,7 +1067,7 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
           yield* runTurn(chatId, "req-1", "completed");
           const moved = yield* runTurn(chatId, "req-2", "completed");
           const content = (file: string) => readFileSync(path.join(worktree, file), "utf8");
-          assert.strictEqual(content("apps/site/.env"), "TOKEN=web\n");
+          assert.strictEqual(content("apps/site/.env"), "TOKEN=web-0123456789\n");
           const changed = Effect.gen(function* () {
             const summary = yield* studio.getChatDiffSummary({ chatId });
             return summary.ok ? summary.data.files.map((file) => file.path) : [];
@@ -1082,8 +1087,8 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
           const undone = yield* studio.undoChatTurn({ chatId, runId: moved, confirmed: true });
           assert.isTrue(undone.ok, undone.ok ? "" : undone.message);
           assert.isTrue(existsSync(path.join(worktree, "apps/web/page.ts")));
-          assert.strictEqual(content("apps/site/.env"), "TOKEN=web\n");
-          assert.strictEqual(content("settings.bak"), "TOKEN=main\n");
+          assert.strictEqual(content("apps/site/.env"), "TOKEN=web-0123456789\n");
+          assert.strictEqual(content("settings.bak"), "TOKEN=main-0123456789\n");
 
           yield* runTurn(chatId, "req-3", "completed");
           assert.notInclude(yield* changed, "apps/site/.env");
