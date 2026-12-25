@@ -1,35 +1,223 @@
 import { describe, expect, it } from "vitest";
 import { downloadChoicesOf, downloadNameOf } from "../src/downloadFormats.ts";
+import { writeDocx } from "../src/main/docFiles/docDocx.ts";
 import { docPrintHtml, printDocPdf } from "../src/main/docFiles/docPdf.ts";
-import { barsPng, pictureId, wholeDoc } from "./docFileFixtures.ts";
+import { openSafeZip } from "../src/office/ooxmlZip.ts";
+import {
+  parseSafeXml,
+  xmlChild,
+  xmlChildren,
+  xmlCollectText,
+  type XmlNode,
+} from "../src/office/safeXml.ts";
+import { barsPng, docOf, pictureId, wholeDoc } from "./docFileFixtures.ts";
 
-/** What people get when they download a file: its name, and a doc as a PDF. */
+/** What people get when they download a file: its name, and a doc as Word and PDF. */
 
 describe("a download's name", () => {
   it.each([
-    ["Q3 board plan", "Q3 board plan.pdf"],
-    ["untitled.doc.json", "Untitled.pdf"],
-    ["  ", "Untitled.pdf"],
-    ["...", "Untitled.pdf"],
-    [".hidden", "hidden.pdf"],
-    ['Q1/Q2: who?\n\tand "why"', "Q1-Q2-who and why.pdf"],
-    ["../../etc/passwd", "etc-passwd.pdf"],
-    ["Notes.pdf", "Notes.pdf"],
-    ["v1.2 plan", "v1.2 plan.pdf"],
-    ["計画 🎉", "計画 🎉.pdf"],
+    ["Q3 board plan", "Q3 board plan.docx"],
+    ["untitled.doc.json", "Untitled.docx"],
+    ["  ", "Untitled.docx"],
+    ["...", "Untitled.docx"],
+    [".hidden", "hidden.docx"],
+    ['Q1/Q2: who?\n\tand "why"', "Q1-Q2-who and why.docx"],
+    ["../../etc/passwd", "etc-passwd.docx"],
+    ["Notes.docx", "Notes.docx"],
+    ["v1.2 plan", "v1.2 plan.docx"],
+    ["計画 🎉", "計画 🎉.docx"],
   ])("makes %j %j", (title, name) => {
-    expect(downloadNameOf(title, "pdf")).toBe(name);
+    expect(downloadNameOf(title, "docx")).toBe(name);
   });
 
   it("is never Zeke's own JSON, for any kind", () => {
     const formats = Object.values(downloadChoicesOf).flatMap((choices) =>
       choices.map(({ format }) => format),
     );
-    expect(formats).toEqual(["pdf", "md", "pptx", "pdf", "xlsx", "csv", "png", "pdf"]);
+    expect(formats).toEqual(["docx", "pdf", "md", "pptx", "pdf", "xlsx", "csv", "png", "pdf"]);
   });
 });
 
 const images = new Map([[pictureId, barsPng()]]);
+
+const read = async (bytes: Uint8Array) => {
+  const zip = openSafeZip(bytes);
+  const part = async (name: string) => parseSafeXml(await zip.readEntryText(name));
+  const root = await part("word/document.xml");
+  const body = xmlChild(root.local === "document" ? root : root.children[0]!, "body")!;
+  return { zip, part, body };
+};
+
+const attrOf = (node: XmlNode | undefined, name: string) => node?.attrs[`w:${name}`];
+const propertyOf = (paragraph: XmlNode, name: string) => {
+  const properties = xmlChild(paragraph, "pPr");
+  return properties === undefined ? undefined : xmlChild(properties, name);
+};
+const paragraphWith = (body: XmlNode, text: string) =>
+  body.children.find((node) => node.local === "p" && xmlCollectText(node) === text)!;
+
+const lineOf = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+
+describe("a doc as a Word file", () => {
+  it("has the title and every block in Word's own styles", async () => {
+    const { body, zip } = await read(writeDocx(wholeDoc, "Plan & more", images));
+    expect(zip.entries.has("word/styles.xml")).toBe(true);
+    const outline = body.children
+      .filter((node) => node.local === "p")
+      .map((node) => [attrOf(propertyOf(node, "pStyle"), "val") ?? "", xmlCollectText(node)])
+      .filter(([, text]) => text !== "");
+    expect(outline).toEqual([
+      ["Title", "Plan & more"],
+      ["Heading1", "Why now"],
+      ["", "Plain, bold, italic, struck, a < b and a link.Second line"],
+      ["Heading2", "Lists"],
+      ["", "First"],
+      ["", "Third"],
+      ["", "Fourth"],
+      ["", "Second"],
+      ["", "One"],
+      ["", "Two"],
+      ["", "Done"],
+      ["", "Inside"],
+      ["", "To do"],
+      ["Heading3", "Quote and code"],
+      ["Quote", "Quoted"],
+      ["Quote", "In a quote"],
+      ["Code", "const a = 1;if (a < 2) {}"],
+      ["Caption", "Figure 1"],
+      ["", "The end"],
+    ]);
+  });
+
+  it("keeps marks, line breaks and links, and nothing of a comment", async () => {
+    const bytes = writeDocx(wholeDoc, "Plan", images);
+    const { body, zip, part } = await read(bytes);
+    const line = body.children.find((node) => xmlCollectText(node).startsWith("Plain, "))!;
+    const looks = xmlChildren(line, "r").map((run) => [
+      xmlCollectText(run),
+      ...(xmlChild(run, "rPr")?.children.map(({ local }) => local) ?? []),
+    ]);
+    expect(looks).toContainEqual(["bold", "b", "bCs"]);
+    expect(looks).toContainEqual(["italic", "i", "iCs"]);
+    expect(looks).toContainEqual(["struck", "strike"]);
+    expect(looks).toContainEqual(["a < b", "rFonts", "sz", "shd"]);
+    expect(xmlChildren(line, "r").some((run) => xmlChild(run, "br") !== undefined)).toBe(true);
+    const id = xmlChild(line, "hyperlink")?.attrs["r:id"];
+    const links = await part("word/_rels/document.xml.rels");
+    expect(JSON.stringify(links)).toContain("https://zeke.example/a?b=1&c=2");
+    expect(JSON.stringify(links)).toContain(`"Id":"${id}"`);
+    const parts = [...zip.entries.keys()].filter((name) => /\.(xml|rels)$/.test(name));
+    const written = await Promise.all(parts.map((name) => zip.readEntryText(name)));
+    expect(written.join("")).not.toContain("secret-comment");
+  });
+
+  it("numbers each list on its own, from its start, at its depth", async () => {
+    const { body, part } = await read(writeDocx(wholeDoc, "", images));
+    const listOf = (text: string) => {
+      const list = propertyOf(paragraphWith(body, text), "numPr")!;
+      return [attrOf(xmlChild(list, "numId"), "val"), attrOf(xmlChild(list, "ilvl"), "val")];
+    };
+    expect(listOf("First")).toEqual(["1", "0"]);
+    expect(listOf("Third")).toEqual(["4", "1"]);
+    expect(listOf("Fourth")).toEqual(["4", "1"]);
+    expect(listOf("One")).toEqual(["5", "0"]);
+    expect(listOf("Done")).toEqual(["3", "0"]);
+    expect(listOf("Inside")).toEqual(["2", "1"]);
+    const numbering = await part("word/numbering.xml");
+    const third = xmlChildren(numbering, "abstractNum").find(
+      (list) => attrOf(list, "abstractNumId") === "4",
+    )!;
+    const starts = xmlChildren(third, "lvl").map((level) =>
+      attrOf(xmlChild(level, "start"), "val"),
+    );
+    expect(starts).toEqual(["1", "3", "1", "1", "1", "1", "1", "1", "1"]);
+  });
+
+  it("lays a table out with merged cells, alignment and a heading row", async () => {
+    const { body } = await read(writeDocx(wholeDoc, "", images));
+    const table = xmlChild(body, "tbl")!;
+    const rows = xmlChildren(table, "tr").map((row) =>
+      xmlChildren(row, "tc").map((cell) => {
+        const properties = xmlChild(cell, "tcPr")!;
+        const merge = xmlChild(properties, "vMerge");
+        return [
+          xmlChildren(cell, "p").map(xmlCollectText).join("/"),
+          attrOf(xmlChild(properties, "gridSpan"), "val") ?? "1",
+          merge === undefined ? "" : (attrOf(merge, "val") ?? "continue"),
+          attrOf(propertyOf(xmlChild(cell, "p")!, "jc"), "val") ?? "",
+        ];
+      }),
+    );
+    expect(rows).toEqual([
+      [
+        ["Name", "1", "", ""],
+        ["Middle", "1", "", "center"],
+        ["Sum", "1", "", "right"],
+      ],
+      [
+        ["Tall", "1", "restart", ""],
+        ["Wide/Twice", "2", "", "center"],
+      ],
+      [
+        ["", "1", "continue", ""],
+        ["m", "1", "", "center"],
+        ["12", "1", "", "right"],
+      ],
+    ]);
+    expect(xmlChildren(xmlChild(table, "tblGrid")!, "gridCol")).toHaveLength(3);
+    expect(xmlChild(xmlChild(xmlChildren(table, "tr")[0]!, "trPr")!, "tblHeader")).toBeDefined();
+  });
+
+  it("holds each picture once, at its width, with its description", async () => {
+    const twice = docOf(...[0, 1].map(() => ({ type: "docImage", attrs: { imageId: pictureId } })));
+    const bytes = writeDocx(twice, "", images);
+    const { zip } = await read(bytes);
+    const media = [...zip.entries.keys()].filter((name) => name.startsWith("word/media/"));
+    expect(media).toEqual(["word/media/image1.png"]);
+    expect(await zip.readEntryBytes(media[0]!)).toEqual(barsPng());
+
+    const { zip: whole } = await read(writeDocx(wholeDoc, "", images));
+    const document = await whole.readEntryText("word/document.xml");
+    // Half of the 9,026 twips between A4's margins, 635 to one, and two thirds as high.
+    expect(document).toContain('<wp:extent cx="2865755" cy="1910503"/>');
+    expect(document).toContain('descr="Three bars"');
+    const { zip: without } = await read(writeDocx(wholeDoc, "", new Map()));
+    expect(await without.readEntryText("word/document.xml")).not.toContain("<w:drawing>");
+  });
+
+  it("opens for an empty doc, characters XML has none for, a ragged and a very wide table", async () => {
+    const empty = await read(writeDocx(docOf({ type: "paragraph" }), "", images));
+    expect(xmlCollectText(empty.body)).toBe("");
+    const odd = await read(writeDocx(docOf(lineOf("a\u0000\u0008b\ud800 <&>")), "\u0001T", images));
+    expect(xmlCollectText(odd.body)).toMatch(/^Tab.? <&>$/);
+    const tableOf = (...rows: ReadonlyArray<ReadonlyArray<object>>) => ({
+      type: "table",
+      content: rows.map((cells) => ({
+        type: "tableRow",
+        content: cells.map((attrs) => ({ type: "tableCell", attrs, content: [lineOf("c")] })),
+      })),
+    });
+    const ragged = await read(
+      writeDocx(docOf(tableOf([{}, { rowspan: 9 }, {}], [{}], [{}])), "", images),
+    );
+    const cells = xmlChildren(xmlChild(ragged.body, "tbl")!, "tr").map(
+      (row) => xmlChildren(row, "tc").length,
+    );
+    expect(cells).toEqual([3, 3, 3]);
+    const wide = await read(
+      writeDocx(docOf(tableOf(Array.from({ length: 64 }, () => ({})))), "", images),
+    );
+    expect(xmlChild(wide.body, "tbl")).toBeUndefined();
+    expect(xmlCollectText(wide.body)).toBe("c".repeat(64));
+  });
+
+  it("writes a very long doc at once", () => {
+    const line = { type: "paragraph", content: [{ type: "text", text: "word ".repeat(40) }] };
+    const started = performance.now();
+    writeDocx(docOf(...Array.from({ length: 5_000 }, () => line)), "Long", images);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
 
 describe("a doc as a PDF", () => {
   it("prints its title and text, its pictures from the window's own addresses", async () => {

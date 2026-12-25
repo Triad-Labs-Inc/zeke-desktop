@@ -243,14 +243,15 @@ describe("A doc the person may only view", () => {
     // A viewer's ⋯ only downloads: nothing to rename, move or delete, and no Version history.
     await user.click(within(page).getByRole("button", { name: "Doc options" }));
     expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+      "Word.docx",
       "PDF.pdf",
       "Markdown.mdPictures become their descriptions",
     ]);
-    await user.click(screen.getByRole("menuitem", { name: /^PDF/ }));
+    await user.click(screen.getByRole("menuitem", { name: /^Word/ }));
     await waitFor(() =>
       expect(zeke.docCalls.find((call) => call.name === "downloadDoc")?.args[0]).toMatchObject({
         title: "Pricing",
-        format: "pdf",
+        format: "docx",
       }),
     );
 
@@ -273,7 +274,7 @@ describe("A doc the person may only view", () => {
     expect(within(page).getByText("You can comment")).toBeTruthy();
     // No Version history either: their ⋯ only downloads.
     await user.click(within(page).getByRole("button", { name: "Doc options" }));
-    expect(await screen.findAllByRole("menuitem")).toHaveLength(2);
+    expect(await screen.findAllByRole("menuitem")).toHaveLength(3);
   });
 });
 

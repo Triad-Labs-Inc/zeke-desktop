@@ -157,6 +157,31 @@ const readZipEntries = (bytes: Uint8Array): Array<ParsedZipEntry> => {
   return entries;
 };
 
+/** An archive of `files` by their paths, in order; the first is what a reader sees first. */
+export const zipOf = (files: ReadonlyArray<readonly [name: string, bytes: Uint8Array]>) =>
+  writeZipEntries(
+    files
+      .map(([name, bytes]) => ({
+        nameBytes: new TextEncoder().encode(name),
+        name,
+        versionMadeBy: 20,
+        versionNeeded: 20,
+        flags: 0,
+        method: 8,
+        modTime: 0,
+        // 1 January 1980, the earliest there is: the file says nothing of when it was made.
+        modDate: 0x21,
+        crc: crc32(bytes),
+        compressedData: deflateRawSync(bytes),
+        uncompressedSize: bytes.byteLength,
+        extraBytes: new Uint8Array(0),
+        commentBytes: new Uint8Array(0),
+        intAttr: 0,
+        extAttr: 0,
+      }))
+      .map((entry) => ({ ...entry, compressedSize: entry.compressedData.byteLength })),
+  );
+
 const writeZipEntries = (entries: ReadonlyArray<ParsedZipEntry>): Uint8Array => {
   let localTotal = 0;
   let cdTotal = 0;

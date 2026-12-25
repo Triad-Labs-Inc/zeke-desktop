@@ -1181,7 +1181,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
   it.each([
     ["q3.slides.json", ["PowerPoint.pptx", "PDF.pdf"]],
     ["q3.sheets.json", ["Excel.xlsx", "CSV.csvOne sheet, values only"]],
-    ["q3.doc.json", ["PDF.pdf", "Markdown.mdPictures become their descriptions"]],
+    ["q3.doc.json", ["Word.docx", "PDF.pdf", "Markdown.mdPictures become their descriptions"]],
     ["q3.board.json", ["Picture.png", "PDF.pdf"]],
   ])(
     "offers %s in its own formats only, in its row and where it cannot be shown",

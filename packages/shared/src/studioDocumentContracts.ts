@@ -38,7 +38,7 @@ export type StudioDocumentElementKind = (typeof studioDocumentElementKinds)[numb
 
 /** What an agent's export tool offers. */
 const agentExportFormats = ["json", "svg", "pdf", "pptx", "xlsx", "csv"] as const;
-export const studioDocumentExportFormats = [...agentExportFormats, "md", "png"] as const;
+export const studioDocumentExportFormats = [...agentExportFormats, "docx", "md", "png"] as const;
 export type StudioDocumentExportFormat = (typeof studioDocumentExportFormats)[number];
 
 export const studioDocumentFailureCodes = [

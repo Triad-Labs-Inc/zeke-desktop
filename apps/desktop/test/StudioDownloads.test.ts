@@ -8,7 +8,7 @@ import {
 } from "@zeke/doc-format/whiteboardFile";
 import type { StudioDocumentKind } from "@zeke/shared";
 import { Effect } from "effect";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
@@ -113,6 +113,7 @@ describe("Downloading a Studio file", () => {
           }
         }
         assert.deepStrictEqual(readdirSync(folder).toSorted(), [
+          "My doc.docx",
           "My doc.md",
           "My doc.pdf",
           "My sheets.csv",
@@ -180,13 +181,14 @@ describe("Downloading a Studio file", () => {
           initialBody: { snapshot, formatVersion: 2 },
           initialAssets: [{ assetId: imageId, libraryFileId }],
         });
-        const request = { expectedScope: scopeA, fileId, format: "pdf" } as const;
+        const request = { expectedScope: scopeA, fileId, format: "docx" } as const;
         const saved = yield* studio.saveDocumentExport(request);
         assert.deepStrictEqual(saved, {
           ok: true,
-          data: { saved: true, fileName: "With a picture.pdf" },
+          data: { saved: true, fileName: "With a picture.docx" },
         });
-        assert.isTrue(existsSync(path.join(folder, "With a picture.pdf")));
+        const bytes = readFileSync(path.join(folder, "With a picture.docx"));
+        assert.isTrue(bytes.includes("word/media/image1.png"));
         yield* studio.deleteLibraryFile({ expectedScope: scopeA, fileId: libraryFileId });
         const without = yield* studio.saveDocumentExport(request);
         assert.deepStrictEqual(without.ok && without.data.warnings, [

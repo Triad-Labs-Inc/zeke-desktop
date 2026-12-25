@@ -10,7 +10,7 @@ import type { WorkbookSaveCopy } from "./WorkbookExport.ts";
 
 /**
  * Download of a Space doc, for everyone who can open it: the window's copy
- * of it written as PDF or Markdown and saved where the person picks.
+ * of it written as Word, PDF or Markdown and saved where the person picks.
  * Its pictures are read with the account's token, and the server checks
  * each time that the person may open the doc. The log names only what went
  * wrong, never what the doc holds.
@@ -26,7 +26,7 @@ const decodeRequest = Schema.decodeUnknownEffect(
     ...Workspace,
     docId: Uuid,
     title: Schema.String,
-    format: Schema.Literals(["pdf", "md"]),
+    format: Schema.Literals(["docx", "pdf", "md"]),
     // A window's copy, before the server packs it, may be larger than the most it stores.
     update: Schema.Uint8Array.check(
       Schema.makeFilter((bytes: Uint8Array) => bytes.byteLength <= 2 * docMaxEncodedBytes),

@@ -27,7 +27,8 @@ const cell = (attrs: object, ...content: ReadonlyArray<object>) =>
   node("tableCell", attrs, ...content);
 const header = (attrs: object, value: string) => node("tableHeader", attrs, words(value));
 
-const docOf = (...content: ReadonlyArray<object>) => schema.nodeFromJSON({ type: "doc", content });
+export const docOf = (...content: ReadonlyArray<object>) =>
+  schema.nodeFromJSON({ type: "doc", content });
 
 export const wholeDoc = docOf(
   node("heading", { level: 1 }, text("Why now")),
