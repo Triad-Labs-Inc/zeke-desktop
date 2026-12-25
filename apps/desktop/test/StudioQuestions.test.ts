@@ -11,6 +11,7 @@ import { studioQuestionLimits } from "../src/main/studio/store/studioQuestionOps
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
+import { maxFailedWakes, messagesWaitingErrorCode } from "../src/main/studio/studioWakeRules.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { StudioIpcChannel, type StudioQuestionReply } from "../src/studioIpc.ts";
@@ -37,11 +38,20 @@ afterEach(cleanupTempDirs);
 const makeAgent = () => {
   const inputs: Array<AdapterRunInput> = [];
   const endings = new Map<string, () => void>();
+  /** Runs that never got as far as an agent. */
+  const refused: Array<AdapterRunInput> = [];
+  const control = { refuse: false };
   const adapterFor = (provider: StudioProvider): HarnessAdapter => ({
     ...makeFakeAdapter({ provider, generateTitle: null }),
     startRun: async (input) => {
-      inputs.push(input);
       input.emitter.emitStarted();
+      if (control.refuse) {
+        // As a harness whose sign-in fails: nobody got the prompt.
+        refused.push(input);
+        input.emitter.emitTerminal({ status: "failed", errorCode: "x", errorMessage: "Sign in." });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      inputs.push(input);
       input.emitter.emitPromptHandedOver();
       const done = new Promise<void>((resolve) => {
         endings.set(input.runId, () => {
@@ -61,6 +71,8 @@ const makeAgent = () => {
   return {
     adapters: [adapterFor("claude-code"), adapterFor("antigravity")],
     inputs,
+    refused,
+    control,
     call: (index: number, tool: string, args: Record<string, unknown>) =>
       Effect.promise(() => inputs[index]!.zekeTools!.execute(tool, args)),
     finish: (index: number) => endings.get(inputs[index]!.runId)?.(),
@@ -696,7 +708,7 @@ describe("the person's answer", () => {
         yield* say(chatId, "Do the footer first");
         yield* waitForPrompts(agent, 2);
         const { prompt } = agent.inputs[1]!;
-        assert.include(prompt, "is closed now, so do not wait for it");
+        assert.include(prompt, "so do not wait for it");
         assert.include(prompt, "Who first?");
         assert.include(prompt, "Do the footer first");
         yield* waitForEffect(() => Effect.sync(() => openByPatches(harness).length === 0));
@@ -740,6 +752,31 @@ describe("the person's answer", () => {
     );
   });
 });
+
+/** A thread that asked and whose work the app then cut off, in a new start of the app. */
+const afterCutOff = <A, E>(
+  work: (
+    agent: Agent,
+    asked: { readonly chatId: string; readonly questionId: string },
+  ) => Effect.Effect<A, E, Studio | StudioStore | RunnerSupervisor>,
+  dirs = makeDirs(),
+) =>
+  Effect.gen(function* () {
+    const first = makeAgent();
+    const asked = yield* withApp(
+      first,
+      () =>
+        Effect.gen(function* () {
+          const chatId = yield* makeChat("Launch");
+          yield* say(chatId, "Go");
+          yield* waitForPrompts(first, 1);
+          return { chatId, questionId: yield* ask(first, 0) };
+        }),
+      dirs,
+    );
+    const agent = makeAgent();
+    return yield* withApp(agent, () => work(agent, asked), dirs);
+  });
 
 describe("a question left open", () => {
   it.live("survives a restart at every step, and is answered once", () => {
@@ -787,6 +824,71 @@ describe("a question left open", () => {
           assert.lengthOf(agent.inputs, 0);
           assert.deepStrictEqual(yield* statusesOf(chatId), ["answered"]);
         }),
+      );
+    });
+  });
+
+  it.live("has its answer tried again when the thread could not start for it", () =>
+    afterCutOff((agent, { questionId }) =>
+      Effect.gen(function* () {
+        agent.control.refuse = true;
+        assert.isTrue((yield* reply(questionId, picked("Banks"))).ok);
+        yield* waitForEffect(() => Effect.sync(() => agent.refused.length === 1));
+        agent.control.refuse = false;
+        yield* waitForPrompts(agent, 1);
+        assert.include(agent.inputs[0]!.prompt, '{"answer":"Banks"}');
+      }),
+    ),
+  );
+
+  it.live("has its answer tried three times, and then the person is asked for", () =>
+    afterCutOff((agent, { chatId, questionId }) =>
+      Effect.gen(function* () {
+        agent.control.refuse = true;
+        assert.isTrue((yield* reply(questionId, picked("Banks"))).ok);
+        yield* waitForRuns(chatId, (runs) => runs.at(-1)?.errorCode === messagesWaitingErrorCode);
+        yield* settle;
+        assert.lengthOf(agent.refused, maxFailedWakes);
+        agent.control.refuse = false;
+        yield* settle;
+        assert.lengthOf(agent.inputs, 0);
+        const pending = yield* (yield* StudioStore).listPendingThreadMessages(scopeA, chatId);
+        assert.deepStrictEqual(
+          pending.map(({ body }) => body),
+          ["Banks"],
+        );
+      }),
+    ),
+  );
+
+  it.live("keeps its answer going when the app quits with the thread still in the queue", () => {
+    const dirs = makeDirs();
+    return Effect.gen(function* () {
+      const chatId = yield* afterCutOff(
+        (agent, asked) =>
+          Effect.gen(function* () {
+            for (const name of ["a", "b", "c"]) {
+              yield* say(yield* makeChat(name), `Fill ${name}`);
+            }
+            yield* waitForPrompts(agent, 3);
+            assert.isTrue((yield* reply(asked.questionId, picked("Banks"))).ok);
+            yield* waitForRuns(asked.chatId, (runs) => runs.at(-1)?.status === "queued");
+            return asked.chatId;
+          }),
+        dirs,
+      );
+      const agent = makeAgent();
+      yield* withApp(
+        agent,
+        () =>
+          Effect.gen(function* () {
+            yield* waitForPrompts(agent, 1);
+            yield* settle;
+            assert.lengthOf(agent.inputs, 1);
+            assert.strictEqual(agent.inputs[0]!.chatId, chatId);
+            assert.include(agent.inputs[0]!.prompt, '{"answer":"Banks"}');
+          }),
+        dirs,
       );
     });
   });

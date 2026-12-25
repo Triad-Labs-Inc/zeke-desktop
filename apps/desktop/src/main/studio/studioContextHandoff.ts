@@ -14,6 +14,7 @@ import {
   type StudioRun,
   type StudioThreadMessage,
 } from "@zeke/shared";
+import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import {
@@ -85,6 +86,8 @@ export interface StudioHandoffPackageInput {
   readonly studioDocuments?: ReadonlyArray<StudioHandoffDocumentRef>;
   /** What the chat's runs took from other threads (`listDeliveredThreadMessages`). */
   readonly threadMessages?: ReadonlyArray<StudioThreadMessage> | undefined;
+  /** What the chat asked (`listThreadQuestions`), so its answers can be read beside the questions. */
+  readonly questions?: ReadonlyArray<StudioThreadQuestion> | undefined;
 }
 
 export interface StudioHandoffPackage {
@@ -123,6 +126,7 @@ interface HandoffEntry {
 const withThreadMail = (
   messages: ReadonlyArray<StudioMessage>,
   threadMessages: ReadonlyArray<StudioThreadMessage>,
+  questions: ReadonlyArray<StudioThreadQuestion>,
 ): {
   readonly messages: ReadonlyArray<StudioMessage>;
   readonly mailByMessageId: ReadonlyMap<string, StudioThreadMessage>;
@@ -131,6 +135,7 @@ const withThreadMail = (
   if (threadMessages.length === 0) {
     return { messages, mailByMessageId };
   }
+  const questionById = new Map(questions.map(({ question }) => [question.id, question]));
   const byRun = Map.groupBy(threadMessages, (message) => message.deliveredRunId);
   return {
     messages: messages.flatMap((message) => {
@@ -145,7 +150,10 @@ const withThreadMail = (
             ...rest,
             messageId,
             role: isThreadMessageFromPerson(mail) ? "user" : "system",
-            content: mailHistoryBody(mail),
+            content: mailHistoryBody(
+              mail,
+              mail.kind === "answer" ? questionById.get(mail.inReplyTo ?? "") : undefined,
+            ),
             attachments: [],
           };
         }),
@@ -285,7 +293,11 @@ export const buildStudioHandoffPackage = (
   input: StudioHandoffPackageInput,
 ): StudioHandoffPackage => {
   const { currentRunId, reusableProviderSessionId, runs, activitiesByRun, artifactsByRun } = input;
-  const { messages, mailByMessageId } = withThreadMail(input.messages, input.threadMessages ?? []);
+  const { messages, mailByMessageId } = withThreadMail(
+    input.messages,
+    input.threadMessages ?? [],
+    input.questions ?? [],
+  );
   if (messages.length === 0) {
     return emptyPackage();
   }
@@ -724,6 +736,7 @@ export const computeStudioHandoffPreview = (input: {
   readonly artifactsByRun?: Readonly<Record<string, ReadonlyArray<StudioHandoffArtifactRef>>>;
   readonly studioDocuments?: ReadonlyArray<StudioHandoffDocumentRef>;
   readonly threadMessages?: ReadonlyArray<StudioThreadMessage>;
+  readonly questions?: ReadonlyArray<StudioThreadQuestion>;
   readonly reusableProviderSessionId?: string | null;
 }): StudioHandoffPreview => {
   const previousRun = findLastEligibleRun(
@@ -774,6 +787,7 @@ export const computeStudioHandoffPreview = (input: {
     ...(input.artifactsByRun !== undefined ? { artifactsByRun: input.artifactsByRun } : {}),
     ...(input.studioDocuments !== undefined ? { studioDocuments: input.studioDocuments } : {}),
     threadMessages: input.threadMessages,
+    questions: input.questions,
   });
 
   return {

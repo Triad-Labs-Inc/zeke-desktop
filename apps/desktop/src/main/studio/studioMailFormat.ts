@@ -20,6 +20,8 @@ export const studioMailLimit: ClaimThreadMessagesLimit = {
 
 const maxQuestionExcerptChars = 2_500;
 const maxClosedQuestionChars = 300;
+/** Short, because a long message in a history loses its end, which is the answer. */
+const maxHistoryQuestionChars = 600;
 /** How many IDs of messages that were left out are worth their words. */
 const maxIdsNamed = 20;
 
@@ -46,13 +48,15 @@ const kindWords: Readonly<Record<StudioThreadMessageKind, string>> = {
   answer: "answer",
 };
 
-/** A body that is safe between Studio's tags. */
+/** The person's words, safe between Studio's tags. A path they gave stays as they typed it. */
+const sanitizePersonsBody = (raw: string): string =>
+  cleanAgentText(raw)
+    .replace(/---\s*(BEGIN|END)\s+CONVERSATION\s+HISTORY\s*---/gi, "[history-marker]")
+    .trim();
+
+/** The same for an agent's, which must not run a command either. */
 export const sanitizeMailBody = (raw: string): string =>
-  quoteSlashCommands(
-    cleanAgentText(raw)
-      .replace(/---\s*(BEGIN|END)\s+CONVERSATION\s+HISTORY\s*---/gi, "[history-marker]")
-      .trim(),
-  );
+  quoteSlashCommands(sanitizePersonsBody(raw));
 
 /** Whether an agent is given all of a body, rather than its first part. */
 export const fitsInMail = (body: string): boolean =>
@@ -92,7 +96,7 @@ const formatItem = ({ message, question }: StudioMailItem): string => {
   const fromPerson = isThreadMessageFromPerson(message);
   const tag = fromPerson ? "from_person" : "thread_message";
   const body = cut(
-    sanitizeMailBody(answerText(message)),
+    (fromPerson ? sanitizePersonsBody : sanitizeMailBody)(answerText(message)),
     studioMailLimit.maxCharsEach,
     (left) => `[${left} more characters are not shown.${readInFull([message])}]`,
   );
@@ -125,7 +129,7 @@ export interface StudioMailPromptInput {
   readonly leftWaiting?: number;
   /** The person's own message for this run; `null` when they sent none. */
   readonly request: string | null;
-  /** What this thread asked before and will get no answer to. */
+  /** What this thread asked before and should not wait for (`listLostQuestions`). */
   readonly closedQuestions?: ReadonlyArray<StudioThreadMessage>;
   /** The person's last word in this thread was Stop (`isLastWordStop`). */
   readonly isStopped?: boolean;
@@ -165,11 +169,14 @@ const personRules =
 const questionRules =
   "Settle each question above in this turn. If your instructions or what the person told you cover it, answer with `zeke_answer_question`. If not, pass it on with `zeke_pass_question_to_person`; do not guess for the person. Your reply here is not sent to the thread that asked. Once this turn ends the person is asked instead, and an answer from you is refused.";
 
-/** Tells an agent that still believes it waits for an answer that none will come. */
+/**
+ * Tells an agent that still believes it waits for an answer not to. The person can still answer
+ * until this run is at work, and that answer comes as any other does.
+ */
 const formatClosedQuestions = (questions: ReadonlyArray<StudioThreadMessage>): string =>
   [
     "<closed_questions>",
-    "You asked this earlier. It was not answered and is closed now, so do not wait for it. Ask again only if you still need to know.",
+    "You asked this earlier and have no answer, so do not wait for it. If one still comes, Zeke gives it to you after this turn. Ask again only if you still need to know.",
     ...questions.map(
       ({ body }) =>
         `- ${cut(sanitizeMailBody(body), maxClosedQuestionChars, () => "[cut]").replaceAll("\n", "\n  ")}`,
@@ -243,11 +250,25 @@ export const mailHistorySpeaker = (message: StudioThreadMessage): string =>
     ? `User (${kindWords[message.kind]})`
     : `Another agent, not the user (${kindWords[message.kind]} from thread "${labelAttribute(message.fromLabel)}")`;
 
-/** Its body there: quoted line by line, so none can pass for the next speaker. */
-export const mailHistoryBody = (message: StudioThreadMessage): string =>
-  isThreadMessageFromPerson(message)
-    ? message.body
-    : sanitizeMailBody(message.body)
-        .split("\n")
-        .map((line) => `> ${line}`)
-        .join("\n");
+/** An agent's words there: quoted line by line, so none can pass for the next speaker. */
+const quoteAgentText = (text: string): string =>
+  sanitizeMailBody(text)
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+
+/** A message's body there, an answer after the question it is to: "Yes" alone could agree to anything. */
+export const mailHistoryBody = (
+  message: StudioThreadMessage,
+  question?: Pick<StudioThreadMessage, "body">,
+): string => {
+  const body = isThreadMessageFromPerson(message) ? message.body : quoteAgentText(message.body);
+  return question === undefined
+    ? body
+    : [
+        "This was asked:",
+        quoteAgentText(cut(question.body, maxHistoryQuestionChars, () => "[cut]")),
+        "The answer:",
+        body,
+      ].join("\n");
+};
