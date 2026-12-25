@@ -59,7 +59,7 @@ ${Object.entries(generatedUiComponents).map(describeComponent).join("\n")}
 Rules:
 - id names the answer. Give every question its own. The person's answers come back as one JSON object by id.
 - An option is text, or { "label", "note"? }. Labels in one question must look different, because the label is the answer.
-- A Compare option also needs a preview: { "kind": "text", "text" } (up to ${text.text.max} characters), { "kind": "code", "code" } (up to ${code.code.max}), or { "kind": "image", "fileId", "versionNumber", "alt"? } for an image already in the library. Web addresses don't work.
+- A Compare option also needs a preview: { "kind": "text", "text" } (up to ${text.text.max} characters), { "kind": "code", "code" } (up to ${code.code.max}), or { "kind": "image", "fileId", "versionNumber", "alt"? } for a PNG, JPEG, GIF or WebP already in the library. Web addresses don't work.
 - With other, the answer may be the person's own words instead of a label.
 - Questions must be answered unless optional is true. An optional one left empty comes back as null, or as [] for MultiChoice.
 - If the app cannot draw your layout, the person sees its words and answers all of it in one text, which comes back as "${generatedUiShortcutAnswerId}" and not under your ids.

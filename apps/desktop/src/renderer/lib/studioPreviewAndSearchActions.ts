@@ -1,5 +1,5 @@
 import type { StudioLibraryFile, StudioLibraryFileFilter, StudioScope } from "@zeke/shared";
-import { docImageContentTypeOf, docImageKindOf } from "@zeke/shared/docImageRules";
+import { docImageContentTypeOf, docImageKindOf, docImageProblem } from "@zeke/shared/docImageRules";
 import {
   extractStudioBoardBodyFromEnvelope,
   studioBoardExtension,
@@ -149,6 +149,7 @@ export const createStudioPreviewAndSearchActions = (
     | "importDocImage"
     | "reportUnsaved"
     | "readBoardPicture"
+    | "readLibraryPicture"
     | "readLatestBoard"
     | "duplicateBoard"
     | "createPrivateDoc"
@@ -989,6 +990,32 @@ export const createStudioPreviewAndSearchActions = (
           throw new Error("The picture could not be read.");
         }
         return dataUrlOf(docImageContentTypeOf(kind), bytes);
+      },
+
+      readLibraryPicture: async (fileId, versionNumber, docScope) => {
+        const { scope, scopeGeneration } = get();
+        const answer = sameStudioScope(scope, docScope)
+          ? await getApi()?.readStudioLibraryFilePreview({
+              fileId,
+              versionNumber,
+              expectedScope: docScope,
+            })
+          : undefined;
+        if (
+          answer?.ok !== true ||
+          get().scopeGeneration !== scopeGeneration ||
+          answer.data.versionNumber !== versionNumber
+        ) {
+          throw new Error("The picture could not be read.");
+        }
+        // The bytes say what it is, never the file's name or type: an SVG
+        // called `.png` is no picture here.
+        const { bytes } = answer.data;
+        const kind = docImageKindOf(bytes);
+        if (kind === null || docImageProblem(bytes) !== null) {
+          throw new Error("The file is not a picture that can be shown.");
+        }
+        return new Blob([new Uint8Array(bytes)], { type: docImageContentTypeOf(kind) });
       },
 
       reportUnsaved: (title, docScope) => {

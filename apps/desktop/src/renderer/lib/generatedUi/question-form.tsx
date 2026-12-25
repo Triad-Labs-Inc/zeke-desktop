@@ -15,6 +15,7 @@ import {
   useState,
 } from "react";
 import { Button } from "../../components/ui/button.tsx";
+import { useCardPictures } from "./cardPictures.ts";
 import { catalogAccepts } from "./catalog.ts";
 import {
   ActionProvider,
@@ -150,6 +151,7 @@ export default function QuestionForm({
   const [refused, setRefused] = useState({ times: 0, words: "" });
   const [broken, setBroken] = useState<{ readonly error: unknown } | undefined>(undefined);
   const accepted = useMemo(() => catalogAccepts(spec), [spec]);
+  const pictureOf = useCardPictures(spec);
   // Copied field by field: json-render is handed what the checks named, nothing beside it.
   const tree = useMemo(
     () => ({
@@ -189,6 +191,7 @@ export default function QuestionForm({
       const reading = question && readAnswer(question, draftOf(questionId));
       return reading === undefined || reading.ok ? undefined : reading.problem;
     },
+    pictureOf,
     onBroken: (error) => setBroken({ error }),
   };
 

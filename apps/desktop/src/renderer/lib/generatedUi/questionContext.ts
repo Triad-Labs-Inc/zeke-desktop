@@ -1,5 +1,6 @@
 import type { GeneratedUiQuestionName, GeneratedUiProps } from "@zeke/shared/generatedUi";
 import { createContext, useContext } from "react";
+import type { useCardPictures } from "./cardPictures.ts";
 import type { QuestionDraft } from "./questionAnswers.ts";
 
 export interface QuestionFormState {
@@ -16,6 +17,7 @@ export interface QuestionFormState {
   readonly setDraft: (questionId: string, draft: QuestionDraft) => void;
   /** What is wrong with an answer, once Send was tried. */
   readonly problemOf: (questionId: string) => string | undefined;
+  readonly pictureOf: ReturnType<typeof useCardPictures>;
   /** Hears a component that threw while drawing. */
   readonly onBroken: (error: unknown) => void;
 }

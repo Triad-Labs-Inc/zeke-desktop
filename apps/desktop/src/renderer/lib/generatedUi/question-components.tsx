@@ -3,7 +3,6 @@ import {
   type GeneratedUiPreview,
   type GeneratedUiProps,
 } from "@zeke/shared/generatedUi";
-import { studioFileUrl } from "@zeke/shared/studioFileUrls";
 import { type KeyboardEvent, type ReactNode, useState } from "react";
 import { Input } from "../../components/ui/input.tsx";
 import { RadioGroup, RadioGroupTile } from "../../components/ui/radio-group.tsx";
@@ -18,7 +17,7 @@ import { Separator } from "../../components/ui/separator.tsx";
 import { Textarea } from "../../components/ui/textarea.tsx";
 import { cn } from "../utils.ts";
 import { otherPick, stepNumber, typedNumber } from "./questionAnswers.ts";
-import { useQuestion } from "./questionContext.ts";
+import { useQuestion, useQuestionForm } from "./questionContext.ts";
 import { OptionRow, OtherAnswer, OtherRow, QuestionFrame, titleClass } from "./question-parts.tsx";
 
 // The approved components, one per name in `@zeke/shared/generatedUi`.
@@ -122,25 +121,36 @@ export function MultiChoiceQuestion({ props }: { props: GeneratedUiProps<"MultiC
 }
 
 function OptionPreview({ preview }: { preview: GeneratedUiPreview }) {
-  const [failed, setFailed] = useState(false);
   if (preview.kind === "text") {
     return <span className="block text-detail whitespace-pre-line">{preview.text}</span>;
   }
   if (preview.kind === "code") {
     return <code className="block font-mono text-xs whitespace-pre-wrap">{preview.code}</code>;
   }
-  if (failed) {
-    return <span className="block text-detail text-muted-foreground">Image not available</span>;
-  }
+  return <PicturePreview preview={preview} />;
+}
+
+/** One size, whether the picture is on its way, there or not to be had: the card never jumps. */
+function PicturePreview({ preview }: { preview: Extract<GeneratedUiPreview, { kind: "image" }> }) {
+  const picture = useQuestionForm().pictureOf(preview);
+  // Bytes that begin as a picture and turn out not to be one.
+  const [broken, setBroken] = useState<string | undefined>(undefined);
   return (
-    <img
-      // Built here from the file's id: no address an agent wrote is ever loaded.
-      src={studioFileUrl(preview.fileId, preview.versionNumber)}
-      alt={preview.alt ?? ""}
-      draggable={false}
-      onError={() => setFailed(true)}
-      className="mx-auto h-24 max-w-full object-contain"
-    />
+    <span className="flex h-24 w-full items-center justify-center text-detail text-muted-foreground">
+      {picture.status === "shown" && picture.address !== broken ? (
+        <img
+          src={picture.address}
+          alt={preview.alt ?? ""}
+          draggable={false}
+          onError={() => setBroken(picture.address)}
+          className="max-h-full max-w-full object-contain"
+        />
+      ) : picture.status === "loading" ? (
+        "Loading image…"
+      ) : (
+        "Image not available"
+      )}
+    </span>
   );
 }
 

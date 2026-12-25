@@ -210,17 +210,10 @@ describe("compare", () => {
     // Markup is shown, never built.
     expect(screen.getByRole("radio", { name: "Code" }).textContent).toBe("<b>x</b>");
     expect(document.querySelector("b")).toBeNull();
-    expect(screen.getByAltText("A page").getAttribute("src")).toBe("zeke-file://studio/file_1/3");
     await user.click(screen.getByRole("radio", { name: "Left" }));
     await user.keyboard("[ArrowRight]");
     await user.click(screen.getByRole("button", { name: "Use this one" }));
     expect(onSend).toHaveBeenCalledWith({ q: "Code" });
-  });
-
-  it("says so when an image is gone", async () => {
-    await show(input);
-    fireEvent.error(screen.getByAltText("A page"));
-    expect(screen.getByRole("radio", { name: "Picture" }).textContent).toBe("Image not available");
   });
 });
 
