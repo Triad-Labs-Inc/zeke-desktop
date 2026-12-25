@@ -141,7 +141,9 @@ const makeChat = (
       parentChatId: options.inside,
       title,
       lastTarget,
-      ...(options.readOnly === true ? { access: "read_only" as const } : {}),
+      ...(options.readOnly === true
+        ? { access: "read_only" as const, readsChatId: options.inside }
+        : {}),
     });
     return made.chat.chatId;
   });
@@ -805,6 +807,8 @@ describe("a thread with more access", () => {
     return withApp(agent, () =>
       Effect.gen(function* () {
         const root = yield* makeChat("Root", { mode: "full_access" });
+        // Those that only read do so in its folder, which it has once it ran.
+        yield* finish(agent, yield* begin(agent, root, targetWith("full_access")));
         const reader = yield* makeChat("Reader", {
           inside: root,
           readOnly: true,

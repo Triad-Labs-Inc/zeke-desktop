@@ -52,12 +52,21 @@ export interface CreateChildChatInput extends CreateChatInput {
   /** The thread whose worktree it reads. The caller checks the parent may let it. */
   readonly readsChatId?: string | null;
   /** What it is asked to do, saved with it as a pending message from the parent. */
-  readonly brief?: Pick<AddThreadMessageInput, "body" | "payload">;
+  readonly brief?: Pick<AddThreadMessageInput, "id" | "body" | "payload">;
+  /**
+   * Its worktree starts from the parent's commits, which may hold private files Zeke
+   * copied in: they are noted for it too, or it could push one unnoticed.
+   */
+  readonly startsFromParentCommit?: boolean;
+  /** Refuses (`too_many_from_run`) once `spawnedByRunId` started this many. */
+  readonly maxFromRun?: number;
 }
 
 export interface CreateChildChatResult {
   readonly chat: StudioChat;
   readonly brief: StudioThreadMessage | null;
+  /** The same run had made this `chatId` already, so nothing was saved. */
+  readonly replayed: boolean;
 }
 
 interface PlacedChat {
@@ -244,9 +253,17 @@ export const makeThreadOps = (args: {
   readonly placeInTx: ReturnType<typeof makeThreadTreeWrites>["placeInTx"];
   readonly keepTreeCountInTx: (chatId: string) => () => void;
   readonly takeOverStopInTx: (parentChatId: string, chatId: string) => void;
+  readonly inheritPrivateFilesInTx: (
+    toChatId: string,
+    fromChatId: string,
+    codebaseId: string,
+  ) => void;
 }) => {
   const { db, dbPath, runOp, getChat, addThreadMessageInTx, placeInTx } = args;
 
+  const countFromRunStmt = db.prepare(
+    "SELECT count(*) AS count FROM chats WHERE spawned_by_run_id = ?",
+  );
   const listChildrenStmt = db.prepare(
     `SELECT * FROM chats WHERE parent_chat_id = ? AND deleted_at IS NULL
       ORDER BY created_at ASC, chat_id ASC`,
@@ -397,7 +414,8 @@ export const makeThreadOps = (args: {
   return {
     /**
      * Starts a thread inside another, with its brief when one is given, or
-     * neither. It sits in the parent's project unless told otherwise.
+     * neither. It sits in the parent's project unless told otherwise. Asked
+     * again for a `chatId` the same run made, it answers with that thread.
      */
     createChildChat: (input: CreateChildChatInput): CreateChildChatResult =>
       runOp("create_child_chat", () => {
@@ -417,6 +435,25 @@ export const makeThreadOps = (args: {
             args.runSummaryOf(spawnedByRunId)?.chatId !== parent.chatId
           ) {
             throw new StudioNotFoundError({ entity: "run", id: spawnedByRunId });
+          }
+          const made = input.chatId === undefined ? undefined : getChat(input.chatId);
+          if (
+            made !== undefined &&
+            spawnedByRunId !== null &&
+            made.spawnedByRunId === spawnedByRunId
+          ) {
+            return { chat: made, brief: null, replayed: true };
+          }
+          if (
+            spawnedByRunId !== null &&
+            input.maxFromRun !== undefined &&
+            Number(countFromRunStmt.get(spawnedByRunId)?.count) >= input.maxFromRun
+          ) {
+            throw new StudioInvalidInputError({
+              entity: "chat",
+              field: "spawnedByRunId",
+              reason: "too_many_from_run",
+            });
           }
           const readsChatId = input.readsChatId ?? null;
           if (readsChatId !== null) {
@@ -442,6 +479,9 @@ export const makeThreadOps = (args: {
             },
           );
           args.takeOverStopInTx(parent.chatId, chat.chatId);
+          if (input.startsFromParentCommit === true && chat.codebaseId !== null) {
+            args.inheritPrivateFilesInTx(chat.chatId, parent.chatId, chat.codebaseId);
+          }
           const brief =
             input.brief === undefined
               ? null
@@ -453,7 +493,7 @@ export const makeThreadOps = (args: {
                   kind: "brief",
                   createdAt: chat.createdAt,
                 });
-          return { chat, brief };
+          return { chat, brief, replayed: false };
         });
       }),
 

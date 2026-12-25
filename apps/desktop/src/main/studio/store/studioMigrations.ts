@@ -647,6 +647,19 @@ export const studioMigrations: ReadonlyArray<(database: DatabaseSync, dbPath: st
         WHERE runs > 0 OR outside_runs > 0;
     `);
   },
+  // 14: The commit a thread's worktree was made from, noted only where the default branch has it
+  // too. Zeke may run the approved setup command on that one by itself, also for a thread
+  // started from it (`studioThreadStart.ts`). Git can't say so later: an agent may move branches.
+  (database) => {
+    database.exec(`
+      CREATE TABLE chat_clean_starts (
+        chat_id TEXT NOT NULL REFERENCES chats (chat_id) ON DELETE CASCADE,
+        codebase_id TEXT NOT NULL,
+        start_commit TEXT NOT NULL,
+        PRIMARY KEY (chat_id, codebase_id)
+      ) STRICT;
+    `);
+  },
 ];
 
 export type StudioExpectedSchema = Readonly<Record<string, ReadonlyArray<string>>>;
@@ -878,6 +891,7 @@ export const studioExpectedSchema: StudioExpectedSchema = {
   thread_wakes: ["chat_id", "runs", "outside_runs", "is_tree_stopped", "is_group_stopped"],
   chat_private_files: ["chat_id", "codebase_id", "path", "blob_id", "size_bytes", "start_commit"],
   thread_search_changes: ["change_id", "chat_id", "message_id"],
+  chat_clean_starts: ["chat_id", "codebase_id", "start_commit"],
 };
 
 export const studioExpectedTables: ReadonlyArray<string> = Object.keys(studioExpectedSchema);
@@ -898,6 +912,7 @@ const studioTableAddedIn: Readonly<Record<string, number>> = {
   thread_search_changes: 12,
   thread_talks: 13,
   thread_wakes: 13,
+  chat_clean_starts: 14,
 };
 
 /**

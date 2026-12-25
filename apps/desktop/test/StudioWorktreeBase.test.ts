@@ -239,6 +239,7 @@ describe.skipIf(gitBinary === null)("studioWorktreeBase: what a new worktree sta
       assert.deepStrictEqual(yield* resolveBase(alone, null), {
         ref: "HEAD",
         label: "this folder's current commit",
+        isClean: false,
       });
 
       const repo = makeGitRepo();

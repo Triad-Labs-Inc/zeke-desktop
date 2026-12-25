@@ -29,6 +29,7 @@ import {
   isWithinDirectoryCaseInsensitive,
 } from "../../studio/pathContainment.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
+import { gitFoldersOf } from "../../studio/gitFolders.ts";
 import { killProcessGroup } from "../ProcessHost.ts";
 import { buildSanitizedChildEnv } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
@@ -332,6 +333,44 @@ export const buildClaudeSandboxSettings = (
     allowUnsandboxedCommands: true,
     network: { allowLocalBinding: true },
     ...(Object.keys(filesystem).length > 0 ? { filesystem } : {}),
+  };
+};
+
+/**
+ * What holds a run that may only read to it, on top of the runner denying every approval.
+ * Its tools read, but for Bash, where Claude Code runs commands it knows only read (such
+ * as `git diff`) without asking: the sandbox may write nowhere in the folder, and there
+ * is no leaving it. Of its own accord it lets a linked worktree write in the Git folder of
+ * the main checkout, so that is denied by name too. With no settings read from the folder or the person (`settingSources`,
+ * `strictMcpConfig`), no hook, rule or MCP server of theirs loads. Checked against Claude
+ * Code 2.1.358 (`readOnlyAgents.ts`).
+ */
+export const readOnlyClaudeOptions = (
+  input: Pick<AdapterRunInput, "workDir" | "protectedRoots" | "readOnlyRoots">,
+): { readonly tools: Array<string>; readonly sandbox: SandboxSettings } => {
+  const workDir = path.resolve(input.workDir);
+  const canonicalWorkDir = canonicalizePathWithMissingTail(workDir) ?? workDir;
+  const usual = buildClaudeSandboxSettings("supervised", input.workDir, input.protectedRoots, {
+    readOnlyRoots: input.readOnlyRoots ?? [],
+  });
+  return {
+    tools: ["Read", "Glob", "Grep", "Bash"],
+    sandbox: {
+      enabled: true,
+      failIfUnavailable: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+      filesystem: {
+        denyWrite: [
+          ...new Set([
+            workDir,
+            canonicalWorkDir,
+            ...gitFoldersOf(canonicalWorkDir),
+            ...(usual?.filesystem?.denyWrite ?? []),
+          ]),
+        ],
+      },
+    },
   };
 };
 

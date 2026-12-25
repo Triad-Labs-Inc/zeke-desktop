@@ -4,6 +4,7 @@ import {
   type RunTarget,
   type StudioChat,
   type StudioPermissionMode,
+  type StudioProvider,
   type StudioRun,
   type StudioScope,
   type StudioThreadMessage,
@@ -929,6 +930,9 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       sentToIt: ReadonlyArray<StudioThreadMessage>,
     ): Effect.Effect<void> =>
       releasePaused(scope).pipe(Effect.andThen(deps.talks.changed(scope, sentToIt))),
+    /** Whether a thread in this one's tree may start on `provider` without the person (`mayWake`). */
+    mayStart: (scope: StudioScope, chatId: string, provider: StudioProvider) =>
+      hasPersonSpokenInTree(scope, chatId).pipe(Effect.map((spoke) => mayWake(provider, spoke))),
 
     /** How many messages wait for the person, by thread; threads with none are left out. */
     heldMail: (scope: StudioScope): Readonly<Record<string, number>> =>

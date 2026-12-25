@@ -261,6 +261,30 @@
   blanked pages, and its log emptied: neither step alone is enough. The limits
   on one search keep it from holding up main, and it says when it reached one
   ([studioThreadSearchOps.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchOps.ts)).
+- **A Zeke tool's handler never takes Studio's scope lock:** closing a scope holds it while it waits
+  for such calls to end.
+- **A sub-thread keeps the commit it was started for in its brief**
+  ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)), since its
+  worktree is made at its first run, maybe with the parent gone.
+- **An approved setup command is approved words, not approved scripts**
+  ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)): what it runs
+  comes with the commit, and an agent that must ask could commit its own and start a sub-thread. So
+  unless the run that started it had Full access, Zeke runs it for a sub-thread only in a worktree it
+  made just now, from a default branch fetched right then or the parent's own such start
+  (`chat_clean_starts`). A branch on this computer proves nothing, as an agent may have committed
+  there or moved it, and neither does a worktree that a failed setup left behind.
+  Otherwise the sub-thread's agent is told the command and runs it within its own access. `git worktree add` runs hooks too, also committed ones
+  (`core.hooksPath`), so they are off for a sub-thread below Full access.
+- **An agent that can't be kept to reading may not review**
+  ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow
+  rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
+  agent or version is listed only once its real CLI held against them. A sub-thread on another harness
+  than its parent's runs without that setup too (`withoutOwnSetup`), or its parent could do through it
+  what it must ask for itself. Both go without the person's own setup as well: a plugin or MCP server
+  acts by merely starting, before anything is asked. Only sign-ins, models and providers stay, so an
+  agent whose CLI has no switch for the rest is shown a config folder made for the run
+  ([opencodeOwnSetup.ts](../../apps/desktop/src/runner/adapters/opencodeOwnSetup.ts)). A new minor
+  version can load things in a new way that no old switch stops, as OpenCode's did.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode

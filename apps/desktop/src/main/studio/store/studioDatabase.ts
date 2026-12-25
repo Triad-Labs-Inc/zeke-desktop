@@ -461,6 +461,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       placeInTx: threadTree.placeInTx,
       keepTreeCountInTx: talkRules.keepTreeCountInTx,
       takeOverStopInTx: talkRules.takeOverStopInTx,
+      inheritPrivateFilesInTx: codebase.helpers.inheritPrivateFilesInTx,
     });
     const threadReads = makeThreadReadOps({ db: database, dbPath, runOp });
     const threadSearch = makeThreadSearchOps({ db: database, dbPath, runOp });

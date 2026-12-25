@@ -53,6 +53,7 @@ import {
   hasStudioTools,
   studioDocumentMcpServerName,
 } from "./documentOpsTools.ts";
+import { withCodexConfig } from "./codexReadOnly.ts";
 import { isJsonRpcTransportFailure, type JsonRpcTransport } from "./jsonRpcTransport.ts";
 import { maxEffortWireAliases } from "./modelDiscovery.ts";
 
@@ -1130,8 +1131,20 @@ export const openOrResumeCodexThread = async (params: {
   readonly abortSignal: AbortSignal;
   readonly rpcTimeoutMillis: number;
   readonly resumeConfig?: Readonly<Record<string, unknown>>;
+  /** What this thread's Codex config must say however the thread opens. */
+  readonly threadConfig?: Readonly<Record<string, unknown>>;
+  /**
+   * Codex has the thread loaded with another config, and would ignore a new one when it
+   * resumes. A fork has the same history and tools and takes one, without stopping the
+   * server under other threads. (`thread/unsubscribe` leaves the thread loaded.)
+   */
+  readonly reopen?: boolean;
 }): Promise<{ readonly threadId: string; readonly fellBackToFreshSession: boolean } | null> => {
-  const { transport, input, policy, abortSignal, rpcTimeoutMillis, resumeConfig } = params;
+  const { transport, input, policy, abortSignal, rpcTimeoutMillis, threadConfig } = params;
+  const resumeConfig =
+    threadConfig === undefined
+      ? params.resumeConfig
+      : withCodexConfig(threadConfig, params.resumeConfig ?? {});
   let threadId: string | undefined;
   let fellBackToFreshSession = false;
 
@@ -1139,7 +1152,7 @@ export const openOrResumeCodexThread = async (params: {
     try {
       const racedResume = await raceWithAbort(
         transport.request(
-          "thread/resume",
+          params.reopen === true ? "thread/fork" : "thread/resume",
           buildCodexThreadParams(input, policy, {
             threadId: input.nativeSessionRef,
             ...(resumeConfig !== undefined ? { config: resumeConfig } : {}),
@@ -1151,7 +1164,11 @@ export const openOrResumeCodexThread = async (params: {
       if (racedResume.aborted) {
         return null;
       }
-      threadId = extractThreadId(racedResume.value) ?? input.nativeSessionRef;
+      threadId = extractThreadId(racedResume.value);
+      if (threadId === undefined && params.reopen === true) {
+        throw new Error("codex_thread_id_missing");
+      }
+      threadId ??= input.nativeSessionRef;
     } catch (resumeError) {
       if (
         isJsonRpcTransportFailure(transport, resumeError) ||
@@ -1169,11 +1186,10 @@ export const openOrResumeCodexThread = async (params: {
     const racedStart = await raceWithAbort(
       transport.request(
         "thread/start",
-        buildCodexThreadParams(
-          input,
-          policy,
-          dynamicTools !== undefined ? { dynamicTools } : undefined,
-        ),
+        buildCodexThreadParams(input, policy, {
+          ...(dynamicTools !== undefined ? { dynamicTools } : {}),
+          ...(threadConfig !== undefined ? { config: threadConfig } : {}),
+        }),
         rpcTimeoutMillis,
       ),
       abortSignal,

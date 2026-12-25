@@ -296,6 +296,14 @@ export const makeCodebaseOps = (args: {
     `SELECT * FROM chat_private_files WHERE chat_id = ? ORDER BY codebase_id, path, blob_id`,
   );
 
+  const insertCleanStartStmt = db.prepare(
+    `INSERT OR IGNORE INTO chat_clean_starts (chat_id, codebase_id, start_commit)
+     VALUES (?, ?, ?)`,
+  );
+  const selectCleanStartStmt = db.prepare(
+    "SELECT start_commit FROM chat_clean_starts WHERE chat_id = ? AND codebase_id = ?",
+  );
+
   const getCodebaseSync = (codebaseId: string): StudioProjectCodebase | undefined => {
     const row = selectCodebaseStmt.get(codebaseId);
     return row === undefined ? undefined : decodeProjectCodebaseRow(dbPath, row);
@@ -309,8 +317,21 @@ export const makeCodebaseOps = (args: {
     return codebase;
   };
 
+  const inheritPrivateFilesStmt = db.prepare(
+    `INSERT OR IGNORE INTO chat_private_files
+       (chat_id, codebase_id, path, blob_id, size_bytes, start_commit)
+     SELECT ?, codebase_id, path, blob_id, size_bytes, start_commit
+       FROM chat_private_files WHERE chat_id = ? AND codebase_id = ?`,
+  );
+
   return {
-    helpers: { getCodebase: getCodebaseSync },
+    helpers: {
+      getCodebase: getCodebaseSync,
+      /** Notes for one thread what was copied into another's worktree, whose commits it starts from. */
+      inheritPrivateFilesInTx: (toChatId: string, fromChatId: string, codebaseId: string): void => {
+        inheritPrivateFilesStmt.run(toChatId, fromChatId, codebaseId);
+      },
+    },
 
     ops: {
       attachCodebase: (input: AttachCodebaseInput): StudioProjectCodebase =>
@@ -622,6 +643,35 @@ export const makeCodebaseOps = (args: {
             startCommit: String(row.start_commit),
           })),
         ),
+
+      /** Notes the default branch's commit a thread's worktree was just made from. */
+      recordCleanStart: (input: {
+        readonly chatId: string;
+        readonly codebaseId: string;
+        readonly commit: string;
+      }): void =>
+        runOp("record_clean_start", () => {
+          assertNonEmptyId("chat", "chatId", input.chatId);
+          assertNonEmptyId("chat", "codebaseId", input.codebaseId);
+          if (!isObjectId(input.commit)) {
+            throw new StudioInvalidInputError({
+              entity: "chat",
+              field: "startCommit",
+              reason: "expected_object_id",
+            });
+          }
+          insertCleanStartStmt.run(input.chatId, input.codebaseId, input.commit);
+        }),
+
+      /** `undefined` where that thread's worktree started from anything else, or Zeke can't tell. */
+      getCleanStart: (input: {
+        readonly chatId: string;
+        readonly codebaseId: string;
+      }): string | undefined =>
+        runOp("get_clean_start", () => {
+          const row = selectCleanStartStmt.get(input.chatId, input.codebaseId);
+          return row === undefined ? undefined : String(row.start_commit);
+        }),
 
       /**
        * Points a thread at one of its project's codebases, or at none. Once a

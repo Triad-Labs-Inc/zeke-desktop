@@ -9,6 +9,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { antigravityInstallCommand } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
   isRecord,
   raceWithAbort,
@@ -433,10 +434,18 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         input.emitter.emitTerminal({ status: "cancelled" });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
-
       const startDisposeEpoch = disposeEpoch;
       const baseEnv = options.discoveryDeps?.baseEnv ?? process.env;
       const initialConfigDir = resolveConfigDir(options.configDir, baseEnv.ANTIGRAVITY_HOME);
+      if (
+        refuseUnheldRun(input, {
+          provider: "antigravity",
+          version: null,
+          configDir: initialConfigDir,
+        })
+      ) {
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
       const initialCanonicalConfigDir = canonicalizeConfigDir(initialConfigDir);
       const startGeneration = credentialLock.generationOf({
         provider: "antigravity",

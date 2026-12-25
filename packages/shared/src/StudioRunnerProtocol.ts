@@ -167,6 +167,10 @@ export const StartRunCommand = Schema.TaggedStruct("StartRun", {
   extraWritableRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
   /** Folders the run may read but never write, such as a project's other codebases. */
   readOnlyRoots: Schema.optionalKey(Schema.Array(Schema.String.check(Schema.isMinLength(1)))),
+  /** The run may change nothing at all: the runner denies whatever would need an approval. */
+  readOnly: Schema.optionalKey(Schema.Boolean),
+  /** The harness loads nothing set up for it that it would use without asking. */
+  withoutOwnSetup: Schema.optionalKey(Schema.Boolean),
   inputsDir: Schema.NullOr(Schema.String),
   attachments: Schema.Array(StudioAttachmentRef),
   target: RunTarget,

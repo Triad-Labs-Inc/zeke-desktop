@@ -13,6 +13,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnheldRun } from "../readOnlyRun.ts";
 import {
   buildProviderChildEnv,
   clampStudioTitle,
@@ -35,7 +36,7 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { hasStudioTools } from "./documentOpsTools.ts";
+import { hasStudioTools, listStudioTools } from "./documentOpsTools.ts";
 import { createProbeTracker, type ProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import {
@@ -83,6 +84,30 @@ import {
  * - Sends best-effort `clear_queue` + `abort` over RPC on cancellation before
  *   OS process-group teardown through `ProcessHost`.
  */
+
+/**
+ * A Pi run without its own setup (`AdapterRunInput.withoutOwnSetup`), beside Zeke's gate.
+ * Checked against Pi 1.0.4 and 1.11.0 (`readOnlyAgents.ts`); an older one doesn't know
+ * `--no-mcp`. An extension runs as it loads, and one can put a tool of its own in the place
+ * of `read`, which the gate lets through by that name. Pi starts the servers in `mcp.json` by
+ * itself, and installs the packages in its settings that are missing unless it is `--offline`.
+ * Its providers, models and sign-ins are in other files, which stay.
+ */
+const piArgsWithoutOwnSetup: ReadonlyArray<string> = [
+  "--no-approve",
+  "--no-extensions",
+  "--no-mcp",
+  "--no-skills",
+  "--no-prompt-templates",
+  "--offline",
+];
+
+/** What keeps a Pi run that may only read to it. */
+const readOnlyPiArgs = (input: AdapterRunInput): ReadonlyArray<string> => [
+  ...piArgsWithoutOwnSetup,
+  "--tools",
+  ["read", "grep", "find", "ls", ...listStudioTools(input).map(({ name }) => name)].join(","),
+];
 
 export const piDescriptor: HarnessAdapterDescriptor = {
   provider: "pi",
@@ -488,6 +513,9 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
+      if (refuseUnheldRun(input, capability)) {
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
       if (
         canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
         credentialLock.generationOf({ provider: "pi", configDir: capability.configDir }) !==
@@ -685,6 +713,11 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
               ...(sessionFile !== null ? ["--session", sessionFile] : []),
               "--extension",
               materializedExt!.extensionPath,
+              ...(input.readOnly === true
+                ? readOnlyPiArgs(input)
+                : input.withoutOwnSetup === true
+                  ? piArgsWithoutOwnSetup
+                  : []),
             ];
             const spawnPromise = spawnPi({
               runId: input.runId,

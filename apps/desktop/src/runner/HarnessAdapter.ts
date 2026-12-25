@@ -243,6 +243,18 @@ export interface AdapterRunInput {
    * (including `full_access`): a project's other attached codebases.
    */
   readonly readOnlyRoots?: ReadonlyArray<string>;
+  /**
+   * The run may change nothing. The runner denies every approval it asks for, so an
+   * adapter only has to see that its harness asks before anything that isn't a read.
+   */
+  readonly readOnly?: boolean;
+  /**
+   * An agent on another harness started this thread, and may only do unasked what that one
+   * may. So nothing loads that the folder OR the person set up for this harness and that acts
+   * unasked, be it only by starting: rules, hooks, plugins, extensions, tools, MCP servers,
+   * programs to notify. Sign-ins, models and providers stay. The same goes for `readOnly`.
+   */
+  readonly withoutOwnSetup?: boolean;
   readonly inputsDir: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly target: RunTarget;
