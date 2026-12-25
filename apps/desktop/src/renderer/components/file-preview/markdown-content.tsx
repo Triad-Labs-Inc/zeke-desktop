@@ -1,8 +1,10 @@
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { isWordCharacter } from "@zeke/shared/messageMarkdown";
+import { readStudioLink } from "@zeke/shared/studioLinks";
 import { Fragment, memo, type ReactNode, useMemo } from "react";
 import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { cn } from "../../lib/utils.ts";
+import { StudioReferenceLink } from "../studio/studio-reference.tsx";
 
 /**
  * Safe, plain-React Markdown renderer shared by Studio chat messages
@@ -265,6 +267,30 @@ const renderWebLink = (
       {children}
     </span>
   );
+
+/**
+ * A link to a Studio thread or project, in a conversation. It shows today's title,
+ * not the text's own words, and only opens what the window lists; anywhere else,
+ * and for one that is gone, those words stay plain (`studio-reference.tsx`).
+ */
+const renderStudioLink = (
+  key: number,
+  link: string,
+  look: "state" | "mention",
+  words: ReactNode,
+  options: InlineMarkdownOptions | undefined,
+): ReactNode => {
+  const target = options?.onOpenLink === undefined ? undefined : readStudioLink(link);
+  return target === undefined ? undefined : (
+    <StudioReferenceLink key={key} target={target} look={look}>
+      {words}
+    </StudioReferenceLink>
+  );
+};
+
+/** Starts a bare Studio link; `readStudioLink` says whether it is one. */
+const bareStudioLink =
+  /zeke-desktop(?:-dev)?:\/\/studio\/(?:threads|projects)\/[0-9a-f-]{36}(?![0-9a-z/?#-])/iy;
 
 const isWordCharAt = (text: string, index: number): boolean => {
   if (index < 0 || index >= text.length) {
@@ -604,6 +630,22 @@ const renderInlineTokens = (
                 continue;
               }
 
+              const studioLink = renderStudioLink(
+                key + 1,
+                rawTarget,
+                label.startsWith("@") ? "mention" : "state",
+                renderInlineTokens(label, options, depth + 1, false),
+                options,
+              );
+              if (studioLink !== undefined) {
+                flushPlain(i);
+                key += 1;
+                nodes.push(studioLink);
+                i = nextCloseParen + 1;
+                plainStart = i;
+                continue;
+              }
+
               // Refused or unknown URI schemes (e.g. javascript:, data:) stay selectable plain text.
             }
           }
@@ -636,6 +678,22 @@ const renderInlineTokens = (
       }
       i = end;
       continue;
+    }
+
+    // Bare links to a Studio thread or project.
+    if (allowLinks && (ch === "z" || ch === "Z") && !isWordCharAt(text, i - 1)) {
+      bareStudioLink.lastIndex = i;
+      const link = bareStudioLink.exec(text)?.[0];
+      const studioLink =
+        link === undefined ? undefined : renderStudioLink(key + 1, link, "state", link, options);
+      if (link !== undefined && studioLink !== undefined) {
+        flushPlain(i);
+        key += 1;
+        nodes.push(studioLink);
+        i += link.length;
+        plainStart = i;
+        continue;
+      }
     }
 
     i += 1;

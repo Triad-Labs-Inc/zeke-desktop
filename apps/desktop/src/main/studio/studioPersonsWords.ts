@@ -1,5 +1,6 @@
 import type { StudioScope, StudioThreadMessage } from "@zeke/shared";
 import { generatedUiAnswerWords } from "@zeke/shared/generatedUiAnswers";
+import { studioMentionsIn, withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import { readStudioAnswer, type StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { type StudioSentPayload, studioTalkLimits } from "@zeke/shared/studioThreadTalks";
@@ -40,18 +41,22 @@ const ownWords = (text: string): string =>
     .filter((line) => !/^\s*>/u.test(line))
     .join("\n");
 
-/** Where plain `words` hold the plain quote, whole words of it; -1 where they don't. */
-const placeOf = (words: string, quote: string): number =>
-  // Without spaces between words there is no telling where one ends.
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.test(
-    quote,
-  )
-    ? words.indexOf(quote)
-    : ` ${words} `.indexOf(` ${quote} `);
+const unspaced =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
-/** Whether the person's own part of `text` holds the quote. */
-const holds = (text: string, quote: string): boolean =>
-  placeOf(plainWords(ownWords(text)), quote) !== -1;
+/** Every place where plain `words` hold the plain quote, whole words of it. */
+const placesOf = (words: string, quote: string): ReadonlyArray<number> => {
+  const places: Array<number> = [];
+  // Without spaces between words there is no telling where one ends.
+  const isUnspaced = unspaced.test(quote);
+  for (let at = words.indexOf(quote); at !== -1; at = words.indexOf(quote, at + 1)) {
+    const end = at + quote.length;
+    const isWhole =
+      (at === 0 || words[at - 1] === " ") && (end === words.length || words[end] === " ");
+    if (isUnspaced || isWhole) places.push(at);
+  }
+  return places;
+};
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -67,30 +72,111 @@ const signsAfter = new RegExp(
   "u",
 );
 
-/**
- * The part of the person's own text that `quote` is, which `holds` found there: as they wrote
- * it, with the signs at its first and last word.
- */
-const pieceOf = (text: string, quote: string): string | undefined => {
-  const own = ownWords(text);
+interface Range {
+  readonly start: number;
+  readonly end: number;
+}
+
+/** The plain words of `text`, and for each of their characters where in it that came from. */
+const wordsWithPlaces = (
+  text: string,
+): { readonly words: string; readonly places: ReadonlyArray<Range> } => {
   let words = "";
-  /** For each character of `words`, where what it came from starts and ends in `own`. */
-  const places: Array<readonly [start: number, end: number]> = [];
-  for (const { segment, index } of graphemes.segment(own)) {
+  const places: Array<Range> = [];
+  for (const { segment, index } of graphemes.segment(text)) {
     const plain = plainWords(segment);
     // An apostrophe is no gap between two words.
     const isGap = plain === "" && !/^['’‘ʼ`]+$/u.test(segment);
     const added = isGap ? (words === "" || words.endsWith(" ") ? "" : " ") : plain;
-    for (let at = 0; at < added.length; at += 1) places.push([index, index + segment.length]);
+    for (let at = 0; at < added.length; at += 1) {
+      places.push({ start: index, end: index + segment.length });
+    }
     words += added;
   }
-  const at = placeOf(words, quote);
-  const first = places[at];
-  const last = places[at + quote.length - 1];
-  if (first === undefined || last === undefined) return undefined;
-  const before = signsBefore.exec(own.slice(Math.max(0, first[0] - 20), first[0]))?.[1] ?? "";
-  const after = signsAfter.exec(own.slice(last[1], last[1] + 20))?.[0] ?? "";
-  return before + own.slice(first[0], last[1]) + after;
+  return { words, places };
+};
+
+/** Where the names of threads and projects are in `own` once each link is only its words. */
+const namesIn = (own: string): ReadonlyArray<Range> => {
+  let shorter = 0;
+  return studioMentionsIn(own).map(({ name, start, end }) => {
+    const label = `@${name}`;
+    const at = start - shorter;
+    shorter += end - start - label.length;
+    return { start: at, end: at + label.length };
+  });
+};
+
+/** A name's part of the plain words, or `undefined` when it has no letters. */
+const wordsOfName = (
+  words: string,
+  places: ReadonlyArray<Range>,
+  name: Range,
+): Range | undefined => {
+  let start = places.findIndex((place) => place.end > name.start);
+  let end = places.findLastIndex((place) => place.start < name.end) + 1;
+  if (start === -1) return undefined;
+  while (words[start] === " ") start += 1;
+  while (words[end - 1] === " ") end -= 1;
+  return start < end ? { start, end } : undefined;
+};
+
+/** A named thread counts as this many words, however long its title is. */
+const wordsPerName = 2;
+
+/**
+ * How many of the person's own words the quote at `quote` has. A thread they named
+ * with `@` is theirs to quote by its title, but the title is not their wording, an
+ * agent may have written it: naming one is no more than two words, and nothing at
+ * all without a word of theirs beside it.
+ */
+const countOwnWords = (words: string, names: ReadonlyArray<Range>, quote: Range): number => {
+  let typed = "";
+  let named = 0;
+  let next = quote.start;
+  for (const name of names) {
+    if (name.end <= quote.start || name.start >= quote.end) continue;
+    typed += ` ${words.slice(next, Math.max(next, name.start))}`;
+    next = Math.min(quote.end, name.end);
+    if (name.start >= quote.start && name.end <= quote.end) named += 1;
+  }
+  const count = countWords(`${typed} ${words.slice(next, quote.end)}`);
+  return count === 0 ? 0 : count + named * wordsPerName;
+};
+
+/** The part of the person's own text that a quote is, and how much it proves. */
+interface Quoted {
+  /** As they wrote it, each link by its words. */
+  readonly piece: string;
+  readonly ownWords: number;
+}
+
+/**
+ * Where the person's own part of `text` holds the quote with the most words of
+ * theirs, with the signs at its first and last word.
+ */
+const quotedIn = (text: string, quote: string): Quoted | undefined => {
+  const own = ownWords(text);
+  const readable = withPlainStudioMentions(own);
+  // Most messages don't hold it, and this is much quicker than the places.
+  if (placesOf(plainWords(readable), quote).length === 0) return undefined;
+  const { words, places } = wordsWithPlaces(readable);
+  const names = namesIn(own).flatMap((name) => wordsOfName(words, places, name) ?? []);
+  let best: Quoted | undefined;
+  for (const at of placesOf(words, quote)) {
+    const first = places[at];
+    const last = places[at + quote.length - 1];
+    if (first === undefined || last === undefined) continue;
+    const count = countOwnWords(words, names, { start: at, end: at + quote.length });
+    if (best !== undefined && best.ownWords >= count) continue;
+    const before = signsBefore.exec(readable.slice(Math.max(0, first.start - 20), first.start));
+    const after = signsAfter.exec(readable.slice(last.end, last.end + 20));
+    best = {
+      piece: `${before?.[1] ?? ""}${readable.slice(first.start, last.end)}${after?.[0] ?? ""}`,
+      ownWords: count,
+    };
+  }
+  return best;
 };
 
 /** What the person answered, without the question's own words, which an agent wrote. */
@@ -122,7 +208,7 @@ const quoted = (
   { question }: StudioThreadQuestion,
   answer: Pick<StudioThreadMessage, "body" | "createdAt">,
 ): Said => ({
-  askedFor: excerpt(answer.body),
+  askedFor: excerpt(withPlainStudioMentions(answer.body)),
   saidAt: answer.createdAt,
   question: excerpt(question.body),
 });
@@ -142,25 +228,32 @@ export const findPersonsWords = (
   { quote, questionId }: { readonly quote: string; readonly questionId?: string | undefined },
 ): Effect.Effect<StudioSentPayload | undefined, StudioStoreError> =>
   Effect.gen(function* () {
-    const words = plainWords(quote);
+    const words = plainWords(withPlainStudioMentions(quote));
     if (words === "") return undefined;
     const above = yield* store.listChatAncestors(scope, chatId);
     const threads = [chatId, ...above.map((chat) => chat.chatId)];
-    const isLongEnough = countWords(words) >= studioTalkLimits.quotedWords;
-    if (questionId === undefined && !isLongEnough) return undefined;
+    const least = questionId === undefined ? studioTalkLimits.quotedWords : 1;
+    if (countWords(words) < least) return undefined;
+    const theirsIn = (text: string): string | undefined => {
+      const found = quotedIn(text, words);
+      return found === undefined || found.ownWords < least ? undefined : found.piece;
+    };
     const said: Array<Said> = [];
     for (const thread of threads) {
       for (const asked of yield* store.listThreadQuestions(scope, thread)) {
         const isNamed = asked.question.id === questionId;
         if (questionId !== undefined && !isNamed) continue;
-        if (asked.answer !== null && answersIn(asked).some((each) => holds(each, words))) {
+        if (
+          asked.answer !== null &&
+          answersIn(asked).some((each) => theirsIn(each) !== undefined)
+        ) {
           said.push(quoted(asked, asked.answer));
         }
       }
       if (questionId !== undefined) continue;
       // The newest first, so the first that holds the quote is the last time they said it.
       for (const { text, at } of yield* store.listTypedMessages(scope, thread)) {
-        const piece = holds(text, words) ? pieceOf(text, words) : undefined;
+        const piece = theirsIn(text);
         if (piece === undefined) continue;
         said.push({ askedFor: excerpt(piece), saidAt: at });
         break;

@@ -71,6 +71,40 @@ const startedThreadIn = (tool: ZekeToolName, data: unknown): StartedThread | und
   return chatId === undefined ? undefined : { chatId, title: textAt(data, "title") ?? "" };
 };
 
+export type OtherThreads = NonNullable<StudioActivityItem["otherThreads"]>;
+
+const threadIn = (value: unknown): OtherThreads["threads"] => {
+  const chatId = textAt(value, "id");
+  return chatId === undefined ? [] : [{ chatId, title: textAt(value, "title") ?? "" }];
+};
+
+/**
+ * The other threads a call by the agent of `ownChatId` was about, for a line the person
+ * always sees. What it sent or started is told by a card of its own.
+ */
+const otherThreadsIn = (
+  tool: ZekeToolName,
+  data: unknown,
+  ownChatId: string,
+): OtherThreads | undefined => {
+  if (!isRecord(data)) return undefined;
+  if (tool === "zeke_read_thread") {
+    const [read] = threadIn(data.thread);
+    return read === undefined || read.chatId === ownChatId
+      ? undefined
+      : { how: "read", threads: [read] };
+  }
+  if (tool === "zeke_answer_question") {
+    return { how: "answered", threads: threadIn(data.askedBy) };
+  }
+  if (tool !== "zeke_list_threads" && tool !== "zeke_search_threads") return undefined;
+  const threads = (Array.isArray(data.threads) ? data.threads : [])
+    .flatMap(threadIn)
+    .filter(({ chatId }) => chatId !== ownChatId);
+  const inside = textAt(data, "parent", "title") ?? textAt(data, "project", "name");
+  return { how: "looked", threads, ...(inside === undefined ? {} : { inside }) };
+};
+
 /** What a failed step says, where the tool's own words would claim it was done. */
 const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_ask_user: "Tried to ask you a question",
@@ -119,16 +153,23 @@ export interface ZekeToolActivities {
   readonly answered: (tool: string, args: unknown, response: ZekeToolResponse) => void;
   /** The step as the person should read it; any that isn't a Zeke tool's comes back as it is. */
   readonly describe: (item: StudioActivityItem, call?: AdapterToolCall) => StudioActivityItem;
+  /**
+   * Steps for calls about other threads that the harness never reported, such as a
+   * sub-agent's, so the person always sees them. For the end of the run.
+   */
+  readonly unreported: () => ReadonlyArray<StudioActivityItem>;
 }
 
 /** What a step is told by Zeke's answer to its call. */
 interface ToolAnswer {
   readonly title: string;
   readonly startedThread: StartedThread | undefined;
+  readonly otherThreads: OtherThreads | undefined;
+  readonly at: string;
 }
 
-/** One for each run. */
-export const makeZekeToolActivities = (): ZekeToolActivities => {
+/** One for each run, by the thread it is in. */
+export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities => {
   const steps = new Map<
     string,
     {
@@ -160,6 +201,8 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
         args: canonicalJsonStringify(args),
         title: titles[tool](args, response.data),
         startedThread: startedThreadIn(tool, response.data),
+        otherThreads: otherThreadsIn(tool, response.data, ownChatId),
+        at: new Date().toISOString(),
       });
       if (answers.length > maxAnswersKept) answers.shift();
     },
@@ -189,7 +232,28 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
         ...(step.answer?.startedThread === undefined
           ? {}
           : { startedThread: step.answer.startedThread }),
+        ...(step.answer?.otherThreads === undefined
+          ? {}
+          : { otherThreads: step.answer.otherThreads }),
       };
     },
+
+    unreported: () =>
+      answers.splice(0).flatMap(({ title, otherThreads, at }, index) =>
+        otherThreads === undefined
+          ? []
+          : [
+              {
+                id: `zeke-threads-${index}`,
+                kind: "tool" as const,
+                title: clampStudioTitle(title, "Used Zeke"),
+                detail: null,
+                status: "completed" as const,
+                startedAt: at,
+                finishedAt: at,
+                otherThreads,
+              },
+            ],
+      ),
   };
 };

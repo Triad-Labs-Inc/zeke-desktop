@@ -9,7 +9,7 @@ const titlesOf = (
   response: ZekeToolResponse,
   nameOf: (tool: string) => string = (name) => name,
 ): ReadonlyArray<string> => {
-  const activities = makeZekeToolActivities();
+  const activities = makeZekeToolActivities("own");
   const step = (status: StudioActivityItem["status"]): string => {
     const item: StudioActivityItem = {
       id: "call",

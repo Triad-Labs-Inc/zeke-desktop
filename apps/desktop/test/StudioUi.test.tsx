@@ -323,7 +323,7 @@ describe("Studio private chat UI", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const stop = screen.getByRole("button", { name: "Stop task" });
-      fireEvent.change(screen.getByRole("textbox", { name: "Message Studio" }), {
+      fireEvent.input(screen.getByRole("textbox", { name: "Message Studio" }), {
         target: { value: "And then this" },
       });
       reportRuns(1, makeRun("run-1", "chat-1", "completed"));

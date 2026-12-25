@@ -69,9 +69,10 @@ export const noMentionNames = (readerId: string): MentionNames => ({
  * How a mention is drawn (`mention-chip.tsx`): `other`, a
  * tinted clay chip, for someone else; `you`, a solid clay chip, for the
  * person looking and for `@channel` and `@here` that reached them;
- * `slack`, a neutral chip with the Slack mark, for someone only in Slack.
+ * `slack`, a neutral chip with the Slack mark, for someone only in Slack;
+ * `thread`, in the colour of a link, for a Studio thread or project.
  */
-export type MentionChip = "other" | "you" | "slack";
+export type MentionChip = "other" | "you" | "slack" | "thread";
 
 /** What one token shows: its words, and its chip, or `null` for plain words. */
 export interface MentionLook {

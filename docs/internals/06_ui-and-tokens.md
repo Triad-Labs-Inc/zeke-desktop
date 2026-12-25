@@ -124,6 +124,14 @@ json-render and our own components. What is easy to undo by accident:
 
 - **A box the person decides something in goes away, and the next one slides under the pointer:**
   give each `usePressInPlace` (`lib/pressInPlace.ts`), or a double-click decides for two.
+- **A link to a thread is drawn only for one in this account and workspace**, which the window lists or
+  main finds by its ID ([studioReferences.ts](../../apps/desktop/src/renderer/lib/studioReferences.ts)): it shows today's
+  title in place of the agent's words, and anything else stays plain text, so no text can name or
+  open something it makes up. What an agent read, looked through or answered in other threads shows
+  outside the folded steps (`otherThreads` on a step), because the person may not expect it.
+- **A text box that shares the composer's hooks must use `onValueChange`, not `onChange`:** they
+  draw again between the input event's own listeners, and React then puts the old text back before
+  `onChange` runs. jsdom doesn't show this; a browser loses every letter.
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import type { DatabaseSync } from "node:sqlite";
 import { quoteFtsQuery } from "./studioFtsQuery.ts";
 import { clampSqlLimit, readNullableTextColumn, readTextColumn } from "./studioRows.ts";
@@ -185,7 +186,7 @@ export const makeThreadSearchOps = (args: {
     return {
       chatId,
       messageId,
-      text: typeof text === "string" ? text : null,
+      text: typeof text === "string" ? withPlainStudioMentions(text) : null,
       isCut: row?.is_cut === 1,
     };
   };
@@ -228,7 +229,7 @@ export const makeThreadSearchOps = (args: {
         reached = Number(row.seq);
         rows += 1;
         if (row.searchable === 1) {
-          const text = readTextColumn(dbPath, row.body);
+          const text = withPlainStudioMentions(readTextColumn(dbPath, row.body));
           texts.push({
             chatId,
             messageId: readTextColumn(dbPath, row.message_id),
@@ -264,7 +265,10 @@ export const makeThreadSearchOps = (args: {
       position: message === undefined ? null : Number(message.seq),
       role: message === undefined ? null : message.role === "user" ? "user" : "assistant",
       fromThread: message?.origin === "delegation",
-      snippet: message === undefined ? "" : snippetOf(readTextColumn(dbPath, message.body), words),
+      snippet:
+        message === undefined
+          ? ""
+          : snippetOf(withPlainStudioMentions(readTextColumn(dbPath, message.body)), words),
     };
   };
 
@@ -288,7 +292,7 @@ export const makeThreadSearchOps = (args: {
       if (isSpent()) break;
       let hasCutHere = false;
       for (const row of listNewestTextsStmt.iterate(chatId)) {
-        const text = readTextColumn(dbPath, row.body);
+        const text = withPlainStudioMentions(readTextColumn(dbPath, row.body));
         messages += 1;
         characters += text.length;
         if (holdsAll(text)) {

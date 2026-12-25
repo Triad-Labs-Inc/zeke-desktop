@@ -1,5 +1,7 @@
 import type { StudioActivityItem, StudioChat, StudioProjectCodebase } from "@zeke/shared";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
+import { useStore } from "zustand";
+import { createStore } from "zustand/vanilla";
 import type { StudioChatSummary } from "../../studioIpc.ts";
 import { findStudioChat } from "./studioLookups.ts";
 import { studioThreadTitle } from "./studioProjects.ts";
@@ -95,9 +97,9 @@ export const studioThreadPlaceWords = (
   return words[chat.executionMode];
 };
 
-/** What became of a started thread that is not in the list. */
+/** What became of a thread that is not in the list. */
 export type StudioMissingThread =
-  | { readonly kind: "settled"; readonly title: string }
+  | { readonly kind: "settled"; readonly title: string; readonly projectId: string | null }
   | { readonly kind: "deleted" }
   /** Main has not said yet. */
   | { readonly kind: "unknown" };
@@ -105,8 +107,14 @@ export type StudioMissingThread =
 const unknown: StudioMissingThread = { kind: "unknown" };
 const deleted: StudioMissingThread = { kind: "deleted" };
 
-/** What Main last said, so that a card which comes back says it at once. */
-const lastFound = new Map<string, StudioMissingThread>();
+/**
+ * What Main last said, so that a card which comes back says it at once. By account and
+ * workspace too: a link can hold the ID of a thread in another one.
+ */
+const lastFound = createStore<ReadonlyMap<string, StudioMissingThread>>(() => new Map());
+
+const placeOf = ({ scope }: StudioStoreSlice, chatId: string | null): string =>
+  chatId === null || scope === null ? "" : `${scope.accountId}/${scope.workspaceId}/${chatId}`;
 
 /** `null` before the window has its list, when any thread may still turn up in it. */
 const settledKeyOf = (s: StudioStoreSlice): string | null =>
@@ -117,13 +125,15 @@ const retryDelays: ReadonlyArray<number> = [1_000, 5_000, 30_000];
 /**
  * Asks Main about this one thread, and again when the number of settled ones
  * changes. The window's own list of those holds only the newest, so a thread
- * that is not in it may still be there.
+ * that is not in it may still be there. `null` asks for none.
  */
-export const useMissingStudioThread = (chatId: string): StudioMissingThread => {
+export const useMissingStudioThread = (chatId: string | null): StudioMissingThread => {
   const key = useStudioStore(settledKeyOf);
-  const [found, setFound] = useState(() => lastFound.get(chatId) ?? unknown);
+  const place = useStudioStore((s) => placeOf(s, chatId));
+  const found = useStore(lastFound, (all) => all.get(place) ?? unknown);
   useEffect(() => {
-    if (key === null || lastFound.get(chatId) === deleted) return undefined;
+    if (chatId === null || key === null) return undefined;
+    if (lastFound.getState().get(place) === deleted) return undefined;
     let isAsking = true;
     const ask = async () => {
       // Without an answer nothing is known. One that is not settled is on its way into the list.
@@ -136,9 +146,12 @@ export const useMissingStudioThread = (chatId: string): StudioMissingThread => {
         const now: StudioMissingThread =
           answer.data === null
             ? deleted
-            : { kind: "settled", title: studioThreadTitle(answer.data) };
-        lastFound.set(chatId, now);
-        setFound(now);
+            : {
+                kind: "settled",
+                title: studioThreadTitle(answer.data),
+                projectId: answer.data.projectId,
+              };
+        lastFound.setState((all) => new Map(all).set(place, now), true);
         return;
       }
     };
@@ -146,11 +159,11 @@ export const useMissingStudioThread = (chatId: string): StudioMissingThread => {
     return () => {
       isAsking = false;
     };
-  }, [chatId, key]);
+  }, [chatId, place, key]);
   return found;
 };
 
 export const resetStudioStartedThreadsForTests = (): void => {
-  lastFound.clear();
+  lastFound.setState(new Map(), true);
   latest = null;
 };

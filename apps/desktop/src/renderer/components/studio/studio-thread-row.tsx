@@ -33,6 +33,7 @@ import {
   DropdownMenuSubTrigger,
 } from "../ui/dropdown-menu.tsx";
 import { StudioThreadDiffCounts } from "./studio-changes-chrome.tsx";
+import { StudioCopyIdItem } from "./studio-copy-id.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
@@ -161,6 +162,7 @@ function StudioThreadMenuItems({
   return (
     <>
       <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
+      <StudioCopyIdItem id={chat.chatId} />
       <DropdownMenuItem
         disabled={busyAction}
         onSelect={() => {

@@ -203,6 +203,8 @@ const startAdapterRun = (args: {
     resolveSettled = resolve;
   });
 
+  const zekeToolActivities = makeZekeToolActivities(command.chatId);
+
   const emitTerminalInternal = (
     info: Parameters<AdapterRunEmitter["emitTerminal"]>[0],
     allowReserved = false,
@@ -225,6 +227,9 @@ const startAdapterRun = (args: {
     // `interrupted (app_shutdown)` rather than racing a synthetic `cancelled`.
     if (runEntry.abortedByShutdown && info.status !== "completed") {
       return;
+    }
+    for (const item of zekeToolActivities.unreported()) {
+      queue.emit({ _tag: "ActivityEvent", runId: command.runId, item });
     }
     queue.emit({
       _tag: "RunTerminal",
@@ -349,7 +354,6 @@ const startAdapterRun = (args: {
       refusal: (error, message) => ({ ok: false, error, message }),
     });
 
-  const zekeToolActivities = makeZekeToolActivities();
   const zekeTools: AdapterZekeToolsBridge = {
     definitions: zekeToolDefinitions,
     execute: (tool, toolArgs) =>

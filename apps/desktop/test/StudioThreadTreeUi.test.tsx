@@ -391,6 +391,7 @@ describe("a thread's actions", () => {
     const { user } = await mount(launchPlan);
     expect(await menuOf(user, "Launch plan")).toEqual([
       "Rename",
+      "Copy ID",
       "SettleThe 5 threads inside it stay in the list.",
       "Move to project",
       "Delete",
@@ -401,6 +402,7 @@ describe("a thread's actions", () => {
     const { zeke, user } = await mount(launchPlan);
     expect(await menuOf(user, "Audience")).toEqual([
       "Rename",
+      "Copy ID",
       "Settle",
       `Move to project${studioThreadInsideStaysMessage}`,
       "Delete",

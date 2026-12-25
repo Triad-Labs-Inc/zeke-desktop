@@ -16,6 +16,7 @@ import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { ArrowDownIcon, Loader2Icon } from "lucide-react";
 import {
+  Fragment,
   memo,
   type ReactNode,
   useCallback,
@@ -64,6 +65,7 @@ import {
   studioRunStartMs,
 } from "./studio-activity-and-plan.tsx";
 import { isSpentStudioWake, StudioStoppedMail, StudioThreadMail } from "./studio-thread-mail.tsx";
+import { StudioReadThreadsLines } from "./studio-read-threads.tsx";
 import { StudioSentMail } from "./studio-sent-mail.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
@@ -73,6 +75,7 @@ import { StudioQuestionCards } from "./studio-question-card.tsx";
 import { StudioQuestionWatch } from "./studio-question-notices.tsx";
 import { StudioStartedThreads } from "./studio-started-threads.tsx";
 import { StudioTaskBrief } from "./studio-task-brief.tsx";
+import { StudioThreadHeaderMenu } from "./studio-copy-id.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
@@ -292,23 +295,27 @@ function StudioTurn({
         if (working && last) {
           const { startMs } = studioBurstSpan({ run, items: segment.burst.items, first, last });
           return (
-            <StudioActiveBurstCard
-              key={segment.key}
-              run={run}
-              items={segment.burst.items}
-              sinceMs={startMs ?? studioRunStartMs(run)}
-              isOnBoard={isOnBoard}
-            />
+            <Fragment key={segment.key}>
+              <StudioActiveBurstCard
+                run={run}
+                items={segment.burst.items}
+                sinceMs={startMs ?? studioRunStartMs(run)}
+                isOnBoard={isOnBoard}
+              />
+              <StudioReadThreadsLines items={segment.burst.items} />
+            </Fragment>
           );
         }
         return (
-          <StudioBurstReceiptForRun
-            key={segment.key}
-            run={run}
-            items={segment.burst.items}
-            first={first}
-            last={last}
-          />
+          <Fragment key={segment.key}>
+            <StudioBurstReceiptForRun
+              run={run}
+              items={segment.burst.items}
+              first={first}
+              last={last}
+            />
+            <StudioReadThreadsLines items={segment.burst.items} />
+          </Fragment>
         );
       })}
       {/* No step told of them: the threads themselves still name this turn. */}
@@ -1255,6 +1262,7 @@ export function StudioPage({
             <StudioThreadsButton />
             <StudioThreadFilesButton />
             <StudioThreadCheckoutActions />
+            <StudioThreadHeaderMenu />
           </div>
         }
       />

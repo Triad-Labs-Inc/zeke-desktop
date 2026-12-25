@@ -10,7 +10,7 @@ import type {
 } from "@zeke/shared";
 import { studioDocumentToolNames, zekeSearchPageSize, zekeThreadPageSize } from "@zeke/shared";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
-import { readStudioReference } from "@zeke/shared/studioLinks";
+import { readStudioReference, studioLinkOf } from "@zeke/shared/studioLinks";
 import type { StudioChatPullRequest } from "@zeke/shared/studioPrLoop";
 import { Effect } from "effect";
 import { answeredQuestionLength } from "./store/studioThreadReadOps.ts";
@@ -181,23 +181,30 @@ const decodeCursor = (cursor: string): ActivityCursor | undefined => {
 
 const projectRow = (project: ProjectOverview) => ({
   id: project.projectId,
+  link: studioLinkOf({ kind: "project", id: project.projectId }),
   name: cleanThreadLabel(project.name, "Untitled project"),
   threads: project.threadCount,
   lastActivityAt: project.lastActivityAt,
+});
+
+const projectLabel = ({
+  projectId,
+  name,
+}: {
+  readonly projectId: string;
+  readonly name: string;
+}) => ({
+  id: projectId,
+  name: cleanThreadLabel(name, "Untitled project"),
 });
 
 const threadTitle = (title: string): string => cleanThreadLabel(title, "Untitled thread");
 
 const threadRow = (thread: ThreadOverview, situation: StudioThreadSituation | undefined) => ({
   id: thread.chatId,
+  link: studioLinkOf({ kind: "thread", id: thread.chatId }),
   title: threadTitle(thread.title),
-  project:
-    thread.project === null
-      ? null
-      : {
-          id: thread.project.projectId,
-          name: cleanThreadLabel(thread.project.name, "Untitled project"),
-        },
+  project: thread.project === null ? null : projectLabel(thread.project),
   ...(thread.parentChatId === null
     ? {}
     : { parent: { id: thread.parentChatId, title: threadTitle(thread.parentTitle ?? "") } }),
@@ -440,14 +447,7 @@ export const makeStudioThreadReading = ({
         threadRow(thread, situation),
       );
       return answer({
-        ...(project === undefined
-          ? {}
-          : {
-              project: {
-                id: project.projectId,
-                name: cleanThreadLabel(project.name, "Untitled project"),
-              },
-            }),
+        ...(project === undefined ? {} : { project: projectLabel(project) }),
         ...(parent === undefined
           ? {}
           : { parent: { id: parent.chatId, title: threadTitle(parent.title) } }),
@@ -494,6 +494,7 @@ export const makeStudioThreadReading = ({
         const row = threadRow(thread, situations.get(hit.chatId));
         threads.push({
           id: row.id,
+          link: row.link,
           title: row.title,
           project: row.project,
           status: situations.get(hit.chatId)?.status,
@@ -515,6 +516,7 @@ export const makeStudioThreadReading = ({
         });
       }
       return answer({
+        ...(project === undefined ? {} : { project: projectLabel(project) }),
         threads,
         next: next === null ? null : `${next.searchId}~${next.offset}`,
         ...(isIncomplete || hasCutMessages

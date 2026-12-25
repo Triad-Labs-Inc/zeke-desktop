@@ -91,6 +91,7 @@
     "./studioSheetsPatch": "./src/studioSheetsPatch.ts",
     "./StudioSheetsProtocol": "./src/StudioSheetsProtocol.ts",
     "./studioLinks": "./src/studioLinks.ts",
+    "./studioMentions": "./src/studioMentions.ts",
     "./studioPrLoop": "./src/studioPrLoop.ts",
     "./studioPrivateFiles": "./src/studioPrivateFiles.ts",
     "./studioQuestions": "./src/studioQuestions.ts",

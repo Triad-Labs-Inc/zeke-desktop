@@ -249,6 +249,7 @@ describe("Studio's thread rows", () => {
     await user.click(screen.getByRole("button", { name: "Actions for Launch plan" }));
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Rename",
+      "Copy ID",
       "Settle",
       "Move to project",
       "Delete",
