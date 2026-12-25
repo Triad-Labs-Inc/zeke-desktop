@@ -80,19 +80,21 @@ describe("Downloading a Space doc", () => {
     Effect.gen(function* () {
       const { read, saved, download } = setUp();
       const update = updateOf("Hello", [pictureId, goneId]);
-      assert.deepStrictEqual(yield* download({ update, format: "pdf" }), {
+      assert.deepStrictEqual(yield* download({ update, format: "docx" }), {
         status: "saved",
-        fileName: "Q3-plan.pdf",
+        fileName: "Q3-plan.docx",
         warnings: picturesLeftOut(1),
       });
       assert.deepStrictEqual(read, [
         { ...place, imageId: pictureId },
         { ...place, imageId: goneId },
       ]);
+      yield* download({ update, format: "pdf" });
       yield* download({ update: updateOf("Hello"), format: "md" });
       assert.deepStrictEqual(
         saved.map(({ name, text }) => [name, text.slice(0, 4)]),
         [
+          ["Q3-plan.docx", "PK\u0003\u0004"],
           ["Q3-plan.pdf", "%PDF"],
           ["Q3-plan.md", "# Q3"],
         ],
@@ -134,7 +136,7 @@ describe("Downloading a Space doc", () => {
   it.effect("asks for no picture that is not named by an id, nor for any as Markdown", () =>
     Effect.gen(function* () {
       const { read, download } = setUp();
-      yield* download({ update: updateOf("Hello", ["../secrets"]), format: "pdf" });
+      yield* download({ update: updateOf("Hello", ["../secrets"]), format: "docx" });
       yield* download({ update: updateOf("Hello", [pictureId]), format: "md" });
       assert.deepStrictEqual(read, []);
     }),

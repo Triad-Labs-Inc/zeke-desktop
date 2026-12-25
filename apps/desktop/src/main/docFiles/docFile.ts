@@ -4,6 +4,7 @@ import { renderDocMarkdown } from "@zeke/doc-format/docMarkdown";
 import { Data, Effect } from "effect";
 import type { DownloadFormatOf } from "../../downloadFormats.ts";
 import type { HtmlPdfPrinter } from "../studio/studioSlidesPdfExport.ts";
+import { writeDocx } from "./docDocx.ts";
 import { printDocPdf } from "./docPdf.ts";
 import { picturesLeftOut } from "./downloadPictures.ts";
 
@@ -25,6 +26,7 @@ export class DocNotWritten extends Data.TaggedError("DocNotWritten")<{
 }> {}
 
 export const docMimeTypes: Readonly<Record<DocFormat, string>> = {
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   pdf: "application/pdf",
   md: "text/markdown",
 };
@@ -75,7 +77,10 @@ export const writeDocFile = (request: {
     const images = wanted.size === 0 ? new Map() : yield* readImages(wanted);
     const leftOut = [...wanted].filter((imageId) => !images.has(imageId)).length;
     const bytes = yield* Effect.tryPromise({
-      try: () => printDocPdf(doc, title, images, printer),
+      try: async () =>
+        format === "docx"
+          ? await writeDocx(doc, title, images)
+          : await printDocPdf(doc, title, images, printer),
       catch: () => new DocNotWritten({ why: `the ${format} could not be made` }),
     });
     return { bytes, warnings: picturesLeftOut(leftOut) };

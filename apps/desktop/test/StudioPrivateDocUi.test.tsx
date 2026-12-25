@@ -411,7 +411,7 @@ describe("A private doc in Studio", () => {
     Object.assign(library.handlers, {
       saveStudioDocumentExport: async () => {
         textAtDownload.push(library.latestText("doc-1"));
-        return { ok: true, data: { saved: true, fileName: "Launch plan.pdf" } };
+        return { ok: true, data: { saved: true, fileName: "Launch plan.docx" } };
       },
     });
     const preview = screen.getByRole("complementary", { name: /^Preview of/ });
@@ -421,7 +421,7 @@ describe("A private doc in Studio", () => {
     await user.click(body);
     await user.keyboard("One more. ");
     await user.click(within(preview).getByRole("button", { name: "Download" }));
-    await user.click(await screen.findByRole("menuitem", { name: /^PDF/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Word/ }));
     await waitFor(() => expect(textAtDownload).toHaveLength(1));
     expect(textAtDownload[0]).toContain("One more.");
 
@@ -435,7 +435,7 @@ describe("A private doc in Studio", () => {
       zeke.studioCalls
         .filter((call) => call.name === "saveStudioDocumentExport")
         .map((call) => call.args[0]),
-    ).toEqual(["pdf", "md"].map((format) => ({ fileId: "doc-1", format, expectedScope: scope })));
+    ).toEqual(["docx", "md"].map((format) => ({ fileId: "doc-1", format, expectedScope: scope })));
   }, 20_000);
 
   it("never downloads an older version when the last save fails, even once the doc is closed", async () => {

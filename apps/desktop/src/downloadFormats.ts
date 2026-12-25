@@ -19,7 +19,11 @@ export interface DownloadChoice {
 const pdf = { format: "pdf", name: "PDF" } as const;
 
 export const downloadChoicesOf = {
-  doc: [pdf, { format: "md", name: "Markdown", note: "Pictures become their descriptions" }],
+  doc: [
+    { format: "docx", name: "Word" },
+    pdf,
+    { format: "md", name: "Markdown", note: "Pictures become their descriptions" },
+  ],
   slides: [{ format: "pptx", name: "PowerPoint" }, pdf],
   sheets: [
     { format: "xlsx", name: "Excel" },
@@ -31,4 +35,4 @@ export const downloadChoicesOf = {
 export type DownloadFormatOf<Kind extends StudioDocumentKind> =
   (typeof downloadChoicesOf)[Kind][number]["format"];
 
-export const downloadFormats = ["pdf", "md", "pptx", "xlsx", "csv", "png"] as const;
+export const downloadFormats = ["docx", "pdf", "md", "pptx", "xlsx", "csv", "png"] as const;

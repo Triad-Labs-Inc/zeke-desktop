@@ -106,7 +106,7 @@ export const makeStudioDocHandler = (
 
     prepareExport: ({ scope, document, file, version, format, store, directories }) => {
       const body = studioDocBodyOf(document.body);
-      if (body === null || (format !== "pdf" && format !== "md")) {
+      if (body === null || (format !== "docx" && format !== "pdf" && format !== "md")) {
         return Effect.undefined;
       }
       const readImages = (imageIds: ReadonlySet<string>) =>
