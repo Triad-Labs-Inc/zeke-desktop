@@ -1,6 +1,7 @@
 import type { StudioThreadMessage } from "@zeke/shared";
 import { readStudioAskedFor, type StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
-import { Fragment, memo, useMemo } from "react";
+import { Fragment, memo, useMemo, useRef } from "react";
+import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { isStudioTalkPaused, studioSentWords } from "../../lib/studioSentMail.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
@@ -24,25 +25,32 @@ const useThread = (chatId: string | null) =>
 export function StudioThreadLink({
   chatId,
   label,
+  isOneLine = false,
 }: {
   readonly chatId: string | null;
   /** Its title when it is not in the list any more. */
   readonly label: string;
+  /** Cut off at the title's own end, in a flex row, instead of going on to the next line. */
+  readonly isOneLine?: boolean;
 }) {
   const thread = useThread(chatId);
   const actions = useStudioStore((s) => s.actions);
-  if (thread === undefined) return label;
+  const nameClass = isOneLine ? "block min-w-0 truncate text-left" : undefined;
+  if (thread === undefined) return <bdi className={nameClass}>{label}</bdi>;
   return (
     <Button
       type="button"
       variant="inline"
       size="inline"
-      className="font-medium text-foreground underline-offset-4 hover:underline"
+      className={cn(
+        "font-medium text-foreground underline-offset-4 hover:underline",
+        isOneLine ? "min-w-0 shrink" : "text-start wrap-anywhere whitespace-normal",
+      )}
       onClick={() => {
         void actions.selectChat(thread.chat.chatId);
       }}
     >
-      {studioThreadTitle(thread.chat)}
+      <bdi className={nameClass}>{studioThreadTitle(thread.chat)}</bdi>
     </Button>
   );
 }
@@ -83,7 +91,14 @@ function StudioSentCard({
   return (
     <li className={cn(studioStrongCardClass, "flex flex-col gap-3 px-4.5 py-3.5")}>
       <StudioCardRow
-        title={message.state === "cancelled" ? `Message to ${title}` : `Sent to ${title}`}
+        title={
+          <span className="flex min-w-0">
+            <span className="shrink-0 whitespace-pre">
+              {message.state === "cancelled" ? "Message to " : "Sent to "}
+            </span>
+            <bdi className="min-w-0 truncate">{title}</bdi>
+          </span>
+        }
         detail={project === undefined ? words : `${project.name} · ${words}`}
         action={
           receiver === undefined ? undefined : (
@@ -169,8 +184,11 @@ function StudioPausedTalkNotice({
     talk.kind === "tree" && isInside ? pausedQuestions.group : pausedQuestions[talk.kind];
   const others = talk.threads.filter((thread) => thread.chatId !== chatId);
   const more = others.length - maxThreadsNamed;
+  const box = useRef<HTMLElement>(null);
+  usePressInPlace(box);
   return (
     <section
+      ref={box}
       aria-label="Threads are waiting for you"
       className={cn(
         studioCardClass,
@@ -228,7 +246,7 @@ export function StudioPausedTalks({ chatId }: { readonly chatId: string }) {
   const pausedTalks = useStudioStore((s) => s.pausedTalks);
   const mine = pausedTalks.filter((talk) => isStudioTalkPaused([talk], chatId));
   return mine.length === 0 ? null : (
-    <div className={cn(studioColumnClass, "mb-2 flex flex-col gap-2")}>
+    <div className={cn(studioColumnClass, "mb-2 flex max-h-40 flex-col gap-2 overflow-y-auto")}>
       {mine.map((talk) => (
         <StudioPausedTalkNotice
           key={`${talk.kind} ${talk.threads.map((thread) => thread.chatId).join(" ")}`}

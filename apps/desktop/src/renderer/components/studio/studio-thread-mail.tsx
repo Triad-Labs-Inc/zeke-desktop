@@ -84,13 +84,18 @@ export function StudioThreadMail({
             )}
           >
             <p className="flex min-w-0 items-baseline gap-1.5 text-detail text-muted-foreground">
-              <span className="min-w-0 truncate font-medium text-foreground">
+              <span className="flex min-w-0 font-medium text-foreground">
                 {isFromPerson ? (
                   "You"
                 ) : (
                   <>
-                    From thread “
-                    <StudioThreadLink chatId={message.fromChatId} label={message.fromLabel} />”
+                    <span className="shrink-0 whitespace-pre">From thread “</span>
+                    <StudioThreadLink
+                      chatId={message.fromChatId}
+                      label={message.fromLabel}
+                      isOneLine
+                    />
+                    ”
                   </>
                 )}
               </span>

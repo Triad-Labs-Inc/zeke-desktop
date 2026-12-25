@@ -13,14 +13,27 @@ import {
   studioChatStream,
   type StudioChatSummary,
   type StudioPatch,
+  type StudioSnapshot,
 } from "../src/studioIpc.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 import { makeBaseTarget } from "./studioRunnerTestHelpers.ts";
 
+/** Whether a press must wait for its box, as it does in the app. Most tests press at once. */
+const place = vi.hoisted(() => ({ isWaitedFor: false }));
+vi.mock("../src/renderer/lib/pressInPlace.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/renderer/lib/pressInPlace.ts")>();
+  return {
+    usePressInPlace: (box: Parameters<typeof actual.usePressInPlace>[0]) =>
+      actual.usePressInPlace(box, place.isWaitedFor),
+  };
+});
+
 installDialogShims();
 afterEach(() => {
   cleanup();
+  place.isWaitedFor = false;
+  vi.restoreAllMocks();
   studioStore.getState().actions.resetForTests();
   window.localStorage.clear();
   vi.unstubAllGlobals();
@@ -127,6 +140,8 @@ const open = async (options: {
   readonly site?: Partial<StudioChatSummary>;
   readonly pages?: Readonly<Record<string, StudioChatPage>>;
   readonly paused?: number;
+  /** What main answers instead of the usual snapshot. */
+  readonly readSnapshot?: () => StudioSnapshot | undefined;
 }) => {
   const pages = {
     [plan.chatId]: pageOf(plan, {
@@ -139,17 +154,18 @@ const open = async (options: {
     }),
     ...options.pages,
   };
+  const snapshot = {
+    ...emptyStudioSnapshot(scope),
+    scopeRevision: 1,
+    chats: [summaryOf(plan), summaryOf(site, options.site)],
+    pausedTalks:
+      options.paused === undefined
+        ? []
+        : [{ kind: "pair", threads: [plan, site], waiting: options.paused }],
+  } satisfies StudioSnapshot;
   const zeke = stubZeke({
-    studioSnapshot: {
-      ...emptyStudioSnapshot(scope),
-      scopeRevision: 1,
-      chats: [summaryOf(plan), summaryOf(site, options.site)],
-      pausedTalks:
-        options.paused === undefined
-          ? []
-          : [{ kind: "pair", threads: [plan, site], waiting: options.paused }],
-    },
     studioHandlers: {
+      getStudioSnapshot: () => Promise.resolve(options.readSnapshot?.() ?? snapshot),
       getStudioChatPage: (chatId) => {
         const data = pages[chatId];
         return Promise.resolve(
@@ -243,8 +259,9 @@ describe("a message to another thread", () => {
         }),
       },
     ]);
-    const gone = await within(list).findByText("Message to Old site");
+    const gone = await within(list).findByText("Old site");
     const goneCard = gone.closest("li")!;
+    expect(goneCard.textContent).toContain("Message to Old site");
     expect(goneCard.textContent).toContain("Not delivered: that thread was deleted");
     expect(within(goneCard).queryByRole("button", { name: /^Open/u })).toBeNull();
     const user = userEvent.setup();
@@ -254,6 +271,30 @@ describe("a message to another thread", () => {
     expect(got.textContent).toContain("Because you wrote: “Tell the website thread”");
     await user.click(within(got).getByRole("button", { name: "Launch plan" }));
     expect(studioStore.getState().selectedChatId).toBe(plan.chatId);
+  });
+
+  it("stays with a run that was stopped before it said anything", async () => {
+    const woken = {
+      ...run,
+      origin: "delegation" as const,
+      status: "cancelled" as const,
+      assistantMessageId: null,
+    };
+    const later = { ...run, runId: "run-2", userMessageId: "m-3", assistantMessageId: null };
+    await open({
+      pages: {
+        [plan.chatId]: pageOf(plan, {
+          messages: [
+            said("m-1", plan.chatId, "user", ""),
+            { ...said("m-3", plan.chatId, "user", "Go on"), runId: later.runId },
+          ],
+          runs: [woken, later],
+          sentThreadMessages: [sent()],
+        }),
+      },
+    });
+    const list = await screen.findByRole("list", { name: "Messages to other threads" });
+    expect(list.textContent).toContain("Sent to Website refresh");
   });
 
   it("says what it waits for", () => {
@@ -312,6 +353,58 @@ describe("two threads that went back and forth", () => {
     await waitFor(() => {
       expect(screen.queryByRole("region", { name: "Threads are waiting for you" })).toBeNull();
     });
+  });
+
+  it("take one press for one answer, however fast the next question is there", async () => {
+    place.isWaitedFor = true;
+    const realNow = performance.now.bind(performance);
+    const setClockAhead = (ms: number) =>
+      vi.spyOn(performance, "now").mockImplementation(() => realNow() + ms);
+    const zeke = await open({ paused: 1 });
+    const user = userEvent.setup();
+    const press = async (name: string) =>
+      user.click(
+        within(
+          await screen.findByRole("region", { name: "Threads are waiting for you" }),
+        ).getByRole("button", { name }),
+      );
+    const decided = () => zeke.studioCalls.filter(({ name }) => name === "decideStudioTalk").length;
+    setClockAhead(600);
+    await press("Stop");
+    expect(decided()).toBe(1);
+    const next = { chatId: "chat-A", title: "A" };
+    patch("scope", 1, [
+      {
+        kind: "paused_talks_changed",
+        talks: [{ kind: "pair", threads: [plan, next], waiting: 1 }],
+      },
+    ]);
+    await press("Stop");
+    expect(decided()).toBe(1);
+    setClockAhead(1200);
+    await press("Stop");
+    expect(decided()).toBe(2);
+  });
+
+  it("are still asked about when main could not read them", async () => {
+    let unreadable: StudioSnapshot | undefined;
+    await open({ paused: 1, readSnapshot: () => unreadable });
+    const { pausedTalks, actions } = studioStore.getState();
+    expect(pausedTalks).toHaveLength(1);
+    unreadable = { ...emptyStudioSnapshot(scope), scopeRevision: 2, notice: "Unreadable" };
+    await act(() => actions.loadSnapshot());
+    expect(studioStore.getState().notice).toBe("Unreadable");
+    expect(studioStore.getState().pausedTalks).toBe(pausedTalks);
+  });
+
+  it("have names that wrap, in a list that scrolls", async () => {
+    await open({ paused: 1 });
+    const notice = await screen.findByRole("region", { name: "Threads are waiting for you" });
+    const link = within(notice).getByRole("button", { name: "Website refresh" });
+    expect(link.className).toContain("whitespace-normal");
+    expect(link.className).not.toContain("whitespace-nowrap");
+    expect(link.firstElementChild?.tagName).toBe("BDI");
+    expect(notice.parentElement?.className).toContain("max-h-40");
   });
 
   it("ask about a tree in its main thread, and about a group in each, by name", async () => {

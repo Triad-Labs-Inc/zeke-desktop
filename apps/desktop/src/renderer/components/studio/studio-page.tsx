@@ -484,7 +484,8 @@ function StudioMessageTimeline({
         run !== undefined &&
         run !== latestRun &&
         !asked.askingRunIds.has(run.runId) &&
-        isSpentStudioWake(run, mail, stoppedCount)
+        isSpentStudioWake(run, mail, stoppedCount) &&
+        !sentThreadMessages?.some(({ fromRunId }) => fromRunId === run.runId)
       ) {
         return null;
       }
