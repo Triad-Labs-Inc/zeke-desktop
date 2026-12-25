@@ -87,6 +87,7 @@ import {
   type StudioNewRepositoryService,
 } from "./studioNewRepositories.ts";
 import { makeStudioQuestions } from "./studioQuestions.ts";
+import { repositoryName } from "./studioRepositories.ts";
 import { makeStudioSendMessage } from "./studioSendMessage.ts";
 import { makeStudioTalkFeed } from "./studioThreadTalks.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
@@ -542,6 +543,8 @@ const makeStudio = Effect.gen(function* () {
                 Effect.map((found) =>
                   found.ok && found.data.hasWorktree
                     ? {
+                        repository:
+                          ctx.codebase === undefined ? null : repositoryName(ctx.codebase),
                         branch: found.data.branch,
                         uncommitted: found.data.couldNotCheck ? null : found.data.modifiedCount,
                       }
@@ -552,7 +555,7 @@ const makeStudio = Effect.gen(function* () {
         ),
         Effect.timeoutOrElse({
           duration: reportedFolderTimeoutMillis,
-          orElse: () => Effect.succeed({ branch: null, uncommitted: null }),
+          orElse: () => Effect.succeed({ repository: null, branch: null, uncommitted: null }),
         }),
       ),
     ...(config.mailboxDelays !== undefined ? { delays: config.mailboxDelays } : {}),

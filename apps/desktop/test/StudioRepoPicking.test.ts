@@ -53,6 +53,15 @@ afterEach(cleanupTempDirs);
  * every agent; every run is held until it ends it.
  */
 
+/** Versions `readOnlyAgents.ts` lets work in a repository its parent has nothing to do with. */
+const versions: Readonly<Record<StudioProvider, string>> = {
+  "claude-code": "2.1.358",
+  codex: "0.180.0",
+  antigravity: "99.0.0",
+  opencode: "1.17.0",
+  pi: "1.11.0",
+};
+
 const makeAgent = (codexHome = makeTempDir()) => {
   const inputs: Array<AdapterRunInput> = [];
   const endings = new Map<string, () => void>();
@@ -62,7 +71,7 @@ const makeAgent = (codexHome = makeTempDir()) => {
       ...fake,
       probeCapability: async () => ({
         ...(await fake.probeCapability()),
-        version: "99.0.0",
+        version: versions[provider],
         configDir: provider === "codex" ? codexHome : null,
       }),
       startRun: async (input) => {
