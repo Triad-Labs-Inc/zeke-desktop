@@ -22,6 +22,7 @@ import {
   rootsGrantsMustNotEnclose,
   type StudioWriteRoots,
 } from "../../studio/fileWritePolicy.ts";
+import { isGitFolder } from "../../studio/gitFolders.ts";
 import {
   canonicalizePathWithMissingTail,
   isWithinDirectoryCaseInsensitive,
@@ -42,6 +43,7 @@ import {
   isRecord,
   maxStudioActivityInlineChars,
   normalizePlanStepStatus,
+  pathReadings,
   raceWithAbort,
   type SpawnedStdioTransport,
   spawnTrackedStdioChild,
@@ -88,13 +90,11 @@ const createUniqueStringCollector = () => {
   const items: Array<string> = [];
   return {
     push: (val: unknown) => {
-      if (typeof val !== "string") {
-        return;
-      }
-      const trimmed = val.trim();
-      if (trimmed.length > 0 && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        items.push(trimmed);
+      for (const reading of pathReadings(val)) {
+        if (!seen.has(reading)) {
+          seen.add(reading);
+          items.push(reading);
+        }
       }
     },
     values: (): ReadonlyArray<string> => items,
@@ -203,10 +203,15 @@ export const mapCodexPermissionPolicy = (
         !isWithinDirectoryCaseInsensitive(canonicalGuarded, writable),
     );
   });
+  // Commands run unasked in `auto`, and Git runs the hooks and settings in its own folder, so
+  // there the sandbox may write none. A commit from a worktree has to leave the sandbox either
+  // way, as Codex guards the worktree's own part of the shared one.
+  const gitFolders = mode === "auto" ? writableRoots.filter(isGitFolder) : [];
+  const keptFromTmp = [...guardedRoots, ...gitFolders];
   const excludeTmpdirEnvVar =
-    hasProtectedRootInsideDir(process.env.TMPDIR, guardedRoots) ||
-    hasProtectedRootInsideDir(tmpdir(), guardedRoots);
-  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", guardedRoots);
+    hasProtectedRootInsideDir(process.env.TMPDIR, keptFromTmp) ||
+    hasProtectedRootInsideDir(tmpdir(), keptFromTmp);
+  const excludeSlashTmp = hasProtectedRootInsideDir("/tmp", keptFromTmp);
 
   if (hasNestedGuardedRoot) {
     return {
@@ -247,13 +252,22 @@ export const mapCodexPermissionPolicy = (
       // network, writes outside `workDir`) come back for approval. The reviewer
       // stays `user`, never `auto_review`, so those requests still pass Studio's
       // protected-folder checks instead of Codex's reviewer subagent.
+      if (gitFolders.includes(canonicalWork)) {
+        // Codex always lets commands write the folder they work in, unless they may write none.
+        return {
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          sandbox: "read-only",
+          sandboxPolicy: { type: "readOnly", networkAccess: false },
+        };
+      }
       return {
         approvalPolicy: "on-request",
         approvalsReviewer: "user",
         sandbox: "workspace-write",
         sandboxPolicy: {
           type: "workspaceWrite",
-          writableRoots,
+          writableRoots: writableRoots.filter((root) => !gitFolders.includes(root)),
           networkAccess: false,
           excludeTmpdirEnvVar,
           excludeSlashTmp,
@@ -981,7 +995,7 @@ export const mapCodexItemActivity = (
       detail = appendActivityDetailSuffix(detail, `Exit code ${item.exitCode}`);
     }
   } else if (itemType === "fileChange") {
-    const paths = extractCodexFileChangePaths(item);
+    const paths = Array.from(new Set(extractCodexFileChangePaths(item).map((file) => file.trim())));
     if (paths.length === 1) {
       rawTitle = `Update ${paths[0]}`;
     } else if (paths.length > 1) {

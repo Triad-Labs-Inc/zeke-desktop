@@ -1,5 +1,6 @@
 import type { StudioPermissionMode } from "@zeke/shared/studioState";
 import path from "node:path";
+import { isInGitFolder } from "./gitFolders.ts";
 import {
   canonicalizePathWithMissingTail,
   collectAllowedAncestorSymlinks,
@@ -34,6 +35,7 @@ export type PathContainmentDenialReason =
   | "stat_failed";
 
 export type StudioFileWritePromptReason =
+  | "git_folder_requires_approval"
   | "existing_file_requires_approval"
   | "new_file_enforcement_unavailable"
   | "supervised_requires_approval";
@@ -95,6 +97,8 @@ type InspectedWorkDirTarget =
       readonly protectedReason: ProtectedFolderReason | null;
       readonly readOnlyDenial: "read_only_root" | null;
       readonly containmentDenial: PathContainmentDenialReason | null;
+      /** `workDir` and the extra writable roots that hold the target. */
+      readonly rootsHoldingTarget: ReadonlyArray<string>;
     };
 
 /** The extra roots a write may be checked against beside `workDir`. */
@@ -270,7 +274,9 @@ const inspectWorkDirTarget = (
   const insideExtraRoot = canonicalExtraRoots.some((root) =>
     isWithinDirectory(root, walked.resolvedPath),
   );
-  const insideWorkDir = isWithinDirectory(canonicalWorkDir, walked.resolvedPath) || insideExtraRoot;
+  const rootsHoldingTarget = [canonicalWorkDir, ...canonicalExtraRoots].filter((root) =>
+    isWithinDirectory(root, walked.resolvedPath),
+  );
   const readOnlyDenial =
     !insideExtraRoot &&
     canonicalReadOnlyRoots.some(
@@ -286,7 +292,7 @@ const inspectWorkDirTarget = (
       : null;
   const containmentDenial: PathContainmentDenialReason | null = walked.danglingSymlink
     ? "dangling_symlink_ancestor"
-    : !insideWorkDir
+    : rootsHoldingTarget.length === 0
       ? "path_escapes_work_dir"
       : walked.sawSymlink
         ? "symlink_target_forbidden"
@@ -300,6 +306,7 @@ const inspectWorkDirTarget = (
     protectedReason,
     readOnlyDenial,
     containmentDenial,
+    rootsHoldingTarget,
   };
 };
 
@@ -438,6 +445,15 @@ export const evaluateStudioFileWritePolicy = (
   }
   if (inspected.containmentDenial !== null) {
     return { decision: "deny", reason: inspected.containmentDenial };
+  }
+  // Git runs hooks and settings from its own folder by itself, so an edit there can run a
+  // command later.
+  if (inspected.rootsHoldingTarget.some((root) => isInGitFolder(inspected.canonicalTarget, root))) {
+    return {
+      decision: "prompt",
+      canonicalTarget: inspected.canonicalTarget,
+      reason: "git_folder_requires_approval",
+    };
   }
   // `auto` edits like `allow_edits`; it only differs in how commands are approved.
   if (options.mode === "allow_edits" || options.mode === "auto") {

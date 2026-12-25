@@ -21,6 +21,7 @@ import {
   clampStudioTitle,
   isRecord,
   normalizePlanStepStatus,
+  pathReadings,
   studioClientVersion,
 } from "./adapterUtils.ts";
 import type { CliExecResult, ProviderCliAuthStatus } from "./cliDiscovery.ts";
@@ -903,14 +904,11 @@ const collectPathsFromRecord = (record: Record<string, unknown>, out: Array<stri
   for (const [key, val] of Object.entries(record)) {
     const normalizedKey = normalizePathKey(key);
     if (acpPathFieldKeys.has(normalizedKey)) {
-      if (typeof val === "string" && val.trim().length > 0) {
-        out.push(val.trim());
-      }
+      out.push(...pathReadings(val));
     } else if (acpPathArrayKeys.has(normalizedKey) && Array.isArray(val)) {
       for (const entry of val) {
-        if (typeof entry === "string" && entry.trim().length > 0) {
-          out.push(entry.trim());
-        } else if (isRecord(entry)) {
+        out.push(...pathReadings(entry));
+        if (isRecord(entry)) {
           collectPathsFromRecord(entry, out);
         }
       }
@@ -924,15 +922,15 @@ export const extractAcpTargetPaths = (params: Record<string, unknown>): Readonly
   const toolCall = isRecord(params.toolCall) ? params.toolCall : params;
   if (Array.isArray(toolCall.locations)) {
     for (const loc of toolCall.locations) {
-      if (isRecord(loc) && typeof loc.path === "string" && loc.path.trim().length > 0) {
-        paths.push(loc.path.trim());
+      if (isRecord(loc)) {
+        paths.push(...pathReadings(loc.path));
       }
     }
   }
   if (Array.isArray(toolCall.content)) {
     for (const item of toolCall.content) {
-      if (isRecord(item) && typeof item.path === "string" && item.path.trim().length > 0) {
-        paths.push(item.path.trim());
+      if (isRecord(item)) {
+        paths.push(...pathReadings(item.path));
       }
     }
   }

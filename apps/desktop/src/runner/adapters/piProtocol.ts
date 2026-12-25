@@ -12,9 +12,12 @@ import {
   studioProviderPermissionModes,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
+import { fileURLToPath } from "node:url";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
@@ -29,6 +32,7 @@ import {
   clampStudioId,
   clampStudioTitle,
   firstSingleLine,
+  gitFolderQuestion,
   isRecord,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
@@ -869,6 +873,42 @@ const piPathFieldKeys = new Set([
   "dir",
 ]);
 
+const withPlainSpaces = (text: string): string =>
+  text.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+
+/** The names Pi looks for when it finds no file called `text`: spellings macOS gives a name. */
+const otherSpellings = (text: string): ReadonlyArray<string> =>
+  [text, text.normalize("NFD")].flatMap((each) => [
+    each,
+    each.replace(/ (AM|PM)\./gi, "\u202F$1."),
+    each.replace(/'/g, "\u2019"),
+  ]);
+
+/**
+ * Every file `raw` may name to Pi, the likeliest first. Pi's versions (0.50 to 1.12) differ in
+ * what they do with odd spaces, one leading `@`, `file:` addresses, and the `..` of an absolute
+ * path, which on disk leads elsewhere behind a link. All must pass, whichever version runs.
+ * Throws for a `file:` address that names no path.
+ */
+const piPathReadings = (raw: string, cwd: string): ReadonlyArray<string> => {
+  const placed = (text: string): ReadonlyArray<string> => {
+    const file = text === "~" || text.startsWith("~/") ? `${homedir()}${text.slice(1)}` : text;
+    return path.isAbsolute(file) ? [path.resolve(file), file] : [path.resolve(cwd, file)];
+  };
+  const bare = raw.replace(/^@/, "");
+  const texts = [withPlainSpaces(bare), bare, raw]
+    .flatMap((text) => [text.startsWith("file://") ? fileURLToPath(text) : text, text])
+    .flatMap((text) => [text, withPlainSpaces(text)]);
+  const spellings = new Set(texts.flatMap(otherSpellings));
+  return [
+    ...texts.flatMap(placed),
+    ...Array.from(spellings)
+      .filter((text) => !texts.includes(text))
+      .flatMap(placed)
+      .filter((file) => existsSync(file)),
+  ];
+};
+
 const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
   if (!isRecord(rawInput)) {
     return [];
@@ -877,7 +917,7 @@ const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
   for (const [key, val] of Object.entries(rawInput)) {
     const norm = key.toLowerCase();
     if (piPathFieldKeys.has(norm) && typeof val === "string" && val.trim().length > 0) {
-      paths.push(val.trim().replace(/^@/, ""));
+      paths.push(val);
     }
   }
   return Array.from(new Set(paths));
@@ -952,9 +992,14 @@ export const evaluatePiToolGate = async (options: {
   const isCommand = piCommandToolNames.has(lowerTool);
   const rawTargetPaths = extractPiToolTargetPaths(gate.input);
   const baseCwd = gate.cwd ?? input.workDir;
-  const targetPaths = rawTargetPaths.map((candidate) =>
-    path.isAbsolute(candidate) ? candidate : path.resolve(baseCwd, candidate),
-  );
+  let targetPaths: ReadonlyArray<string>;
+  try {
+    targetPaths = Array.from(
+      new Set(rawTargetPaths.flatMap((raw) => piPathReadings(raw, baseCwd))),
+    );
+  } catch {
+    return false;
+  }
   const primaryPath = targetPaths[0] ?? null;
 
   // Read-only tools (`read`, `grep`, `find`, `ls`):
@@ -1024,6 +1069,7 @@ export const evaluatePiToolGate = async (options: {
 
   // File-change tools (`edit`, `write`) and any non-read-only, non-command path-bearing tools:
   // Always enforce `evaluateStudioFileWritePolicy` and directory-grant enclosure.
+  let gitPath: string | null = null;
   if (!isReadOnly && !isCommand) {
     if (gate.cwd !== null && targetPaths.length === 0) {
       const cwdPolicy = evaluateStudioFileWritePolicy({
@@ -1068,6 +1114,9 @@ export const evaluatePiToolGate = async (options: {
         }
         if (policy.decision !== "allow") {
           allAllowed = false;
+          if (isFileChange && policy.reason === "git_folder_requires_approval") {
+            gitPath ??= policy.canonicalTarget;
+          }
         }
       }
       if (isFileChange && allAllowed) {
@@ -1137,6 +1186,7 @@ export const evaluatePiToolGate = async (options: {
     plainSummary,
     technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
     targetPath: primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("Pi", gitPath) : {}),
   });
   return mediated.outcome === "approved";
 };

@@ -29,8 +29,10 @@ import {
   clampStudioId,
   clampStudioTitle,
   firstSingleLine,
+  gitFolderQuestion,
   isRecord,
   normalizePlanStepStatus,
+  pathReadings,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
 import { openCodeLimitOf, openCodeRetryLimitOf } from "./agentLimits.ts";
@@ -925,9 +927,13 @@ export const parseOpenCodePermissionRequest = (
 const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): ReadonlyArray<string> => {
   const paths: Array<string> = [];
   for (const key of ["filepath", "filePath", "file_path", "path", "dir", "directory", "cwd"]) {
-    const val = req.metadata[key];
-    if (typeof val === "string" && val.trim().length > 0) {
-      paths.push(val.trim());
+    paths.push(...pathReadings(req.metadata[key]));
+  }
+  // A patch names where it moves a file only here, not in its patterns.
+  const files = Array.isArray(req.metadata.files) ? req.metadata.files : [];
+  for (const file of files) {
+    if (isRecord(file)) {
+      paths.push(...pathReadings(file.filePath), ...pathReadings(file.movePath));
     }
   }
   const lowerPerm = req.permission.toLowerCase();
@@ -944,9 +950,11 @@ const extractPermissionPaths = (req: OpenCodePermissionRequestPayload): Readonly
     lowerPerm === "patch"
   ) {
     for (const pattern of req.patterns) {
-      const cleaned = pattern.replace(/\/\*+$/, "").trim();
-      if (cleaned.length > 0 && cleaned !== "*") {
-        paths.push(cleaned);
+      for (const reading of pathReadings(pattern)) {
+        const folder = reading.replace(/\/\*+$/, "");
+        if (folder.trim() !== "*") {
+          paths.push(...pathReadings(folder));
+        }
       }
     }
   }
@@ -1096,6 +1104,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
     lowerPerm === "patch" ||
     lowerPerm === "multiedit" ||
     lowerPerm === "apply_patch";
+  let gitPath: string | null = null;
   if (isFileWrite && targetPaths.length > 0) {
     let allAllowed = true;
     for (const candidate of targetPaths) {
@@ -1119,6 +1128,10 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       }
       if (policy.decision !== "allow") {
         allAllowed = false;
+        if (policy.reason === "git_folder_requires_approval") {
+          // The last one: the first path of a patch is all of its paths in one string.
+          gitPath = policy.canonicalTarget;
+        }
       }
     }
     if (allAllowed) {
@@ -1218,6 +1231,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       metadata: request.metadata,
     },
     targetPath: primaryPath,
+    ...(gitPath !== null ? gitFolderQuestion("OpenCode", gitPath) : {}),
   });
   return mediated.outcome === "approved" ? "once" : "reject";
 };
