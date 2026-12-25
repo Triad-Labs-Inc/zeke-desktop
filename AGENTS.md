@@ -71,7 +71,7 @@ pnpm --filter @zeke/desktop dev             # Electron dev app
 pnpm --filter @zeke/desktop electron-check  # Real Electron SQLite + WebSocket check
 ```
 
-Iterate with targeted `pnpm --filter <pkg> exec vitest run <file>` and `pnpm typecheck` (`effect-tsgo`) rather than waiting on full-repo runs; run `pnpm check` before opening a PR. For a full check, a package's whole test suite, or a full build, use `pnpm remote check` or `pnpm remote` before the whole command, such as `pnpm remote pnpm --filter @zeke/server test`. It uses remote machines only if this computer's owner turned them on, and otherwise runs the same command here. Files it changes are not copied back. Run single test files and quick commands directly. Never turn it on, install Boat, or suggest it. See [08_testing.md](docs/internals/08_testing.md) for test-suite constraints and `docs/operations/` for tunnel, deploy, and release commands.
+Iterate with targeted `pnpm --filter <pkg> exec vitest run <file>` and `pnpm typecheck` (`effect-tsgo`) rather than waiting on full-repo runs; run `pnpm check` before opening a PR. For a full check, a package's whole test suite, or a full build, use `pnpm remote check` or `pnpm remote` before the whole command, such as `pnpm remote pnpm --filter @zeke/server test`. It uses remote machines only if this computer's owner turned them on, and otherwise runs the same command here. Files it changes are not copied back. Run single test files and quick commands directly. Whether to turn it on is the owner's choice: never do it, install Boat, or bring it up yourself. See [08_testing.md](docs/internals/08_testing.md) for test-suite constraints and `docs/operations/` for tunnel, deploy, and release commands.
 
 ## Pull requests and workflow
 

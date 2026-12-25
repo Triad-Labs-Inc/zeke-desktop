@@ -53,16 +53,18 @@ const secretName = new RegExp(
 export const secretFiles = (names: ReadonlyArray<string>): ReadonlyArray<string> =>
   names.filter((name) => secretName.test(name) && !/\.(example|sample|template)$/i.test(name));
 
-/** Already on GitHub under this branch, so sending it reveals nothing. */
-const isPushed = (root: string, file: string): boolean => {
+/** GitHub has these very bytes under this branch, so sending them reveals nothing. */
+const isPushed = (root: string, tree: string, file: string): boolean => {
   try {
     // A stacked branch can follow another local branch, which proves nothing.
     const upstream = line(root, ["rev-parse", "--symbolic-full-name", "@{upstream}"]);
     if (!upstream.startsWith("refs/remotes/origin/")) {
       return false;
     }
-    line(root, ["cat-file", "-e", `${upstream}:${file}`]);
-    return true;
+    return (
+      line(root, ["rev-parse", `${upstream}:${file}`]) ===
+      line(root, ["rev-parse", `${tree}:${file}`])
+    );
   } catch {
     return false;
   }
@@ -94,18 +96,18 @@ export const pack = (cwd: string): Pack => {
     git(root, ["add", "-A", "."], env);
     const tree = git(root, ["write-tree"], env).toString().trim();
     // From the base, as the patch: a commit that is not pushed yet is private too.
-    const added = git(root, [
+    const changedFiles = git(root, [
       "diff",
       "--name-only",
       "--no-renames",
-      "--diff-filter=A",
+      "--diff-filter=d",
       "-z",
       base,
       tree,
     ])
       .toString()
       .split("\0");
-    const secrets = secretFiles(added).filter((file) => !isPushed(root, file));
+    const secrets = secretFiles(changedFiles).filter((file) => !isPushed(root, tree, file));
     if (secrets.length > 0) {
       throw new Refused(
         `not sent: ${secrets.join(", ")} may hold a secret. Move it out of the repository, or push it first if it is meant to be public.`,

@@ -45,6 +45,20 @@ test("a new file that looks like a secret stops everything, committed or not", (
   git(root, "config", "branch.main.remote", "origin");
   git(root, "config", "branch.main.merge", "refs/heads/work");
   expect(pack(root).title).not.toContain("uncommitted");
+  // But only as it is there.
+  writeFileSync(path.join(root, "signing.p12"), "the real one");
+  expect(() => pack(root)).toThrow("signing.p12");
+});
+
+test("a placeholder from main that now holds a secret stops everything", () => {
+  const root = makeCheckout();
+  writeFileSync(path.join(root, "secrets.json"), "{}");
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "placeholder");
+  git(root, "update-ref", "refs/remotes/origin/main", "HEAD");
+  expect(pack(root).title).not.toContain("uncommitted");
+  writeFileSync(path.join(root, "secrets.json"), '{"token":"real"}');
+  expect(() => pack(root)).toThrow("secrets.json");
 });
 
 test("names that say secret, and names that only look like it", () => {

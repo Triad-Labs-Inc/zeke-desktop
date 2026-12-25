@@ -208,9 +208,10 @@ export class Pool {
     }
     // A folder of its own at both ends, so an upload that lands late mixes with no other job.
     const token = randomBytes(8).toString("hex");
-    const folder = mkdtempSync(path.join(tmpdir(), "zeke-remote-job-"));
+    let folder: string | null = null;
     let outcome: Outcome;
     try {
+      folder = mkdtempSync(path.join(tmpdir(), "zeke-remote-job-"));
       writeUpload(folder, {
         pack: this.#pack,
         command: job.command,
@@ -225,8 +226,14 @@ export class Pool {
         (await this.#reach(claim)) && (await this.#send(claim, folder, token))
           ? await this.#follow(claim, token, output)
           : { kind: "lost", why: "a machine did not come back", stuck: false };
+    } catch (error) {
+      // Such as a full disk here. The machine must be let go all the same.
+      const why = `the job could not be sent (${error instanceof Error ? error.message : "unknown"})`;
+      outcome = { kind: "lost", why, stuck: false };
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      if (folder !== null) {
+        rmSync(folder, { recursive: true, force: true });
+      }
     }
     if (outcome.kind === "done") {
       await this.#letGo(claim, { ran: job.name }, onToEndSeconds);

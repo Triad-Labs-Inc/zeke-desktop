@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { defaults, writeConfig } from "../src/config.ts";
+import { insideVariable } from "../src/here.ts";
 
 export const git = (cwd: string, ...args: ReadonlyArray<string>) =>
   execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
@@ -77,6 +78,8 @@ export const makeWorld = (options: { readonly on: boolean }) => {
     ZEKE_REMOTE_HOME: home,
     FAKE_BOAT: fake,
     NODE_OPTIONS: "",
+    // These tests can themselves be run through `pnpm remote`.
+    [insideVariable]: undefined,
   };
   const start = (args: ReadonlyArray<string>, more: NodeJS.ProcessEnv = {}, detached = false) => {
     const child = spawn(

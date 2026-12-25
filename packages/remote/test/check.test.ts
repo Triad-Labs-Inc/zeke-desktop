@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { runCheck } from "../src/check.ts";
 import type { Job } from "../src/lanes.ts";
@@ -50,4 +51,28 @@ test("a lane that no machine could run counts as it went here", async () => {
   const failed = await check(lanes, 2);
   expect(failed).toMatchObject({ failed: 1, ranHere: ["types"] });
   expect(failed.said).toContain("types: Boat is down; running it here");
+});
+
+test("a part that breaks ends the check, after the others let go of their machines", async () => {
+  let ended = false;
+  const lanes = [job("lint"), job("types")];
+  const checking = runCheck({
+    pool: {
+      run: async ({ name }, _, claimed) => {
+        claimed?.();
+        if (name === "types") {
+          throw new Error("disk full");
+        }
+        await sleep(50);
+        ended = true;
+        return done(0);
+      },
+    },
+    lanes,
+    runHere: async () => 0,
+    stopped: () => false,
+    say: () => {},
+  });
+  await expect(checking).rejects.toThrow("could not be run");
+  expect(ended).toBe(true);
 });

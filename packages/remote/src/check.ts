@@ -78,17 +78,24 @@ export const runCheck = async (options: {
     );
   };
 
+  // Kept until every lane has ended: the others still hold machines.
+  const errors: Array<unknown> = [];
   const running: Array<Promise<void>> = [];
   for (const job of options.lanes) {
-    if (options.stopped()) {
+    if (options.stopped() || errors.length > 0) {
       break;
     }
     // One claim at a time keeps the lanes' order.
     const claimed = Promise.withResolvers<void>();
-    const lane = runLane(job, claimed.resolve);
+    const lane = runLane(job, claimed.resolve).catch((error: unknown) => {
+      errors.push(error);
+    });
     running.push(lane);
     await Promise.race([claimed.promise, lane]);
   }
   await Promise.all(running);
+  if (errors.length > 0) {
+    throw new Error("a part of the check could not be run", { cause: errors[0] });
+  }
   return options.stopped() ? 130 : failed;
 };
