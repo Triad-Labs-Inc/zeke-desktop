@@ -13,7 +13,24 @@ import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { resolveFinderSafePathAsync } from "../../runner/pathResolver.ts";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
-import { countUnpushedCommits, readCurrentBranch, StudioGitError } from "./studioGitDiff.ts";
+import {
+  countUnpushedCommits,
+  parsePorcelainStatusZ,
+  readCurrentBranch,
+  StudioGitError,
+  withoutPrivateCopies,
+} from "./studioGitDiff.ts";
+import {
+  forgetIndexPaths,
+  listCommittedEntries,
+  listStagedEntries,
+  namePrivateCopies,
+  noPrivateCopies,
+  pickPrivateCopies,
+  type PrivateCopies,
+  privateCopiesInCommits,
+  readTrackedKeys,
+} from "./studioPrivatePaths.ts";
 
 /**
  * The minimum GitHub loop for a coding thread (`Effect 4`): commit, push, open
@@ -162,10 +179,23 @@ const aheadBehind = (
     }),
   );
 
-const hasUncommittedChanges = (git: string, folder: string): Effect.Effect<boolean> =>
-  gitRead(git, folder, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]).pipe(
-    Effect.map((result) => result.ok && result.stdout.length > 0),
-  );
+const hasUncommittedChanges = (
+  git: string,
+  folder: string,
+  copies: PrivateCopies,
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    // Git names a new folder rather than the private file in it unless asked for all.
+    const untracked = copies.files.length > 0 ? "all" : "normal";
+    const status = yield* gitRead(git, folder, [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      `--untracked-files=${untracked}`,
+    ]);
+    const entries = status.ok ? parsePorcelainStatusZ(status.stdout) : [];
+    return (yield* withoutPrivateCopies(git, folder, copies, entries)).length > 0;
+  });
 
 const ghAuthenticated = (gh: string, folder: string): Effect.Effect<boolean> =>
   runStudioGitCommand(gh, ["auth", "status"], {
@@ -379,6 +409,8 @@ export interface PrStatusArgs {
   readonly gh: string | null;
   readonly folder: string;
   readonly baseBranch: string | null;
+  /** Private files Zeke copied into the worktree. */
+  readonly privateCopies?: PrivateCopies;
 }
 
 export const inspectStudioPrStatus = (
@@ -390,7 +422,7 @@ export const inspectStudioPrStatus = (
     const branch = yield* readCurrentBranch(git, folder);
     const remotes = yield* listRemotes(git, folder);
     const upstream = yield* readUpstream(git, folder);
-    const dirty = yield* hasUncommittedChanges(git, folder);
+    const dirty = yield* hasUncommittedChanges(git, folder, args.privateCopies ?? noPrivateCopies);
     // Before its first push the branch has no copy to be behind.
     const counts =
       upstream !== null
@@ -456,12 +488,85 @@ export interface CommitArgs {
   readonly message: string;
   /** Stage every change (new files too) first. Missing means `true`. */
   readonly stageAll?: boolean;
+  /** Private files Zeke copied into the worktree: never committed unless the branch has them. */
+  readonly privateCopies?: PrivateCopies;
 }
 
 export interface StudioCommitResult {
   readonly sha: string;
   readonly branch: string | null;
+  /** Copied private files that would have been committed, had Zeke not left them out. */
+  readonly leftOut: ReadonlyArray<string>;
+  /** Copied private files the commit holds all the same, because a Git hook added them. */
+  readonly addedByHook: ReadonlyArray<string>;
 }
+
+/**
+ * Takes copied private files out of what is staged, whoever staged them, and
+ * answers which. Done after staging: `git add` with an exclude fails while
+ * the file is still ignored.
+ */
+const unstagePrivateCopies = (
+  git: string,
+  folder: string,
+  copies: PrivateCopies,
+  tracked: ReadonlySet<string>,
+): Effect.Effect<ReadonlyArray<string>, StudioGitError> =>
+  Effect.gen(function* () {
+    const entries = yield* listStagedEntries(git, folder);
+    const leftOut =
+      entries === null ? null : pickPrivateCopies({ folder, copies, entries, tracked });
+    return leftOut !== null && (yield* forgetIndexPaths({ git, folder, names: leftOut }))
+      ? leftOut
+      : yield* new StudioGitError({
+          code: "commit_failed",
+          message: "Zeke couldn't check these changes for private files, so nothing was committed.",
+        });
+  });
+
+/** Refuses to send commits that hold a private file Zeke copied into the worktree. */
+const refusePrivateCopiesIn = (args: {
+  readonly git: string;
+  readonly folder: string;
+  readonly copies: PrivateCopies;
+  readonly notOn: ReadonlyArray<string>;
+  readonly publishedRefs: ReadonlyArray<string>;
+  readonly code: "push_failed" | "pr_failed";
+}): Effect.Effect<void, StudioGitError> =>
+  Effect.gen(function* () {
+    const held = yield* privateCopiesInCommits(args);
+    const [it, files] =
+      held !== null && held.length > 1 ? ["them", "private files"] : ["it", "a private file"];
+    return yield* held !== null && held.length === 0
+      ? Effect.void
+      : Effect.fail(
+          new StudioGitError({
+            code: args.code,
+            message:
+              held === null
+                ? "Zeke couldn't check this branch's commits for private files, so nothing was sent. Try again."
+                : `This branch's commits hold ${namePrivateCopies(held)}, ${files} Zeke copied into this worktree, so nothing was sent. Take ${it} out of those commits, then try again. A new commit that deletes ${it} isn't enough.`,
+          }),
+        );
+  });
+
+/** The remote-tracking refs of `branch`, on every remote: a fork has more than one. */
+const remoteRefsOf = (
+  git: string,
+  folder: string,
+  branch: string,
+): Effect.Effect<ReadonlyArray<string>> =>
+  isSafeRefName(branch)
+    ? gitRead(git, folder, [
+        "for-each-ref",
+        "--format=%(refname)",
+        `refs/remotes/*/${branch}`,
+      ]).pipe(
+        Effect.map((result) =>
+          result.ok ? result.stdout.split("\n").filter((ref) => ref !== "") : [],
+        ),
+      )
+    : Effect.succeed([]);
 
 export const commitStudioChanges = (
   args: CommitArgs,
@@ -484,6 +589,14 @@ export const commitStudioChanges = (
         });
       }
     }
+    const copies = args.privateCopies ?? noPrivateCopies;
+    const isGuarded = copies.files.length > 0;
+    const tracked = isGuarded
+      ? yield* readTrackedKeys(args.git, args.folder, copies)
+      : new Set<string>();
+    const leftOut = isGuarded
+      ? yield* unstagePrivateCopies(args.git, args.folder, copies, tracked)
+      : [];
     const staged = yield* runStudioGitCommand(
       args.git,
       ["diff", "--cached", "--quiet", "--no-ext-diff"],
@@ -492,7 +605,10 @@ export const commitStudioChanges = (
     if (staged.ok) {
       return yield* new StudioGitError({
         code: "nothing_to_commit",
-        message: "There's nothing to commit.",
+        message:
+          leftOut.length > 0
+            ? `There's nothing else to commit. Zeke left out ${namePrivateCopies(leftOut)}, copied into this worktree and private.`
+            : "There's nothing to commit.",
       });
     }
     if (staged.exitCode !== 1) {
@@ -515,9 +631,20 @@ export const commitStudioChanges = (
       });
     }
     const sha = yield* gitRead(args.git, args.folder, ["rev-parse", "HEAD"]);
+    // A `pre-commit` hook that stages files itself runs after they were left out.
+    const committedEntries = isGuarded
+      ? yield* listCommittedEntries(args.git, args.folder, ["-1", "HEAD"])
+      : null;
     return {
       sha: firstOutputLine(sha),
       branch: yield* readCurrentBranch(args.git, args.folder),
+      leftOut,
+      addedByHook: pickPrivateCopies({
+        folder: args.folder,
+        copies,
+        entries: committedEntries ?? [],
+        tracked,
+      }),
     };
   });
 
@@ -525,6 +652,8 @@ export interface PushArgs {
   readonly git: string;
   readonly folder: string;
   readonly baseBranch: string | null;
+  /** Private files Zeke copied into the worktree: a commit holding one is never pushed. */
+  readonly privateCopies?: PrivateCopies;
 }
 
 export interface StudioPushResult {
@@ -551,6 +680,18 @@ export const pushStudioBranch = (args: PushArgs): Effect.Effect<StudioPushResult
       return yield* new StudioGitError({
         code: "no_remote",
         message: "This repository has no remote to push to yet.",
+      });
+    }
+    const copies = args.privateCopies ?? noPrivateCopies;
+    if (copies.files.length > 0) {
+      const defaultBranch = yield* resolveDefaultBranch(args.git, args.folder, args.baseBranch);
+      yield* refusePrivateCopiesIn({
+        git: args.git,
+        folder: args.folder,
+        copies,
+        notOn: [`--remotes=${remote}`],
+        publishedRefs: yield* remoteRefsOf(args.git, args.folder, defaultBranch),
+        code: "push_failed",
       });
     }
     const pushed = yield* runStudioGitCommand(
@@ -600,6 +741,8 @@ export interface CreatePrArgs {
   readonly title: string;
   readonly body: string;
   readonly draft?: boolean;
+  /** Private files Zeke copied into the worktree: a PR never offers a commit holding one. */
+  readonly privateCopies?: PrivateCopies;
   /** Pushes the branch first; the caller holds the checkout lease around it. */
   readonly push: Effect.Effect<StudioPushResult, StudioGitError>;
 }
@@ -634,6 +777,19 @@ export const createStudioPr = (
       return yield* new StudioGitError({
         code: "default_branch",
         message: "A PR needs a base branch other than the one it comes from.",
+      });
+    }
+    const copies = args.privateCopies ?? noPrivateCopies;
+    if (copies.files.length > 0) {
+      // Against the PR's base, not the upstream, so commits the agent already pushed by itself
+      // count too. A base only GitHub has leaves the commit the worktree started from.
+      yield* refusePrivateCopiesIn({
+        git: args.git,
+        folder: args.folder,
+        copies,
+        notOn: [],
+        publishedRefs: yield* remoteRefsOf(args.git, args.folder, baseBranch),
+        code: "pr_failed",
       });
     }
     const upstream = yield* readUpstream(args.git, args.folder);

@@ -6,6 +6,7 @@ import {
   type StudioScope,
   type StudioSettings,
 } from "@zeke/shared";
+import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
 import { Data, Effect } from "effect";
 import { execFile } from "node:child_process";
@@ -28,6 +29,7 @@ import type {
   StudioCodebaseRemovalInfo,
   StudioCodebaseStorageUsage,
   StudioDetachProjectCodebaseRequest,
+  StudioFindPrivateFilesRequest,
   StudioMoveCodebaseToProjectRequest,
   StudioPatch,
   StudioPickCodebaseFolderRequest,
@@ -49,6 +51,7 @@ import {
   studioDisabledAnswer,
   type StudioProjection,
 } from "./studioProjection.ts";
+import { findPrivateFiles } from "./studioPrivateFiles.ts";
 
 /**
  * Folders and Git checkouts a project's threads may work in (`Effect 4`).
@@ -772,6 +775,9 @@ export interface StudioCodebaseService {
   readonly getCodebaseStorageUsage: (
     request?: StudioPickCodebaseFolderRequest,
   ) => Effect.Effect<StudioAnswer<StudioCodebaseStorageUsage>>;
+  readonly findPrivateFiles: (
+    request: StudioFindPrivateFilesRequest,
+  ) => Effect.Effect<StudioAnswer<StudioPrivateFilesFound>>;
   readonly setChatExecutionTarget: (
     request: StudioSetChatExecutionTargetRequest,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -837,6 +843,8 @@ export const makeStudioCodebaseService = (deps: {
     recordInScopeSet(pickedFoldersByScope, scope, canonicalRootPath);
   const recordPickedStorageFolder = (scope: StudioScope, canonicalRootPath: string): void =>
     recordInScopeSet(pickedStorageFoldersByScope, scope, canonicalRootPath);
+  const hasPickedFolder = (scope: StudioScope, canonicalRootPath: string): boolean =>
+    pickedFoldersByScope.get(scopeKeyOf(scope))?.has(canonicalRootPath) === true;
   const consumePickedFolder = (scope: StudioScope, canonicalRootPath: string): boolean => {
     const key = scopeKeyOf(scope);
     const set = pickedFoldersByScope.get(key);
@@ -1026,6 +1034,9 @@ export const makeStudioCodebaseService = (deps: {
                 gitCommonDir: folder.gitCommonDir,
                 setupCommand,
                 setupApproved: setupCommand !== null && request.setupApproved === true,
+                ...(request.privateFiles !== undefined
+                  ? { privateFiles: request.privateFiles }
+                  : {}),
               }),
             );
             if (attached.ok) {
@@ -1048,6 +1059,7 @@ export const makeStudioCodebaseService = (deps: {
               ...(request.setupApproved !== undefined
                 ? { setupApproved: request.setupApproved }
                 : {}),
+              ...(request.privateFiles !== undefined ? { privateFiles: request.privateFiles } : {}),
             }),
           );
           if (updated.ok) {
@@ -1589,6 +1601,78 @@ export const makeStudioCodebaseService = (deps: {
         }
         return yield* directories.openFolderInTerminal(canonical).pipe(
           Effect.as({ ok: true as const, data: { opened: true } }),
+          Effect.catch((error) =>
+            Effect.succeed({
+              ok: false as const,
+              error: "internal_error" as const,
+              message: error.message,
+            }),
+          ),
+        );
+      }),
+
+    findPrivateFiles: (request) =>
+      Effect.gen(function* () {
+        if (!enabled) {
+          return studioDisabledAnswer();
+        }
+        // Only a folder the person picked or attached is ever looked through.
+        const allowed = yield* withActiveScope(request.expectedScope, (scope) =>
+          Effect.gen(function* () {
+            if ("rootPath" in request) {
+              return hasPickedFolder(scope, request.rootPath)
+                ? {
+                    ok: true as const,
+                    data: { rootPath: request.rootPath, guardOptions: undefined, decided: [] },
+                  }
+                : {
+                    ok: false as const,
+                    error: "invalid_request" as const,
+                    message: "Choose this folder through the folder picker first.",
+                  };
+            }
+            const answer = yield* answerOf<StudioProjectCodebase | undefined>(scope)(
+              store.getCodebase(scope, request.codebaseId),
+            );
+            if (!answer.ok) {
+              return answer;
+            }
+            return answer.data === undefined || !answer.data.isGitRepo
+              ? { ok: false as const, error: "not_found" as const, message: "Codebase not found." }
+              : {
+                  ok: true as const,
+                  data: {
+                    rootPath: answer.data.rootPath,
+                    guardOptions: isManagedStudioCodebaseOrigin(answer.data.origin)
+                      ? { allowManagedScope: scope }
+                      : undefined,
+                    decided: [
+                      ...(answer.data.privateFiles?.files ?? []),
+                      ...(answer.data.privateFiles?.skipped ?? []),
+                    ],
+                  },
+                };
+          }),
+        );
+        if (!allowed.ok) {
+          return allowed;
+        }
+        const { rootPath, guardOptions, decided } = allowed.data;
+        const isWhereItWas = yield* Effect.try(
+          () => canonicalizeCodebaseFolder(rootPath, directories, guardOptions) === rootPath,
+        ).pipe(Effect.orElseSucceed(() => false));
+        const git = deps.gitBinary !== undefined ? deps.gitBinary : yield* resolveGitBinary();
+        if (!isWhereItWas || git === null) {
+          return {
+            ok: false as const,
+            error: "invalid_state" as const,
+            message: isWhereItWas
+              ? "Git isn't installed, so Zeke can't tell which files are private."
+              : "That folder can no longer be found.",
+          };
+        }
+        return yield* findPrivateFiles({ git, root: rootPath, decided }).pipe(
+          Effect.map((data) => ({ ok: true as const, data })),
           Effect.catch((error) =>
             Effect.succeed({
               ok: false as const,

@@ -52,6 +52,12 @@ const makeGitRepo = (name = "repo", commit = true): string => {
   return realpathSync.native(repo);
 };
 
+/** Copies saved with no known content, as in a repo that also has it publicly. */
+const copiesAt = (paths: ReadonlyArray<string>, startCommit: string | null = null) => ({
+  files: paths.map((file) => ({ path: file, blobId: "", sizeBytes: 0 })),
+  startCommit,
+});
+
 const runGitEffect = <A>(effect: Effect.Effect<A, StudioGitError>) => Effect.exit(effect);
 
 describe("studioGitDiff: parsing Git output", () => {
@@ -207,6 +213,39 @@ describe.skipIf(gitBinary === null)("studioGitDiff: real Git checkouts", () => {
       assert.isTrue(logo.binary);
       assert.deepStrictEqual(logo.hunks, []);
       assert.strictEqual(logo.patch, "");
+    }),
+  );
+
+  it.effect("keeps the delete when Git calls a private copy a rename of the deleted file", () =>
+    Effect.gen(function* () {
+      const repo = makeGitRepo();
+      const settings = "A=1\nB=2\nC=3\nD=4\n";
+      writeFileSync(path.join(repo, "sample.env"), settings);
+      git(repo, "add", "sample.env");
+      git(repo, "commit", "--quiet", "-m", "Add a sample");
+      git(repo, "rm", "--quiet", "sample.env");
+      writeFileSync(path.join(repo, ".env"), settings);
+      git(repo, "add", ".env");
+      const args = { git: gitBinary!, folder: repo };
+      const shown = yield* inspectStudioDiffSummary({
+        ...args,
+        baseBranch: "main",
+        privateCopies: copiesAt([".env"]),
+      });
+      assert.deepStrictEqual(
+        shown.files.map((file) => [file.path, file.status]),
+        [["sample.env", "deleted"]],
+      );
+      const hidden = yield* runGitEffect(
+        readStudioFileDiff({ ...args, filePath: ".env", privateCopies: copiesAt([".env"]) }),
+      );
+      assert.isTrue(Exit.isFailure(hidden));
+      const kept = yield* readStudioFileDiff({
+        ...args,
+        filePath: "sample.env",
+        privateCopies: copiesAt([".env"]),
+      });
+      assert.strictEqual(kept.deletions, 4);
     }),
   );
 

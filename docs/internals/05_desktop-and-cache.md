@@ -115,7 +115,9 @@
 - **Undo turn never touches the person's repository:** a Git-backed turn's starting and closing
   trees go into a private bare store at `<scopeDir>/snapshots/<chatId>/`, with `GIT_DIR`,
   `GIT_WORK_TREE`, and `GIT_INDEX_FILE` all Studio's own and global and system Git config not read,
-  so their filters, hooks, and line-ending settings never touch it. Undo is `read-tree --reset -u`
+  so their filters, hooks, and line-ending settings never touch it. The person's own ignore list
+  (`core.excludesFile`) is the one thing copied in, or an `.env` ignored by it alone would be
+  captured and undone. Undo is `read-tree --reset -u`
   from an index of what is there now, so ignored files and `.git` stay
   ([studioTurnSnapshots.ts](../../apps/desktop/src/main/studio/studioTurnSnapshots.ts)). The
   closing snapshot is registered before the run's scheduler slot frees, so the thread's next turn
@@ -163,6 +165,22 @@
   setup runs again next time. Settling never touches a worktree; deleting removes it only when
   the person chooses to. Removing an account trashes these folders with the rest of its Studio
   storage, which leaves Git a stale worktree entry that `git worktree prune` clears.
+- **New worktrees get copies of private files such as `.env`, never links**
+  ([studioPrivateFiles.ts](../../apps/desktop/src/main/studio/studioPrivateFiles.ts)): the main
+  folder's `.worktreeinclude` decides which, else the person's choice for the repo, else the
+  `copyPrivateFiles` setting, which covers env files only. `.worktreeinclude` arrives with commits,
+  so a file it adds waits until the person allows it. Copies are made before the setup command, and
+  again for a worktree adopted after a failed setup, never over a file already there. No agent tool
+  may change the setting or a repo's choice, and file names never reach logs or analytics.
+- **Git's ignore rules don't keep those copies out of a thread's work**
+  ([studioPrivatePaths.ts](../../apps/desktop/src/main/studio/studioPrivatePaths.ts)): an agent can
+  rewrite `.gitignore` or move a file at any time. So each copy's path and Git blob ID, and the
+  commit the worktree started from, are saved in `chat_private_files` before the first copy is made,
+  never in the worktree or `.git`, and everything Zeke does with a worktree (Changes, commit, push, a
+  PR, turn snapshots and undo) must go by them. A file the repo itself tracks, in HEAD or in what a
+  merge brings in, is the repo's own. This can't stop an agent that commits and pushes by itself, or
+  one that copies a secret into another file, renames an edited copy, or puts it in a file the repo
+  already has.
 - **A sub-thread is an ordinary chat with a parent**
   ([studioThreadOps.ts](../../apps/desktop/src/main/studio/store/studioThreadOps.ts)): there is no
   depth limit, so nothing may recurse over a tree in JavaScript, and `root_chat_id` is only a copy

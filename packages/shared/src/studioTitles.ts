@@ -21,6 +21,8 @@ export interface StudioSettingsValue {
   readonly codebaseStorage?: StudioCodebaseStorageSetting | undefined;
   readonly autoManageClonedRepos?: boolean | undefined;
   readonly autoManageCreatedProjects?: boolean | undefined;
+  /** Copies a repo's env files into new worktrees unless the person chose otherwise for it. */
+  readonly copyPrivateFiles?: boolean | undefined;
 }
 
 export interface ResolvedStudioSettingsValue {
@@ -28,6 +30,7 @@ export interface ResolvedStudioSettingsValue {
   readonly codebaseStorage: StudioCodebaseStorageSetting;
   readonly autoManageClonedRepos: boolean;
   readonly autoManageCreatedProjects: boolean;
+  readonly copyPrivateFiles: boolean;
 }
 
 export const defaultStudioSettings: ResolvedStudioSettingsValue = {
@@ -35,6 +38,7 @@ export const defaultStudioSettings: ResolvedStudioSettingsValue = {
   codebaseStorage: { kind: "studio" },
   autoManageClonedRepos: true,
   autoManageCreatedProjects: true,
+  copyPrivateFiles: false,
 };
 
 /** Fills in defaults for any optional Studio setting field. */
@@ -47,6 +51,7 @@ export const resolveStudioSettings = (
     settings?.autoManageClonedRepos ?? defaultStudioSettings.autoManageClonedRepos,
   autoManageCreatedProjects:
     settings?.autoManageCreatedProjects ?? defaultStudioSettings.autoManageCreatedProjects,
+  copyPrivateFiles: settings?.copyPrivateFiles ?? defaultStudioSettings.copyPrivateFiles,
 });
 
 export const studioUntitledChatTitle = "New conversation";

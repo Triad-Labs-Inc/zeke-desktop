@@ -4,6 +4,7 @@ import type {
   StudioProjectCodebase,
   StudioScope,
 } from "@zeke/shared";
+import { defaultStudioSettings, resolveStudioSettings } from "@zeke/shared/studioTitles";
 import { Effect } from "effect";
 import { isWithinDirectoryCaseInsensitive } from "../../studio/pathContainment.ts";
 import type { StudioPatch } from "../../studioIpc.ts";
@@ -15,6 +16,7 @@ import {
   resolveGitBinary,
   type StudioCodebaseError,
 } from "./studioCodebases.ts";
+import { copyPrivateFiles, describePrivateFilesCopy } from "./studioPrivateFiles.ts";
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
 import type { QueuedRunEntry } from "./studioScheduler.ts";
 import { makeStudioWorktreeBases } from "./studioWorktreeBase.ts";
@@ -34,8 +36,9 @@ import {
  * other codebases it may only read, and a note telling the agent about them.
  *
  * A thread in `worktree` mode gets its worktree here on its first run: made on
- * a new `feat/<slug>` branch from the remote's latest default branch, set up
- * with the codebase's approved command (if any), then saved on the thread. A
+ * a new `feat/<slug>` branch from the remote's latest default branch, given
+ * the private files the person chose, set up with the codebase's approved
+ * command (if any), then saved on the thread. A
  * saved worktree that went missing fails the run with a plain message; the run
  * never falls back to the main checkout.
  */
@@ -268,6 +271,52 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       };
     });
 
+  /**
+   * Gives a new worktree the repo's private files and says what it did. `false` when
+   * stopped; anything else that goes wrong is only noted, since the thread can work without.
+   */
+  const addPrivateFiles = (
+    entry: QueuedRunEntry,
+    codebase: StudioProjectCodebase,
+    git: string,
+    worktreePath: string,
+    isCancelled: () => boolean,
+  ): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const settings = yield* store
+        .getSettings(entry.scope)
+        .pipe(Effect.orElseSucceed(() => defaultStudioSettings));
+      const outcome = yield* Effect.raceFirst(
+        copyPrivateFiles({
+          git,
+          root: codebase.rootPath,
+          worktreePath,
+          choice: codebase.privateFiles ?? null,
+          always: resolveStudioSettings(settings).copyPrivateFiles,
+          record: (note) =>
+            store
+              .recordChatPrivateFiles(entry.scope, {
+                chatId: entry.chatId,
+                codebaseId: codebase.codebaseId,
+                ...note,
+              })
+              .pipe(
+                Effect.as(true),
+                Effect.orElseSucceed(() => false),
+              ),
+        }),
+        waitForCancel(isCancelled),
+      );
+      if (outcome === "cancelled") {
+        return false;
+      }
+      const told = describePrivateFilesCopy(outcome);
+      if (told !== null) {
+        yield* emitActivity(entry, activity(entry, "private-files", { kind: "note", ...told }));
+      }
+      return true;
+    });
+
   const prepareWorktree = (
     entry: QueuedRunEntry,
     chat: StudioChat,
@@ -356,6 +405,17 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
             status: "completed",
           }),
         );
+      }
+
+      // Before setup, which may need them. One left by a setup that failed is given only
+      // what it lacks: a file already there is never written over.
+      if (!(yield* addPrivateFiles(entry, codebase, git, worktree.path, isCancelled))) {
+        return {
+          ok: false as const,
+          aborted: true,
+          errorCode: "cancelled_during_startup",
+          errorMessage: "Stopped while preparing the workspace.",
+        };
       }
 
       // Setup never runs unless the person approved this exact command. A

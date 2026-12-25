@@ -3,8 +3,10 @@ import type {
   StudioCodebaseDefaultMode,
   StudioCodebaseOrigin,
   StudioExecutionMode,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
 } from "@zeke/shared";
+import { isStudioPrivateFilePath, studioMaxPrivateFiles } from "@zeke/shared/studioPrivateFiles";
 import {
   isStudioCodebaseOrigin,
   isStudioExecutionMode,
@@ -13,6 +15,7 @@ import {
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import type { PrivateCopyNote } from "../studioPrivatePaths.ts";
 import {
   decodeChatRow,
   decodeProjectCodebaseRow,
@@ -53,6 +56,8 @@ export interface AttachCodebaseInput {
   readonly setupCommand?: string | null;
   /** Saves `setupCommand` as approved to run; it never runs unless approved. */
   readonly setupApproved?: boolean;
+  /** Which private files the person lets new worktrees have; `null` when they haven't said. */
+  readonly privateFiles?: StudioPrivateFilesChoice | null;
   readonly sourceChatId?: string | null;
   readonly sourceRunId?: string | null;
   readonly at?: string;
@@ -63,7 +68,19 @@ export interface UpdateCodebaseInput {
   /** `null` clears the command. A changed command needs approving again. */
   readonly setupCommand?: string | null;
   readonly setupApproved?: boolean;
+  readonly privateFiles?: StudioPrivateFilesChoice;
   readonly at?: string;
+}
+
+/** A private file Zeke copied into a thread's worktree of one codebase. */
+export interface ChatPrivateFile {
+  readonly codebaseId: string;
+  readonly path: string;
+  /** Its Git blob ID, or `""` when its content can't tell it apart (`studioPrivatePaths.ts`). */
+  readonly blobId: string;
+  readonly sizeBytes: number;
+  /** The commit the worktree started from. */
+  readonly startCommit: string;
 }
 
 export interface MoveCodebaseToProjectResult {
@@ -106,6 +123,24 @@ const normalizeSetupCommand = (value: string | null | undefined): string | null 
     invalid("setupCommand", "unexpected_nul");
   }
   return trimmed;
+};
+
+const isObjectId = (value: string): boolean => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value);
+
+const privateFilesJson = (choice: StudioPrivateFilesChoice): string => {
+  for (const [field, files] of [
+    ["privateFiles.files", choice.files],
+    ["privateFiles.skipped", choice.skipped],
+  ] as const) {
+    if (files.length > studioMaxPrivateFiles || !files.every(isStudioPrivateFilePath)) {
+      invalid(field, "expected_paths_inside_repo");
+    }
+  }
+  return JSON.stringify({
+    files: choice.files,
+    skipped: choice.skipped,
+    addsNew: choice.addsNew,
+  } satisfies StudioPrivateFilesChoice);
 };
 
 /**
@@ -196,13 +231,14 @@ export const makeCodebaseOps = (args: {
     `INSERT INTO project_codebases (
        codebase_id, project_id, name, root_path, origin, is_git_repo, has_remote,
        default_branch, git_common_dir, default_mode, setup_command, setup_approved_at,
-       source_chat_id, source_run_id, trusted_at, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       source_chat_id, source_run_id, trusted_at, created_at, updated_at, private_files_json
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      RETURNING *`,
   );
   const updateCodebaseStmt = db.prepare(
     `UPDATE project_codebases
-        SET setup_command = ?, setup_approved_at = ?, updated_at = ?
+        SET setup_command = ?, setup_approved_at = ?, updated_at = ?,
+            private_files_json = COALESCE(?, private_files_json)
       WHERE codebase_id = ?
       RETURNING *`,
   );
@@ -246,6 +282,18 @@ export const makeCodebaseOps = (args: {
       WHERE chat_id = ? AND deleted_at IS NULL
         AND codebase_id = ? AND execution_mode = 'worktree'
       RETURNING *`,
+  );
+
+  const insertChatPrivateFileStmt = db.prepare(
+    `INSERT OR IGNORE INTO chat_private_files
+       (chat_id, codebase_id, path, blob_id, size_bytes, start_commit)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  );
+  const selectChatStartCommitStmt = db.prepare(
+    "SELECT start_commit FROM chat_private_files WHERE chat_id = ? AND codebase_id = ? LIMIT 1",
+  );
+  const listChatPrivateFilesStmt = db.prepare(
+    `SELECT * FROM chat_private_files WHERE chat_id = ? ORDER BY codebase_id, path, blob_id`,
   );
 
   const getCodebaseSync = (codebaseId: string): StudioProjectCodebase | undefined => {
@@ -307,6 +355,10 @@ export const makeCodebaseOps = (args: {
             4_096,
           );
           const setupCommand = normalizeSetupCommand(input.setupCommand) ?? null;
+          const privateFiles =
+            input.isGitRepo && input.privateFiles !== undefined && input.privateFiles !== null
+              ? privateFilesJson(input.privateFiles)
+              : null;
           return inStudioTransaction(db, () => {
             if (input.projectId !== null) {
               if (selectActiveProjectStmt.get(input.projectId) === undefined) {
@@ -337,6 +389,7 @@ export const makeCodebaseOps = (args: {
               at,
               at,
               at,
+              privateFiles,
             );
             return decodeProjectCodebaseRow(
               dbPath,
@@ -372,6 +425,8 @@ export const makeCodebaseOps = (args: {
           assertNonEmptyId("project_codebase", "codebaseId", input.codebaseId);
           assertOptionalIsoTimestamp("project_codebase", "at", input.at);
           const nextCommand = normalizeSetupCommand(input.setupCommand);
+          const privateFiles =
+            input.privateFiles === undefined ? null : privateFilesJson(input.privateFiles);
           return inStudioTransaction(db, () => {
             const existing = requireCodebase(input.codebaseId);
             if (
@@ -394,7 +449,13 @@ export const makeCodebaseOps = (args: {
                   : commandChanged
                     ? null
                     : existing.setupApprovedAt;
-            const row = updateCodebaseStmt.get(setupCommand, setupApprovedAt, at, input.codebaseId);
+            const row = updateCodebaseStmt.get(
+              setupCommand,
+              setupApprovedAt,
+              at,
+              existing.isGitRepo ? privateFiles : null,
+              input.codebaseId,
+            );
             return decodeProjectCodebaseRow(
               dbPath,
               requireRow(dbPath, row, "missing_codebase_after_update"),
@@ -499,6 +560,64 @@ export const makeCodebaseOps = (args: {
             return decodeChatRow(dbPath, row);
           });
         }),
+
+      /**
+       * Adds to what was copied into a thread's worktree: a retried setup forgets
+       * nothing, and keeps the starting commit saved first.
+       */
+      recordChatPrivateFiles: (input: {
+        readonly chatId: string;
+        readonly codebaseId: string;
+        readonly startCommit: string;
+        readonly files: ReadonlyArray<PrivateCopyNote>;
+      }): void =>
+        runOp("record_chat_private_files", () => {
+          assertNonEmptyId("chat", "chatId", input.chatId);
+          assertNonEmptyId("chat", "codebaseId", input.codebaseId);
+          if (
+            !isObjectId(input.startCommit) ||
+            !input.files.every(
+              (file) => isStudioPrivateFilePath(file.path) && file.blobIds.every(isObjectId),
+            )
+          ) {
+            throw new StudioInvalidInputError({
+              entity: "chat",
+              field: "privateFiles",
+              reason: "expected_paths_and_object_ids",
+            });
+          }
+          inStudioTransaction(db, () => {
+            if (selectChatStmt.get(input.chatId) === undefined) {
+              throw new StudioNotFoundError({ entity: "chat", id: input.chatId });
+            }
+            const startCommit =
+              selectChatStartCommitStmt.get(input.chatId, input.codebaseId)?.start_commit ??
+              input.startCommit;
+            for (const file of input.files) {
+              for (const blobId of file.blobIds.length > 0 ? file.blobIds : [""]) {
+                insertChatPrivateFileStmt.run(
+                  input.chatId,
+                  input.codebaseId,
+                  file.path,
+                  blobId,
+                  file.sizeBytes,
+                  startCommit,
+                );
+              }
+            }
+          });
+        }),
+
+      listChatPrivateFiles: (chatId: string): ReadonlyArray<ChatPrivateFile> =>
+        runOp("list_chat_private_files", () =>
+          listChatPrivateFilesStmt.all(chatId).map((row) => ({
+            codebaseId: String(row.codebase_id),
+            path: String(row.path),
+            blobId: String(row.blob_id),
+            sizeBytes: Number(row.size_bytes),
+            startCommit: String(row.start_commit),
+          })),
+        ),
 
       /**
        * Points a thread at one of its project's codebases, or at none. Once a

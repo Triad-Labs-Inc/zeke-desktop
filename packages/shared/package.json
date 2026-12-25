@@ -90,6 +90,7 @@
     "./studioSheetsPatch": "./src/studioSheetsPatch.ts",
     "./StudioSheetsProtocol": "./src/StudioSheetsProtocol.ts",
     "./studioPrLoop": "./src/studioPrLoop.ts",
+    "./studioPrivateFiles": "./src/studioPrivateFiles.ts",
     "./studioRasterDimensions": "./src/studioRasterDimensions.ts",
     "./studioSlides": "./src/studioSlides.ts",
     "./studioSlidesCharts": "./src/studioSlidesCharts.ts",

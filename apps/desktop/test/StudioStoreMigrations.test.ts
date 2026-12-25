@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 10);
-            assert.strictEqual(studioSchemaVersion, 10);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 11);
+            assert.strictEqual(studioSchemaVersion, 11);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect
@@ -649,12 +649,14 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               codebaseStorage: { kind: "custom", rootPath: "/Users/ada/Code" },
               autoManageClonedRepos: false,
               autoManageCreatedProjects: false,
+              copyPrivateFiles: true,
             });
             assert.deepStrictEqual(chosen, {
               titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
               codebaseStorage: { kind: "custom", rootPath: "/Users/ada/Code" },
               autoManageClonedRepos: false,
               autoManageCreatedProjects: false,
+              copyPrivateFiles: true,
             });
             assert.deepStrictEqual(
               (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
@@ -683,6 +685,114 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               codebaseStorage: { kind: "studio" },
               autoManageClonedRepos: false,
               autoManageCreatedProjects: false,
+              copyPrivateFiles: true,
+            });
+          }),
+        );
+      }),
+  );
+
+  it.effect(
+    "v11 keeps every codebase, with no private files chosen yet, and reads a damaged choice as none",
+    () =>
+      Effect.gen(function* () {
+        const root = makeTempRoot();
+        const scope = { accountId: "acct-v10", workspaceId: "ws-v10" };
+        const dbPath = studioDbPath(root, scope);
+        writeLegacyDatabase(dbPath, 1);
+        const seed = new DatabaseSync(dbPath);
+        try {
+          for (let v = 1; v < 10; v += 1) {
+            studioMigrations[v]!(seed, dbPath);
+            seed.exec(`PRAGMA user_version = ${v + 1};`);
+          }
+          const ts = "2026-12-20T10:00:00.000Z";
+          seed
+            .prepare(
+              `INSERT INTO project_codebases (
+                 codebase_id, project_id, name, root_path, is_git_repo, default_branch,
+                 git_common_dir, setup_command, setup_approved_at, trusted_at, created_at, updated_at
+               ) VALUES ('cb-1', NULL, 'app', '/tmp/app', 1, 'main', '/tmp/app/.git', 'make', ?, ?, ?, ?)`,
+            )
+            .run(ts, ts, ts, ts);
+        } finally {
+          seed.close();
+        }
+        yield* withStudioStore(root, (studio) =>
+          Effect.gen(function* () {
+            yield* studio.openScope(scope);
+            const migrated = yield* studio.getCodebase(scope, "cb-1");
+            assert.strictEqual(migrated?.setupCommand, "make");
+            assert.isNull(migrated?.privateFiles);
+
+            const privateFiles = { files: [".env"], skipped: [".env.test"], addsNew: true };
+            const chosen = yield* studio.updateCodebase(scope, {
+              codebaseId: "cb-1",
+              privateFiles,
+            });
+            assert.deepStrictEqual(chosen.privateFiles, privateFiles);
+            assert.isNotNull(chosen.setupApprovedAt);
+            // Changing something else keeps the choice.
+            const kept = yield* studio.updateCodebase(scope, {
+              codebaseId: "cb-1",
+              setupCommand: null,
+            });
+            assert.deepStrictEqual(kept.privateFiles, privateFiles);
+            for (const file of ["/etc/passwd", "../.env", "apps/../../.env", ".git/config", ""]) {
+              const refused = yield* studio
+                .updateCodebase(scope, {
+                  codebaseId: "cb-1",
+                  privateFiles: { files: [file], skipped: [], addsNew: false },
+                })
+                .pipe(Effect.flip);
+              assert.instanceOf(refused, StudioInvalidInputError);
+            }
+
+            // A thread from before v11 has nothing noted; what is noted goes with the thread.
+            assert.deepStrictEqual(yield* studio.listChatPrivateFiles(scope, "legacy-chat"), []);
+            const [first, second, start] = ["a", "b", "c"].map((letter) => letter.repeat(40));
+            const note = (file: string, blobId: string, chatId = "legacy-chat", from = start!) =>
+              studio.recordChatPrivateFiles(scope, {
+                chatId,
+                codebaseId: "cb-1",
+                startCommit: from,
+                files: [{ path: file, blobIds: blobId === "" ? [] : [blobId], sizeBytes: 8 }],
+              });
+            yield* note(".env", first!);
+            yield* note(".env", first!);
+            // A later try adds what it found, and keeps the commit the worktree started from.
+            yield* note(".env", second!, "legacy-chat", second);
+            yield* note("web/.env", "");
+            const noted = { codebaseId: "cb-1", sizeBytes: 8, startCommit: start! };
+            assert.deepStrictEqual(yield* studio.listChatPrivateFiles(scope, "legacy-chat"), [
+              { ...noted, path: ".env", blobId: first! },
+              { ...noted, path: ".env", blobId: second! },
+              { ...noted, path: "web/.env", blobId: "" },
+            ]);
+            for (const [file, blobId] of [
+              ["../x", first!],
+              [".env", "not-an-id"],
+            ] as const) {
+              const refused = yield* note(file, blobId).pipe(Effect.flip);
+              assert.instanceOf(refused, StudioInvalidInputError);
+            }
+            assert.instanceOf(
+              yield* note(".env", first!, "no-such-chat").pipe(Effect.flip),
+              StudioNotFoundError,
+            );
+            yield* studio.deleteChat(scope, "legacy-chat");
+            assert.deepStrictEqual(yield* studio.listChatPrivateFiles(scope, "legacy-chat"), []);
+
+            const raw = new DatabaseSync(dbPath);
+            try {
+              raw.exec(`UPDATE project_codebases SET private_files_json = '{"files":["../x"]}'`);
+            } finally {
+              raw.close();
+            }
+            assert.deepStrictEqual((yield* studio.getCodebase(scope, "cb-1"))?.privateFiles, {
+              files: [],
+              skipped: [],
+              addsNew: false,
             });
           }),
         );

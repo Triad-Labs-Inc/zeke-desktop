@@ -60,6 +60,12 @@ const makeRepoWithRemote = (options: { readonly remote?: boolean } = {}) => {
   return { repo: realpathSync.native(repo), remote };
 };
 
+/** Copies saved with no known content, as in a repo that also has it publicly. */
+const copiesAt = (paths: ReadonlyArray<string>, startCommit: string | null = null) => ({
+  files: paths.map((file) => ({ path: file, blobId: "", sizeBytes: 0 })),
+  startCommit,
+});
+
 /** A stand-in `gh`: answers from files in its folder and records what it was asked. */
 const makeFakeGh = () => {
   const dir = realpathSync.native(makeTempDir("zeke-fake-gh-"));
@@ -279,6 +285,200 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
         baseBranch: "main",
       });
       assert.strictEqual(noRemote.unavailableReason, "no_remote");
+    }),
+  );
+
+  it.effect(
+    "refuses a PR over a private copy the agent already pushed, or a merge slipped in",
+    () =>
+      Effect.gen(function* () {
+        const { repo } = makeRepoWithRemote();
+        const fake = makeFakeGh();
+        git(repo, "checkout", "--quiet", "-b", "feat/scroll");
+        writeFileSync(path.join(repo, ".env"), "TOKEN=1\n");
+        git(repo, "add", ".env");
+        git(repo, "commit", "--quiet", "-m", "Oops");
+        git(repo, "push", "--quiet", "--set-upstream", "origin", "feat/scroll");
+        const openPr = createStudioPr({
+          git: gitBinary!,
+          gh: fake.gh,
+          folder: repo,
+          defaultBranch: "main",
+          baseBranch: null,
+          title: "Scroll",
+          body: "",
+          privateCopies: copiesAt([".env"]),
+          push: Effect.die("nothing to push"),
+        });
+        const refused = failureOf(yield* Effect.exit(openPr));
+        assert.strictEqual(refused?.code, "pr_failed");
+        assert.include(refused?.message ?? "", ".env");
+        assert.isNull(fake.read("create-args"));
+
+        // Added by the merge commit itself, in neither of its parents.
+        git(repo, "checkout", "--quiet", "-b", "feat/merge", "main");
+        writeFileSync(path.join(repo, "a.txt"), "a\n");
+        git(repo, "add", "a.txt");
+        git(repo, "commit", "--quiet", "-m", "Add a");
+        git(repo, "checkout", "--quiet", "-b", "side", "main");
+        writeFileSync(path.join(repo, "b.txt"), "b\n");
+        git(repo, "add", "b.txt");
+        git(repo, "commit", "--quiet", "-m", "Add b");
+        git(repo, "checkout", "--quiet", "feat/merge");
+        git(repo, "merge", "--quiet", "--no-commit", "side");
+        mkdirSync(path.join(repo, "apps"));
+        writeFileSync(path.join(repo, "apps", ".ENV"), "TOKEN=1\n");
+        git(repo, "add", "apps/.ENV");
+        git(repo, "commit", "--quiet", "-m", "Merge side");
+        const push = (paths: ReadonlyArray<string>) =>
+          Effect.exit(
+            pushStudioBranch({
+              git: gitBinary!,
+              folder: repo,
+              baseBranch: "main",
+              privateCopies: copiesAt(paths),
+            }),
+          );
+        const pushRefused = failureOf(yield* push(["apps/.env"]));
+        assert.strictEqual(pushRefused?.code, "push_failed");
+        assert.include(pushRefused?.message ?? "", "apps/.ENV");
+        // A thread without a list (one from before copies were noted) pushes as it always did.
+        assert.isTrue(Exit.isSuccess(yield* push([])));
+      }),
+  );
+
+  it.effect("pushes to a fork and to a new remote, whatever the repo tracked before", () =>
+    Effect.gen(function* () {
+      const { repo } = makeRepoWithRemote();
+      // Long ago the repo itself had, then dropped, a file where a copy is now.
+      writeFileSync(path.join(repo, ".env"), "OLD=1\n");
+      git(repo, "add", ".env");
+      git(repo, "commit", "--quiet", "-m", "Ship env");
+      git(repo, "rm", "--quiet", ".env");
+      git(repo, "commit", "--quiet", "-m", "Drop env");
+      git(repo, "push", "--quiet", "origin", "main");
+      const start = git(repo, "rev-parse", "HEAD");
+      git(repo, "checkout", "--quiet", "-b", "feat/fork");
+      writeFileSync(path.join(repo, "a.txt"), "a\n");
+      git(repo, "add", "a.txt");
+      git(repo, "commit", "--quiet", "-m", "Add a");
+      const fork = path.join(path.dirname(repo), "fork.git");
+      git(path.dirname(repo), "init", "--quiet", "--bare", "fork.git");
+      git(repo, "remote", "add", "fork", fork);
+      git(repo, "config", "branch.feat/fork.remote", "fork");
+      const push = pushStudioBranch({
+        git: gitBinary!,
+        folder: repo,
+        baseBranch: "main",
+        privateCopies: copiesAt([".env"], start),
+      });
+      assert.strictEqual((yield* push).remote, "fork");
+
+      // Upstream then ships its own `.env`; merging that in is no copy either.
+      git(repo, "checkout", "--quiet", "main");
+      writeFileSync(path.join(repo, ".env"), "PUBLIC=1\n");
+      git(repo, "add", ".env");
+      git(repo, "commit", "--quiet", "-m", "Ship env again");
+      git(repo, "push", "--quiet", "origin", "main");
+      git(repo, "checkout", "--quiet", "feat/fork");
+      git(repo, "merge", "--quiet", "--no-edit", "main");
+      yield* push;
+
+      git(repo, "checkout", "--quiet", "-b", "feat/leak", start);
+      writeFileSync(path.join(repo, ".env"), "SECRET=1\n");
+      git(repo, "add", ".env");
+      git(repo, "commit", "--quiet", "-m", "Oops");
+      assert.strictEqual(failureOf(yield* Effect.exit(push))?.code, "push_failed");
+    }),
+  );
+
+  it.effect("checks a PR from the starting commit when its base is only on GitHub", () =>
+    Effect.gen(function* () {
+      const { repo } = makeRepoWithRemote();
+      const fake = makeFakeGh();
+      const start = git(repo, "rev-parse", "HEAD");
+      git(repo, "checkout", "--quiet", "-b", "feat/release-fix");
+      writeFileSync(path.join(repo, ".env"), "SECRET=1\n");
+      git(repo, "add", ".env");
+      git(repo, "commit", "--quiet", "-m", "Oops");
+      git(repo, "push", "--quiet", "--set-upstream", "origin", "feat/release-fix");
+      const openPr = createStudioPr({
+        git: gitBinary!,
+        gh: fake.gh,
+        folder: repo,
+        defaultBranch: "main",
+        baseBranch: "release/2",
+        title: "Fix",
+        body: "",
+        privateCopies: copiesAt([".env"], start),
+        push: Effect.die("already pushed"),
+      });
+      const refused = failureOf(yield* Effect.exit(openPr));
+      assert.strictEqual(refused?.code, "pr_failed");
+      assert.include(refused?.message ?? "", ".env");
+      assert.isNull(fake.read("create-args"));
+    }),
+  );
+
+  it.effect(
+    "keeps a repo file a merge or cherry-pick brings in, and still leaves the copy out",
+    () =>
+      Effect.gen(function* () {
+        const { repo } = makeRepoWithRemote();
+        const commit = commitStudioChanges({
+          git: gitBinary!,
+          folder: repo,
+          message: "Finish",
+          privateCopies: copiesAt([".env", "apps/.env"], git(repo, "rev-parse", "HEAD")),
+        });
+        git(repo, "checkout", "--quiet", "-b", "theirs");
+        writeFileSync(path.join(repo, ".env"), "PUBLIC=1\n");
+        git(repo, "add", ".env");
+        git(repo, "commit", "--quiet", "-m", "Ship env");
+        for (const [branch, start] of [
+          ["merging", ["merge", "--quiet", "--no-ff", "--no-commit", "theirs"]],
+          ["picking", ["cherry-pick", "theirs"]],
+        ] as const) {
+          git(repo, "checkout", "--quiet", "-b", branch, "main");
+          // Stops halfway on a conflict, for the person or the agent to finish.
+          writeFileSync(path.join(repo, "own.txt"), `${branch}\n`);
+          git(repo, "add", "own.txt");
+          git(repo, "commit", "--quiet", "-m", "Own work");
+          if (branch === "merging") {
+            git(repo, ...start);
+          } else {
+            git(repo, ...start, "--no-commit");
+            writeFileSync(
+              path.join(repo, ".git", "CHERRY_PICK_HEAD"),
+              `${git(repo, "rev-parse", "theirs")}\n`,
+            );
+          }
+          mkdirSync(path.join(repo, "apps"), { recursive: true });
+          writeFileSync(path.join(repo, "apps", ".env"), "SECRET=1\n");
+          const done = yield* commit;
+          assert.deepStrictEqual(done.leftOut, ["apps/.env"]);
+          assert.strictEqual(git(repo, "show", "HEAD:.env"), "PUBLIC=1");
+        }
+      }),
+  );
+
+  it.effect("says at once when a Git hook puts a copy into the commit, and won't push it", () =>
+    Effect.gen(function* () {
+      const { repo } = makeRepoWithRemote();
+      const privateCopies = copiesAt([".env"], git(repo, "rev-parse", "HEAD"));
+      git(repo, "checkout", "--quiet", "-b", "feat/hook");
+      writeFileSync(path.join(repo, ".env"), "SECRET=1\n");
+      writeFileSync(path.join(repo, "a.txt"), "a\n");
+      const hook = path.join(repo, ".git", "hooks", "pre-commit");
+      mkdirSync(path.dirname(hook), { recursive: true });
+      writeFileSync(hook, "#!/bin/sh\ngit add --all\n");
+      chmodSync(hook, 0o755);
+      const args = { git: gitBinary!, folder: repo, privateCopies };
+      const done = yield* commitStudioChanges({ ...args, message: "Add a" });
+      assert.deepStrictEqual(done.leftOut, [".env"]);
+      assert.deepStrictEqual(done.addedByHook, [".env"]);
+      const push = yield* Effect.exit(pushStudioBranch({ ...args, baseBranch: "main" }));
+      assert.strictEqual(failureOf(push)?.code, "push_failed");
     }),
   );
 

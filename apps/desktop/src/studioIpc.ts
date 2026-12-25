@@ -32,6 +32,7 @@ import type {
   StudioMessage,
   StudioPickedCodebaseFolder,
   StudioProject,
+  StudioPrivateFilesChoice,
   StudioProjectCodebase,
   StudioProvider,
   StudioRun,
@@ -47,6 +48,7 @@ import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
 import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
+import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
 export type { RunnerSupervisorPhase, StudioDocumentPatchResult };
@@ -119,6 +121,7 @@ export const StudioIpcChannel = {
   openStudioCodebaseInTerminal: "studio:open-codebase-in-terminal",
   pickStudioCodebaseStorageFolder: "studio:pick-codebase-storage-folder",
   getStudioCodebaseStorageUsage: "studio:get-codebase-storage-usage",
+  findStudioPrivateFiles: "studio:find-private-files",
   setStudioChatExecutionTarget: "studio:set-chat-execution-target",
   inspectStudioChatWorktree: "studio:inspect-chat-worktree",
   openStudioChatInTerminal: "studio:open-chat-in-terminal",
@@ -203,6 +206,7 @@ export const studioChannels = [
   StudioIpcChannel.openStudioCodebaseInTerminal,
   StudioIpcChannel.pickStudioCodebaseStorageFolder,
   StudioIpcChannel.getStudioCodebaseStorageUsage,
+  StudioIpcChannel.findStudioPrivateFiles,
   StudioIpcChannel.setStudioChatExecutionTarget,
   StudioIpcChannel.inspectStudioChatWorktree,
   StudioIpcChannel.openStudioChatInTerminal,
@@ -481,6 +485,8 @@ export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeG
   readonly setupCommand?: string | null;
   /** The person approved `setupCommand` to run in new worktrees. */
   readonly setupApproved?: boolean;
+  /** The private files the person ticked, or saw listed, for new worktrees. */
+  readonly privateFiles?: StudioPrivateFilesChoice;
   /** The person read the trust note and chose Trust & attach. */
   readonly trustConfirmed: true;
 }
@@ -489,7 +495,12 @@ export interface StudioUpdateProjectCodebaseRequest extends StudioExpectedScopeG
   readonly codebaseId: string;
   readonly setupCommand?: string | null;
   readonly setupApproved?: boolean;
+  readonly privateFiles?: StudioPrivateFilesChoice;
 }
+
+/** A folder just picked (not attached yet), or an attached codebase. */
+export type StudioFindPrivateFilesRequest = StudioExpectedScopeGuard &
+  ({ readonly rootPath: string } | { readonly codebaseId: string });
 
 export interface StudioMoveCodebaseToProjectRequest extends StudioExpectedScopeGuard {
   readonly codebaseId: string;
@@ -577,6 +588,10 @@ export interface StudioCommitChatChangesRequest extends StudioExpectedScopeGuard
 export interface StudioCommitResult {
   readonly sha: string;
   readonly branch: string | null;
+  /** Private files (`.env`) Zeke had copied into the worktree, and left out of the commit. */
+  readonly leftOut: ReadonlyArray<string>;
+  /** Ones the commit holds all the same, because a Git hook added them. */
+  readonly addedByHook: ReadonlyArray<string>;
 }
 
 export interface StudioPushResult {
@@ -678,6 +693,7 @@ export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
   readonly codebaseStorage?: StudioCodebaseStorageSetting | undefined;
   readonly autoManageClonedRepos?: boolean | undefined;
   readonly autoManageCreatedProjects?: boolean | undefined;
+  readonly copyPrivateFiles?: boolean | undefined;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {
@@ -1263,6 +1279,10 @@ export interface StudioZekeApi {
   readonly getStudioCodebaseStorageUsage: (
     request?: StudioPickCodebaseFolderRequest,
   ) => Promise<StudioAnswer<StudioCodebaseStorageUsage>>;
+  /** The files Git ignores that new worktrees could get, by name only. */
+  readonly findStudioPrivateFiles: (
+    request: StudioFindPrivateFilesRequest,
+  ) => Promise<StudioAnswer<StudioPrivateFilesFound>>;
   readonly setStudioChatExecutionTarget: (
     request: StudioSetChatExecutionTargetRequest,
   ) => Promise<StudioAnswer<StudioChat>>;

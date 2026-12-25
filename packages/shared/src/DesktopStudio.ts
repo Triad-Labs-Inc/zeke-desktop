@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { studioBoardJobIds } from "./studioBoardJobs.ts";
+import { isStudioPrivateFilePath, studioMaxPrivateFiles } from "./studioPrivateFiles.ts";
 import { isUtcInstantText } from "./utcInstants.ts";
 import {
   studioActivityKinds,
@@ -275,6 +276,20 @@ export const StudioCodebaseSetupCommand = Schema.String.check(
   }),
 );
 
+const StudioPrivateFilePaths = Schema.Array(
+  Schema.String.check(
+    Schema.makeFilter((value) => isStudioPrivateFilePath(value), { title: "PrivateFilePath" }),
+  ),
+).check(Schema.isMaxLength(studioMaxPrivateFiles));
+
+/** Which private files (`.env`) the person lets Zeke copy into a repo's new worktrees. */
+export const StudioPrivateFilesChoice = Schema.Struct({
+  files: StudioPrivateFilePaths,
+  skipped: StudioPrivateFilePaths,
+  addsNew: Schema.Boolean,
+});
+export type StudioPrivateFilesChoice = typeof StudioPrivateFilesChoice.Type;
+
 /**
  * A folder or Git checkout known to Studio — either attached by the person
  * (`origin: "attached"`, never touched on disk when detached) or cloned/created
@@ -294,6 +309,8 @@ export const StudioProjectCodebase = Schema.Struct({
   defaultMode: StudioCodebaseDefaultMode,
   setupCommand: Schema.NullOr(StudioCodebaseSetupCommand),
   setupApprovedAt: Schema.NullOr(StudioIsoTimestamp),
+  /** `null` when the person hasn't chosen yet. */
+  privateFiles: Schema.optional(Schema.NullOr(StudioPrivateFilesChoice)),
   sourceChatId: Schema.optional(Schema.NullOr(StudioChatId)),
   sourceRunId: Schema.optional(Schema.NullOr(StudioRunId)),
   trustedAt: StudioIsoTimestamp,
@@ -608,5 +625,6 @@ export const StudioSettings = Schema.Struct({
   codebaseStorage: Schema.optional(StudioCodebaseStorageSetting),
   autoManageClonedRepos: Schema.optional(Schema.Boolean),
   autoManageCreatedProjects: Schema.optional(Schema.Boolean),
+  copyPrivateFiles: Schema.optional(Schema.Boolean),
 });
 export type StudioSettings = typeof StudioSettings.Type;

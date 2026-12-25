@@ -3,9 +3,11 @@ import { isManagedStudioCodebaseOrigin } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import { lstatSync, readdirSync, realpathSync, rmdirSync } from "node:fs";
 import type { StudioAnswer, StudioChatWorktreeInfo } from "../../studioIpc.ts";
+import type { ChatPrivateFile } from "./store/studioCodebaseOps.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { canonicalizeCodebaseFolder, resolveGitBinary } from "./studioCodebases.ts";
+import { noPrivateCopies, type PrivateCopies } from "./studioPrivatePaths.ts";
 import {
   chatWorktreeContainerDir,
   chatWorktreeDir,
@@ -59,6 +61,8 @@ export interface ChatWorktreeContext {
   readonly codebase: StudioProjectCodebase | undefined;
   /** Every codebase in the scope (including moved/archived ones) so existing worktrees stay discoverable. */
   readonly scopeCodebases: ReadonlyArray<StudioProjectCodebase>;
+  /** Private files (`.env`) copied into the thread's worktrees (`studioPrivatePaths.ts`). */
+  readonly privateFiles: ReadonlyArray<ChatPrivateFile>;
 }
 
 /** A coding thread's verified Git checkout, for diff and PR reads. */
@@ -67,7 +71,14 @@ export interface ChatGitFolder {
   readonly folder: string;
   readonly codebase: StudioProjectCodebase;
   readonly mode: "worktree" | "main";
+  /** Private files Zeke copied in: never part of the thread's changes. */
+  readonly privateCopies: PrivateCopies;
 }
+
+const privateCopiesIn = (ctx: ChatWorktreeContext, codebaseId: string): PrivateCopies => {
+  const files = ctx.privateFiles.filter((file) => file.codebaseId === codebaseId);
+  return { files, startCommit: files[0]?.startCommit ?? null };
+};
 
 interface VerifiedChatWorktree {
   readonly git: string;
@@ -150,7 +161,12 @@ export const makeStudioChatWorktree = (deps: {
       const scopeCodebases = yield* store
         .listCodebases(scope, { includeArchived: true })
         .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<StudioProjectCodebase>));
-      return { scope, chat, codebase, scopeCodebases };
+      // Without this list a copied `.env` would count as the thread's work, so failing to read
+      // it must not pass for "none".
+      const privateFiles = yield* store
+        .listChatPrivateFiles(scope, chatId)
+        .pipe(Effect.orElseSucceed(() => null));
+      return privateFiles === null ? null : { scope, chat, codebase, scopeCodebases, privateFiles };
     });
 
   /**
@@ -238,6 +254,7 @@ export const makeStudioChatWorktree = (deps: {
           worktreePath: found.owned.path,
           defaultBranch: found.codebase.defaultBranch,
           branch: found.owned.branch,
+          privateCopies: privateCopiesIn(ctx, found.codebase.codebaseId),
         });
         modifiedCount += changes.modifiedCount;
         unpushedCount += changes.unpushedCount;
@@ -372,7 +389,13 @@ export const makeStudioChatWorktree = (deps: {
         const found = yield* ownedWorktreeOfContext(ctx);
         return found === null
           ? null
-          : { git: found.git, folder: found.owned.path, codebase, mode: "worktree" as const };
+          : {
+              git: found.git,
+              folder: found.owned.path,
+              codebase,
+              mode: "worktree" as const,
+              privateCopies: privateCopiesIn(ctx, codebase.codebaseId),
+            };
       }
       if (chat.executionMode !== "main") {
         return null;
@@ -390,7 +413,9 @@ export const makeStudioChatWorktree = (deps: {
           ? codebase.rootPath
           : null,
       ).pipe(Effect.orElseSucceed(() => null));
-      return folder === null ? null : { git, folder, codebase, mode: "main" as const };
+      return folder === null
+        ? null
+        : { git, folder, codebase, mode: "main" as const, privateCopies: noPrivateCopies };
     });
 
   const noFolder = {

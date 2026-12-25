@@ -766,6 +766,7 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           defaultMode: "worktree" as const,
           setupCommand,
           setupApprovedAt: setupCommand !== null && request.setupApproved === true ? now : null,
+          privateFiles: request.privateFiles ?? null,
           sourceChatId: null,
           sourceRunId: null,
           trustedAt: now,
@@ -896,6 +897,16 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         },
       });
     },
+    findStudioPrivateFiles: (request) => {
+      record("findStudioPrivateFiles", request);
+      if (options.studioHandlers?.findStudioPrivateFiles !== undefined) {
+        return options.studioHandlers.findStudioPrivateFiles(request);
+      }
+      return Promise.resolve({
+        ok: true as const,
+        data: { source: "env_files" as const, files: [], refused: [], isComplete: true },
+      });
+    },
     setStudioChatExecutionTarget: (request) => {
       record("setStudioChatExecutionTarget", request);
       if (options.studioHandlers?.setStudioChatExecutionTarget !== undefined) {
@@ -1007,7 +1018,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       if (options.studioHandlers?.commitStudioChatChanges !== undefined) {
         return options.studioHandlers.commitStudioChatChanges(request);
       }
-      return Promise.resolve({ ok: true, data: { sha: "abc1234", branch: null } });
+      return Promise.resolve({
+        ok: true,
+        data: { sha: "abc1234", branch: null, leftOut: [], addedByHook: [] },
+      });
     },
     pushStudioChatBranch: (request) => {
       record("pushStudioChatBranch", request);
@@ -1104,6 +1118,9 @@ export function fakeStudioApi(options: FakeStudioOptions) {
           : {}),
         ...(request.autoManageCreatedProjects !== undefined
           ? { autoManageCreatedProjects: request.autoManageCreatedProjects }
+          : {}),
+        ...(request.copyPrivateFiles !== undefined
+          ? { copyPrivateFiles: request.copyPrivateFiles }
           : {}),
       };
       currentSnapshot = { ...currentSnapshot, settings };
