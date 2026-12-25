@@ -4,6 +4,7 @@ import type { DocEncoded } from "../../docsIpc.ts";
 import type { DocShareSources } from "../lib/docShare.ts";
 import {
   isPersonalDoc,
+  isSharedByYou,
   personalAccessLine,
   type SharedWith,
   sharedWithOf,
@@ -62,8 +63,20 @@ export function PersonalHome({
   notices: ReactNode;
 }) {
   const personalDocs = (docs.workspace?.docs ?? []).filter(isPersonalDoc);
-  const filters = useHomeFilters<PersonalTab>("all");
-  const { loading, failed } = docsListViewOf(docs.workspace);
+  const tabs = personalTabs(personalDocs);
+  const filters = useHomeFilters<PersonalTab>("all", tabs);
+  const { failed, known } = docsListViewOf(docs.workspace);
+  // The doc whose Share menu is open stays in Shared by you until it closes.
+  const [sharing, setSharing] = useState<string | null>(null);
+  const inTab = docsOfPersonalTab(personalDocs, filters.tab);
+  const shown = personalDocs.filter((doc) => inTab.includes(doc) || doc.id === sharing);
+  const column = sharedWithColumn(entry, shareSources, {
+    onOpenChange: (doc, open) =>
+      setSharing((previous) => (open ? doc.id : previous === doc.id ? null : previous)),
+    // Not shared any more, its row leaves with the menu: the focus goes to the tab.
+    focusAfter: (doc) =>
+      filters.tab === "shared" && !isSharedByYou(doc) ? filters.selectedTab.current : null,
+  });
   const [namingFolder, setNamingFolder] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const createDoc = async () => {
@@ -78,10 +91,12 @@ export function PersonalHome({
         name="Personal"
         description="Your own Space. Drafts, notes and anything you're not ready to share."
         access={
-          <>
-            <LockIcon aria-hidden="true" strokeWidth={2} className="size-3.5 shrink-0" />
-            <span>{personalAccessLine(personalDocs)}</span>
-          </>
+          known || personalDocs.length > 0 ? (
+            <>
+              <LockIcon aria-hidden="true" strokeWidth={2} className="size-3.5 shrink-0" />
+              <span>{personalAccessLine(personalDocs)}</span>
+            </>
+          ) : null
         }
       />
       {notice === null ? null : (
@@ -96,7 +111,7 @@ export function PersonalHome({
       {personalDocs.length > 0 ? (
         <>
           <HomeToolbar
-            tabs={personalTabs(personalDocs)}
+            tabs={tabs}
             tabsLabel="Kinds"
             filters={filters}
             searchLabel="Search Personal"
@@ -111,18 +126,15 @@ export function PersonalHome({
             }
           />
           <HomeRows
-            rows={homeRows(docsOfPersonalTab(personalDocs, filters.tab), filters)}
-            column={sharedWithColumn(entry, shareSources)}
+            rows={homeRows(shown, filters)}
+            column={column}
+            unsentDocIds={docs.workspace?.unsentDocIds ?? []}
             hereNowOf={docs.spaces.hereNowOf}
             onOpen={docs.open}
             query={filters.query}
           />
         </>
-      ) : loading ? (
-        <p role="status" className="border-t border-border py-6 text-sm text-muted-foreground">
-          Loading your docs…
-        </p>
-      ) : failed ? null : (
+      ) : failed ? null : known ? (
         <div className="flex flex-col items-start gap-4 border-t border-border pt-8">
           <h2 className="text-message font-medium text-foreground">
             Nothing here yet. Only you can open what you write here, until you share it.
@@ -131,6 +143,10 @@ export function PersonalHome({
             New doc
           </Button>
         </div>
+      ) : (
+        <p role="status" className="border-t border-border py-6 text-sm text-muted-foreground">
+          Loading your docs…
+        </p>
       )}
       <DocDialogs
         request={namingFolder ? { kind: "new-folder" } : null}
@@ -141,7 +157,19 @@ export function PersonalHome({
   );
 }
 
-const sharedWithColumn = (entry: AccountWorkspace, shareSources: DocShareSources): HomeColumn => ({
+/** What Personal does as a doc's Share menu opens and closes. */
+interface ShareMenuEvents {
+  /** It opened, or finished closing. */
+  readonly onOpenChange: (doc: DocEncoded, open: boolean) => void;
+  /** Where the focus goes as it closes; `null` for its own button. */
+  readonly focusAfter: (doc: DocEncoded) => HTMLElement | null;
+}
+
+const sharedWithColumn = (
+  entry: AccountWorkspace,
+  shareSources: DocShareSources,
+  events: ShareMenuEvents,
+): HomeColumn => ({
   heading: "Shared with",
   // A prose doc's cell is its control's, over an empty one here.
   cell: (doc) => (docKindOf(doc) === "doc" ? null : <SharedWithCell doc={doc} />),
@@ -151,7 +179,13 @@ const sharedWithColumn = (entry: AccountWorkspace, shareSources: DocShareSources
   },
   control: (doc) =>
     docKindOf(doc) === "doc" ? (
-      <SharedWithButton entry={entry} doc={doc} sources={shareSources}>
+      <SharedWithButton
+        entry={entry}
+        doc={doc}
+        sources={shareSources}
+        onOpenChange={(open) => events.onOpenChange(doc, open)}
+        focusAfter={() => events.focusAfter(doc)}
+      >
         <SharedWithCell doc={doc} />
       </SharedWithButton>
     ) : null,

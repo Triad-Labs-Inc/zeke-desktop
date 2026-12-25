@@ -322,11 +322,16 @@ export function MainArea({
       }
       case "docs": {
         const people = membersOf(members, selected)?.members ?? noMembers;
+        const messageable = candidatesOf(channels, selected);
         const addablePeople = peopleAddableToSpace(
           people,
           selected.workspace.role,
-          candidatesOf(channels, selected)?.people,
+          messageable?.people,
         );
+        const onPeopleRetry =
+          selected.workspace.role === "guest" && messageable?.status === "unreachable"
+            ? () => void loadCandidates(channels, selected)
+            : null;
         const viewerName = accountNameOf(accounts.view, accountId);
         const shareSources = { people, channels: channelsOf(channels, selected)?.channels ?? [] };
         const page =
@@ -377,10 +382,11 @@ export function MainArea({
         return (
           <>
             {page}
-            <CreateSpaceDialog docs={docs} people={addablePeople} />
+            <CreateSpaceDialog docs={docs} people={addablePeople} onPeopleRetry={onPeopleRetry} />
             <SpaceMembersDialog
               docs={docs}
               people={addablePeople}
+              onPeopleRetry={onPeopleRetry}
               viewerId={accountId}
               workspaceName={selected.workspace.name}
             />

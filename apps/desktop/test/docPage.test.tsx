@@ -340,6 +340,23 @@ const lose = (zeke: ReturnType<typeof stubZeke>, status: "access-ended" | "delet
 const boardNotesRow = () => within(docsNav()).getByRole("button", { name: "Board notes" });
 
 describe("A doc lost with edits not saved", () => {
+  it("says Not synced where it was, as the sidebar does, never Personal", async () => {
+    const zeke = stubZeke({
+      view: oneAccount,
+      workspaces: workspacesAs(),
+      channels: channelsView(),
+      docs: engineDocs([boardNotes]),
+    });
+    const user = userEvent.setup();
+    render(<App />);
+    const { page } = await openDoc(user, "Board notes");
+    lose(zeke, "access-ended");
+    act(() => zeke.pushDocs(engineDocs([], [], [boardNotes.id])));
+    const bar = within(page).getByRole("navigation", { name: "Where this doc is" });
+    await waitFor(() => expect(bar.textContent).toContain("Not synced"));
+    expect(bar.textContent).not.toContain("Personal");
+  });
+
   it("saves them as a new private doc, and opens it", async () => {
     const zeke = stubZeke({
       view: oneAccount,

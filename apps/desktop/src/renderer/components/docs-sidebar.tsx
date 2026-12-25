@@ -165,6 +165,7 @@ export function DocsSidebar({
   };
 
   const { loading, failed } = docsListViewOf(workspace);
+  const nothingRead = failed && workspace?.docs.length === 0;
   const { loading: spacesLoading, failed: spacesFailed } = spacesListViewOf(spaceList);
   const { personal } = tree;
   const personalEmpty = personal.docs.length === 0 && personal.folders.length === 0;
@@ -216,7 +217,7 @@ export function DocsSidebar({
             </ul>
           </FolderRow>
         ))}
-        {personalEmpty && !failed ? (
+        {personalEmpty && !nothingRead ? (
           <QuietRow status={loading}>
             {loading ? "Loading docs…" : "Only you can see the docs here."}
           </QuietRow>
@@ -303,9 +304,9 @@ export function DocsSidebar({
           sharedWithMeShown={shownSpacesPage?.kind === "shared-with-me"}
           onOpenSharedWithMe={() => show({ kind: "shared-with-me" })}
         />
-        {failed && workspace?.docs.length === 0 ? (
+        {nothingRead ? (
           <LoadFailed
-            text={workspace.error ?? "Zeke could not load your docs."}
+            text={workspace?.error ?? "Zeke could not load your docs."}
             onTryAgain={docs.reload}
           />
         ) : null}

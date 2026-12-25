@@ -80,17 +80,25 @@ export function spacesListViewOf(list: WorkspaceSpaces | undefined): {
   };
 }
 
-/** How the docs list stands where Personal and Shared with me show it, as {@link spacesListViewOf}. */
+/**
+ * How the docs list stands, as {@link spacesListViewOf}. A list shown from
+ * this computer's cache, or whose latest load failed, may miss docs: only
+ * once `known` does an empty one say there is nothing.
+ */
 export function docsListViewOf(list: WorkspaceDocs | undefined): {
   readonly loading: boolean;
   readonly failed: boolean;
+  readonly known: boolean;
 } {
+  // A failed load keeps the list it had, and its status, with `error` beside it.
+  const failed = list !== undefined && (list.status === "error" || list.error !== null);
   return {
     loading:
       list === undefined ||
       list.status === "idle" ||
       (list.status === "loading" && !list.fromCache),
-    failed: list?.status === "error",
+    failed,
+    known: list?.status === "loaded" && !list.fromCache && !failed,
   };
 }
 
@@ -280,7 +288,7 @@ export function spaceMemberCandidates(
 /**
  * What adding the first other people to a Space that holds documents asks
  * (board 15): "Priya will be able to open all 12 things in Side project."
- * `documentCount` is `null` while the docs list has not loaded.
+ * `documentCount` is `null` while nobody can say (`docsListViewOf`).
  */
 export function firstPeopleQuestion(
   names: ReadonlyArray<string>,

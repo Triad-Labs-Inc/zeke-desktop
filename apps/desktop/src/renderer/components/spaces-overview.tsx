@@ -1,9 +1,10 @@
 import type { ReactNode } from "react";
 import { avatarTint } from "../lib/avatarTint.ts";
 import { roleWords } from "../lib/docShare.ts";
-import { isPersonalDoc } from "../lib/docsSidebar.ts";
-import { contentsLine, docsOfSpace, spacesListViewOf } from "../lib/spaces.ts";
+import { isPersonalDoc, personalAccessLine } from "../lib/docsSidebar.ts";
+import { contentsLine, docsListViewOf, docsOfSpace, spacesListViewOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
+import type { DocEncoded } from "../../docsIpc.ts";
 import { cn } from "../lib/utils.ts";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
@@ -18,7 +19,8 @@ import { Button } from "./ui/button.tsx";
  * home.
  *
  * What is inside counts the Space's documents in the docs list the main
- * process keeps, so it reads offline too.
+ * process keeps, so it reads offline too; "Empty" waits for the server's
+ * list, and until then the cell is blank.
  */
 export function SpacesOverview({
   docs,
@@ -35,6 +37,10 @@ export function SpacesOverview({
   const listed = spaces?.spaces ?? [];
   const { loading, failed } = spacesListViewOf(spaces);
   const allDocs = docs.workspace?.docs ?? [];
+  const personalDocs = allDocs.filter(isPersonalDoc);
+  const { failed: docsFailed, known: docsKnown } = docsListViewOf(docs.workspace);
+  const contentsOf = (inside: ReadonlyArray<DocEncoded>) =>
+    docsKnown || inside.length > 0 ? contentsLine(inside) : "";
   const openSpace = (spaceId: string) => docs.showSpaces({ kind: "space", spaceId });
 
   return (
@@ -100,8 +106,14 @@ export function SpacesOverview({
                 }
                 name="Personal"
                 description={null}
-                contents={contentsLine(allDocs.filter(isPersonalDoc))}
-                members={onlyYou}
+                contents={contentsOf(personalDocs)}
+                members={
+                  docsKnown || personalDocs.length > 0 ? (
+                    <span className="block pr-4 text-sm text-muted-foreground">
+                      {personalAccessLine(personalDocs)}
+                    </span>
+                  ) : null
+                }
                 role={null}
                 onOpen={() => docs.showSpaces({ kind: "personal" })}
               />
@@ -122,12 +134,22 @@ export function SpacesOverview({
                     )
                   }
                   role={roleWords[space.role]}
-                  contents={contentsLine(docsOfSpace(allDocs, space.id))}
+                  contents={contentsOf(docsOfSpace(allDocs, space.id))}
                   onOpen={() => openSpace(space.id)}
                 />
               ))}
             </tbody>
           </table>
+          {docsFailed ? (
+            <div className="flex flex-wrap items-center gap-x-2 pt-4 text-sm">
+              <p className="text-muted-foreground">
+                {docs.workspace?.error ?? "Zeke could not load your docs."}
+              </p>
+              <Button variant="link" size="inline" onClick={docs.reload}>
+                Try again
+              </Button>
+            </div>
+          ) : null}
           {failed ? (
             <div className="flex flex-wrap items-center gap-x-2 py-4 text-sm">
               <p className="text-muted-foreground">{spaces?.error}</p>

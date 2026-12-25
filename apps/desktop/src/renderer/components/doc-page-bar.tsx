@@ -1,5 +1,6 @@
 import {
   ChevronRightIcon,
+  CloudOffIcon,
   EyeIcon,
   LockIcon,
   MessageCircleIcon,
@@ -9,7 +10,7 @@ import {
 import { useState } from "react";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
 import type { DownloadFormatOf } from "../../downloadFormats.ts";
-import { docTitleOf, isPersonalDoc, spaceIdOf } from "../lib/docsSidebar.ts";
+import { docTitleOf, isPersonalDoc, spaceIdOf, unsentMissingDocIds } from "../lib/docsSidebar.ts";
 import { docKindOf } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { docCapabilitiesOf } from "../lib/docCapabilities.ts";
@@ -31,7 +32,7 @@ import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.tsx"
 /**
  * The bar over an open doc, 44 high, from the board "A4 · Opened by
  * someone who can only view": where the doc is (its Space, Personal or
- * Shared with me, then its title), and at the right who else is here (`DocPresence`, the one
+ * Shared with me, or Not synced once the list lost it, then its title), and at the right who else is here (`DocPresence`, the one
  * part that truncates), a quiet sync word only while it matters,
  * "You can view" (or "You can comment") for who may not edit, for who
  * may edit who has it (its owner) or whether its public link is on
@@ -88,12 +89,25 @@ export function DocPageBar({
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
   const spaceId = doc === undefined ? null : spaceIdOf(doc);
   const space = docs.spaces.summaryOf(spaceId);
+  const inSpace = spaceId !== null;
+  // Lost by the list with edits kept here: the sidebar's "Not synced" has it.
+  const isLost =
+    docs.openDocId !== null &&
+    unsentMissingDocIds(docs.workspace?.docs ?? [], docs.workspace?.unsentDocIds ?? []).includes(
+      docs.openDocId,
+    );
   // A doc just made is in Personal before the list has it.
   const isPersonal = doc === undefined || isPersonalDoc(doc);
-  const inSpace = spaceId !== null;
   const sectionName =
-    space?.name ?? (inSpace ? "Space" : isPersonal ? "Personal" : "Shared with me");
-  const SectionIcon = inSpace ? SpaceIcon : isPersonal ? LockIcon : UsersIcon;
+    space?.name ??
+    (inSpace ? "Space" : isLost ? "Not synced" : isPersonal ? "Personal" : "Shared with me");
+  const SectionIcon = inSpace
+    ? SpaceIcon
+    : isLost
+      ? CloudOffIcon
+      : isPersonal
+        ? LockIcon
+        : UsersIcon;
   const role = entry.workspace.role;
   const capabilitiesOf = (state: DocSessionState | null) => docCapabilitiesOf(state, doc?.role);
   const titleEditable = useDocSessionValue(

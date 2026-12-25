@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import type { WorkspaceRole } from "@zeke/shared";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import type { DocsViewEncoded, WorkspaceRole } from "@zeke/shared";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DocDetailsEncoded, DocEncoded } from "../src/docsIpc.ts";
@@ -231,6 +231,161 @@ describe("Personal's home (boards 14 and 18)", () => {
   });
 });
 
+/** Personal's Shared by you, with Launch checklist's Share menu open. */
+const openShareMenu = async () => {
+  const { zeke, user, main } = await openPersonal();
+  await user.click(within(main).getByRole("tab", { name: "Shared by you 1" }));
+  await user.click(within(main).getByRole("button", { name: /^Sharing of Launch checklist/ }));
+  const menu = await screen.findByRole("dialog", { name: "Share “Launch checklist”" });
+  await within(menu).findByRole("button", { name: "Can comment, #launch" });
+  return { zeke, user, main, menu };
+};
+
+/** The docs view as main keeps it when the server cannot be read: `from` this computer, or its last answer. */
+const unread = (
+  view: DocsViewEncoded,
+  from: { readonly fromCache: boolean; readonly error: string | null },
+): DocsViewEncoded => ({
+  ...view,
+  workspace: view.workspace === null ? null : { ...view.workspace, ...from },
+});
+
+describe("The Share menu in Personal's list", () => {
+  it("keeps the arrow, Home and End keys for its own picker and role menu", async () => {
+    const { user, menu } = await openShareMenu();
+    const picker = within(menu).getByRole("combobox", { name: "Add a person or a channel" });
+    await user.type(picker, "a");
+    for (const key of ["{ArrowDown}", "{ArrowUp}", "{Home}", "{End}"]) {
+      await user.keyboard(key);
+      expect(document.activeElement).toBe(picker);
+    }
+    await user.clear(picker);
+    await user.click(within(menu).getByRole("button", { name: "Can comment, #launch" }));
+    const roles = await screen.findByRole("menu");
+    await user.keyboard("{ArrowDown}");
+    expect(roles.contains(document.activeElement)).toBe(true);
+    expect(menu.isConnected).toBe(true);
+    expect(screen.getByRole("dialog", { name: "Share “Launch checklist”" })).toBe(menu);
+  });
+
+  it("keeps a row that is not shared any more until the menu closes, then gives the tab the focus", async () => {
+    const { zeke, user, main, menu } = await openShareMenu();
+    act(() =>
+      zeke.pushDocs(
+        engineDocs([
+          notes,
+          {
+            ...checklist,
+            isShared: false,
+            hasPublicLink: false,
+            sharedChannelIds: [],
+            sharedChannels: [],
+          },
+        ]),
+      ),
+    );
+    const tab = await within(main).findByRole("tab", { name: "Shared by you 0" });
+    expect(rowsOf(main)).toEqual(["Launch checklist"]);
+    expect(menu.isConnected).toBe(true);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(rowsOf(main)).toEqual([]));
+    expect(document.activeElement).toBe(tab);
+  });
+
+  it("gives its own button the focus back while the doc is still shared", async () => {
+    const { user, main } = await openShareMenu();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(
+      within(main).getByRole("button", { name: /^Sharing of Launch checklist/ }),
+    );
+  });
+});
+
+/** The titles of a home's rows with the unsent dot. */
+const marked = (home: HTMLElement) =>
+  [...home.querySelectorAll("[data-row]")]
+    .filter((row) => row.querySelector("[data-unsent-dot]") !== null)
+    .map((row) => row.querySelector(".truncate")?.textContent);
+
+describe("A home's tabs and marks", () => {
+  it("goes back to All when the last whiteboard leaves, with one tab to reach by Tab", async () => {
+    const board = fakeDoc("d-board", "Ideas", { kind: "whiteboard" });
+    const { zeke, user, main } = await openPersonal({ docs: engineDocs([notes, board]) });
+    await user.click(within(main).getByRole("tab", { name: "Whiteboards 1" }));
+    expect(rowsOf(main)).toEqual(["Ideas"]);
+    act(() => zeke.pushDocs(engineDocs([notes])));
+    const all = await within(main).findByRole("tab", { name: "All 1", selected: true });
+    expect(rowsOf(main)).toEqual(["My notes"]);
+    expect(
+      within(main)
+        .getAllByRole("tab")
+        .filter((tab) => tab.tabIndex === 0),
+    ).toEqual([all]);
+  });
+
+  it("marks a doc with unsent edits on Shared with me, Personal and a Space's page", async () => {
+    const { user, main } = await openPersonal({
+      docs: engineDocs(
+        [notes, checklist, offer, announcement, plan],
+        [],
+        [notes.id, offer.id, plan.id],
+      ),
+    });
+    expect(marked(main)).toEqual(["My notes"]);
+    expect(within(main).getByRole("button", { name: /^My notes.*, not synced yet/ })).toBeTruthy();
+    await user.click(inNav("Shared with me"));
+    expect(marked(await screen.findByRole("main", { name: "Shared with me" }))).toEqual([
+      "Offer letter notes",
+    ]);
+    await user.click(inNav(/^Side project/));
+    expect(marked(await screen.findByRole("main", { name: "Side project" }))).toEqual([
+      "Side plan",
+    ]);
+  });
+});
+
+/** The overview, and a row's Documents and Members cells. */
+const openOverview = async (docs: DocsViewEncoded) => {
+  const { zeke, user } = await start({ docs });
+  await user.click(screen.getByRole("heading", { name: "Spaces" }).querySelector("button")!);
+  const main = await screen.findByRole("main", { name: "Spaces" });
+  const cells = (name: string) =>
+    within(within(main).getByRole("button", { name }).closest("tr")!)
+      .getAllByRole("cell")
+      .slice(1, 3)
+      .map((cell) => cell.textContent);
+  return { zeke, user, main, cells };
+};
+
+describe("The Spaces overview's cells", () => {
+  it("says who can open Personal as its page does", async () => {
+    const { cells } = await openOverview(engineDocs([notes, checklist]));
+    expect(cells("Personal")).toEqual(["2 docs", "Only you, except 1 doc you shared"]);
+    expect(cells("Side project")).toEqual(["Empty", "Only you"]);
+  });
+
+  it("is blank, never Empty, until the server's docs are known, with why and Try again", async () => {
+    const { zeke, user, main, cells } = await openOverview(
+      unread(engineDocs([]), { fromCache: true, error: null }),
+    );
+    expect(cells("Personal")).toEqual(["", ""]);
+    expect(cells("Side project")).toEqual(["", "Only you"]);
+    expect(within(main).queryByRole("button", { name: "Try again" })).toBeNull();
+    // The load failed: main keeps the list as it was, with why beside it.
+    act(() =>
+      zeke.pushDocs(
+        unread(engineDocs([plan]), { fromCache: true, error: "Zeke could not reach the server." }),
+      ),
+    );
+    expect(await within(main).findByText("Zeke could not reach the server.")).toBeTruthy();
+    expect(cells("Personal")).toEqual(["", ""]);
+    expect(cells("Side project")).toEqual(["1 doc", "Only you"]);
+    await user.click(within(main).getByRole("button", { name: "Try again" }));
+    expect(zeke.docCalls.map((call) => call.name)).toContain("refreshDocs");
+  });
+});
+
 describe("The sidebar's rows", () => {
   it("marks a doc shared from Personal, in its folder, and a Space only the person is in", async () => {
     await start({
@@ -313,6 +468,16 @@ describe("Adding the first person to a Space (board 15)", () => {
     await waitFor(() => expect(added()).toBe(1));
   });
 
+  it.each([
+    ["from this computer's cache", { fromCache: true, error: null }],
+    ["left by a failed refresh", { fromCache: false, error: "Zeke could not reach the server." }],
+  ])("asks without a number when the docs list is %s", async (_from, state) => {
+    const { added } = await pickPriya({ docs: unread(engineDocs([notes]), state) });
+    const asked = await screen.findByRole("alertdialog");
+    expect(asked.textContent).toContain("Priya will be able to open everything in Side project.");
+    expect(added()).toBe(0);
+  });
+
   it("asks nothing for a Space that holds nothing", async () => {
     const { added } = await pickPriya({ docs: engineDocs([notes]) });
     await waitFor(() => expect(added()).toBe(1));
@@ -335,7 +500,58 @@ describe("Moving a shared doc into a Space", () => {
   });
 });
 
+describe("Moving a doc from one Space to another only the person is in", () => {
+  it("says only they can open it there, not that a member gains access", async () => {
+    const other = "60000000-0000-4000-8000-000000000002";
+    const { user } = await start({
+      docs: engineDocs([plan]),
+      spaces: adaSpaces([fakeSpaceSummary(side, "Side project"), fakeSpaceSummary(other, "Attic")]),
+      spaceHomes: {
+        [side]: fakeSpaceDetails(side, "Side project"),
+        [other]: fakeSpaceDetails(other, "Attic"),
+      },
+    });
+    await user.click(inNav("Show the documents of Side project"));
+    await user.click(inNav("Options for Side plan"));
+    await user.click(await screen.findByRole("menuitem", { name: "Move to another Space…" }));
+    const box = await screen.findByRole("region", { name: "Who can open it after the move" });
+    expect(await within(box).findByText("Only you, until you add people to Attic.")).toBeTruthy();
+    expect(box.textContent).not.toContain("gain");
+  });
+});
+
 describe("A guest", () => {
+  it("is told when the people they can add could not be read, in both dialogs, with Try again", async () => {
+    const view = channelsView();
+    const { zeke, user } = await start({
+      workspaces: workspacesAs("guest"),
+      channels: {
+        ...view,
+        workspace: view.workspace && {
+          ...view.workspace,
+          candidates: { status: "unreachable", people: [] },
+        },
+      },
+    });
+    const asks = () =>
+      zeke.channelCalls.filter((call) => call.name === "loadConversationCandidates").length;
+    const line = "Zeke could not load the people you can add.";
+    await user.click(screen.getByRole("button", { name: "New Space" }));
+    const create = await screen.findByRole("dialog", { name: "New Space" });
+    expect(within(create).getByText(line)).toBeTruthy();
+    const before = asks();
+    await user.click(within(create).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(asks()).toBe(before + 1));
+    await user.click(within(create).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(inNav(/^Side project/));
+    const main = await screen.findByRole("main", { name: "Side project" });
+    await user.click(await within(main).findByRole("button", { name: "Members" }));
+    const members = await screen.findByRole("dialog", { name: "Members of Side project" });
+    expect(within(members).getByText(line)).toBeTruthy();
+    expect(within(members).getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
   it("makes a Space, and is offered only people they share a channel with", async () => {
     const { user } = await start({ workspaces: workspacesAs("guest") });
     await user.click(screen.getByRole("button", { name: "New Space" }));

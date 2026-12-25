@@ -5,7 +5,7 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import type { SpacePickPerson } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { RoleSelect } from "./doc-share-menu.tsx";
-import { MemberPicker } from "./member-picker.tsx";
+import { MemberPicker, PeopleNotLoaded } from "./member-picker.tsx";
 import { Notice } from "./notice.tsx";
 import { Button } from "./ui/button.tsx";
 import {
@@ -32,9 +32,12 @@ import { Label } from "./ui/label.tsx";
 export function CreateSpaceDialog({
   docs,
   people,
+  onPeopleRetry,
 }: {
   docs: DocsController;
   people: ReadonlyArray<SpacePickPerson>;
+  /** Reads the people who can be added again, when they could not be; else `null`. */
+  onPeopleRetry: (() => void) | null;
 }) {
   return (
     <Dialog
@@ -43,7 +46,9 @@ export function CreateSpaceDialog({
         if (!open) docs.setCreateSpaceOpen(false);
       }}
     >
-      {docs.createSpaceOpen ? <CreateSpaceForm docs={docs} people={people} /> : null}
+      {docs.createSpaceOpen ? (
+        <CreateSpaceForm docs={docs} people={people} onPeopleRetry={onPeopleRetry} />
+      ) : null}
     </Dialog>
   );
 }
@@ -51,9 +56,12 @@ export function CreateSpaceDialog({
 function CreateSpaceForm({
   docs,
   people,
+  onPeopleRetry,
 }: {
   docs: DocsController;
   people: ReadonlyArray<SpacePickPerson>;
+  /** Reads the people who can be added again, when they could not be; else `null`. */
+  onPeopleRetry: (() => void) | null;
 }) {
   const [name, setName] = useState("");
   const [picked, setPicked] = useState<ReadonlyArray<SpacePickPerson>>([]);
@@ -138,6 +146,7 @@ function CreateSpaceForm({
             />
             {picked.length === 0 ? null : <RoleSelect role={role} onRole={setRole} />}
           </div>
+          {onPeopleRetry === null ? null : <PeopleNotLoaded onTryAgain={onPeopleRetry} />}
           <DialogDescription className="flex items-center gap-1.5 text-detail">
             {picked.length === 0 ? (
               <>

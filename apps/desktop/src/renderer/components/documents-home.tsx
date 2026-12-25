@@ -24,6 +24,7 @@ import {
 } from "./ui/dropdown-menu.tsx";
 import { SearchInput } from "./ui/search-input.tsx";
 import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
+import { UnsentMark } from "./unsent-mark.tsx";
 
 /**
  * What every home is made of (boards A2, F31b, 14, 16, 18): the page bar
@@ -154,13 +155,26 @@ export function HomeLoadError({
   );
 }
 
-/** A home's tab, sort and search, as the person set them; they start over with the page. */
-export function useHomeFilters<Tab extends string>(firstTab: Tab) {
-  const [tab, setTab] = useState(firstTab);
+/**
+ * A home's tab, sort and search, as the person set them; they start over
+ * with the page. A tab that leaves `tabs` (Whiteboards, with the last one)
+ * gives way to `firstTab`, which is always among them.
+ */
+export function useHomeFilters<Tab extends string>(
+  firstTab: Tab,
+  tabs: ReadonlyArray<{ readonly tab: Tab }>,
+) {
+  const [chosen, setTab] = useState(firstTab);
+  const tab = tabs.some((each) => each.tab === chosen) ? chosen : firstTab;
+  if (tab !== chosen) {
+    setTab(tab);
+  }
+  /** The selected tab's button, for a row that leaves the list to give the focus to. */
+  const selectedTab = useRef<HTMLButtonElement>(null);
   const [sort, setSort] = useState<HomeSort>("edited");
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
-  return { tab, setTab, sort, setSort, query, setQuery, searching, setSearching };
+  return { tab, setTab, selectedTab, sort, setSort, query, setQuery, searching, setSearching };
 }
 
 type HomeFilters<Tab extends string> = ReturnType<typeof useHomeFilters<Tab>>;
@@ -182,10 +196,13 @@ export function HomeToolbar<Tab extends string>({
   searchLabel: string;
   action?: ReactNode;
 }) {
-  const { tab, setTab, sort, setSort, query, setQuery, searching, setSearching } = filters;
+  const { tab, setTab, selectedTab, sort, setSort, query, setQuery, searching, setSearching } =
+    filters;
   return (
     <div className="flex items-end justify-between gap-3 border-b border-border">
       <Tabs<Tab>
+        // Afresh when a tab comes or goes: ui-sdk's one tab stop would go with the tab that had it.
+        key={tabs.map((each) => each.tab).join(" ")}
         value={tab}
         onValueChange={(value) => {
           if (value !== null) setTab(value);
@@ -193,7 +210,12 @@ export function HomeToolbar<Tab extends string>({
       >
         <TabsList aria-label={tabsLabel} className="-mb-px">
           {tabs.map(({ tab: each, label, count }) => (
-            <TabsTrigger key={each} value={each} className="h-9">
+            <TabsTrigger
+              key={each}
+              ref={each === tab ? selectedTab : undefined}
+              value={each}
+              className="h-9"
+            >
               {label} {count}
             </TabsTrigger>
           ))}
@@ -390,12 +412,15 @@ export function PersonCell({
 export function HomeRows({
   rows,
   column,
+  unsentDocIds,
   hereNowOf,
   onOpen,
   query,
 }: {
   rows: ReadonlyArray<DocEncoded>;
   column: HomeColumn;
+  /** The docs with edits made here that have not reached the server yet. */
+  unsentDocIds: ReadonlyArray<string>;
   /** How many people have a doc open now ("here now"). */
   hereNowOf: (doc: DocEncoded) => number;
   onOpen: (docId: string) => void;
@@ -408,8 +433,9 @@ export function HomeRows({
     const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>("[data-row]") ?? [])];
     const focused = document.activeElement;
     const at = focused instanceof HTMLButtonElement ? buttons.indexOf(focused) : -1;
-    const next = nextRowOf(event.key, at, buttons.length);
-    if (next !== null && buttons.length > 0) {
+    // Keys pressed in a row's Share menu, or on its button, come here too: they are not the list's.
+    const next = at === -1 ? null : nextRowOf(event.key, at, buttons.length);
+    if (next !== null) {
       event.preventDefault();
       buttons[next]?.focus();
     }
@@ -439,6 +465,7 @@ export function HomeRows({
               doc={doc}
               column={column}
               now={now}
+              unsent={unsentDocIds.includes(doc.id)}
               hereNow={hereNowOf(doc)}
               onOpen={() => onOpen(doc.id)}
             />
@@ -469,12 +496,14 @@ function HomeRow({
   doc,
   column,
   now,
+  unsent,
   hereNow,
   onOpen,
 }: {
   doc: DocEncoded;
   column: HomeColumn;
   now: number;
+  unsent: boolean;
   hereNow: number;
   onOpen: () => void;
 }) {
@@ -498,6 +527,7 @@ function HomeRow({
             {docTitleOf(doc.title)}
           </span>
           <HereNowBadge count={hereNow} size="home" />
+          {unsent ? <UnsentMark /> : null}
         </span>
         <span className="w-[110px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
           {kindLabel(kind)}
@@ -520,6 +550,7 @@ function HomeRow({
                 {docTitleOf(doc.title)}
               </span>
               <HereNowBadge count={hereNow} size="home" />
+              {unsent ? <UnsentMark /> : null}
             </span>
             <span className="truncate text-xs text-muted-foreground">
               {[kindLabel(kind), column.words(doc), when]

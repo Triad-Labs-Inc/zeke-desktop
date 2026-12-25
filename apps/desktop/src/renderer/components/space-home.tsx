@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
 import {
   accessNote,
+  docsListViewOf,
   docsOfSpace,
   docsOfTab,
   editedByName,
@@ -72,7 +73,7 @@ export function SpaceHome({
   const space = home?.details ?? docs.spaces.summaryOf(spaceId);
   const name = space?.name ?? "";
   const spaceDocs = docsOfSpace(docs.workspace?.docs ?? [], spaceId);
-  const filters = useHomeFilters<SpaceTab>("all");
+  const filters = useHomeFilters<SpaceTab>("all", spaceTabs);
   const [notice, setNotice] = useState<string | null>(null);
   const counts = tabCounts(spaceDocs);
   const rows = homeRows(docsOfTab(spaceDocs, filters.tab), filters);
@@ -82,7 +83,7 @@ export function SpaceHome({
       docs.workspace === undefined ||
       docs.workspace.status === "idle" ||
       docs.workspace.status === "loading",
-    failed: docs.workspace?.status === "error",
+    failed: docsListViewOf(docs.workspace).failed,
     count: spaceDocs.length,
   });
   const loadError =
@@ -225,6 +226,7 @@ export function SpaceHome({
           <HomeRows
             rows={rows}
             column={lastEditedByColumn(viewerId)}
+            unsentDocIds={docs.workspace?.unsentDocIds ?? []}
             hereNowOf={docs.spaces.hereNowOf}
             onOpen={docs.open}
             query={filters.query}

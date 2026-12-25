@@ -264,6 +264,9 @@ function MoveForm({
   );
 }
 
+/** Who can open a document in a Space whose one member is the person moving it there. */
+const onlyYouIn = (spaceName: string) => `Only you, until you add people to ${spaceName}.`;
+
 const boxText = "text-sm text-foreground/85";
 
 /** A document from outside a Space (A6a): who has it now and loses it, and the public link. */
@@ -279,7 +282,7 @@ function IntoSpaceBox({
 }) {
   const opening =
     target.memberCount === 1
-      ? `Only you, until you add people to ${target.name}.`
+      ? onlyYouIn(target.name)
       : `Only ${membersCount(target.memberCount)} of ${target.name}, each with their Space role.`;
   if (losses.status === "checking") {
     return (
@@ -377,7 +380,10 @@ function BetweenSpacesBox({
   target: { readonly name: string; readonly memberCount: number };
   lost: Losses<ReadonlyArray<string>>;
 }) {
-  const gain = `The ${memberCountLabel(target.memberCount)} of ${target.name} gain access, each with their ${target.name} role.`;
+  const gain =
+    target.memberCount === 1
+      ? onlyYouIn(target.name)
+      : `The ${memberCountLabel(target.memberCount)} of ${target.name} gain access, each with their ${target.name} role.`;
   if (lost.status === "failed") {
     return (
       <>

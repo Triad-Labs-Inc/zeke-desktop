@@ -9,6 +9,7 @@ import {
   sharedWithWords,
   spaceMarkOf,
 } from "../src/renderer/lib/docsSidebar.ts";
+import { docsForNotesSpace, notesAudience } from "../src/renderer/lib/conversationDocs.ts";
 import { parseDocsSidebarPreferences } from "../src/renderer/lib/docsSidebarPreferences.ts";
 import {
   docsOfPersonalTab,
@@ -178,5 +179,19 @@ describe("a home's rows and questions", () => {
     expect(peopleAddableToSpace(people, "member", undefined)).toEqual(people);
     expect(peopleAddableToSpace(people, "guest", undefined)).toEqual([]);
     expect(peopleAddableToSpace(people, "guest", [{ userId: "u-dev" }])).toEqual([people[1]]);
+  });
+});
+
+describe("the notes' own docs", () => {
+  it("lists a doc with only a public link as shared, and names the link", () => {
+    const { privateRows, sharedRows } = docsForNotesSpace([notes, linkOnly, checklist]);
+    expect(privateRows.map(({ doc, audience }) => [doc.id, audience])).toEqual([
+      ["notes", "Only you"],
+    ]);
+    expect(sharedRows.map(({ doc, audience }) => [doc.id, audience])).toEqual([
+      ["link", "Public link"],
+      ["checklist", "#launch, public link"],
+    ]);
+    expect(notesAudience({ ...checklist, hasPublicLink: false })).toBe("#launch");
   });
 });

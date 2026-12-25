@@ -39,8 +39,8 @@ const fromColumn: HomeColumn = {
  */
 export function SharedWithMe({ docs, notices }: { docs: DocsController; notices: ReactNode }) {
   const listed = docs.workspace?.docs ?? [];
-  const filters = useHomeFilters<SharedWithMeTab>("all");
-  const { loading, failed } = docsListViewOf(docs.workspace);
+  const filters = useHomeFilters<SharedWithMeTab>("all", tabs);
+  const { failed, known } = docsListViewOf(docs.workspace);
   const counted = tabs.map((each) => ({ ...each, count: sharedWithMeOf(listed, each.tab).length }));
   const none = sharedWithMeOf(listed, "all").length === 0;
   return (
@@ -61,13 +61,13 @@ export function SharedWithMe({ docs, notices }: { docs: DocsController; notices:
         onTryAgain={docs.reload}
       />
       {none ? (
-        loading ? (
-          <p role="status" className="border-t border-border py-6 text-sm text-muted-foreground">
-            Loading docs…
-          </p>
-        ) : failed ? null : (
+        failed ? null : known ? (
           <p className="border-t border-border py-6 text-sm text-muted-foreground">
             Nothing shared with you yet.
+          </p>
+        ) : (
+          <p role="status" className="border-t border-border py-6 text-sm text-muted-foreground">
+            Loading docs…
           </p>
         )
       ) : (
@@ -82,6 +82,7 @@ export function SharedWithMe({ docs, notices }: { docs: DocsController; notices:
           <HomeRows
             rows={homeRows(sharedWithMeOf(listed, filters.tab), filters)}
             column={fromColumn}
+            unsentDocIds={docs.workspace?.unsentDocIds ?? []}
             hereNowOf={docs.spaces.hereNowOf}
             onOpen={docs.open}
             query={filters.query}

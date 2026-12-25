@@ -25,7 +25,7 @@ import { useStillOnWorkspace } from "../lib/useStillOnWorkspace.ts";
 import { cn } from "../lib/utils.ts";
 import { type Confirmation, ConfirmDialog } from "./confirm-dialog.tsx";
 import { RoleSelect } from "./doc-share-menu.tsx";
-import { MemberPicker } from "./member-picker.tsx";
+import { MemberPicker, PeopleNotLoaded } from "./member-picker.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -69,11 +69,14 @@ type Member = SpaceDetailsEncoded["members"][number];
 export function SpaceMembersDialog({
   docs,
   people,
+  onPeopleRetry,
   viewerId,
   workspaceName,
 }: {
   docs: DocsController;
   people: ReadonlyArray<SpacePickPerson>;
+  /** Reads the people who can be added again, when they could not be; else `null`. */
+  onPeopleRetry: (() => void) | null;
   viewerId: string;
   workspaceName: string;
 }) {
@@ -92,6 +95,7 @@ export function SpaceMembersDialog({
           docs={docs}
           spaceId={spaceId}
           people={people}
+          onPeopleRetry={onPeopleRetry}
           viewerId={viewerId}
           workspaceName={workspaceName}
         />
@@ -104,12 +108,14 @@ function MembersContent({
   docs,
   spaceId,
   people,
+  onPeopleRetry,
   viewerId,
   workspaceName,
 }: {
   docs: DocsController;
   spaceId: string;
   people: ReadonlyArray<SpacePickPerson>;
+  onPeopleRetry: (() => void) | null;
   viewerId: string;
   workspaceName: string;
 }) {
@@ -124,8 +130,7 @@ function MembersContent({
   const stillOnWorkspace = useStillOnWorkspace(docs.spaces.workspace);
 
   const documentCount = docsOfSpace(docs.workspace?.docs ?? [], spaceId).length;
-  const docsList = docsListViewOf(docs.workspace);
-  const docsKnown = !docsList.loading && !(docsList.failed && documentCount === 0);
+  const { known: docsKnown } = docsListViewOf(docs.workspace);
   const run = async (call: () => Promise<string | null>) => {
     setBusy(true);
     setFailure(null);
@@ -228,6 +233,11 @@ function MembersContent({
                       })
               }
             />
+          ) : null}
+          {canManage && onPeopleRetry !== null ? (
+            <div className="px-6 pb-3">
+              <PeopleNotLoaded onTryAgain={onPeopleRetry} />
+            </div>
           ) : null}
           <p className="px-6 py-1 text-xs font-semibold text-muted-foreground">
             {memberCountLabel(details.members.length)}

@@ -188,16 +188,23 @@ export function SharedWithButton({
   entry,
   doc,
   sources,
+  onOpenChange,
+  focusAfter,
   children,
 }: {
   entry: AccountWorkspace;
   /** A prose doc of the person's own, outside any Space. */
   doc: DocEncoded;
   sources: DocShareSources;
+  /** The menu opened, or finished closing. */
+  onOpenChange: (open: boolean) => void;
+  /** Where the focus goes as it closes; `null` for this button. */
+  focusAfter: () => HTMLElement | null;
   /** Whom it is shared with. */
   children: ReactNode;
 }) {
   const headingId = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [details, setDetails, , failure] = useDocDetails(
     entry.accountId,
@@ -207,10 +214,20 @@ export function SharedWithButton({
   );
   const { names, more } = sharedWithWords(doc);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) onOpenChange(true);
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) onOpenChange(false);
+      }}
+    >
       <PopoverTrigger
         render={
           <button
+            ref={trigger}
             type="button"
             aria-haspopup="dialog"
             aria-label={`Sharing of ${docTitleOf(doc.title)}: ${names}${more === 0 ? "" : ` and ${more} more`}`}
@@ -234,6 +251,7 @@ export function SharedWithButton({
         aria-labelledby={headingId}
         side="bottom"
         align="start"
+        finalFocus={() => focusAfter() ?? trigger.current}
         className={sharePopoverClass}
       >
         <ShareMenu

@@ -23,6 +23,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.tsx";
+import { UnsentMark } from "./unsent-mark.tsx";
 
 /**
  * The rows of the Spaces sidebar (board 14): 30 high with 1 between them,
@@ -323,17 +324,7 @@ export function DocRow({
                 <span className="sr-only">, shared</span>
               </>
             ) : null}
-            {unsent ? (
-              <>
-                <span
-                  aria-hidden="true"
-                  data-unsent-dot=""
-                  title="Not synced yet"
-                  className="size-1.5 rounded-full bg-muted-foreground"
-                />
-                <span className="sr-only">, not synced yet</span>
-              </>
-            ) : null}
+            {unsent ? <UnsentMark /> : null}
           </span>
         ) : null}
       </button>
