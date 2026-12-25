@@ -4,6 +4,7 @@ import type {
   StudioBoardAsk,
   StudioPermissionMode,
   StudioProvider,
+  StudioRunOrigin,
   StudioScope,
 } from "@zeke/shared";
 import { Deferred, Effect } from "effect";
@@ -27,6 +28,8 @@ export interface QueuedRunEntry {
   readonly chatId: string;
   readonly runId: string;
   readonly prompt: string;
+  /** `delegation` when messages from other threads woke the chat, and nobody typed the prompt. */
+  readonly origin: StudioRunOrigin;
   /** The private whiteboard the message asks about: its text joins the prompt when the run begins. */
   readonly board?: StudioBoardAsk;
   readonly target: RunTarget;
@@ -239,6 +242,14 @@ export class StudioRunScheduler {
       return [];
     }
     return this.queuedOrder.splice(0, this.queuedOrder.length);
+  }
+
+  /** Whether the chat has a run at work or waiting for its turn. */
+  isChatBusy(scopeKey: string, chatId: string): boolean {
+    return (
+      this.activeRunByChat.has(chatKeyOf(scopeKey, chatId)) ||
+      this.queuedOrder.some((item) => item.scopeKey === scopeKey && item.chatId === chatId)
+    );
   }
 
   getActive(runId: string): ActiveRunEntry | undefined {

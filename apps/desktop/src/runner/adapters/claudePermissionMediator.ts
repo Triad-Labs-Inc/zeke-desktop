@@ -331,6 +331,10 @@ export const buildClaudeSandboxSettings = (
   };
 };
 
+/** Whether SDK input holds more than its own set-up requests: the prompt is what it sends besides them. */
+const isBeyondSetup = (input: string): boolean =>
+  input.split("\n").some((line) => line.trim().length > 0 && !line.includes('"type":"control_re'));
+
 /**
  * Synchronous `SpawnedProcess` proxy bridging the SDK's `spawnClaudeCodeProcess`
  * callback to `ProcessHost.spawnTracked` (preserving `ChildRegisteredAck` gating,
@@ -500,6 +504,14 @@ export const createTrackedSdkProcessProxy = (
       if (child.stdin !== null) {
         child.stdin.on("error", () => undefined);
         if (!killed && !exited) {
+          // What the SDK wrote so far waited for the process, so this is when the prompt leaves.
+          const watchForPrompt = (chunk: Buffer | string) => {
+            if (isBeyondSetup(String(chunk))) {
+              stdinProxy.off("data", watchForPrompt);
+              input.emitter.emitPromptHandedOver();
+            }
+          };
+          stdinProxy.on("data", watchForPrompt);
           stdinProxy.pipe(child.stdin);
         }
       }

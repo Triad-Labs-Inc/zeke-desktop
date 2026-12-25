@@ -8,6 +8,7 @@ import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher } from "./studioDispatch.ts";
 import type { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { type makeStudioProjection, scopeKeyOf } from "./studioProjection.ts";
+import type { StudioMailboxService } from "./studioMailbox.ts";
 import type { StudioTitleGenerator } from "./studioTitleGeneration.ts";
 import type { StudioTurnSnapshots } from "./studioTurnSnapshots.ts";
 import type { ActiveRunEntry, QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
@@ -33,6 +34,8 @@ export interface StudioSupervisorEventDeps {
   readonly turnSnapshots?: StudioTurnSnapshots;
   /** Promotes/registers newly cloned or scaffolded codebases when a run finishes. */
   readonly autoCodebases?: Pick<StudioAutoCodebases, "beginRunEnd">;
+  /** Hears of ended runs, so messages that wait for their threads can go on. */
+  readonly mailbox: Pick<StudioMailboxService, "runEnded" | "wakeWaiting">;
   /** Runs slow follow-up work in the background, in the service's scope. */
   readonly forkInBackground?: (effect: Effect.Effect<void>) => Effect.Effect<void>;
 }
@@ -76,6 +79,7 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
             return;
           }
           if (event.detail?.kind === "run_finished") {
+            yield* deps.mailbox.runEnded(event.scope, event.detail);
             dispatcher.clearPendingFallbackReceipt(event.runId);
             if (
               event.detail.run.status === "failed" &&
@@ -168,6 +172,7 @@ export const makeStudioSupervisorEventHandler = (deps: StudioSupervisorEventDeps
         case "state_changed": {
           if (event.state.phase === "ready") {
             yield* capabilities.resyncAllToRunner;
+            yield* deps.mailbox.wakeWaiting;
           }
           if (
             drainedShutdown !== undefined &&

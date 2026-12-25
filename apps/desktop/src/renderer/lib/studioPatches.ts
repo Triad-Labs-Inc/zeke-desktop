@@ -43,6 +43,7 @@ export interface ScopePatchTarget {
   readonly projects?: ReadonlyArray<StudioProject>;
   readonly codebases?: ReadonlyArray<StudioProjectCodebase>;
   readonly archivedChatCount?: number;
+  readonly heldMailByChat?: Readonly<Record<string, number>>;
   readonly studioSettings?: StudioSettings;
 }
 
@@ -249,6 +250,7 @@ export const applyScopePatches = (
   let projects = current.projects;
   let codebases = current.codebases;
   let archivedChatCount = current.archivedChatCount;
+  let heldMailByChat = current.heldMailByChat;
   let studioSettings = current.studioSettings;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
@@ -345,6 +347,9 @@ export const applyScopePatches = (
       case "archived_count_changed":
         archivedChatCount = patch.archivedChatCount;
         break;
+      case "thread_mail_held":
+        heldMailByChat = { ...heldMailByChat, [patch.chatId]: patch.count };
+        break;
       case "turn_snapshot_updated":
         break;
       case "settings_changed":
@@ -354,6 +359,10 @@ export const applyScopePatches = (
       case "message_upserted":
       case "activity_appended":
       case "handoff_receipt_recorded":
+      case "thread_messages_taken":
+      case "thread_messages_stopped":
+      // Nothing shows questions yet.
+      case "questions_for_person":
         break;
     }
   }
@@ -372,6 +381,7 @@ export const applyScopePatches = (
       ...(projects !== undefined ? { projects } : {}),
       ...(codebases !== undefined ? { codebases } : {}),
       ...(archivedChatCount !== undefined ? { archivedChatCount } : {}),
+      ...(heldMailByChat !== undefined ? { heldMailByChat } : {}),
       ...(studioSettings !== undefined ? { studioSettings } : {}),
     },
     deletedChatIds,
@@ -601,6 +611,8 @@ export const applyChatPatches = (
   let handoffReceipts = page.handoffReceipts;
   let libraryFiles = page.libraryFiles;
   let filesByRun = page.filesByRun;
+  let threadMessagesByRun = page.threadMessagesByRun;
+  let stoppedMessagesByRun = page.stoppedMessagesByRun;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -631,6 +643,12 @@ export const applyChatPatches = (
       case "handoff_receipt_recorded":
         handoffReceipts = { ...handoffReceipts, [patch.receipt.runId]: patch.receipt };
         break;
+      case "thread_messages_taken":
+        threadMessagesByRun = { ...threadMessagesByRun, [patch.runId]: patch.messages };
+        break;
+      case "thread_messages_stopped":
+        stoppedMessagesByRun = { ...stoppedMessagesByRun, [patch.runId]: patch.count };
+        break;
       case "library_file_upserted":
         if (patch.file.sourceChatId === page.chatId) {
           libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
@@ -651,6 +669,8 @@ export const applyChatPatches = (
       case "project_codebase_upserted":
       case "project_codebase_deleted":
       case "archived_count_changed":
+      case "thread_mail_held":
+      case "questions_for_person":
       case "turn_snapshot_updated":
       case "settings_changed":
         break;
@@ -668,5 +688,7 @@ export const applyChatPatches = (
     handoffReceipts,
     ...(libraryFiles !== undefined ? { libraryFiles } : {}),
     ...(filesByRun !== undefined ? { filesByRun } : {}),
+    ...(threadMessagesByRun !== undefined ? { threadMessagesByRun } : {}),
+    ...(stoppedMessagesByRun !== undefined ? { stoppedMessagesByRun } : {}),
   };
 };

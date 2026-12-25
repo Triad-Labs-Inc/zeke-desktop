@@ -6,6 +6,7 @@ import type {
   StudioProvider,
   StudioRun,
   StudioScope,
+  StudioThreadMessage,
 } from "@zeke/shared";
 import { isTerminalRunStatus, type StudioTerminalRunStatus } from "@zeke/shared/studioState";
 import { Effect } from "effect";
@@ -66,6 +67,12 @@ export type CommittedRunEventDetail =
       readonly run: StudioRun;
       readonly assistantMessage: StudioMessage | null;
       readonly settledApprovals: ReadonlyArray<StudioApproval>;
+      /** Messages from other threads it took and its agent never got (`finishRun`). */
+      readonly returnedThreadMessages: ReadonlyArray<StudioThreadMessage>;
+      /** Questions no thread will answer now that it ended, so the person is asked. */
+      readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+      /** Questions it had closed that are open again, for its agent never got the message. */
+      readonly reopenedQuestions: ReadonlyArray<StudioThreadMessage>;
     };
 
 export type RunScopedRunnerPayload =
@@ -155,6 +162,8 @@ export const finalizeRunInStore = (
     readonly errorCode: string | null;
     readonly errorMessage: string | null;
     readonly finishedAt: string;
+    /** It was marked as starting, but its agent never got the prompt (`finishRun`). */
+    readonly neverReachedAgent?: boolean;
   },
 ): Effect.Effect<CommitResult> =>
   Effect.gen(function* () {
@@ -163,6 +172,9 @@ export const finalizeRunInStore = (
           readonly kind: "finished";
           readonly run: StudioRun;
           readonly assistantMessage: StudioMessage | null;
+          readonly returnedThreadMessages: ReadonlyArray<StudioThreadMessage>;
+          readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+          readonly reopenedQuestions: ReadonlyArray<StudioThreadMessage>;
         }
       | { readonly kind: "invalid_transition" }
       | { readonly kind: "error"; readonly outcome: CommitOutcome };
@@ -174,12 +186,16 @@ export const finalizeRunInStore = (
         errorCode: input.errorCode,
         errorMessage: input.errorMessage,
         at: input.finishedAt,
+        ...(input.neverReachedAgent === true ? { neverReachedAgent: true } : {}),
       })
       .pipe(
         Effect.map((value): FinishAttempt => ({
           kind: "finished",
           run: value.run,
           assistantMessage: value.assistantMessage,
+          returnedThreadMessages: value.returnedThreadMessages,
+          questionsForPerson: value.questionsForPerson,
+          reopenedQuestions: value.reopenedQuestions,
         })),
         Effect.catch((error): Effect.Effect<FinishAttempt> => {
           if (error instanceof StudioInvalidTransitionError) {
@@ -293,6 +309,12 @@ export const finalizeRunInStore = (
           run: finalRun,
           assistantMessage,
           settledApprovals,
+          returnedThreadMessages:
+            finishAttempt.kind === "finished" ? finishAttempt.returnedThreadMessages : [],
+          questionsForPerson:
+            finishAttempt.kind === "finished" ? finishAttempt.questionsForPerson : [],
+          reopenedQuestions:
+            finishAttempt.kind === "finished" ? finishAttempt.reopenedQuestions : [],
         },
       };
     }
@@ -622,6 +644,7 @@ export const commitRunPayload = (
         errorCode: payload.errorCode,
         errorMessage: payload.errorMessage,
         finishedAt: payload.finishedAt,
+        neverReachedAgent: payload.neverReachedAgent === true,
       });
     default:
       return payload satisfies never;

@@ -14,6 +14,7 @@ import {
   type StudioProviderSession,
   type StudioRun,
   type StudioScope,
+  type StudioThreadMessage,
 } from "@zeke/shared";
 import { Effect } from "effect";
 import type { StudioAnswer, StudioHandoffPreviewRequest } from "../../studioIpc.ts";
@@ -474,7 +475,10 @@ export const previewChatHandoff = (deps: {
     Partial<
       Pick<
         StudioStoreService,
-        "getLibraryFile" | "listActiveLibraryFilesTouchedByRuns" | "listLibraryFiles"
+        | "getLibraryFile"
+        | "listActiveLibraryFilesTouchedByRuns"
+        | "listDeliveredThreadMessages"
+        | "listLibraryFiles"
       >
     >;
   readonly scope: StudioScope;
@@ -501,10 +505,12 @@ export const previewChatHandoff = (deps: {
 
     const historyAnswer = yield* runStoreAnswer(
       Effect.gen(function* () {
-        const [runs, messages, sessions] = yield* Effect.all([
+        const [runs, messages, sessions, threadMessages] = yield* Effect.all([
           deps.store.listRuns(deps.scope, deps.request.chatId),
           deps.store.listMessages(deps.scope, deps.request.chatId),
           deps.store.listProviderSessionsForChat(deps.scope, deps.request.chatId),
+          deps.store.listDeliveredThreadMessages?.(deps.scope, deps.request.chatId) ??
+            Effect.succeed([]),
         ]);
         const activitiesByRun: Record<string, ReadonlyArray<StudioActivityItem>> = {};
         const eventLists = yield* Effect.all(
@@ -521,14 +527,14 @@ export const previewChatHandoff = (deps: {
             activitiesByRun[run.runId] = activities;
           }
         }
-        return { runs, messages, sessions, activitiesByRun };
+        return { runs, messages, sessions, threadMessages, activitiesByRun };
       }),
       (err) => deps.onStoreError(deps.scope, err),
     );
     if (!historyAnswer.ok) {
       return historyAnswer;
     }
-    const { runs, messages, sessions, activitiesByRun } = historyAnswer.data;
+    const { runs, messages, sessions, threadMessages, activitiesByRun } = historyAnswer.data;
     const { reusable } = selectCompatibleSessions(
       sessions,
       deps.request.target.provider,
@@ -554,6 +560,7 @@ export const previewChatHandoff = (deps: {
       activitiesByRun,
       artifactsByRun,
       studioDocuments,
+      threadMessages,
       reusableProviderSessionId: null,
     });
     const finalPreview: StudioHandoffPreview =
@@ -666,6 +673,8 @@ export const resolveSessionAndPrompts = (deps: {
   readonly chatId: string;
   readonly runId: string;
   readonly prompt: string;
+  /** Whether the prompt holds messages from other threads, beside or without the person's words. */
+  readonly hasThreadMail?: boolean;
   readonly target: RunTarget;
   readonly requestedPermissionMode?: StudioPermissionMode;
   readonly resumeGeneration: number;
@@ -765,12 +774,19 @@ export const resolveSessionAndPrompts = (deps: {
       };
     }
 
-    const [messagesResult, activitiesResult] = yield* Effect.all([
+    const [messagesResult, mailResult, activitiesResult] = yield* Effect.all([
       deps.store.listMessages(deps.scope, deps.chatId).pipe(
         Effect.map((list) => ({ ok: true as const, list })),
         Effect.orElseSucceed(() => ({
           ok: false as const,
           list: [] as ReadonlyArray<StudioMessage>,
+        })),
+      ),
+      deps.store.listDeliveredThreadMessages(deps.scope, deps.chatId).pipe(
+        Effect.map((list) => ({ ok: true as const, list })),
+        Effect.orElseSucceed(() => ({
+          ok: false as const,
+          list: [] as ReadonlyArray<StudioThreadMessage>,
         })),
       ),
       loadActivitiesByRunChecked(deps.store, deps.scope, priorRuns),
@@ -784,7 +800,7 @@ export const resolveSessionAndPrompts = (deps: {
       activitiesResult.activitiesByRun,
       deps.runId,
     );
-    if (!messagesResult.ok || !activitiesResult.ok) {
+    if (!messagesResult.ok || !mailResult.ok || !activitiesResult.ok) {
       historyReadFailed = true;
     }
     const messages = messagesResult.list;
@@ -847,7 +863,10 @@ export const resolveSessionAndPrompts = (deps: {
       activitiesByRun,
       artifactsByRun,
       studioDocuments,
+      threadMessages: mailResult.list,
     });
+    const withHistory = (historyBlock: string): string =>
+      wrapPromptWithHandoff(historyBlock, deps.prompt, deps.hasThreadMail !== true);
 
     if (reusable !== undefined) {
       const deltaPackage = buildStudioHandoffPackage({
@@ -858,15 +877,12 @@ export const resolveSessionAndPrompts = (deps: {
         activitiesByRun,
         artifactsByRun,
         studioDocuments,
+        threadMessages: mailResult.list,
       });
       const dispatchPrompt =
-        deltaPackage.promptBlock !== null
-          ? wrapPromptWithHandoff(deltaPackage.promptBlock, deps.prompt)
-          : deps.prompt;
+        deltaPackage.promptBlock !== null ? withHistory(deltaPackage.promptBlock) : deps.prompt;
       const fallbackPrompt =
-        fullPackage.promptBlock !== null
-          ? wrapPromptWithHandoff(fullPackage.promptBlock, deps.prompt)
-          : null;
+        fullPackage.promptBlock !== null ? withHistory(fullPackage.promptBlock) : null;
 
       const resumeReceipt =
         isCrossProviderSwitch && deltaPackage.promptBlock !== null
@@ -930,7 +946,7 @@ export const resolveSessionAndPrompts = (deps: {
         previousRun !== null);
     const dispatchPrompt =
       shouldSendBoundedHandoff && fullPackage.promptBlock !== null
-        ? wrapPromptWithHandoff(fullPackage.promptBlock, deps.prompt)
+        ? withHistory(fullPackage.promptBlock)
         : deps.prompt;
 
     const immediateReceipt =

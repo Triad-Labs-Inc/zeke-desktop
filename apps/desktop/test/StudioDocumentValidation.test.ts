@@ -558,6 +558,7 @@ describe("Studio Document Validation, Asset Authorization & Claude SDK MCP (#385
 
     const noopEmitter: AdapterRunEmitter = {
       emitStarted: () => {},
+      emitPromptHandedOver: () => {},
       emitTextDelta: () => {},
       emitActivity: () => {},
       emitPlan: () => {},

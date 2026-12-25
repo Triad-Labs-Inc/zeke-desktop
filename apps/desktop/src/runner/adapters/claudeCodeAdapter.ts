@@ -876,6 +876,11 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
               if (!isRecord(rawMessage)) {
                 continue;
               }
+              // The process says when it was given the prompt (`createTrackedSdkProcessProxy`);
+              // any message but its own set-up is an answer to it.
+              if (rawMessage.type !== "system") {
+                input.emitter.emitPromptHandedOver();
+              }
 
               const isErrorResultMessage =
                 rawMessage.type === "result" &&

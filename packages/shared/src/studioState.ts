@@ -520,6 +520,16 @@ export const studioThreadMessageKinds = [
 ] as const;
 export type StudioThreadMessageKind = (typeof studioThreadMessageKinds)[number];
 
+/**
+ * Whether the person wrote it. A missing sender alone does not say so: an
+ * agent's message loses it when its thread is deleted, but keeps its label,
+ * and only the person's is saved without one.
+ */
+export const isThreadMessageFromPerson = (message: {
+  readonly fromChatId: string | null;
+  readonly fromLabel: string;
+}): boolean => message.fromChatId === null && message.fromLabel === "";
+
 /** `delivered` once a run took the message, or once a question was answered. */
 export const studioThreadMessageStates = ["pending", "delivered", "cancelled"] as const;
 export type StudioThreadMessageState = (typeof studioThreadMessageStates)[number];

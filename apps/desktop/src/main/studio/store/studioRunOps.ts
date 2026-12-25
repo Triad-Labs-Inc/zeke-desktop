@@ -21,6 +21,7 @@ import type { FinalizeAssistantMessageResult } from "./studioChatOps.ts";
 import {
   computeStartRunRequestHash,
   decodeMessageRow,
+  decodeRunEventRow,
   decodeRunRow,
   decodeRunStatus,
   inStudioTransaction,
@@ -58,6 +59,9 @@ import {
  * run metadata updates for one scoped Studio SQLite database.
  */
 
+/** A run event that keeps the `lastTarget` its message replaced, when it did. */
+const replacedTargetEventKind = "replaced_target";
+
 export interface StartRunInput {
   readonly chatId: string;
   readonly clientRequestId: string;
@@ -75,6 +79,11 @@ export interface StartRunInput {
   readonly parentRunId?: string | null;
   readonly recoveryOfRunId?: string | null;
   readonly clearDraft?: boolean;
+  /**
+   * Leaves the model and permissions chosen for the thread's next message as
+   * they are, for a run the person did not send.
+   */
+  readonly keepLastTarget?: boolean;
   readonly runId?: string;
   readonly userMessageId?: string;
   readonly createdAt?: string;
@@ -140,6 +149,10 @@ const endErrorCode = (
   from === "cancelling" && isTerminalRunStatus(to) && to !== "completed"
     ? studioUserStopErrorCode
     : given;
+
+/** Whether a message was stopped before its agent got anything. */
+const isTakenBack = (run: StudioRun): boolean =>
+  run.startedAt === null && run.errorCode === studioUserStopErrorCode;
 
 export const makeRunOps = (args: {
   readonly db: DatabaseSync;
@@ -278,6 +291,47 @@ export const makeRunOps = (args: {
   const bindRunSessionStmt = db.prepare(
     "UPDATE runs SET provider_session_id = ? WHERE run_id = ? RETURNING *",
   );
+
+  const insertReplacedTargetStmt = db.prepare(
+    `INSERT INTO run_events (event_id, run_id, seq, kind, payload_json, created_at)
+     VALUES (?, ?, 0, '${replacedTargetEventKind}', ?, ?)`,
+  );
+  const selectReplacedTargetStmt = db.prepare(
+    `SELECT * FROM run_events WHERE run_id = ? AND kind = '${replacedTargetEventKind}'`,
+  );
+  const listSentRunsStmt = db.prepare(
+    `SELECT r.*
+       FROM runs r JOIN messages m ON m.message_id = r.user_message_id
+      WHERE r.chat_id = ? AND r.origin <> 'delegation'
+      ORDER BY m.seq ASC`,
+  );
+
+  /** What the chat's `lastTarget` was before a run's message replaced it. */
+  const targetBefore = (run: StudioRun): RunTarget | null => {
+    const row = selectReplacedTargetStmt.get(run.runId);
+    const payload = row === undefined ? run.target : decodeRunEventRow(dbPath, row).payload;
+    return isRunTarget(payload) ? payload : null;
+  };
+
+  const listSentRuns = (chatId: string): ReadonlyArray<StudioRun> =>
+    listSentRunsStmt.all(chatId).map((row) => decodeRunRow(dbPath, row));
+
+  /**
+   * A message stopped before its agent got anything was taken back, and leaves
+   * the chat with the model and access of the last message that stands, as they
+   * are now: they may have been narrowed since. Without one, with several taken
+   * back in any order, it is what stood before the first of them.
+   */
+  const undoTakenBackTargetInTx = (run: StudioRun): void => {
+    if (!isTakenBack(run)) return;
+    const sent = listSentRuns(run.chatId);
+    const lastStanding = sent.findLastIndex((each) => !isTakenBack(each));
+    const at = sent.findIndex(({ runId }) => runId === run.runId);
+    const first = sent[lastStanding + 1];
+    if (at <= lastStanding || first === undefined) return;
+    const before = sent[lastStanding]?.target ?? targetBefore(first);
+    updateChatLastTargetStmt.run(before === null ? null : JSON.stringify(before), run.chatId);
+  };
 
   const getRunSync = (runId: string): StudioRun | undefined => {
     const row = selectRunStmt.get(runId);
@@ -441,8 +495,14 @@ export const makeRunOps = (args: {
               createdAt,
             );
             if (input.board !== undefined) joinBoardInTx(runId, input.board.fileId);
+            const replaced = JSON.stringify(chat.lastTarget);
+            if (origin !== "delegation" && replaced !== targetJson) {
+              insertReplacedTargetStmt.run(randomUUID(), runId, replaced, createdAt);
+            }
             updateChatOnStartStmt.run(
-              targetJson,
+              input.keepLastTarget === true && chat.lastTarget !== null
+                ? JSON.stringify(chat.lastTarget)
+                : targetJson,
               input.clearDraft ? "" : chat.draftText,
               createdAt,
               input.chatId,
@@ -477,6 +537,16 @@ export const makeRunOps = (args: {
             result.set(chatId, decodeRunStatus(dbPath, row.status));
           }
           return result;
+        }),
+
+      /**
+       * What a chat was made to run on, before any message chose something
+       * else; its `lastTarget` while nobody has sent one.
+       */
+      getMadeWithTarget: (chatId: string): RunTarget | null =>
+        runOp("get_made_with_target", () => {
+          const [first] = listSentRuns(chatId);
+          return first === undefined ? (getChat(chatId)?.lastTarget ?? null) : targetBefore(first);
         }),
 
       transitionRun: (input: TransitionRunInput): StudioRun =>
@@ -594,6 +664,11 @@ export const makeRunOps = (args: {
               closePassedQuestionsInTx(input.runId);
             }
             const settled = settleRunInTx(input.runId, input.neverReachedAgent === true);
+            const run = decodeRunRow(
+              dbPath,
+              requireRow(dbPath, selectRunStmt.get(input.runId), "missing_run_after_finish"),
+            );
+            undoTakenBackTargetInTx(run);
             const questionsForPerson =
               input.chatStatus === "archived"
                 ? [
@@ -615,10 +690,7 @@ export const makeRunOps = (args: {
                   });
 
             return {
-              run: decodeRunRow(
-                dbPath,
-                requireRow(dbPath, selectRunStmt.get(input.runId), "missing_run_after_finish"),
-              ),
+              run,
               assistantMessage,
               compactedChunkCount,
               report,

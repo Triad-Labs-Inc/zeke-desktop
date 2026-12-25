@@ -24,6 +24,7 @@ import type {
   StudioCreateChatPrRequest,
   StudioCreatePrResult,
   StudioMergeChatPrRequest,
+  StudioPatch,
   StudioTurnSnapshotSummary,
   StudioUndoChatTurnRequest,
   StudioUndoChatTurnResult,
@@ -63,6 +64,11 @@ import { makeStudioChatGit } from "./studioChatGit.ts";
 import { makeStudioTurnSnapshots } from "./studioTurnSnapshots.ts";
 import { makeStudioChatWorktree } from "./studioChatWorktree.ts";
 import { makeStudioDispatcher } from "./studioDispatch.ts";
+import {
+  makeStudioMailbox,
+  type StudioMailbox,
+  type StudioMailboxDelays,
+} from "./studioMailbox.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
@@ -80,6 +86,7 @@ import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
+  buildSingleChatSummary,
   formatStudioStoreError,
   isRecoveryStoreError,
   makeStudioProjection,
@@ -138,6 +145,8 @@ export class StudioConfig extends Context.Service<
     readonly boardPreviewRenderer?: StudioBoardPreviewRenderer;
     /** Tests pin `gh` (or `null` for none); the app looks one up. */
     readonly ghBinary?: string | null;
+    /** Tests wait less before a message wakes its thread. */
+    readonly mailboxDelays?: StudioMailboxDelays;
   }
 >()("@zeke/desktop/StudioConfig") {}
 
@@ -224,6 +233,10 @@ export interface StudioService
   readonly recoverRun: (
     request: StudioRecoverRunRequest,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  /** Lets a thread read messages that wait until the person is there (`mayWake`). */
+  readonly continueWithMail: (
+    request: StudioChatFolderRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly continued: true }>>;
   readonly getCapabilities: (
     refresh?: boolean,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
@@ -234,6 +247,8 @@ export interface StudioService
   readonly deleteAccountData: (
     accountId: string,
   ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
+  /** Messages between threads, for the parts of Main that send them. */
+  readonly mailbox: StudioMailbox;
   /** Count of active, starting, and queued Studio tasks across supervisor and scheduler. */
   readonly activeRunCount: () => number;
   /**
@@ -299,6 +314,8 @@ const makeStudio = Effect.gen(function* () {
     getCurrentScope: () => currentScope,
     getVisibleChatId: () => visibleChatId,
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    // Made below, before anything can be shown.
+    heldMail: (scope) => mailbox.heldMail(scope),
   });
 
   const capabilities = makeStudioCapabilities({
@@ -405,6 +422,47 @@ const makeStudio = Effect.gen(function* () {
       admit: (scope, request) => fileOps.boardAsks.admit(scope, request),
       promptFor: (run, ask, words) => fileOps.boardAsks.promptFor(run, ask, words),
     },
+    // The mailbox starts runs through this dispatcher, so it is made right after it.
+    mailbox: {
+      takeFor: (entry) => mailbox.takeFor(entry),
+      handedOver: (runId) => mailbox.handedOver(runId),
+      runEnded: (scope, ended) => mailbox.runEnded(scope, ended),
+      threadStopped: (scope, chatId, runId) => mailbox.threadStopped(scope, chatId, runId),
+      personSpoke: (scope, chatId) => mailbox.personSpoke(scope, chatId),
+      wakeWaiting: Effect.suspend(() => mailbox.wakeWaiting),
+    },
+  });
+
+  /** Whether a commit, push or merge at work in the thread's folder keeps new runs out of it. */
+  const isGitBusy = (scope: StudioScope, chatId: string): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      if (gitMutatingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId))) {
+        return true;
+      }
+      if (gitMutatingCheckoutKeys.size === 0) {
+        return false;
+      }
+      const ctx = yield* chatWorktree.readContext(scope, chatId);
+      return (
+        ctx !== null &&
+        (ctx.chat.executionMode === "main" || ctx.chat.executionMode === "folder") &&
+        ctx.codebase !== undefined &&
+        gitMutatingCheckoutKeys.has(ctx.codebase.rootPath)
+      );
+    });
+
+  const mailbox = makeStudioMailbox({
+    store,
+    scheduler,
+    dispatcher,
+    projection,
+    supervisor,
+    serviceScope,
+    withScopeLock: (work) => scopeSyncMutex.withPermits(1)(work),
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
+    isGitBusy,
+    ...(config.mailboxDelays !== undefined ? { delays: config.mailboxDelays } : {}),
   });
 
   const clearStaleSignOutFences = (initialAccountsView: {
@@ -485,6 +543,7 @@ const makeStudio = Effect.gen(function* () {
         yield* projection.emitScopeInvalidated(scope, "reconciled");
       }
       yield* fileOps.enqueueIndexBackfill(scope);
+      yield* mailbox.scopeOpened(scope);
       return true;
     });
 
@@ -492,6 +551,7 @@ const makeStudio = Effect.gen(function* () {
     Effect.gen(function* () {
       const sKey = scopeKeyOf(scope);
       yield* dispatcher.cancelMatchingRuns((entry) => entry.scopeKey === sKey, reason, false);
+      yield* mailbox.dropUnstarted(scope);
       yield* fileOps.closeScopeWatchersAndAwait(sKey);
       yield* fileCapture.cancelScopeAndAwait(sKey);
       yield* fileOps.cancelScopeIndexAndAwait(sKey);
@@ -708,7 +768,7 @@ const makeStudio = Effect.gen(function* () {
             if (sharedCheckoutKey !== null) {
               gitMutatingCheckoutKeys.delete(sharedCheckoutKey);
             }
-          }),
+          }).pipe(Effect.andThen(mailbox.wakeWaiting)),
         ),
       );
     });
@@ -788,6 +848,7 @@ const makeStudio = Effect.gen(function* () {
     runStoreAnswer,
     fileLock: fileCapture.fileLock,
     hasActiveRunForChat,
+    onChatReopened: mailbox.lookAgain,
     validatePickedStorageFolder: codebaseService.validatePickedStorageFolder,
   });
 
@@ -805,6 +866,7 @@ const makeStudio = Effect.gen(function* () {
     scopeNoticeFor,
     turnSnapshots,
     autoCodebases,
+    mailbox,
     forkInBackground: (effect) => Effect.forkIn(effect, serviceScope).pipe(Effect.asVoid),
   });
 
@@ -1070,6 +1132,8 @@ const makeStudio = Effect.gen(function* () {
               "chat_deleted",
               false,
             );
+            // A thread that is kept after all still has what waited for it.
+            yield* mailbox.dropUnstarted(scope, chatId);
             return {
               ok: true as const,
               data: { scope, sKey, delKey, context },
@@ -1080,6 +1144,17 @@ const makeStudio = Effect.gen(function* () {
           return prepared;
         }
         const { scope, sKey, delKey, context } = prepared.data;
+        let isDeleted = false;
+        /** The thread stays, so its dropped runs end and what waits for it may go on. */
+        const keepChat = scopeSyncMutex.withPermits(1)(
+          Effect.suspend(() =>
+            knownOpenScopes.has(sKey)
+              ? dispatcher
+                  .endDroppedRuns(scope, chatId)
+                  .pipe(Effect.andThen(mailbox.lookAgain(scope, chatId)))
+              : Effect.void,
+          ),
+        );
         // Phase 2 (unlocked): run slow file-capture drain and optional Git worktree removal
         // outside `scopeSyncMutex` so Stop, approvals, and scope switches stay responsive.
         return yield* Effect.gen(function* () {
@@ -1134,8 +1209,28 @@ const makeStudio = Effect.gen(function* () {
                 }
                 projection.clearHiddenDirty(scope, chatId);
                 if (sameStudioScope(currentScope, scope)) {
+                  // The threads that were inside it are top-level now, or inside another one.
+                  const movedPatches: Array<StudioPatch> = [];
+                  for (const moved of deleted.data.movedChats) {
+                    const summary = yield* buildSingleChatSummary(store, scope, moved.chatId).pipe(
+                      Effect.orElseSucceed(() => null),
+                    );
+                    if (summary === null) continue;
+                    const patch: StudioPatch = { kind: "chat_upserted", summary };
+                    movedPatches.push(patch);
+                    yield* projection.emitChatPatchesOrInvalidate(scope, moved.chatId, [patch]);
+                  }
                   yield* projection.emitScopePatches(scope, [
                     { kind: "chat_deleted", chatId, detachLibraryFiles: true },
+                    ...movedPatches,
+                    ...(deleted.data.questionsForPerson.length === 0
+                      ? []
+                      : [
+                          {
+                            kind: "questions_for_person" as const,
+                            questions: deleted.data.questionsForPerson,
+                          },
+                        ]),
                     // A settled thread deleted from the drawer lowers the Settled count.
                     ...(yield* archivedCountPatches(store, scope)),
                   ]);
@@ -1152,7 +1247,19 @@ const makeStudio = Effect.gen(function* () {
                 answer.ok ? turnSnapshots.removeChatSnapshots(scope, chatId) : Effect.void,
               ),
             );
-        }).pipe(Effect.ensuring(Effect.sync(() => deletingChatKeys.delete(delKey))));
+        }).pipe(
+          Effect.tap((answer) =>
+            Effect.sync(() => {
+              isDeleted = answer.ok;
+            }),
+          ),
+          Effect.ensuring(
+            Effect.suspend(() => {
+              deletingChatKeys.delete(delKey);
+              return isDeleted ? Effect.void : keepChat;
+            }),
+          ),
+        );
       }),
 
     inspectChatWorktree: (request) =>
@@ -1296,20 +1403,8 @@ const makeStudio = Effect.gen(function* () {
     startRun: (request) =>
       withActiveScope(request.expectedScope, (scope) =>
         Effect.gen(function* () {
-          const key = chatDeleteKey(scopeKeyOf(scope), request.chatId);
-          if (gitMutatingChatKeys.has(key)) {
+          if (yield* isGitBusy(scope, request.chatId)) {
             return gitActionBusy;
-          }
-          if (gitMutatingCheckoutKeys.size > 0) {
-            const ctx = yield* chatWorktree.readContext(scope, request.chatId);
-            if (
-              ctx !== null &&
-              (ctx.chat.executionMode === "main" || ctx.chat.executionMode === "folder") &&
-              ctx.codebase !== undefined &&
-              gitMutatingCheckoutKeys.has(ctx.codebase.rootPath)
-            ) {
-              return gitActionBusy;
-            }
           }
           return yield* dispatcher.startRun(scope, request);
         }),
@@ -1346,6 +1441,22 @@ const makeStudio = Effect.gen(function* () {
 
     recoverRun: (request) =>
       withActiveScope(request.expectedScope, (scope) => dispatcher.recoverRun(scope, request)),
+
+    continueWithMail: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        runStoreAnswer(scope, mailbox.personContinued(scope, request.chatId)).pipe(
+          Effect.map((answer) => {
+            if (!answer.ok) return answer;
+            return answer.data
+              ? { ok: true as const, data: { continued: true as const } }
+              : {
+                  ok: false as const,
+                  error: "invalid_state" as const,
+                  message: "Choose a model and send a message to go on.",
+                };
+          }),
+        ),
+      ),
 
     getCapabilities: (refresh) =>
       Effect.gen(function* () {
@@ -1408,6 +1519,7 @@ const makeStudio = Effect.gen(function* () {
     ...fileOps.publicApi,
     ...organize,
     ...codebaseService,
+    mailbox: { send: mailbox.send, saved: mailbox.saved, deliveryOf: mailbox.deliveryOf },
     inActiveScope: withActiveScope,
     activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),
   };

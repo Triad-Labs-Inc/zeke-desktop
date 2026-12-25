@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import type { StudioRunStatus, StudioThreadCounts } from "@zeke/shared";
 import {
+  isThreadMessageFromPerson,
   studioThreadMessageBodyMaxLength,
   studioThreadMessagePayloadMaxLength,
 } from "@zeke/shared/studioState";
@@ -25,6 +26,7 @@ import {
 import {
   assertInvalidInput,
   createTempRootTracker,
+  defaultTarget,
   scopeA,
   scopeB,
   startTestRun,
@@ -90,6 +92,11 @@ const ask = (
     ...(createdAt === undefined ? {} : { createdAt }),
   });
 
+const targetOf = (model: string, permissionMode: "supervised" | "full_access") => ({
+  ...defaultTarget,
+  model,
+  options: { ...defaultTarget.options, permissionMode },
+});
 const ids = (items: ReadonlyArray<{ readonly chatId: string }>) => items.map((c) => c.chatId);
 const bodies = (items: ReadonlyArray<{ readonly body: string }>) => items.map((m) => m.body);
 const counts = (some: Partial<StudioThreadCounts>): StudioThreadCounts => ({
@@ -1258,6 +1265,107 @@ describe("StudioStore thread mailbox", () => {
         const taken = yield* store.claimThreadMessages(scopeA, "run-1", "2026-01-02T00:00:03Z");
         assert.deepStrictEqual(bodies(taken), ["whole", "half", "next"]);
         assert.strictEqual(taken[0]?.deliveredAt, "2026-01-02T00:00:03.000Z");
+      }),
+    ),
+  );
+
+  it.effect("gives a run the oldest that fit, and leaves the rest waiting", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeTree(store);
+        yield* send(store, "1".repeat(50), 1);
+        yield* send(store, "2".repeat(6), 2);
+        yield* send(store, "3".repeat(6), 3);
+        yield* send(store, "4", 4);
+        yield* startTestRun(store, scopeA, "a", "req-1", "Go", { runId: "run-1" });
+        const limit = { maxCount: 3, maxChars: 20, maxCharsEach: 10 };
+        const claim = (runId: string) =>
+          store.claimThreadMessages(scopeA, runId, undefined, limit).pipe(Effect.map(bodies));
+        // The first counts as 10 and the second as 6; the third would be over, so the fourth waits too.
+        assert.deepStrictEqual(yield* claim("run-1"), ["1".repeat(50), "222222"]);
+        assert.deepStrictEqual(yield* claim("run-1"), ["1".repeat(50), "222222"]);
+        assert.deepStrictEqual(bodies(yield* store.listPendingThreadMessages(scopeA, "a")), [
+          "333333",
+          "4",
+        ]);
+        yield* startTestRun(store, scopeA, "a", "req-2", "Go", { runId: "run-2" });
+        const tiny = { maxCount: 1, maxChars: 1, maxCharsEach: 10 };
+        assert.deepStrictEqual(
+          bodies(yield* store.claimThreadMessages(scopeA, "run-2", undefined, tiny)),
+          ["333333"],
+        );
+        assert.deepStrictEqual(
+          (yield* store.listDeliveredThreadMessages(scopeA, "a")).map((m) => m.deliveredRunId),
+          ["run-1", "run-1", "run-2"],
+        );
+      }),
+    ),
+  );
+
+  it.effect("gives back the model and access that stand when a message is taken back", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        const made = targetOf("made", "supervised");
+        yield* store.createChat(scopeA, { chatId: "chat", title: "Chat", lastTarget: made });
+        const sent = (runId: string) =>
+          store.startRun(scopeA, {
+            chatId: "chat",
+            runId,
+            clientRequestId: runId,
+            prompt: "Go",
+            target: targetOf(runId, "full_access"),
+          });
+        const takeBack = (runId: string) =>
+          store.finishRun(scopeA, { runId, status: "cancelled", errorCode: "user_stop" });
+        const current = store.getChat(scopeA, "chat").pipe(Effect.map((chat) => chat?.lastTarget));
+
+        // In any order, what stood before the first of them.
+        for (const runId of ["one", "two"]) yield* sent(runId);
+        yield* takeBack("one");
+        assert.deepStrictEqual(yield* current, targetOf("two", "full_access"));
+        yield* takeBack("two");
+        assert.deepStrictEqual(yield* current, made);
+
+        // One that stands counts as it is now, not as it was sent.
+        yield* sent("stands");
+        yield* sent("back");
+        const narrowed = targetOf("stands", "supervised");
+        yield* store.updateRunTarget(scopeA, "stands", narrowed);
+        yield* takeBack("back");
+        assert.deepStrictEqual(yield* current, narrowed);
+        assert.deepStrictEqual(yield* store.getMadeWithTarget(scopeA, "chat"), made);
+      }),
+    ),
+  );
+
+  it.effect("tells the person's messages from those of a thread deleted since", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeTree(store);
+        yield* store.createChat(scopeA, { chatId: "untitled", title: " " });
+        const add = (fromChatId: string | null, fromLabel?: string) =>
+          store.addThreadMessage(scopeA, {
+            fromChatId,
+            toChatId: "a",
+            kind: "message",
+            body: "Hi",
+            ...(fromLabel === undefined ? {} : { fromLabel }),
+          });
+        yield* add("untitled");
+        yield* add("untitled", "");
+        yield* add(null);
+        yield* add(null, "Main");
+        yield* store.deleteChat(scopeA, "untitled");
+        const saved = yield* store.listPendingThreadMessages(scopeA, "a");
+        assert.deepStrictEqual(
+          saved.map((message) => [message.fromChatId, isThreadMessageFromPerson(message)]),
+          [
+            [null, false],
+            [null, false],
+            [null, true],
+            [null, true],
+          ],
+        );
       }),
     ),
   );

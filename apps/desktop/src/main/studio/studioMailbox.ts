@@ -1,0 +1,699 @@
+import {
+  isTerminalRunStatus,
+  isThreadMessageFromPerson,
+  type RunTarget,
+  type StudioChat,
+  type StudioRun,
+  type StudioScope,
+  type StudioThreadMessage,
+} from "@zeke/shared";
+import { Effect, type Scope } from "effect";
+import { randomUUID } from "node:crypto";
+import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
+import { type CommittedRunEventDetail, finalizeRunInStore } from "./runnerEventCommitter.ts";
+import {
+  type AddThreadMessageInput,
+  StudioNotFoundError,
+  type StudioStoreError,
+  type StudioStoreService,
+} from "./store/StudioStore.ts";
+import type { StudioDispatcher } from "./studioDispatch.ts";
+import { formatMailPrompt, type StudioMailItem, studioMailLimit } from "./studioMailFormat.ts";
+import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
+import type { QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
+import {
+  hadAgent,
+  isLastWordStop,
+  isStopped,
+  maxFailedWakes,
+  mayWake,
+  messagesWaitingErrorCode,
+  readWakeHistory,
+  scopeClosedErrorCode,
+  unansweredRunsBefore,
+  wakeTargetOf,
+} from "./studioWakeRules.ts";
+
+/**
+ * Delivers the messages between Studio threads. The store saves them
+ * (`studioThreadMessageOps.ts`); this wakes the thread they are for, or lets
+ * its next run take them.
+ *
+ * - Any run takes what waits for its thread, as late as it can while still
+ *   queued. An idle thread is woken with a run of its own (`delegation`),
+ *   which holds no words of the person.
+ * - `waiting` only says where to look. The database says what waits, so a
+ *   chat too many costs a read, and a restart finds the rest.
+ * - A thread whose last run was interrupted waits for the person. So does one
+ *   that could not be woken a few times: it is given an interrupted run that
+ *   says why, which is how a thread asks for the person everywhere else.
+ */
+
+export interface StudioMailboxDelays {
+  /** Messages that come this close together wake a thread once. */
+  readonly wakeMillis: number;
+  /** How long a thread that could not be woken rests before the next try, by how often it failed. */
+  readonly retryMillis: ReadonlyArray<number>;
+}
+const defaultDelays: StudioMailboxDelays = { wakeMillis: 250, retryMillis: [2_000, 10_000] };
+export type StudioMailForRun =
+  /** The run goes on with the prompt it has. */
+  | { readonly kind: "none" }
+  | { readonly kind: "mail"; readonly promptWith: (request: string) => string }
+  /** A woken run with nothing left to say: what woke it was cancelled. */
+  | { readonly kind: "nothing_to_say" }
+  | { readonly kind: "storage_error" };
+
+/** What the dispatcher tells the mailbox, and asks it. */
+export interface StudioMailboxRunHooks {
+  /** Gives a queued run what waits for its thread; call it only once the run is about to start. */
+  readonly takeFor: (entry: QueuedRunEntry) => Effect.Effect<StudioMailForRun>;
+  /** The runner has the run's prompt, so its agent may read it from here on. */
+  readonly handedOver: (runId: string) => void;
+  /** A run ended. */
+  readonly runEnded: (scope: StudioScope, ended: EndedRun) => Effect.Effect<void>;
+  /** The person stopped the thread's run: what waits for it, and what it asked, is cancelled. */
+  readonly threadStopped: (
+    scope: StudioScope,
+    chatId: string,
+    runId: string,
+  ) => Effect.Effect<void>;
+  /** The person sent a message in a thread, or went on from an interruption. */
+  readonly personSpoke: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
+  /** A thread may be free again. */
+  readonly wakeWaiting: Effect.Effect<void>;
+}
+
+type EndedRun = Pick<
+  Extract<CommittedRunEventDetail, { readonly kind: "run_finished" }>,
+  "run" | "returnedThreadMessages" | "questionsForPerson" | "reopenedQuestions"
+>;
+
+export interface StudioMailbox {
+  /** Saves a message and wakes the thread it is for. */
+  readonly send: (
+    scope: StudioScope,
+    input: AddThreadMessageInput,
+  ) => Effect.Effect<StudioThreadMessage, StudioStoreError>;
+  /**
+   * Wakes the threads of messages a store operation saved in its own
+   * transaction (`createChildChat`'s brief, `finishRun`'s report). Call it
+   * once that transaction committed; missing it only delays them.
+   */
+  readonly saved: (
+    scope: StudioScope,
+    messages: ReadonlyArray<StudioThreadMessage | null>,
+  ) => Effect.Effect<void>;
+  /**
+   * What became of a message, for the thread that sent it; `undefined` when
+   * it did not. `not_delivered` is for good: the person stopped the thread it
+   * was for.
+   */
+  readonly deliveryOf: (
+    scope: StudioScope,
+    fromChatId: string,
+    messageId: string,
+  ) => Effect.Effect<"waiting" | "delivered" | "not_delivered" | undefined, StudioStoreError>;
+}
+
+export interface StudioMailboxDeps {
+  readonly store: StudioStoreService;
+  readonly scheduler: StudioRunScheduler;
+  readonly dispatcher: Pick<StudioDispatcher, "startRun" | "recordUnstartedRun">;
+  readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopePatches">;
+  readonly supervisor: Pick<RunnerSupervisorService, "state" | "start">;
+  readonly serviceScope: Scope.Scope;
+  /**
+   * Holds off opening, closing and changing scopes. A wake reads the store
+   * only inside it: a read outside could open a closed scope's database again.
+   */
+  readonly withScopeLock: <A>(work: Effect.Effect<A>) => Effect.Effect<A>;
+  readonly isScopeOpen: (scopeKey: string) => boolean;
+  readonly isChatDeleting: (scopeKey: string, chatId: string) => boolean;
+  /** Whether a Git action in the thread's folder keeps runs out for now. */
+  readonly isGitBusy: (scope: StudioScope, chatId: string) => Effect.Effect<boolean>;
+  /** Tests wait less. */
+  readonly delays?: StudioMailboxDelays;
+}
+
+interface WaitingChat {
+  readonly scope: StudioScope;
+  readonly scopeKey: string;
+  readonly chatId: string;
+  /** Wakes that failed since one last reached the agent, unread ones too, for how long to rest. */
+  failures: number;
+  isScheduled: boolean;
+  /** The person pressed Continue, so an interruption no longer holds it back. */
+  isAsked: boolean;
+}
+
+/** A run that took messages and has not given its prompt to the runner. */
+interface Claim {
+  readonly scopeKey: string;
+  readonly chatId: string;
+}
+
+/**
+ * Answers `undefined` when the store failed, which never means that nothing
+ * is there: whoever reads what waits looks again (`ifFailed`).
+ */
+const logged = <A>(
+  operation: string,
+  work: Effect.Effect<A, StudioStoreError>,
+  ifFailed: Effect.Effect<unknown> = Effect.void,
+): Effect.Effect<A | undefined> =>
+  work.pipe(
+    Effect.catch((error) =>
+      Effect.logError(`Studio mailbox could not ${operation}: ${error["_tag"]}`).pipe(
+        Effect.andThen(ifFailed),
+        Effect.as(undefined),
+      ),
+    ),
+  );
+
+export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
+  const { store, scheduler, projection, supervisor, delays = defaultDelays } = deps;
+  const waiting = new Map<string, WaitingChat>();
+  const claims = new Map<string, Claim>();
+  /** Threads the person wrote in since the app started; kept nowhere else on purpose. */
+  const spokenIn = new Set<string>();
+  /** Threads whose messages wait for the person (`mayWake`), with how many, by scope. */
+  const heldByScope = new Map<string, Map<string, number>>();
+
+  const waitFor = (scope: StudioScope, chatId: string): WaitingChat => {
+    const scopeKey = scopeKeyOf(scope);
+    const key = `${scopeKey}:${chatId}`;
+    const existing = waiting.get(key);
+    if (existing !== undefined) return existing;
+    const chat = { scope, scopeKey, chatId, failures: 0, isScheduled: false, isAsked: false };
+    waiting.set(key, chat);
+    return chat;
+  };
+  const keyOf = ({ scopeKey, chatId }: Pick<WaitingChat, "scopeKey" | "chatId">): string =>
+    `${scopeKey}:${chatId}`;
+  const forget = (chat: Pick<WaitingChat, "scopeKey" | "chatId">): void => {
+    waiting.delete(keyOf(chat));
+  };
+
+  const emitTaken = (
+    scope: StudioScope,
+    chatId: string,
+    runId: string,
+    messages: ReadonlyArray<StudioThreadMessage>,
+  ): Effect.Effect<void> =>
+    projection.emitChatPatchesOrInvalidate(scope, chatId, [
+      { kind: "thread_messages_taken", chatId, runId, messages },
+    ]);
+
+  /** Tells the window of questions that became the person's to answer. */
+  const emitForPerson = (
+    scope: StudioScope,
+    questions: ReadonlyArray<StudioThreadMessage>,
+  ): Effect.Effect<void> =>
+    questions.length === 0
+      ? Effect.void
+      : projection.emitScopePatches(scope, [{ kind: "questions_for_person", questions }]);
+
+  /** Says how many messages wait for the person in a thread, `0` once none do. */
+  const setHeld = (scope: StudioScope, chatId: string, count: number): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const scopeKey = scopeKeyOf(scope);
+      const held = heldByScope.get(scopeKey) ?? new Map<string, number>();
+      if ((held.get(chatId) ?? 0) === count) return Effect.void;
+      heldByScope.set(scopeKey, held);
+      if (count === 0) held.delete(chatId);
+      else held.set(chatId, count);
+      return projection.emitScopePatches(scope, [{ kind: "thread_mail_held", chatId, count }]);
+    });
+
+  const hasPersonSpokenInTree = (
+    scope: StudioScope,
+    chatId: string,
+  ): Effect.Effect<boolean, StudioStoreError> =>
+    store
+      .listChatTree(scope, chatId)
+      .pipe(
+        Effect.map((tree) =>
+          tree.some((chat) => spokenIn.has(`${scopeKeyOf(scope)}:${chat.chatId}`)),
+        ),
+      );
+
+  /**
+   * Records why the thread cannot be woken as an interrupted run, which waits for the person.
+   * When not even that can be saved, the notice of waiting messages asks for them instead.
+   */
+  const askForPerson = (
+    chat: WaitingChat,
+    target: RunTarget,
+    reason: string,
+    count: number,
+  ): Effect.Effect<void> =>
+    deps.dispatcher
+      .recordUnstartedRun(chat.scope, {
+        chatId: chat.chatId,
+        target,
+        errorCode: messagesWaitingErrorCode,
+        errorMessage: `Messages from other threads are waiting. ${reason}`,
+      })
+      .pipe(
+        Effect.flatMap((isRecorded) => {
+          chat.isAsked = false;
+          if (!isRecorded) return setHeld(chat.scope, chat.chatId, count);
+          forget(chat);
+          return Effect.void;
+        }),
+      );
+
+  /** What a woken run would run on; `null` when nothing says, so the person has to choose. */
+  const usualTarget = (
+    scope: StudioScope,
+    chat: StudioChat,
+    runs: ReadonlyArray<StudioRun>,
+  ): Effect.Effect<RunTarget | null, StudioStoreError> =>
+    store
+      .getMadeWithTarget(scope, chat.chatId)
+      .pipe(
+        Effect.map((madeWith) => wakeTargetOf({ lastTarget: chat.lastTarget, madeWith }, runs)),
+      );
+
+  /** Starts a run for what waits, unless the thread is busy or waits for the person. */
+  const wake = (chat: WaitingChat): Effect.Effect<void, StudioStoreError> =>
+    Effect.gen(function* () {
+      const { scope, scopeKey, chatId } = chat;
+      if (!deps.isScopeOpen(scopeKey) || deps.isChatDeleting(scopeKey, chatId)) {
+        forget(chat);
+        return;
+      }
+      if (!canWakeNow(chat)) return;
+      const stored = yield* store.getChat(scope, chatId);
+      // A settled thread is looked at again when it is reopened.
+      const isLive =
+        stored !== undefined && stored.deletedAt === null && stored.status === "active";
+      const pending = isLive ? yield* store.listPendingThreadMessages(scope, chatId) : [];
+      if (!isLive || pending.length === 0) {
+        forget(chat);
+        yield* setHeld(scope, chatId, 0);
+        return;
+      }
+      if (yield* deps.isGitBusy(scope, chatId)) return;
+      const runs = yield* store.listRuns(scope, chatId);
+      if (runs.some((run) => !isTerminalRunStatus(run.status))) return;
+      const { interrupted, goesOnFrom, failedWakes } = readWakeHistory(runs);
+      const usual = yield* usualTarget(scope, stored, runs);
+      const mayStart =
+        usual !== null &&
+        (interrupted === null || chat.isAsked) &&
+        mayWake(usual.provider, yield* hasPersonSpokenInTree(scope, chatId));
+      if (!mayStart) {
+        // Looked at again once the person speaks (`personSpoke`). An interrupted last run asks for
+        // them by itself; anything else would leave the messages waiting unseen.
+        forget(chat);
+        const isAlreadyAsking = runs.at(-1)?.status === "interrupted";
+        yield* setHeld(scope, chatId, isAlreadyAsking ? 0 : pending.length);
+        return;
+      }
+      yield* setHeld(scope, chatId, 0);
+      // Going on from an interruption starts with the least access, as it does from its own button.
+      const target: RunTarget =
+        goesOnFrom === null
+          ? usual
+          : { ...usual, options: { ...usual.options, permissionMode: "supervised" } };
+      if (failedWakes >= maxFailedWakes && !chat.isAsked) {
+        yield* askForPerson(
+          chat,
+          target,
+          runs.at(-1)?.errorMessage ?? "This thread could not start to read them.",
+          pending.length,
+        );
+        return;
+      }
+      const started = yield* deps.dispatcher.startRun(
+        scope,
+        { chatId, clientRequestId: `mail:${randomUUID()}`, prompt: "", target },
+        {
+          origin: "delegation",
+          parentRunId: pending.find((message) => message.fromRunId !== null)?.fromRunId ?? null,
+          clearDraft: false,
+          recoveryOfRunId: goesOnFrom,
+        },
+      );
+      if (started.ok) {
+        chat.isAsked = false;
+        return;
+      }
+      // Tried again as it was asked for: the person's Continue holds until a run took it.
+      if (started.error === "storage_error" && (yield* tryLater(chat))) return;
+      yield* askForPerson(chat, target, started.message, pending.length);
+    });
+
+  /** Rests a thread the store failed for, then looks at it again; `false` once that was enough. */
+  const tryLater = (chat: WaitingChat): Effect.Effect<boolean> =>
+    Effect.suspend(() => {
+      if (chat.failures >= maxFailedWakes) return Effect.succeed(false);
+      chat.failures += 1;
+      return schedule(chat).pipe(Effect.as(true));
+    });
+
+  const restMillis = (failures: number): number =>
+    delays.retryMillis[failures - 1] ?? delays.wakeMillis;
+
+  const canWakeNow = (chat: WaitingChat): boolean => {
+    const { phase, suspended } = supervisor.state();
+    return phase === "ready" && !suspended && !scheduler.isChatBusy(chat.scopeKey, chat.chatId);
+  };
+
+  const schedule = (chat: WaitingChat): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (chat.isScheduled) return Effect.void;
+      chat.isScheduled = true;
+      return Effect.sleep(restMillis(chat.failures)).pipe(
+        Effect.andThen(
+          deps.withScopeLock(
+            Effect.suspend(() => {
+              chat.isScheduled = false;
+              // Its scope was closed as it rested, and maybe opened again: what was asked for is over.
+              if (waiting.get(keyOf(chat)) !== chat) return Effect.void;
+              // Past the last try it stays in `waiting`, for whatever wakes threads next.
+              return logged("wake a thread", wake(chat), tryLater(chat));
+            }),
+          ),
+        ),
+        Effect.catchCause((cause) => Effect.logError("Studio mailbox failed to wake", cause)),
+        Effect.forkIn(deps.serviceScope),
+        Effect.asVoid,
+      );
+    });
+
+  const wakeWaiting: Effect.Effect<void> = Effect.suspend(() =>
+    Effect.forEach(
+      Array.from(waiting.values()).filter((chat) => !chat.isScheduled && canWakeNow(chat)),
+      schedule,
+      { discard: true },
+    ),
+  );
+
+  /** A runner that was never started says nothing when it is ready, so start it for the mail. */
+  const startRunnerIfWaiting: Effect.Effect<void> = Effect.suspend(() =>
+    waiting.size > 0 && supervisor.state().phase === "idle"
+      ? Effect.forkIn(supervisor.start, deps.serviceScope).pipe(Effect.asVoid)
+      : Effect.void,
+  );
+
+  const lookAt = (scope: StudioScope, chatIds: ReadonlyArray<string>): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (chatIds.length === 0 || !deps.isScopeOpen(scopeKeyOf(scope))) return Effect.void;
+      for (const chatId of chatIds) waitFor(scope, chatId);
+      return startRunnerIfWaiting.pipe(Effect.andThen(wakeWaiting));
+    });
+
+  /** Finds what waits in a scope that was opened; a failed look is tried again like a wake. */
+  const lookEverywhere = (scope: StudioScope, failures = 0): Effect.Effect<void> => {
+    const lookLater = Effect.sleep(restMillis(failures + 1)).pipe(
+      Effect.andThen(
+        deps.withScopeLock(
+          Effect.suspend(() =>
+            deps.isScopeOpen(scopeKeyOf(scope)) ? lookEverywhere(scope, failures + 1) : Effect.void,
+          ),
+        ),
+      ),
+      Effect.forkIn(deps.serviceScope),
+    );
+    return logged(
+      "look for messages",
+      store
+        .listChatsWithPendingThreadMessages(scope)
+        .pipe(Effect.flatMap((chatIds) => lookAt(scope, chatIds))),
+      failures < maxFailedWakes ? lookLater : undefined,
+    ).pipe(Effect.asVoid);
+  };
+
+  const personSpoke = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const scopeKey = scopeKeyOf(scope);
+      spokenIn.add(`${scopeKey}:${chatId}`);
+      return lookAt(scope, [chatId, ...(heldByScope.get(scopeKey)?.keys() ?? [])]);
+    });
+
+  const saved = (
+    scope: StudioScope,
+    messages: ReadonlyArray<StudioThreadMessage | null>,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      for (const message of messages) {
+        // An answer of the person's is a message of theirs like any other.
+        if (message !== null && message.toChatId !== null && isThreadMessageFromPerson(message)) {
+          yield* personSpoke(scope, message.toChatId);
+        }
+      }
+      yield* lookAt(
+        scope,
+        // A question to the person wakes no thread; their answer does.
+        messages.flatMap((message) => message?.toChatId ?? []),
+      );
+    });
+
+  /** Shows under a run the person stopped how many messages went undelivered with it. */
+  const noteStopped = (
+    scope: StudioScope,
+    chatId: string,
+    runId: string,
+    messages: ReadonlyArray<StudioThreadMessage>,
+  ): Effect.Effect<void> => {
+    const undelivered = messages.filter(({ state }) => state === "cancelled");
+    return undelivered.length === 0
+      ? Effect.void
+      : logged(
+          "note undelivered messages",
+          Effect.gen(function* () {
+            yield* store.noteStoppedThreadMessages(
+              scope,
+              runId,
+              undelivered.map(({ id }) => id),
+            );
+            const count = (yield* store.countStoppedThreadMessages(scope, chatId))[runId] ?? 0;
+            yield* projection.emitChatPatchesOrInvalidate(scope, chatId, [
+              { kind: "thread_messages_stopped", chatId, runId, count },
+            ]);
+          }),
+        ).pipe(Effect.asVoid);
+  };
+
+  /** What waits for a stopped thread goes; the store sees to the questions it asked. */
+  const cancelFor = (scope: StudioScope, chatId: string, runId: string): Effect.Effect<void> =>
+    logged(
+      "cancel messages",
+      Effect.gen(function* () {
+        const cancelled = yield* store.cancelPendingThreadMessages(scope, { toChatIds: [chatId] });
+        yield* noteStopped(scope, chatId, runId, cancelled);
+        // Another thread's question outlives the thread it was for.
+        yield* emitForPerson(
+          scope,
+          cancelled.filter(({ state, toChatId }) => state === "pending" && toChatId === null),
+        );
+        yield* setHeld(scope, chatId, 0);
+      }),
+    ).pipe(Effect.asVoid);
+
+  const runEnded = (
+    scope: StudioScope,
+    { run, returnedThreadMessages: returned, questionsForPerson, reopenedQuestions }: EndedRun,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (!deps.isScopeOpen(scopeKeyOf(scope))) return;
+      const heldUnread = claims.delete(run.runId);
+      const isWake = run.origin === "delegation";
+      if (returned.length > 0) {
+        yield* emitTaken(scope, run.chatId, run.runId, []);
+        waitFor(scope, run.chatId);
+      }
+      for (const { state, toChatId } of reopenedQuestions) {
+        if (state === "pending" && toChatId !== null) waitFor(scope, toChatId);
+      }
+      yield* emitForPerson(scope, questionsForPerson);
+      yield* noteStopped(scope, run.chatId, run.runId, returned);
+      if (isStopped(run) && (heldUnread || (isWake && !hadAgent(run)))) {
+        yield* cancelFor(scope, run.chatId, run.runId);
+      }
+      const chat = waiting.get(`${scopeKeyOf(scope)}:${run.chatId}`);
+      if (chat !== undefined) {
+        const wakeFailed =
+          isWake && (run.status === "failed" || run.status === "interrupted") && !hadAgent(run);
+        chat.failures = wakeFailed ? chat.failures + 1 : 0;
+      }
+      yield* wakeWaiting;
+    });
+
+  const readItems = (
+    scope: StudioScope,
+    messages: ReadonlyArray<StudioThreadMessage>,
+  ): Effect.Effect<ReadonlyArray<StudioMailItem>> =>
+    Effect.forEach(messages, (message) =>
+      message.kind !== "answer" || message.inReplyTo === null
+        ? Effect.succeed({ message })
+        : logged("read a question", store.getThreadMessage(scope, message.inReplyTo)).pipe(
+            Effect.map((question) => ({ message, question: question?.body })),
+          ),
+    );
+
+  const runHooks: StudioMailboxRunHooks = {
+    takeFor: (entry) =>
+      Effect.gen(function* () {
+        const { scope, chatId, runId } = entry;
+        // Whatever the person asked to go on with, this run is it.
+        const waited = waiting.get(`${entry.scopeKey}:${chatId}`);
+        if (waited !== undefined) waited.isAsked = false;
+        const runs = yield* store.listRuns(scope, chatId);
+        const delivered = yield* store.listDeliveredThreadMessages(scope, chatId);
+        const unanswered = unansweredRunsBefore(runs, runId);
+        const before = delivered.filter(
+          ({ deliveredRunId }) => deliveredRunId !== null && unanswered.has(deliveredRunId),
+        );
+        const hearingPerson = new Set(
+          delivered.filter(isThreadMessageFromPerson).map(({ deliveredRunId }) => deliveredRunId),
+        );
+        const taken = yield* store.claimThreadMessages(scope, runId, undefined, studioMailLimit);
+        if (taken.length > 0) {
+          claims.set(runId, { scopeKey: entry.scopeKey, chatId });
+          yield* emitTaken(scope, chatId, runId, taken);
+        }
+        // From here on nothing may fail: the run holds the messages.
+        const left =
+          (yield* logged("count messages", store.listPendingThreadMessages(scope, chatId))) ?? [];
+        if (left.length > 0) waitFor(scope, chatId);
+        yield* setHeld(scope, chatId, 0);
+        if (taken.length + before.length === 0) {
+          return entry.origin === "delegation"
+            ? { kind: "nothing_to_say" as const }
+            : { kind: "none" as const };
+        }
+        const items = yield* readItems(scope, taken);
+        const beforeItems = yield* readItems(scope, before);
+        return {
+          kind: "mail" as const,
+          promptWith: (request: string) =>
+            formatMailPrompt({
+              items,
+              givenBefore: beforeItems,
+              leftWaiting: left.length,
+              request: request.trim() === "" ? null : request,
+              isStopped: isLastWordStop(runs, runId, hearingPerson),
+            }),
+        };
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logError(`Studio mailbox could not read messages: ${error["_tag"]}`).pipe(
+            Effect.as({ kind: "storage_error" as const }),
+          ),
+        ),
+      ),
+
+    handedOver: (runId) => {
+      claims.delete(runId);
+    },
+
+    runEnded,
+
+    threadStopped: cancelFor,
+
+    personSpoke,
+
+    wakeWaiting,
+  };
+
+  return {
+    ...runHooks,
+
+    send: (scope: StudioScope, input: AddThreadMessageInput) =>
+      Effect.suspend(() =>
+        deps.isScopeOpen(scopeKeyOf(scope))
+          ? store.addThreadMessage(scope, input)
+          : Effect.fail(
+              new StudioNotFoundError({ entity: "chat", id: input.toChatId ?? "the person" }),
+            ),
+      ).pipe(Effect.tap((message) => saved(scope, [message]))),
+
+    saved,
+
+    deliveryOf: (scope: StudioScope, fromChatId: string, messageId: string) =>
+      Effect.suspend(() =>
+        deps.isScopeOpen(scopeKeyOf(scope))
+          ? store.getThreadMessage(scope, messageId)
+          : Effect.undefined,
+      ).pipe(
+        Effect.map((message) =>
+          message === undefined || message.fromChatId !== fromChatId
+            ? undefined
+            : message.state === "pending"
+              ? ("waiting" as const)
+              : message.state === "delivered"
+                ? ("delivered" as const)
+                : ("not_delivered" as const),
+        ),
+      ),
+
+    /** How many messages wait for the person, by thread; threads with none are left out. */
+    heldMail: (scope: StudioScope): Readonly<Record<string, number>> =>
+      Object.fromEntries(heldByScope.get(scopeKeyOf(scope)) ?? []),
+
+    /** Finds what waited while the scope was closed. */
+    scopeOpened: (scope: StudioScope): Effect.Effect<void> => lookEverywhere(scope),
+
+    /** Looks again at a thread that could not be woken for a while: it was settled, or being deleted. */
+    lookAgain: (scope: StudioScope, chatId: string): Effect.Effect<void> => lookAt(scope, [chatId]),
+
+    /**
+     * The person pressed Continue on messages that wait for them; `false` when
+     * nothing says what the thread runs on, so they have to choose first.
+     */
+    personContinued: (
+      scope: StudioScope,
+      chatId: string,
+    ): Effect.Effect<boolean, StudioStoreError> =>
+      Effect.gen(function* () {
+        const chat = yield* store.getChat(scope, chatId);
+        if (chat === undefined) {
+          return yield* new StudioNotFoundError({ entity: "chat", id: chatId });
+        }
+        if ((yield* usualTarget(scope, chat, yield* store.listRuns(scope, chatId))) === null) {
+          return false;
+        }
+        waitFor(scope, chatId).isAsked = true;
+        yield* personSpoke(scope, chatId);
+        return true;
+      }),
+
+    /**
+     * Puts back what runs took that are dropped before they reached the
+     * runner, without being ended: their scope closes, or their thread goes.
+     */
+    dropUnstarted: (scope: StudioScope, chatId?: string): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const scopeKey = scopeKeyOf(scope);
+        for (const [runId, claim] of Array.from(claims)) {
+          if (claim.scopeKey !== scopeKey || (chatId !== undefined && claim.chatId !== chatId)) {
+            continue;
+          }
+          claims.delete(runId);
+          yield* finalizeRunInStore(store, scope, {
+            runId,
+            status: "interrupted",
+            errorCode: scopeClosedErrorCode,
+            errorMessage: null,
+            finishedAt: new Date().toISOString(),
+            neverReachedAgent: true,
+          });
+          waitFor(scope, claim.chatId);
+        }
+        if (chatId === undefined) {
+          for (const chat of Array.from(waiting.values())) {
+            if (chat.scopeKey === scopeKey) forget(chat);
+          }
+          heldByScope.delete(scopeKey);
+        } else {
+          yield* setHeld(scope, chatId, 0);
+        }
+      }),
+  };
+};
+
+export type StudioMailboxService = ReturnType<typeof makeStudioMailbox>;

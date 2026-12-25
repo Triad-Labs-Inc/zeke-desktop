@@ -1091,6 +1091,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             resolveTurnStartGate = resolve;
           });
 
+          input.emitter.emitPromptHandedOver();
           const startRpcPromise = server.transport.request(
             "turn/start",
             {

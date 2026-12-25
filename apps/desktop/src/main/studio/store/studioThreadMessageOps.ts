@@ -5,6 +5,7 @@ import {
   studioThreadMessagePayloadMaxLength,
   studioUserStopErrorCode,
 } from "@zeke/shared/studioState";
+import { studioUntitledChatTitle } from "@zeke/shared/studioTitles";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
@@ -60,7 +61,11 @@ export interface AddThreadMessageInput {
   readonly id?: string;
   /** The sending thread; `null` when the person sent it. */
   readonly fromChatId: string | null;
-  /** Missing takes the sending thread's title as it is now. */
+  /**
+   * Missing takes the sending thread's title as it is now. Never saved for the
+   * person: an empty label is what tells their messages from those of a thread
+   * deleted since (`isThreadMessageFromPerson`).
+   */
   readonly fromLabel?: string;
   /** The sending thread's run it was sent from. A `question` must name it. */
   readonly fromRunId?: string | null;
@@ -123,6 +128,14 @@ export interface SettledRunMessages {
 
 /** Questions one thread asked, or any thread of the tree this one is in. */
 export type OpenQuestionsFilter = { readonly chatId: string } | { readonly treeOf: string };
+
+/** How much a run takes at once; the rest stays pending for a later run. */
+export interface ClaimThreadMessagesLimit {
+  readonly maxCount: number;
+  /** Over all the bodies, each counted up to `maxCharsEach`. The oldest always fits. */
+  readonly maxChars: number;
+  readonly maxCharsEach: number;
+}
 
 export type CancelThreadMessagesFilter =
   { readonly toChatIds: ReadonlyArray<string> } | { readonly ids: ReadonlyArray<string> };
@@ -275,7 +288,25 @@ export const makeThreadMessageOps = (args: {
   const claimStmt = db.prepare(
     `UPDATE thread_messages
         SET state = 'delivered', delivered_run_id = ?, delivered_at = ?
-      WHERE to_chat_id = ? AND state = 'pending'`,
+      WHERE state = 'pending' AND id IN (SELECT value FROM json_each(?))`,
+  );
+  const listPendingSizesStmt = db.prepare(
+    `SELECT id, length(body) AS size FROM thread_messages
+      WHERE to_chat_id = ? AND state = 'pending' ${oldestFirst}`,
+  );
+  const listDeliveredStmt = db.prepare(
+    `SELECT * FROM thread_messages
+      WHERE to_chat_id = ? AND state = 'delivered' ${oldestFirst}`,
+  );
+  const noteStoppedStmt = db.prepare(
+    `UPDATE thread_messages SET delivered_run_id = ?
+      WHERE state = 'cancelled' AND delivered_run_id IS NULL
+        AND id IN (SELECT value FROM json_each(?))`,
+  );
+  const countStoppedStmt = db.prepare(
+    `SELECT delivered_run_id AS run_id, count(*) AS count FROM thread_messages
+      WHERE to_chat_id = ? AND state = 'cancelled' AND delivered_run_id IS NOT NULL
+      GROUP BY delivered_run_id`,
   );
   const listTakenByRunStmt = db.prepare(
     // One cancelled since then still names the run, but is not for its agent any more.
@@ -556,10 +587,11 @@ export const makeThreadMessageOps = (args: {
     assertSender(input);
     assertReply(input);
     const createdAt = storedInstant(input.createdAt);
+    const label = (input.fromLabel ?? senderTitle).trim();
     const row = insertMessageStmt.get(
       input.id ?? randomUUID(),
       input.fromChatId,
-      input.fromLabel ?? senderTitle,
+      input.fromChatId === null ? "" : label || studioUntitledChatTitle,
       input.fromRunId ?? null,
       asksSettled ? null : input.toChatId,
       input.kind,
@@ -680,6 +712,33 @@ export const makeThreadMessageOps = (args: {
   ): ReadonlyArray<StudioThreadMessage> =>
     decodeByAge(handQuestionsToPersonStmt.all(askedChatId, fromChatId));
 
+  /** What a run may take beside the `held` it has, oldest first, never one before an older one. */
+  const pendingWithin = (
+    chatId: string,
+    held: ReadonlyArray<StudioThreadMessage>,
+    limit: ClaimThreadMessagesLimit | undefined,
+  ): ReadonlyArray<string> => {
+    const sizeOf = (length: number): number =>
+      limit === undefined ? 0 : Math.min(length, limit.maxCharsEach);
+    const taken: Array<string> = [];
+    let count = held.length;
+    let chars = held.reduce((sum, message) => sum + sizeOf(message.body.length), 0);
+    for (const row of listPendingSizesStmt.all(chatId)) {
+      const size = sizeOf(Number(row.size));
+      if (
+        limit !== undefined &&
+        count > 0 &&
+        (count >= limit.maxCount || chars + size > limit.maxChars)
+      ) {
+        break;
+      }
+      count += 1;
+      chars += size;
+      taken.push(readTextColumn(dbPath, row.id, "corrupt_thread_message_id"));
+    }
+    return taken;
+  };
+
   return {
     helpers: {
       addThreadMessageInTx,
@@ -731,12 +790,21 @@ export const makeThreadMessageOps = (args: {
             .map((row) => readTextColumn(dbPath, row.to_chat_id, "corrupt_thread_message_chat")),
         ),
 
+      /** What a thread's runs took, oldest first; `deliveredRunId` says which run. */
+      listDeliveredThreadMessages: (chatId: string): ReadonlyArray<StudioThreadMessage> =>
+        runOp("list_delivered_thread_messages", () => listDeliveredStmt.all(chatId).map(decode)),
+
       /**
-       * Gives a queued run every pending message of its own thread, and
-       * answers all it holds, oldest first. Asking again for the same run is
-       * safe; another run never gets the same message.
+       * Gives a queued run the pending messages of its own thread, all of
+       * them or the oldest within `limit`, and answers all it holds, oldest
+       * first. Asking again for the same run is safe; another run never gets
+       * the same message.
        */
-      claimThreadMessages: (runId: string, at?: string): ReadonlyArray<StudioThreadMessage> =>
+      claimThreadMessages: (
+        runId: string,
+        at?: string,
+        limit?: ClaimThreadMessagesLimit,
+      ): ReadonlyArray<StudioThreadMessage> =>
         runOp("claim_thread_messages", () => {
           assertNonEmptyId("thread_message", "runId", runId);
           assertOptionalIsoTimestamp("thread_message", "at", at);
@@ -752,7 +820,9 @@ export const makeThreadMessageOps = (args: {
                 reason: "run_not_queued",
               });
             }
-            claimStmt.run(runId, storedInstant(at), run.chatId);
+            const held = listTakenByRunStmt.all(runId).map(decode);
+            const ids = pendingWithin(run.chatId, held, limit);
+            claimStmt.run(runId, storedInstant(at), JSON.stringify(ids));
             return listTakenByRunStmt.all(runId).map(decode);
           });
         }),
@@ -796,6 +866,29 @@ export const makeThreadMessageOps = (args: {
             return decode(requireRow(dbPath, handed, "missing_question_after_hand_over"));
           });
         }),
+
+      /**
+       * Remembers which run the person stopped when messages for its thread
+       * were cancelled, in `deliveredRunId`, so the thread can say so there.
+       */
+      noteStoppedThreadMessages: (runId: string, ids: ReadonlyArray<string>): void =>
+        runOp("note_stopped_thread_messages", () => {
+          assertNonEmptyId("thread_message", "runId", runId);
+          noteStoppedStmt.run(runId, JSON.stringify(ids));
+        }),
+
+      /** How many messages were cancelled with each run of a thread the person stopped. */
+      countStoppedThreadMessages: (chatId: string): Readonly<Record<string, number>> =>
+        runOp("count_stopped_thread_messages", () =>
+          Object.fromEntries(
+            countStoppedStmt
+              .all(chatId)
+              .map((row) => [
+                readTextColumn(dbPath, row.run_id, "corrupt_delivered_run_id"),
+                Number(row.count),
+              ]),
+          ),
+        ),
 
       /**
        * What the person was asked and has not answered, oldest first: by one

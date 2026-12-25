@@ -1418,6 +1418,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
             const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
             acceptingTurnEvents = true;
+            input.emitter.emitPromptHandedOver();
             await runOpenCode2Effect(
               v2Server.client.session.prompt({
                 sessionID: boundSessionId,
@@ -1743,6 +1744,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           const effectivePrompt = resolveEffectivePrompt(input, fellBackToFreshSession);
 
           acceptingTurnEvents = true;
+          input.emitter.emitPromptHandedOver();
           const promptResp = await fetchOpenCodeJson({
             baseUrl: serverHandle.baseUrl,
             pathname: `/session/${encodeURIComponent(sessionId)}/prompt_async`,

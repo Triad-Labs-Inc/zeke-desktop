@@ -12,7 +12,9 @@ import {
   type StudioPermissionMode,
   type StudioProvider,
   type StudioRun,
+  type StudioThreadMessage,
 } from "@zeke/shared";
+import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import {
   formatBoundedMetadataLine,
@@ -30,6 +32,7 @@ import {
   type StudioHandoffDocumentRef,
   summarizeRunWork,
 } from "./studioHandoffFormat.ts";
+import { mailHistoryBody, mailHistorySpeaker } from "./studioMailFormat.ts";
 
 export {
   maxHandoffChars,
@@ -80,6 +83,8 @@ export interface StudioHandoffPackageInput {
   readonly activitiesByRun?: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
   readonly artifactsByRun?: Readonly<Record<string, ReadonlyArray<StudioHandoffArtifactRef>>>;
   readonly studioDocuments?: ReadonlyArray<StudioHandoffDocumentRef>;
+  /** What the chat's runs took from other threads (`listDeliveredThreadMessages`). */
+  readonly threadMessages?: ReadonlyArray<StudioThreadMessage> | undefined;
 }
 
 export interface StudioHandoffPackage {
@@ -106,7 +111,50 @@ interface HandoffEntry {
   readonly previewLine: string;
   readonly truncated: boolean;
   readonly hasWorkSummary: boolean;
+  /** Says what the whole chat is for, so the first one is always kept. */
+  readonly isGoal: boolean;
 }
+
+/**
+ * The chat's messages with what its runs took from other threads put where
+ * each run read it: before the person's words of that run, or in place of the
+ * empty message of a run nobody typed.
+ */
+const withThreadMail = (
+  messages: ReadonlyArray<StudioMessage>,
+  threadMessages: ReadonlyArray<StudioThreadMessage>,
+): {
+  readonly messages: ReadonlyArray<StudioMessage>;
+  readonly mailByMessageId: ReadonlyMap<string, StudioThreadMessage>;
+} => {
+  const mailByMessageId = new Map<string, StudioThreadMessage>();
+  if (threadMessages.length === 0) {
+    return { messages, mailByMessageId };
+  }
+  const byRun = Map.groupBy(threadMessages, (message) => message.deliveredRunId);
+  return {
+    messages: messages.flatMap((message) => {
+      const taken =
+        message.role === "user" && message.runId !== null ? (byRun.get(message.runId) ?? []) : [];
+      return [
+        ...taken.map((mail): StudioMessage => {
+          const messageId = `mail:${mail.id}`;
+          mailByMessageId.set(messageId, mail);
+          const { board: _board, ...rest } = message;
+          return {
+            ...rest,
+            messageId,
+            role: isThreadMessageFromPerson(mail) ? "user" : "system",
+            content: mailHistoryBody(mail),
+            attachments: [],
+          };
+        }),
+        message,
+      ];
+    }),
+    mailByMessageId,
+  };
+};
 
 const emptyPackage = (): StudioHandoffPackage => ({
   promptBlock: null,
@@ -236,14 +284,8 @@ const buildSummaryExcerpt = (entries: ReadonlyArray<HandoffEntry>): string => {
 export const buildStudioHandoffPackage = (
   input: StudioHandoffPackageInput,
 ): StudioHandoffPackage => {
-  const {
-    currentRunId,
-    reusableProviderSessionId,
-    runs,
-    messages,
-    activitiesByRun,
-    artifactsByRun,
-  } = input;
+  const { currentRunId, reusableProviderSessionId, runs, activitiesByRun, artifactsByRun } = input;
+  const { messages, mailByMessageId } = withThreadMail(input.messages, input.threadMessages ?? []);
   if (messages.length === 0) {
     return emptyPackage();
   }
@@ -295,7 +337,11 @@ export const buildStudioHandoffPackage = (
 
   const runsWithAssistantOutput = new Set<string>();
   const lastAssistantMsgIdByRun = new Map<string, string>();
+  const lastInputMsgIdByRun = new Map<string, string>();
   for (const m of candidateMessages) {
+    if (m.role !== "assistant" && m.runId !== null && m.content.trim().length > 0) {
+      lastInputMsgIdByRun.set(m.runId, m.messageId);
+    }
     if (m.role === "assistant" && m.runId !== null && m.content.trim().length > 0) {
       runsWithAssistantOutput.add(m.runId);
       lastAssistantMsgIdByRun.set(m.runId, m.messageId);
@@ -379,14 +425,17 @@ export const buildStudioHandoffPackage = (
   for (const msg of missingMessages) {
     const run = msg.runId !== null ? runsById.get(msg.runId) : undefined;
     const safeModel = run !== undefined ? sanitizeInlineLabel(run.target.model) : "";
+    const mail = mailByMessageId.get(msg.messageId);
     const speaker =
-      msg.role === "user"
-        ? "User"
-        : msg.role === "assistant"
-          ? run !== undefined && safeModel.length > 0
-            ? `Assistant (${handoffProviderLabels[run.target.provider]} · ${safeModel})`
-            : "Assistant"
-          : "System";
+      mail !== undefined
+        ? mailHistorySpeaker(mail)
+        : msg.role === "user"
+          ? "User"
+          : msg.role === "assistant"
+            ? run !== undefined && safeModel.length > 0
+              ? `Assistant (${handoffProviderLabels[run.target.provider]} · ${safeModel})`
+              : "Assistant"
+            : "System";
 
     const metadataLines: Array<string> = [];
     if (msg.role === "user" && msg.attachments.length > 0) {
@@ -428,12 +477,13 @@ export const buildStudioHandoffPackage = (
         previewLine: `${speaker}: ${firstLine}`,
         truncated: formatted.truncated,
         hasWorkSummary,
+        isGoal: mail === undefined ? msg.role === "user" : mail.kind === "brief",
       });
     }
 
     if (
-      msg.role === "user" &&
       msg.runId !== null &&
+      (lastInputMsgIdByRun.get(msg.runId) ?? msg.messageId) === msg.messageId &&
       !lastAssistantMsgIdByRun.has(msg.runId) &&
       !emittedWorkForRun.has(msg.runId)
     ) {
@@ -453,6 +503,7 @@ export const buildStudioHandoffPackage = (
           previewLine: `${workSpeaker}: ${sanitizeInlineLabel(workLines[0] ?? "", 120)}`,
           truncated: workBody.truncated,
           hasWorkSummary: true,
+          isGoal: false,
         });
       }
     }
@@ -496,7 +547,7 @@ export const buildStudioHandoffPackage = (
     header.length + 1 + beginMarker.length + 1 + docHeaderOverhead + 1 + endMarker.length;
   const maxSectionsChars = Math.max(0, maxHandoffChars - frameOverhead);
 
-  const pinnedIndex = !isDelta ? activeEntries.findIndex((entry) => entry.role === "user") : -1;
+  const pinnedIndex = !isDelta ? activeEntries.findIndex((entry) => entry.isGoal) : -1;
   let pinnedEntry = pinnedIndex >= 0 ? activeEntries[pinnedIndex] : undefined;
   if (pinnedEntry !== undefined && pinnedEntry.text.length > maxSectionsChars) {
     const trimmedPinned = sanitizeTranscriptText(pinnedEntry.text, maxSectionsChars);
@@ -657,8 +708,13 @@ export const buildStudioHandoffPackage = (
 export const buildCrossProviderContextHandoff = (input: StudioHandoffPackageInput): string | null =>
   buildStudioHandoffPackage(input).promptBlock;
 
-export const wrapPromptWithHandoff = (handoffBlock: string, currentPrompt: string): string =>
-  `${handoffBlock}\n\nCurrent user request:\n${currentPrompt}`;
+/** `isFromUser` is `false` when the prompt holds other threads' messages, which say who wrote them. */
+export const wrapPromptWithHandoff = (
+  handoffBlock: string,
+  currentPrompt: string,
+  isFromUser = true,
+): string =>
+  `${handoffBlock}\n\n${isFromUser ? "Current user request" : "What this turn is for"}:\n${currentPrompt}`;
 
 export const computeStudioHandoffPreview = (input: {
   readonly target: RunTarget;
@@ -667,6 +723,7 @@ export const computeStudioHandoffPreview = (input: {
   readonly activitiesByRun?: Readonly<Record<string, ReadonlyArray<StudioActivityItem>>>;
   readonly artifactsByRun?: Readonly<Record<string, ReadonlyArray<StudioHandoffArtifactRef>>>;
   readonly studioDocuments?: ReadonlyArray<StudioHandoffDocumentRef>;
+  readonly threadMessages?: ReadonlyArray<StudioThreadMessage>;
   readonly reusableProviderSessionId?: string | null;
 }): StudioHandoffPreview => {
   const previousRun = findLastEligibleRun(
@@ -716,6 +773,7 @@ export const computeStudioHandoffPreview = (input: {
     ...(input.activitiesByRun !== undefined ? { activitiesByRun: input.activitiesByRun } : {}),
     ...(input.artifactsByRun !== undefined ? { artifactsByRun: input.artifactsByRun } : {}),
     ...(input.studioDocuments !== undefined ? { studioDocuments: input.studioDocuments } : {}),
+    threadMessages: input.threadMessages,
   });
 
   return {

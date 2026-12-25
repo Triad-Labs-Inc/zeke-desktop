@@ -36,6 +36,7 @@ import type {
   StudioProjectCodebase,
   StudioProvider,
   StudioRun,
+  StudioThreadMessage,
   StudioRunStatus,
   StudioScope,
   StudioSettings,
@@ -72,6 +73,7 @@ export const StudioIpcChannel = {
   cancelStudioRun: "studio:cancel-run",
   decideStudioApproval: "studio:decide-approval",
   recoverStudioRun: "studio:recover-run",
+  continueStudioChatWithMail: "studio:continue-with-mail",
   getStudioCapabilities: "studio:get-capabilities",
   triggerStudioProviderAction: "studio:trigger-provider-action",
   hasStudioAccountData: "studio:has-account-data",
@@ -158,6 +160,7 @@ export const studioChannels = [
   StudioIpcChannel.cancelStudioRun,
   StudioIpcChannel.decideStudioApproval,
   StudioIpcChannel.recoverStudioRun,
+  StudioIpcChannel.continueStudioChatWithMail,
   StudioIpcChannel.getStudioCapabilities,
   StudioIpcChannel.triggerStudioProviderAction,
   StudioIpcChannel.hasStudioAccountData,
@@ -314,6 +317,8 @@ export interface StudioSnapshot {
   /** How many chats are settled (archived), for the sidebar's Settled row. */
   readonly archivedChatCount: number;
   readonly settings: StudioSettings;
+  /** How many messages wait in a thread until the person is there, by thread. */
+  readonly heldMailByChat?: Readonly<Record<string, number>>;
 }
 
 export interface StudioChatPage {
@@ -329,6 +334,10 @@ export interface StudioChatPage {
   readonly libraryFiles?: ReadonlyArray<StudioLibraryFile>;
   /** The live files each run of this chat made or changed, newest first, by run. */
   readonly filesByRun?: Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>>;
+  /** What each run took from other threads, oldest first, by run. */
+  readonly threadMessagesByRun?: Readonly<Record<string, ReadonlyArray<StudioThreadMessage>>>;
+  /** How many messages went undelivered with each run the person stopped. */
+  readonly stoppedMessagesByRun?: Readonly<Record<string, number>>;
 }
 
 export type StudioPatch =
@@ -367,6 +376,31 @@ export type StudioPatch =
       readonly chatId: string;
       readonly runId: string;
       readonly item: StudioActivityItem;
+    }
+  | {
+      /** Messages went undelivered because the person stopped this run. */
+      readonly kind: "thread_messages_stopped";
+      readonly chatId: string;
+      readonly runId: string;
+      readonly count: number;
+    }
+  | {
+      /** Questions between threads that are now the person's to answer. */
+      readonly kind: "questions_for_person";
+      readonly questions: ReadonlyArray<StudioThreadMessage>;
+    }
+  | {
+      /** How many messages wait in a thread until the person is there; `0` for none. */
+      readonly kind: "thread_mail_held";
+      readonly chatId: string;
+      readonly count: number;
+    }
+  | {
+      /** What a run holds from other threads: all of it, and none once it was put back. */
+      readonly kind: "thread_messages_taken";
+      readonly chatId: string;
+      readonly runId: string;
+      readonly messages: ReadonlyArray<StudioThreadMessage>;
     }
   | {
       readonly kind: "handoff_receipt_recorded";
@@ -1140,6 +1174,9 @@ export interface StudioZekeApi {
   readonly decideStudioApproval: (
     request: StudioDecideApprovalRequest,
   ) => Promise<StudioAnswer<StudioApproval>>;
+  readonly continueStudioChatWithMail: (
+    request: StudioChatFolderRequest,
+  ) => Promise<StudioAnswer<{ readonly continued: true }>>;
   readonly recoverStudioRun: (
     request: StudioRecoverRunRequest,
   ) => Promise<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;

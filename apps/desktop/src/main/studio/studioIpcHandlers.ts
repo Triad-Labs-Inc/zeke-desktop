@@ -727,6 +727,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.decideStudioApproval]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
+  readonly [StudioIpcChannel.continueStudioChatWithMail]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly continued: true }>>;
   readonly [StudioIpcChannel.recoverStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
@@ -1019,6 +1022,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.recoverStudioRun]: onValid(decodeRecoverRun, "recover run request", (req) =>
       studio.recoverRun(req),
+    ),
+
+    [StudioIpcChannel.continueStudioChatWithMail]: onValid(
+      decodeChatIdRequest,
+      "continue request",
+      (req) => studio.continueWithMail(req),
     ),
 
     [StudioIpcChannel.getStudioCapabilities]: (input) => {

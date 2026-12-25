@@ -1,6 +1,7 @@
 import {
   isTerminalRunStatus,
   type RunnerProviderCapability,
+  type RunTarget,
   sameStudioScope,
   type StudioApproval,
   type StudioBoardAsk,
@@ -9,7 +10,9 @@ import {
   type StudioRunOrigin,
   type StudioScope,
 } from "@zeke/shared";
-import { Effect, type Scope } from "effect";
+import { studioUserStopErrorCode } from "@zeke/shared/studioState";
+import { Effect, Schedule, type Scope } from "effect";
+import { randomUUID } from "node:crypto";
 import type {
   StudioAnswer,
   StudioCancelRunRequest,
@@ -28,6 +31,7 @@ import {
 import {
   StudioInvalidTransitionError,
   StudioNotFoundError,
+  type StartRunResult,
   type StudioStoreError,
   type StudioStoreService,
 } from "./store/StudioStore.ts";
@@ -40,6 +44,12 @@ import {
   resolveExecutionDirectory,
 } from "./studioCodebases.ts";
 import { quoteSlashCommands } from "./studioHandoffFormat.ts";
+import type { StudioMailboxRunHooks } from "./studioMailbox.ts";
+import {
+  deleteFailedErrorCode,
+  joinedByMessageErrorCode,
+  nothingToDeliverErrorCode,
+} from "./studioWakeRules.ts";
 import { makeStudioRunCheckout } from "./studioRunCheckout.ts";
 import { cleanupDisposableRunInputs, stageDisposableRunInputs } from "./studioRunInputs.ts";
 import { makeCheckoutLeases, type StudioCheckoutLeases } from "./studioWorktrees.ts";
@@ -123,12 +133,16 @@ export interface StudioDispatchDeps {
   ) => Effect.Effect<void>;
   /** What a message about a private whiteboard is saved with, and what its agent is told. */
   readonly boardAsks?: StudioBoardAsks;
+  /** Messages from other threads: what a run takes, and what is put back when it never started. */
+  readonly mailbox?: StudioMailboxRunHooks;
   /** Called if startup exits before the run is actually dispatched. */
   readonly onStartupAborted?: (runId: string) => void;
 }
 
 export interface StartRunExtraOptions {
+  /** `delegation` for a run nobody typed, whose `prompt` is empty: it reads other threads' messages. */
   readonly origin?: StudioRunOrigin;
+  readonly parentRunId?: string | null;
   readonly recoveryOfRunId?: string | null;
   readonly resumeGeneration?: number;
   readonly clearDraft?: boolean;
@@ -262,13 +276,19 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         errorCode: input.errorCode,
         errorMessage: input.errorMessage,
         finishedAt: nowIso(),
+        neverReachedAgent: !handedToRunner.has(input.runId),
       });
       if (result.detail !== undefined && knownOpenScopes.has(scopeKeyOf(scope))) {
         yield* projection.emitCommittedDetail(scope, chatId, input.runId, result.detail);
+        if (result.detail.kind === "run_finished") {
+          yield* deps.mailbox?.runEnded(scope, result.detail) ?? Effect.void;
+        }
       }
       return result;
     });
 
+  /** Runs whose prompt the runner was given: how far one got after that, only the runner can say. */
+  const handedToRunner = new Set<string>();
   const pendingBackgroundFinalizations = new Set<string>();
   const pendingFallbackReceipts = new Map<string, PendingFallbackReceipt>();
   const runInputsDirs = new Map<string, string>();
@@ -328,6 +348,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     });
 
   const clearPendingFallbackReceipt = (runId: string): void => {
+    handedToRunner.delete(runId);
     pendingFallbackReceipts.delete(runId);
     cleanupRunInputsDir(runId);
   };
@@ -577,6 +598,33 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         }
       }
 
+      const mail = yield* deps.mailbox?.takeFor(entry) ?? Effect.succeed({ kind: "none" as const });
+      if (
+        mail.kind === "nothing_to_say" ||
+        (mail.kind === "storage_error" && entry.origin === "delegation")
+      ) {
+        if (canFinalizeChat(entry)) {
+          yield* finalizeWithRetry(
+            entry.scope,
+            entry.chatId,
+            mail.kind === "nothing_to_say"
+              ? {
+                  runId: entry.runId,
+                  status: "cancelled",
+                  errorCode: nothingToDeliverErrorCode,
+                  errorMessage: null,
+                }
+              : {
+                  runId: entry.runId,
+                  status: "failed",
+                  errorCode: "storage_error",
+                  errorMessage: "Could not read the messages from other threads.",
+                },
+          );
+        }
+        return;
+      }
+
       const { board } = entry;
       const asked =
         board === undefined || deps.boardAsks === undefined
@@ -611,7 +659,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         scope: entry.scope,
         chatId: entry.chatId,
         runId: entry.runId,
-        prompt: asked.prompt,
+        prompt: mail.kind === "mail" ? mail.promptWith(asked.prompt) : asked.prompt,
+        hasThreadMail: mail.kind === "mail",
         target: entry.target,
         ...(entry.requestedPermissionMode !== undefined
           ? { requestedPermissionMode: entry.requestedPermissionMode }
@@ -754,6 +803,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return includeStudioInstructions ? wrapPromptWithStudioInstructions(body) : body;
       };
 
+      handedToRunner.add(entry.runId);
       const didDispatch = yield* supervisor.dispatchRun(entry.scope, {
         runId: entry.runId,
         chatId: entry.chatId,
@@ -777,6 +827,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         expectedAccountFingerprint: reusable?.accountFingerprint ?? null,
         resumeGeneration: entry.resumeGeneration,
       });
+      if (didDispatch) deps.mailbox?.handedOver(entry.runId);
+      else handedToRunner.delete(entry.runId);
 
       if (shouldAbortStartup(entry)) {
         pendingFallbackReceipts.delete(entry.runId);
@@ -853,7 +905,113 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       scheduler.markStarting(next);
       yield* Effect.forkIn(dispatchSingleQueued(next), serviceScope);
     }
+    yield* deps.mailbox?.wakeWaiting ?? Effect.void;
   });
+
+  /** Tells the window about a run just saved, in the chat and in the lists. */
+  const emitStartedRun = (
+    scope: StudioScope,
+    { run, userMessage }: Pick<StartRunResult, "run" | "userMessage">,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      // Compute the real summary once and emit it to both `chat:<chatId>` and `"scope"`
+      // so `lastTarget`, `draftText`, derived title, and real approval/run state stay in sync.
+      const summary = yield* buildSingleChatSummary(store, scope, run.chatId).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const summaryPatch: ReadonlyArray<StudioPatch> =
+        summary !== null ? [{ kind: "chat_upserted", summary }] : [];
+      yield* projection.emitChatPatchesOrInvalidate(scope, run.chatId, [
+        { kind: "message_upserted", message: userMessage },
+        { kind: "run_upserted", run },
+        ...summaryPatch,
+      ]);
+      yield* projection.emitScopePatches(scope, [{ kind: "run_upserted", run }, ...summaryPatch]);
+    });
+
+  /**
+   * Saves a run that is not going to start, already interrupted, so a thread
+   * whose messages cannot be delivered asks for the person like any other.
+   * `false` when the store failed, so nothing asks for them.
+   */
+  const recordUnstartedRun = (
+    scope: StudioScope,
+    input: {
+      readonly chatId: string;
+      readonly target: RunTarget;
+      readonly errorCode: string;
+      readonly errorMessage: string;
+    },
+  ): Effect.Effect<boolean> =>
+    Effect.gen(function* () {
+      const saved = yield* runStoreAnswer(
+        store.startRun(scope, {
+          chatId: input.chatId,
+          clientRequestId: `unstarted:${randomUUID()}`,
+          prompt: "",
+          target: input.target,
+          origin: "delegation",
+          keepLastTarget: true,
+        }),
+        (err) => onStoreError(scope, err),
+      );
+      if (!saved.ok) return false;
+      yield* emitStartedRun(scope, saved.data);
+      yield* finalizeWithRetry(scope, input.chatId, {
+        runId: saved.data.run.runId,
+        status: "interrupted",
+        errorCode: input.errorCode,
+        errorMessage: input.errorMessage,
+      });
+      return true;
+    });
+
+  /** The person's own message takes what waits, so a wake still in the queue has nothing left to do. */
+  const dropQueuedWakes = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const sKey = scopeKeyOf(scope);
+      const queued = scheduler.queuedMatching(
+        (item) => item.scopeKey === sKey && item.chatId === chatId && item.origin === "delegation",
+      );
+      for (const { runId } of queued) {
+        scheduler.removeQueued(runId);
+        yield* finalizeWithRetry(scope, chatId, {
+          runId,
+          status: "cancelled",
+          errorCode: joinedByMessageErrorCode,
+          errorMessage: null,
+        });
+      }
+    });
+
+  /**
+   * Ends the runs a deletion dropped from the scheduler without ending them,
+   * once the thread is kept after all. Left unfinished they would look at work
+   * until the next start.
+   */
+  const endDroppedRuns = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const runs = yield* store.listRuns(scope, chatId).pipe(
+        Effect.retry({ schedule: Schedule.exponential(25), times: 5 }),
+        Effect.catch((error) =>
+          Effect.logError(`Studio could not end a kept thread's runs: ${error["_tag"]}`).pipe(
+            Effect.as([]),
+          ),
+        ),
+      );
+      for (const { runId, status } of runs) {
+        const isInScheduler =
+          scheduler.getActive(runId) !== undefined ||
+          scheduler.queuedMatching((item) => item.runId === runId).length > 0;
+        if (isTerminalRunStatus(status) || isInScheduler) continue;
+        yield* finalizeWithRetry(scope, chatId, {
+          runId,
+          status: "interrupted",
+          errorCode: deleteFailedErrorCode,
+          errorMessage: "This thread was not deleted, but its task was stopped.",
+        });
+      }
+    });
 
   const startRun = (
     scope: StudioScope,
@@ -967,7 +1125,9 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       }
 
       const workDir = dirResult.paths.workDir;
+      const origin = extra?.origin ?? "studio";
       const shouldSetTitle =
+        origin !== "delegation" &&
         chat.titleSource !== "user" &&
         (chat.title.trim().length === 0 || chat.title.trim() === "New conversation");
       const effectiveChatTitle = shouldSetTitle ? deriveChatTitle(request.prompt) : chat.title;
@@ -1022,7 +1182,9 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           ...(board !== undefined ? { board } : {}),
           target: effectiveTarget,
           requestTarget: sanitizedRequestTarget,
-          origin: extra?.origin ?? "studio",
+          origin,
+          ...(extra?.parentRunId !== undefined ? { parentRunId: extra.parentRunId } : {}),
+          keepLastTarget: origin === "delegation",
           ...(extra?.recoveryOfRunId !== undefined
             ? { recoveryOfRunId: extra.recoveryOfRunId }
             : {}),
@@ -1034,7 +1196,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return startedAnswer;
       }
 
-      const { run, userMessage, replayed } = startedAnswer.data;
+      const { run, replayed } = startedAnswer.data;
       if (replayed) return { ok: true as const, data: { run, replayed: true } };
 
       if (validatedAttachments !== undefined && validatedAttachments.length > 0) {
@@ -1048,21 +1210,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         });
       }
 
-      // Compute the real summary once and emit it to both `chat:<chatId>` and `"scope"`
-      // so `lastTarget`, `draftText`, derived title, and real approval/run state stay in sync.
-      const summary = yield* buildSingleChatSummary(store, scope, request.chatId).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      const summaryPatch: ReadonlyArray<StudioPatch> =
-        summary !== null ? [{ kind: "chat_upserted", summary }] : [];
-      const chatPatches: Array<StudioPatch> = [
-        { kind: "message_upserted", message: userMessage },
-        { kind: "run_upserted", run },
-        ...summaryPatch,
-      ];
-      const scopePatches: Array<StudioPatch> = [{ kind: "run_upserted", run }, ...summaryPatch];
-      yield* projection.emitChatPatchesOrInvalidate(scope, request.chatId, chatPatches);
-      yield* projection.emitScopePatches(scope, scopePatches);
+      yield* emitStartedRun(scope, startedAnswer.data);
 
       scheduler.enqueue({
         scope,
@@ -1070,6 +1218,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         chatId: request.chatId,
         runId: run.runId,
         prompt: request.prompt,
+        origin,
         ...(board !== undefined ? { board } : {}),
         target: effectiveTarget,
         requestedPermissionMode,
@@ -1083,6 +1232,10 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         ...(execution.dir.kind === "codebase" ? { checkoutKey: execution.dir.dir } : {}),
         resumeGeneration: extra?.resumeGeneration ?? 0,
       });
+      if (origin !== "delegation") {
+        yield* dropQueuedWakes(scope, request.chatId);
+        yield* deps.mailbox?.personSpoke(scope, request.chatId) ?? Effect.void;
+      }
       yield* pumpScheduler;
 
       return { ok: true as const, data: { run, replayed: false } };
@@ -1098,7 +1251,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       const outcome = yield* finalizeWithRetry(scope, chatId, {
         runId,
         status: "cancelled",
-        errorCode: "user_stop",
+        errorCode: studioUserStopErrorCode,
         errorMessage: null,
       });
       yield* pumpScheduler;
@@ -1129,7 +1282,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         const cancelInput = {
           runId: request.runId,
           status: "cancelled" as const,
-          errorCode: "user_stop",
+          errorCode: studioUserStopErrorCode,
           errorMessage: null,
         };
         const result = yield* finalizeAndEmit(scope, removedQueue.entry.chatId, cancelInput);
@@ -1159,11 +1312,12 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
       const active = scheduler.getActive(request.runId);
       if (active !== undefined && sameStudioScope(active.scope, scope)) {
+        yield* deps.mailbox?.threadStopped(scope, active.chatId, active.runId) ?? Effect.void;
         if (scheduler.isStarting(request.runId)) {
           scheduler.cancelStarting(request.runId);
           return { kind: "await_starting" as const, chatId: active.chatId, runId: request.runId };
         }
-        yield* supervisor.cancelRun(request.runId, "user_stop");
+        yield* supervisor.cancelRun(request.runId, studioUserStopErrorCode);
         return { kind: "done" as const, answer: { ok: true as const, data: { cancelled: true } } };
       }
 
@@ -1175,7 +1329,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         const cancelInput = {
           runId: storedRun.runId,
           status: "cancelled" as const,
-          errorCode: "user_stop",
+          errorCode: studioUserStopErrorCode,
           errorMessage: null,
         };
         const result = yield* finalizeAndEmit(scope, storedRun.chatId, cancelInput);
@@ -1258,6 +1412,9 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           ? (originalUserMsg?.content ?? "Retry the previous request.")
           : "Continue from where the previous interrupted task left off.";
 
+      // Pressing Continue or Retry is the person speaking, whoever's run they go on from.
+      yield* deps.mailbox?.personSpoke(scope, run.chatId) ?? Effect.void;
+
       // Always default recovery to Supervised so elevated permissions from an
       // interrupted task are never silently restored without fresh user consent.
       const recoveredTarget = {
@@ -1278,7 +1435,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           ...(originalUserMsg?.board !== undefined ? { board: originalUserMsg.board } : {}),
         },
         {
-          origin: "studio",
+          // Asking again for a run nobody typed still says nothing in the person's name.
+          origin: request.mode === "retry" ? run.origin : "studio",
           recoveryOfRunId: run.runId,
           resumeGeneration: request.mode === "continue" ? 1 : 0,
           clearDraft: false,
@@ -1410,6 +1568,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
 
   return {
     startRun,
+    recordUnstartedRun,
+    endDroppedRuns,
     initiateCancelRun,
     finishCancelledStartingRun,
     cancelRun,
@@ -1424,3 +1584,5 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
     cancelMatchingRuns,
   };
 };
+
+export type StudioDispatcher = ReturnType<typeof makeStudioDispatcher>;

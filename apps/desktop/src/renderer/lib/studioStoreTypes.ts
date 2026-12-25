@@ -207,6 +207,8 @@ export interface StudioStoreState {
   /** Folders attached to the active projects, oldest first within each. */
   readonly codebases: ReadonlyArray<StudioProjectCodebase>;
   readonly archivedChatCount: number;
+  /** How many messages wait in a thread until the person is there, by thread. */
+  readonly heldMailByChat: Readonly<Record<string, number>>;
   readonly studioSettings: StudioSettings;
   /** The project the sidebar is narrowed to, or `null` for All projects. */
   readonly selectedProjectId: string | null;
@@ -338,6 +340,8 @@ export interface StudioStoreActions {
     approvalId: string,
     decision: StudioApprovalDecision,
   ) => Promise<void>;
+  /** Lets a thread read the messages that wait for the person. */
+  readonly continueWithMail: (chatId: string) => Promise<void>;
   readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;
   readonly deleteChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<void>;
@@ -621,6 +625,7 @@ export const initialScopedFields = (): Omit<
   projects: [],
   codebases: [],
   archivedChatCount: 0,
+  heldMailByChat: {},
   studioSettings: defaultStudioSettings,
   selectedProjectId: null,
   sidebarPane: "threads",

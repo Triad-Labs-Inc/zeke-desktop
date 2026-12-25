@@ -13,6 +13,7 @@ import {
   type StudioRunEvent,
   type StudioScope,
   type StudioSettings,
+  type StudioThreadMessage,
   upsertStudioActivity,
 } from "@zeke/shared";
 import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
@@ -45,6 +46,7 @@ import {
   StudioStoreVersionError,
   studioScopeHash,
 } from "./store/StudioStore.ts";
+import { isTakenBack } from "./studioWakeRules.ts";
 
 /**
  * Projection builders, per-`(accountId, workspaceId, stream)` monotonic
@@ -348,12 +350,21 @@ export const buildStudioChatPage = (
     if (chat === undefined || chat.deletedAt !== null) {
       return null;
     }
-    const [messages, runs, approvals, libraryFiles] = yield* Effect.all([
-      store.listMessages(scope, chatId),
-      store.listRuns(scope, chatId),
-      store.listApprovals(scope, { chatId }),
-      store.listLibraryFiles(scope, { sourceChatId: chatId }),
-    ]);
+    const [messages, runs, approvals, libraryFiles, threadMessages, stoppedMessagesByRun] =
+      yield* Effect.all([
+        store.listMessages(scope, chatId),
+        store.listRuns(scope, chatId),
+        store.listApprovals(scope, { chatId }),
+        store.listLibraryFiles(scope, { sourceChatId: chatId }),
+        store.listDeliveredThreadMessages(scope, chatId),
+        store.countStoppedThreadMessages(scope, chatId),
+      ]);
+    const threadMessagesByRun: Record<string, Array<StudioThreadMessage>> = {};
+    for (const message of threadMessages) {
+      if (message.deliveredRunId !== null) {
+        (threadMessagesByRun[message.deliveredRunId] ??= []).push(message);
+      }
+    }
     const activities: Record<string, ReadonlyArray<StudioActivityItem>> = {};
     const handoffReceipts: Record<string, StudioHandoffReceipt> = {};
     const filesByRun = yield* listFilesByRun(
@@ -381,6 +392,8 @@ export const buildStudioChatPage = (
       handoffReceipts,
       libraryFiles,
       filesByRun,
+      threadMessagesByRun,
+      stoppedMessagesByRun,
     };
   });
 
@@ -393,6 +406,8 @@ export interface StudioProjectionDeps {
   readonly getCurrentScope: () => StudioScope | null;
   readonly getVisibleChatId: () => string | null;
   readonly isScopeOpen: (scopeKey: string) => boolean;
+  /** How many messages wait for the person, by thread. */
+  readonly heldMail?: (scope: StudioScope) => Readonly<Record<string, number>>;
 }
 
 const streamKey = (scope: StudioScope, stream: StudioStream): string =>
@@ -626,6 +641,13 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           if (detail.assistantMessage !== null) {
             chatPatches.push({ kind: "message_upserted", message: detail.assistantMessage });
           }
+          if (isTakenBack(detail.run)) {
+            // Its model and access went with it, so the open page goes back to those before it.
+            const summary = yield* buildSingleChatSummary(deps.store, scope, chatId).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (summary !== null) chatPatches.push({ kind: "chat_upserted", summary });
+          }
           const scopePatches: Array<StudioPatch> = [{ kind: "run_upserted", run: detail.run }];
           for (const approval of detail.settledApprovals) {
             const patch: StudioPatch = { kind: "approval_upserted", approval };
@@ -667,6 +689,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           codebases: data.codebases,
           archivedChatCount: data.archivedChatCount,
           settings: data.settings,
+          heldMailByChat: deps.heldMail?.(args.scope) ?? {},
         };
       }),
     );

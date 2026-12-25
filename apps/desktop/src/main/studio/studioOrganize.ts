@@ -100,6 +100,8 @@ export const makeStudioOrganizeOps = (deps: {
   ) => Effect.Effect<StudioAnswer<A>>;
   readonly fileLock?: StudioLibraryFileLock;
   readonly hasActiveRunForChat?: (scope: StudioScope, chatId: string) => boolean;
+  /** A settled chat came back, so what waited for it may be delivered. */
+  readonly onChatReopened?: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
   readonly validatePickedStorageFolder?: (
     scope: StudioScope,
     rawPath: string,
@@ -227,6 +229,7 @@ export const makeStudioOrganizeOps = (deps: {
           Effect.gen(function* () {
             const patch = yield* emitChatChanged(scope, chat);
             const countPatches = yield* archivedCountPatches(store, scope);
+            yield* deps.onChatReopened?.(scope, chatId) ?? Effect.void;
             return patch === null ? countPatches : [patch, ...countPatches];
           }),
       ),

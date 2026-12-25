@@ -78,6 +78,8 @@ const makeRunTarget = (
 
 const makeStubEmitter = (approvalDecision: "approved" | "denied" = "approved") => {
   const texts: Array<string> = [];
+  /** How much the agent had said each time its prompt was handed over. */
+  const handOvers: Array<number> = [];
   const activities: Array<StudioActivityItem> = [];
   const approvals: Array<AdapterApprovalRequest> = [];
   const boundSessions: Array<{
@@ -92,6 +94,9 @@ const makeStubEmitter = (approvalDecision: "approved" | "denied" = "approved") =
 
   const emitter: AdapterRunEmitter = {
     emitStarted: () => undefined,
+    emitPromptHandedOver: () => {
+      handOvers.push(texts.length);
+    },
     emitTextDelta: (delta) => {
       texts.push(delta);
     },
@@ -115,7 +120,7 @@ const makeStubEmitter = (approvalDecision: "approved" | "denied" = "approved") =
     },
   };
 
-  return { emitter, texts, activities, approvals, boundSessions, terminals };
+  return { emitter, texts, handOvers, activities, approvals, boundSessions, terminals };
 };
 
 const makeStubDocumentOps = (): AdapterDocumentOpsBridge => {
@@ -657,6 +662,7 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       expect(capturedGeneration).toBe("v2");
       expect(stub.terminals).toEqual([{ status: "completed" }]);
       expect(stub.texts.join("")).toBe("OpenCode 2.x finished!");
+      expect(stub.handOvers).toEqual([0]);
       expect(stub.activities.at(-1)).toMatchObject({ kind: "file", status: "completed" });
       expect(stub.boundSessions[0]?.nativeSessionRef).toBe("ses_v2_99");
 
@@ -1182,6 +1188,8 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
       expect(stub.terminals).toHaveLength(1);
       expect(stub.terminals[0]?.status).toBe("failed");
       expect(stub.terminals[0]?.errorMessage).toContain("Studio Document MCP");
+      // Its messages can be sent again: the prompt never left.
+      expect(stub.handOvers).toEqual([]);
     } finally {
       adapter.dispose?.();
       server.closeAllConnections?.();
