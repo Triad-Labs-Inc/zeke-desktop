@@ -11,11 +11,11 @@ import { uuidPattern } from "@zeke/shared/uuids";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { Context, Data, Effect, Layer, Option, Schema } from "effect";
-import { downloadNameOf } from "../../downloadFormats.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { type DeckExportAnswer, deckNotExported, type DeckPlace } from "../../deckIpc.ts";
+import { picturesLeftOut, readDownloadPictures } from "../docFiles/downloadPictures.ts";
 import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
 import { writeDownload } from "../messageFiles/downloadFiles.ts";
-import { safeDownloadName } from "../messageFiles/messageFileLists.ts";
 import {
   exportSlidesToPdfEffect,
   type StudioSlidesPdfPrinter,
@@ -32,8 +32,8 @@ import { exportSlidesToPptxEffect } from "../studio/studioSlidesPptxExport.ts";
  * `exportSlidesToPdfEffect`) into Downloads, as Studio's export does
  * (`studioExportDownloads.ts`): never over a file already there. The
  * window never learns where; it gets an export id, which Show in Finder
- * names. A picture that cannot be read (offline, gone) is left out of the
- * copy. Every failure answers one calm sentence; the log names only its
+ * names. A picture that cannot be read (offline, gone) or is past the most
+ * one file holds is left out of the copy, which the answer says. Every failure answers one calm sentence; the log names only its
  * kind, never what the deck holds.
  */
 
@@ -62,9 +62,6 @@ const exportTitleMaxLength = 1000;
 
 /** How many recent exports Show in Finder can still find, as Studio's. */
 const rememberedExports = 20;
-
-/** How many pictures are read from the server at once. */
-const picturesAtOnce = 4;
 
 const Id = Schema.String.check(Schema.isPattern(uuidPattern));
 const Place = {
@@ -146,35 +143,32 @@ export class DeckExport extends Context.Service<
         // Export id to the file's path, oldest first.
         const saved = new Map<string, string>();
 
-        /** `imageIds` of the doc at `place` as data URLs; one not read is left out. */
-        const picturesOf = (place: DeckPlace, imageIds: Iterable<string>) =>
-          Effect.forEach(
-            [...new Set(imageIds)].filter((imageId) => uuidPattern.test(imageId)),
+        /**
+         * `imageIds` of the doc at `place` as data URLs, up to `maxBytes` of
+         * them; one not read is left out.
+         */
+        const picturesOf = (place: DeckPlace, imageIds: Iterable<string>, maxBytes?: number) =>
+          readDownloadPictures(
+            [...imageIds].filter((imageId) => uuidPattern.test(imageId)),
             (imageId) =>
-              pictures.serveImage({ ...place, imageId }).pipe(
-                Effect.map((answer) => {
-                  if (answer.status !== "ok") return null;
-                  const mimeType = docImageContentTypeOf(answer.kind);
-                  const base64 = Buffer.from(answer.bytes).toString("base64");
-                  const asset: StudioSlideResolvedAsset = {
-                    dataUrl: `data:${mimeType};base64,${base64}`,
-                    mimeType,
-                  };
-                  return [imageId, asset] as const;
+              pictures
+                .serveImage({ ...place, imageId })
+                .pipe(Effect.map((answer) => (answer.status === "ok" ? answer : null))),
+            maxBytes,
+          ).pipe(
+            Effect.map((read): Readonly<Record<string, StudioSlideResolvedAsset>> =>
+              Object.fromEntries(
+                [...read].map(([imageId, { kind, bytes }]) => {
+                  const mimeType = docImageContentTypeOf(kind);
+                  const base64 = Buffer.from(bytes).toString("base64");
+                  return [imageId, { dataUrl: `data:${mimeType};base64,${base64}`, mimeType }];
                 }),
               ),
-            { concurrency: picturesAtOnce },
-          ).pipe(
-            Effect.map(
-              (read) =>
-                Object.fromEntries(read.filter((entry) => entry !== null)) as Readonly<
-                  Record<string, StudioSlideResolvedAsset>
-                >,
             ),
           );
 
         /** Remembers the file at `written` for Show in Finder, under a new export id. */
-        const remember = (written: string) => {
+        const remember = (written: string, warnings: ReadonlyArray<string>) => {
           const exportId = randomUUID();
           saved.set(exportId, written);
           for (const oldest of saved.keys()) {
@@ -186,6 +180,7 @@ export class DeckExport extends Context.Service<
             exportId,
             fileName: path.basename(written),
             folderName: "Downloads",
+            warnings,
           } as const;
         };
 
@@ -201,13 +196,15 @@ export class DeckExport extends Context.Service<
             }
             const deck = valid.value;
             const title = request.title.slice(0, exportTitleMaxLength);
-            const resolvedAssets = yield* picturesOf(request, collectReferencedSlideAssetIds(deck));
+            const imageIds = collectReferencedSlideAssetIds(deck);
+            const resolvedAssets = yield* picturesOf(request, imageIds);
+            const missing = [...imageIds].filter((id) => !Object.hasOwn(resolvedAssets, id));
             const file = yield* write(shell, request, title, deck, resolvedAssets);
             const folder = yield* shell.downloadsFolder;
             if (folder === undefined) {
               return yield* new DeckNotSaved();
             }
-            const name = safeDownloadName(downloadNameOf(title, request.format));
+            const name = downloadNameOf(title, request.format);
             const written = yield* Effect.tryPromise({
               try: () =>
                 writeDownload({
@@ -224,7 +221,7 @@ export class DeckExport extends Context.Service<
             if (!written.ok) {
               return yield* new DeckNotSaved();
             }
-            return remember(written.path);
+            return remember(written.path, picturesLeftOut(missing.length));
           }).pipe(
             Effect.catchTags({
               DeckExportInvalid: () => refused("not a deck"),
@@ -248,7 +245,7 @@ export class DeckExport extends Context.Service<
           const request = decodePicturesRequest(input);
           return Option.isNone(request)
             ? Effect.succeed({})
-            : picturesOf(request.value, request.value.imageIds);
+            : picturesOf(request.value, request.value.imageIds, Number.POSITIVE_INFINITY);
         };
 
         return DeckExport.of({ exportCopy, showExport, readPictures });

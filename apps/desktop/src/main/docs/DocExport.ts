@@ -1,8 +1,9 @@
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import { Context, Effect, Layer, Schema } from "effect";
 import { type DocDownloadAnswer, docNotDownloaded } from "../../docFileIpc.ts";
-import { downloadNameOf } from "../../downloadFormats.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { type DocFileImages, writeDocFile } from "../docFiles/docFile.ts";
+import { readDownloadPictures } from "../docFiles/downloadPictures.ts";
 import { DocMediaPictures } from "../docMediaPictures/DocMediaPictures.ts";
 import type { HtmlPdfPrinter } from "../studio/studioSlidesPdfExport.ts";
 import { Uuid, Workspace } from "./docsIpc.ts";
@@ -18,8 +19,7 @@ import type { WorkbookSaveCopy } from "./WorkbookExport.ts";
 
 const exportTitleMaxLength = 1000;
 
-/** How many pictures are read from the server at once. */
-const picturesAtOnce = 4;
+const isUuid = Schema.is(Uuid);
 
 const decodeRequest = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -56,20 +56,15 @@ export class DocExport extends Context.Service<
             const { title: longTitle, format, update, ...place } = yield* decodeRequest(input);
             const title = longTitle.slice(0, exportTitleMaxLength);
             const readImages = (imageIds: ReadonlySet<string>): Effect.Effect<DocFileImages> =>
-              Effect.forEach(
-                imageIds,
-                (imageId) =>
-                  Schema.is(Uuid)(imageId)
-                    ? pictures
-                        .serveImage({ ...place, imageId })
-                        .pipe(
-                          Effect.map((answer) =>
-                            answer.status === "ok" ? ([[imageId, answer.bytes]] as const) : [],
-                          ),
-                        )
-                    : Effect.succeed([]),
-                { concurrency: picturesAtOnce },
-              ).pipe(Effect.map((read) => new Map(read.flat())));
+              readDownloadPictures(imageIds, (imageId) =>
+                isUuid(imageId)
+                  ? pictures
+                      .serveImage({ ...place, imageId })
+                      .pipe(Effect.map((answer) => (answer.status === "ok" ? answer : null)))
+                  : Effect.succeed(null),
+              ).pipe(
+                Effect.map((read) => new Map([...read].map(([id, { bytes }]) => [id, bytes]))),
+              );
             const { bytes, warnings } = yield* writeDocFile({
               update,
               title,

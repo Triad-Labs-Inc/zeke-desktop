@@ -1,5 +1,9 @@
+import { buildDocSchema, renderPublicDocHtml } from "@zeke/doc-format";
+import { docImageMaxBytes } from "@zeke/shared/docImageRules";
+import { webcrypto } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { downloadChoicesOf, downloadNameOf } from "../src/downloadFormats.ts";
+import { downloadChoicesOf } from "../src/downloadFormats.ts";
+import { downloadNameOf } from "../src/main/docFiles/downloadName.ts";
 import { writeDocx } from "../src/main/docFiles/docDocx.ts";
 import { docPrintHtml, printDocPdf } from "../src/main/docFiles/docPdf.ts";
 import { openSafeZip } from "../src/office/ooxmlZip.ts";
@@ -30,6 +34,18 @@ describe("a download's name", () => {
     expect(downloadNameOf(title, "docx")).toBe(name);
   });
 
+  it("fits in 255 bytes for every kind, with its ending", () => {
+    for (const title of ["計".repeat(100), "🎉".repeat(200), "a".repeat(1_000)]) {
+      for (const { format } of Object.values(downloadChoicesOf).flat()) {
+        const name = downloadNameOf(title, format);
+        expect(Buffer.byteLength(name)).toBeLessThanOrEqual(200);
+        expect(name.endsWith(`.${format}`)).toBe(true);
+      }
+    }
+    expect(downloadNameOf("con", "pdf")).toBe("_con.pdf");
+    expect(downloadNameOf("photo\u202Egpj", "pdf")).toBe("photogpj.pdf");
+  });
+
   it("is never Zeke's own JSON, for any kind", () => {
     const formats = Object.values(downloadChoicesOf).flatMap((choices) =>
       choices.map(({ format }) => format),
@@ -37,6 +53,12 @@ describe("a download's name", () => {
     expect(formats).toEqual(["docx", "pdf", "md", "pptx", "pdf", "xlsx", "csv", "png", "pdf"]);
   });
 });
+
+const docWithPicture = (imageId: string) =>
+  buildDocSchema().nodeFromJSON({
+    type: "doc",
+    content: [{ type: "docImage", attrs: { imageId } }],
+  });
 
 const images = new Map([[pictureId, barsPng()]]);
 
@@ -58,9 +80,20 @@ const paragraphWith = (body: XmlNode, text: string) =>
 
 const lineOf = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
 
+const cellOf = (attrs: object) => ({
+  type: "tableCell",
+  attrs,
+  content: [{ type: "paragraph" }],
+});
+const rowOf = (...cells: ReadonlyArray<object>) => ({ type: "tableRow", content: cells });
+const tableOfRows = (...rows: ReadonlyArray<object>) => ({ type: "table", content: rows });
+const many = <Item>(count: number, item: (at: number) => Item) =>
+  Array.from({ length: count }, (_, at) => item(at));
+const lineText = { type: "text", text: "word ".repeat(40) };
+
 describe("a doc as a Word file", () => {
   it("has the title and every block in Word's own styles", async () => {
-    const { body, zip } = await read(writeDocx(wholeDoc, "Plan & more", images));
+    const { body, zip } = await read(await writeDocx(wholeDoc, "Plan & more", images));
     expect(zip.entries.has("word/styles.xml")).toBe(true);
     const outline = body.children
       .filter((node) => node.local === "p")
@@ -90,7 +123,7 @@ describe("a doc as a Word file", () => {
   });
 
   it("keeps marks, line breaks and links, and nothing of a comment", async () => {
-    const bytes = writeDocx(wholeDoc, "Plan", images);
+    const bytes = await writeDocx(wholeDoc, "Plan", images);
     const { body, zip, part } = await read(bytes);
     const line = body.children.find((node) => xmlCollectText(node).startsWith("Plain, "))!;
     const looks = xmlChildren(line, "r").map((run) => [
@@ -112,7 +145,7 @@ describe("a doc as a Word file", () => {
   });
 
   it("numbers each list on its own, from its start, at its depth", async () => {
-    const { body, part } = await read(writeDocx(wholeDoc, "", images));
+    const { body, part } = await read(await writeDocx(wholeDoc, "", images));
     const listOf = (text: string) => {
       const list = propertyOf(paragraphWith(body, text), "numPr")!;
       return [attrOf(xmlChild(list, "numId"), "val"), attrOf(xmlChild(list, "ilvl"), "val")];
@@ -134,7 +167,7 @@ describe("a doc as a Word file", () => {
   });
 
   it("lays a table out with merged cells, alignment and a heading row", async () => {
-    const { body } = await read(writeDocx(wholeDoc, "", images));
+    const { body } = await read(await writeDocx(wholeDoc, "", images));
     const table = xmlChild(body, "tbl")!;
     const rows = xmlChildren(table, "tr").map((row) =>
       xmlChildren(row, "tc").map((cell) => {
@@ -170,25 +203,27 @@ describe("a doc as a Word file", () => {
 
   it("holds each picture once, at its width, with its description", async () => {
     const twice = docOf(...[0, 1].map(() => ({ type: "docImage", attrs: { imageId: pictureId } })));
-    const bytes = writeDocx(twice, "", images);
+    const bytes = await writeDocx(twice, "", images);
     const { zip } = await read(bytes);
     const media = [...zip.entries.keys()].filter((name) => name.startsWith("word/media/"));
     expect(media).toEqual(["word/media/image1.png"]);
     expect(await zip.readEntryBytes(media[0]!)).toEqual(barsPng());
 
-    const { zip: whole } = await read(writeDocx(wholeDoc, "", images));
+    const { zip: whole } = await read(await writeDocx(wholeDoc, "", images));
     const document = await whole.readEntryText("word/document.xml");
     // Half of the 9,026 twips between A4's margins, 635 to one, and two thirds as high.
     expect(document).toContain('<wp:extent cx="2865755" cy="1910503"/>');
     expect(document).toContain('descr="Three bars"');
-    const { zip: without } = await read(writeDocx(wholeDoc, "", new Map()));
+    const { zip: without } = await read(await writeDocx(wholeDoc, "", new Map()));
     expect(await without.readEntryText("word/document.xml")).not.toContain("<w:drawing>");
   });
 
   it("opens for an empty doc, characters XML has none for, a ragged and a very wide table", async () => {
-    const empty = await read(writeDocx(docOf({ type: "paragraph" }), "", images));
+    const empty = await read(await writeDocx(docOf({ type: "paragraph" }), "", images));
     expect(xmlCollectText(empty.body)).toBe("");
-    const odd = await read(writeDocx(docOf(lineOf("a\u0000\u0008b\ud800 <&>")), "\u0001T", images));
+    const odd = await read(
+      await writeDocx(docOf(lineOf("a\u0000\u0008b\ud800 <&>")), "\u0001T", images),
+    );
     expect(xmlCollectText(odd.body)).toMatch(/^Tab.? <&>$/);
     const tableOf = (...rows: ReadonlyArray<ReadonlyArray<object>>) => ({
       type: "table",
@@ -198,25 +233,97 @@ describe("a doc as a Word file", () => {
       })),
     });
     const ragged = await read(
-      writeDocx(docOf(tableOf([{}, { rowspan: 9 }, {}], [{}], [{}])), "", images),
+      await writeDocx(docOf(tableOf([{}, { rowspan: 9 }, {}], [{}], [{}])), "", images),
     );
     const cells = xmlChildren(xmlChild(ragged.body, "tbl")!, "tr").map(
       (row) => xmlChildren(row, "tc").length,
     );
+    // What a short row has none of is one empty cell.
     expect(cells).toEqual([3, 3, 3]);
     const wide = await read(
-      writeDocx(docOf(tableOf(Array.from({ length: 64 }, () => ({})))), "", images),
+      await writeDocx(docOf(tableOf(Array.from({ length: 64 }, () => ({})))), "", images),
     );
     expect(xmlChild(wide.body, "tbl")).toBeUndefined();
     expect(xmlCollectText(wide.body)).toBe("c".repeat(64));
   });
 
-  it("writes a very long doc at once", () => {
-    const line = { type: "paragraph", content: [{ type: "text", text: "word ".repeat(40) }] };
-    const started = performance.now();
-    writeDocx(docOf(...Array.from({ length: 5_000 }, () => line)), "Long", images);
-    expect(performance.now() - started).toBeLessThan(5_000);
+  it("puts pictures in as they are, and leaves the thread to others meanwhile", async () => {
+    // The largest a doc takes, not compressible: the same bytes under each id.
+    const largest = new Uint8Array(docImageMaxBytes);
+    for (let at = 0; at < largest.length; at += 65_536) {
+      webcrypto.getRandomValues(largest.subarray(at, at + 65_536));
+    }
+    largest.set(barsPng());
+    const ids = ["a", "b", "c"];
+    const doc = docOf(...ids.map((imageId) => ({ type: "docImage", attrs: { imageId } })));
+    let longestWait = 0;
+    let last = performance.now();
+    const timer = setInterval(() => {
+      longestWait = Math.max(longestWait, performance.now() - last);
+      last = performance.now();
+    }, 5);
+    const bytes = await writeDocx(doc, "", new Map(ids.map((id) => [id, largest])));
+    clearInterval(timer);
+    longestWait = Math.max(longestWait, performance.now() - last);
+    expect(longestWait).toBeLessThan(700);
+    const zip = openSafeZip(bytes, {
+      maxEntryCount: 50,
+      maxArchiveBytes: bytes.length,
+      maxEntryUncompressedBytes: bytes.length,
+      maxTotalUncompressedBytes: 2 * bytes.length,
+    });
+    expect(zip.entries.get("word/media/image1.png")?.compressionMethod).toBe(0);
+    expect(zip.entries.get("word/document.xml")?.compressionMethod).toBe(8);
   });
+
+  it("writes very large and odd docs in good time", async () => {
+    const started = performance.now();
+    // One row of 5,000 columns over 5,000 of one: 25 million places, none of them made.
+    const ragged = await writeDocx(
+      docOf(
+        tableOfRows(
+          rowOf(...many(100, () => cellOf({ colspan: 50 }))),
+          ...many(5_000, () => rowOf(cellOf({}))),
+        ),
+      ),
+      "",
+      images,
+    );
+    expect(ragged.length).toBeLessThan(200_000);
+    // As wide as Word takes, over many short rows; and tall cells over each other.
+    await writeDocx(
+      docOf(
+        tableOfRows(rowOf(...many(63, () => cellOf({}))), ...many(5_000, () => rowOf(cellOf({})))),
+        tableOfRows(
+          ...many(5_000, (at) =>
+            rowOf(...(at % 50 === 0 ? many(62, () => cellOf({ rowspan: 50 })) : []), cellOf({})),
+          ),
+        ),
+      ),
+      "",
+      images,
+    );
+    const marked = many(50_000, (at) => ({
+      type: "text",
+      text: "ab ",
+      marks: [{ type: at % 2 === 0 ? "bold" : "italic" }],
+    }));
+    const line = { type: "paragraph", content: [lineText] };
+    await writeDocx(
+      docOf(
+        { type: "paragraph", content: marked },
+        { type: "codeBlock", content: [{ type: "text", text: "`a\n".repeat(200_000) }] },
+        ...many(5_000, () => line),
+        ...many(2_000, () => ({
+          type: "orderedList",
+          content: [{ type: "listItem", content: [line] }],
+        })),
+      ),
+      "Long",
+      images,
+    );
+    expect(performance.now() - started).toBeLessThan(15_000);
+  }, 30_000);
 });
 
 describe("a doc as a PDF", () => {
@@ -236,6 +343,12 @@ describe("a doc as a PDF", () => {
     for (const part of ["loading=", "secret-comment", "<script", "http://", "javascript:"]) {
       expect(html).not.toContain(part);
     }
+  });
+
+  it("prints a private doc's picture whatever its id, which a public page would not ask for", () => {
+    const doc = docWithPicture("cover-image");
+    expect(docPrintHtml(doc, "", (id) => `x:${id}`)).toContain('<img src="x:cover-image"');
+    expect(renderPublicDocHtml(doc, { imageUrl: (id) => `x:${id}` })).not.toContain("<img");
   });
 
   it("prints a picture that is not here as its caption, and refuses what is not a PDF", async () => {

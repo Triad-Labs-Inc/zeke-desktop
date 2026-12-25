@@ -31,6 +31,8 @@ const listIndent = 425;
 const quoteIndent = 360;
 /** Word opens no table with more columns. */
 const mostColumns = 63;
+/** Nor, in any useful time, one with more cells, those a tall one covers among them. */
+const mostCells = 100_000;
 const deepestList = 8;
 
 const lists = { bullet: 1, todo: 2, done: 3 } as const;
@@ -95,7 +97,7 @@ class DocxWriter {
     this.#images = images;
   }
 
-  write(doc: ProseMirrorNode, title: string): Uint8Array {
+  write(doc: ProseMirrorNode, title: string): Promise<Uint8Array> {
     const heading = title === "" ? "" : this.#paragraph("Title", outside, run(title, ""));
     const body = heading + this.#blocks(doc, outside);
     const section =
@@ -327,8 +329,9 @@ class DocxWriter {
   }
 
   #table(table: ProseMirrorNode, place: Place): string {
-    const { rows, columns } = layOut(table);
-    if (columns > mostColumns) return this.#wideTable(table, place);
+    const laidOut = layOut(table);
+    if (laidOut === null) return this.#plainTable(table, place);
+    const { rows, columns } = laidOut;
     const room = textWidth - place.indent;
     const widths = columnWidths(rows, columns, room);
     let out = "";
@@ -371,7 +374,7 @@ class DocxWriter {
   }
 
   /** A table Word could not open: a line for each row, tabs between its cells. */
-  #wideTable(table: ProseMirrorNode, place: Place): string {
+  #plainTable(table: ProseMirrorNode, place: Place): string {
     let out = "";
     table.forEach((row) => {
       const cells: Array<string> = [];
@@ -437,14 +440,18 @@ interface LaidOutCell {
 
 /**
  * A table's rows with a cell in every column: Word wants the places a tall
- * cell covers written out, and as many columns in each row.
+ * cell covers written out, and as many columns in each row. `null` for a
+ * table Word cannot open, found out before anything is made to fill it up.
  */
 const layOut = (table: ProseMirrorNode) => {
   /** By their first column, the cells above that go on in the next row. */
   let above = new Map<number, { readonly cell: LaidOutCell; readonly left: number }>();
   const rows: Array<Array<LaidOutCell>> = [];
   const widths: Array<number> = [];
-  table.forEach((row, _offset, rowIndex) => {
+  let columns = 1;
+  let cellCount = 0;
+  for (let rowIndex = 0; rowIndex < table.childCount; rowIndex += 1) {
+    const row = table.child(rowIndex);
     const cells: Array<LaidOutCell> = [];
     const below: typeof above = new Map();
     let column = 0;
@@ -459,7 +466,8 @@ const layOut = (table: ProseMirrorNode) => {
         covering = above.get(column);
       }
     };
-    row.forEach((node) => {
+    for (let index = 0; index < row.childCount; index += 1) {
+      const node = row.child(index);
       goOn();
       let span = 1;
       // Never over a cell that goes on from above.
@@ -469,25 +477,25 @@ const layOut = (table: ProseMirrorNode) => {
       cells.push(cell);
       if (tall > 1) below.set(column, { cell, left: tall - 1 });
       column += span;
-    });
+      if (column > mostColumns) return null;
+    }
     goOn();
     // What is still covered further on, past columns this row does not have.
     for (const at of [...above.keys()].toSorted((a, b) => a - b)) {
-      while (column < at) {
-        cells.push({ node: null, span: 1, merge: null });
-        column += 1;
-      }
+      if (column < at) cells.push({ node: null, span: at - column, merge: null });
+      column = Math.max(column, at);
       goOn();
     }
+    cellCount += cells.length;
+    if (column > mostColumns || cellCount > mostCells) return null;
     above = below;
     rows.push(cells);
     widths.push(column);
-  });
-  const columns = Math.max(1, ...widths);
+    columns = Math.max(columns, column);
+  }
   rows.forEach((cells, index) => {
-    for (let column = widths[index]!; column < columns; column += 1) {
-      cells.push({ node: null, span: 1, merge: null });
-    }
+    const missing = columns - widths[index]!;
+    if (missing > 0) cells.push({ node: null, span: missing, merge: null });
   });
   return { rows, columns };
 };
@@ -608,5 +616,8 @@ const styles =
     .join("")}</w:tblBorders></w:tblPr></w:style></w:styles>`;
 
 /** `doc` as a `.docx`, under `title`; a picture that is not in `images` leaves only its caption. */
-export const writeDocx = (doc: ProseMirrorNode, title: string, images: DocFileImages): Uint8Array =>
-  new DocxWriter(images).write(doc, title);
+export const writeDocx = (
+  doc: ProseMirrorNode,
+  title: string,
+  images: DocFileImages,
+): Promise<Uint8Array> => new DocxWriter(images).write(doc, title);

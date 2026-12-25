@@ -154,9 +154,9 @@ export default function StudioBoardEditor({
   } = useSyncExternalStore(session.subscribe, session.state);
   useEffect(() => {
     const close = session.open();
-    return () => waitForClosingSave(close());
-  }, [session]);
-  useEffect(() => saveBeforeWorkspaceSwitch(session.save), [session]);
+    return () => waitForClosingSave(fileId, close());
+  }, [fileId, session]);
+  useEffect(() => saveBeforeWorkspaceSwitch(fileId, session.save), [fileId, session]);
   useEffect(() => {
     const save = () => void session.save();
     window.addEventListener("blur", save);

@@ -28,6 +28,7 @@ export const useSlidesExport = (args: {
     async (format: SlidesExportFormat) => {
       const answer = await output.exportDeck(format);
       if (answer.ok) {
+        if (answer.leftOut !== undefined) onNotice(answer.leftOut);
         const { fileName, folderName, show } = answer;
         setSaved((before) => ({ serial: (before?.serial ?? 0) + 1, fileName, folderName, show }));
       } else {

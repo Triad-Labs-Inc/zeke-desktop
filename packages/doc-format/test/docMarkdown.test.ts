@@ -196,8 +196,31 @@ describe("renderDocMarkdown", () => {
     expect(renderDocMarkdownFromUpdate(Y.encodeStateAsUpdate(ydoc), "T")).toBe("# T\n\nsaid\n");
   });
 
-  it("writes a very long doc at once", () => {
+  it("writes very large and odd docs at once", () => {
+    const started = performance.now();
+    const ticks = "`a".repeat(200_000);
+    const fence = render(node("codeBlock", {}, text(ticks)), paragraph(text(ticks, code)));
+    expect(fence.startsWith("```\n")).toBe(true);
+
+    const cell = (colspan: number) => node("tableCell", { colspan }, { type: "paragraph" });
+    const row = (...cells: unknown[]) => node("tableRow", {}, ...cells);
+    const ragged = render(
+      node(
+        "table",
+        {},
+        row(...Array.from({ length: 100 }, () => cell(50))),
+        ...Array.from({ length: 5_000 }, () => row(cell(1))),
+      ),
+    );
+    expect(ragged.length).toBeLessThan(200_000);
+
+    const marked = Array.from({ length: 100_000 }, (_, at) =>
+      text(at % 2 === 0 ? "ab " : "cd ", ...(at % 2 === 0 ? [bold] : [italic, strike])),
+    );
+    expect(render(paragraph(...marked)).length).toBeGreaterThan(700_000);
+
     const long = Array.from({ length: 20_000 }, (_, at) => words(`Paragraph ${at}`));
-    expect(render(...long, words(" ".repeat(200_000) + "x")).length).toBeGreaterThan(300_000);
+    render(...long, words(`${" ".repeat(200_000)}x`));
+    expect(performance.now() - started).toBeLessThan(8_000);
   });
 });

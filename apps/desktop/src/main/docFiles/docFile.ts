@@ -6,6 +6,7 @@ import type { DownloadFormatOf } from "../../downloadFormats.ts";
 import type { HtmlPdfPrinter } from "../studio/studioSlidesPdfExport.ts";
 import { writeDocx } from "./docDocx.ts";
 import { printDocPdf } from "./docPdf.ts";
+import { picturesLeftOut } from "./downloadPictures.ts";
 
 /**
  * A prose doc as a file a person can use elsewhere, the same for a private
@@ -40,11 +41,6 @@ const imageIdsOf = (doc: ProseMirrorNode): ReadonlySet<string> => {
   return ids;
 };
 
-const leftOutWords = (count: number) =>
-  count === 1
-    ? "1 picture couldn’t be loaded and isn’t in the file."
-    : `${count} pictures couldn’t be loaded and aren’t in the file.`;
-
 /** The doc whose whole state is `update`, under `title`, as a file. */
 export const writeDocFile = (request: {
   readonly update: Uint8Array;
@@ -71,10 +67,11 @@ export const writeDocFile = (request: {
       catch: () => new DocNotWritten({ why: "the doc could not be read" }),
     });
     if (format === "md") {
-      return {
-        bytes: new TextEncoder().encode(renderDocMarkdown(doc, title)),
-        warnings: [],
-      };
+      const markdown = yield* Effect.try({
+        try: () => renderDocMarkdown(doc, title),
+        catch: () => new DocNotWritten({ why: "the md could not be made" }),
+      });
+      return { bytes: new TextEncoder().encode(markdown), warnings: [] };
     }
     const wanted = imageIdsOf(doc);
     const images = wanted.size === 0 ? new Map() : yield* readImages(wanted);
@@ -82,9 +79,9 @@ export const writeDocFile = (request: {
     const bytes = yield* Effect.tryPromise({
       try: async () =>
         format === "docx"
-          ? writeDocx(doc, title, images)
+          ? await writeDocx(doc, title, images)
           : await printDocPdf(doc, title, images, printer),
       catch: () => new DocNotWritten({ why: `the ${format} could not be made` }),
     });
-    return { bytes, warnings: leftOut === 0 ? [] : [leftOutWords(leftOut)] };
+    return { bytes, warnings: picturesLeftOut(leftOut) };
   });

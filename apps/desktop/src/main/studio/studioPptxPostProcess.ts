@@ -1,4 +1,6 @@
-import { crc32, deflateRawSync, inflateRawSync } from "node:zlib";
+import { setImmediate } from "node:timers/promises";
+import { promisify } from "node:util";
+import { crc32, deflateRaw, deflateRawSync, inflateRawSync } from "node:zlib";
 
 /**
  * Minimal, deterministic OOXML `.pptx` post-processor for slide XML that
@@ -157,30 +159,46 @@ const readZipEntries = (bytes: Uint8Array): Array<ParsedZipEntry> => {
   return entries;
 };
 
-/** An archive of `files` by their paths, in order; the first is what a reader sees first. */
-export const zipOf = (files: ReadonlyArray<readonly [name: string, bytes: Uint8Array]>) =>
-  writeZipEntries(
-    files
-      .map(([name, bytes]) => ({
-        nameBytes: new TextEncoder().encode(name),
-        name,
-        versionMadeBy: 20,
-        versionNeeded: 20,
-        flags: 0,
-        method: 8,
-        modTime: 0,
-        // 1 January 1980, the earliest there is: the file says nothing of when it was made.
-        modDate: 0x21,
-        crc: crc32(bytes),
-        compressedData: deflateRawSync(bytes),
-        uncompressedSize: bytes.byteLength,
-        extraBytes: new Uint8Array(0),
-        commentBytes: new Uint8Array(0),
-        intAttr: 0,
-        extAttr: 0,
-      }))
-      .map((entry) => ({ ...entry, compressedSize: entry.compressedData.byteLength })),
-  );
+const deflateRawAsync = promisify(deflateRaw);
+
+/** Pictures are compressed already: doing it again takes long and saves nothing. */
+const isCompressedAlready = (name: string) => /\.(?:png|jpe?g|gif|webp)$/i.test(name);
+
+/**
+ * An archive of `files` by their paths, in order; the first is what a reader
+ * sees first. Text is compressed off this thread, and between files others
+ * get their turn.
+ */
+export const zipOf = async (
+  files: ReadonlyArray<readonly [name: string, bytes: Uint8Array]>,
+): Promise<Uint8Array> => {
+  const entries: Array<ParsedZipEntry> = [];
+  for (const [name, bytes] of files) {
+    const isStored = isCompressedAlready(name);
+    const compressedData = isStored ? bytes : await deflateRawAsync(bytes);
+    if (isStored) await setImmediate();
+    entries.push({
+      nameBytes: new TextEncoder().encode(name),
+      name,
+      versionMadeBy: 20,
+      versionNeeded: 20,
+      flags: 0,
+      method: isStored ? 0 : 8,
+      modTime: 0,
+      // 1 January 1980, the earliest there is: the file says nothing of when it was made.
+      modDate: 0x21,
+      crc: crc32(bytes),
+      compressedSize: compressedData.byteLength,
+      uncompressedSize: bytes.byteLength,
+      extraBytes: new Uint8Array(0),
+      commentBytes: new Uint8Array(0),
+      intAttr: 0,
+      extAttr: 0,
+      compressedData,
+    });
+  }
+  return writeZipEntries(entries);
+};
 
 const writeZipEntries = (entries: ReadonlyArray<ParsedZipEntry>): Uint8Array => {
   let localTotal = 0;

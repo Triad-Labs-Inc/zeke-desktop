@@ -15,6 +15,7 @@ import path from "node:path";
 import { afterEach, vi } from "vitest";
 import { deckNotExported } from "../src/deckIpc.ts";
 import { DeckExport, type DeckExportShell } from "../src/main/docs/DeckExport.ts";
+import { picturesLeftOut } from "../src/main/docFiles/downloadPictures.ts";
 import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import type { PictureAnswer } from "../src/main/pictureMemory/pictureMemory.ts";
 import type { StudioSlidesPdfPrinter } from "../src/main/studio/studioSlidesPdfExport.ts";
@@ -122,6 +123,8 @@ describe("Exporting a copy of a Space deck", () => {
       });
       assert.strictEqual(answer.status, "saved");
       if (answer.status !== "saved") return;
+      // The deck shows a picture that is gone: the copy says so.
+      assert.deepStrictEqual(answer.warnings, picturesLeftOut(1));
       assert.strictEqual(answer.folderName, "Downloads");
       assert.deepStrictEqual(readdirSync(folder), [answer.fileName]);
       assert.match(answer.fileName, /\.pptx$/);
