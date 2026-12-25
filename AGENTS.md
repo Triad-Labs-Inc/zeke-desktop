@@ -39,13 +39,13 @@ Messages cache locally in `node:sqlite`, offline sends queue automatically, and 
 7. **Official SDKs where one works on Workers.** Slack is the exception: call Slack's Web API with plain `fetch` in `apps/server/src/slack/slackApi.ts` with `@slack/types` and Web Crypto signature verification (`@slack/web-api` fails on Workers).
 8. **Infrastructure is the Alchemy Stack.** Declare every cloud resource in `alchemy.run.ts`; no `wrangler.toml` or hand-created resources.
 9. **Secrets live in Infisical.** `prod` stage reads Infisical `prod`; everything else reads `dev`. Never store real secrets in `.env` files.
-10. **Pin beta/RC and internals-coupled deps to exact versions.** Keep `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`, `better-auth`, `@better-auth/*`, `pdfjs-dist`, `yjs`, `y-protocols`, `lib0`, `@tiptap/*`, `@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand`, `@fontsource-variable/shantell-sans`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, and `expo-share-intent` pinned and upgrade deliberately.
+10. **Pin beta/RC and internals-coupled deps to exact versions.** Keep `alchemy`, `@alchemy.run/*`, `drizzle-orm`, `drizzle-kit`, `@ui-sdk/*`, `better-auth`, `@better-auth/*`, `pdfjs-dist`, `yjs`, `y-protocols`, `lib0`, `@tiptap/*`, `@ironcalc/wasm-xlsx`, `pptxgenjs`, `perfect-freehand`, `@fontsource-variable/shantell-sans`, `@anthropic-ai/claude-agent-sdk`, `react-native-webview`, `expo-share-intent`, `@json-render/*`, and `zod` pinned and upgrade deliberately.
 
 ## Do not add
 
 Ask before breaking one of these:
 
-- `zod` or `hono` (use Effect `Schema` and Effect HTTP).
+- `zod` or `hono` (use Effect `Schema` and Effect HTTP). One approved exception: json-render needs `zod`, so both may be imported by `apps/desktop/src/renderer/lib/generatedUi/jsonRender.ts` and `zodWithoutEval.ts` and nowhere else (`.oxlintrc.json` enforces it). Never add `@json-render/shadcn` (it brings Radix).
 - `@slack/web-api`, `@slack/bolt`, or Vercel AI SDK (`useChat`).
 - Clerk or Better Auth organization/multi-session plugins.
 - `@zeke/db` in `apps/desktop` or `apps/mobile`, or any Postgres query outside `packages/db`.
@@ -90,6 +90,7 @@ Most code changes do not need a documentation change. Agents can read the code.
 ## Where code lives
 
 - `apps/desktop`: Electron app (`src/main` Effect services + disposable `node:sqlite` cache + authoritative Studio SQLite store + IronCalc WASM worker, `src/preload` IPC bridge, `src/renderer` plain React + Tailwind + UI SDK including Docs/Slides/Sheets/Studio, `src/runner` multi-harness agent utility process, `src/studio` shared plain-Node helpers).
+- `apps/desktop/src/renderer/lib/generatedUi`: draws the questions agents lay out as JSON (json-render plus our own components). The app may import only its `generated-question.tsx` (`.oxlintrc.json` enforces it), which loads the rest with the first question; the rules, limits, and agents' guide are in `@zeke/shared/generatedUi*`, without json-render or zod, so main can use them too.
 - `apps/mobile`: Expo iOS & Android app (`app/` Expo Router screens, `src/lib` plain-TypeScript client + `expo-sqlite` cache + mobile formula engine, `src/state` session controllers, `editor-web/` offline-bundled WebView pages for prose docs and whiteboards). It imports only Effect-free `@zeke/shared/<module>` subpaths (`.oxlintrc.json` enforces it) and keeps session tokens in OS secure storage (`expo-secure-store`) only.
 - `apps/server`: Cloudflare Worker (`Server.ts`), Better Auth, Durable Object workspace `Room`s and per-document `DocRoom`s, R2 message files/doc images/custom emoji & releases, Cloudflare Queues (Slack live/history, mobile pushes, doc projections), PostHog email invites, APNs/FCM pushes, Universal Links & Android App Links, and the Zeke Sync Slack bridge.
 - `packages/db`: Drizzle schema, migrations, and all Postgres operations (tables stay private; subpath `@zeke/db/testing` is test-only).

@@ -62,6 +62,25 @@ Zeke Desktop aims for a calm, plain-language interface:
   the canvas cannot read CSS tokens, so both themes' values live in that one file, and its test holds
   text to 4.5:1. Only the tools around the canvas use the app's tokens.
 
+## Questions agents lay out
+
+An agent describes a question as JSON, and `apps/desktop/src/renderer/lib/generatedUi` draws it with
+json-render and our own components. What is easy to undo by accident:
+
+- **Our checks decide, not json-render's.** json-render accepts a layout that contains itself or names
+  a missing element, and lets an expression (`{ "$state": … }`) stand in for any prop.
+  `checkGeneratedUi` in `@zeke/shared/generatedUi` refuses all of these, and is pure so that main can
+  run the same rules. A new component or prop starts in the table in `generatedUiDefinitions.ts`;
+  the checks, the agents' guide and the window's catalog all read it.
+- **json-render gets a tree and nothing else:** no state, actions or navigation, though it has built-in
+  ones for each. Send and Skip are the form's own buttons, and answers live in the form.
+- **json-render hides a component that throws** and draws the rest, so a person could send answers
+  without ever seeing one of the questions. `ElementGuard` turns that into the plain fallback instead.
+- **zod must be told not to compile code before json-render loads,** or the window's Content Security
+  Policy reports a violation. That is why only `jsonRender.ts` may import json-render.
+- **Raise `generatedUiVersion` when an older app could not draw a new layout.** Saved questions outlive
+  the app that wrote them; an unknown version shows its words and a box to answer in.
+
 ## Layout and composer traps
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
