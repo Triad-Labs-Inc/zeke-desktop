@@ -11,16 +11,22 @@ import {
   PlusIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
-import type { StudioChatSummary } from "../../../studioIpc.ts";
-import { modelLabelFor } from "../../lib/studioModels.ts";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  activeProjectIdOf,
+  addStudioNeeds,
+  noStudioNeeds,
   studioFilesIn,
   studioPersonalCodebases,
   studioRepoCountLabel,
-  studioThreadsIn,
 } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { visitStudioThread } from "../../lib/studioThreadFolds.ts";
+import {
+  studioMainThreadsByProject,
+  studioThreadForestOf,
+  type StudioThreadNode,
+} from "../../lib/studioThreadTree.ts";
 import { useNow } from "../../lib/useNow.ts";
 import type { WorkspacePageController } from "../../lib/useWorkspacePage.ts";
 import { cn } from "../../lib/utils.ts";
@@ -48,7 +54,8 @@ import {
   studioNavRowClass,
   studioRowClass,
 } from "./studio-sidebar-parts.tsx";
-import { StudioThreadRow } from "./studio-thread-row.tsx";
+import { StudioThreadBranch } from "./studio-thread-branch.tsx";
+import type { StudioThreadRowContext } from "./studio-thread-row.tsx";
 
 /** How many threads show before "Show N more": in one project, and in each group of All projects. */
 const projectThreadLimit = 10;
@@ -114,21 +121,24 @@ function StudioProjectFileRow({
 }
 
 const noCodebases: ReadonlyArray<StudioProjectCodebase> = [];
+const needsOf = (threads: ReadonlyArray<StudioThreadNode>) =>
+  threads.reduce((sum, { needs }) => addStudioNeeds(sum, needs), noStudioNeeds);
 /** Quick threads' place among the collapsed groups, where a project has its id. */
 const quickThreadsKey = "quick-threads";
 
 /**
  * Studio's left sidebar. All projects shows every project as a group of its
  * threads, then threads in no project; a single project shows its threads or
- * files and its home. Settled sits pinned at the bottom. Narrow selectors keep
- * streaming text in the open thread from re-rendering it.
+ * files and its home. A thread started by another sits under its main thread
+ * (`StudioThreadBranch`), so every list and count here is of main threads.
+ * Settled sits pinned at the bottom. Narrow selectors keep streaming text in
+ * the open thread from re-rendering it.
  */
 export function StudioSidebar({
   pages,
 }: {
   readonly pages?: Pick<WorkspacePageController, "page" | "closeSearch">;
 }) {
-  const chats = useStudioStore((s) => s.chats);
   const projects = useStudioStore((s) => s.projects);
   const codebases = useStudioStore((s) => s.codebases);
   const libraryFiles = useStudioStore((s) => s.libraryFiles);
@@ -182,19 +192,6 @@ export function StudioSidebar({
     return byProject;
   }, [codebases]);
   const personalCodebases = useMemo(() => studioPersonalCodebases(codebases), [codebases]);
-  const modelLabels = useMemo(() => {
-    const labels = new Map<string, string>();
-    for (const { chat } of chats) {
-      if (chat.lastTarget !== null) {
-        const { provider, model } = chat.lastTarget;
-        const key = `${provider}\0${model}`;
-        if (!labels.has(key)) {
-          labels.set(key, modelLabelFor(provider, model, capabilities));
-        }
-      }
-    }
-    return labels;
-  }, [chats, capabilities]);
   // The window knows how many threads are settled, not in which project: with
   // one chosen, its own count is read, again whenever the total changes.
   const selectedId = selectedProject?.projectId ?? null;
@@ -224,18 +221,69 @@ export function StudioSidebar({
       isCurrent = false;
     };
   }, [actions, selectedId, archivedChatCount]);
-  const looseThreads = useMemo(() => studioThreadsIn(chats, null, projects), [chats, projects]);
+  const forest = useStudioStore(studioThreadForestOf);
+  const threadsByProject = useMemo(
+    () => studioMainThreadsByProject(forest, projects),
+    [forest, projects],
+  );
+  const looseThreads = threadsByProject.get(null) ?? [];
+
+  // Going into a thread, from anywhere, brings its row into sight and leaves its tree open.
+  const openPlace = selectedChatId === null ? undefined : forest.places.get(selectedChatId);
+  const openMainId = openPlace?.mainId ?? null;
+  const openMain = openMainId === null ? undefined : forest.byId.get(openMainId);
+  const openGroupKey =
+    openMain === undefined
+      ? null
+      : (activeProjectIdOf(openMain.summary.chat.projectId, projects) ?? quickThreadsKey);
+  useEffect(() => {
+    if (openMainId !== null) {
+      visitStudioThread(openMainId);
+    }
+  }, [openMainId]);
+  const openIn = openGroupKey === null ? null : `${openGroupKey}:${selectedChatId}`;
+  const [shownIn, setShownIn] = useState(openIn);
+  if (openIn !== shownIn) {
+    setShownIn(openIn);
+    if (openGroupKey !== null && collapsed.has(openGroupKey)) {
+      setCollapsed(new Set([...collapsed].filter((key) => key !== openGroupKey)));
+    }
+  }
 
   const [renaming, setRenaming] = useState<string | null>(null);
-  if (renaming !== null && !chats.some(({ chat }) => chat.chatId === renaming)) {
+  const renamingMainId = renaming === null ? null : (forest.places.get(renaming)?.mainId ?? null);
+  const listsThreads =
+    sidebarMode === "active" && (selectedProject === undefined || sidebarPane === "threads");
+  // Its name field went with the list, and must not come back with it.
+  if (renaming !== null && (renamingMainId === null || !listsThreads)) {
     setRenaming(null);
   }
-  const keptChatIds = new Set([selectedChatId, renaming].filter((id) => id !== null));
+  const keptMainIds = new Set([openMainId, renamingMainId].filter((id) => id !== null));
 
-  const askDelete = (chatId: string, title: string) => {
+  const askDelete = useCallback((chatId: string, title: string) => {
     setConfirmDelete({ chatId, title });
     setDeleteOpen(true);
-  };
+  }, []);
+
+  const closeSearch = useRef(pages?.closeSearch);
+  useEffect(() => {
+    closeSearch.current = pages?.closeSearch;
+  });
+  const rowContext = useMemo(
+    (): StudioThreadRowContext => ({
+      projects,
+      codebasesOf: (projectId) =>
+        projectId === null ? personalCodebases : (codebasesByProject.get(projectId) ?? noCodebases),
+      capabilities,
+      onOpen: (chatId) => {
+        closeSearch.current?.();
+        void actions.selectChat(chatId);
+      },
+      onDelete: askDelete,
+      onRename: setRenaming,
+    }),
+    [projects, personalCodebases, codebasesByProject, capabilities, actions, askDelete],
+  );
 
   const newThread = (projectId?: string | null) => {
     pages?.closeSearch();
@@ -245,42 +293,27 @@ export function StudioSidebar({
   // Keyed by what it lists, so one project's "Show N more" never carries over to the next.
   const threadList = (
     key: string,
-    rows: ReadonlyArray<StudioChatSummary>,
+    threads: ReadonlyArray<StudioThreadNode>,
     label: string,
     limit: number,
   ) => (
     <StudioThreadList
       key={key}
-      threads={rows}
+      threads={threads}
       label={label}
       limit={limit}
-      keptChatIds={keptChatIds}
+      keptMainIds={keptMainIds}
     >
-      {(summary) => {
-        const { chatId, projectId, lastTarget } = summary.chat;
+      {(thread) => {
+        const isOpen = thread === openMain;
         return (
-          <StudioThreadRow
-            summary={summary}
-            projects={projects}
-            codebases={
-              projectId === null
-                ? personalCodebases
-                : (codebasesByProject.get(projectId) ?? noCodebases)
-            }
-            modelLabel={
-              lastTarget === null
-                ? null
-                : (modelLabels.get(`${lastTarget.provider}\0${lastTarget.model}`) ?? null)
-            }
+          <StudioThreadBranch
+            node={thread}
+            openRowId={isOpen ? (openPlace?.rowId ?? null) : null}
+            openChatId={isOpen && studioOnScreen && activeView === "chats" ? selectedChatId : null}
+            renamingId={thread.summary.chat.chatId === renamingMainId ? renaming : null}
             now={now}
-            selected={studioOnScreen && activeView === "chats" && selectedChatId === chatId}
-            onOpen={() => {
-              pages?.closeSearch();
-              void actions.selectChat(chatId);
-            }}
-            onDelete={askDelete}
-            renaming={renaming === chatId}
-            onRename={setRenaming}
+            context={rowContext}
           />
         );
       }}
@@ -314,7 +347,7 @@ export function StudioSidebar({
   const allProjectsTree = (
     <div className="flex flex-col gap-1">
       {projects.map((project) => {
-        const rows = studioThreadsIn(chats, project.projectId, projects);
+        const rows = threadsByProject.get(project.projectId) ?? [];
         const repos = codebasesByProject.get(project.projectId);
         return (
           <StudioThreadGroup
@@ -324,7 +357,7 @@ export function StudioSidebar({
             newThreadName={`New thread in ${project.name}`}
             icon={<StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />}
             note={repos === undefined ? String(rows.length) : studioRepoCountLabel(repos.length)}
-            threads={rows}
+            needs={needsOf(rows)}
             open={!collapsed.has(project.projectId)}
             busy={busyAction}
             onToggle={() => toggleGroup(project.projectId)}
@@ -359,7 +392,7 @@ export function StudioSidebar({
             />
           }
           note={String(looseThreads.length)}
-          threads={looseThreads}
+          needs={needsOf(looseThreads)}
           open={!collapsed.has(quickThreadsKey)}
           busy={busyAction}
           onToggle={() => toggleGroup(quickThreadsKey)}
@@ -374,7 +407,7 @@ export function StudioSidebar({
 
   const projectList = (project: StudioProject) => {
     if (sidebarPane === "threads") {
-      const rows = studioThreadsIn(chats, project.projectId, projects);
+      const rows = threadsByProject.get(project.projectId) ?? [];
       const repoCount = codebasesByProject.get(project.projectId)?.length ?? 0;
       return (
         <>
@@ -471,7 +504,7 @@ export function StudioSidebar({
         <StudioProjectSwitcher
           projects={projects}
           selectedProject={selectedProject}
-          threadCount={chats.length}
+          threadCount={forest.mains.length}
           fileCounts={fileCounts}
           onNewProject={() => setNewProjectOpen(true)}
           onSelect={(projectId) => {
@@ -551,7 +584,7 @@ export function StudioSidebar({
                 <p className="px-2.5 py-2 text-detail text-muted-foreground">Loading…</p>
               ) : selectedProject !== undefined ? (
                 projectList(selectedProject)
-              ) : chats.length === 0 && projects.length === 0 ? (
+              ) : forest.mains.length === 0 && projects.length === 0 ? (
                 <div className="flex flex-col gap-1">
                   <p className="px-2.5 py-2 text-detail text-muted-foreground">
                     Start a private thread. Studio manages a private folder automatically.

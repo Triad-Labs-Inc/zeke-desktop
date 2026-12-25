@@ -91,6 +91,7 @@ import {
   makeThreadMessageOps,
   type SettledRunMessages,
 } from "./studioThreadMessageOps.ts";
+import { makeThreadMailOps } from "./studioThreadMailOps.ts";
 import {
   type AskQuestionInput,
   type AskQuestionResult,
@@ -384,6 +385,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     const streamingMessageLengths = new Map<string, number>();
     const codebase = makeCodebaseOps({ db: database, dbPath, runOp });
     const threadMessages = makeThreadMessageOps({ db: database, dbPath, runOp });
+    const threadMail = makeThreadMailOps({ db: database, dbPath, runOp });
     const threadTree = makeThreadTreeWrites({ db: database, dbPath });
     const chat = makeChatOps({
       db: database,
@@ -494,6 +496,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...threadReads,
       ...threadSearch.ops,
       ...questions,
+      ...threadMail,
       ...runStream,
       ...approval,
       ...library,

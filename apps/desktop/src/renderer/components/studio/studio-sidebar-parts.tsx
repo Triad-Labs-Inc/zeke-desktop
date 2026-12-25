@@ -1,12 +1,13 @@
 import { ChevronDownIcon, ChevronRightIcon, PlusIcon } from "lucide-react";
 import { Fragment, type ReactNode, useState } from "react";
-import type { StudioChatSummary } from "../../../studioIpc.ts";
 import {
+  noStudioNeeds,
   type StudioNeedsYou,
-  studioNeedsYou,
   studioNeedsYouWords,
   studioThreadsAtRest,
 } from "../../lib/studioProjects.ts";
+import { moveInStudioThreads } from "../../lib/studioThreadKeys.ts";
+import { isStudioTreeAtWork, type StudioThreadNode } from "../../lib/studioThreadTree.ts";
 import { cn } from "../../lib/utils.ts";
 import { Badge } from "../ui/badge.tsx";
 
@@ -19,9 +20,9 @@ import { Badge } from "../ui/badge.tsx";
 /** What a row looks like at rest, under the pointer, with the focus, and chosen. */
 export const studioRowClass = cn(
   "flex w-full min-w-0 items-center rounded-lg text-left text-sm text-sidebar-foreground",
-  "hover:not-aria-[current=page]:bg-accent",
+  "hover:not-aria-[current]:bg-accent",
   "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-  "aria-[current=page]:bg-sidebar-accent",
+  "aria-[current]:bg-sidebar-accent",
 );
 
 /** A one-line row with an icon: a view, a file, or New project. */
@@ -68,8 +69,9 @@ export function StudioSidebarScroll({ children }: { readonly children: ReactNode
 
 /**
  * The mark of a thread that waits on the person, or of a fold that hides
- * some: how many approvals to answer, else a dot for one that was
- * interrupted. For the eye only: say `studioNeedsYouWords` beside it.
+ * some: how many approvals to answer, else a dot for a question, for one that
+ * was interrupted or failed, or for messages that wait. For the eye only: say
+ * `studioNeedsYouWords` beside it.
  */
 export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }) {
   if (needs.approvals > 0) {
@@ -79,13 +81,26 @@ export function StudioNeedsYouMark({ needs }: { readonly needs: StudioNeedsYou }
       </Badge>
     );
   }
-  return needs.interrupted > 0 ? (
+  const dot =
+    needs.questions > 0
+      ? { title: "Needs an answer", className: "size-2 bg-needs-answer" }
+      : needs.interrupted > 0
+        ? { title: "Interrupted — click to continue or retry", className: "size-1.5 bg-clay" }
+        : needs.failed > 0
+          ? { title: "Failed", className: "size-1.5 bg-destructive" }
+          : needs.messages > 0
+            ? {
+                title: "Messages from other threads are waiting for you",
+                className: "size-1.5 bg-clay",
+              }
+            : null;
+  return dot === null ? null : (
     <span
       aria-hidden="true"
-      title="Interrupted — click to continue or retry"
-      className="size-1.5 shrink-0 rounded-full bg-clay"
+      title={dot.title}
+      className={cn("shrink-0 rounded-full", dot.className)}
     />
-  ) : null;
+  );
 }
 
 /** The quiet label over a list, with how many it holds: "Threads · 7". */
@@ -110,42 +125,39 @@ export function StudioSectionHeading({
 }
 
 /**
- * A list of threads. Past `limit` it folds the rest behind "Show N more", in
- * place, but never one that is open, being renamed, at work or waiting on the
- * person (`studioThreadsAtRest`).
+ * A list of main threads, with the ones inside each under it. Past `limit`
+ * main threads it folds the rest behind "Show N more", in place, but never
+ * one whose tree is open, at work or waiting on the person
+ * (`studioThreadsAtRest`). Arrow keys walk its rows (`moveInStudioThreads`).
  */
 export function StudioThreadList({
   threads,
   label,
   limit,
-  keptChatIds,
+  keptMainIds,
   children,
 }: {
-  readonly threads: ReadonlyArray<StudioChatSummary>;
+  readonly threads: ReadonlyArray<StudioThreadNode>;
   readonly label: string;
   readonly limit: number;
-  /** Threads that must stay in sight: the open one, and one being renamed. */
-  readonly keptChatIds: ReadonlySet<string>;
-  /** One thread's `li`. */
-  readonly children: (summary: StudioChatSummary) => ReactNode;
+  /** Main threads that must stay in sight: with the open thread in their tree, or one being renamed. */
+  readonly keptMainIds: ReadonlySet<string>;
+  /** One main thread's `li`. */
+  readonly children: (thread: StudioThreadNode) => ReactNode;
 }) {
   const [showsAll, setShowsAll] = useState(false);
   const atRest = studioThreadsAtRest(
     threads,
     limit,
-    (summary) =>
-      keptChatIds.has(summary.chat.chatId) ||
-      summary.activeRunStatus !== null ||
-      summary.pendingApprovalCount > 0 ||
-      summary.hasInterruptedRun,
+    (thread) => keptMainIds.has(thread.summary.chat.chatId) || isStudioTreeAtWork(thread),
   );
   const hiddenCount = threads.length - atRest.length;
   const words = showsAll ? "Show less" : `Show ${hiddenCount} more`;
   return (
     <div className="flex flex-col gap-0.5">
-      <ul aria-label={label} className="flex flex-col gap-0.5">
-        {(showsAll ? threads : atRest).map((summary) => (
-          <Fragment key={summary.chat.chatId}>{children(summary)}</Fragment>
+      <ul aria-label={label} onKeyDown={moveInStudioThreads} className="flex flex-col gap-0.5">
+        {(showsAll ? threads : atRest).map((thread) => (
+          <Fragment key={thread.summary.chat.chatId}>{children(thread)}</Fragment>
         ))}
       </ul>
       {hiddenCount > 0 ? (
@@ -178,7 +190,7 @@ export function StudioThreadGroup({
   newThreadName,
   icon,
   note,
-  threads,
+  needs: needsInside,
   open,
   busy,
   onToggle,
@@ -193,7 +205,8 @@ export function StudioThreadGroup({
   readonly newThreadName: string;
   readonly icon: ReactNode;
   readonly note: string;
-  readonly threads: ReadonlyArray<StudioChatSummary>;
+  /** What its threads need from the person, at every depth. */
+  readonly needs: StudioNeedsYou;
   readonly open: boolean;
   /** Studio is in the middle of an action: no new thread now. */
   readonly busy: boolean;
@@ -203,7 +216,7 @@ export function StudioThreadGroup({
   readonly onNewThread: () => void;
   readonly children: ReactNode;
 }) {
-  const needs = studioNeedsYou(open ? [] : threads);
+  const needs = open ? noStudioNeeds : needsInside;
   const needsWords = studioNeedsYouWords(needs);
   const heading = (
     <>

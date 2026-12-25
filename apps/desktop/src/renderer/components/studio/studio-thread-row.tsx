@@ -1,19 +1,27 @@
-import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
-import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
-import { unreadCountWords } from "@zeke/shared/unreadCounts";
-import { CheckIcon, GitBranchIcon, LoaderCircleIcon } from "lucide-react";
-import { useId } from "react";
-import type { StudioChatSummary } from "../../../studioIpc.ts";
+import type { RunnerProviderCapability, StudioProject, StudioProjectCodebase } from "@zeke/shared";
+import {
+  studioThreadInsideStaysMessage,
+  studioWorktreeBoundMessage,
+} from "@zeke/shared/studioState";
+import { CheckIcon, ChevronRightIcon, GitBranchIcon, LoaderCircleIcon } from "lucide-react";
+import { memo, useEffect, useId, useMemo, useRef } from "react";
 import { compactRelativeTime } from "../../lib/relativeTime.ts";
 import { studioTimeMs } from "../../lib/studioActivityBursts.ts";
+import { modelLabelFor } from "../../lib/studioModels.ts";
 import {
   activeProjectIdOf,
-  studioNeedsYou,
+  studioNeedsAnything,
   studioThreadDetail,
   studioThreadTitle,
 } from "../../lib/studioProjects.ts";
-import { studioRunWaitWords } from "../../lib/studioRunWaits.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { setStudioThreadFold } from "../../lib/studioThreadFolds.ts";
+import {
+  studioThreadLine,
+  type StudioThreadLine,
+  type StudioThreadNode,
+  studioThreadSpokenWords,
+} from "../../lib/studioThreadTree.ts";
 import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
 import {
@@ -29,6 +37,18 @@ import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 import { StudioNeedsYouMark, studioRowClass } from "./studio-sidebar-parts.tsx";
 
+/** What every row of the sidebar shares. Keep it the same object, or every row redraws. */
+export interface StudioThreadRowContext {
+  readonly projects: ReadonlyArray<StudioProject>;
+  /** The folders a thread of that project could work in; for `null`, the personal ones. */
+  readonly codebasesOf: (projectId: string | null) => ReadonlyArray<StudioProjectCodebase>;
+  readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
+  readonly onOpen: (chatId: string) => void;
+  readonly onDelete: (chatId: string, title: string) => void;
+  /** The thread whose title is being edited, or `null` once it is not. */
+  readonly onRename: (chatId: string | null) => void;
+}
+
 /**
  * How long a working thread has been at it. It reads the run from
  * `activeRuns` itself, so a run starting re-renders this row only, and the
@@ -43,62 +63,59 @@ function StudioThreadRunTimer({ chatId }: { readonly chatId: string }) {
   return sinceMs === null ? null : <StudioElapsedTimer sinceMs={sinceMs} />;
 }
 
-/** What a thread is doing, in the words before its detail; `null` at rest. */
-const stateOf = (
-  summary: StudioChatSummary,
-  hasHeldMail: boolean,
-  waitWords: string | null,
-): { readonly words: string; readonly title?: string; readonly className: string } | null => {
-  if (summary.pendingApprovalCount > 0 || summary.activeRunStatus === "waiting_approval") {
-    return { words: "Needs approval", className: "text-mention" };
-  }
-  switch (summary.activeRunStatus) {
-    case null:
-      if (summary.hasInterruptedRun) {
-        return { words: "Interrupted", className: "" };
-      }
-      return hasHeldMail ? { words: "Message waiting", className: "text-mention" } : null;
-    case "queued":
-      return waitWords === null
-        ? { words: "Queued", className: "" }
-        : { words: "Waiting", title: waitWords, className: "" };
-    case "cancelling":
-      return { words: "Stopping…", className: "" };
-    default:
-      return { words: "Working", className: "text-working" };
-  }
+const toneClasses: Readonly<Record<StudioThreadLine["tone"], string>> = {
+  working: "text-working",
+  approval: "text-mention",
+  answer: "text-needs-answer",
+  interrupted: "text-mention",
+  failed: "text-pill-danger-foreground",
+  messages: "text-mention",
+  quiet: "",
 };
 
-/** The slot before the title: what needs the person (`StudioNeedsYouMark`), else at work. */
-function StudioThreadStatus({
-  summary,
-  hasHeldMail,
-  isWaiting,
-}: {
-  readonly summary: StudioChatSummary;
-  readonly hasHeldMail: boolean;
-  /** It waits its turn, so nothing works yet. */
-  readonly isWaiting: boolean;
-}) {
+/** The slot before the title: what it needs from the person, else that it is at work. */
+function StudioThreadStatus({ node }: { readonly node: StudioThreadNode }) {
   return (
     <span aria-hidden="true" className="flex w-3.5 shrink-0 items-center justify-center">
-      {summary.pendingApprovalCount === 0 && summary.activeRunStatus !== null && !isWaiting ? (
+      {studioNeedsAnything(node.needs) ? (
+        <StudioNeedsYouMark needs={node.needs} />
+      ) : node.isWorking ? (
         <LoaderCircleIcon
           data-studio-thread-working=""
           className="size-3.5 animate-spin text-working motion-reduce:animate-none"
         />
-      ) : hasHeldMail &&
-        !isWaiting &&
-        summary.pendingApprovalCount === 0 &&
-        !summary.hasInterruptedRun ? (
-        <span
-          title="Messages from other threads are waiting for you"
-          className="size-1.5 rounded-full bg-clay"
-        />
-      ) : (
-        <StudioNeedsYouMark needs={studioNeedsYou([summary])} />
-      )}
+      ) : null}
     </span>
+  );
+}
+
+/** Opens and folds what is inside a main thread, over the slot its status would take. */
+function StudioThreadFoldButton({
+  chatId,
+  title,
+  open,
+}: {
+  readonly chatId: string;
+  readonly title: string;
+  readonly open: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      data-studio-thread-fold=""
+      aria-expanded={open}
+      aria-label={`${open ? "Hide" : "Show"} threads inside ${title}`}
+      onClick={() => setStudioThreadFold("threads", chatId, !open)}
+      className={cn(
+        "absolute top-1/2 left-[5px] flex size-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-foreground/10 hover:text-foreground",
+        "focus-visible:outline-2 focus-visible:outline-ring",
+      )}
+    >
+      <ChevronRightIcon
+        aria-hidden="true"
+        className={cn("size-3.5 transition-transform", open && "rotate-90")}
+      />
+    </button>
   );
 }
 
@@ -107,64 +124,187 @@ const menuShownClass =
   "group-hover/row:opacity-100 group-has-[:focus-visible]/row:opacity-100 aria-expanded:opacity-100";
 /** What the menu button takes the place of, hidden at those same times; it keeps its room. */
 const menuHidesClass =
-  "group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 group-has-[[aria-expanded=true]]/row:opacity-0";
+  "group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 group-has-[[aria-haspopup][aria-expanded=true]]/row:opacity-0";
+
+/** A thread's ⋯ menu. Settle and Move say what they mean for the threads around it. */
+function StudioThreadMenuItems({
+  node,
+  projects,
+  onRename,
+  onDelete,
+}: {
+  readonly node: StudioThreadNode;
+  readonly projects: ReadonlyArray<StudioProject>;
+  readonly onRename: () => void;
+  readonly onDelete: () => void;
+}) {
+  const actions = useStudioStore((s) => s.actions);
+  const busyAction = useStudioStore((s) => s.busyAction);
+  const { chat } = node.summary;
+  const currentProjectId = activeProjectIdOf(chat.projectId, projects);
+  const insideCount = node.inside.total;
+  const staysWhy =
+    chat.parentChatId !== null
+      ? studioThreadInsideStaysMessage
+      : chat.worktreePath !== null
+        ? studioWorktreeBoundMessage
+        : null;
+  return (
+    <>
+      <DropdownMenuItem onSelect={onRename}>Rename</DropdownMenuItem>
+      <DropdownMenuItem
+        disabled={busyAction}
+        onSelect={() => {
+          void actions.archiveChat(chat.chatId);
+        }}
+        {...(insideCount === 0
+          ? {}
+          : {
+              description:
+                insideCount === 1
+                  ? "The thread inside it stays in the list."
+                  : `The ${insideCount} threads inside it stay in the list.`,
+            })}
+      >
+        Settle
+      </DropdownMenuItem>
+      {staysWhy !== null ? (
+        <DropdownMenuItem disabled description={staysWhy}>
+          Move to project
+        </DropdownMenuItem>
+      ) : (
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
+          <DropdownMenuSubContent aria-label="Move to project" className="w-56">
+            {projects.map((project) => (
+              <DropdownMenuItem
+                key={project.projectId}
+                label={project.name}
+                disabled={project.projectId === currentProjectId}
+                onSelect={() => {
+                  void actions.moveChatToProject(chat.chatId, project.projectId);
+                }}
+              >
+                <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
+                <span className="min-w-0 flex-1 truncate">{project.name}</span>
+                {project.projectId === currentProjectId ? (
+                  <CheckIcon aria-hidden="true" className="text-muted-foreground" />
+                ) : null}
+              </DropdownMenuItem>
+            ))}
+            {projects.length > 0 ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuItem
+              label="No project"
+              disabled={currentProjectId === null}
+              onSelect={() => {
+                void actions.moveChatToProject(chat.chatId, null);
+              }}
+            >
+              <span className="min-w-0 flex-1 truncate">No project</span>
+              {currentProjectId === null ? (
+                <CheckIcon aria-hidden="true" className="text-muted-foreground" />
+              ) : null}
+            </DropdownMenuItem>
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem variant="destructive" disabled={busyAction} onSelect={onDelete}>
+        Delete
+      </DropdownMenuItem>
+    </>
+  );
+}
+
+/**
+ * How a thread's row is drawn: a main thread's two lines, the smaller two of
+ * one inside it, or the single quiet line of one that is done.
+ */
+export type StudioThreadRowShape = "main" | "inside" | "done";
+
+const shapes: Readonly<
+  Record<
+    StudioThreadRowShape,
+    { readonly row: string; readonly title: string; readonly menu: string }
+  >
+> = {
+  main: { row: "h-14 px-2.5", title: "text-sm tracking-[-0.015em]", menu: "top-[7px]" },
+  inside: {
+    row: "h-[50px] px-[9px]",
+    title: "text-detail font-medium tracking-[-0.015em]",
+    menu: "top-1",
+  },
+  done: { row: "h-8 px-[9px]", title: "text-detail text-muted-foreground", menu: "top-1" },
+};
 
 /**
  * One thread in the sidebar: opens it, and its ⋯ menu offers Rename (in
  * place), Settle, Move to project, and Delete (after a confirmation the
  * sidebar shows). Two lines: its status, title and age, then its state and
- * detail (`studioThreadDetail`) with the lines it changed. The age's room is
- * never narrower than the menu button that takes its place, so nothing moves
- * under the pointer. Screen readers get the detail as the row's description,
- * which keeps its name to the title and what needs the person.
+ * detail (`studioThreadLine`, `studioThreadDetail`) with the lines it changed.
+ * The age's room is never narrower than the menu button that takes its place,
+ * so nothing moves under the pointer. Screen readers get the detail as the
+ * row's description, which keeps its name to the title, what needs the person
+ * and what is at work inside.
  */
-export function StudioThreadRow({
-  summary,
-  selected,
-  projects,
-  codebases,
-  modelLabel,
-  now,
-  onOpen,
-  onDelete,
+export const StudioThreadRow = memo(function StudioThreadRow({
+  node,
+  shape,
+  current,
+  strong,
+  fold,
   renaming,
-  onRename,
+  now,
+  context,
 }: {
-  readonly summary: StudioChatSummary;
-  readonly selected: boolean;
-  readonly projects: ReadonlyArray<StudioProject>;
-  /** The folders this thread could work in: its project's, or without one the personal ones. */
-  readonly codebases: ReadonlyArray<StudioProjectCodebase>;
-  /** The model it last ran on, or `null` before its first. */
-  readonly modelLabel: string | null;
+  readonly node: StudioThreadNode;
+  readonly shape: StudioThreadRowShape;
+  /** `page` when this thread is open, `true` when it stands for a deeper one that is. */
+  readonly current: "page" | "true" | undefined;
+  /** The open thread is this one or inside it. */
+  readonly strong: boolean;
+  /** Whether what is inside it shows; missing for a thread that folds nothing. */
+  readonly fold?: boolean | undefined;
+  /** Its title is a field for now. */
+  readonly renaming: boolean;
   /** The time its age is told at, in epoch milliseconds. */
   readonly now: number;
-  readonly onOpen: () => void;
-  readonly onDelete: (chatId: string, title: string) => void;
-  /** Its title is a field now. The sidebar holds which row's is, to keep that row in sight. */
-  readonly renaming: boolean;
-  readonly onRename: (chatId: string | null) => void;
+  readonly context: StudioThreadRowContext;
 }) {
   const actions = useStudioStore((s) => s.actions);
-  const busyAction = useStudioStore((s) => s.busyAction);
-  const hasHeldMail = useStudioStore((s) => (s.heldMailByChat[summary.chat.chatId] ?? 0) > 0);
-  const waitWords = useStudioStore((s) =>
-    studioRunWaitWords(
-      s,
-      s.activeRuns.find((item) => item.chatId === summary.chat.chatId),
-    ),
-  );
+  const wrapper = useRef<HTMLDivElement>(null);
+  const { summary } = node;
   const { chat } = summary;
+  const { capabilities, codebasesOf } = context;
   const title = studioThreadTitle(chat);
-  const currentProjectId = activeProjectIdOf(chat.projectId, projects);
-  const state = stateOf(summary, hasHeldMail, waitWords);
-  const detail = studioThreadDetail(chat, codebases, modelLabel);
-  const oneLine = state === null && detail === null;
-  const changedMs = studioTimeMs(chat.updatedAt);
+  const modelLabel = useMemo(
+    () =>
+      chat.lastTarget === null
+        ? null
+        : modelLabelFor(chat.lastTarget.provider, chat.lastTarget.model, capabilities),
+    [chat.lastTarget, capabilities],
+  );
+  const line = studioThreadLine(node, shape === "main" ? "main" : "inside");
+  const known =
+    line?.isOwn === false
+      ? null
+      : studioThreadDetail(chat, codebasesOf(chat.projectId), modelLabel);
+  // A row inside another has less room: after its state, only the repo is worth it.
+  const detail = shape === "inside" && line !== null && known?.kind === "model" ? null : known;
+  const oneLine = shape === "done" || (line === null && detail === null);
+  const changedMs = studioTimeMs(node.changedAt);
   const ageId = useId();
   const detailId = useId();
+  const isCurrent = current !== undefined;
 
-  const showsBranch = state === null && detail?.kind === "branch";
+  // Opened from elsewhere, its row may be out of sight.
+  useEffect(() => {
+    if (isCurrent) {
+      wrapper.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [isCurrent]);
+
+  const showsBranch = line === null && detail?.kind === "branch";
   const detailWords =
     detail === null ? null : (
       <>
@@ -173,12 +313,26 @@ export function StudioThreadRow({
           title={detail.kind === "branch" ? `${detail.short} · ${detail.text}` : undefined}
           className={cn("truncate", showsBranch && "font-mono")}
         >
-          {state === null ? detail.text : detail.short}
+          {line === null ? detail.text : detail.short}
         </span>
       </>
     );
 
-  const titleClass = cn("text-sm tracking-[-0.015em]", selected && "font-semibold");
+  const look = shapes[shape];
+  const titleClass = cn(
+    look.title,
+    strong && shape === "main" && "font-semibold",
+    isCurrent && "text-sidebar-foreground",
+  );
+  // The dot beside a thread already says it was interrupted; a fold button takes the dot's place.
+  const lineClass =
+    line === null || (line.tone === "interrupted" && fold === undefined)
+      ? ""
+      : toneClasses[line.tone];
+  const lineTitle =
+    line === null
+      ? undefined
+      : (line.title ?? (line.more === null ? undefined : `${line.words} · ${line.more.words}`));
   const secondLine = oneLine ? null : (
     <span className="flex min-w-0 items-center gap-2 text-xs">
       <span
@@ -186,33 +340,52 @@ export function StudioThreadRow({
         aria-hidden="true"
         className="flex min-w-0 flex-1 items-center text-muted-foreground"
       >
-        {state === null ? null : (
-          <span title={state.title} className={cn("shrink-0", state.className)}>
-            {state.words}
+        {line === null ? null : (
+          <span
+            title={lineTitle}
+            className={cn(line.isOwn || line.more !== null ? "shrink-0" : "truncate", lineClass)}
+          >
+            {line.words}
           </span>
         )}
-        {state !== null && detail !== null ? (
+        {line?.more == null ? null : (
+          <>
+            <span className="shrink-0 whitespace-pre"> · </span>
+            <span title={lineTitle} className={cn("truncate", toneClasses[line.more.tone])}>
+              {line.more.words}
+            </span>
+          </>
+        )}
+        {line !== null && line.more === null && detail !== null ? (
           <span className="shrink-0 whitespace-pre"> · </span>
         ) : null}
-        {detailWords}
+        {line?.more == null ? detailWords : null}
       </span>
       <StudioThreadDiffCounts chatId={chat.chatId} />
     </span>
   );
+  const slot =
+    fold === undefined && shape !== "done" ? (
+      <StudioThreadStatus node={node} />
+    ) : (
+      <span aria-hidden="true" className="w-3.5 shrink-0" />
+    );
+  const foldButton =
+    fold === undefined ? null : (
+      <StudioThreadFoldButton chatId={chat.chatId} title={title} open={fold} />
+    );
 
   if (renaming) {
     return (
-      <li
+      <div
         className={cn(
-          "flex h-14 items-center gap-2 rounded-lg px-2.5",
-          selected && "bg-sidebar-accent",
+          "relative flex items-center gap-2 rounded-lg",
+          look.row,
+          isCurrent && "bg-sidebar-accent",
         )}
       >
-        <StudioThreadStatus
-          summary={summary}
-          hasHeldMail={hasHeldMail}
-          isWaiting={waitWords !== null}
-        />
+        {foldButton}
+        {slot}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           {/* The title's own line: the field's edge and ring stay clear of the line below. */}
           <span className="flex h-5 items-center">
@@ -224,23 +397,26 @@ export function StudioThreadRow({
                 titleClass,
               )}
               onCommit={(next) => actions.renameChat(chat.chatId, next)}
-              onDone={() => onRename(null)}
+              onDone={() => context.onRename(null)}
             />
           </span>
           {secondLine}
         </span>
-      </li>
+      </div>
     );
   }
 
+  const spoken = studioThreadSpokenWords(node);
   return (
-    <li className="group/row relative">
+    <div ref={wrapper} className="group/row relative">
+      {foldButton}
       <button
         type="button"
-        aria-current={selected ? "page" : undefined}
+        data-studio-thread-row=""
+        aria-current={current}
         aria-describedby={`${detailId} ${ageId}`}
         onClick={(event) => {
-          onOpen();
+          context.onOpen(chat.chatId);
           if (
             event.target instanceof Element &&
             event.target.closest("[data-studio-diff-counts]") !== null
@@ -248,32 +424,15 @@ export function StudioThreadRow({
             actions.openDiffPane(chat.chatId);
           }
         }}
-        className={cn(studioRowClass, "h-14 gap-2 px-2.5")}
+        className={cn(studioRowClass, "gap-2", look.row)}
       >
-        <StudioThreadStatus
-          summary={summary}
-          hasHeldMail={hasHeldMail}
-          isWaiting={waitWords !== null}
-        />
+        {slot}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
-            <span className={cn("min-w-0 flex-1 truncate", titleClass)}>{title}</span>
-            {summary.pendingApprovalCount > 0 ? (
-              <span className="sr-only">
-                ,{" "}
-                {unreadCountWords(
-                  summary.pendingApprovalCount,
-                  "pending approval",
-                  "pending approvals",
-                )}
-              </span>
-            ) : summary.activeRunStatus === null && summary.hasInterruptedRun ? (
-              <span className="sr-only">, interrupted</span>
-            ) : waitWords !== null ? (
-              <span className="sr-only">, {waitWords.toLowerCase()}</span>
-            ) : hasHeldMail ? (
-              <span className="sr-only">, messages waiting for you</span>
-            ) : null}
+            <span dir="auto" className={cn("min-w-0 flex-1 truncate", titleClass)}>
+              {title}
+            </span>
+            {spoken.length === 0 ? null : <span className="sr-only">, {spoken.join(", ")}</span>}
             <span
               aria-hidden="true"
               className={cn(
@@ -284,7 +443,11 @@ export function StudioThreadRow({
               {summary.activeRunStatus !== null ? (
                 <StudioThreadRunTimer chatId={chat.chatId} />
               ) : changedMs !== null ? (
-                <span id={ageId}>{compactRelativeTime(changedMs, now)}</span>
+                <span id={ageId}>
+                  {shape === "main" && node.inside.running > 0
+                    ? "now"
+                    : compactRelativeTime(changedMs, now)}
+                </span>
               ) : null}
             </span>
           </span>
@@ -297,74 +460,19 @@ export function StudioThreadRow({
         // Level with the title, over the age, which it takes the place of.
         className={cn(
           "absolute right-1.5 text-muted-foreground opacity-0 hover:bg-foreground/10",
-          oneLine ? "top-4" : "top-[7px]",
+          oneLine && shape === "main" ? "top-4" : look.menu,
           menuShownClass,
         )}
       >
         {(then) => (
-          <>
-            <DropdownMenuItem onSelect={() => then(() => onRename(chat.chatId))}>
-              Rename
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={busyAction}
-              onSelect={() => {
-                void actions.archiveChat(chat.chatId);
-              }}
-            >
-              Settle
-            </DropdownMenuItem>
-            {chat.worktreePath !== null ? (
-              <DropdownMenuItem disabled description={studioWorktreeBoundMessage}>
-                Move to project
-              </DropdownMenuItem>
-            ) : (
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>Move to project</DropdownMenuSubTrigger>
-                <DropdownMenuSubContent aria-label="Move to project" className="w-56">
-                  {projects.map((project) => (
-                    <DropdownMenuItem
-                      key={project.projectId}
-                      label={project.name}
-                      disabled={project.projectId === currentProjectId}
-                      onSelect={() => {
-                        void actions.moveChatToProject(chat.chatId, project.projectId);
-                      }}
-                    >
-                      <StudioProjectBadge name={project.name} tintIndex={project.tintIndex} />
-                      <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                      {project.projectId === currentProjectId ? (
-                        <CheckIcon aria-hidden="true" className="text-muted-foreground" />
-                      ) : null}
-                    </DropdownMenuItem>
-                  ))}
-                  {projects.length > 0 ? <DropdownMenuSeparator /> : null}
-                  <DropdownMenuItem
-                    label="No project"
-                    disabled={currentProjectId === null}
-                    onSelect={() => {
-                      void actions.moveChatToProject(chat.chatId, null);
-                    }}
-                  >
-                    <span className="min-w-0 flex-1 truncate">No project</span>
-                    {currentProjectId === null ? (
-                      <CheckIcon aria-hidden="true" className="text-muted-foreground" />
-                    ) : null}
-                  </DropdownMenuItem>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-            )}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              variant="destructive"
-              disabled={busyAction}
-              onSelect={() => then(() => onDelete(chat.chatId, title))}
-            >
-              Delete
-            </DropdownMenuItem>
-          </>
+          <StudioThreadMenuItems
+            node={node}
+            projects={context.projects}
+            onRename={() => then(() => context.onRename(chat.chatId))}
+            onDelete={() => then(() => context.onDelete(chat.chatId, title))}
+          />
         )}
       </RowMenu>
-    </li>
+    </div>
   );
-}
+});

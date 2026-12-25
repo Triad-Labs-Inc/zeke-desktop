@@ -8,6 +8,8 @@ import type {
 } from "@zeke/shared";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { describe, expect, it, vi } from "vitest";
+import { applyScopePatches, withPatchedPageChats } from "../src/renderer/lib/studioPatches.ts";
+import { initialStudioStoreState } from "../src/renderer/lib/studioStoreTypes.ts";
 import { createStudioStore, draftKeyOf } from "../src/renderer/lib/studioStore.ts";
 import {
   type StudioAnswer,
@@ -1189,6 +1191,94 @@ const scopeEvent = (baseRevision: number, patches: StudioChangedEvent["patches"]
   baseRevision,
   nextRevision: baseRevision + 1,
   patches,
+});
+
+const chatInside = (id: string, minute: number, parentChatId: string | null) =>
+  makeChat(id, id, {
+    parentChatId,
+    rootChatId: parentChatId,
+    updatedAt: `2026-01-01T00:0${minute}:00.000Z`,
+  });
+
+describe("Studio store: one event about many threads", () => {
+  it("takes the deleted thread out, puts the rest in order, and updates their open pages", () => {
+    const before = [
+      chatInside("main", 9, null),
+      chatInside("b", 5, "main"),
+      chatInside("a", 5, "main"),
+    ];
+    const kept = makeSummary(chatInside("kept", 3, null));
+    const current = {
+      ...initialStudioStoreState(),
+      chats: [...before.map((entry) => makeSummary(entry)), kept],
+    };
+    const patches = [
+      { kind: "chat_deleted" as const, chatId: "main" },
+      ...[chatInside("a", 5, null), chatInside("b", 5, null), chatInside("c", 7, null)].map(
+        (moved) => ({
+          kind: "chat_upserted" as const,
+          summary: makeSummary(moved),
+        }),
+      ),
+    ];
+    const { next, deletedChatIds } = applyScopePatches(current, patches);
+    expect(next.chats.map((summary) => summary.chat.chatId)).toEqual(["c", "a", "b", "kept"]);
+    expect(next.chats.at(-1)).toBe(kept);
+    expect(deletedChatIds).toEqual(["main"]);
+    expect(applyScopePatches(current, []).next.chats).toBe(current.chats);
+
+    const pages = {
+      a: makeChatPage(chatInside("a", 5, "main"), 1),
+      kept: makeChatPage(kept.chat, 1),
+    };
+    const patched = withPatchedPageChats(pages, patches);
+    expect(patched["a"]?.chat.parentChatId).toBeNull();
+    expect(patched["kept"]).toBe(pages.kept);
+    expect(withPatchedPageChats({ kept: pages.kept }, patches)).toEqual({ kept: pages.kept });
+  });
+
+  it("updates the pages it holds from the whole list too, when the event was missed", async () => {
+    const inside = chatInside("inside", 5, "main");
+    const snapshots = [
+      { scopeRevision: 2, chats: [chatInside("main", 9, null), inside] },
+      { scopeRevision: 8, chats: [chatInside("inside", 5, null)] },
+    ];
+    const page = makeChatPage(inside, 3, {
+      messages: [makeMessage("m-1", "inside", "user", "Hi")],
+    });
+    const fake = fakeStudioApi({
+      studioHandlers: {
+        getStudioSnapshot: () => {
+          const { scopeRevision, chats } = snapshots.shift()!;
+          return Promise.resolve({
+            ...emptyStudioSnapshot(scopeA),
+            scopeRevision,
+            chats: chats.map((chat) => makeSummary(chat)),
+          });
+        },
+        getStudioChatPage: () => Promise.resolve({ ok: true, data: page }),
+      },
+    });
+    const store = createStudioStore(() => fake.api);
+    store.getState().actions.setScope(scopeA);
+    store.getState().actions.setVisible(true);
+    await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(2));
+    await store.getState().actions.selectChat("inside");
+    expect(store.getState().chatPages["inside"]?.chat.parentChatId).toBe("main");
+
+    store.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: 7,
+      nextRevision: 8,
+      patches: [{ kind: "chat_deleted", chatId: "main" }],
+    });
+    await vi.waitFor(() => expect(store.getState().scopeRevision).toBe(8));
+    const updated = store.getState().chatPages["inside"];
+    expect(updated?.chat.parentChatId).toBeNull();
+    expect(updated?.messages).toBe(page.messages);
+  });
 });
 
 describe("Studio store: projects, Settled count, and settings", () => {

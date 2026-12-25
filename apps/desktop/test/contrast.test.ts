@@ -160,6 +160,14 @@ describe.each([
     },
   );
 
+  it.each(["background", "card", "sidebar", "accent", "sidebar-accent"])(
+    "keeps the words of a question to the person, and of a failed thread, at 4.5:1 on --%s",
+    (surface) => {
+      expect(ratio("needs-answer", surface)).toBeGreaterThanOrEqual(4.5);
+      expect(ratio("pill-danger-foreground", surface)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
   it.each(["background", "card", "sidebar", "message-hover", "accent", "sidebar-accent"])(
     "keeps small clay words at 4.5:1 on --%s",
     (surface) => {

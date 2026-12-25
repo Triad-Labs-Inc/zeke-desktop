@@ -183,18 +183,19 @@ export const upsertRunFile = (
   return next ?? filesByRun;
 };
 
-const upsertChatSummary = (
+/** Chats in the order the store lists them: the one that changed last first. */
+const sortChatSummaries = (
   chats: ReadonlyArray<StudioChatSummary>,
-  summary: StudioChatSummary,
-): ReadonlyArray<StudioChatSummary> => {
-  const without = chats.filter((entry) => entry.chat.chatId !== summary.chat.chatId);
-  const next = [summary, ...without];
-  next.sort((a, b) => {
-    const cmp = b.chat.updatedAt.localeCompare(a.chat.updatedAt);
-    return cmp !== 0 ? cmp : a.chat.chatId.localeCompare(b.chat.chatId);
-  });
-  return next;
-};
+): ReadonlyArray<StudioChatSummary> =>
+  chats.toSorted(({ chat: a }, { chat: b }) =>
+    a.updatedAt === b.updatedAt
+      ? a.chatId < b.chatId
+        ? -1
+        : 1
+      : a.updatedAt > b.updatedAt
+        ? -1
+        : 1,
+  );
 
 const upsertActiveRun = (
   activeRuns: ReadonlyArray<StudioRun>,
@@ -243,7 +244,6 @@ export const applyScopePatches = (
   readonly deletedChatIds: ReadonlyArray<string>;
   readonly capabilitiesChanged: boolean;
 } => {
-  let chats = current.chats;
   let activeRuns = current.activeRuns;
   let pendingApprovals = current.pendingApprovals;
   let capabilities = current.capabilities;
@@ -261,14 +261,18 @@ export const applyScopePatches = (
   let runWaits = current.runWaits;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
+  // One event may change thousands of chats, so they are looked up by ID and sorted once.
+  let chatsById: Map<string, StudioChatSummary> | null = null;
+  const editedChats = (): Map<string, StudioChatSummary> =>
+    (chatsById ??= new Map(current.chats.map((summary) => [summary.chat.chatId, summary])));
 
   for (const patch of patches) {
     switch (patch.kind) {
       case "chat_upserted":
-        chats = upsertChatSummary(chats, patch.summary);
+        editedChats().set(patch.summary.chat.chatId, patch.summary);
         break;
       case "chat_deleted":
-        chats = chats.filter((entry) => entry.chat.chatId !== patch.chatId);
+        editedChats().delete(patch.chatId);
         activeRuns = activeRuns.filter((run) => run.chatId !== patch.chatId);
         pendingApprovals = pendingApprovals.filter((a) => a.chatId !== patch.chatId);
         if (
@@ -385,7 +389,7 @@ export const applyScopePatches = (
 
   return {
     next: {
-      chats,
+      chats: chatsById === null ? current.chats : sortChatSummaries([...editedChats().values()]),
       activeRuns,
       pendingApprovals,
       capabilities,
@@ -427,6 +431,34 @@ const upsertThreadQuestion = (
     ? questions.map((each) => (each.question.id === id ? changed : each))
     : [...questions, changed];
 };
+
+/**
+ * The open pages with these chats put in, such as a thread that became
+ * top-level when the one above it was deleted; `pages` when it has none of them.
+ */
+export const withPageChats = (
+  pages: Readonly<Record<string, StudioChatPage>>,
+  summaries: ReadonlyArray<StudioChatSummary>,
+): Readonly<Record<string, StudioChatPage>> => {
+  let next: Record<string, StudioChatPage> | null = null;
+  for (const { chat } of summaries) {
+    const page = (next ?? pages)[chat.chatId];
+    if (page === undefined) continue;
+    next ??= { ...pages };
+    next[chat.chatId] = { ...page, chat };
+  }
+  return next ?? pages;
+};
+
+/** The same with the chats that `patches` change. */
+export const withPatchedPageChats = (
+  pages: Readonly<Record<string, StudioChatPage>>,
+  patches: ReadonlyArray<StudioPatch>,
+): Readonly<Record<string, StudioChatPage>> =>
+  withPageChats(
+    pages,
+    patches.flatMap((patch) => (patch.kind === "chat_upserted" ? [patch.summary] : [])),
+  );
 
 const upsertMessage = (
   messages: ReadonlyArray<StudioMessage>,

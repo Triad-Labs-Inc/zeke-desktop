@@ -93,6 +93,13 @@ json-render and our own components. What is easy to undo by accident:
   in a low window** (`short:`, the smallest window at 200% zoom), or it pushes Send out of reach.
 - **Studio's sidebar never hides that a thread needs the person:** a new state that does must keep its
   thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`).
+- **Studio's sidebar shows one level of threads inside threads, but trees have any depth.** Rows,
+  counts and "N done" come from `studioThreadTree.ts`, which never recurses and keeps a place for a
+  thread whose parent is settled, gone or in a circle with it: a thread must never vanish from the
+  list. Its counts repeat the store's rule (`countThreadsInside`), so that a finished run costs no
+  extra read; `StudioThreadSignals.test.ts` fails when only one of the two changes. An unchanged
+  thread keeps its node and rows are memoized on it, so what a row is given must stay the same
+  object (`StudioThreadRowContext`), or every row redraws with each change.
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state

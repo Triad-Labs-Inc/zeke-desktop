@@ -296,11 +296,25 @@ export type StudioDocumentIpcAnswer<T> =
       readonly latestVersion?: StudioDocumentVersionMeta;
     };
 
+/** What a thread's mailbox says about it. Counts only: the messages stay in Main. */
+export interface StudioThreadMail {
+  /** Questions it asked the person that still wait for an answer. */
+  readonly questionsForPerson: number;
+  /** A message is saved for it that no run has taken yet. */
+  readonly hasPending: boolean;
+  /** It asked another thread something and has no answer yet. */
+  readonly awaitsThread: boolean;
+}
+
 export interface StudioChatSummary {
   readonly chat: StudioChat;
   readonly activeRunStatus: StudioRun["status"] | null;
   readonly pendingApprovalCount: number;
   readonly hasInterruptedRun: boolean;
+  /** Its last run's status; missing or `null` before its first. */
+  readonly lastRunStatus?: StudioRun["status"] | null;
+  /** Missing when nothing in its mailbox waits. */
+  readonly mail?: StudioThreadMail;
 }
 
 /** What the person did with a question. */

@@ -33,6 +33,7 @@ import {
   type StudioRunWaits,
   type StudioSnapshot,
   type StudioStream,
+  type StudioThreadMail,
 } from "../../studioIpc.ts";
 import type { CommittedRunEventDetail } from "./runnerEventCommitter.ts";
 import {
@@ -212,6 +213,7 @@ export const summarizeChatFromRows = (
   chat: StudioChat,
   runs: ReadonlyArray<StudioRun>,
   pendingApprovals: ReadonlyArray<StudioApproval>,
+  mail?: StudioThreadMail,
 ): StudioChatSummary => {
   const activeRun = runs.find((run) => !isTerminalRunStatus(run.status));
   const latestRun = runs.at(-1);
@@ -220,6 +222,8 @@ export const summarizeChatFromRows = (
     activeRunStatus: activeRun?.status ?? null,
     pendingApprovalCount: pendingApprovals.length,
     hasInterruptedRun: latestRun?.status === "interrupted",
+    lastRunStatus: latestRun?.status ?? null,
+    ...(mail === undefined ? {} : { mail }),
   };
 };
 
@@ -233,12 +237,95 @@ export const buildSingleChatSummary = (
     if (chat === undefined || chat.deletedAt !== null || chat.status !== "active") {
       return null;
     }
-    const [runs, pendingApprovals] = yield* Effect.all([
+    const [runs, pendingApprovals, mail] = yield* Effect.all([
       store.listRuns(scope, chatId),
       store.listApprovals(scope, { chatId, pendingOnly: true }),
+      store.getThreadMail(scope, chatId),
     ]);
-    return summarizeChatFromRows(chat, runs, pendingApprovals);
+    return summarizeChatFromRows(chat, runs, pendingApprovals, mail);
   });
+
+type StudioScopeRows = Pick<StudioSnapshot, "chats" | "activeRuns" | "pendingApprovals"> & {
+  readonly archivedChatCount: number;
+};
+
+/** Every active chat's summary, in a few reads however many there are. */
+const buildAllChatSummaries = (
+  store: StudioStoreService,
+  scope: StudioScope,
+): Effect.Effect<StudioScopeRows, StudioStoreError> =>
+  Effect.gen(function* () {
+    const [allChats, activeRuns, pendingApprovals, latestStatusByChat, mailByChat] =
+      yield* Effect.all([
+        store.listChats(scope),
+        store.listActiveRuns(scope),
+        store.listApprovals(scope, { pendingOnly: true }),
+        store.listLatestRunStatusByChat(scope),
+        store.listThreadMail(scope),
+      ]);
+    const activeChats = allChats.filter((chat) => chat.status === "active");
+    const activeRunByChat = new Map<string, StudioRun>();
+    for (const run of activeRuns) {
+      if (!activeRunByChat.has(run.chatId)) {
+        activeRunByChat.set(run.chatId, run);
+      }
+    }
+    const pendingByChat = new Map<string, number>();
+    for (const approval of pendingApprovals) {
+      pendingByChat.set(approval.chatId, (pendingByChat.get(approval.chatId) ?? 0) + 1);
+    }
+    const chats = activeChats.map((chat): StudioChatSummary => {
+      const lastRunStatus = latestStatusByChat.get(chat.chatId) ?? null;
+      const mail = mailByChat.get(chat.chatId);
+      return {
+        chat,
+        activeRunStatus: activeRunByChat.get(chat.chatId)?.status ?? null,
+        pendingApprovalCount: pendingByChat.get(chat.chatId) ?? 0,
+        hasInterruptedRun: lastRunStatus === "interrupted",
+        lastRunStatus,
+        ...(mail === undefined ? {} : { mail }),
+      };
+    });
+    return {
+      chats,
+      activeRuns,
+      pendingApprovals,
+      archivedChatCount: allChats.length - activeChats.length,
+    };
+  });
+
+/** From this many on, reading every chat at once is cheaper than each by itself. */
+const manyChats = 8;
+
+/**
+ * The scope patches that bring several threads' rows up to date, for a change
+ * in one thread that reaches others. One that is settled or gone gets none.
+ */
+export const buildChatSummaryPatches = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  chatIds: Iterable<string>,
+): Effect.Effect<ReadonlyArray<StudioPatch>> => {
+  const wanted = new Set(chatIds);
+  const summaries: Effect.Effect<
+    ReadonlyArray<StudioChatSummary | null>,
+    StudioStoreError
+  > = wanted.size < manyChats
+    ? Effect.forEach(wanted, (chatId) =>
+        buildSingleChatSummary(store, scope, chatId).pipe(Effect.orElseSucceed(() => null)),
+      )
+    : buildAllChatSummaries(store, scope).pipe(
+        Effect.map(({ chats }) => chats.filter(({ chat }) => wanted.has(chat.chatId))),
+      );
+  return summaries.pipe(
+    Effect.map((rows) =>
+      rows.flatMap((summary): ReadonlyArray<StudioPatch> =>
+        summary === null ? [] : [{ kind: "chat_upserted", summary }],
+      ),
+    ),
+    Effect.orElseSucceed((): ReadonlyArray<StudioPatch> => []),
+  );
+};
 
 export const buildStudioScopeData = (
   store: StudioStoreService,
@@ -257,55 +344,14 @@ export const buildStudioScopeData = (
   StudioStoreError
 > =>
   Effect.gen(function* () {
-    const [
-      allChats,
-      activeRuns,
-      pendingApprovals,
-      latestStatusByChat,
-      libraryFiles,
-      projects,
-      codebases,
-      settings,
-    ] = yield* Effect.all([
-      store.listChats(scope),
-      store.listActiveRuns(scope),
-      store.listApprovals(scope, { pendingOnly: true }),
-      store.listLatestRunStatusByChat(scope),
+    const [rows, libraryFiles, projects, codebases, settings] = yield* Effect.all([
+      buildAllChatSummaries(store, scope),
       store.listLibraryFiles(scope),
       store.listProjects(scope),
       store.listCodebases(scope),
       store.getSettings(scope),
     ]);
-    const activeChats = allChats.filter((chat) => chat.status === "active");
-    const archivedChatCount = allChats.length - activeChats.length;
-    const activeRunByChat = new Map<string, StudioRun>();
-    for (const run of activeRuns) {
-      if (!activeRunByChat.has(run.chatId)) {
-        activeRunByChat.set(run.chatId, run);
-      }
-    }
-    const pendingByChat = new Map<string, number>();
-    for (const approval of pendingApprovals) {
-      pendingByChat.set(approval.chatId, (pendingByChat.get(approval.chatId) ?? 0) + 1);
-    }
-
-    const chats: ReadonlyArray<StudioChatSummary> = activeChats.map((chat) => ({
-      chat,
-      activeRunStatus: activeRunByChat.get(chat.chatId)?.status ?? null,
-      pendingApprovalCount: pendingByChat.get(chat.chatId) ?? 0,
-      hasInterruptedRun: latestStatusByChat.get(chat.chatId) === "interrupted",
-    }));
-
-    return {
-      chats,
-      activeRuns,
-      pendingApprovals,
-      libraryFiles,
-      projects,
-      codebases,
-      archivedChatCount,
-      settings,
-    };
+    return { ...rows, libraryFiles, projects, codebases, settings };
   });
 
 /** Most runs a page asks for the files of: the store reads at most this many at once. */
@@ -469,16 +515,24 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   const isActiveAndOpen = (scope: StudioScope): boolean =>
     sameStudioScope(deps.getCurrentScope(), scope) && deps.isScopeOpen(scopeKeyOf(scope));
 
-  const emitScopePatches = (
+  /** Sends `patches`, with the row of every thread whose mail changed since the last time. */
+  const emitScope = (
     scope: StudioScope,
     patches: ReadonlyArray<StudioPatch>,
-  ): Effect.Effect<void> => {
-    if (patches.length === 0) {
-      return Effect.void;
-    }
-    return emitMutex.withPermits(1)(
+  ): Effect.Effect<void> =>
+    emitMutex.withPermits(1)(
       Effect.gen(function* () {
         if (!isActiveAndOpen(scope)) {
+          return;
+        }
+        const changedMail = yield* deps.store
+          .takeChangedThreadMail(scope)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+        const all = [
+          ...patches,
+          ...(yield* buildChatSummaryPatches(deps.store, scope, changedMail)),
+        ];
+        if (all.length === 0) {
           return;
         }
         const { baseRevision, nextRevision } = advanceRevision(scope, "scope");
@@ -488,11 +542,21 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           stream: "scope",
           baseRevision,
           nextRevision,
-          patches,
+          patches: all,
         });
       }),
     );
-  };
+
+  const emitScopePatches = (
+    scope: StudioScope,
+    patches: ReadonlyArray<StudioPatch>,
+  ): Effect.Effect<void> => (patches.length === 0 ? Effect.void : emitScope(scope, patches));
+
+  /**
+   * Brings the rows of threads whose mail changed up to date. Any other scope
+   * patch does it too, so only a change that none follows needs this.
+   */
+  const emitChangedThreadMail = (scope: StudioScope): Effect.Effect<void> => emitScope(scope, []);
 
   const emitChatPatchesOrInvalidate = (
     scope: StudioScope,
@@ -728,6 +792,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
     resetScope,
     clearHiddenDirty,
     emitScopePatches,
+    emitChangedThreadMail,
     emitChatPatchesOrInvalidate,
     emitScopeInvalidated,
     emitSummaryAndScopePatches,

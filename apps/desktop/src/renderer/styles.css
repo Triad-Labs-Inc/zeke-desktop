@@ -206,6 +206,12 @@
    */
   --working: #1f6a3f;
   /*
+   * A thread that asked the person something, in words and as a dot
+   * (studio-sidebar-parts.tsx): amber, so it is told from clay's "Needs
+   * approval" and from --working. 4.5:1 or more on a selected row.
+   */
+  --needs-answer: #8a5a00;
+  /*
    * Links in a message's text (message-text.tsx), and the message box's
    * focus ring at 65% (message-composer.tsx). #1d5fbf on white is about
    * 6.1:1, and still above 5:1 on the hover and thread bands.
@@ -395,6 +401,7 @@
   --pill-danger: #f0705c29;
   --pill-danger-foreground: #f6a598;
   --working: #88c39c;
+  --needs-answer: #e5b567;
   /* #83b5f0 on #191816 is about 8.3:1. */
   --link: #83b5f0;
   /*
@@ -475,6 +482,7 @@
   --shadow-slide-selection: 0 0 0 1px var(--slide-selection-ring);
   --color-connected: var(--connected);
   --color-working: var(--working);
+  --color-needs-answer: var(--needs-answer);
   --color-pill-connected: var(--pill-connected);
   --color-pill-connected-foreground: var(--pill-connected-foreground);
   --color-pill-external: var(--pill-external);

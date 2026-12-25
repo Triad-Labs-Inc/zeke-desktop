@@ -5,6 +5,7 @@ import type {
   StudioScope,
   StudioSettings,
 } from "@zeke/shared";
+import { studioThreadInsideStaysMessage } from "@zeke/shared/studioState";
 import { Effect } from "effect";
 import type {
   StudioAnswer,
@@ -254,6 +255,14 @@ export const makeStudioOrganizeOps = (deps: {
               ok: false as const,
               error: "invalid_state" as const,
               message: "Wait for this thread's task to finish, then move it.",
+            };
+          }
+          const existing = yield* runStoreAnswer(scope, store.getChat(scope, request.chatId));
+          if (existing.ok && (existing.data?.parentChatId ?? null) !== null) {
+            return {
+              ok: false as const,
+              error: "invalid_state" as const,
+              message: studioThreadInsideStaysMessage,
             };
           }
           const answer = yield* runStoreAnswer(

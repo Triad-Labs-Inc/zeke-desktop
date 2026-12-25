@@ -28,7 +28,6 @@ import type {
   StudioCreateChatPrRequest,
   StudioCreatePrResult,
   StudioMergeChatPrRequest,
-  StudioPatch,
   StudioTurnSnapshotSummary,
   StudioUndoChatTurnRequest,
   StudioUndoChatTurnResult,
@@ -97,13 +96,13 @@ import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
-  buildSingleChatSummary,
   formatStudioStoreError,
   isRecoveryStoreError,
   makeStudioProjection,
   runStoreAnswer as runStoreAnswerWithHandler,
   scopeKeyOf,
   studioDisabledAnswer,
+  buildChatSummaryPatches,
 } from "./studioProjection.ts";
 import {
   archivedCountPatches,
@@ -1339,19 +1338,22 @@ const makeStudio = Effect.gen(function* () {
                 projection.clearHiddenDirty(scope, chatId);
                 if (sameStudioScope(currentScope, scope)) {
                   // The threads that were inside it are top-level now, or inside another one.
-                  const movedPatches: Array<StudioPatch> = [];
-                  for (const moved of deleted.data.movedChats) {
-                    const summary = yield* buildSingleChatSummary(store, scope, moved.chatId).pipe(
-                      Effect.orElseSucceed(() => null),
-                    );
-                    if (summary === null) continue;
-                    const patch: StudioPatch = { kind: "chat_upserted", summary };
-                    movedPatches.push(patch);
-                    yield* projection.emitChatPatchesOrInvalidate(scope, moved.chatId, [patch]);
+                  const moved = yield* buildChatSummaryPatches(
+                    store,
+                    scope,
+                    deleted.data.movedChats.map((chat) => chat.chatId),
+                  );
+                  // Only the open page can be on its way with the old place; others take it from the rows.
+                  const open = moved.filter(
+                    (patch) =>
+                      patch.kind === "chat_upserted" && patch.summary.chat.chatId === visibleChatId,
+                  );
+                  if (visibleChatId !== null) {
+                    yield* projection.emitChatPatchesOrInvalidate(scope, visibleChatId, open);
                   }
                   yield* projection.emitScopePatches(scope, [
                     { kind: "chat_deleted", chatId, detachLibraryFiles: true },
-                    ...movedPatches,
+                    ...moved,
                     // A settled thread deleted from the drawer lowers the Settled count.
                     ...(yield* archivedCountPatches(store, scope)),
                   ]);
