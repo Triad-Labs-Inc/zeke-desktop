@@ -49,6 +49,7 @@ import {
   resolveOpenCodeTurnVariant,
 } from "./opencodeProtocol.ts";
 import {
+  allowedByOpenCode,
   materializeOpenCodeWithoutOwnSetup,
   type OpenCodeWithoutOwnSetup,
   startedByOpenCode,
@@ -1586,6 +1587,16 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
                   started === null
                     ? "OpenCode didn't say which settings it uses, so Zeke can't keep it to what this thread may do."
                     : `OpenCode's settings from your company start things by themselves (${started.join(", ")}), which this thread may not do.`,
+              });
+              return;
+            }
+            const allowed =
+              input.readOnly === true ? [] : allowedByOpenCode(loaded.data, configContent);
+            if (allowed.length > 0) {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: unheldCodeOf(input),
+                errorMessage: `OpenCode's settings from your company let its agents do things without asking (${allowed.join(", ")}), which this thread may not do.`,
               });
               return;
             }

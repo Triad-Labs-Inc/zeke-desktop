@@ -228,6 +228,10 @@ export const materializeOpenCodeWithoutOwnSetup = async (options: {
  * What OpenCode would still start by itself, from the config it says it uses: a company's, which
  * comes with a sign-in or this computer and which nothing turns off. It starts them with the
  * first prompt, not before.
+ *
+ * `plugin` isn't looked at: a company's is listed there, but `OPENCODE_PURE` keeps OpenCode from
+ * loading any. Nor are its `command`s, which only run when asked for, and its `instructions`,
+ * which are text. OpenCode reads no `tools` files from a company's folder.
  */
 export const startedByOpenCode = (config: unknown): ReadonlyArray<string> | null => {
   if (!isRecord(config)) return null;
@@ -235,8 +239,41 @@ export const startedByOpenCode = (config: unknown): ReadonlyArray<string> | null
     ([name, server]) =>
       name !== studioDocumentMcpServerName && !(isRecord(server) && server.enabled === false),
   );
+  // The person's own with code were left out, so these are a company's (`small_model` uses one unasked).
+  const providers = Object.entries(isRecord(config.provider) ? config.provider : {}).filter(
+    ([, provider]) => runsOwnCode(provider),
+  );
   return [
-    ...servers.map(([name]) => name),
+    ...[...servers, ...providers].map(([name]) => name),
     ...["lsp", "formatter"].filter((name) => Boolean(config[name])),
   ];
+};
+
+/** The `permission` of a config or an agent in it; one word stands for every tool. */
+const rulesOf = (settings: unknown): Readonly<Record<string, unknown>> => {
+  const permission = isRecord(settings) ? settings.permission : undefined;
+  if (typeof permission === "string") return { "*": permission };
+  return isRecord(permission) ? permission : {};
+};
+
+/**
+ * What a company's settings let OpenCode's sub-agents do unasked, beyond the config Zeke sent.
+ * The session's own rules hold the main agent to asking, but OpenCode hands on only the ones that
+ * deny, so a sub-agent has just the config's. A run that may only read denies sub-agents.
+ */
+export const allowedByOpenCode = (config: unknown, sentConfig: string): ReadonlyArray<string> => {
+  if (!isRecord(config)) return [];
+  const sent: unknown = JSON.parse(sentConfig);
+  const sentRules = isRecord(sent) && isRecord(sent.permission) ? sent.permission : {};
+  const agents = isRecord(config.agent) ? Object.values(config.agent) : [];
+  const allowed = [config, ...agents].flatMap((settings) =>
+    Object.entries(rulesOf(settings))
+      .filter(
+        ([tool, rule]) =>
+          sentRules[tool] !== "allow" &&
+          (isRecord(rule) ? Object.values(rule) : [rule]).includes("allow"),
+      )
+      .map(([tool]) => (tool === "*" ? "everything" : tool)),
+  );
+  return [...new Set(allowed)];
 };

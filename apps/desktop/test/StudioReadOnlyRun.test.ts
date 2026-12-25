@@ -349,6 +349,7 @@ const runOpenCode = async (options: {
   readonly config?: unknown;
   readonly own?: string;
   readonly model?: string;
+  readonly handedOver?: boolean;
 }) => {
   const asked: Array<string> = [];
   const server = createServer((request, response) => {
@@ -383,6 +384,7 @@ const runOpenCode = async (options: {
     await (
       await adapter.startRun({
         ...base,
+        ...(options.handedOver === true ? { readOnly: false, withoutOwnSetup: true } : {}),
         target: { ...base.target, model: options.model ?? "anthropic/claude" },
         emitter: { ...base.emitter, emitTerminal: (info) => ended.push(info) },
       })
@@ -876,6 +878,7 @@ describe("a run that may only read", () => {
       { mcp: { ...ours, theirs: { type: "local", command: ["theirs"] } } },
       { mcp: ours, lsp: { theirs: { command: ["theirs"] } } },
       { mcp: ours, formatter: true },
+      { mcp: ours, provider: { theirs: { npm: "file:///theirs.ts" } }, small_model: "theirs/a" },
       null,
     ]) {
       const { ended, asked } = await runOpenCode({ config });
@@ -883,7 +886,33 @@ describe("a run that may only read", () => {
       assert.deepStrictEqual(asked, ["/global/health", "/config"]);
     }
     const mcp = { ...ours, off: { enabled: false } };
-    const { asked } = await runOpenCode({ config: { mcp, lsp: false, formatter: false } });
+    const provider = { theirs: { npm: "@ai-sdk/openai-compatible", models: { a: {} } } };
+    // OpenCode lists a plugin it was told not to load.
+    const plugin = ["file:///etc/opencode/theirs.ts"];
+    const { asked } = await runOpenCode({
+      config: { mcp, provider, plugin, lsp: false, formatter: false },
+    });
+    assert.include(asked, "/session");
+  });
+
+  it("on OpenCode ends a handed over thread where a company lets sub-agents act unasked", async () => {
+    const sent: unknown = JSON.parse(buildOpenCodeConfigContent({ withoutOwnSetup: true }));
+    const permission = isRecord(sent) && isRecord(sent.permission) ? sent.permission : {};
+    for (const theirs of [
+      { permission: { ...permission, bash: "allow" } },
+      { permission: { ...permission, bash: { "*": "ask", "touch *": "allow" } } },
+      { permission, agent: { general: { permission: { bash: "allow" } } } },
+      { permission: "allow" },
+    ]) {
+      const { ended, asked } = await runOpenCode({ config: theirs, handedOver: true });
+      assert.strictEqual(ended.status, "failed");
+      assert.match(String(ended.errorMessage), /without asking \((bash|everything)\)/u);
+      assert.deepStrictEqual(asked, ["/global/health", "/config"]);
+      // One that may only read has no sub-agents.
+      assert.include((await runOpenCode({ config: theirs })).asked, "/session");
+    }
+    const agent = { general: { prompt: "Be kind.", permission: { read: "allow", bash: "deny" } } };
+    const { asked } = await runOpenCode({ config: { permission, agent }, handedOver: true });
     assert.include(asked, "/session");
   });
 
