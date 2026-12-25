@@ -464,12 +464,12 @@ describe.skipIf(gitBinary === null)("What isn't an edit of one named file", () =
   });
 });
 
-describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
-  const write = async (mode: StudioPermissionMode, workDir: string, file: string) => {
-    const { asked, input } = makeRun("pi", mode, workDir, {}, "approved");
-    return [await edits.pi.edit(input, [file]), asked.length];
-  };
+const writeWithPi = async (mode: StudioPermissionMode, workDir: string, file: string) => {
+  const { asked, input } = makeRun("pi", mode, workDir, {}, "approved");
+  return [await edits.pi.edit(input, [file]), asked.length];
+};
 
+describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
   it("asks for Git's folder however it is written", async () => {
     const repo = makeGitRepo();
     for (const file of [
@@ -478,36 +478,36 @@ describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
       "@.git/config",
       path.join(repo, ".git", "config"),
     ]) {
-      assert.deepStrictEqual(await write("allow_edits", repo, file), [true, 1], file);
-      assert.deepStrictEqual(await write("full_access", repo, file), [true, 0], file);
+      assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [true, 1], file);
+      assert.deepStrictEqual(await writeWithPi("full_access", repo, file), [true, 0], file);
     }
   });
 
   it("refuses the home folder and an address that names no file, and lets ordinary ones through", async () => {
     const repo = makeGitRepo();
     for (const file of ["~/.gitconfig", "~", "@~/notes.md", "file://%2F", "file:///a%2Fb"]) {
-      assert.deepStrictEqual(await write("allow_edits", repo, file), [false, 0], file);
+      assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [false, 0], file);
     }
     for (const file of ["notes.md", "@src/a.ts", `file://${repo}/my%20notes.md`, "~notes.md"]) {
-      assert.deepStrictEqual(await write("allow_edits", repo, file), [true, 0], file);
+      assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [true, 0], file);
     }
   });
 });
 
-describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
-  const writableRootsOf = (
-    mode: StudioPermissionMode,
-    workDir: string,
-    extraWritableRoots: ReadonlyArray<string>,
-    readOnlyRoots: ReadonlyArray<string> = [],
-  ) => {
-    const { sandboxPolicy } = mapCodexPermissionPolicy(mode, workDir, [], {
-      extraWritableRoots,
-      readOnlyRoots,
-    });
-    return sandboxPolicy.writableRoots;
-  };
+const writableRootsOf = (
+  mode: StudioPermissionMode,
+  workDir: string,
+  extraWritableRoots: ReadonlyArray<string>,
+  readOnlyRoots: ReadonlyArray<string> = [],
+) => {
+  const { sandboxPolicy } = mapCodexPermissionPolicy(mode, workDir, [], {
+    extraWritableRoots,
+    readOnlyRoots,
+  });
+  return sandboxPolicy.writableRoots;
+};
 
+describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
   it("may not write a worktree's shared Git folder", () => {
     const repo = makeGitRepo();
     const work = realpathSync.native(makeTempDir("zeke-git-write-"));
