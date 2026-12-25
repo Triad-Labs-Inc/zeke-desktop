@@ -1,4 +1,5 @@
 import type { StudioChat, StudioScope, StudioThreadMessage, ZekeToolResponse } from "@zeke/shared";
+import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import {
   checkGeneratedUi,
   generatedUiLimits,
@@ -164,7 +165,16 @@ const readReply = (question: StudioThreadMessage, reply: StudioQuestionReply): R
     : { ok: false, message: `That answer doesn't fit the question. ${check.errors.join(" ")}` };
 };
 
-/** A question the agent wrote, checked, or why it can't be asked. */
+/** `value` with each link to a thread as its words, since a question's texts are drawn as text. */
+const withoutLinks = (value: unknown): unknown => {
+  if (typeof value === "string") return withPlainStudioMentions(value);
+  if (Array.isArray(value)) return value.map(withoutLinks);
+  return typeof value === "object" && value !== null
+    ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key, withoutLinks(each)]))
+    : value;
+};
+
+/** A question the agent wrote, checked as the person sees it, or why it can't be asked. */
 const readWritten = ({
   layout,
   ...simple
@@ -183,10 +193,18 @@ const readWritten = ({
       `The question was not asked. Fix this and call again:\n- ${named.problems.join("\n- ")}`,
     );
   }
-  const check = checkGeneratedUi(named.layout ?? simple);
+  const written = named.layout ?? simple;
+  const shown = withoutLinks(written);
+  const check = checkGeneratedUi(shown);
   if (!check.ok) {
-    const help =
-      layout === undefined ? "" : " zeke_question_guide lists the components and limits.";
+    const help = [
+      ...(layout === undefined ? [] : [" zeke_question_guide lists the components and limits."]),
+      ...(JSON.stringify(shown) === JSON.stringify(written)
+        ? []
+        : [
+            " A link to a thread is shown as its words here: tell two threads of one title apart in words, such as by their projects.",
+          ]),
+    ].join("");
     return refuse(
       "invalid_payload",
       `The question was not asked. Fix this and call again:\n- ${check.errors.join("\n- ")}${help}`,

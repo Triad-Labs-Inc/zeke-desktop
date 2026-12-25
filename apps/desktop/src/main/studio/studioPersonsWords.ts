@@ -128,15 +128,15 @@ const wordsOfName = (
   return { start, end };
 };
 
-/** What naming threads adds to a quote's words, however many there are and however long their titles. */
-const wordsForNames = 2;
+/** How many typed words, not merely between two names, it takes for names to count at all. */
+const wordsBesideNames = 2;
 
 /**
  * How many of the person's own words the quote at `quote` has. A thread they named
  * with `@` is theirs to quote by its title, but the title is not their wording, an
- * agent may have written it. So names count for two words at most, and only beside
- * a word of theirs that is not merely between two names, such as the "and" of
- * "@A and @B".
+ * agent may have written it. So all names together count for one word, and only
+ * beside at least two words of theirs before the first name or after the last:
+ * "ask @A today" is enough, while "see @A", "@A and @B" and "@A, @B, please" are not.
  */
 const countOwnWords = (words: string, names: ReadonlyArray<Range>, quote: Range): number => {
   const quoted = names.filter((name) => name.end > quote.start && name.start < quote.end);
@@ -150,7 +150,7 @@ const countOwnWords = (words: string, names: ReadonlyArray<Range>, quote: Range)
   const beside = (typed[0] ?? 0) + (typed.at(-1) ?? 0);
   const isNamed = quoted.some((name) => name.start >= quote.start && name.end <= quote.end);
   const count = typed.reduce((sum, each) => sum + each, 0);
-  return count + (isNamed && beside > 0 ? wordsForNames : 0);
+  return count + (isNamed && beside >= wordsBesideNames ? 1 : 0);
 };
 
 /** The part of the person's own text that a quote is, and how much it proves. */

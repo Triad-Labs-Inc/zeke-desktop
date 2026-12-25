@@ -1,7 +1,8 @@
 import { MessageSquareIcon } from "lucide-react";
+import { useStore } from "zustand";
 import { compactRelativeTime } from "../../lib/relativeTime.ts";
-import { type StudioMentionChoice, studioMentionChoiceOf } from "../../lib/studioMentionChoices.ts";
-import { useStudioStore } from "../../lib/studioStore.ts";
+import type { StudioMentionChoice } from "../../lib/studioMentionChoices.ts";
+import { studioMentionIn, type StudioMentions } from "../../lib/useStudioMentions.ts";
 import {
   TriggerMenuContent,
   TriggerMenuItem,
@@ -21,10 +22,15 @@ const detailOf = ({ target, project, isSettled, changedAt }: StudioMentionChoice
         .filter((part) => part !== undefined)
         .join(" · ");
 
-function StudioMentionItem({ mentionKey }: { readonly mentionKey: string }) {
-  const choice = useStudioStore((s) => studioMentionChoiceOf(s, mentionKey));
-  return choice === undefined ? null : (
-    <TriggerMenuItem value={choice.key} label={choice.name}>
+function StudioMentionItem({
+  value,
+  choice,
+}: {
+  readonly value: string;
+  readonly choice: StudioMentionChoice;
+}) {
+  return (
+    <TriggerMenuItem value={value} label={choice.name}>
       {choice.target.kind === "project" ? (
         <StudioProjectBadge name={choice.title} tintIndex={choice.project?.tintIndex ?? 0} />
       ) : (
@@ -45,7 +51,14 @@ function StudioMentionItem({ mentionKey }: { readonly mentionKey: string }) {
 }
 
 /** The threads and projects `@` offers, above Studio's message box. Goes inside its `TriggerMenu`. */
-export function StudioMentionList({ anchor }: { readonly anchor: HTMLElement | null }) {
+export function StudioMentionList({
+  held,
+  anchor,
+}: {
+  readonly held: StudioMentions["held"];
+  readonly anchor: HTMLElement | null;
+}) {
+  const choices = useStore(held);
   return (
     <TriggerMenuContent
       side="top"
@@ -57,11 +70,13 @@ export function StudioMentionList({ anchor }: { readonly anchor: HTMLElement | n
       <TriggerMenuStatus />
       <TriggerMenuList>
         {({ items }) =>
-          items.map((item) =>
-            typeof item === "object" && "value" in item && typeof item.value === "string" ? (
-              <StudioMentionItem key={item.value} mentionKey={item.value} />
-            ) : null,
-          )
+          items.map((item) => {
+            const value = typeof item === "object" && "value" in item ? item.value : undefined;
+            const choice = studioMentionIn(choices, value);
+            return typeof value !== "string" || choice === undefined ? null : (
+              <StudioMentionItem key={value} value={value} choice={choice} />
+            );
+          })
         }
       </TriggerMenuList>
     </TriggerMenuContent>

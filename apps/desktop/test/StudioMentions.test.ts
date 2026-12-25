@@ -13,6 +13,7 @@ import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { findPersonsWords } from "../src/main/studio/studioPersonsWords.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { cleanupTempDirs, makeBaseTarget, waitForEffect } from "./studioRunnerTestHelpers.ts";
@@ -111,6 +112,8 @@ const thread = (id: string): StudioLinkTarget => ({ kind: "thread", id });
 /** The part of a prompt that is Main's about what was named. */
 const noteOf = (prompt: string): string =>
   /<named_in_message>([\s\S]*)<\/named_in_message>/.exec(prompt)?.[1] ?? "";
+
+const link = (id: string) => `(zeke-desktop://studio/threads/${id})`;
 
 const outcomeOf = (answer: ZekeToolResponse) =>
   answer.ok ? "ok" : `${answer.error}: ${answer.message}`;
@@ -271,19 +274,61 @@ describe("a thread or project the person names with @", () => {
         ]) {
           assert.strictEqual(yield* tryIt(quote), "ok", quote);
         }
-        // Two of them and an "and", or the end of a word that starts with one, are no request.
+        // Names with too little of their own words beside them are no request.
         const [a, b] = ["Delete the old site", "Ship the new one"];
         const [siteA, siteB] = [yield* makeThread(a), yield* makeThread(b)];
         const both = `Compare ${naming(thread(siteA), a)} and ${naming(thread(siteB), b)}`;
         yield* say(plan, `${both}. ${naming(thread(siteB), b)}'s plan`);
-        for (const quote of [`${a} and ${b}`, `${b}'s`, b]) {
+        const [nameA, nameB] = [naming(thread(siteA), a), naming(thread(siteB), b)];
+        yield* say(plan, `${nameA}, ${nameB}, please. See ${nameA}. Now ask ${nameB}`);
+        for (const quote of [
+          `${a} and ${b}`,
+          `Compare ${a} and ${b}`,
+          `${b}'s`,
+          b,
+          `${a}, ${b}, please`,
+          `See ${a}`,
+        ]) {
           assert.include(yield* tryIt(quote), "does not match", quote);
         }
-        const [first] = yield* (yield* StudioStore).listSentThreadMessages(scopeA, plan);
-        assert.strictEqual(
-          readStudioAskedFor(first!)?.askedFor,
-          `ask @${title} about the old page`,
+        assert.strictEqual(yield* tryIt(`Now ask @${b}`), "ok");
+        // Theirs is shown, where it counts: not the agent's spelling, nor a link.
+        yield* say(
+          plan,
+          `> ask ${nameA} at once\n${a}? No.\n${nameA} can wait until Monday! So, please "tidy" ${nameB}'s /footer page.`,
         );
+        for (const quote of [
+          `${a} can wait until monday`,
+          `PLEASE TIDY ${nameB}s\n\n/footer page`,
+        ]) {
+          assert.strictEqual(yield* tryIt(quote), "ok", quote);
+        }
+        assert.include(yield* tryIt(`ask ${nameA} at once`), "does not match");
+        const store = yield* StudioStore;
+        const shown = (yield* store.listSentThreadMessages(scopeA, plan)).map((message) =>
+          readStudioAskedFor(message)!,
+        );
+        assert.deepStrictEqual(
+          shown.map(({ askedFor }) => askedFor),
+          [
+            `ask @${title} about the old page`,
+            `Then ask @${title}`,
+            "about the old page",
+            `Now ask @${b}`,
+            `@${a} can wait until Monday!`,
+            `please "tidy" @${b}'s /footer page.`,
+          ],
+        );
+        // What is shown is found in their text again, said at the same time.
+        for (const { askedFor, saidAt } of shown) {
+          assert.deepStrictEqual(
+            yield* findPersonsWords(store, scopeA, plan, { quote: askedFor }),
+            {
+              askedFor,
+              saidAt: saidAt!,
+            },
+          );
+        }
       }),
     );
   });
@@ -305,6 +350,62 @@ describe("naming a thread in an answer", () => {
         // Given back as it is, it names the thread to the tools too.
         const read = yield* agent.call(0, "zeke_read_thread", { thread: ready });
         assert.isTrue(read.ok);
+      }),
+    );
+  });
+
+  it.live("tells two of one title apart, and so do a question's options", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const spring = yield* store.createProject(scopeA, { name: "Spring launch" });
+        const shop = yield* store.createProject(scopeA, { name: "Shop" });
+        const plan = yield* makeThread("Launch plan");
+        const one = yield* makeThread("Pricing ideas", scopeA, spring.projectId);
+        const two = yield* makeThread("Pricing ideas", scopeA, shop.projectId);
+        yield* say(plan, "Go");
+        yield* waitForPrompts(agent, 1);
+        const listed = JSON.stringify(yield* agent.call(0, "zeke_list_threads", {}));
+        assert.include(listed, `[Pricing ideas (Spring launch)]${link(one)}`);
+        assert.include(listed, `[Pricing ideas (Shop)]${link(two)}`);
+        assert.include(listed, `[Launch plan]${link(plan)}`);
+
+        const ask = (options: ReadonlyArray<string>) =>
+          agent.call(0, "zeke_ask_user", {
+            question: `Which of ${options.join(" or ")}?`,
+            options,
+          });
+        const same = yield* ask([`[Pricing ideas]${link(one)}`, `[Pricing ideas]${link(two)}`]);
+        assert.include(outcomeOf(same), "invalid_payload: The question was not asked.");
+        assert.include(outcomeOf(same), "tell two threads of one title apart in words");
+        const plain = yield* ask(["Same", "Same"]);
+        assert.notInclude(outcomeOf(plain), "A link to a thread");
+        const told = yield* ask([
+          `[Pricing ideas (Spring launch)]${link(one)}`,
+          `[Pricing ideas (Shop)]${link(two)}`,
+        ]);
+        assert.isTrue(told.ok, outcomeOf(told));
+        const [asked] = yield* store.listThreadQuestions(scopeA, plan);
+        const saved = JSON.stringify(asked?.question);
+        assert.include(saved, "Pricing ideas (Shop)");
+        assert.notInclude(saved, "zeke-desktop://");
+      }),
+    );
+  });
+
+  it.live("is only its words in the title of a thread an agent starts", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const plan = yield* makeThread("Launch plan");
+        yield* say(plan, "Go");
+        yield* waitForPrompts(agent, 1);
+        const title = `Check [Launch plan](${studioLinkOf(thread(plan))})`;
+        const started = yield* agent.call(0, "zeke_start_thread", { title, brief: "Go" });
+        assert.include(JSON.stringify(started), '"title":"Check Launch plan"');
       }),
     );
   });

@@ -5,6 +5,7 @@ import {
   type ZekeToolResponse,
   zekeTools,
 } from "@zeke/shared";
+import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import { clampStudioTitle, firstSingleLine, isRecord } from "./adapters/adapterUtils.ts";
 import { studioDocumentMcpServerName } from "./adapters/documentOpsTools.ts";
 import type { AdapterToolCall } from "./HarnessAdapter.ts";
@@ -21,7 +22,9 @@ import type { AdapterToolCall } from "./HarnessAdapter.ts";
 
 const textAt = (value: unknown, ...keys: ReadonlyArray<string>): string | undefined => {
   const found = keys.reduce<unknown>((at, key) => (isRecord(at) ? at[key] : undefined), value);
-  return typeof found === "string" && found.trim() !== "" ? firstSingleLine(found, 100) : undefined;
+  return typeof found === "string" && found.trim() !== ""
+    ? firstSingleLine(withPlainStudioMentions(found), 100)
+    : undefined;
 };
 
 /** What a step says for `args`, and once Zeke answered, for `data` too. */

@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import {
   offeredStudioMentions,
-  orderedStudioMentions,
   studioMentionChoicesOf,
 } from "../src/renderer/lib/studioMentionChoices.ts";
 import { resetStudioStartedThreadsForTests } from "../src/renderer/lib/studioStartedThreads.ts";
@@ -156,6 +155,9 @@ const open = async (
     readonly page?: StudioChatPage;
     readonly chats?: ReadonlyArray<StudioChatSummary>;
     readonly settled?: ReadonlyArray<StudioChat>;
+    /** How many Main says are settled, when it doesn't give them all. */
+    readonly settledCount?: number;
+    readonly settledReady?: Promise<void>;
   } = {},
 ) => {
   const pages = new Map([[plan.chatId, options.page ?? pageOf(plan)]]);
@@ -166,7 +168,7 @@ const open = async (
       scopeRevision: 1,
       chats: options.chats ?? [plan, inside, pricing, otherPricing].map((chat) => summaryOf(chat)),
       projects: [spring, website],
-      archivedChatCount: settledChats.length,
+      archivedChatCount: options.settledCount ?? settledChats.length,
       capabilities: [],
     },
     studioHandlers: {
@@ -179,7 +181,10 @@ const open = async (
             : { ok: true, data },
         );
       },
-      listArchivedStudioChats: () => Promise.resolve({ ok: true, data: settledChats }),
+      listArchivedStudioChats: async () => {
+        await options.settledReady;
+        return { ok: true, data: settledChats };
+      },
       findStudioChat: (chatId) =>
         Promise.resolve({
           ok: true,
@@ -233,6 +238,8 @@ const press = async (...keys: Array<string>) => {
 };
 const options = async () =>
   (await screen.findAllByRole("option")).map((option) => option.textContent);
+const offeredTitles = () =>
+  screen.queryAllByRole("option").map((option) => option.querySelector("bdi")?.textContent);
 const chips = () => [...document.querySelectorAll("[data-chip]")].map((chip) => chip.textContent);
 const draft = () => studioStore.getState().draftsByChat[plan.chatId] ?? "";
 
@@ -295,6 +302,71 @@ describe("@ in Studio's message box", () => {
       expect(screen.queryByRole("listbox")).toBeNull();
     },
   );
+
+  it("never changes an open list by itself, and has the settled ones from the next key", async () => {
+    const ready = Promise.withResolvers<void>();
+    const zeke = await open({
+      settledReady: ready.promise,
+      chats: [plan, pricing].map((chat) => summaryOf(chat)),
+    });
+    await type("@pr");
+    await waitFor(() => expect(offeredTitles()).toEqual(["Pricing ideas", "Spring launch"]));
+    expect(callsOf(zeke, "listArchivedStudioChats")).toHaveLength(1);
+    await press("ArrowDown");
+    await act(async () => {
+      ready.resolve();
+      await ready.promise;
+    });
+    await waitFor(() => expect(studioStore.getState().settledChats).toHaveLength(1));
+    expect(offeredTitles()).toEqual(["Pricing ideas", "Spring launch"]);
+    expect(screen.getByRole("option", { selected: true }).textContent).toContain("Spring launch");
+    // They are there as soon as something is typed, after everything active.
+    await type("i");
+    await waitFor(() =>
+      expect(offeredTitles()).toEqual(["Pricing ideas", "Spring launch", "Old pricing"]),
+    );
+    // As many rows as could be before, with others in them.
+    await type("c");
+    await waitFor(() => expect(offeredTitles()).toEqual(["Pricing ideas", "Old pricing"]));
+    expect(callsOf(zeke, "listArchivedStudioChats")).toHaveLength(1);
+  });
+
+  it("reads the settled ones once, also when there are more than Main gives", async () => {
+    const many = Array.from({ length: 500 }, (_, index) =>
+      chatOf(1_000 + index, `Old pricing ${index}`, { status: "archived" }),
+    );
+    const zeke = await open({ settled: many, settledCount: 501 });
+    await type("@old");
+    await waitFor(async () => expect(await options()).toHaveLength(3));
+    await type(" pricing 49");
+    await waitFor(async () => expect((await options())[0]).toContain("Old pricing 49"));
+    // Nor when the box is left and entered again.
+    await press("Escape");
+    act(() => {
+      box().blur();
+      box().focus();
+    });
+    expect(callsOf(zeke, "listArchivedStudioChats")).toHaveLength(1);
+    // One more is settled while the box has the focus and no list is open.
+    act(() => studioStore.setState({ archivedChatCount: 502 }));
+    await waitFor(() => expect(callsOf(zeke, "listArchivedStudioChats")).toHaveLength(2));
+  });
+
+  it("leaves Enter to the message when the caret is back at a mention", async () => {
+    const zeke = await open();
+    await type("Read @Pricing ideas");
+    await options();
+    await press("Enter");
+    expect(draft()).toBe(`Read ${mention(otherPricing)} `);
+    // As Backspace leaves it, by a typed letter, which the menu trusts here.
+    box().setSelectionRange(box().value.length - 2, box().value.length);
+    await type("s");
+    expect(box().value).toBe("Read @Pricing ideas");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    await press("Enter");
+    await waitFor(() => expect(callsOf(zeke, "startStudioRun")).toHaveLength(1));
+    expect(JSON.stringify(callsOf(zeke, "startStudioRun"))).toContain(otherPricing.chatId);
+  });
 
   it("is a chip that goes whole, and Escape closes the list without stopping the task", async () => {
     const zeke = await open({
@@ -359,9 +431,8 @@ describe("what @ offers", () => {
       chatOf(13, "Big paint job"),
     ]);
     const titles = (query: string) =>
-      offeredStudioMentions(orderedStudioMentions(choices, null), query).map(({ title }) => title);
-    expect(titles("pai")).toEqual(["Big paint job"]);
-    expect(titles("aign")).toEqual(["Campaign"]);
+      offeredStudioMentions(choices, query, null).map(({ title }) => title);
+    expect(titles("pai")).toEqual(["Big paint job", "Campaign"]);
     expect(titles("ubersicht fur")).toEqual(["Übersicht für März"]);
     expect(titles("تصميم")).toEqual(["إعادة تصميم الموقع"]);
     expect(titles("nothing like it")).toEqual([]);
@@ -373,9 +444,7 @@ describe("what @ offers", () => {
     );
     const started = performance.now();
     for (const query of ["", "t", "th", "number 49", "zzz"]) {
-      expect(
-        offeredStudioMentions(orderedStudioMentions(choices, plan), query).length,
-      ).toBeLessThanOrEqual(7);
+      expect(offeredStudioMentions(choices, query, plan).length).toBeLessThanOrEqual(7);
     }
     expect(performance.now() - started).toBeLessThan(250);
   });

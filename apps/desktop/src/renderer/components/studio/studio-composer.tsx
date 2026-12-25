@@ -371,9 +371,6 @@ export const StudioComposer = memo(function StudioComposer() {
             controller={mentions.menu}
             triggers={mentions.triggers}
             onSelect={mentions.onSelect}
-            onOpenChange={(open) => {
-              if (open) mentions.readSettled();
-            }}
           >
             <div className="relative -mx-1">
               {chips.length === 0 ? null : (
@@ -427,7 +424,7 @@ export const StudioComposer = memo(function StudioComposer() {
                 }
               />
             </div>
-            <StudioMentionList anchor={box} />
+            <StudioMentionList held={mentions.held} anchor={box} />
           </TriggerMenu>
 
           <div className="flex items-center gap-1.5 @max-2xs:flex-wrap">

@@ -11,7 +11,7 @@ import {
   type zekeStartThreadTool,
 } from "@zeke/shared";
 import { readStudioReference, studioLinkOf } from "@zeke/shared/studioLinks";
-import { studioMarkdownLink } from "@zeke/shared/studioMentions";
+import { studioMarkdownLink, withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import { Effect } from "effect";
 import { whyCantOnlyRead, whyItMightNotAsk } from "../../studio/readOnlyAgents.ts";
 import {
@@ -453,7 +453,9 @@ export const makeStartThread = (deps: StartThreadDeps) => {
         return yield* answerAgain(scope, made);
       }
       // An agent wrote it, and both the person and other agents read it.
-      const title = cleanAgentText(args.title).replace(/\s+/gu, " ").trim();
+      const title = cleanAgentText(withPlainStudioMentions(args.title))
+        .replace(/\s+/gu, " ")
+        .trim();
       const brief = args.brief.trim();
       if (title === "" || brief === "") {
         return refuse("invalid_payload", "A thread needs a title and a brief.").refused;

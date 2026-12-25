@@ -28,9 +28,10 @@ export interface StudioMentionChoice {
   readonly searched: string;
 }
 
-/** Together no more than the list shows without scrolling. */
-const maxThreads = 7;
-const maxProjects = 2;
+/** The first two are what the list shows without scrolling. */
+const most = { threads: 7, projects: 2, settled: 3 } as const;
+/** How many the list offers at most. */
+export const maxStudioMentionsOffered = most.threads + most.projects + most.settled;
 
 export const studioMentionKey = ({ kind, id }: StudioLinkTarget): string => `${kind}_${id}`;
 
@@ -136,51 +137,40 @@ const matchOf = (searched: string, query: string): 0 | 1 | null => {
 };
 
 /**
- * `choices` in the order they are offered in, whatever is typed, which is how the
- * menu keeps them: the open thread's tree, the other threads, settled ones, then
- * projects, each by what changed last. Settled threads can be read later than the
- * rest, so they must not take a place somebody is about to press Enter on.
- */
-export const orderedStudioMentions = (
-  choices: ReadonlyArray<StudioMentionChoice>,
-  open: Pick<StudioChat, "chatId" | "rootChatId"> | null,
-): ReadonlyArray<StudioMentionChoice> => {
-  const rootId = open === null ? null : studioChatRootId(open);
-  const places: [
-    Array<StudioMentionChoice>,
-    Array<StudioMentionChoice>,
-    Array<StudioMentionChoice>,
-    Array<StudioMentionChoice>,
-  ] = [[], [], [], []];
-  for (const choice of choices) {
-    if (choice.target.id === open?.chatId) continue;
-    const isInTree = rootId !== null && choice.rootId === rootId;
-    places[choice.target.kind === "project" ? 3 : choice.isSettled ? 2 : isInTree ? 0 : 1].push(
-      choice,
-    );
-  }
-  return places.flat();
-};
-
-/**
- * The few of `ordered` to offer for what was typed after `@`: titles with a word
- * that starts so, or else those that hold it. Settled threads only for some of
- * their title.
+ * The few to offer for what was typed after `@`: threads, then projects, then
+ * settled threads, each with titles where a word starts so before those that only
+ * hold it. Of threads alike in that, the open one's tree goes first; then what
+ * changed last. Settled ones are offered only for some of their title.
  */
 export const offeredStudioMentions = (
-  ordered: ReadonlyArray<StudioMentionChoice>,
+  choices: ReadonlyArray<StudioMentionChoice>,
   typed: string,
+  open: Pick<StudioChat, "chatId" | "rootChatId"> | null,
 ): ReadonlyArray<StudioMentionChoice> => {
   const query = searchable(typed);
-  const fewOf = (kind: StudioLinkTarget["kind"], most: number) => {
-    const found: [Array<StudioMentionChoice>, Array<StudioMentionChoice>] = [[], []];
-    for (const choice of ordered) {
-      if (choice.target.kind !== kind || (choice.isSettled && query === "")) continue;
-      const match = matchOf(choice.searched, query);
-      if (match !== null) found[match].push(choice);
-      if (found[0].length === most) break;
-    }
-    return (found[0].length > 0 ? found[0] : found[1]).slice(0, most);
-  };
-  return [...fewOf("thread", maxThreads), ...fewOf("project", maxProjects)];
+  const rootId = open === null ? null : studioChatRootId(open);
+  type Places = [Array<StudioMentionChoice>, Array<StudioMentionChoice>];
+  const inTree: Places = [[], []];
+  const others: Places = [[], []];
+  const projects: Places = [[], []];
+  const settled: Places = [[], []];
+  for (const choice of choices) {
+    const match = matchOf(choice.searched, query);
+    if (match === null || choice.target.id === open?.chatId) continue;
+    if (choice.isSettled && query === "") continue;
+    const places =
+      choice.target.kind === "project"
+        ? projects
+        : choice.isSettled
+          ? settled
+          : choice.rootId === rootId
+            ? inTree
+            : others;
+    places[match].push(choice);
+  }
+  return [
+    ...[inTree[0], others[0], inTree[1], others[1]].flat().slice(0, most.threads),
+    ...projects.flat().slice(0, most.projects),
+    ...settled.flat().slice(0, most.settled),
+  ];
 };

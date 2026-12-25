@@ -124,8 +124,9 @@ json-render and our own components. What is easy to undo by accident:
 
 - **A box the person decides something in goes away, and the next one slides under the pointer:**
   give each `usePressInPlace` (`lib/pressInPlace.ts`), or a double-click decides for two.
-- **A link to a thread is drawn only for one in this account and workspace**, which the window lists or
-  main finds by its ID ([studioReferences.ts](../../apps/desktop/src/renderer/lib/studioReferences.ts)): it shows today's
+- **A link to a thread is drawn only for one in this account and workspace**, which the window lists
+  or main finds by its ID
+  ([studioReferences.ts](../../apps/desktop/src/renderer/lib/studioReferences.ts)): it shows today's
   title in place of the agent's words, and anything else stays plain text, so no text can name or
   open something it makes up. What an agent read, looked through or answered in other threads shows
   outside the folded steps (`otherThreads` on a step), because the person may not expect it.
@@ -134,9 +135,10 @@ json-render and our own components. What is easy to undo by accident:
   `onChange` runs. jsdom doesn't show this; a browser loses every letter.
 
 - **A trigger menu gets its choices as data, never from a function:** UI SDK waits 150 ms before it
-  asks one, and until then shows, and takes Enter for, the choices of the text before. It keeps the
-  data's order and doesn't rank it
-  ([useStudioMentions.ts](../../apps/desktop/src/renderer/lib/useStudioMentions.ts)).
+  asks one, and until then shows, and takes Enter for, the choices of the text before. It never
+  reorders data either, so Studio's `@` gives it rows and works out at each key what they hold
+  ([useStudioMentions.ts](../../apps/desktop/src/renderer/lib/useStudioMentions.ts)). That has to be
+  state the list subscribes to: React Compiler otherwise draws the old rows while Enter takes the new.
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state
