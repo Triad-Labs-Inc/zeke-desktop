@@ -27,6 +27,7 @@ import {
   studioWorkingTextClass,
 } from "./studio-card.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
+import { isStudioRunCutOff, StudioTryLimitNow } from "./studio-limit-wait.tsx";
 
 /**
  * A turn's steps, shown as bursts between its prose (`studioActivityBursts.ts`).
@@ -268,6 +269,7 @@ export function StudioActiveBurstCard({
             />
           </>
         ) : null}
+        <StudioTryLimitNow run={run} />
       </div>
       {open ? (
         <StudioStepList id={listId} run={run} items={items} />
@@ -313,7 +315,9 @@ export function StudioBurstReceipt({
         : ending === "cancelled" || ending === "cancelling"
           ? "Stopped"
           : ending === "interrupted"
-            ? "Interrupted"
+            ? isStudioRunCutOff(run)
+              ? "Paused at the usage limit"
+              : "Interrupted"
             : durationMs !== null
               ? `Worked for ${formatStudioDuration(durationMs)}`
               : "Worked";

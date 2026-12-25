@@ -1,4 +1,5 @@
 import type {
+  RunProviderLimit,
   RunnerModelInfo,
   RunnerModelOptionDescriptor,
   StudioActivityItem,
@@ -32,6 +33,7 @@ import {
   normalizePlanStepStatus,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
+import { openCodeLimitOf, openCodeRetryLimitOf } from "./agentLimits.ts";
 import { parseCliVersion } from "./cliDiscovery.ts";
 import { isStudioToolOf, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
@@ -622,6 +624,7 @@ export interface OpenCodeStreamState {
   readonly textLengthsByPartId: Map<string, number>;
   readonly trackedTools: Map<string, TrackedOpenCodeTool>;
   turnErrorMessage: string | null;
+  turnLimit: RunProviderLimit | null;
 }
 
 export const createOpenCodeStreamState = (sessionId: string): OpenCodeStreamState => ({
@@ -630,6 +633,7 @@ export const createOpenCodeStreamState = (sessionId: string): OpenCodeStreamStat
   textLengthsByPartId: new Map(),
   trackedTools: new Map(),
   turnErrorMessage: null,
+  turnLimit: null,
 });
 
 const openCodeToolKind = (toolName: string): StudioActivityItem["kind"] => {
@@ -747,6 +751,7 @@ export const handleOpenCodeSseEvent = (
         state.turnErrorMessage === null
       ) {
         state.turnErrorMessage = extractOpenCodeSessionErrorMessage(info.error);
+        state.turnLimit = openCodeLimitOf(info.error);
       }
     }
     return { turnEnded: false };
@@ -860,6 +865,7 @@ export const handleOpenCodeSseEvent = (
 
   if (event.type === "session.error" && props.sessionID === state.sessionId) {
     state.turnErrorMessage = extractOpenCodeSessionErrorMessage(props.error);
+    state.turnLimit = openCodeLimitOf(props.error);
     return { turnEnded: true };
   }
 
@@ -870,6 +876,13 @@ export const handleOpenCodeSseEvent = (
   if (event.type === "session.status" && props.sessionID === state.sessionId) {
     const statusObj = isRecord(props.status) ? props.status : null;
     if (statusObj?.type === "idle") {
+      return { turnEnded: true };
+    }
+    // It would retry for as long as the limit lasts. Ending the turn stops its server too.
+    const waitedFor = statusObj?.type === "retry" ? openCodeRetryLimitOf(statusObj) : null;
+    if (waitedFor !== null) {
+      state.turnErrorMessage = waitedFor.message || "The model's usage limit was reached.";
+      state.turnLimit = waitedFor.limit;
       return { turnEnded: true };
     }
   }

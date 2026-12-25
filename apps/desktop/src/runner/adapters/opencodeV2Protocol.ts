@@ -1,7 +1,12 @@
 import { OpenCode, type OpenCodeClient, type Permission } from "@opencode/client/effect";
 import { OpenCodeEvent } from "@opencode/protocol/groups/event";
 import { Mcp } from "@opencode/schema/mcp";
-import type { RunnerModelInfo, StudioActivityItem, StudioReasoningEffort } from "@zeke/shared";
+import type {
+  RunProviderLimit,
+  RunnerModelInfo,
+  StudioActivityItem,
+  StudioReasoningEffort,
+} from "@zeke/shared";
 import { studioReasoningEfforts } from "@zeke/shared/studioState";
 import { Cause, Duration, Effect, Exit, Predicate, Result, Schema } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -19,6 +24,7 @@ import {
   firstSingleLine,
   isRecord,
 } from "./adapterUtils.ts";
+import { openCode2LimitOf, openCode2RetryLimitOf } from "./agentLimits.ts";
 import { studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   finalizeModels,
@@ -895,6 +901,7 @@ export interface OpenCode2StreamState {
   readonly trackedTools: Map<string, TrackedOpenCode2Tool>;
   turnErrorMessage: string | null;
   interrupted: boolean;
+  turnLimit: RunProviderLimit | null;
 }
 
 export const createOpenCode2StreamState = (sessionId: string): OpenCode2StreamState => ({
@@ -903,7 +910,13 @@ export const createOpenCode2StreamState = (sessionId: string): OpenCode2StreamSt
   trackedTools: new Map(),
   turnErrorMessage: null,
   interrupted: false,
+  turnLimit: null,
 });
+
+const readOpenCode2ErrorMessage = (error: unknown): string =>
+  isRecord(error) && typeof error.message === "string" && error.message.trim().length > 0
+    ? error.message.trim()
+    : "OpenCode 2.x reported an execution error.";
 
 const v2TextPartKey = (data: Record<string, unknown>): string => {
   const messageId =
@@ -1024,7 +1037,11 @@ export const handleOpenCode2SseEvent = (
   emitter: AdapterRunInput["emitter"],
   event: OpenCode2SseEvent,
   state: OpenCode2StreamState,
-): { readonly turnEnded: boolean } => {
+): {
+  readonly turnEnded: boolean;
+  /** The turn is over for Studio, but the shared daemon still works on it. */
+  readonly needsAbort?: boolean;
+} => {
   const data = event.data;
   if (data.sessionID !== state.sessionId) {
     return { turnEnded: false };
@@ -1032,7 +1049,11 @@ export const handleOpenCode2SseEvent = (
 
   if (event.type === "session.retry.scheduled" || event.type === "session.execution.started") {
     state.turnErrorMessage = null;
-    return { turnEnded: false };
+    const waitedFor = event.type === "session.retry.scheduled" ? openCode2RetryLimitOf(data) : null;
+    if (waitedFor === null) return { turnEnded: false };
+    state.turnErrorMessage = readOpenCode2ErrorMessage(data.error);
+    state.turnLimit = waitedFor;
+    return { turnEnded: true, needsAbort: true };
   }
 
   if (event.type === "session.text.delta") {
@@ -1131,12 +1152,8 @@ export const handleOpenCode2SseEvent = (
   }
 
   if (event.type === "session.execution.failed") {
-    const errObj = isRecord(data.error) ? data.error : null;
-    const message =
-      errObj !== null && typeof errObj.message === "string" && errObj.message.trim().length > 0
-        ? errObj.message.trim()
-        : "OpenCode 2.x reported an execution error.";
-    state.turnErrorMessage = message;
+    state.turnErrorMessage = readOpenCode2ErrorMessage(data.error);
+    state.turnLimit = openCode2LimitOf(data.error);
     return { turnEnded: true };
   }
 

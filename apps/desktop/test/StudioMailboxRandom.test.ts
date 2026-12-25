@@ -276,7 +276,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
     /** Lets everything that goes on by itself come to rest. */
     const rest = Effect.gen(function* () {
       for (let calm = 0; calm < 2;) {
-        const before = `${world.given.length}:${scheduler.activeAndQueuedCount()}`;
+        const before = `${world.given.length}:${scheduler.countEndedByQuit(() => false)}`;
         yield* TestClock.adjust("20 seconds");
         yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
         const next = world.reports.shift();
@@ -287,7 +287,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
         const isCalm =
           next === undefined &&
           isStarting.length === 0 &&
-          before === `${world.given.length}:${scheduler.activeAndQueuedCount()}`;
+          before === `${world.given.length}:${scheduler.countEndedByQuit(() => false)}`;
         calm = isCalm ? calm + 1 : 0;
       }
     });
@@ -335,7 +335,7 @@ it.effect(
       const restart = (isOrderly: boolean) =>
         Effect.gen(function* () {
           if (isOrderly) {
-            const queued = app.scheduler.releaseAllQueued();
+            const queued = app.scheduler.releaseQueued(() => false);
             const working = Array.from(world.working, ([runId, chatId]) => ({
               scope: scopeA,
               runId,

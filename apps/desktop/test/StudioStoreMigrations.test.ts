@@ -377,8 +377,8 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
 
           const inspect = new DatabaseSync(dbPath, { readOnly: true });
           try {
-            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 14);
-            assert.strictEqual(studioSchemaVersion, 14);
+            assert.strictEqual(inspect.prepare("PRAGMA user_version").get()?.user_version, 15);
+            assert.strictEqual(studioSchemaVersion, 15);
             // v5: a native session remembers the folder it was bound in.
             assert.include(
               inspect

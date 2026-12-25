@@ -66,6 +66,7 @@ import {
   studioRunStartMs,
 } from "./studio-activity-and-plan.tsx";
 import { isSpentStudioWake, StudioStoppedMail, StudioThreadMail } from "./studio-thread-mail.tsx";
+import { isStudioRunCutOff } from "./studio-limit-wait.tsx";
 import { StudioReadThreadsLines } from "./studio-read-threads.tsx";
 import { StudioSentMail } from "./studio-sent-mail.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
@@ -537,6 +538,7 @@ function StudioMessageTimeline({
         run !== undefined &&
         run !== latestRun &&
         !asked.askingRunIds.has(run.runId) &&
+        runActivities.length === 0 &&
         isSpentStudioWake(run, mail, stoppedCount) &&
         !sentThreadMessages?.some(({ fromRunId }) => fromRunId === run.runId)
       ) {
@@ -577,6 +579,7 @@ function StudioMessageTimeline({
               brief={brief}
               isFirst={run === runs[0]}
               stoppedCount={stoppedCount}
+              isAfterLimit={isStudioRunCutOff(runsById.get(run.recoveryOfRunId ?? ""))}
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
             />

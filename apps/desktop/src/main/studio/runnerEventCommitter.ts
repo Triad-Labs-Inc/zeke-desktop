@@ -1,5 +1,6 @@
 import type {
   RunnerToMainMessage,
+  RunProviderLimit,
   StudioActivityItem,
   StudioApproval,
   StudioMessage,
@@ -8,8 +9,13 @@ import type {
   StudioScope,
   StudioThreadMessage,
 } from "@zeke/shared";
-import { isTerminalRunStatus, type StudioTerminalRunStatus } from "@zeke/shared/studioState";
+import {
+  isTerminalRunStatus,
+  studioProviderLimitErrorCode,
+  type StudioTerminalRunStatus,
+} from "@zeke/shared/studioState";
 import { Effect } from "effect";
+import { extractActivitiesForRun } from "./studioProjection.ts";
 import { safeErrorTag } from "./runnerSupervisorControls.ts";
 import {
   StudioInvalidTransitionError,
@@ -77,6 +83,8 @@ export type CommittedRunEventDetail =
       readonly reports: ReadonlyArray<StudioThreadMessage>;
       /** Saved to say in its place that the thread was stopped (`finishRun`). */
       readonly stoppedRun?: StudioRun;
+      /** The account's usage limit it ended on. */
+      readonly limit?: RunProviderLimit;
     };
 
 export type RunScopedRunnerPayload =
@@ -381,12 +389,39 @@ export interface ProviderSessionBindingPolicy {
   readonly expectedConfigDir?: string | null;
 }
 
+/**
+ * Whether a run that failed is only paused, and Studio goes on with it by
+ * itself: its account's limit cut it off, or it failed (`hasLimit` false) as
+ * the one that was to find out whether a limit is over.
+ */
+export type IsPausedByLimit = (
+  runId: string,
+  end: {
+    readonly hasLimit: boolean;
+    readonly errorCode: string | null;
+    readonly errorMessage: string | null;
+  },
+) => boolean;
+
+/** Whether the run's agent said or did anything, by what is saved of it. */
+const hasAnswered = (
+  store: StudioStoreService,
+  target: CommitTarget,
+): Effect.Effect<boolean, StudioStoreError> =>
+  Effect.gen(function* () {
+    const run = yield* store.getRun(target.scope, target.runId);
+    if (run === undefined || run.assistantMessageId !== null) return true;
+    const steps = extractActivitiesForRun(yield* store.listRunEvents(target.scope, target.runId));
+    return steps.some(({ kind }) => kind !== "note");
+  });
+
 /** Commits a single run-scoped runner event durably to `StudioStore`. */
 export const commitRunPayload = (
   store: StudioStoreService,
   target: CommitTarget,
   payload: RunScopedRunnerPayload,
   getSessionPolicy?: (provider: StudioProvider) => ProviderSessionBindingPolicy,
+  isPausedByLimit?: IsPausedByLimit,
 ): Effect.Effect<CommitResult> => {
   switch (payload["_tag"]) {
     case "RunStarted":
@@ -652,13 +687,31 @@ export const commitRunPayload = (
         }),
       ).pipe(Effect.map((outcome): CommitResult => ({ outcome })));
     case "RunTerminal":
-      return finalizeRunInStore(store, target.scope, {
-        runId: target.runId,
-        status: payload.status,
-        errorCode: payload.errorCode,
-        errorMessage: payload.errorMessage,
-        finishedAt: payload.finishedAt,
-        neverReachedAgent: payload.neverReachedAgent === true,
+      return Effect.gen(function* () {
+        const limit = payload.status === "failed" ? payload.limit : undefined;
+        const mayPause =
+          payload.status === "failed" &&
+          isPausedByLimit?.(target.runId, { ...payload, hasLimit: limit !== undefined }) === true;
+        const answered =
+          mayPause && limit === undefined
+            ? yield* readChecked("paused_run_answer", hasAnswered(store, target), true)
+            : null;
+        if (answered !== null && answered.outcome !== "committed") {
+          return { outcome: answered.outcome };
+        }
+        // Only paused, so its thread is not done.
+        const isPaused = mayPause && answered?.value !== true;
+        const result = yield* finalizeRunInStore(store, target.scope, {
+          runId: target.runId,
+          status: isPaused ? "interrupted" : payload.status,
+          errorCode: isPaused ? studioProviderLimitErrorCode : payload.errorCode,
+          errorMessage: payload.errorMessage,
+          finishedAt: payload.finishedAt,
+          neverReachedAgent: payload.neverReachedAgent === true,
+        });
+        return limit === undefined || result.detail?.kind !== "run_finished"
+          ? result
+          : { ...result, detail: { ...result.detail, limit } };
       });
     default:
       return payload satisfies never;

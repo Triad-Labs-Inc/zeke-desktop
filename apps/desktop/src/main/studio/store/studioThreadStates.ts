@@ -1,7 +1,8 @@
-import type { StudioRunStatus } from "@zeke/shared";
-import { studioUserStopErrorCode } from "@zeke/shared/studioState";
+import type { StudioRun, StudioRunStatus } from "@zeke/shared";
+import { studioProviderLimitErrorCode, studioUserStopErrorCode } from "@zeke/shared/studioState";
 import {
   addStudioThreadToCounts,
+  chatArchivedErrorCode,
   needsStudioApproval,
   type MutableStudioThreadCounts,
   noStudioThreadCounts,
@@ -10,7 +11,9 @@ import {
   studioThreadStateOf,
 } from "@zeke/shared/studioThreadProgress";
 import type { DatabaseSync } from "node:sqlite";
+import { pausedRunOf } from "../studioWakeRules.ts";
 import {
+  decodeRunRow,
   decodeRunStatus,
   isOpenApprovalSql,
   nonTerminalRunSql,
@@ -35,6 +38,43 @@ export const isTracelessRunSql = (alias: string): string => `(
     AND COALESCE(${alias}.error_code, '') = '${studioUserStopErrorCode}')
 )`;
 
+const isCutOffSql =
+  `status = 'interrupted' AND error_code = '${studioProviderLimitErrorCode}'` as const;
+
+/** Reads the work a usage limit paused in a thread and that is still to do (`pausedRunOf`). */
+export const makeReadPausedRun = (args: { readonly db: DatabaseSync; readonly dbPath: string }) => {
+  const listRunsStmt = args.db.prepare(
+    `SELECT r.* FROM runs r LEFT JOIN messages m ON m.message_id = r.user_message_id
+      WHERE r.chat_id = ?1
+        AND EXISTS (SELECT 1 FROM runs WHERE chat_id = ?1 AND ${isCutOffSql})
+      ORDER BY COALESCE(m.seq, 0) ASC, r.rowid ASC`,
+  );
+  return (chatId: string): StudioRun | null =>
+    pausedRunOf(listRunsStmt.all(chatId).map((row) => decodeRunRow(args.dbPath, row)));
+};
+
+/**
+ * Ends the wait of a thread that is settled. The thread above hears that it was put away, so
+ * once it is reopened that work waits for the person, as any other interrupted work does.
+ */
+export const makeEndPausedWork = (args: { readonly db: DatabaseSync; readonly dbPath: string }) => {
+  const readPausedRun = makeReadPausedRun(args);
+  const endStmt = args.db.prepare(
+    `UPDATE runs SET error_code = '${chatArchivedErrorCode}' WHERE run_id = ?`,
+  );
+  return (chatId: string): void => {
+    const paused = readPausedRun(chatId);
+    if (paused !== null) endStmt.run(paused.runId);
+  };
+};
+
+/**
+ * Whether a thread that ended so may still have paused work. That says how it is doing then,
+ * not its last run: a message that failed meanwhile changes nothing, for the work goes on.
+ */
+export const mayLeavePausedWork = (last: StudioRunStatus | null): boolean =>
+  last === "failed" || last === "cancelled" || last === "interrupted";
+
 export interface ReadThread {
   readonly chatId: string;
   readonly parentId: string | null;
@@ -47,6 +87,10 @@ export interface ReadThread {
   /** What is pending waits for the person, who stopped the thread. */
   readonly isHeldByStop: boolean;
   readonly hasOpenQuestion: boolean;
+  /** The run a usage limit cut off, while its work is still to do. */
+  readonly pausedRun: StudioRun | null;
+  /** It goes on by itself once its account's usage limit is over. */
+  readonly waitsForLimit: boolean;
   readonly inside: MutableStudioThreadCounts;
   /** Direct sub-threads not counted yet. */
   childrenLeft: number;
@@ -68,6 +112,7 @@ export const makeReadThreads = (args: {
   readonly dbPath: string;
 }): ReadThreads => {
   const { db, dbPath } = args;
+  const readPausedRun = makeReadPausedRun(args);
   // The last run is the one of the last message that has one, as in
   // `listLatestRunStatusByChat`, read from the end of the thread's messages.
   const listThreadStatesStmt = db.prepare(
@@ -104,7 +149,11 @@ export const makeReadThreads = (args: {
             EXISTS (
               SELECT 1 FROM thread_messages s
                WHERE s.from_chat_id = t.chat_id AND ${holdsUpSenderSql("s")}
-            ) AS has_paused
+            ) AS has_paused,
+            EXISTS (
+              SELECT 1 FROM held_runs h JOIN runs w ON w.run_id = h.run_id
+               WHERE w.chat_id = t.chat_id AND w.status = 'queued'
+            ) AS has_held_run
        FROM threads t LEFT JOIN runs r ON r.run_id = t.last_run_id`,
   );
   // Few runs are unfinished at once, so all of them are cheaper to read than each thread's.
@@ -125,8 +174,10 @@ export const makeReadThreads = (args: {
     for (const row of listThreadStatesStmt.all(JSON.stringify(chatIds))) {
       const chatId = readTextColumn(dbPath, row.chat_id, "corrupt_chat_id");
       const active = activeByChat.get(chatId) ?? noStatuses;
-      const lastRunStatus =
+      const endedWith =
         row.last_run_status === null ? null : decodeRunStatus(dbPath, row.last_run_status);
+      const pausedRun = mayLeavePausedWork(endedWith) ? readPausedRun(chatId) : null;
+      const lastRunStatus = pausedRun?.status ?? endedWith;
       const needsApproval = needsStudioApproval([...active], row.has_open_approval === 1);
       const hasPending = row.has_pending === 1;
       const isHeldByStop = hasPending && row.is_stopped === 1;
@@ -144,13 +195,16 @@ export const makeReadThreads = (args: {
           hasPausedMessage: row.has_paused === 1,
           lastRunStatus,
         }),
-        lastRunId: readNullableTextColumn(dbPath, row.last_run_id),
+        lastRunId: pausedRun?.runId ?? readNullableTextColumn(dbPath, row.last_run_id),
         lastRunStatus,
-        lastRunErrorCode: readNullableTextColumn(dbPath, row.last_run_error_code),
+        lastRunErrorCode:
+          pausedRun?.errorCode ?? readNullableTextColumn(dbPath, row.last_run_error_code),
         needsApproval,
         hasPending,
         isHeldByStop,
         hasOpenQuestion,
+        pausedRun,
+        waitsForLimit: row.has_held_run === 1 || (pausedRun !== null && row.is_stopped !== 1),
         inside: { ...noStudioThreadCounts },
         childrenLeft: 0,
       });

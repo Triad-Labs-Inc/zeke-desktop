@@ -19,6 +19,7 @@ import {
   type CommittedRunEventDetail,
   commitRunPayload,
   finalizeTracksAsInterrupted,
+  type IsPausedByLimit,
   type ProviderSessionBindingPolicy,
 } from "./runnerEventCommitter.ts";
 import { makeRunnerPowerLifecycle } from "./runnerPowerLifecycle.ts";
@@ -230,6 +231,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
     const setupCancels = new Map<StudioProvider, number>();
     const setupProbes = makeProbeChannel<ProviderSetupResult>(postToRunner);
 
+    let isPausedByLimit: IsPausedByLimit | undefined;
     let sessionPolicyProvider:
       ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined;
     let zekeToolHandler: ZekeToolCallHandler | undefined;
@@ -247,7 +249,7 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
       getCurrentEpoch: () => epoch,
       isStopped: isShuttingDownOrStopped,
       commit: (track, payload) =>
-        runPromise(commitRunPayload(store, track, payload, sessionPolicyProvider)),
+        runPromise(commitRunPayload(store, track, payload, sessionPolicyProvider, isPausedByLimit)),
       onCommitted: (track, payload, detail) => {
         if (payload["_tag"] === "RunTerminal") {
           completeRun(payload.runId);
@@ -1087,6 +1089,9 @@ const makeRunnerSupervisor = (options: RunnerSupervisorOptions) =>
           });
         }),
 
+      setIsPausedByLimit: (isPaused) => {
+        isPausedByLimit = isPaused;
+      },
       setSessionPolicyProvider: (provider) => {
         sessionPolicyProvider = provider;
       },

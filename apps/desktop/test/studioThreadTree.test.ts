@@ -225,6 +225,17 @@ describe("growStudioThreadForest", () => {
     expect(nodeOf(held, "one").wait).toBeNull();
     const pausedTalks = [paused("two", "elsewhere")];
     expect(nodeOf(studioThreadForestOf({ ...next, pausedTalks }), "two").isPaused).toBe(true);
+
+    // Each change to who waits brings new objects for all that do.
+    const limited = (until: string | null) =>
+      studioThreadForestOf({
+        ...next,
+        runWaits: { "run-one": { kind: "limit", provider: "codex", until } },
+      });
+    const before = limited(null);
+    expect(limited(null)).toBe(before);
+    expect(limited(minuteOf(9))).not.toBe(before);
+    expect(nodeOf(limited(minuteOf(9)), "one").wait).toMatchObject({ until: minuteOf(9) });
   });
 });
 

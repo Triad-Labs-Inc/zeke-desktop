@@ -8,8 +8,9 @@ import {
 } from "@zeke/shared";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { isStudioThreadStateOpen, isTracelessStudioRun } from "@zeke/shared/studioThreadProgress";
+import { readStudioReport } from "@zeke/shared/studioThreadProgress";
 import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
-import { Effect, Exit, Fiber, Scope } from "effect";
+import { Clock, Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { randomUUID } from "node:crypto";
 import { afterEach } from "vitest";
@@ -27,12 +28,18 @@ import {
 } from "../src/main/studio/store/StudioStore.ts";
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { makeStudioDispatcher } from "../src/main/studio/studioDispatch.ts";
+import { makeStudioLimitHolds } from "../src/main/studio/studioLimitHolds.ts";
 import { makeStudioMailbox } from "../src/main/studio/studioMailbox.ts";
+import {
+  defaultProviderLimitTiming,
+  StudioProviderLimits,
+} from "../src/main/studio/studioProviderLimits.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
 import { makeMoveThread } from "../src/main/studio/studioMoveThread.ts";
 import { makeStudioSendMessage } from "../src/main/studio/studioSendMessage.ts";
 import { makeStopThreads } from "../src/main/studio/studioStopThreads.ts";
+import { goOnRequestPrefix, hadAgent, pausedRunOf } from "../src/main/studio/studioWakeRules.ts";
 import { growStudioThreadForest } from "../src/renderer/lib/studioThreadTree.ts";
 import { listAsAgent } from "./studioListAsAgent.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
@@ -52,7 +59,9 @@ afterEach(cleanupTempDirs);
  * being stopped counts as that, and one whose agent never had it leaves its thread stopped.
  * There are two trees, whose threads write to each other. No prompt contradicts
  * itself or what happened (`checkPrompt`). In the end everybody does what is asked
- * of them, and then nothing may wait any more, nor have waited for a report in vain.
+ * of them, and then nothing may wait any more, nor have waited for a report in vain. A thread
+ * whose account is out of usage goes on by itself, is told of as open until then, wherever it was
+ * moved, and stays stopped when it was stopped.
  */
 
 /** Several, for one alone may never come to a rare order. */
@@ -60,7 +69,26 @@ const seeds = [
   20_261_226, 1, 77, 4_242, 1_029_547_745, 735_790_730, 1_228_840_886, 1_849_819_359, 1_555_513_740,
   51, 52,
 ];
-const sequences = 20;
+/**
+ * These also have AI accounts run out of usage (`limitSteps`), which would give the others an
+ * order of their own again. `ZEKE_THREAD_SEEDS=1-300` runs others than these, both ways.
+ */
+const limitSeeds = [2, 3, 5, 8, 13, 3_042];
+const sequencesToRun = ((): ReadonlyArray<{
+  readonly seed: number;
+  readonly hasLimits: boolean;
+}> => {
+  const [from, to] = (process.env.ZEKE_THREAD_SEEDS ?? "").split("-").map(Number);
+  return from !== undefined && to !== undefined && from > 0
+    ? Array.from({ length: to - from + 1 }, (_, index) => from + index).flatMap((seed) => [
+        { seed, hasLimits: false },
+        { seed, hasLimits: true },
+      ])
+    : [
+        ...seeds.map((seed) => ({ seed, hasLimits: false })),
+        ...limitSeeds.map((seed) => ({ seed, hasLimits: true })),
+      ];
+})();
 const stepsEach = 14;
 
 /** Mulberry32, as in `StudioMailboxRandom.test.ts`. */
@@ -133,7 +161,18 @@ const steps = [
   "send to main",
   "send to the other tree",
 ] as const;
-type Step = (typeof steps)[number];
+const limitSteps = [
+  "reach the limit",
+  "reach the limit",
+  "reach the limit inside",
+  "reach the limit inside",
+  "reach the limit inside",
+  "reach the limit as it stops",
+  "try now",
+  "the limit ends",
+  "the limit ends",
+] as const;
+type Step = (typeof steps)[number] | (typeof limitSteps)[number];
 /** Where a sequence begins, so that rare situations come up often: the rest is chance. */
 const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   ["send", "start a thread", "start a thread", "start a thread"],
@@ -245,6 +284,54 @@ const meetings: ReadonlyArray<ReadonlyArray<Step>> = [
   ]),
 ];
 
+const limitOpenings: typeof openings = [
+  // The parent waits for one whose account is out of usage.
+  ["send", "start a thread", "finish", "reach the limit inside", "the limit ends", "finish"],
+  ["send", "start a thread", "start a thread", "reach the limit inside", "finish", "stop all"],
+  ["send", "start a thread", "finish", "reach the limit inside", "stop all", "the limit ends"],
+  ["send", "start a thread", "finish", "reach the limit inside", "make separate", "move under"],
+  ["send", "start a thread", "finish", "reach the limit inside", "crash", "stop all"],
+  ["send", "start a thread", "finish", "reach the limit inside", "quit", "the limit ends"],
+  // What the person says there meanwhile fails, or is stopped.
+  ["send", "start a thread", "finish", "reach the limit inside", "send inside", "fail", "finish"],
+  ["send", "start a thread", "finish", "reach the limit inside", "send inside", "stop all"],
+  // A main thread that reports woke is cut off, and then stopped.
+  ["send", "start a thread", "finish", "finish", "reach the limit", "stop all", "the limit ends"],
+  ["send", "start a thread", "reach the limit inside", "agent stops and goes on", "finish"],
+  ["send", "start a thread", "reach the limit inside", "agent stops", "the limit ends"],
+  ["send", "start a thread", "write", "near the limit", "reach the limit inside", "no more"],
+];
+
+const limitMeetings: typeof meetings = [
+  // The person writes in one that waits for its account, and it is stopped as that goes on.
+  ...(["stop all", "stop all", "stop all", "stop", "agent stops"] as const).map(
+    (stops): ReadonlyArray<Step> => [
+      "send to main",
+      "start a thread",
+      "reach the limit inside",
+      "send inside",
+      stops,
+    ],
+  ),
+  // It is stopped in the very moment its account runs out.
+  ["send to main", "start a thread", "finish", "reach the limit as it stops"],
+  ["send to main", "start a thread", "start a thread", "reach the limit as it stops"],
+  // Moved to where the person said Stop, or out of there, while it waits.
+  ...(["the limit ends", "send to main", "finish"] as const).map((next): ReadonlyArray<Step> => [
+    ...(["send to main", "start a thread", "reach the limit inside", "make separate"] as const),
+    ...(["stop all", "move under a stopped tree", next] as const),
+  ]),
+  [
+    ...(["send to main", "start a thread", "start a thread", "reach the limit inside"] as const),
+    ...(["stop all", "make separate", "the limit ends", "move under"] as const),
+  ],
+  // Its parent waits as well, and may do less by the time it goes on.
+  [
+    ...(["send to main", "start a thread", "start a thread", "reach the limit inside"] as const),
+    ...(["reach the limit inside", "subtree with a wider thread", "the limit ends"] as const),
+  ],
+];
+
 const scopeKey = scopeKeyOf(scopeA);
 const modes: ReadonlyArray<StudioPermissionMode> = ["supervised", "allow_edits", "full_access"];
 /** What the person says, which an agent must quote to write outside its tree. */
@@ -276,12 +363,15 @@ const makeApp = (
   pick: ReturnType<typeof makePick>,
   onPrompt: (command: StartRunPayload) => Effect.Effect<void>,
   /** With the run as it was before that, and nothing done since. */
-  onEnd: (before: StudioRun, how: RunEnd) => Effect.Effect<void>,
+  onEnd: (before: StudioRun, how: RunEnd, isLimited: boolean) => Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const directories = yield* StudioDirectories;
     const serviceScope = yield* Scope.make();
-    const scheduler = new StudioRunScheduler();
+    const clock = yield* Clock.Clock;
+    const now = () => clock.currentTimeMillisUnsafe();
+    const limits = new StudioProviderLimits(() => "account", { ...limitTiming, now, elapsed: now });
+    const scheduler = new StudioRunScheduler(limits);
     const projection = makeStudioProjection({
       store,
       listener: { changed: () => Effect.void, invalidated: () => Effect.void },
@@ -334,6 +424,13 @@ const makeApp = (
         personWentOn: (scope, chatId) => mailbox.personWentOn(scope, chatId),
         wakeWaiting: Effect.suspend(() => mailbox.wakeWaiting),
       },
+      onPumped: Effect.suspend(() => limitHolds.pumped),
+      limitHolds: {
+        isPausedBeforeStart: (ended) => limitHolds.isPausedBeforeStart(ended),
+        runEnded: (scope, detail) => limitHolds.runEnded(scope, detail),
+        isPausedWork: (entry) => limitHolds.isPausedWork(entry),
+        narrowedTarget: (entry) => limitHolds.narrowedTarget(entry),
+      },
     });
     const mailbox = makeStudioMailbox({
       store,
@@ -348,6 +445,21 @@ const makeApp = (
       isScopeOpen: () => true,
       isChatDeleting: (_scope, chatId) => deleting.has(chatId),
       isGitBusy: () => Effect.succeed(false),
+      goOnWithPaused: (scope, chatId) => limitHolds.goOnWithPaused(scope, chatId),
+    });
+    const limitHolds = makeStudioLimitHolds({
+      store,
+      scheduler,
+      limits,
+      dispatcher,
+      supervisor: { state },
+      serviceScope,
+      withScopeLock: (work) => work,
+      isScopeOpen: () => true,
+      isChatDeleting: (_scope, chatId) => deleting.has(chatId),
+      wakeThread: (scope, chatId) => mailbox.lookAgain(scope, chatId),
+      isKeptByStop: (scope, chatId) => mailbox.isKeptByStop(scope, chatId),
+      timing: { ...limitTiming, elapsed: now },
     });
     const { stop } = makeStopThreads({ store, dispatcher, mailbox, projection });
     const move = makeMoveThread({
@@ -362,9 +474,11 @@ const makeApp = (
         store,
         { scope: scopeA, runId: payload.runId, chatId: working.get(payload.runId)! },
         payload,
+        undefined,
+        limitHolds.isPaused,
       );
     /** As `studioSupervisorEvents.ts` does when a run ends. */
-    const end = (runId: string, how: RunEnd) =>
+    const end = (runId: string, how: RunEnd, isLimited = false) =>
       Effect.gen(function* () {
         if (!working.has(runId)) return;
         const before = yield* store.getRun(scopeA, runId);
@@ -380,10 +494,14 @@ const makeApp = (
           errorMessage: null,
           finishedAt: at(),
           ...(how === "never had" ? { neverReachedAgent: true } : {}),
+          ...(isLimited ? { limit: { resetsAt: null } } : {}),
         });
         working.delete(runId);
-        if (before !== undefined) yield* onEnd(before, how);
-        if (detail?.kind === "run_finished") yield* mailbox.runEnded(scopeA, detail);
+        if (before !== undefined) yield* onEnd(before, how, isLimited);
+        if (detail?.kind === "run_finished") {
+          limitHolds.runEnded(scopeA, detail);
+          yield* mailbox.runEnded(scopeA, detail);
+        }
         dispatcher.clearPendingFallbackReceipt(runId);
         scheduler.releaseActive(runId);
         yield* dispatcher.pumpScheduler;
@@ -392,7 +510,7 @@ const makeApp = (
     /** Lets everything that goes on by itself come to rest. */
     const rest = Effect.gen(function* () {
       for (let calm = 0; calm < 2;) {
-        const before = `${working.size}:${scheduler.activeAndQueuedCount()}`;
+        const before = `${working.size}:${scheduler.countEndedByQuit(() => false)}`;
         yield* TestClock.adjust("20 seconds");
         yield* oneTick;
         const next = stopping.shift();
@@ -400,7 +518,7 @@ const makeApp = (
         const isCalm =
           next === undefined &&
           scheduler.activeMatching(({ runId }) => scheduler.isStarting(runId)).length === 0 &&
-          before === `${working.size}:${scheduler.activeAndQueuedCount()}`;
+          before === `${working.size}:${scheduler.countEndedByQuit(() => false)}`;
         calm = isCalm ? calm + 1 : 0;
       }
     });
@@ -414,6 +532,7 @@ const makeApp = (
     return {
       dispatcher,
       mailbox,
+      limitHolds,
       projection,
       scheduler,
       stop,
@@ -435,6 +554,10 @@ const passingTime = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     }
     return yield* Fiber.join(fiber);
   });
+
+/** Longer than any step, or a limit would seldom last until the next. */
+const limitMillis = 60 * 60_000;
+const limitTiming = { ...defaultProviderLimitTiming, pauseMillis: [limitMillis] };
 
 /** What came up over all seeds. */
 const seen = {
@@ -469,6 +592,18 @@ const seen = {
   oldParentGone: 0,
   joinedStopped: 0,
   keptApart: 0,
+  /** Threads found waiting for a limit, in all, inside another, and moved meanwhile. */
+  limited: 0,
+  limitedInside: 0,
+  limitedMoved: 0,
+  limitedStopped: 0,
+  /** Moved under one the person stopped, while it waited for a limit. */
+  limitedUnderStop: 0,
+  /** A limit ended the run as it was being stopped. */
+  limitedAsStopped: 0,
+  /** The person had typed in one that waits, and its agent never had that as it was stopped. */
+  limitedAndNeverHad: 0,
+  wentOn: 0,
 };
 
 const pairOf = (one: string, other: string) => [one, other].toSorted().join(" ");
@@ -495,10 +630,14 @@ const readPrompt = (prompt: string) => {
   };
 };
 
-it.effect.each(seeds)(
-  "reports each piece of work once and leaves nobody waiting, whatever order things happen in: %i",
-  (seed) => {
+it.effect.each(sequencesToRun)(
+  "reports each piece of work once and leaves nobody waiting, whatever order things happen in: $seed, limits: $hasLimits",
+  ({ seed, hasLimits }) => {
+    const possible: ReadonlyArray<Step> = hasLimits ? [...steps, ...limitSteps] : steps;
+    const beginnings = hasLimits ? [...openings, ...limitOpenings, ...limitOpenings] : openings;
+    const encounters = hasLimits ? [...meetings, ...limitMeetings, ...limitMeetings] : meetings;
     const pick = makePick(seed);
+    const sequences = hasLimits ? 12 : 20;
     deleting.clear();
     const harness = makeStudioHarness({ enabled: false });
     return Effect.gen(function* () {
@@ -621,8 +760,17 @@ it.effect.each(seeds)(
             providers.some((provider) => provider !== target.provider);
           if (mustGoWithout) seen.withoutOwnSetup += 1;
           if (mustGoWithout && command.withoutOwnSetup !== true) complain("Its own setup loads");
+          if ((yield* store.getRun(scopeA, runId))?.origin === "delegation") {
+            const mode = target.options.permissionMode;
+            for (const each of [chat, ...threadsAbove]) {
+              const most = each?.lastTarget?.options.permissionMode ?? mode;
+              if (capPermissionMode(mode, most) !== mode) {
+                complain(`It begins with ${mode}, and ${each?.chatId} has ${most}`);
+              }
+            }
+          }
         }).pipe(Effect.orDie);
-      const checkEnd = (before: StudioRun, how: RunEnd) =>
+      const checkEnd = (before: StudioRun, how: RunEnd, isLimited: boolean) =>
         Effect.gen(function* () {
           const { chatId, origin } = before;
           if (before.status === "cancelling" && how === "completed") {
@@ -633,13 +781,27 @@ it.effect.each(seeds)(
           // Only a Stop of the thread says when it came.
           const wasStopped = before.status === "cancelling" && before.finishedAt !== null;
           const chat = yield* store.getChat(scopeA, chatId);
+          if (wasStopped && isLimited) seen.limitedAsStopped += 1;
           if (!wasStopped || chat?.status !== "active" || chat.parentChatId === null) return;
           if (origin === "studio" && (how === "completed" || how === "never had")) {
             seen.typedAndStopped[how] += 1;
           }
+          const runs = yield* store.listRuns(scopeA, chatId);
+          const isPausedBefore =
+            pausedRunOf(
+              runs.slice(
+                0,
+                runs.findIndex(({ runId }) => runId === before.runId),
+              ),
+            ) !== null;
+          if (how === "never had" && origin === "studio" && isPausedBefore) {
+            seen.limitedAndNeverHad += 1;
+          }
           const now = (yield* store.describeThreads(scopeA, [chatId])).get(chatId)?.status;
           const wrong =
-            how === "completed" ? ["stopped"] : ["done", "waiting_for_threads", "not_started"];
+            how === "completed"
+              ? ["stopped"]
+              : ["done", "waiting_for_threads", "not_started", "waiting_for_usage_limit", "failed"];
           if (now !== undefined && wrong.includes(now)) {
             problems.push(`${chatId}: ${how} as it was stopped, and is ${now}`);
           }
@@ -649,7 +811,7 @@ it.effect.each(seeds)(
       const restart = (isOrderly: boolean) =>
         Effect.gen(function* () {
           if (isOrderly) {
-            const queued = app.scheduler.releaseAllQueued();
+            const queued = app.scheduler.releaseQueued(app.limitHolds.staysQueued);
             yield* finalizeTracksAsInterrupted({
               store,
               tracks: [
@@ -665,6 +827,7 @@ it.effect.each(seeds)(
           yield* store.closeScope(scopeA);
           yield* store.openScope(scopeA);
           app = yield* makeApp(store, working, pick, checkPrompt, checkEnd);
+          yield* app.limitHolds.scopeOpened(scopeA);
           yield* app.mailbox.scopeOpened(scopeA);
         });
 
@@ -861,6 +1024,9 @@ it.effect.each(seeds)(
               ...(yield* store.listChatDescendants(scopeA, chatId)).map((chat) => chat.chatId),
             ];
             const before = yield* store.describeThreads(scopeA, reached);
+            for (const { status } of before.values()) {
+              if (status === "waiting_for_usage_limit") seen.limitedStopped += 1;
+            }
             for (const each of reached) {
               for (const message of yield* store.listThreadMessages(scopeA, each)) {
                 const isPaused = message.state === "pending" && message.stateReason === "paused";
@@ -935,7 +1101,15 @@ it.effect.each(seeds)(
           });
         /** Refused when it would close a circle, or go inside a thread that may do less. */
         const move = (chatId: string, parentChatId: string | null) =>
-          app.move(scopeA, chatId, parentChatId).pipe(
+          Effect.gen(function* () {
+            const before = (yield* store.describeThreads(scopeA, [chatId])).get(chatId)?.status;
+            const isLimited = before === "waiting_for_usage_limit";
+            const answer = yield* app.move(scopeA, chatId, parentChatId);
+            if (!isLimited || !answer.ok || !answer.data.moved) return answer;
+            seen.limitedMoved += 1;
+            if (stoppedByPerson.has(parentChatId ?? "")) seen.limitedUnderStop += 1;
+            return answer;
+          }).pipe(
             Effect.tap((answer) =>
               Effect.gen(function* () {
                 if (!answer.ok && answer.message.includes("has more access")) {
@@ -1298,6 +1472,18 @@ it.effect.each(seeds)(
                   { concurrency: "unbounded" },
                 );
                 return;
+              case "reach the limit as it stops": {
+                const hit = inner ?? run;
+                if (hit === undefined) return;
+                yield* Effect.all(
+                  [
+                    stop(pick([main, hit[1]]), "person").pipe(Effect.ignore),
+                    app.end(hit[0], "failed", true),
+                  ],
+                  { concurrency: "unbounded" },
+                );
+                return;
+              }
               case "stop twice":
                 for (let time = 0; time < 2; time += 1) {
                   const child = threads.find((each) => each.parentChatId === run?.[1]);
@@ -1353,6 +1539,23 @@ it.effect.each(seeds)(
               case "free the slots":
                 app.scheduler.setMaxRunning(4);
                 yield* app.dispatcher.pumpScheduler;
+                return;
+              case "reach the limit":
+              case "reach the limit inside": {
+                const within = [...working].filter(([, chatId]) =>
+                  inside.some((each) => each.chatId === chatId),
+                );
+                const hit = step === "reach the limit" || within.length === 0 ? run : pick(within);
+                if (hit !== undefined) yield* app.end(hit[0], "failed", true);
+                return;
+              }
+              case "try now": {
+                const [held] = app.scheduler.queuedMatching((entry) => !entry.isFromPerson);
+                if (held !== undefined) yield* app.limitHolds.tryNow(scopeA, held.runId);
+                return;
+              }
+              case "the limit ends":
+                yield* TestClock.adjust(limitMillis);
             }
           });
 
@@ -1419,6 +1622,16 @@ it.effect.each(seeds)(
               (message.state === "cancelled" ? seen.heldBack : seen.reports).add(message.id);
             }
           }
+          for (const { chatId } of yield* all) {
+            const own: ReadonlyArray<StudioRun> = yield* store.listRuns(scopeA, chatId);
+            for (const message of yield* store.listThreadMessages(scopeA, chatId)) {
+              if (message.kind !== "report" || message.fromChatId !== chatId) continue;
+              if (readStudioReport(message).outcome !== "failed") continue;
+              const last = own.findIndex(({ runId }) => runId === message.fromRunId);
+              const paused = pausedRunOf(own.slice(0, last + 1));
+              assert.isNull(paused, `${chatId} goes on, and was reported as failed`);
+            }
+          }
           for (const { chatId, status, parentChatId } of yield* all) {
             if (parentChatId === null) {
               const owed = yield* store.saveDueReports(scopeA, chatId);
@@ -1431,6 +1644,26 @@ it.effect.each(seeds)(
               runs.some((run) => !isTerminalRunStatus(run.status)),
               "A run was left behind",
             );
+            const { status: situation } =
+              (yield* store.describeThreads(scopeA, [chatId])).get(chatId) ?? {};
+            const wait = app.scheduler.runWaits(scopeKey)[runs.at(-1)?.runId ?? ""];
+            if (typeof wait === "object") {
+              seen.limited += 1;
+              if (parentChatId !== null) seen.limitedInside += 1;
+              assert.strictEqual(situation, "waiting_for_usage_limit", `${chatId} is held`);
+            }
+            if (situation === "waiting_for_usage_limit") {
+              const isKept = yield* store.isHeldByStop(scopeA, chatId);
+              assert.isFalse(isKept, `${chatId} says it goes on, though the person stopped it`);
+            }
+            if (pausedRunOf(runs) !== null && !isBusy && status === "active") {
+              const ends = runs.map((run) => `${run.origin} ${run.status}/${run.errorCode ?? ""}`);
+              const isKept = yield* store.isHeldByStop(scopeA, chatId);
+              assert.isTrue(isKept, `${chatId} was forgotten: ${ends.join(", ")}`);
+            }
+            seen.wentOn += runs.filter(
+              (run) => run.clientRequestId.startsWith(goOnRequestPrefix) && hadAgent(run),
+            ).length;
             const pending = yield* store.listPendingThreadMessages(scopeA, chatId);
             const isPersons = runs.at(-1)?.status === "interrupted" || status === "archived";
             const isHeld = app.mailbox.heldMail(scopeA)[chatId] !== undefined;
@@ -1498,9 +1731,9 @@ it.effect.each(seeds)(
             ),
           );
         const isMeeting = pick([true, false]);
-        const opening = pick(isMeeting ? meetings : openings);
+        const opening = pick(isMeeting ? encounters : beginnings);
         for (let index = 0; index < stepsEach; index += 1) {
-          const step = opening[index] ?? pick(steps);
+          const step = opening[index] ?? pick(possible);
           log.push(step);
           // A meeting needs everybody there, and only then may it go fast.
           const isPreparing = isMeeting && index < opening.length - 1;
@@ -1528,6 +1761,7 @@ it.effect.each(seeds)(
             yield* app.dispatcher.pumpScheduler;
             for (let round = 0; ; round += 1) {
               assert.isBelow(round, 40, "It never ends");
+              if (hasLimits) yield* TestClock.adjust(limitMillis);
               yield* app.rest;
               for (const { chatId } of yield* active) yield* goOn(chatId);
               yield* replyAll;
@@ -1535,7 +1769,7 @@ it.effect.each(seeds)(
               yield* continueHeld;
               for (const runId of Array.from(working.keys())) yield* app.end(runId, "completed");
               yield* app.rest;
-              if (working.size + app.scheduler.activeAndQueuedCount() > 0) continue;
+              if (working.size + app.scheduler.countEndedByQuit(() => false) > 0) continue;
               if ((yield* store.listChatsWithPendingThreadMessages(scopeA)).length > 0) continue;
               if ((yield* store.listOpenQuestionsForPerson(scopeA)).length > 0) continue;
               if ((yield* store.listPausedTalks(scopeA)).length > 0) continue;
@@ -1557,7 +1791,13 @@ it.effect.each(seeds)(
             }
             for (const [, { status }] of yield* store.describeThreads(scopeA, made)) {
               assert.notInclude(
-                ["working", "waiting_for_person", "waiting_for_parent", "waiting_for_threads"],
+                [
+                  "working",
+                  "waiting_for_person",
+                  "waiting_for_parent",
+                  "waiting_for_threads",
+                  "waiting_for_usage_limit",
+                ],
                 status,
               );
               assert.isFalse(isStudioThreadStateOpen(status === "interrupted" ? status : "none"));
@@ -1573,7 +1813,8 @@ it.effect.each(seeds)(
   60_000,
 );
 
-it("came to what it is about", () => {
+// Only of the fixed seeds is it known what comes up.
+it.skipIf(process.env.ZEKE_THREAD_SEEDS !== undefined)("came to what it is about", () => {
   assert.isAbove(seen.reports.size, 8);
   assert.isAbove(seen.heldBack.size, 8);
   assert.isAbove(seen.stops, 8);
@@ -1604,4 +1845,12 @@ it("came to what it is about", () => {
   assert.isAbove(seen.oldParentGone, 1);
   assert.isAbove(seen.joinedStopped, 1);
   assert.isAbove(seen.keptApart, 1);
+  assert.isAbove(seen.limited, 20);
+  assert.isAbove(seen.limitedInside, 10);
+  assert.isAbove(seen.limitedMoved, 1);
+  assert.isAbove(seen.limitedStopped, 3);
+  assert.isAbove(seen.limitedUnderStop, 1);
+  assert.isAbove(seen.limitedAsStopped, 1);
+  assert.isAbove(seen.limitedAndNeverHad, 1);
+  assert.isAbove(seen.wentOn, 20);
 });

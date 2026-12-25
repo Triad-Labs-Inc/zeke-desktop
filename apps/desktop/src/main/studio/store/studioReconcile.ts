@@ -19,7 +19,9 @@ import { assertIsoTimestamp } from "./studioValidation.ts";
  * decisions), and idles `warm`/`busy` provider sessions (preserving
  * `native_session_ref`). Messages taken by a run whose agent never got them are
  * given back as when a run ends (`studioThreadMessageOps.ts`), and sub-threads
- * report what they had not (`studioReportOps.ts`).
+ * report what they had not (`studioReportOps.ts`). A run that waits for its
+ * account's limit stays queued (`studioHeldRunOps.ts`), except on Antigravity,
+ * which never goes on without the person (`mayWake`).
  */
 
 export interface StartupReconciliationReport {
@@ -45,6 +47,14 @@ export const makeReconcileOps = (args: {
 }) => {
   const { db, dbPath, runOp, readChunksText, settleEndedRunsInTx } = args;
 
+  const forgetHeldRunsStmt = db.prepare(
+    `DELETE FROM held_runs
+      WHERE provider = 'antigravity'
+         OR run_id NOT IN (
+           SELECT r.run_id FROM runs r JOIN chats c ON c.chat_id = r.chat_id
+            WHERE r.status = 'queued' AND c.status = 'active' AND c.deleted_at IS NULL
+         )`,
+  );
   // A run that was being stopped is stopped: nobody has to go on with it.
   const interruptRunsStmt = db.prepare(
     `UPDATE runs
@@ -54,7 +64,7 @@ export const makeReconcileOps = (args: {
               error_code,
               CASE status WHEN 'cancelling' THEN '${studioUserStopErrorCode}' ELSE 'app_restarted' END
             )
-      WHERE status IN (${nonTerminalRunSql})
+      WHERE status IN (${nonTerminalRunSql}) AND run_id NOT IN (SELECT run_id FROM held_runs)
       RETURNING run_id`,
   );
 
@@ -101,6 +111,7 @@ export const makeReconcileOps = (args: {
       runOp("reconcile_startup", () => {
         assertIsoTimestamp("run", "at", now);
         return inStudioTransaction(db, () => {
+          forgetHeldRunsStmt.run();
           const interruptedRunIds = interruptRunsStmt
             .all(now)
             .map((row) => readTextColumn(dbPath, row.run_id, "corrupt_run_id"));

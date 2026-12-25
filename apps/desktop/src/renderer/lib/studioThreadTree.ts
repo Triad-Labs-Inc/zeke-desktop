@@ -18,7 +18,7 @@ import {
   studioNeedsYouWords,
 } from "./studioProjects.ts";
 import { isStudioTalkPaused } from "./studioSentMail.ts";
-import { studioRunWaitText } from "./studioRunWaitWords.ts";
+import { isStudioLimitWait, sameStudioRunWait, studioRunWaitText } from "./studioRunWaitWords.ts";
 import type { StudioStoreState } from "./studioStoreTypes.ts";
 
 export type { StudioThreadState };
@@ -217,7 +217,7 @@ export const growStudioThreadForest = (
       before?.summary === summary &&
       before.heldMail === heldMail &&
       before.isPaused === isPaused &&
-      before.wait === wait &&
+      sameStudioRunWait(before.wait, wait) &&
       sameItems(before.children, children)
     ) {
       byId.set(chatId, before);
@@ -287,7 +287,8 @@ const sameWaits = (
   other: ReadonlyMap<string, StudioRunWait>,
 ): boolean =>
   one === other ||
-  (one.size === other.size && [...one].every(([chatId, wait]) => other.get(chatId) === wait));
+  (one.size === other.size &&
+    [...one].every(([chatId, wait]) => sameStudioRunWait(other.get(chatId), wait)));
 
 let latest: {
   readonly source: StudioThreadSource;
@@ -416,7 +417,7 @@ export interface StudioThreadLine extends StudioLinePart {
   readonly title: string | null;
   /** What else there is to say, after it: about the threads inside. */
   readonly more: StudioLinePart | null;
-  /** Whether the line is only about the thread itself, so its repo or model may follow. */
+  /** Whether the line is only about the thread itself and short, so its repo or model may follow. */
   readonly isOwn: boolean;
 }
 
@@ -479,7 +480,11 @@ const restingLine = (node: StudioThreadNode): StudioThreadLine | null => {
     return { words, tone: "quiet", title: null, more: null, isOwn: false };
   }
   const state = ownStatePart(node);
-  const title = node.wait === null ? null : studioRunWaitText[node.wait];
+  const title = node.wait === null ? null : studioRunWaitText(node.wait);
+  if (state !== null && title !== null && isStudioLimitWait(node.wait)) {
+    // It can last for hours, so the row says which AI and until when, in place of its detail.
+    return { ...state, words: title, title, more: null, isOwn: false };
+  }
   return state === null ? null : { ...state, title, more: null, isOwn: true };
 };
 
@@ -543,7 +548,7 @@ export const studioThreadSpokenWords = (node: StudioThreadNode): ReadonlyArray<s
   return [
     studioNeedsYouWords({ ...own, interrupted: 0, failed: 0 }),
     alone,
-    node.wait === null ? null : studioRunWaitText[node.wait].toLowerCase(),
+    node.wait === null ? null : studioRunWaitText(node.wait).toLowerCase(),
     inside === null ? null : `${inside} inside`,
     node.inside.running === 0
       ? null

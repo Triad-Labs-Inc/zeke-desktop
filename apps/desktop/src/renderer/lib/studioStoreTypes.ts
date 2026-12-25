@@ -372,6 +372,8 @@ export interface StudioStoreActions {
     approvalId: string,
     decision: StudioApprovalDecision,
   ) => Promise<void>;
+  /** Lets a run that waits for its AI account's usage limit go now. */
+  readonly tryHeldRunNow: (runId: string) => Promise<void>;
   /** Lets a thread read the messages that wait for the person. */
   readonly continueWithMail: (chatId: string) => Promise<void>;
   /** Says whether threads that went on for long may keep going. */

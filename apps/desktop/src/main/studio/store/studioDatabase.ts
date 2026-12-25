@@ -29,6 +29,7 @@ import {
   makeProjectOps,
   type UpdateProjectInput,
 } from "./studioProjectOps.ts";
+import { type HeldRun, makeHeldRunOps, type SavedProviderLimit } from "./studioHeldRunOps.ts";
 import { makeSettingsOps } from "./studioSettingsOps.ts";
 import {
   type CommitLibraryFileWithVersionInput,
@@ -235,6 +236,8 @@ export type {
   UpdateProjectInput,
   UpsertLibraryFileInput,
   UpsertProviderSessionInput,
+  HeldRun,
+  SavedProviderLimit,
 };
 
 const readUserVersion = (database: DatabaseSync, dbPath: string): number => {
@@ -554,6 +557,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
     const checkpoints = makeCheckpointOps({ db: database, dbPath, runOp });
     const project = makeProjectOps({ db: database, dbPath, runOp });
     const settings = makeSettingsOps({ db: database, runOp });
+    const heldRuns = makeHeldRunOps({ db: database, dbPath, runOp });
 
     return {
       dbPath,
@@ -594,6 +598,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...project,
       ...codebase.ops,
       ...settings,
+      ...heldRuns,
     };
   } catch (error) {
     if (db !== undefined && db.isOpen) {

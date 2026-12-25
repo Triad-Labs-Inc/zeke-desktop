@@ -1,4 +1,4 @@
-import type { RunnerModelInfo, RunnerProviderCapability } from "@zeke/shared";
+import type { RunnerModelInfo, RunnerProviderCapability, RunProviderLimit } from "@zeke/shared";
 import { studioProviderPermissionModes } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
@@ -38,6 +38,7 @@ import {
 } from "./credentialLock.ts";
 import { hasStudioTools, listStudioTools } from "./documentOpsTools.ts";
 import { createProbeTracker, type ProbeTracker } from "./modelDiscovery.ts";
+import { limitFromText } from "./providerLimit.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import {
   type MaterializedPiExtension,
@@ -579,6 +580,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
         readonly status: "completed" | "cancelled" | "failed";
         readonly errorCode?: string;
         readonly errorMessage?: string;
+        readonly limit?: RunProviderLimit | null;
       }) => {
         if (terminalEmitted) {
           return;
@@ -1012,6 +1014,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
                 status: "failed",
                 errorCode: "pi_provider_error",
                 errorMessage: eventState.turnErrorMessage,
+                limit: limitFromText(eventState.turnErrorMessage),
               });
               return;
             }

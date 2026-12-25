@@ -89,6 +89,12 @@ import {
   type StudioNewRepositoryService,
 } from "./studioNewRepositories.ts";
 import { makeStudioQuestions } from "./studioQuestions.ts";
+import { makeStudioLimitHolds } from "./studioLimitHolds.ts";
+import {
+  defaultProviderLimitTiming,
+  type ProviderLimitTiming,
+  StudioProviderLimits,
+} from "./studioProviderLimits.ts";
 import { repositoryName } from "./studioRepositories.ts";
 import { makeStudioSendMessage } from "./studioSendMessage.ts";
 import { makeStudioTalkFeed } from "./studioThreadTalks.ts";
@@ -176,6 +182,8 @@ export class StudioConfig extends Context.Service<
     readonly boardPreviewRenderer?: StudioBoardPreviewRenderer;
     /** Tests pin `gh` (or `null` for none); the app looks one up. */
     readonly ghBinary?: string | null;
+    /** Tests wait less for a provider's usage limit, and set the clock. */
+    readonly providerLimitTiming?: ProviderLimitTiming;
     /** Tests wait less before a message wakes its thread. */
     readonly mailboxDelays?: StudioMailboxDelays;
   }
@@ -289,6 +297,10 @@ export interface StudioService
   readonly answerQuestion: (
     request: StudioAnswerQuestionRequest,
   ) => Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>>;
+  /** Lets a run that waits for its account's usage limit go now, at the person's word. */
+  readonly tryHeldRunNow: (
+    request: StudioCancelRunRequest,
+  ) => Effect.Effect<StudioAnswer<{ readonly tried: boolean }>>;
   readonly getCapabilities: (
     refresh?: boolean,
   ) => Effect.Effect<ReadonlyArray<RunnerProviderCapability>>;
@@ -301,7 +313,10 @@ export interface StudioService
   ) => Effect.Effect<StudioAnswer<{ readonly trashedAccount: boolean }>>;
   /** Messages between threads, for the parts of Main that send them. */
   readonly mailbox: StudioMailbox;
-  /** Count of active, starting, and queued Studio tasks across supervisor and scheduler. */
+  /**
+   * Count of active, starting, and queued Studio tasks across supervisor and
+   * scheduler, without those that wait for a usage limit and outlive a quit.
+   */
   readonly activeRunCount: () => number;
   /**
    * Runs `work` in the active scope, opened, as every Studio call does;
@@ -338,7 +353,13 @@ const makeStudio = Effect.gen(function* () {
   const runFork = Effect.runForkWith(mainContext);
 
   const scopeSyncMutex = Semaphore.makeUnsafe(1);
-  const scheduler = new StudioRunScheduler();
+  const limitTiming = config.providerLimitTiming ?? defaultProviderLimitTiming;
+  // `capabilities` is made below, before any run can start.
+  const providerLimits = new StudioProviderLimits(
+    (provider) => capabilities.accountOf(provider),
+    limitTiming,
+  );
+  const scheduler = new StudioRunScheduler(providerLimits);
   const stagedTracker = new StudioStagedAttachmentTracker();
   const knownOpenScopes = new Map<string, StudioScope>();
   const scopeNotices = new Map<string, string>();
@@ -499,7 +520,14 @@ const makeStudio = Effect.gen(function* () {
       admit: (scope, request) => fileOps.boardAsks.admit(scope, request),
       promptFor: (run, ask, words) => fileOps.boardAsks.promptFor(run, ask, words),
     },
-    // The mailbox starts runs through this dispatcher, so it is made right after it.
+    // Both start runs through this dispatcher, so they are made right after it.
+    onPumped: Effect.suspend(() => limitHolds.pumped),
+    limitHolds: {
+      isPausedBeforeStart: (end) => limitHolds.isPausedBeforeStart(end),
+      runEnded: (scope, detail) => limitHolds.runEnded(scope, detail),
+      isPausedWork: (entry) => limitHolds.isPausedWork(entry),
+      narrowedTarget: (entry) => limitHolds.narrowedTarget(entry),
+    },
     mailbox: {
       takeFor: (entry) => mailbox.takeFor(entry),
       handedOver: (runId) => mailbox.handedOver(runId),
@@ -565,6 +593,8 @@ const makeStudio = Effect.gen(function* () {
           orElse: () => Effect.succeed({ repository: null, branch: null, uncommitted: null }),
         }),
       ),
+    // Made below, before any thread can be woken.
+    goOnWithPaused: (scope, chatId) => limitHolds.goOnWithPaused(scope, chatId),
     ...(config.mailboxDelays !== undefined ? { delays: config.mailboxDelays } : {}),
   });
 
@@ -616,6 +646,22 @@ const makeStudio = Effect.gen(function* () {
     isChatDeleting: (scope, chatId) =>
       deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
   });
+
+  const limitHolds = makeStudioLimitHolds({
+    store,
+    scheduler,
+    limits: providerLimits,
+    dispatcher,
+    supervisor,
+    serviceScope,
+    withScopeLock: (work) => scopeSyncMutex.withPermits(1)(work),
+    isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
+    isChatDeleting: (sKey, chatId) => deletingChatKeys.has(chatDeleteKey(sKey, chatId)),
+    wakeThread: (scope, chatId) => mailbox.lookAgain(scope, chatId),
+    isKeptByStop: (scope, chatId) => mailbox.isKeptByStop(scope, chatId),
+    timing: limitTiming,
+  });
+  supervisor.setIsPausedByLimit?.(limitHolds.isPaused);
 
   const clearStaleSignOutFences = (initialAccountsView: {
     readonly accounts: ReadonlyArray<{ readonly id: string; readonly status: string }>;
@@ -750,6 +796,8 @@ const makeStudio = Effect.gen(function* () {
       yield* questionFeed.scopeOpened(scope);
       yield* followRunningLimit(scope);
       yield* talkFeed.scopeOpened(scope);
+      // First, so messages that wait for these threads join what they go on with.
+      yield* limitHolds.scopeOpened(scope);
       yield* mailbox.scopeOpened(scope);
       yield* Effect.forkIn(
         keepThreadSearchUpToDate({
@@ -1151,6 +1199,7 @@ const makeStudio = Effect.gen(function* () {
     autoCodebases,
     mailbox,
     questions: questionFeed,
+    limitHolds,
     forkInBackground: (effect) => Effect.forkIn(effect, serviceScope).pipe(Effect.asVoid),
   });
 
@@ -1170,7 +1219,7 @@ const makeStudio = Effect.gen(function* () {
       scheduler.cancelAllStarting("shutdown");
       drainedShutdown = {
         released: event.state.phase === "stopped" ? scheduler.releaseDispatchedActive() : [],
-        queued: scheduler.releaseAllQueued(),
+        queued: scheduler.releaseQueued(limitHolds.staysQueued),
       };
     }
     supervisorEventChain = supervisorEventChain
@@ -1781,6 +1830,14 @@ const makeStudio = Effect.gen(function* () {
         ),
       ),
 
+    tryHeldRunNow: (request) =>
+      withActiveScope(request.expectedScope, (scope) =>
+        Effect.gen(function* () {
+          const isTried = yield* limitHolds.tryNow(scope, request.runId);
+          return { ok: true as const, data: { tried: isTried } };
+        }),
+      ),
+
     getCapabilities: (refresh) =>
       Effect.gen(function* () {
         if (!config.enabled) {
@@ -1845,7 +1902,8 @@ const makeStudio = Effect.gen(function* () {
     ...newRepositories,
     mailbox: { send: mailbox.send, saved: mailbox.saved, deliveryOf: mailbox.deliveryOf },
     inActiveScope: withActiveScope,
-    activeRunCount: () => Math.max(supervisor.activeRunCount(), scheduler.activeAndQueuedCount()),
+    activeRunCount: () =>
+      Math.max(supervisor.activeRunCount(), scheduler.countEndedByQuit(limitHolds.staysQueued)),
   };
 
   return service;

@@ -46,6 +46,7 @@ export function StudioThreadMail({
   brief,
   isFirst,
   stoppedCount,
+  isAfterLimit = false,
   onOpenLink,
   resolveLocalLink,
 }: {
@@ -61,10 +62,17 @@ export function StudioThreadMail({
   readonly isFirst: boolean;
   /** How many went undelivered when the person stopped the run, said below it. */
   readonly stoppedCount: number;
+  /** The run goes on with work a usage limit cut off, so it needs no message. */
+  readonly isAfterLimit?: boolean;
   readonly onOpenLink: (url: string) => void;
   readonly resolveLocalLink: (filePath: string) => MarkdownLocalLinkResolution | null;
 }) {
   if (messages === undefined || messages.length === 0) {
+    if (isAfterLimit) {
+      return run.startedAt === null ? null : (
+        <p className="text-detail text-muted-foreground">Went on after the usage limit.</p>
+      );
+    }
     const isStarting = isFirst && brief !== undefined && !isTerminalRunStatus(run.status);
     return run.origin === "delegation" && stoppedCount === 0 && !isStarting ? (
       <p className="text-detail text-muted-foreground">

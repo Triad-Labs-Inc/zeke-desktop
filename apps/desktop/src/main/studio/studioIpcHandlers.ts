@@ -807,6 +807,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.startStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  readonly [StudioIpcChannel.tryHeldStudioRunNow]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<{ readonly tried: boolean }>>;
   readonly [StudioIpcChannel.cancelStudioRun]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly cancelled: boolean }>>;
@@ -1118,6 +1121,10 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.startStudioRun]: onValid(decodeStartRun, "start run request", (req) =>
       studio.startRun(req),
+    ),
+
+    [StudioIpcChannel.tryHeldStudioRunNow]: onValid(decodeCancelRun, "try now request", (req) =>
+      studio.tryHeldRunNow(req),
     ),
 
     [StudioIpcChannel.cancelStudioRun]: onValid(decodeCancelRun, "cancel run request", (req) =>

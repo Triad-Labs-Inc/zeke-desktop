@@ -511,6 +511,32 @@ describe("the tree", () => {
 const pressStop = () => fireEvent.click(screen.getByRole("button", { name: "Stop Audience" }));
 const stopAll = () => screen.queryByRole("button", { name: "Stop all threads in Launch plan" });
 
+const limitOn = (provider: "claude-code" | "codex") =>
+  ({ kind: "limit", provider, until: null }) as const;
+
+describe("an AI account that is out of usage", () => {
+  it("is named in the rows of the threads that wait for it, the main one's too", async () => {
+    const queued = { activeRunStatus: "queued", lastRunStatus: "queued" } as const;
+    const threads: ReadonlyArray<FakeThread> = [
+      { id: "Launch plan", ...queued },
+      { id: "Audience", parent: "Launch plan", started: 1, ...queued },
+      { id: "Name ideas", parent: "Launch plan", started: 2, ...running },
+    ];
+    await show("Launch plan", threads);
+    act(() => {
+      studioStore.setState({
+        runWaits: { "run-Launch plan": limitOn("claude-code"), "run-Audience": limitOn("codex") },
+      });
+    });
+    expect(item(/^Launch plan/).textContent).toContain("Waiting for Claude");
+    expect(item(/^Audience/).textContent).toContain("Waiting for Codex");
+    expect(item(/^Audience/).getAttribute("aria-label")).toContain("waiting for codex");
+    act(() => studioStore.setState({ runWaits: { "run-Launch plan": limitOn("codex") } }));
+    expect(item(/^Launch plan/).textContent).toContain("Waiting for Codex");
+    expect(item(/^Audience/).textContent).not.toContain("Waiting for Codex");
+  });
+});
+
 describe("stopping", () => {
   it("stops the thread of the one row with everything inside it, without opening it", async () => {
     const { zeke, user } = await show("Launch plan");

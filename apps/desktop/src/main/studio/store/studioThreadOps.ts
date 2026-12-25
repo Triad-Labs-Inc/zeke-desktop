@@ -600,6 +600,7 @@ export const makeThreadOps = (args: {
               lastRunStatus: thread.lastRunStatus,
               openInside: thread.inside.open,
               waitsForParent,
+              waitsForLimit: thread.waitsForLimit,
             }),
             inside: thread.inside,
           });

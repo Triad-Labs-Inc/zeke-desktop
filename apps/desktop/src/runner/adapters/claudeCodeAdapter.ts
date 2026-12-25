@@ -7,6 +7,7 @@ import {
 import type {
   RunnerModelInfo,
   RunnerProviderCapability,
+  RunProviderLimit,
   StudioPlanStep,
   StudioReasoningEffort,
 } from "@zeke/shared";
@@ -47,6 +48,7 @@ import {
   createTrackedSdkProcessProxy,
   evaluateClaudeToolPermission,
 } from "./claudePermissionMediator.ts";
+import { makeClaudeLimitReader } from "./agentLimits.ts";
 import { createClaudeAttemptStreamTracker, routeClaudeSdkMessage } from "./claudeStreamHelpers.ts";
 import {
   type CliDiscoveryDeps,
@@ -664,6 +666,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           readonly status: "completed" | "cancelled" | "failed";
           readonly errorCode?: string | null;
           readonly errorMessage?: string | null;
+          readonly limit?: RunProviderLimit | null;
         }) => {
           if (terminalEmitted) {
             return;
@@ -692,6 +695,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
           let emittedDeltaThisTurn = false;
           let emittedSessionRef: string | null = null;
           let sessionBindingSuppressed = false;
+          const limits = makeClaudeLimitReader();
           const streamTracker = createClaudeAttemptStreamTracker({
             emitTextDelta: (delta) => input.emitter.emitTextDelta(delta),
             emitActivity: (item, call) => {
@@ -924,6 +928,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 }
               }
 
+              if (limits.sees(rawMessage)) {
+                continue;
+              }
               const routed = routeClaudeSdkMessage(rawMessage, routeContext);
               if (routed.kind === "result_error") {
                 if (canRetryFresh(resumeSessionRef, routed.errorMessage)) {
@@ -938,6 +945,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   status: cancelled ? "cancelled" : "failed",
                   errorCode: routed.errorCode,
                   errorMessage: routed.errorMessage,
+                  limit: limits.limitOf(routed.errorMessage),
                 });
                 return "done";
               }
@@ -963,6 +971,15 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
             if (isCancelled()) {
               emitTerminalOnce({ status: "cancelled" });
+            } else if (limits.isStopped()) {
+              const errorMessage = limits.noticeText();
+              streamTracker.finalizeRunningActivities("failed");
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: "claude_result_error",
+                errorMessage,
+                limit: limits.limitOf(errorMessage),
+              });
             } else {
               streamTracker.finalizeRunningActivities("completed");
               emitTerminalOnce({ status: "completed" });
@@ -982,6 +999,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                 status: "failed",
                 errorCode: "claude_sdk_error",
                 errorMessage: errMessage,
+                limit: limits.limitOf(errMessage),
               });
             }
             return "done";

@@ -1,5 +1,6 @@
 import type {
   ProviderSetupResult,
+  RunProviderLimit,
   ProviderSetupStep,
   RunnerModelInfo,
   RunnerModelOptionDescriptor,
@@ -219,6 +220,8 @@ export interface AdapterRunEmitter {
     readonly status: StudioTerminalRunStatus;
     readonly errorCode?: string | null;
     readonly errorMessage?: string | null;
+    /** Set when the run failed because its account hit a limit that ends by itself. */
+    readonly limit?: RunProviderLimit | null;
   }) => void;
 }
 

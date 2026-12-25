@@ -105,6 +105,7 @@ const openWords: Partial<Readonly<Record<StudioThreadStatus, string>>> = {
   waiting_for_person: "waits for the person",
   waiting_for_parent: "asked this thread something",
   waiting_for_threads: "waits for threads of its own",
+  waiting_for_usage_limit: "waits for its AI account's usage limit to end, then goes on by itself",
   interrupted: "interrupted, until the person goes on with it",
 };
 const maxNamed = 10;

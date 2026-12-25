@@ -557,6 +557,27 @@ export type StudioThreadMessageStateReason = (typeof studioThreadMessageStateRea
  */
 export const studioUserStopErrorCode = "user_stop";
 
+/**
+ * The `errorCode` of a run an agent started that its account's usage or rate
+ * limit cut off. Studio goes on with it by itself once the limit is over.
+ */
+export const studioProviderLimitErrorCode = "provider_limit";
+
+/**
+ * The provider behind a run, for the agents that can use several: their models
+ * are named `provider/model`. `null` for the others, and when the name does not say.
+ */
+export const studioUpstreamOf = (target: {
+  readonly provider: StudioProvider;
+  readonly model: string;
+}): string | null => {
+  if (target.provider !== "opencode" && target.provider !== "pi") {
+    return null;
+  }
+  const slash = target.model.indexOf("/");
+  return slash > 0 ? target.model.slice(0, slash).trim().toLowerCase() || null : null;
+};
+
 /** The longest message one thread may send another; a longer report is shortened. */
 export const studioThreadMessageBodyMaxLength = 50_000;
 /**
@@ -594,6 +615,8 @@ export const studioThreadStatuses = [
   /** A question for the thread above it. */
   "waiting_for_parent",
   "waiting_for_threads",
+  /** Its AI account is out of usage; it goes on by itself once that is over. */
+  "waiting_for_usage_limit",
   "done",
   /** The app or its agent went away part-way; the person has to go on with it. */
   "interrupted",

@@ -76,6 +76,7 @@ export const StudioIpcChannel = {
   cancelStudioRun: "studio:cancel-run",
   stopStudioThread: "studio:stop-thread",
   moveStudioThread: "studio:move-thread",
+  tryHeldStudioRunNow: "studio:try-held-run-now",
   decideStudioApproval: "studio:decide-approval",
   recoverStudioRun: "studio:recover-run",
   continueStudioChatWithMail: "studio:continue-with-mail",
@@ -171,6 +172,7 @@ export const studioChannels = [
   StudioIpcChannel.cancelStudioRun,
   StudioIpcChannel.stopStudioThread,
   StudioIpcChannel.moveStudioThread,
+  StudioIpcChannel.tryHeldStudioRunNow,
   StudioIpcChannel.decideStudioApproval,
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.continueStudioChatWithMail,
@@ -365,10 +367,18 @@ export interface StudioAnswerQuestionResult {
 }
 
 /**
- * Why a thread's next run has not begun: every slot is taken, or another
- * thread works in the same shared folder.
+ * Why a thread's next run has not begun: every slot is taken, another thread
+ * works in the same shared folder, or its AI account is out of usage, `until`
+ * a time when the provider gave one.
  */
-export type StudioRunWait = "slot" | "folder";
+export type StudioRunWait =
+  | "slot"
+  | "folder"
+  | {
+      readonly kind: "limit";
+      readonly provider: StudioProvider;
+      readonly until: string | null;
+    };
 
 /** The runs that wait, by run ID. A queued run that is not here is already getting ready. */
 export type StudioRunWaits = Readonly<Record<string, StudioRunWait>>;
@@ -1372,6 +1382,9 @@ export interface StudioZekeApi {
   readonly startStudioRun: (
     request: StudioStartRunRequest,
   ) => Promise<StudioAnswer<{ readonly run: StudioRun; readonly replayed: boolean }>>;
+  readonly tryHeldStudioRunNow: (
+    request: StudioCancelRunRequest,
+  ) => Promise<StudioAnswer<{ readonly tried: boolean }>>;
   readonly cancelStudioRun: (
     request: StudioCancelRunRequest,
   ) => Promise<StudioAnswer<{ readonly cancelled: boolean }>>;

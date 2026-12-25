@@ -1,3 +1,4 @@
+import type { RunProviderLimit } from "@zeke/shared";
 import {
   doesDirectoryGrantEncloseProtectedRoot,
   evaluateStudioFileWritePolicy,
@@ -11,6 +12,7 @@ import {
   raceWithAbort,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
+import { codexLimitOf } from "./agentLimits.ts";
 import { tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
   extractCodexFileChangePaths,
@@ -48,6 +50,7 @@ export interface TurnTerminalResult {
   readonly status: "completed" | "cancelled" | "failed";
   readonly errorCode?: string;
   readonly errorMessage?: string;
+  readonly limit?: RunProviderLimit | null;
 }
 
 export interface ActiveTurnController {
@@ -428,6 +431,7 @@ const handlePermissionsApproval = async (
 };
 
 export const createCodexTurnRouter = (): CodexTurnRouter => {
+  let lastRateLimits: Record<string, unknown> | null = null;
   const activeTurnsByTurnId = new Map<string, ActiveTurnController>();
   const pendingTurnByThread = new Map<string, ActiveTurnController>();
   const retiredTurnIds = new Set<string>();
@@ -622,6 +626,10 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
 
     handleNotification: (notification) => {
       const params = isRecord(notification.params) ? notification.params : {};
+      if (notification.method === "account/rateLimits/updated") {
+        lastRateLimits = isRecord(params.rateLimits) ? params.rateLimits : null;
+        return;
+      }
       const turn = resolveTurn(params);
       if (turn === undefined || turn.settled) {
         return;
@@ -710,6 +718,9 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
             status: "failed",
             errorCode: authExpired ? "provider_signed_out" : "codex_turn_failed",
             errorMessage: errMsg,
+            limit: authExpired
+              ? null
+              : codexLimitOf(errorObj, lastRateLimits, turn.input.target.model),
           });
         } else {
           turn.settle({ status: "completed" });

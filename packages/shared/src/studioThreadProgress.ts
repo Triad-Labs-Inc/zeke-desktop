@@ -21,17 +21,20 @@ import { studioUserStopErrorCode } from "./studioState.ts";
 /** A queued wake the person's own message made needless: that run takes the messages. */
 export const joinedByMessageErrorCode = "joined_by_message";
 export const nothingToDeliverErrorCode = "nothing_to_deliver";
+/** The person's Stop reached it before it began, so what it was for waits for them. */
+export const keptByStopErrorCode = "kept_by_stop";
 export const chatArchivedErrorCode = "chat_archived";
 
-/** Ends of a run started only to read messages, that had none left to read. */
+/** Ends of a run that nobody typed and that never began, which say nothing of its thread. */
 export const studioSpentWakeErrorCodes = [
   joinedByMessageErrorCode,
   nothingToDeliverErrorCode,
+  keptByStopErrorCode,
 ] as const;
 
 /**
  * Whether a run says nothing about how its thread is doing: a wake with nothing to
- * read, or a message the person took back before any agent had it. The store asks
+ * read or kept by a Stop, or a message the person took back before any agent had it. The store asks
  * the same in SQL (`isTracelessRunSql`).
  */
 export const isTracelessStudioRun = (run: {
@@ -152,8 +155,13 @@ export const studioThreadStatusOf = (thread: {
   readonly openInside: number;
   /** What it waits for is an answer from the thread above. */
   readonly waitsForParent: boolean;
+  /** Its next run, or work that was cut off, waits for its account's usage limit. */
+  readonly waitsForLimit: boolean;
 }): StudioThreadStatus => {
   const { state } = thread;
+  if (thread.waitsForLimit && (state === "queued" || state === "interrupted")) {
+    return "waiting_for_usage_limit";
+  }
   switch (state) {
     case "settled":
     case "interrupted":

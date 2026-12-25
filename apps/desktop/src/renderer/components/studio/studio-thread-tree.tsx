@@ -34,6 +34,7 @@ import {
   studioThreadPaneRows,
   studioThreadRowKey,
 } from "../../lib/studioThreadPaneRows.ts";
+import { isStudioLimitWait, sameStudioRunWait } from "../../lib/studioRunWaitWords.ts";
 import {
   isStudioRunAtWork,
   type StudioThreadNode,
@@ -128,7 +129,7 @@ interface ThreadRowProps {
 const looksTheSame = (one: StudioThreadNode, other: StudioThreadNode): boolean =>
   one === other ||
   (one.summary === other.summary &&
-    one.wait === other.wait &&
+    sameStudioRunWait(one.wait, other.wait) &&
     one.heldMail === other.heldMail &&
     one.isPaused === other.isPaused &&
     one.inside.open === other.inside.open &&
@@ -176,7 +177,10 @@ const ThreadRow = memo(function ThreadRow({
   const isMain = level === 1;
   const line = studioThreadOwnLine(node);
   // The header counts what is at work in the main thread's tree, and a turning ring says "Working".
-  const stateLine = (isMain ? line?.isOwn === false : line?.tone === "working") ? null : line;
+  const isSaidElsewhere = isMain
+    ? line?.isOwn === false && !isStudioLimitWait(node.wait)
+    : line?.tone === "working";
+  const stateLine = isSaidElsewhere ? null : line;
   const detail = isMain
     ? null
     : (studioThreadDetail(
