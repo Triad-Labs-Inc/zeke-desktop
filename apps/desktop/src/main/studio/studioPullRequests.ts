@@ -643,35 +643,50 @@ const remoteRefsOf = (
       )
     : Effect.succeed([]);
 
-/** `owner/repo` in a GitHub address, such as a PR's page or an API answer's `url`. */
-const repositoryIn = (url: string | null): string | null =>
-  /^https?:\/\/[^/]+\/(?:api\/v3\/)?(?:repos\/)?([^/]+\/[^/]+)\//u.exec(url ?? "")?.[1] ?? null;
+interface GitHubRepository {
+  readonly host: string;
+  /** `owner/repo` */
+  readonly name: string;
+}
+
+/** The repository a page on GitHub belongs to: its own, or a PR's. */
+const repositoryOfPage = (url: string | null): GitHubRepository | null => {
+  const found = /^https:\/\/([^/]+)\/([\w.-]+\/[\w.-]+)(?:\/|$)/u.exec(url ?? "");
+  return found === null ? null : { host: found[1]!, name: found[2]! };
+};
+
+/** Whether a remote's address, over HTTPS or SSH, is this repository's. */
+const isAddressOf = (address: string, repository: GitHubRepository): boolean => {
+  const found =
+    /^(?:(?:https?|ssh|git):\/\/)?(?:[^/@]*@)?([^/:]+)(?::\d+(?=\/))?[/:]\/?(.+?)(?:\.git)?\/*$/u.exec(
+      address.toLowerCase(),
+    );
+  const host = repository.host.toLowerCase();
+  return (
+    found !== null &&
+    // GitHub's SSH over the HTTPS port.
+    (found[1] === host || found[1] === `ssh.${host}`) &&
+    found[2] === repository.name.toLowerCase()
+  );
+};
 
 /**
- * The remotes that may be the PR's repository: those whose address names it, else (an SSH alias,
- * say) all of them. A mirror is not asked when the repository itself is there.
+ * The remotes that may be the PR's repository: those whose address is that repository's, else (an
+ * SSH alias, say) all of them. A mirror is not asked when the repository itself is there.
  */
 const remotesOfRepository = (
   git: string,
   folder: string,
-  repository: string | null,
+  repository: GitHubRepository,
 ): Effect.Effect<{ readonly remotes: ReadonlyArray<string>; readonly isCertain: boolean }> =>
   Effect.gen(function* () {
     const remotes = yield* listRemotes(git, folder);
-    if (repository === null || remotes.length === 1) {
-      return { remotes, isCertain: remotes.length === 1 };
+    if (remotes.length === 1) {
+      return { remotes, isCertain: true };
     }
     const named = yield* Effect.filter(remotes, (remote) =>
-      gitRead(git, folder, ["remote", "get-url", remote]).pipe(
-        Effect.map((result) =>
-          firstOutputLine(result)
-            .toLowerCase()
-            .replace(/(?:\.git)?\/*$/u, "")
-            .split(/[/:]/u)
-            .slice(-2)
-            .join("/"),
-        ),
-        Effect.map((name) => name === repository.toLowerCase()),
+      gitRead(git, folder, ["config", "--get", `remote.${remote}.url`]).pipe(
+        Effect.map((result) => isAddressOf(firstOutputLine(result), repository)),
       ),
     );
     return named.length > 0 ? { remotes: named, isCertain: true } : { remotes, isCertain: false };
@@ -707,33 +722,53 @@ const fetchCommit = (args: {
 
 type PrOutcome = "nothing was sent" | "it wasn't merged";
 
+/** The repository `gh` opens a PR in, which in a fork may be any of the remotes', or another. */
+const readPrRepository = (
+  gh: string,
+  folder: string,
+): Effect.Effect<GitHubRepository, StudioGitError> =>
+  runStudioGitCommand(gh, ["repo", "view", "--json", "url"], {
+    cwd: folder,
+    timeoutMillis: ghReadTimeoutMillis,
+    maxStdoutBytes: 64 * 1024,
+  }).pipe(
+    Effect.flatMap((read) => {
+      const repository = read.ok
+        ? repositoryOfPage(asString(asRecord(parseJson(read.stdout))?.url))
+        : null;
+      return repository === null
+        ? Effect.fail(couldNotCheck("pr_failed", " on GitHub", "nothing was sent"))
+        : Effect.succeed(repository);
+    }),
+  );
+
 /**
- * Where a branch stands in the PR's repository, as `gh` finds that repository for the PR. The one
- * answer that no remote, whose address and branches an agent can change, can stand in for.
+ * The commit a branch has on GitHub now, or `null` without such a branch. No remote can stand in
+ * for this answer, and the repository is always named: `gh api` would pick one by other rules
+ * than `gh pr` does.
  */
 const readBranchOnGitHub = (args: {
   readonly gh: string;
   readonly folder: string;
+  readonly repository: GitHubRepository;
   readonly branch: string;
   readonly outcome: PrOutcome;
-}): Effect.Effect<
-  { readonly commit: string | null; readonly repository: string | null },
-  StudioGitError
-> =>
+}): Effect.Effect<string | null, StudioGitError> =>
   Effect.gen(function* () {
+    const { host, name } = args.repository;
     const read = yield* runStudioGitCommand(
       args.gh,
-      ["api", `repos/{owner}/{repo}/git/ref/heads/${args.branch}`],
+      ["api", `repos/${name}/git/ref/heads/${args.branch}`, `--hostname=${host}`],
       { cwd: args.folder, timeoutMillis: ghReadTimeoutMillis, maxStdoutBytes: 64 * 1024 },
     );
     if (!read.ok && /HTTP (?:404|409)/u.test(read.stderr)) {
-      return { commit: null, repository: null };
+      return null;
     }
     const data = read.ok ? asRecord(parseJson(read.stdout)) : null;
-    const commit = asString(asRecord(data?.object)?.sha);
-    return commit === null
-      ? yield* couldNotCheck("pr_failed", " on GitHub", args.outcome)
-      : { commit, repository: repositoryIn(asString(data?.url)) };
+    return (
+      asString(asRecord(data?.object)?.sha) ??
+      (yield* couldNotCheck("pr_failed", " on GitHub", args.outcome))
+    );
   });
 
 /**
@@ -751,12 +786,12 @@ const refusePrivateCopiesInPr = (args: {
   readonly baseBranch: string;
   /** The base's commit as the PR names it, which may be an older one. */
   readonly baseCommit: string | null;
-  readonly repository: string | null;
+  readonly repository: GitHubRepository;
   readonly outcome: PrOutcome;
 }): Effect.Effect<void, StudioGitError> =>
   Effect.gen(function* () {
-    const { git, gh, folder, copies, branch, baseBranch, outcome } = args;
-    const { remotes, isCertain } = yield* remotesOfRepository(git, folder, args.repository);
+    const { git, gh, folder, copies, branch, baseBranch, repository, outcome } = args;
+    const { remotes, isCertain } = yield* remotesOfRepository(git, folder, repository);
     for (const { commit, ref } of args.heads) {
       // A teammate's commit, or one GitHub made itself ("Update branch"), may not be here yet.
       if (ref !== null) {
@@ -794,7 +829,8 @@ const refusePrivateCopiesInPr = (args: {
     const knownBase = args.baseCommit !== null ? [args.baseCommit] : [];
     let held = yield* findHeld(knownBase);
     if (held !== null && held.length > 0) {
-      const { commit } = yield* readBranchOnGitHub({ gh, folder, branch: baseBranch, outcome });
+      const base = { gh, folder, repository, branch: baseBranch, outcome };
+      const commit = yield* readBranchOnGitHub(base);
       if (commit !== null) {
         const ref = `refs/heads/${baseBranch}`;
         if (!(yield* fetchCommit({ git, folder, remotes, ref, commit }))) {
@@ -1054,7 +1090,14 @@ export const createStudioPr = (
       // An agent may have pushed a copy there and dropped it here since. Other places the branch
       // is pushed to are no part of a PR, and Push checks each of them itself.
       const outcome = "nothing was sent";
-      const there = yield* readBranchOnGitHub({ gh, folder: args.folder, branch, outcome });
+      const repository = yield* readPrRepository(gh, args.folder);
+      const there = yield* readBranchOnGitHub({
+        gh,
+        folder: args.folder,
+        repository,
+        branch,
+        outcome,
+      });
       yield* refusePrivateCopiesInPr({
         git: args.git,
         gh,
@@ -1062,12 +1105,12 @@ export const createStudioPr = (
         copies,
         heads: [
           { commit: "HEAD", ref: null },
-          ...(there.commit !== null ? [{ commit: there.commit, ref: `refs/heads/${branch}` }] : []),
+          ...(there !== null ? [{ commit: there, ref: `refs/heads/${branch}` }] : []),
         ],
         branch,
         baseBranch,
         baseCommit: null,
-        repository: there.repository,
+        repository,
         outcome,
       });
     }
@@ -1184,6 +1227,10 @@ export const mergeStudioPr = (
     }
     const copies = args.privateCopies ?? noPrivateCopies;
     if (copies.files.length > 0) {
+      const repository = repositoryOfPage(asString(data.url));
+      if (repository === null) {
+        return yield* couldNotCheck("pr_failed", " on GitHub", "it wasn't merged");
+      }
       yield* refusePrivateCopiesInPr({
         git: args.git,
         gh,
@@ -1196,7 +1243,7 @@ export const mergeStudioPr = (
           asString(data.baseRefName) ??
           (yield* resolveDefaultBranch(args.git, args.folder, args.defaultBranch)),
         baseCommit: asString(data.baseRefOid),
-        repository: repositoryIn(asString(data.url)),
+        repository,
         outcome: "it wasn't merged",
       });
     }

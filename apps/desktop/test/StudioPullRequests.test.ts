@@ -9,7 +9,6 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -104,6 +103,13 @@ const pushOf = (repo: string, privateCopies: ReturnType<typeof secretCopies>) =>
 const branchesOf = (bare: string) =>
   git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n");
 
+/** Gives a remote its real address, though Git still finds the bare repository beside `repo`. */
+const addressOnGitHub = (repo: string, remote: string, address = "git@github.com:example/repo") => {
+  const place = git(repo, "remote", "get-url", remote);
+  git(repo, "config", `url.${place}.insteadOf`, address);
+  git(repo, "remote", "set-url", remote, address);
+};
+
 /** A stand-in `gh`: answers from files in its folder and records what it was asked. */
 const makeFakeGh = () => {
   const dir = realpathSync.native(makeTempDir("zeke-fake-gh-"));
@@ -128,12 +134,16 @@ case "$1 $2" in
     for a in "$@"; do printf '%s\\n' "$a"; done > "$dir/merge-args"; exit 0;;
 esac
 case "$1 $2" in
-  "api repos/{owner}/{repo}/git/ref/heads/"*)
+  "repo view")
+    if [ -f "$dir/api-fail" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
+    echo '{"url":"https://github.com/example/repo"}'; exit 0;;
+  "api repos/example/repo/git/ref/heads/"*)
+    [ "$3" = "--hostname=github.com" ] || exit 1
     branch="\${2#*/git/ref/heads/}"
     if [ -f "$dir/api-fail" ]; then echo "error connecting to api.github.com" >&2; exit 1; fi
     if [ -f "$dir/github" ]; then sha=$(git -C "$(cat "$dir/github")" rev-parse --verify --quiet "refs/heads/$branch"); fi
     if [ -z "$sha" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
-    echo "{\\"url\\":\\"https://api.github.com/repos/example/repo/git/refs/heads/$branch\\",\\"object\\":{\\"sha\\":\\"$sha\\"}}"
+    echo "{\\"object\\":{\\"sha\\":\\"$sha\\"}}"
     exit 0;;
 esac
 if [ "$1" = "api" ]; then
@@ -646,6 +656,25 @@ describe.skipIf(gitBinary === null)("studioPullRequests: real Git, fake gh", () 
       });
       assert.strictEqual((yield* openPr).number, 7);
 
+      // With a second remote, by the address of the one that is the PR's repository; a mirror on
+      // another host has the same name.
+      const mirror = path.join(path.dirname(repo), "mirror.git");
+      git(path.dirname(repo), "init", "--quiet", "--bare", "mirror.git");
+      git(repo, "remote", "add", "mirror", mirror);
+      git(repo, "push", "--quiet", "mirror", "main");
+      git(repo, "push", "--quiet", "origin", ":feat/both");
+      addressOnGitHub(repo, "mirror", "https://git.example.invalid/example/repo.git");
+      assert.include(failureOf(yield* Effect.exit(openPr))?.message ?? "", "hold .env");
+      for (const address of [
+        "https://github.com/example/repo.git",
+        "ssh://git@ssh.github.com:443/example/repo",
+        "git@github.com:Example/Repo.git",
+      ]) {
+        addressOnGitHub(repo, "origin", address);
+        assert.strictEqual((yield* openPr).number, 7);
+        git(repo, "push", "--quiet", "origin", ":feat/both");
+      }
+
       // Pushed by the agent itself, also under another name: still the thread's own upstream.
       for (const pushedAs of ["feat/leak", "backup"]) {
         git(repo, "checkout", "--quiet", "-B", "feat/leak", start);
@@ -867,10 +896,7 @@ exec '${gitBinary!}' "$@"
 
       // GitHub says where its base is, whether or not a remote's address names that repository.
       assert.isTrue((yield* merge(updated)).merged);
-      const github = path.join(path.dirname(repo), "example", "repo.git");
-      mkdirSync(path.dirname(github));
-      symlinkSync(path.join(path.dirname(repo), "origin.git"), github);
-      git(repo, "remote", "set-url", "origin", github);
+      addressOnGitHub(repo, "origin");
       assert.isTrue((yield* merge(updated)).merged);
       // A clone of a single branch keeps no `refs/remotes` of the base, however often it is
       // fetched. The base has another commit by now, too.
