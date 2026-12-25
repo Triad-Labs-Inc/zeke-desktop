@@ -17,6 +17,12 @@ export const vendorInstallCommands = {
 
 export type GuidedInstallProvider = keyof typeof vendorInstallCommands;
 
+/**
+ * Pi's own npm command, for the person to copy: Studio doesn't run it, because it
+ * needs their Node. `--ignore-scripts` is part of Pi's instructions.
+ */
+export const piInstallCommand = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
+
 export const antigravityInstallCommand = vendorInstallCommands.antigravity;
 
 /** Providers Studio can install and update with one click (curl-installable CLIs). */

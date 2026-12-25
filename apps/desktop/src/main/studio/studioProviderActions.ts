@@ -14,7 +14,11 @@ import type {
   StudioProviderActionRequest,
   StudioProviderActionResult,
 } from "../../studioIpc.ts";
-import { hasGuidedSetupStep, vendorInstallCommands } from "../../studio/providerSetup.ts";
+import {
+  hasGuidedSetupStep,
+  piInstallCommand,
+  vendorInstallCommands,
+} from "../../studio/providerSetup.ts";
 import type { SystemBrowser } from "../accounts/Accounts.ts";
 import type { Clipboard } from "../members/Members.ts";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
@@ -52,7 +56,7 @@ export const fallbackInstallCommands: Readonly<Record<StudioProvider, string>> =
   codex: vendorInstallCommands.codex,
   antigravity: vendorInstallCommands.antigravity,
   opencode: vendorInstallCommands.opencode,
-  pi: "npm install -g @mariozechner/pi-coding-agent",
+  pi: piInstallCommand,
 };
 
 export const fallbackAuthCommands: Readonly<Record<StudioProvider, string>> = {
