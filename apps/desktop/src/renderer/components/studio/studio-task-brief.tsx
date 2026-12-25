@@ -27,10 +27,9 @@ export const StudioTaskBrief = memo(function StudioTaskBrief({
       data-studio-part={brief.id}
       className={cn(studioCardClass, "flex flex-col gap-1.5 px-4 py-3.5")}
     >
-      <p className="flex min-w-0 text-detail whitespace-pre text-muted-foreground">
-        <span className="shrink-0">Task from </span>
-        <StudioOtherThread chatId={brief.fromChatId} label={brief.fromLabel} />
-        <span className="shrink-0"> · Written by its agent</span>
+      <p className="text-detail wrap-anywhere text-muted-foreground">
+        Task from <StudioOtherThread chatId={brief.fromChatId} label={brief.fromLabel} isWhole /> ·
+        Written by its agent
       </p>
       <StudioFoldedText
         id={brief.id}

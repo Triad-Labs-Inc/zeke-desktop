@@ -108,21 +108,23 @@ export function StudioThreadMail({
               "flex flex-col gap-1.5 px-4 py-3 text-reading text-foreground",
             )}
           >
-            <p className="flex min-w-0 items-baseline gap-1.5 text-detail text-muted-foreground">
-              <span className="flex min-w-0 font-medium text-foreground">
+            <p className="text-detail wrap-anywhere text-muted-foreground">
+              <span className="font-medium text-foreground">
                 {isFromPerson ? (
                   "You"
                 ) : (
                   <>
-                    <span className="shrink-0 whitespace-pre">From thread “</span>
-                    <StudioOtherThread chatId={message.fromChatId} label={message.fromLabel} />”
+                    From thread “
+                    <StudioOtherThread
+                      chatId={message.fromChatId}
+                      label={message.fromLabel}
+                      isWhole
+                    />
+                    ”
                   </>
                 )}
               </span>
-              <span className="shrink-0">
-                · {kindLabels[message.kind]}
-                {isFromPerson ? "" : " by another agent"}
-              </span>
+              {` · ${kindLabels[message.kind]}${isFromPerson ? "" : " by another agent"}`}
             </p>
             <div className="max-h-80 overflow-y-auto">
               <MarkdownContent

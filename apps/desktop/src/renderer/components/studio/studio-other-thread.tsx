@@ -46,7 +46,7 @@ export function StudioOtherThread({
       onClick={() => openStudioThread(chatId)}
       className={cn(
         "underline-offset-4 hover:underline",
-        isWhole ? "text-start wrap-anywhere whitespace-normal" : "min-w-0 shrink",
+        isWhole ? "text-start wrap-anywhere whitespace-normal" : "block max-w-full min-w-0 shrink",
         className,
       )}
     >

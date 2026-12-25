@@ -985,8 +985,7 @@ describe("a report from a thread inside", () => {
     });
     const report = screen.getByRole("listitem", { name: "Report from Landing page" });
     expect(report.textContent).toContain("feat/told in example-site");
-    const rest = within(report).getByText(/The rest of its answer is in/).parentElement;
-    if (rest === null) throw new Error("No line about the rest");
+    const rest = within(report).getByText(/The rest of its answer is in/);
     await user.click(within(rest).getByRole("button", { name: "Landing page" }));
     expect(openChatId()).toBe("Landing page");
   });
@@ -1007,6 +1006,53 @@ describe("a report from a thread inside", () => {
       "This is the end of its answer. The beginning was deleted with the thread.Done too.",
     );
     expect(screen.queryByText(/The rest of its answer/)).toBeNull();
+  });
+
+  it("lets every line that names a thread go on to the next one, so none loses its name", async () => {
+    const long = "A long look into who the page is for, and what they need from it";
+    const more = { from: 2, offset: 0 };
+    const named = { fromLabel: long };
+    const reportWith = (id: string, left: object) =>
+      mailOf("report", "Audience", "Launch plan", "Done.", {
+        ...named,
+        id,
+        payload: { outcome: "finished", branch: null, more: left },
+      });
+    await show("Launch plan", {
+      threads: [{ id: "Launch plan" }, { ...audience, chat: { ...audience.chat, title: long } }],
+      pages: {
+        "Launch plan": {
+          ...withReports([
+            reportWith("start", { ...more, isEnd: true }),
+            reportWith("end", more),
+            mailOf("message", "Audience", "Launch plan", "Hello.", named),
+          ])["Launch plan"],
+          brief: mailOf("brief", "Audience", "Launch plan", "Do it.", named),
+        },
+      },
+    });
+    const lines = [
+      `This is the end of its answer. The beginning is in ${long}`,
+      `The rest of its answer is in ${long}`,
+      `Task from ${long} · Written by its agent`,
+      `From thread “${long}” · Message by another agent`,
+    ].map((words) => {
+      const line = [...document.querySelectorAll("p")].find((p) => p.textContent === words);
+      if (line === undefined) throw new Error(`No line “${words}”`);
+      return line;
+    });
+    for (const line of lines) {
+      expect(line.className).not.toMatch(/(^| )(flex|truncate|whitespace-pre)( |$)/u);
+      const link = within(line).getByRole("button", { name: long });
+      expect(link.className).toContain("whitespace-normal");
+      expect(link.querySelector(".truncate")).toBeNull();
+    }
+    // A card's title is one line: the name ends in "…" at the card's edge, never cut off without it.
+    const [report] = screen.getAllByRole("listitem", { name: `Report from ${long}` });
+    if (report === undefined) throw new Error("No report");
+    const [title] = within(report).getAllByRole("button", { name: long });
+    expect(title?.className).toContain("max-w-full");
+    expect(title?.querySelector(".truncate")).toBeTruthy();
   });
 
   it("does not say its agent wrote what Zeke says for one that wrote nothing", async () => {
@@ -1127,6 +1173,42 @@ describe("inside a thread another one started", () => {
       upsert({ ...landing, chat: { ...landing.chat, parentChatId: null, rootChatId: null } }),
     );
     expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
+  });
+});
+
+describe("the way back from a thread whose own parent is settled", () => {
+  it("leads to the thread it shows inside of, by the rule of the sidebar and the pane", async () => {
+    const { user } = await show("Review", {
+      threads: [
+        ...plan,
+        { id: "Review", parent: "Landing page", root: "Launch plan", started: 3, ...running },
+      ],
+    });
+    expect(screen.getByRole("button", { name: "Back to Landing page" })).toBeTruthy();
+    await push({ kind: "chat_deleted", chatId: "Landing page", detachLibraryFiles: false });
+    act(openStudioThreadsPane);
+    const inside = tree()?.querySelector('[aria-label^="Review"]');
+    expect(inside?.getAttribute("aria-level")).toBe("2");
+    await user.click(screen.getByRole("button", { name: "Back to Launch plan" }));
+    expect(openChatId()).toBe("Launch plan");
+    expect(screen.queryByRole("button", { name: /^Back to/ })).toBeNull();
+  });
+
+  it("leads to one in between where Main says it is inside that", async () => {
+    await show("Check", {
+      threads: [
+        ...plan,
+        {
+          id: "Check",
+          parent: "Settled",
+          root: "Launch plan",
+          insideChatId: "Landing page",
+          started: 4,
+          ...running,
+        },
+      ],
+    });
+    expect(screen.getByRole("button", { name: "Back to Landing page" })).toBeTruthy();
   });
 });
 

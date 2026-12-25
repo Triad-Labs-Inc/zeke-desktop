@@ -54,6 +54,8 @@ export interface StudioThreadNode {
 /** Where a thread shows in a list with one level inside each main thread. */
 export interface StudioThreadPlace {
   readonly mainId: string;
+  /** The thread it shows directly inside, at any depth; `null` for a main thread. */
+  readonly parentId: string | null;
   /** The row that stands for it: its own, or its ancestor's directly inside the main thread. */
   readonly rowId: string;
 }
@@ -177,7 +179,7 @@ export const growStudioThreadForest = (
   for (const [chatId, summary] of summaries) {
     const parentId = parents.get(chatId) ?? null;
     if (parentId === null) {
-      order.push({ summary, place: { mainId: chatId, rowId: chatId } });
+      order.push({ summary, place: { mainId: chatId, parentId: null, rowId: chatId } });
       continue;
     }
     const siblings = childrenOf.get(parentId);
@@ -191,10 +193,11 @@ export const growStudioThreadForest = (
   for (let index = 0; index < order.length; index += 1) {
     const above = order[index];
     if (above === undefined) break;
-    for (const summary of childrenOf.get(above.summary.chat.chatId) ?? []) {
+    const parentId = above.summary.chat.chatId;
+    for (const summary of childrenOf.get(parentId) ?? []) {
       const { mainId } = above.place;
       const rowId = index < mainCount ? summary.chat.chatId : above.place.rowId;
-      order.push({ summary, place: { mainId, rowId } });
+      order.push({ summary, place: { mainId, parentId, rowId } });
     }
   }
 

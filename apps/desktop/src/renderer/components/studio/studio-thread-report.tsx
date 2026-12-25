@@ -117,9 +117,8 @@ function ElsewhereLine({
   return fromChatId === null ? (
     <p className="text-detail text-muted-foreground">{gone}</p>
   ) : (
-    <p className="flex min-w-0 text-detail whitespace-pre text-muted-foreground">
-      <span className="shrink-0">{before}</span>
-      <StudioOtherThread chatId={fromChatId} label={fromLabel} />
+    <p className="text-detail wrap-anywhere text-muted-foreground">
+      {before} <StudioOtherThread chatId={fromChatId} label={fromLabel} isWhole />
     </p>
   );
 }
@@ -200,7 +199,7 @@ export const StudioThreadReport = memo(function StudioThreadReport({
       {more?.isEnd === true ? (
         <ElsewhereLine
           report={report}
-          before="This is the end of its answer. The beginning is in "
+          before="This is the end of its answer. The beginning is in"
           gone="This is the end of its answer. The beginning was deleted with the thread."
         />
       ) : null}
@@ -216,7 +215,7 @@ export const StudioThreadReport = memo(function StudioThreadReport({
       {more === null || more.isEnd === true ? null : (
         <ElsewhereLine
           report={report}
-          before="The rest of its answer is in "
+          before="The rest of its answer is in"
           gone="The rest of its answer was deleted with the thread."
         />
       )}

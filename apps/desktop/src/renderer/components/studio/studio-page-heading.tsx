@@ -3,6 +3,7 @@ import { useState } from "react";
 import { activeProjectIdOf, studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { returnToStudioThread } from "../../lib/studioThreadOpen.ts";
+import { studioThreadForestOf } from "../../lib/studioThreadTree.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
@@ -77,18 +78,15 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
   const projectTint = useStudioStore(
     (s) => s.projects.find((project) => project.projectId === projectId)?.tintIndex ?? 0,
   );
-  // The thread directly above, while it is in the list: a settled one is not there to go to.
-  const parentId = useStudioStore((s) => {
-    const parent =
-      s.selectedChatId === null
-        ? null
-        : s.chats.find((entry) => entry.chat.chatId === s.selectedChatId)?.chat.parentChatId;
-    return parent != null && s.chats.some((entry) => entry.chat.chatId === parent) ? parent : null;
-  });
+  // The one it shows inside in the sidebar and the Threads pane: a settled thread is not there to go to.
+  const parentId = useStudioStore((s) =>
+    s.selectedChatId === null
+      ? null
+      : (studioThreadForestOf(s).places.get(s.selectedChatId)?.parentId ?? null),
+  );
   const parentTitle = useStudioStore((s) => {
-    const parent =
-      parentId === null ? undefined : s.chats.find((entry) => entry.chat.chatId === parentId);
-    return parent === undefined ? null : studioThreadTitle(parent.chat);
+    const parent = parentId === null ? undefined : studioThreadForestOf(s).byId.get(parentId);
+    return parent === undefined ? null : studioThreadTitle(parent.summary.chat);
   });
   const actions = useStudioStore((s) => s.actions);
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null);

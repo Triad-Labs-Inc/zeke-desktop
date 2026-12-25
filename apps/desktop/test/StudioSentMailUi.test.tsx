@@ -273,7 +273,7 @@ describe("a message to another thread", () => {
     const user = userEvent.setup();
     await user.click(within(list).getByRole("button", { name: "Open Website refresh" }));
     const got = await screen.findByRole("list", { name: "Messages from other threads" });
-    expect(got.textContent).toContain("From thread “Launch plan”· Message by another agent");
+    expect(got.textContent).toContain("From thread “Launch plan” · Message by another agent");
     expect(got.textContent).toContain("Because you wrote: “Tell the website thread”");
     // Two presses this quick would count as one.
     resetStudioThreadOpenForTests();

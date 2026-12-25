@@ -685,9 +685,9 @@ describe("Studio private chat UI", () => {
     const items = within(list!).getAllByRole("listitem");
     expect(items[0]?.textContent).toContain("Fix the loginReport by its agent");
     expect(items[0]?.textContent).toContain("The report text");
-    expect(items[1]?.textContent).toMatch(/^You· Answer(?! by another agent)/u);
+    expect(items[1]?.textContent).toMatch(/^You · Answer(?! by another agent)/u);
     // A thread may call itself anything; it still reads as a thread.
-    expect(items[2]?.textContent).toContain("From thread “you”· Answer by another agent");
+    expect(items[2]?.textContent).toContain("From thread “you” · Answer by another agent");
     // A wake that came to nothing leaves nothing behind once another run followed.
     expect(screen.queryByText("Could not start this time.")).toBeNull();
     expect(screen.getByText("Messages from other threads are waiting.")).toBeTruthy();
