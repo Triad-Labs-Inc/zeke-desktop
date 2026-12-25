@@ -371,6 +371,21 @@
   threads of all workspaces, because they share one computer, so only the open workspace's number
   applies. A run waiting for an approval holds no slot, or threads the person has not answered would
   block the rest.
+- **An AI account out of usage holds the runs agents started, never the person's**
+  ([studioLimitHolds.ts](../../apps/desktop/src/main/studio/studioLimitHolds.ts)): work it cut off is
+  the only work Studio takes up again by itself, and it is never moved to another provider instead.
+  What the person says in such a thread, answers included, goes first, and takes that work's place only
+  if it comes to something. So paused work is read from a thread's saved runs each time (`pausedRunOf`)
+  and kept nowhere else, and while there is any, it says how the thread is doing, not a later message
+  that failed: the thread above would hear of a failure. What waits is the thread, on its account,
+  wherever it is moved. Its access, never more than any thread above has, is worked out as it starts,
+  and is Supervised after a restart. Whatever lets the person's Stop reach more threads must
+  take what agents queued there out of the queue (`dropWakesKeptByStop` in
+  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), or it says for hours that
+  it goes on, and then does not.
+- **An adapter reports a `limit` only for what waiting ends**
+  ([agentLimits.ts](../../apps/desktop/src/runner/adapters/agentLimits.ts)), never for missing credit,
+  a lost sign-in or an overload, though some agents give those the same error code.
 - **Self-describing harnesses & sticky permissions (`HarnessAdapter.ts`, `studioState.ts`):**
   Five local harnesses plug into the same `HarnessAdapter` registry (`claude-code`, `codex`,
   `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to
