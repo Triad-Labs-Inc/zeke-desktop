@@ -3,7 +3,8 @@ import { useState } from "react";
 import { activeProjectIdOf, studioThreadTitle } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { returnToStudioThread } from "../../lib/studioThreadOpen.ts";
-import { studioParentIdOf, studioThreadForestOf } from "../../lib/studioThreadTree.ts";
+import { studioThreadForestOf } from "../../lib/studioThreadTree.ts";
+import { useStudioParentId } from "../../lib/useStudioParentId.ts";
 import { Button } from "../ui/button.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
@@ -78,7 +79,7 @@ export function StudioPageHeading({ fallbackTitle }: { readonly fallbackTitle: s
   const projectTint = useStudioStore(
     (s) => s.projects.find((project) => project.projectId === projectId)?.tintIndex ?? 0,
   );
-  const parentId = useStudioStore((s) => studioParentIdOf(s, s.selectedChatId));
+  const parentId = useStudioParentId(selectedChatId);
   const parentTitle = useStudioStore((s) => {
     const parent = parentId === null ? undefined : studioThreadForestOf(s).byId.get(parentId);
     return parent === undefined ? null : studioThreadTitle(parent.summary.chat);

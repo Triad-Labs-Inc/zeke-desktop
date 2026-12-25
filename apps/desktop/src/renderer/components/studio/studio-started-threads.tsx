@@ -58,6 +58,8 @@ function RowState({ node }: { readonly node: StudioThreadNode }) {
   const { summary } = node;
   const line = studioThreadLine(node, "inside");
   if (line === null) {
+    // The sidebar leaves a main thread's row quiet; here nothing else would say it.
+    if (node.state === "stopped") return "Stopped";
     if (!isStudioThreadDone(node)) return null;
     return (
       <span className="tabular-nums">

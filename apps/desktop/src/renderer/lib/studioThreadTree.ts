@@ -330,26 +330,6 @@ export const studioThreadForestOf = (source: StudioThreadSource): StudioThreadFo
 };
 
 /**
- * The thread to go back to from `chatId`: the one it shows inside in the sidebar
- * and the Threads pane. A settled one is in no tree, but still knows where it was;
- * its parent, or else its main thread, is there to go to only while it is listed.
- */
-export const studioParentIdOf = (
-  state: StudioThreadSource & Pick<StudioStoreState, "chatPages" | "settledChats">,
-  chatId: string | null,
-): string | null => {
-  if (chatId === null) return null;
-  const { byId, places } = studioThreadForestOf(state);
-  const place = places.get(chatId);
-  if (place !== undefined) return place.parentId;
-  const chat =
-    state.chatPages[chatId]?.chat ??
-    state.settledChats?.find((settled) => settled.chatId === chatId);
-  const above = [chat?.parentChatId, chat?.rootChatId];
-  return above.find((id) => id != null && id !== chatId && byId.has(id)) ?? null;
-};
-
-/**
  * The main threads of each active project that has any, and under `null` those
  * in none. All at once, for looking a project up per thread adds up in a long list.
  */

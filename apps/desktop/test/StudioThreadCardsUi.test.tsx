@@ -740,6 +740,15 @@ describe("the card of the threads a turn started", () => {
     expect(stoppedIn(zeke)).toEqual(["Landing page"]);
   });
 
+  it("says that a thread on its own is stopped", async () => {
+    const { parent: _, ...own } = { ...landing, startedInChatId: "Launch plan" };
+    const stopped = { activeRunStatus: null, lastRunStatus: "cancelled" } as const;
+    await show("Launch plan", { threads: [plan[0]!, { ...own, ...stopped }, audience] });
+    expect(rowTexts()[0]).toBe(
+      "Landing pageOpus High · On its own · Own copy of example-siteStoppedMove under this threadOpen",
+    );
+  });
+
   it("offers no move under a thread that is settled", async () => {
     const { parent: _, ...own } = { ...landing, startedInChatId: "Launch plan" };
     await show("Launch plan", { threads: [plan[0]!, own] });

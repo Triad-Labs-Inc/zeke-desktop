@@ -265,6 +265,12 @@ const button = (name: string | RegExp) => screen.queryByRole("button", { name })
 const callsOf = (zeke: Awaited<ReturnType<typeof mount>>["zeke"], name: string) =>
   zeke.studioCalls.filter((call) => call.name === name);
 
+/** A settled thread in the tree of Launch. */
+const settledInLaunch = (id: string, parentChatId: string): StudioChat => ({
+  ...fakeThread({ id, parent: parentChatId, root: "Launch" }).chat,
+  status: "archived",
+});
+
 /** As Main says where the settled thread was. */
 const putInside = (parentChatId: string, rootChatId: string) =>
   act(() =>
@@ -379,10 +385,35 @@ describe("a settled thread", () => {
     expect(button(/^Back to/)).toBeNull();
     // Its parent is, but not its main thread.
     putInside("Research", "Notes");
-    expect(button("Back to Notes")).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Back to Notes" })).toBeTruthy();
     putInside("Notes", "Notes");
     await user.click(screen.getByRole("button", { name: "Back to Notes" }));
     expect(studioStore.getState().selectedChatId).toBe("Notes");
+  });
+
+  it("leads back to the nearest active thread above it, past settled ones", async () => {
+    // Launch › Notes › Research › Sources › Pricing, the last three settled.
+    const settled = [settledInLaunch("Research", "Notes"), settledInLaunch("Sources", "Research")];
+    const { zeke, user } = await mount({
+      handlers: {
+        findStudioChat: (chatId) =>
+          Promise.resolve({
+            ok: true,
+            data: settled.find((each) => each.chatId === chatId) ?? null,
+          }),
+      },
+    });
+    await push(
+      { kind: "chat_upserted", summary: fakeThread({ id: "Launch" }) },
+      { kind: "chat_upserted", summary: fakeThread({ id: "Notes", parent: "Launch" }) },
+    );
+    putInside("Sources", "Launch");
+    expect(await screen.findByRole("button", { name: "Back to Notes" })).toBeTruthy();
+    expect(callsOf(zeke, "findStudioChat")).toHaveLength(2);
+    // Settled as well, the one above it is next.
+    await push({ kind: "chat_deleted", chatId: "Notes", detachLibraryFiles: false });
+    await user.click(await screen.findByRole("button", { name: "Back to Launch" }));
+    expect(studioStore.getState().selectedChatId).toBe("Launch");
   });
 
   it("gets no work from a whiteboard beside it", async () => {

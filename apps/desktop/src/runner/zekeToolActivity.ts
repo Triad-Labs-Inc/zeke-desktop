@@ -307,7 +307,7 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
         detail:
           status !== "failed"
             ? null
-            : item.status === "failed" || refusal === undefined
+            : refusal === undefined
               ? item.detail
               : firstSingleLine(refusal, 300),
         ...(step.answer?.startedThread === undefined

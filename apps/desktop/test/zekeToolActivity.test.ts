@@ -264,7 +264,12 @@ describe("a call to a Zeke tool in the conversation", () => {
       { thread: id },
       { ok: false, error: "not_found", message: "No thread" },
     );
-    expect(missing.at(-1)).toMatchObject({ title: "Read a thread", status: "failed" });
+    // Whatever the harness says of it, the reason is Zeke's.
+    expect(missing.at(-1)).toMatchObject({
+      title: "Read a thread",
+      status: "failed",
+      detail: "No thread",
+    });
   });
 
   it.each(harnesses)("names the thread it started, from %s", (_name, harness) => {
