@@ -38,12 +38,18 @@ export const isSpentStudioWake = (
 export function StudioThreadMail({
   run,
   messages,
+  answersShown,
+  isAnswerWaiting,
   stoppedCount,
   onOpenLink,
   resolveLocalLink,
 }: {
   readonly run: StudioRun;
   readonly messages: ReadonlyArray<StudioThreadMessage> | undefined;
+  /** The person's answers that already show where they were asked for. */
+  readonly answersShown: ReadonlySet<string>;
+  /** The person answered this thread, and no run has read it yet. */
+  readonly isAnswerWaiting: boolean;
   /** How many went undelivered when the person stopped the run, said below it. */
   readonly stoppedCount: number;
   readonly onOpenLink: (url: string) => void;
@@ -54,13 +60,19 @@ export function StudioThreadMail({
       <p className="text-detail text-muted-foreground">
         {isTerminalRunStatus(run.status)
           ? "Messages from other threads were not delivered."
-          : "Messages from other threads are waiting."}
+          : isAnswerWaiting
+            ? "Your answer is on its way."
+            : "Messages from other threads are waiting."}
       </p>
     ) : null;
   }
+  const others = messages.filter(({ id }) => !answersShown.has(id));
+  if (others.length === 0) {
+    return null;
+  }
   return (
     <ul aria-label="Messages from other threads" className="flex min-w-0 flex-col gap-2">
-      {messages.map((message) => {
+      {others.map((message) => {
         const isFromPerson = isThreadMessageFromPerson(message);
         return (
           <li

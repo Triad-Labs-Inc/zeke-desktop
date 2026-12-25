@@ -9,6 +9,7 @@ import {
 import { Component, lazy, type ReactNode, Suspense, useEffect, useMemo, useRef } from "react";
 import { analyticsException } from "../analyticsClient.ts";
 import { PlainQuestion } from "./plain-question.tsx";
+import type { QuestionDrafts } from "./questionAnswers.ts";
 
 // json-render, zod and the components load with the first question.
 const QuestionForm = lazy(() => import("./question-form.tsx"));
@@ -43,6 +44,13 @@ export interface GeneratedQuestionProps {
   saved: unknown;
   /** While an answer is on its way: nothing can be changed or sent. */
   disabled?: boolean;
+  /**
+   * What the person had filled in before, as `onDraftsChange` gave it, or
+   * whatever was stored: read once, and what doesn't fit is left out.
+   */
+  keptDrafts?: unknown;
+  /** Hears every change to what is filled in, to keep it for `keptDrafts`. */
+  onDraftsChange?: (drafts: QuestionDrafts) => void;
   /**
    * The answers by question id. A question shown as plain words answers under
    * `answer`, unless `onSendWords` is there.
@@ -130,6 +138,8 @@ const useOnePress = (disabled: boolean) => {
 function OneQuestion({
   reading,
   disabled = false,
+  keptDrafts,
+  onDraftsChange,
   onSend,
   onSendWords,
   onSkip,
@@ -137,6 +147,8 @@ function OneQuestion({
   const once = useOnePress(disabled);
   const shared = {
     disabled,
+    keptDrafts,
+    onDraftsChange,
     onSend: (answers: GeneratedUiAnswers) => once(() => onSend(answers)),
     onSkip: () => once(onSkip),
   };

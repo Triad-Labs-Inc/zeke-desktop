@@ -25,6 +25,7 @@ import { splitStudioTurn, studioBurstEndMs } from "../../lib/studioActivityBurst
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
+import { placeStudioQuestions } from "../../lib/studioQuestionView.ts";
 import { studioRunWaitWords, useStudioRunWaitWords } from "../../lib/studioRunWaits.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import type { StudioStoreState } from "../../lib/studioStoreTypes.ts";
@@ -50,6 +51,8 @@ import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-c
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioRunCodebaseReceipts } from "./studio-codebase-receipt.tsx";
+import { StudioQuestionCards } from "./studio-question-card.tsx";
+import { StudioQuestionWatch } from "./studio-question-notices.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
@@ -89,6 +92,33 @@ const baseNameOf = (normalizedPath: string): string => {
 const autoScrollThresholdPx = 80;
 /** Nothing the person scrolled: only an end that is really in view counts, short of rounding. */
 const endInViewPx = 2;
+/**
+ * Shows the end of the conversation, except that open questions at that end
+ * too tall for the view show from the start of the first.
+ */
+const scrollToEnd = (el: HTMLElement) => {
+  const cards = [...el.querySelectorAll<HTMLElement>("[data-studio-question]")];
+  let first = cards.pop();
+  if (first !== undefined) {
+    const topOf = (y: number) => y - el.getBoundingClientRect().top + el.scrollTop;
+    const isAtEnd =
+      el.scrollHeight - topOf(first.getBoundingClientRect().bottom) <= autoScrollThresholdPx;
+    for (let above = cards.pop(); above?.nextElementSibling === first; above = cards.pop()) {
+      first = above;
+    }
+    // A little above it, so its own edge shows.
+    const start = topOf(first.getBoundingClientRect().top) - 12;
+    if (isAtEnd && start < el.scrollHeight - el.clientHeight) {
+      const { activeElement } = document;
+      // Whoever is filling one in stays where they are in it.
+      if (activeElement?.parentElement?.closest("[data-studio-question]") == null) {
+        el.scrollTop = start;
+      }
+      return;
+    }
+  }
+  el.scrollTop = el.scrollHeight;
+};
 const emptyLibraryFiles: ReadonlyArray<StudioLibraryFile> = [];
 const emptyActivities: ReadonlyArray<StudioActivityItem> = [];
 
@@ -319,6 +349,7 @@ function StudioMessageTimeline({
   filesByRun,
   threadMessagesByRun,
   stoppedMessagesByRun,
+  questions,
   capabilities,
   composerTarget,
   busyAction,
@@ -337,6 +368,7 @@ function StudioMessageTimeline({
   readonly filesByRun: Readonly<Record<string, ReadonlyArray<StudioLibraryFile>>> | undefined;
   readonly threadMessagesByRun: StudioChatPage["threadMessagesByRun"];
   readonly stoppedMessagesByRun: StudioChatPage["stoppedMessagesByRun"];
+  readonly questions: StudioChatPage["questions"];
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
@@ -422,6 +454,10 @@ function StudioMessageTimeline({
   }, [libraryFiles, onPreviewFile]);
 
   const latestRun = runs.at(-1);
+  const asked = useMemo(
+    () => placeStudioQuestions(questions, messages, threadMessagesByRun),
+    [questions, messages, threadMessagesByRun],
+  );
 
   return (
     <div className={cn(studioColumnClass, "flex flex-col gap-4.5")}>
@@ -431,6 +467,7 @@ function StudioMessageTimeline({
         const sameProviderSwitch = switches.sameProviderSwitchByMessageId.get(message.messageId);
         const stoppedCount = run !== undefined ? (stoppedMessagesByRun?.[run.runId] ?? 0) : 0;
         const receipt = run !== undefined ? handoffReceipts[run.runId] : undefined;
+        const runQuestions = run !== undefined ? asked.byRun.get(run.runId) : undefined;
         if (message.role === "user") {
           const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
           const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
@@ -441,12 +478,13 @@ function StudioMessageTimeline({
           if (
             run !== undefined &&
             run !== latestRun &&
+            runQuestions === undefined &&
             isSpentStudioWake(run, mail, stoppedCount)
           ) {
             return null;
           }
           return (
-            <div key={message.messageId} className="flex min-w-0 flex-col gap-4.5">
+            <div key={message.messageId} className="flex min-w-0 flex-col gap-4.5 empty:hidden">
               {handoff !== undefined ? (
                 <div
                   role="separator"
@@ -471,6 +509,8 @@ function StudioMessageTimeline({
                 <StudioThreadMail
                   run={run}
                   messages={mail}
+                  answersShown={asked.answerIds}
+                  isAnswerWaiting={asked.isAnswerWaiting}
                   stoppedCount={stoppedCount}
                   onOpenLink={openStudioLink}
                   resolveLocalLink={resolveLocalLink}
@@ -524,6 +564,7 @@ function StudioMessageTimeline({
                     onOpenFilesPanel={onOpenFilesPanel}
                   />
                   <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
+                  <StudioQuestionCards entries={runQuestions} />
                   <StudioStoppedMail count={stoppedCount} />
                   <StudioUndoTurn run={run} />
                 </div>
@@ -559,6 +600,7 @@ function StudioMessageTimeline({
                   onOpenFilesPanel={onOpenFilesPanel}
                 />
                 <StudioRunCodebaseReceipts chatId={run.chatId} runId={run.runId} />
+                <StudioQuestionCards entries={runQuestions} />
                 <StudioStoppedMail count={stoppedCount} />
                 <StudioUndoTurn run={run} />
               </>
@@ -566,6 +608,8 @@ function StudioMessageTimeline({
           </article>
         );
       })}
+
+      <StudioQuestionCards entries={asked.unplaced} />
 
       {switches.pendingHandoff !== null ? (
         <div
@@ -655,7 +699,7 @@ function StudioChatViewportInner({
   useEffect(() => {
     const el = scrollRef.current;
     if (el !== null && pinnedRef.current && scrollTrigger.length > 0) {
-      el.scrollTop = el.scrollHeight;
+      scrollToEnd(el);
     }
   }, [scrollTrigger]);
 
@@ -695,7 +739,7 @@ function StudioChatViewportInner({
         nextHeight > previousHeight &&
         pinnedRef.current
       ) {
-        el.scrollTop = el.scrollHeight;
+        scrollToEnd(el);
       } else if (previousHeight !== null && !pinnedRef.current) {
         // Closing a file list can bring the end back into view without a scroll event.
         updateFollowing(endInViewPx);
@@ -772,6 +816,7 @@ function StudioChatViewportInner({
               filesByRun={page.filesByRun}
               threadMessagesByRun={page.threadMessagesByRun}
               stoppedMessagesByRun={page.stoppedMessagesByRun}
+              questions={page.questions}
               capabilities={capabilities}
               composerTarget={composerTarget}
               busyAction={busyAction}
@@ -1169,6 +1214,7 @@ export function StudioPage({
         <StudioThreadFilesPane />
       </div>
 
+      <StudioQuestionWatch isCovered={coveredBySettings} />
       <StudioHandoffDialog />
     </main>
   );

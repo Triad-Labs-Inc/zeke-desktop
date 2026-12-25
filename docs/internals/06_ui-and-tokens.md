@@ -83,6 +83,17 @@ json-render and our own components. What is easy to undo by accident:
   the app that wrote them. An older app shows a newer question's words, with a box to answer in only
   when it had to leave nothing out.
 
+- **The line that says who asks is the app's** (`studio-question-card.tsx`): it stays outside the part
+  an agent laid out, which is cut off at its edges and set in its own direction, and `--needs-answer`
+  is for the app's words alone, so no question can pass itself off as Zeke. A thread's title in that
+  line is agent text too: keep it in a `<bdi>`.
+- **A half-filled answer lives in `sessionStorage`** (`studioQuestionDrafts.ts`), by account,
+  workspace and question: a reload keeps it, and it never reaches the Studio database, main or
+  another window. Whatever closes a question must take it out of `questionsForPerson`, which is what
+  forgets it.
+- **Never throw what main said about an answer:** errors from Send and Skip are reported to
+  analytics, and main's reason may quote the question.
+
 ## Layout and composer traps
 
 - **Studio's header folds, it never overlaps:** the bar is a container (`@…/page-header:`), and only

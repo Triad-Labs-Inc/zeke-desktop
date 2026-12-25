@@ -314,6 +314,48 @@ describe("asking the person", () => {
     },
   );
 
+  it.live("reads the person's answer before what other agents started earlier", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const [asking, busy, sender, byAgent] = [
+          yield* makeChat("Asking"),
+          yield* makeChat("Busy"),
+          yield* makeChat("Sender"),
+          yield* makeChat("Work"),
+        ];
+        yield* studio.updateSettings({ maxRunningThreads: 1 });
+        yield* say(asking, "Go");
+        yield* waitForPrompts(agent, 1);
+        const questionId = yield* ask(agent, 0);
+        yield* finish(agent, 0, asking);
+        yield* say(busy, "Keep going");
+        yield* waitForPrompts(agent, 2);
+
+        // An agent's message is in the queue first; the answer joins it after.
+        yield* studio.mailbox.send(scopeA, {
+          fromChatId: sender,
+          toChatId: byAgent,
+          kind: "message",
+          body: "Do this too",
+        });
+        yield* waitForRuns(byAgent, (runs) => runs.length === 1);
+        assert.isTrue((yield* reply(questionId, picked("Banks"))).ok);
+        yield* waitForRuns(asking, (runs) => runs.length === 2);
+        const [waiting] = yield* runsOf(byAgent);
+        assert.strictEqual(waiting?.status, "queued");
+
+        yield* finish(agent, 1, busy);
+        yield* waitForPrompts(agent, 3);
+        assert.include(agent.inputs[2]!.prompt, '{"answer":"Banks"}');
+        yield* finish(agent, 2, asking);
+        yield* waitForPrompts(agent, 4);
+        assert.include(agent.inputs[3]!.prompt, "Do this too");
+      }),
+    );
+  });
+
   it.live("takes a layout, gives its answers by id, and hands out the guide when asked", () => {
     const agent = makeAgent();
     return withApp(agent, () =>

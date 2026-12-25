@@ -295,6 +295,7 @@ export function TextFieldQuestion({ props }: { props: GeneratedUiProps<"TextFiel
     <QuestionFrame question={question} label={props.label} labels="control">
       <Input
         {...typedProps(question)}
+        dir="auto"
         placeholder={props.placeholder}
         maxLength={generatedUiLimits.answerLength}
         className={fieldClass}
@@ -309,6 +310,7 @@ export function LongTextQuestion({ props }: { props: GeneratedUiProps<"LongText"
     <QuestionFrame question={question} label={props.label} labels="control">
       <Textarea
         {...typedProps(question)}
+        dir="auto"
         placeholder={props.placeholder}
         maxLength={generatedUiLimits.answerLength}
         autoResize

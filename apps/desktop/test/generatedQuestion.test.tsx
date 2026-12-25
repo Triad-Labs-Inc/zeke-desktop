@@ -623,6 +623,85 @@ describe("answering once", () => {
   });
 });
 
+describe("answers kept from before", () => {
+  const input = {
+    root: "card",
+    elements: {
+      card: { type: "Stack", children: ["one", "many", "order", "day", "words"] },
+      one: { type: "Choice", props: { id: "one", label: "One", options: ["a", "b"] } },
+      many: {
+        type: "MultiChoice",
+        props: { id: "many", label: "Many", options: ["a", "b"], other: false },
+      },
+      order: { type: "OrderedList", props: { id: "order", label: "Order", options: ["x", "y"] } },
+      day: { type: "Date", props: { id: "day", label: "Day", optional: true } },
+      words: { type: "LongText", props: { id: "words", label: "Words", optional: true } },
+    },
+  };
+  const draw = async (keptDrafts: unknown) => {
+    const onSend = vi.fn<(answers: GeneratedUiAnswers) => void>();
+    const onDraftsChange = vi.fn<(drafts: unknown) => void>();
+    const user = userEvent.setup();
+    render(
+      <GeneratedQuestion
+        questionKey="kept"
+        saved={savedOf(input)}
+        keptDrafts={keptDrafts}
+        onDraftsChange={onDraftsChange}
+        onSend={onSend}
+        onSkip={() => undefined}
+      />,
+    );
+    const send = await screen.findByRole("button", { name: "Send" });
+    return { user, onSend, onDraftsChange, send };
+  };
+
+  it("fill the question as it was left, from what it told of every change", async () => {
+    const first = await draw(undefined);
+    await first.user.click(
+      within(screen.getByRole("radiogroup")).getByRole("radio", { name: "Something else…" }),
+    );
+    await first.user.type(screen.getByRole("textbox", { name: "Your own answer" }), "c");
+    await first.user.click(screen.getByRole("checkbox", { name: "b" }));
+    screen.getByRole("button", { name: /^Move x/ }).focus();
+    await first.user.keyboard("[ArrowDown]");
+    await first.user.type(screen.getByLabelText("Day"), "2027-01-02");
+    await first.user.type(screen.getByLabelText("Words"), "Hi");
+    const kept: unknown = JSON.parse(JSON.stringify(first.onDraftsChange.mock.lastCall?.[0]));
+    cleanup();
+
+    const second = await draw(kept);
+    expect(second.onDraftsChange).not.toHaveBeenCalled();
+    await second.user.click(second.send);
+    expect(second.onSend).toHaveBeenCalledWith({
+      one: "c",
+      many: ["b"],
+      order: ["y", "x"],
+      day: "2027-01-02",
+      words: "Hi",
+    });
+  });
+
+  it("leave out whatever the question does not offer", async () => {
+    const { user, onSend, send } = await draw({
+      one: { picked: ["1", "0", "9"], text: 7 },
+      many: { picked: ["other", "5", "0", "0", null], text: "x" },
+      order: { picked: ["0"], text: "" },
+      day: { picked: ["unfinished"], text: "soon" },
+      words: "nothing like a draft",
+      stranger: { picked: [], text: "" },
+    });
+    await user.click(send);
+    expect(onSend).toHaveBeenCalledWith({
+      one: "b",
+      many: ["a"],
+      order: ["x", "y"],
+      day: null,
+      words: null,
+    });
+  });
+});
+
 describe("what a screen reader is told", () => {
   it("is what to fix, again at every Send, and nothing before", async () => {
     const { user, send } = await show({

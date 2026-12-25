@@ -12,6 +12,7 @@ import {
   type FormEvent,
   type ReactNode,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { Button } from "../../components/ui/button.tsx";
@@ -43,8 +44,9 @@ import {
   YesNoQuestion,
 } from "./question-components.tsx";
 import {
-  firstDraft,
+  keptDraft,
   type QuestionDraft,
+  type QuestionDrafts,
   readAnswer,
   unfinishedDatePick,
 } from "./questionAnswers.ts";
@@ -134,19 +136,31 @@ const focusQuestion = (form: HTMLFormElement, controlId: string) => {
 export default function QuestionForm({
   spec,
   disabled,
+  keptDrafts,
+  onDraftsChange,
   onSend,
   onSkip,
 }: {
   spec: GeneratedUiSpec;
   disabled: boolean;
+  keptDrafts?: unknown;
+  onDraftsChange?: ((drafts: QuestionDrafts) => void) | undefined;
   onSend: (answers: GeneratedUiAnswers) => void;
   onSkip: () => void;
 }) {
   const formId = useFormId();
   const questions = useMemo(() => generatedUiQuestions(spec), [spec]);
   const [drafts, setDrafts] = useState<ReadonlyMap<string, QuestionDraft>>(
-    () => new Map(questions.map((question) => [question.props.id, firstDraft(question)])),
+    () =>
+      new Map(questions.map((question) => [question.props.id, keptDraft(question, keptDrafts)])),
   );
+  // The newest drafts, for two changes within one draw.
+  const latestDrafts = useRef(drafts);
+  const changeDrafts = (next: ReadonlyMap<string, QuestionDraft>) => {
+    latestDrafts.current = next;
+    setDrafts(next);
+    onDraftsChange?.(Object.fromEntries(next));
+  };
   /** The Sends that found something to fix, and what the last one found. */
   const [refused, setRefused] = useState({ times: 0, words: "" });
   const [broken, setBroken] = useState<{ readonly error: unknown } | undefined>(undefined);
@@ -184,7 +198,7 @@ export default function QuestionForm({
       !Object.values(spec.elements).some((element) => element.type === "Heading"),
     draftOf,
     setDraft: (questionId, draft) =>
-      setDrafts((current) => new Map(current).set(questionId, draft)),
+      changeDrafts(new Map(latestDrafts.current).set(questionId, draft)),
     problemOf: (questionId) => {
       const question =
         refused.times > 0 ? questions.find(({ props }) => props.id === questionId) : undefined;
@@ -225,7 +239,7 @@ export default function QuestionForm({
     const [first] = problems;
     if (first !== undefined) {
       const more = problems.length === 1 ? "" : ` ${problems.length} answers need a look.`;
-      setDrafts(current);
+      changeDrafts(current);
       setRefused(({ times }) => ({ times: times + 1, words: `${first.words}${more}` }));
       focusQuestion(event.currentTarget, controlIdOf(first.id));
       return;
