@@ -269,11 +269,11 @@
 - **An approved setup command is approved words, not approved scripts**
   ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)): what it runs
   comes with the commit, and an agent that must ask could commit its own and start a sub-thread. So
-  Zeke runs it for a sub-thread only on the commit the parent's worktree was made from, if that was
-  the default branch's (`chat_clean_starts`), on a default branch fetched for it right then, or when
-  the run that started it had Full access.
-  Otherwise the sub-thread's agent is told the command and runs it within its own access. Never ask
-  Git instead: an agent may move any branch. `git worktree add` runs hooks too, also committed ones
+  unless the run that started it had Full access, Zeke runs it for a sub-thread only in a worktree it
+  made just now, from a default branch fetched right then or the parent's own such start
+  (`chat_clean_starts`). A branch on this computer proves nothing, as an agent may have committed
+  there or moved it, and neither does a worktree that a failed setup left behind.
+  Otherwise the sub-thread's agent is told the command and runs it within its own access. `git worktree add` runs hooks too, also committed ones
   (`core.hooksPath`), so they are off for a sub-thread below Full access.
 - **An agent that can't be kept to reading may not review**
   ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow

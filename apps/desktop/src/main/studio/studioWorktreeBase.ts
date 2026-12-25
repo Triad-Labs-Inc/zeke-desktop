@@ -11,10 +11,11 @@ export interface WorktreeBase {
   readonly ref: string;
   /** The same in words, for the thread's activity. */
   readonly label: string;
-  /** It holds nothing the default branch doesn't, so no agent's own commits. */
+  /**
+   * It is the default branch's, as the remote had it just now. A branch on this computer says
+   * nothing: an agent may have committed there, or moved it.
+   */
   readonly isClean: boolean;
-  /** It came from the remote just now, so no agent on this computer moved it. */
-  readonly isFetched?: boolean;
 }
 
 /** A new thread waits this long for the remote, over every command together. */
@@ -162,7 +163,7 @@ const resolveLocalBase = (
         `${copy.ref}^{commit}`,
       ]);
       if (found.ok) {
-        return { ...copy, isClean: true };
+        return { ...copy, isClean: false };
       }
     }
     return { ref: "HEAD", label: "this folder's current commit", isClean: false };
@@ -246,7 +247,6 @@ export const makeStudioWorktreeBases = (options?: { readonly timeoutMillis?: num
           ref: `refs/remotes/${remote}/${fetchedBranch}`,
           label: `the latest ${remote}/${fetchedBranch}`,
           isClean: true,
-          isFetched: true,
         };
       }
       const local = yield* resolveLocalBase(git, repoRoot, remote, defaultBranch);

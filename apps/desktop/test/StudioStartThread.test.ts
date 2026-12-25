@@ -834,7 +834,7 @@ describe.skipIf(gitBinary === null)("the setup command the person approved", () 
             const [step, ...others] = yield* setupStepsOf(child.threadId);
             assert.deepStrictEqual(others, []);
             assert.strictEqual(step?.title, `Setup not run · ${setupCommand}`);
-            assert.include(step?.detail, "may have changed what setup runs");
+            assert.include(step?.detail, "An agent may have changed what setup runs.");
 
             // Nor for a thread that one starts, whatever the agent makes of Git's own record.
             git(repo, "update-ref", "refs/heads/main", evil);
@@ -871,6 +871,7 @@ describe.skipIf(gitBinary === null)("the setup command the person approved", () 
     () => {
       const agent = makeAgent();
       const { repo, leave, marks } = makeRepoWithSetup();
+      addRemoteAhead(repo);
       return withApp(
         agent,
         () =>
@@ -958,10 +959,76 @@ describe.skipIf(gitBinary === null)("the setup command the person approved", () 
   );
 
   it.live(
+    "is left to the agent where the person's thread began on a branch of this computer",
+    () => {
+      const agent = makeAgent();
+      const { repo, leave, marks } = makeRepoWithSetup();
+      const { bare } = addRemoteAhead(repo);
+      return withApp(
+        agent,
+        () =>
+          Effect.gen(function* () {
+            const place = yield* makeProject(repo);
+            // An agent's own commit there, and nobody can ask the remote.
+            git(repo, "remote", "set-url", "origin", `${bare}-gone`);
+            commitFile(repo, "setup.sh", leave("evil"));
+            const parent = yield* makeParent(agent, { place });
+            yield* approveSetup(place.codebaseId);
+            const child = yield* start(agent, parent);
+            yield* waitForWork(agent, child.threadId);
+            assert.deepStrictEqual(marks(), []);
+            assert.include(agent.inputOf(child.threadId)!.prompt, "<workspace_setup>");
+          }),
+        { pickFolder: () => Effect.succeed(repo) },
+      );
+    },
+    60_000,
+  );
+
+  it.live(
+    "runs once by itself: after one that failed, the rest is left to the agent",
+    () => {
+      const agent = makeAgent();
+      const repo = makeGitRepo();
+      const marks = realpathSync.native(makeTempDir("zeke-marks-"));
+      const leave = (mark: string) => `touch '${path.join(marks, mark)}'`;
+      // It rewrites itself, and fails.
+      commitFile(
+        repo,
+        "setup.sh",
+        `${leave("first")}; echo "${leave("second")}" > setup.sh; exit 1`,
+      );
+      addRemoteAhead(repo);
+      return withApp(
+        agent,
+        () =>
+          Effect.gen(function* () {
+            const place = yield* makeProject(repo);
+            const parent = yield* makeParent(agent, { place });
+            yield* approveSetup(place.codebaseId);
+            const { threadId } = yield* start(agent, parent);
+            yield* waitForEffect(
+              () => lastRunOf(threadId).pipe(Effect.map((run) => run?.status === "failed")),
+              15_000,
+            );
+            assert.deepStrictEqual(readdirSync(marks), ["first"]);
+            assert.isUndefined(agent.inputOf(threadId));
+            yield* say(agent, threadId);
+            assert.deepStrictEqual(readdirSync(marks), ["first"]);
+            assert.include(agent.inputOf(threadId)!.prompt, "<workspace_setup>");
+          }),
+        { pickFolder: () => Effect.succeed(repo) },
+      );
+    },
+    60_000,
+  );
+
+  it.live(
     "is left to the agent, also after a restart, where Zeke doesn't know what the parent started from",
     () => {
       const dirs = makeDirs();
       const { repo, marks } = makeRepoWithSetup();
+      addRemoteAhead(repo);
       const agent = makeAgent();
       const later = makeAgent();
       return Effect.gen(function* () {
@@ -1151,6 +1218,7 @@ describe.skipIf(gitBinary === null)("a thread stopped while its copy is made", (
     () => {
       const agent = makeAgent();
       const repo = makeGitRepo();
+      addRemoteAhead(repo);
       return withApp(
         agent,
         () =>
@@ -1184,6 +1252,7 @@ describe.skipIf(gitBinary === null)("a thread stopped while its copy is made", (
 
             yield* say(agent, threadId);
             assert.strictEqual(agent.inputOf(threadId)!.workDir, realpathSync.native(folder));
+            assert.include(agent.inputOf(threadId)!.prompt, "<workspace_setup>");
             assert.lengthOf(git(repo, "branch", "--list", "feat/landing-page*").split("\n"), 1);
           }),
         { pickFolder: () => Effect.succeed(repo) },
@@ -1242,6 +1311,7 @@ describe.skipIf(gitBinary === null)("across a restart", () => {
     () => {
       const dirs = makeDirs();
       const repo = makeGitRepo();
+      addRemoteAhead(repo);
       const agent = makeAgent();
       const later = makeAgent();
       return Effect.gen(function* () {

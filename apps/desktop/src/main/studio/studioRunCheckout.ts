@@ -21,7 +21,12 @@ import { copyPrivateFiles, describePrivateFilesCopy } from "./studioPrivateFiles
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
 import { findReviewFolder } from "./studioReviewFolder.ts";
 import type { QueuedRunEntry } from "./studioScheduler.ts";
-import { leavesSetupToAgent, readWorktreeStart, setupLeftNote } from "./studioThreadStart.ts";
+import {
+  isFromAskingAgent,
+  leftSetupToAgent,
+  readWorktreeStart,
+  setupLeftNote,
+} from "./studioThreadStart.ts";
 import { makeStudioWorktreeBases } from "./studioWorktreeBase.ts";
 import {
   checkoutLeaseKey,
@@ -126,6 +131,16 @@ export const projectCodebasesNote = (
 
 const shownCommand = (command: string): string =>
   command.length > 120 ? `${command.slice(0, 117)}…` : command;
+
+/** Read from the new worktree, as the branch it came from may have moved since. */
+const readHead = (git: string, worktreePath: string): Effect.Effect<string | undefined> =>
+  runStudioGitCommand(git, ["rev-parse", "--verify", "HEAD^{commit}"], {
+    cwd: worktreePath,
+    readOnly: true,
+  }).pipe(
+    Effect.map(firstOutputLine),
+    Effect.orElseSucceed(() => undefined),
+  );
 
 /** One step of preparing a run's checkout, shown with the run's other steps. */
 const activity = (
@@ -328,27 +343,19 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       return true;
     });
 
-  /** Read from the new worktree, as the branch it came from may have moved since. */
   const recordCleanStart = (
     entry: QueuedRunEntry,
     codebase: StudioProjectCodebase,
-    git: string,
-    worktreePath: string,
+    commit: string,
   ): Effect.Effect<void> =>
-    runStudioGitCommand(git, ["rev-parse", "--verify", "HEAD^{commit}"], {
-      cwd: worktreePath,
-      readOnly: true,
-    }).pipe(
-      Effect.flatMap((head) =>
-        store.recordCleanStart(entry.scope, {
-          chatId: entry.chatId,
-          codebaseId: codebase.codebaseId,
-          commit: firstOutputLine(head),
-        }),
-      ),
+    store
+      .recordCleanStart(entry.scope, {
+        chatId: entry.chatId,
+        codebaseId: codebase.codebaseId,
+        commit,
+      })
       // Not noted means not known, and then no thread started from here has its setup run for it.
-      Effect.ignore,
-    );
+      .pipe(Effect.ignore);
 
   /** Until the thread has answered once, so a run that takes up its brief again hears it too. */
   const setupNoteFor = (
@@ -357,7 +364,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
     codebase: StudioProjectCodebase,
   ): Effect.Effect<string | null> =>
     Effect.gen(function* () {
-      if (!(yield* leavesSetupToAgent(store, entry.scope, chat, codebase))) return null;
+      if (!(yield* leftSetupToAgent(store, entry.scope, chat, codebase))) return null;
       const runs = yield* store.listRuns(entry.scope, entry.chatId);
       const isNewCopy = chat.worktreePath === null;
       return isNewCopy || runs.every(({ status }) => status !== "completed")
@@ -431,11 +438,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
             withoutHooks: start.withoutHooks,
           }),
         );
-        // An agent may move a local branch and then start a thread from it.
-        const isClean =
-          base.isClean &&
-          (chat.createdBy !== "agent" || start.base !== undefined || base.isFetched === true);
-        return { ok: true as const, worktree, base, isClean };
+        return { ok: true as const, worktree, base };
       });
       const provisioned = yield* Effect.raceFirst(
         provision.pipe(
@@ -458,7 +461,7 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       if (!provisioned.ok) {
         return provisioned;
       }
-      const { worktree, base, isClean } = provisioned;
+      const { worktree, base } = provisioned;
       if (worktree.created && worktree.branch !== null) {
         yield* emitActivity(
           entry,
@@ -471,8 +474,11 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         );
       }
 
-      if (worktree.created && isClean) {
-        yield* recordCleanStart(entry, codebase, git, worktree.path);
+      const cleanCommit =
+        worktree.created && base.isClean ? yield* readHead(git, worktree.path) : undefined;
+      const isAsking = yield* isFromAskingAgent(store, entry.scope, chat);
+      if (cleanCommit !== undefined && !isAsking) {
+        yield* recordCleanStart(entry, codebase, cleanCommit);
       }
 
       // Before setup, which may need them. One left by a setup that failed is given only
@@ -489,18 +495,19 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
       // Setup never runs unless the person approved this exact command. A
       // worktree is saved on the thread only once its setup finished, so a
       // failed or stopped setup runs again on the next message.
-      if (yield* leavesSetupToAgent(store, entry.scope, chat, codebase)) {
+      const hasSetup = codebase.setupCommand !== null && codebase.setupApprovedAt !== null;
+      if (hasSetup && isAsking && cleanCommit === undefined) {
         yield* emitActivity(
           entry,
           activity(entry, "setup", {
             kind: "note",
-            title: `Setup not run · ${shownCommand(codebase.setupCommand!)}`,
+            title: `Setup not run · ${shownCommand(codebase.setupCommand)}`,
             detail:
-              "This thread starts from an agent's work, which may have changed what setup runs. Its agent can run it if it needs to, and asks you first if this thread's access says so.",
+              "An agent may have changed what setup runs. This thread's agent can run it if it needs to, and asks you first if this thread's access says so.",
             status: "completed",
           }),
         );
-      } else if (codebase.setupCommand !== null && codebase.setupApprovedAt !== null) {
+      } else if (hasSetup) {
         const setup = yield* runSetup(entry, codebase, worktree.path, isCancelled);
         if (setup === "cancelled") {
           return {
@@ -513,6 +520,10 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         if (setup !== "ok") {
           return failed("worktree_setup_failed", setup.failure);
         }
+      }
+      if (cleanCommit !== undefined && isAsking) {
+        // Only now: with a setup that failed, what is there is its agent's to look at.
+        yield* recordCleanStart(entry, codebase, cleanCommit);
       }
 
       const saved = yield* store

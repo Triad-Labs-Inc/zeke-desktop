@@ -22,7 +22,7 @@ const ThreadStart = Schema.Struct({
       codebaseId: Schema.String,
       commit: Schema.String,
       label: Schema.String,
-      /** It is the commit the parent's copy was made from, which was the default branch's. */
+      /** It is the commit the parent's copy was made from, which was clean (`WorktreeBase`). */
       isClean: Schema.optionalKey(Schema.Boolean),
     }),
   ),
@@ -111,23 +111,34 @@ export const readWorktreeStart = (
       );
 
 /**
- * Whether Zeke leaves a codebase's setup command to the thread's own agent. The person approved
- * the command's words, not the scripts it reads, and an agent that must ask could commit its own
- * and start a thread to have them run. So for a thread an agent started, Zeke runs the command only
- * on a commit of the default branch that no agent could have moved there, or when that agent had
- * Full access; when it can't tell, not.
+ * Whether an agent that must ask started a thread. The person approved the words of a codebase's
+ * setup command, not the scripts it reads, and such an agent could commit its own and start a
+ * thread to have them run. So there Zeke runs the command only in a copy it made just now from a
+ * clean commit (`WorktreeBase`): one it finds may have been changed, by a setup that failed too.
  */
-export const leavesSetupToAgent = (
+export const isFromAskingAgent = (
+  store: Pick<StudioStoreService, "getThreadMessage">,
+  scope: StudioScope,
+  chat: Pick<StudioChat, "chatId" | "createdBy">,
+): Effect.Effect<boolean> =>
+  chat.createdBy !== "agent"
+    ? Effect.succeed(false)
+    : readThreadStart(store, scope, chat.chatId).pipe(
+        Effect.map((start) => start?.byFullAccess !== true),
+        Effect.orElseSucceed(() => true),
+      );
+
+/** Whether Zeke left a codebase's setup command to the thread's own agent; also when it can't tell. */
+export const leftSetupToAgent = (
   store: Pick<StudioStoreService, "getThreadMessage" | "getCleanStart">,
   scope: StudioScope,
   chat: Pick<StudioChat, "chatId" | "createdBy">,
   codebase: Pick<StudioProjectCodebase, "codebaseId" | "setupCommand" | "setupApprovedAt">,
 ): Effect.Effect<boolean> =>
-  chat.createdBy !== "agent" || codebase.setupCommand === null || codebase.setupApprovedAt === null
+  codebase.setupCommand === null || codebase.setupApprovedAt === null
     ? Effect.succeed(false)
     : Effect.gen(function* () {
-        const start = yield* readThreadStart(store, scope, chat.chatId);
-        if (start?.byFullAccess === true) return false;
+        if (!(yield* isFromAskingAgent(store, scope, chat))) return false;
         const { chatId } = chat;
         const { codebaseId } = codebase;
         return (yield* store.getCleanStart(scope, { chatId, codebaseId })) === undefined;
