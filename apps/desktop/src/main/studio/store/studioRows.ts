@@ -10,10 +10,12 @@ import {
   StudioProject,
   StudioProjectCodebase,
   studioNonTerminalRunStatuses,
+  studioTerminalRunStatuses,
   StudioProviderSession,
   StudioRun,
   StudioRunEvent,
   StudioRunStatus,
+  StudioThreadMessage,
   studioSnippetCloseSentinel,
   studioSnippetOpenSentinel,
 } from "@zeke/shared";
@@ -49,7 +51,17 @@ const corruptSqliteCodes = new Set([
 
 export const nowIso = (): string => new Date().toISOString();
 
+/**
+ * An instant as every row keeps it, now when missing: always with
+ * milliseconds, since SQLite orders them as text and `…00Z` sorts after
+ * `…00.500Z`. Callers check the text first.
+ */
+export const storedInstant = (text: string | undefined): string =>
+  text === undefined ? nowIso() : new Date(text).toISOString();
+
 export const nonTerminalRunSql = studioNonTerminalRunStatuses.map((s) => `'${s}'`).join(", ");
+
+export const terminalRunSql = studioTerminalRunStatuses.map((s) => `'${s}'`).join(", ");
 
 export const nonTerminalApprovalSql = studioNonTerminalApprovalStatuses
   .map((s) => `'${s}'`)
@@ -78,6 +90,7 @@ const decodeLibraryFile = Schema.decodeUnknownSync(StudioLibraryFile);
 const decodeLibraryFileVersion = Schema.decodeUnknownSync(StudioLibraryFileVersion);
 const decodeProject = Schema.decodeUnknownSync(StudioProject);
 const decodeProjectCodebase = Schema.decodeUnknownSync(StudioProjectCodebase);
+const decodeThreadMessage = Schema.decodeUnknownSync(StudioThreadMessage);
 
 export interface StartRunHashPayload {
   readonly chatId: string;
@@ -209,6 +222,12 @@ export const decodeChatRow = (dbPath: string, row: SqlRow): StudioChat =>
           worktreePath: row.worktree_path ?? null,
           worktreeBranch: row.worktree_branch ?? null,
         }),
+    parentChatId: row.parent_chat_id,
+    rootChatId: row.root_chat_id,
+    createdBy: row.created_by,
+    spawnedByRunId: row.spawned_by_run_id,
+    access: row.access,
+    readsChatId: row.reads_chat_id,
     status: row.status,
     workDir: row.work_dir,
     draftText: row.draft_text,
@@ -230,6 +249,23 @@ export const decodeMessageRow = (dbPath: string, row: SqlRow): StudioMessage =>
     ...(row.board_json == null ? {} : { board: parseJsonColumn(dbPath, row.board_json) }),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  });
+
+export const decodeThreadMessageRow = (dbPath: string, row: SqlRow): StudioThreadMessage =>
+  decodeSafe(dbPath, "corrupt_thread_message_row", decodeThreadMessage, {
+    id: row.id,
+    fromChatId: row.from_chat_id,
+    fromLabel: row.from_label,
+    fromRunId: row.from_run_id,
+    toChatId: row.to_chat_id,
+    kind: row.kind,
+    body: row.body,
+    payload: parseJsonColumn(dbPath, row.payload_json),
+    inReplyTo: row.in_reply_to,
+    state: row.state,
+    createdAt: row.created_at,
+    deliveredRunId: row.delivered_run_id,
+    deliveredAt: row.delivered_at,
   });
 
 export const decodeMessageChunkRow = (dbPath: string, row: SqlRow): StudioMessageChunk =>

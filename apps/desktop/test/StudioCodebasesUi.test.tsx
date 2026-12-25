@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { StudioChat, StudioProject, StudioProjectCodebase, StudioScope } from "@zeke/shared";
-import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
+import { studioWorktreeBoundMessage, topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioSettings } from "../src/renderer/components/studio-settings.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
@@ -44,6 +44,7 @@ const makeChat = (chatId: string, title: string, overrides: Partial<StudioChat>)
   chatId,
   title,
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only",

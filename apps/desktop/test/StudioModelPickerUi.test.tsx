@@ -9,6 +9,7 @@ import type {
   StudioReasoningEffort,
   StudioScope,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioComposer } from "../src/renderer/components/studio/studio-composer.tsx";
 import { StudioModelPicker } from "../src/renderer/components/studio/studio-model-picker.tsx";
@@ -259,6 +260,7 @@ const loadingChatOn = (model: string): StudioChat => ({
   chatId: "chat-loading",
   title: "Loading thread",
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only",
@@ -482,6 +484,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       chatId: "chat-old",
       title: "Old thread",
       titleSource: "auto",
+      ...topLevelStudioChatPlace,
       projectId: null,
       codebaseId: null,
       executionMode: "project_only",
@@ -549,6 +552,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       chatId: "chat-existing",
       title: "Saved Thread",
       titleSource: "auto",
+      ...topLevelStudioChatPlace,
       projectId: null,
       codebaseId: null,
       executionMode: "project_only",
@@ -766,6 +770,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       chatId: "chat-codex",
       title: "Codex thread",
       titleSource: "auto",
+      ...topLevelStudioChatPlace,
       projectId: null,
       codebaseId: null,
       executionMode: "project_only",
@@ -1031,6 +1036,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       chatId: "chat-fast",
       title: "Fast Codex Thread",
       titleSource: "auto",
+      ...topLevelStudioChatPlace,
       projectId: null,
       codebaseId: null,
       executionMode: "project_only",
@@ -1057,6 +1063,7 @@ describe("StudioModelPicker 3-column UI & native options", () => {
       chatId: "chat-legacy",
       title: "Legacy Codex Thread",
       titleSource: "auto",
+      ...topLevelStudioChatPlace,
       projectId: null,
       codebaseId: null,
       executionMode: "project_only",

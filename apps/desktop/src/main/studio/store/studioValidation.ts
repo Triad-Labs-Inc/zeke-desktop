@@ -5,6 +5,7 @@ import {
   StudioApprovalDecision,
   StudioApprovalKind,
   StudioAttachmentRef,
+  StudioChatAccess,
   StudioChatStatus,
   StudioCodebaseOrigin,
   StudioCodebaseStorageSetting,
@@ -19,6 +20,7 @@ import {
   StudioProjectTintIndex,
   StudioRunStatus,
   type StudioScope,
+  StudioThreadMessageKind,
   StudioTitleModelSetting,
   StudioTerminalRunStatus,
 } from "@zeke/shared";
@@ -83,6 +85,8 @@ export const isRunTarget = (value: unknown): value is RunTarget => {
 export const isStudioPlan = Schema.is(StudioPlan);
 export const isStudioAttachmentRef = Schema.is(StudioAttachmentRef);
 export const isStudioChatStatus = Schema.is(StudioChatStatus);
+export const isStudioChatAccess = Schema.is(StudioChatAccess);
+export const isStudioThreadMessageKind = Schema.is(StudioThreadMessageKind);
 export const isStudioRunOrigin = Schema.is(StudioRunOrigin);
 export const isStudioRunStatus = Schema.is(StudioRunStatus);
 export const isStudioTerminalRunStatus = Schema.is(StudioTerminalRunStatus);

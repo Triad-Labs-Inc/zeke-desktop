@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { StudioChat, StudioProject, StudioProjectCodebase, StudioScope } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/studioDiff";
 import { parseUnifiedDiff } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
@@ -61,6 +62,7 @@ const codingThread: StudioChat = {
   chatId: "c-fix",
   title: "Fix sidebar scroll jump",
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: payments.projectId,
   codebaseId: repo.codebaseId,
   executionMode: "worktree",

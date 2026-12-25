@@ -9,6 +9,7 @@ import type {
   StudioScope,
   WorkspacesViewEncoded,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
@@ -68,6 +69,7 @@ const makeChat = (
   chatId,
   title,
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only" as const,

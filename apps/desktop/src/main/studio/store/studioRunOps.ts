@@ -11,8 +11,10 @@ import {
   type StudioRunOrigin,
   type StudioRunStatus,
   type StudioTerminalRunStatus,
+  type StudioThreadMessage,
   transitionRunStatus,
 } from "@zeke/shared";
+import { studioUserStopErrorCode } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { FinalizeAssistantMessageResult } from "./studioChatOps.ts";
@@ -26,7 +28,9 @@ import {
   nowIso,
   readTextColumn,
   requireRow,
+  storedInstant,
 } from "./studioRows.ts";
+import type { SettledRunMessages, ThreadReportInput } from "./studioThreadMessageOps.ts";
 import {
   StudioIdempotencyConflictError,
   StudioInvalidTransitionError,
@@ -99,14 +103,43 @@ export interface FinishRunInput {
   readonly errorCode?: string | null;
   readonly errorMessage?: string | null;
   readonly chatStatus?: StudioChatStatus;
+  /**
+   * What to tell the parent thread, saved with the run's end or not at all.
+   * The parent is the one the thread has at that moment; without one, there
+   * is nobody to tell and nothing is saved. One that is too long or cannot be
+   * saved whole is shortened, so it never keeps a run from ending.
+   */
+  readonly report?: Pick<ThreadReportInput, "body" | "payload">;
+  /**
+   * The run started, but the caller knows its agent never got the prompt (the
+   * runner refused it, say). It counts as not started from then on: its
+   * `startedAt` is cleared and the messages it took are given back. One that
+   * never started gives them back without this.
+   */
+  readonly neverReachedAgent?: boolean;
   readonly at?: string;
 }
 
-export interface FinishRunResult {
+export interface FinishRunResult extends SettledRunMessages {
   readonly run: StudioRun;
   readonly assistantMessage: StudioMessage | null;
   readonly compactedChunkCount: number;
+  /** The saved `report`; `null` when none was asked for or the thread has no parent. */
+  readonly report: StudioThreadMessage | null;
 }
+
+/**
+ * Only a stop on purpose takes a run through `cancelling`, and neither the
+ * runner confirming one nor its death on the way says so, so the row does.
+ */
+const endErrorCode = (
+  from: StudioRunStatus,
+  to: StudioRunStatus,
+  given: string | null,
+): string | null =>
+  from === "cancelling" && isTerminalRunStatus(to) && to !== "completed"
+    ? studioUserStopErrorCode
+    : given;
 
 export const makeRunOps = (args: {
   readonly db: DatabaseSync;
@@ -116,6 +149,13 @@ export const makeRunOps = (args: {
   readonly getMessage: (messageId: string) => StudioMessage | undefined;
   readonly nextMessageSeq: (chatId: string) => number;
   readonly joinBoardInTx: (runId: string, fileId: string) => void;
+  readonly addReportInTx: (input: ThreadReportInput) => StudioThreadMessage;
+  readonly settleRunInTx: (runId: string, neverReachedAgent: boolean) => SettledRunMessages;
+  readonly closePassedQuestionsInTx: (runId: string) => void;
+  readonly handQuestionsToPersonInTx: (
+    askedChatId: string,
+    fromChatId: string | null,
+  ) => ReadonlyArray<StudioThreadMessage>;
   readonly finalizeAssistantMessageInTx: (
     existing: StudioMessage,
     options: { readonly content?: string | undefined; readonly at: string },
@@ -129,6 +169,10 @@ export const makeRunOps = (args: {
     getMessage,
     nextMessageSeq,
     joinBoardInTx,
+    addReportInTx,
+    settleRunInTx,
+    closePassedQuestionsInTx,
+    handQuestionsToPersonInTx,
     finalizeAssistantMessageInTx,
   } = args;
 
@@ -368,7 +412,7 @@ export const makeRunOps = (args: {
               throw new StudioNotFoundError({ entity: "run", id: recoveryOfRunId });
             }
 
-            const createdAt = input.createdAt ?? nowIso();
+            const createdAt = storedInstant(input.createdAt);
             const runId = input.runId ?? randomUUID();
             const userMessageId = input.userMessageId ?? randomUUID();
             const targetJson = JSON.stringify(input.target);
@@ -463,10 +507,20 @@ export const makeRunOps = (args: {
               input.to,
               startedAt,
               finishedAt,
-              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+              endErrorCode(
+                existing.status,
+                input.to,
+                input.errorCode === undefined ? existing.errorCode : input.errorCode,
+              ),
               input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
               input.runId,
             );
+            if (input.to === "running") {
+              closePassedQuestionsInTx(input.runId);
+            }
+            if (isTerminalRunStatus(input.to)) {
+              settleRunInTx(input.runId, false);
+            }
             return decodeRunRow(dbPath, requireRow(dbPath, row, "missing_run_after_update"));
           });
         }),
@@ -522,21 +576,54 @@ export const makeRunOps = (args: {
             const nextPlan = input.plan === undefined ? existing.plan : input.plan;
             const planJson = nextPlan === null ? null : JSON.stringify(nextPlan);
 
-            const runRow = finishRunStmt.get(
+            finishRunStmt.get(
               input.status,
               nextAssistantMessageId,
               planJson,
-              input.errorCode === undefined ? existing.errorCode : input.errorCode,
+              endErrorCode(
+                existing.status,
+                input.status,
+                input.errorCode === undefined ? existing.errorCode : input.errorCode,
+              ),
               input.errorMessage === undefined ? existing.errorMessage : input.errorMessage,
               existing.finishedAt ?? at,
               input.runId,
             );
             updateChatOnFinishStmt.run(at, input.chatStatus ?? null, existing.chatId);
+            if (input.status === "completed") {
+              closePassedQuestionsInTx(input.runId);
+            }
+            const settled = settleRunInTx(input.runId, input.neverReachedAgent === true);
+            const questionsForPerson =
+              input.chatStatus === "archived"
+                ? [
+                    ...settled.questionsForPerson,
+                    ...handQuestionsToPersonInTx(existing.chatId, null),
+                  ]
+                : settled.questionsForPerson;
+            const parentChatId =
+              input.report === undefined ? null : (getChat(existing.chatId)?.parentChatId ?? null);
+            const report =
+              input.report === undefined || parentChatId === null
+                ? null
+                : addReportInTx({
+                    ...input.report,
+                    fromChatId: existing.chatId,
+                    fromRunId: existing.runId,
+                    toChatId: parentChatId,
+                    createdAt: at,
+                  });
 
             return {
-              run: decodeRunRow(dbPath, requireRow(dbPath, runRow, "missing_run_after_finish")),
+              run: decodeRunRow(
+                dbPath,
+                requireRow(dbPath, selectRunStmt.get(input.runId), "missing_run_after_finish"),
+              ),
               assistantMessage,
               compactedChunkCount,
+              report,
+              ...settled,
+              questionsForPerson,
             };
           });
         }),

@@ -6,6 +6,7 @@ import type {
   StudioRun,
   StudioScope,
 } from "@zeke/shared";
+import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { describe, expect, it, vi } from "vitest";
 import { createStudioStore, draftKeyOf } from "../src/renderer/lib/studioStore.ts";
 import {
@@ -46,6 +47,7 @@ const makeChat = (
   chatId,
   title,
   titleSource: "auto",
+  ...topLevelStudioChatPlace,
   projectId: null,
   codebaseId: null,
   executionMode: "project_only" as const,

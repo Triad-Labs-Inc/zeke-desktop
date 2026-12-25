@@ -1,3 +1,4 @@
+import { studioUserStopErrorCode } from "@zeke/shared/studioState";
 import type { DatabaseSync } from "node:sqlite";
 import {
   inStudioTransaction,
@@ -6,6 +7,7 @@ import {
   nowIso,
   readTextColumn,
 } from "./studioRows.ts";
+import type { SettledRunMessages } from "./studioThreadMessageOps.ts";
 import { assertIsoTimestamp } from "./studioValidation.ts";
 
 /**
@@ -15,7 +17,8 @@ import { assertIsoTimestamp } from "./studioValidation.ts";
  * stale nonterminal runs, recovers & compacts unfinalized assistant messages
  * from `message_chunks`, orphans unsettled approvals (preserving recorded
  * decisions), and idles `warm`/`busy` provider sessions (preserving
- * `native_session_ref`).
+ * `native_session_ref`). Messages taken by a run whose agent never got them are
+ * given back as when a run ends (`studioThreadMessageOps.ts`).
  */
 
 export interface StartupReconciliationReport {
@@ -23,6 +26,12 @@ export interface StartupReconciliationReport {
   readonly recoveredMessageIds: ReadonlyArray<string>;
   readonly orphanedApprovalIds: ReadonlyArray<string>;
   readonly idledSessionIds: ReadonlyArray<string>;
+  /** Messages between threads that wait to be delivered again. */
+  readonly releasedThreadMessageIds: ReadonlyArray<string>;
+  /** Messages an unstarted run held that went with a run somebody stopped on purpose. */
+  readonly cancelledThreadMessageIds: ReadonlyArray<string>;
+  /** Questions no thread will answer any more, now for the person. */
+  readonly questionForPersonIds: ReadonlyArray<string>;
 }
 
 export const makeReconcileOps = (args: {
@@ -30,14 +39,19 @@ export const makeReconcileOps = (args: {
   readonly dbPath: string;
   readonly runOp: <A>(operation: string, work: () => A) => A;
   readonly readChunksText: (messageId: string) => string;
+  readonly settleEndedRunsInTx: () => SettledRunMessages;
 }) => {
-  const { db, dbPath, runOp, readChunksText } = args;
+  const { db, dbPath, runOp, readChunksText, settleEndedRunsInTx } = args;
 
+  // A run that was being stopped still says so, for what it asked and what it took.
   const interruptRunsStmt = db.prepare(
     `UPDATE runs
         SET status = 'interrupted',
             finished_at = COALESCE(finished_at, ?),
-            error_code = COALESCE(error_code, 'app_restarted')
+            error_code = COALESCE(
+              error_code,
+              CASE status WHEN 'cancelling' THEN '${studioUserStopErrorCode}' ELSE 'app_restarted' END
+            )
       WHERE status IN (${nonTerminalRunSql})
       RETURNING run_id`,
   );
@@ -117,11 +131,21 @@ export const makeReconcileOps = (args: {
               readTextColumn(dbPath, row.provider_session_id, "corrupt_provider_session_id"),
             );
 
+          // Also for a run that ended just before the app did.
+          const { returnedThreadMessages: returned, questionsForPerson } = settleEndedRunsInTx();
+
           return {
             interruptedRunIds,
             recoveredMessageIds,
             orphanedApprovalIds,
             idledSessionIds,
+            releasedThreadMessageIds: returned
+              .filter((message) => message.state === "pending" && message.toChatId !== null)
+              .map((message) => message.id),
+            cancelledThreadMessageIds: returned
+              .filter((message) => message.state === "cancelled")
+              .map((message) => message.id),
+            questionForPersonIds: questionsForPerson.map((message) => message.id),
           };
         });
       }),
