@@ -14,6 +14,7 @@ import {
   useMissingStudioThread,
 } from "../../lib/studioStartedThreads.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { moveStudioThread } from "../../lib/studioThreadMove.ts";
 import { holdStudioThreadOpen, openStudioThread } from "../../lib/studioThreadOpen.ts";
 import { canStopStudioThread, studioStopThreadLabel } from "../../lib/studioThreadStop.ts";
 import {
@@ -113,17 +114,17 @@ function RowFrame({
           )}
         </div>
       </div>
-      <div className="flex min-w-0 items-center gap-2 pl-7 @md/started:pl-0">
-        <span className="min-w-0 flex-1 text-detail text-muted-foreground @md/started:mr-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 pl-7 @md/started:flex-nowrap @md/started:pl-0">
+        <span className="min-w-0 flex-auto text-detail text-muted-foreground @md/started:mr-1">
           {state}
         </span>
-        {buttons}
+        <span className="ml-auto flex shrink-0 items-center gap-2">{buttons}</span>
       </div>
     </div>
   );
 }
 
-/** Where the keyboard goes from a Stop that is gone: Tab goes on to the row's Open. */
+/** Where the keyboard goes from a button that is gone: Tab goes on to the row's Open. */
 const rowOf = (button: HTMLElement) => button.closest<HTMLElement>("[data-studio-started-thread]");
 
 /** A thread in the list: live, with the way to stop it and to open it. */
@@ -142,6 +143,7 @@ const LiveRow = memo(function LiveRow({
     lastTarget === null ? null : studioTargetLabel(lastTarget, s.capabilities),
   );
   const place = useStudioStore((s) => studioThreadPlaceWords(chat, s.codebases));
+  const busyAction = useStudioStore((s) => s.busyAction);
   const title = studioThreadTitle(chat);
   // Its report counts what it changed, and may come only once this thread's own turn is over.
   const isOver =
@@ -157,7 +159,11 @@ const LiveRow = memo(function LiveRow({
       : lastTarget.provider === ownProvider
         ? model
         : `${studioProviderLabels[lastTarget.provider]}, ${model}`;
-  const detail = [agent, place].filter((part) => part !== null).join(" · ");
+  /** The thread of this card, for one that is on its own. */
+  const cardChatId = chat.parentChatId === null ? summary.startedInChatId : undefined;
+  const detail = [agent, cardChatId === undefined ? null : "On its own", place]
+    .filter((part) => part !== null)
+    .join(" · ");
   return (
     <RowFrame
       mark={
@@ -174,7 +180,21 @@ const LiveRow = memo(function LiveRow({
       state={<RowState node={node} />}
       buttons={
         <>
-          {canStopStudioThread(node) ? (
+          {cardChatId !== undefined ? (
+            <Button
+              type="button"
+              variant="ghost"
+              disabled={busyAction}
+              aria-label={`Move ${title} under this thread`}
+              onClick={(event) => {
+                rowOf(event.currentTarget)?.focus();
+                void moveStudioThread(chat.chatId, cardChatId);
+              }}
+              className={cn(buttonTextClass, "px-2 text-muted-foreground")}
+            >
+              Move under this thread
+            </Button>
+          ) : canStopStudioThread(node) ? (
             <StudioStopButton
               chatId={chat.chatId}
               next={rowOf}

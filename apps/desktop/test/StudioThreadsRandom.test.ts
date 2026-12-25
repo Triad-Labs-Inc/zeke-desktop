@@ -29,6 +29,7 @@ import { makeStudioDispatcher } from "../src/main/studio/studioDispatch.ts";
 import { makeStudioMailbox } from "../src/main/studio/studioMailbox.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
+import { makeMoveThread } from "../src/main/studio/studioMoveThread.ts";
 import { makeStudioSendMessage } from "../src/main/studio/studioSendMessage.ts";
 import { makeStopThreads } from "../src/main/studio/studioStopThreads.ts";
 import { growStudioThreadForest } from "../src/renderer/lib/studioThreadTree.ts";
@@ -97,6 +98,10 @@ const steps = [
   "more work",
   "start a thread",
   "start a thread",
+  "start on its own",
+  "move under",
+  "move under",
+  "make separate",
   "stop",
   "stop all",
   "stop the other tree",
@@ -148,6 +153,11 @@ const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   // The main thread reads the question once its own turn is over.
   ["send", "start a thread", "ask", "ask", "answer as a thread", "settle", "finish"],
   ["send", "start a thread", "ask", "agent stops and goes on", "ask", "answer as a thread"],
+  // Threads on their own that come and go, while they or the ones around them are at work.
+  ["send", "start on its own", "finish", "move under", "start a thread", "stop all"],
+  ["send", "start a thread", "start a thread", "finish", "make separate", "finish", "move under"],
+  ["send", "start a thread", "ask", "make separate", "reply", "move under", "finish"],
+  ["send", "start a thread", "crash", "make separate", "send to main", "move under", "go on"],
   // What one reported waits unread as its parent is stopped.
   ["send", "start a thread", "start a thread", "finish", "finish", "stop all", "send to main"],
 ];
@@ -301,6 +311,12 @@ const makeApp = (
       isGitBusy: () => Effect.succeed(false),
     });
     const { stop } = makeStopThreads({ store, dispatcher, mailbox, projection });
+    const move = makeMoveThread({
+      store,
+      mailbox,
+      isChatDeleting: () => false,
+      showMoved: () => Effect.void,
+    });
 
     const commit = (payload: RunScopedRunnerPayload) =>
       commitRunPayload(
@@ -356,7 +372,18 @@ const makeApp = (
       const next = pick([true, false]) ? stopping.shift() : undefined;
       if (next !== undefined) yield* end(next, pick(stopEnds));
     });
-    return { dispatcher, mailbox, projection, scheduler, stop, end, rest, breathe, serviceScope };
+    return {
+      dispatcher,
+      mailbox,
+      projection,
+      scheduler,
+      stop,
+      move,
+      end,
+      rest,
+      breathe,
+      serviceScope,
+    };
   });
 
 /** Does something that may wait for a run to have started, or to have ended. */
@@ -394,6 +421,9 @@ const seen = {
   /** Messages to another tree that waited for the person's word when their thread was stopped. */
   pausedAndStopped: 0,
   startedUnderStop: 0,
+  started: 0,
+  movedUnder: 0,
+  movedOut: 0,
 };
 
 const namesIn = (line: string | undefined): ReadonlyArray<string> =>
@@ -596,7 +626,6 @@ it.effect.each(seeds)(
         let moment = 0;
         const sentAt = new Map<string, number>();
         const stopAt = new Map<string, number>();
-        const tree = store.listChatTree(scopeA, main);
         const all = Effect.forEach(made, (chatId) => store.getChat(scopeA, chatId)).pipe(
           Effect.map((chats) => chats.filter((chat) => chat !== undefined)),
         );
@@ -605,25 +634,28 @@ it.effect.each(seeds)(
         );
         const pickRun = () => (working.size === 0 ? undefined : pick([...working]));
 
-        const startChild = (parentChatId: string, runId: string) =>
+        const startThread = (runId: string, parentChatId?: string) =>
           Effect.gen(function* () {
             const id = `t${sequence}-${made.length}`;
-            const { brief } = yield* store.createChildChat(scopeA, {
+            const chat = {
               chatId: id,
-              parentChatId,
               spawnedByRunId: runId,
               title: id,
               lastTarget: target,
               brief: { body: "Work" },
-            });
+            };
+            const { brief } = yield* parentChatId === undefined
+              ? store.createSeparateChat(scopeA, chat)
+              : store.createChildChat(scopeA, { ...chat, parentChatId });
             made.push(id);
-            if (stoppedByPerson.has(parentChatId)) {
+            if (parentChatId === undefined) seen.started += 1;
+            else if (stoppedByPerson.has(parentChatId)) {
               stoppedByPerson.add(id);
               seen.startedUnderStop += 1;
             }
             yield* app.mailbox.saved(scopeA, [brief]);
           }).pipe(
-            // Its run was over, or being stopped.
+            // Its run was over or being stopped, or these threads have started enough.
             Effect.catchIf(
               (error) => error instanceof StudioInvalidInputError,
               () => Effect.void,
@@ -811,6 +843,20 @@ it.effect.each(seeds)(
             }
           });
 
+        /** Refused when it would close a circle, or go under a thread that may do less. */
+        const move = (chatId: string, parentChatId: string | null) =>
+          app.move(scopeA, chatId, parentChatId).pipe(
+            Effect.map((answer) => {
+              if (!answer.ok || !answer.data.moved) return;
+              if (parentChatId === null) seen.movedOut += 1;
+              else seen.movedUnder += 1;
+            }),
+            Effect.catchIf(
+              (error) => error instanceof StudioInvalidInputError && error.reason === "cycle",
+              () => Effect.void,
+            ),
+          );
+
         const act = (step: Step) =>
           Effect.gen(function* () {
             const run = pickRun();
@@ -983,9 +1029,22 @@ it.effect.each(seeds)(
               case "start a thread": {
                 // Often from the last one that started, or trees would seldom get deep.
                 const from = pick([true, false]) ? [...working].at(-1) : run;
-                if (from !== undefined && made.length < 9) yield* startChild(from[1], from[0]);
+                if (from !== undefined && made.length < 9) yield* startThread(from[0], from[1]);
                 return;
               }
+              case "start on its own":
+                if (run !== undefined && made.length < 9) yield* startThread(run[0]);
+                return;
+              case "move under": {
+                const under = threads.length === 0 ? undefined : pick(threads);
+                // The steps count on the main thread being there.
+                if (thread === undefined || under === undefined || thread.chatId === main) return;
+                yield* move(thread.chatId, under.chatId);
+                return;
+              }
+              case "make separate":
+                if (leaving !== undefined) yield* move(leaving.chatId, null);
+                return;
               case "stop":
                 if (thread !== undefined) yield* stopAndCheck(thread.chatId, "person");
                 return;
@@ -1012,7 +1071,7 @@ it.effect.each(seeds)(
                   [
                     app.end(run[0], pick(["completed", "failed"])),
                     stop(pick([main, run[1]]), "person").pipe(Effect.ignore),
-                    startChild(run[1], run[0]).pipe(Effect.ignore),
+                    startThread(run[0], run[1]).pipe(Effect.ignore),
                   ],
                   { concurrency: "unbounded" },
                 );
@@ -1180,13 +1239,19 @@ it.effect.each(seeds)(
             notice: null,
             runWaits: () => ({}),
           });
-          const forest = growStudioThreadForest(snapshot.chats).byId;
-          const counts = yield* store.countThreadsInside(scopeA, [main, outside]);
-          for (const top of [main, outside]) {
-            const [shown, counted] = [forest.get(top)?.inside, counts.get(top)];
-            assert.deepStrictEqual({ ...shown }, { ...counted }, "The window counts otherwise");
+          const mains = (yield* active).filter(({ parentChatId }) => parentChatId === null);
+          const ids = mains.map(({ chatId }) => chatId);
+          const counts = yield* store.countThreadsInside(scopeA, ids);
+          const shown = growStudioThreadForest(snapshot.chats).byId;
+          for (const chatId of ids) {
+            const counted = { ...counts.get(chatId) };
+            assert.deepStrictEqual(
+              { ...shown.get(chatId)?.inside },
+              counted,
+              "The window counts otherwise",
+            );
           }
-          for (const chat of yield* tree) {
+          for (const chat of yield* all) {
             const above = yield* store.listChatAncestors(scopeA, chat.chatId);
             seen.deepest = Math.max(seen.deepest, above.length);
           }
@@ -1240,7 +1305,8 @@ it.effect.each(seeds)(
               if ((yield* store.listChatsWithPendingThreadMessages(scopeA)).length > 0) continue;
               if ((yield* store.listOpenQuestionsForPerson(scopeA)).length > 0) continue;
               if ((yield* store.listPausedTalks(scopeA)).length > 0) continue;
-              if ((yield* openInside(main)) + (yield* openInside(outside)) === 0) break;
+              const open = yield* Effect.forEach(made, openInside);
+              if (open.every((count) => count === 0)) break;
             }
             yield* check;
             const live = new Set((yield* all).map(({ chatId }) => chatId));
@@ -1292,4 +1358,7 @@ it("came to what it is about", () => {
   assert.isAbove(seen.typedAndStopped["never had"], 3);
   assert.isAbove(seen.pausedAndStopped, 3);
   assert.isAbove(seen.startedUnderStop, 3);
+  assert.isAbove(seen.started, 5);
+  assert.isAbove(seen.movedUnder, 5);
+  assert.isAbove(seen.movedOut, 5);
 });

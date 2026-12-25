@@ -186,6 +186,18 @@
   ([studioThreadOps.ts](../../apps/desktop/src/main/studio/store/studioThreadOps.ts)), at any depth,
   so nothing may recurse over a tree in JavaScript. Deleting, settling or moving a thread never takes
   the work inside it along: sub-threads of a deleted one become top-level.
+- **An agent starts a main thread only in the person's own words for it**
+  ([studioStartThread.ts](../../apps/desktop/src/main/studio/studioStartThread.ts)), since neither
+  the Stop nor the limits of its tree reach one. It counts among the separate threads that go on
+  together from the moment it is made, for the whole tree that made it: else a tree at its limit
+  could go on in new ones.
+- **Only the person puts a thread under another one, or takes it out**
+  ([studioMoveThread.ts](../../apps/desktop/src/main/studio/studioMoveThread.ts)), with everything
+  inside it, whatever it is doing. One that may do more than its new parent is refused, not narrowed:
+  narrowing would have to reach its queued runs and all inside it, and would take access away unsaid.
+  Anything new that goes by a thread's place must be right after a move as well, and
+  [StudioThreadsRandom.test.ts](../../apps/desktop/test/StudioThreadsRandom.test.ts) moves threads
+  in every state.
 - **Messages between threads are delivered at most once**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)):
   once an agent may have read one it is never sent again, even if the app can't tell that it arrived.
@@ -258,8 +270,8 @@
   ends without it puts its messages back to be sent again.
 - **Mail wakes an Antigravity thread only while the person is there** (`mayWake` in
   [studioWakeRules.ts](../../apps/desktop/src/main/studio/studioWakeRules.ts)): Google's terms rule
-  out unattended runs on a personal login, so it needs a message from them in the thread's tree since
-  the app started, which is kept in memory only.
+  out unattended runs on a personal login, so it needs a message from them in the thread's tree,
+  or in the one it was started or moved from, since the app started, which is kept in memory only.
 - **Words go up to more access only as a question or a report**, to the direct parent
   ([studioThreadTalkOps.ts](../../apps/desktop/src/main/studio/store/studioThreadTalkOps.ts)): it asked
   for that work. Any other message, and an answer, never reaches a thread that may do more than its

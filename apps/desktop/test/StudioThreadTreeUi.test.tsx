@@ -53,8 +53,10 @@ const inLaunch = { chat: { projectId: launch.projectId } };
 const mount = async (
   threads: ReadonlyArray<FakeThread>,
   overrides: Partial<StudioSnapshot> = {},
+  studioHandlers: NonNullable<Parameters<typeof stubZeke>[0]>["studioHandlers"] = {},
 ) => {
   const zeke = stubZeke({
+    studioHandlers,
     studioSnapshot: {
       ...emptyStudioSnapshot(scope),
       scopeRevision: 1,
@@ -405,6 +407,7 @@ describe("a thread's actions", () => {
       "Copy ID",
       "Settle",
       `Move to project${studioThreadInsideStaysMessage}`,
+      "Make it a separate threadIt keeps working, but no longer reports back.",
       "Delete",
     ]);
     await user.click(screen.getByRole("menuitem", { name: "Rename" }));
@@ -415,6 +418,47 @@ describe("a thread's actions", () => {
     await user.clear(field);
     await user.type(field, "Readers{Enter}");
     expect(zeke.studioCalls.some((call) => call.name === "renameStudioChat")).toBe(true);
+  });
+
+  it("take a thread out of the one it is in, and back, with the keyboard going along", async () => {
+    const place = (parentChatId: string | null, startedInChatId: string) =>
+      update(
+        "Audience",
+        { startedInChatId, chat: { parentChatId, rootChatId: parentChatId } },
+        launchPlan,
+      );
+    const { zeke, user } = await mount(
+      launchPlan,
+      {},
+      {
+        moveStudioThread: ({ parentChatId }) => {
+          place(parentChatId, "Launch plan");
+          return Promise.resolve({ ok: true, data: { moved: true } });
+        },
+      },
+    );
+    const moved = () =>
+      zeke.studioCalls.filter(({ name }) => name === "moveStudioThread").map(({ args }) => args[0]);
+
+    await menuOf(user, "Audience");
+    await user.click(screen.getByRole("menuitem", { name: "Make it a separate thread" }));
+    await waitFor(() => expect(focused()).toBe("Audience"));
+    expect(rowsInside("Launch plan")).not.toContain("Audience");
+
+    expect(await menuOf(user, "Audience")).toContain(
+      "Move under Launch planIt reports back there when it’s done.",
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Move under Launch plan" }));
+    await waitFor(() => expect(rowsInside("Launch plan")).toContain("Audience"));
+    await waitFor(() => expect(focused()).toBe("Audience"));
+    expect(moved()).toMatchObject([
+      { chatId: "Audience", parentChatId: null },
+      { chatId: "Audience", parentChatId: "Launch plan" },
+    ]);
+
+    // The thread that started it is settled, so there is nowhere to go.
+    place(null, "Gone");
+    expect((await menuOf(user, "Audience")).join()).not.toContain("Move under");
   });
 
   it("say what deleting a main thread does to the ones inside", async () => {

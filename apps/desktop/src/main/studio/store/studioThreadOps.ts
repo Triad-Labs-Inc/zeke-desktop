@@ -7,7 +7,11 @@ import type {
   StudioThreadMessage,
   StudioThreadSituation,
 } from "@zeke/shared";
-import { isTerminalRunStatus, studioChatRootId } from "@zeke/shared/studioState";
+import {
+  isTerminalRunStatus,
+  studioChatRootId,
+  topLevelStudioChatPlace,
+} from "@zeke/shared/studioState";
 import { studioThreadStatusOf } from "@zeke/shared/studioThreadProgress";
 import type { DatabaseSync } from "node:sqlite";
 import type { CreateChatInput } from "./studioChatOps.ts";
@@ -29,6 +33,7 @@ import {
 } from "./studioValidation.ts";
 import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMessageOps.ts";
 import type { ReadThreads } from "./studioThreadStates.ts";
+import type { ThreadTalkRules } from "./studioThreadTalkOps.ts";
 
 /**
  * Threads inside threads, for one scoped Studio SQLite database. A
@@ -59,6 +64,13 @@ export interface CreateChildChatInput extends CreateChatInput {
    */
   readonly startsFromParentCommit?: boolean;
   /** Refuses (`too_many_from_run`) once `spawnedByRunId` started this many. */
+  readonly maxFromRun?: number;
+}
+
+/** A main thread an agent starts, with no place in the tree of the thread that started it. */
+export interface CreateSeparateChatInput extends CreateChatInput {
+  readonly spawnedByRunId: string;
+  readonly brief: Pick<AddThreadMessageInput, "id" | "body" | "payload">;
   readonly maxFromRun?: number;
 }
 
@@ -137,6 +149,10 @@ const refuseCycle = (): never => {
   throw new StudioInvalidInputError({ entity: "chat", field: "parentChatId", reason: "cycle" });
 };
 
+const refuseStart = (reason: string): never => {
+  throw new StudioInvalidInputError({ entity: "chat", field: "spawnedByRunId", reason });
+};
+
 export const makeThreadOps = (args: {
   readonly db: DatabaseSync;
   readonly dbPath: string;
@@ -161,6 +177,8 @@ export const makeThreadOps = (args: {
   readonly placeInTx: ReturnType<typeof makeThreadTreeWrites>["placeInTx"];
   readonly keepTreeCountInTx: (chatId: string) => () => void;
   readonly takeOverStopInTx: (parentChatId: string, chatId: string) => void;
+  readonly separateStartStateInTx: ThreadTalkRules["separateStartStateInTx"];
+  readonly noteSeparateStartInTx: ThreadTalkRules["noteSeparateStartInTx"];
   readonly saveDueReportsInTx: (scope: DueReportsScope) => ReadonlyArray<StudioThreadMessage>;
   readonly inheritPrivateFilesInTx: (
     toChatId: string,
@@ -222,6 +240,12 @@ export const makeThreadOps = (args: {
         AND deleted_at IS NULL
       ORDER BY root_chat_id IS NOT NULL, created_at ASC, chat_id ASC`,
   );
+  const listStartersStmt = db.prepare(
+    `SELECT c.chat_id, r.chat_id AS starter_id
+       FROM chats c JOIN runs r ON r.run_id = c.spawned_by_run_id
+      WHERE c.spawned_by_run_id IS NOT NULL AND c.parent_chat_id IS NULL
+        AND c.deleted_at IS NULL`,
+  );
   const selectOpenQuestionStmt = db.prepare(
     `SELECT q.to_chat_id FROM thread_messages q
       WHERE q.from_chat_id = ? AND q.kind = 'question' AND ${isOpenQuestionSql("q")}
@@ -256,6 +280,39 @@ export const makeThreadOps = (args: {
     return ancestors;
   };
 
+  /** The thread this very run made under that ID before; refuses a run that may start no more. */
+  const madeBefore = (
+    input: Pick<CreateChildChatInput, "chatId" | "maxFromRun">,
+    starter: StudioChat,
+    spawnedByRunId: string,
+  ): StudioChat | undefined => {
+    const run = args.runSummaryOf(spawnedByRunId);
+    if (run?.chatId !== starter.chatId) {
+      throw new StudioNotFoundError({ entity: "run", id: spawnedByRunId });
+    }
+    const made = input.chatId === undefined ? undefined : getChat(input.chatId);
+    if (made?.spawnedByRunId === spawnedByRunId) return made;
+    // Stop has gone through its tree already, or the report that all of it is done: a thread
+    // added now would escape the one and belie the other.
+    if (run.status === "cancelling" || isTerminalRunStatus(run.status)) refuseStart("run_over");
+    if (
+      input.maxFromRun !== undefined &&
+      Number(countFromRunStmt.get(spawnedByRunId)?.count) >= input.maxFromRun
+    ) {
+      refuseStart("too_many_from_run");
+    }
+    return undefined;
+  };
+
+  /** A new thread sits in its starter's project unless told otherwise. */
+  const projectFor = (input: CreateChatInput, starter: StudioChat): string | null => {
+    if (input.projectId !== undefined) return input.projectId;
+    // An archived project's threads count as in no project, and take no new ones.
+    return starter.projectId !== null && args.isActiveProject(starter.projectId)
+      ? starter.projectId
+      : null;
+  };
+
   return {
     /**
      * Starts a thread inside another, with its brief when one is given, or
@@ -275,56 +332,15 @@ export const makeThreadOps = (args: {
         return inStudioTransaction(db, () => {
           const parent = requireLiveChat(input.parentChatId);
           const spawnedByRunId = input.spawnedByRunId ?? null;
-          const spawnedBy = spawnedByRunId === null ? null : args.runSummaryOf(spawnedByRunId);
-          if (spawnedByRunId !== null && spawnedBy?.chatId !== parent.chatId) {
-            throw new StudioNotFoundError({ entity: "run", id: spawnedByRunId });
-          }
-          const made = input.chatId === undefined ? undefined : getChat(input.chatId);
-          if (
-            made !== undefined &&
-            spawnedByRunId !== null &&
-            made.spawnedByRunId === spawnedByRunId
-          ) {
-            return { chat: made, brief: null, replayed: true };
-          }
-          // Stop has gone through this tree already, or the report that all of it is done: a
-          // thread added now would escape the one and belie the other.
-          const runStatus = spawnedBy?.status;
-          if (
-            runStatus !== undefined &&
-            (runStatus === "cancelling" || isTerminalRunStatus(runStatus))
-          ) {
-            throw new StudioInvalidInputError({
-              entity: "chat",
-              field: "spawnedByRunId",
-              reason: "run_over",
-            });
-          }
-          if (
-            spawnedByRunId !== null &&
-            input.maxFromRun !== undefined &&
-            Number(countFromRunStmt.get(spawnedByRunId)?.count) >= input.maxFromRun
-          ) {
-            throw new StudioInvalidInputError({
-              entity: "chat",
-              field: "spawnedByRunId",
-              reason: "too_many_from_run",
-            });
-          }
+          const made =
+            spawnedByRunId === null ? undefined : madeBefore(input, parent, spawnedByRunId);
+          if (made !== undefined) return { chat: made, brief: null, replayed: true };
           const readsChatId = input.readsChatId ?? null;
           if (readsChatId !== null) {
             requireLiveChat(readsChatId);
           }
-          // An archived project's threads count as in no project, and take no new ones.
-          const inheritedProjectId =
-            parent.projectId !== null && args.isActiveProject(parent.projectId)
-              ? parent.projectId
-              : null;
           const chat = args.insertChatInTx(
-            {
-              ...input,
-              projectId: input.projectId === undefined ? inheritedProjectId : input.projectId,
-            },
+            { ...input, projectId: projectFor(input, parent) },
             {
               parentChatId: parent.chatId,
               rootChatId: studioChatRootId(parent),
@@ -349,6 +365,39 @@ export const makeThreadOps = (args: {
                   kind: "brief",
                   createdAt: chat.createdAt,
                 });
+          return { chat, brief, replayed: false };
+        });
+      }),
+
+    /**
+     * Starts a main thread for a run, with its brief. It leaves the tree whose
+     * counts and Stop hold the run, so it counts among the separate threads that
+     * go on together (`runsInGroup`) instead, and is refused once those are at
+     * their limit (`group_full`) or the person stopped them (`talk_stopped`).
+     */
+    createSeparateChat: (input: CreateSeparateChatInput): CreateChildChatResult =>
+      runOp("create_separate_chat", () => {
+        assertNonEmptyId("chat", "spawnedByRunId", input.spawnedByRunId);
+        return inStudioTransaction(db, () => {
+          const { spawnedByRunId } = input;
+          const starter = requireLiveChat(args.runSummaryOf(spawnedByRunId)?.chatId ?? "");
+          const made = madeBefore(input, starter, spawnedByRunId);
+          if (made !== undefined) return { chat: made, brief: null, replayed: true };
+          const state = args.separateStartStateInTx(starter.chatId);
+          if (state !== "open") refuseStart(state === "full" ? "group_full" : "talk_stopped");
+          const chat = args.insertChatInTx(
+            { ...input, projectId: projectFor(input, starter) },
+            { ...topLevelStudioChatPlace, createdBy: "agent", spawnedByRunId },
+          );
+          args.noteSeparateStartInTx(starter.chatId, chat.chatId);
+          const brief = addThreadMessageInTx({
+            ...input.brief,
+            fromChatId: starter.chatId,
+            fromRunId: spawnedByRunId,
+            toChatId: chat.chatId,
+            kind: "brief",
+            createdAt: chat.createdAt,
+          });
           return { chat, brief, replayed: false };
         });
       }),
@@ -390,6 +439,21 @@ export const makeThreadOps = (args: {
           return move({ parentChatId, rootChatId: studioChatRootId(parent) });
         });
       }),
+
+    /** For each main thread an agent started: the thread whose agent did, while that is there. */
+    listSeparateStarters: (): ReadonlyMap<string, string> =>
+      runOp(
+        "list_separate_starters",
+        () =>
+          new Map(
+            listStartersStmt
+              .all()
+              .map((row) => [
+                readTextColumn(dbPath, row.chat_id, "corrupt_chat_id"),
+                readTextColumn(dbPath, row.starter_id, "corrupt_chat_id"),
+              ]),
+          ),
+      ),
 
     /** The threads directly inside one, settled ones too, oldest first. */
     listChatChildren: (chatId: string): ReadonlyArray<StudioChat> =>

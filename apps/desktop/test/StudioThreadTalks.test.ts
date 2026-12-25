@@ -340,6 +340,62 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
     ),
   );
 
+  it.effect("count the threads a tree starts outside itself, whichever of its threads does", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        let made = 0;
+        const start = (from: string) =>
+          talk.inRun(from, (runId) => {
+            const chatId = `separate-${(made += 1)}`;
+            return store
+              .createSeparateChat(scopeA, {
+                chatId,
+                spawnedByRunId: runId,
+                brief: { body: "Do it" },
+              })
+              .pipe(
+                Effect.as("started"),
+                Effect.catch((error) =>
+                  Effect.succeed("reason" in error ? error.reason : error["_tag"]),
+                ),
+              );
+          });
+        yield* talk.chat("root");
+        for (const chatId of ["one", "two"]) yield* talk.chat(chatId, "root");
+        for (let count = 0; count < runsInGroup; count += 1) {
+          const from = count % 2 === 0 ? "one" : "two";
+          assert.strictEqual(yield* start(from), "started", `${count}`);
+        }
+        // None of them has run yet, and it is the same for each of the tree and for theirs.
+        for (const from of ["one", "two", "root", "separate-1"]) {
+          assert.strictEqual(yield* start(from), "group_full", from);
+        }
+        // Nor does it help to move or delete what was started.
+        yield* store.reparentChat(scopeA, "separate-1", "root");
+        yield* store.deleteChat(scopeA, "separate-2");
+        assert.strictEqual(yield* start("two"), "group_full");
+        // The person's word in the thread that starts them is enough.
+        yield* talk.personIn("two");
+        assert.strictEqual(yield* start("two"), "started");
+        // Also in one that had started none of them.
+        yield* talk.chat("three", "root");
+        yield* Effect.forEach(Array.from({ length: runsInGroup - 1 }), () => start("one"));
+        assert.strictEqual(yield* start("three"), "group_full");
+        yield* talk.personIn("three");
+        assert.strictEqual(yield* start("three"), "started");
+
+        // A tree that did all it may can't go on in new ones, nor one the person stopped.
+        yield* talk.chat("other");
+        yield* runs(talk, "other", runsInTree);
+        assert.strictEqual(yield* start("other"), "group_full");
+        yield* talk.chat("below", "other");
+        yield* talk.send("other", "below");
+        yield* store.decideTalk(scopeA, { kind: "tree", chatIds: ["other"], decision: "stop" });
+        assert.strictEqual(yield* start("other"), "talk_stopped");
+      }),
+    ),
+  );
+
   it.effect("end what waits when the person says Stop, for a busy thread too", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {

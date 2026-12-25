@@ -68,6 +68,7 @@ import {
   type StudioDecideTalkResult,
   type StudioSettleBoardRunResult,
   type StudioStopBoardRunsResult,
+  type StudioMoveThreadResult,
   type StudioStopThreadResult,
   type StudioChannel,
   type StudioChatPage,
@@ -322,6 +323,14 @@ const decodeAnswerQuestion = Schema.decodeUnknownOption(
       Schema.Struct({ kind: Schema.Literal("repository"), codebaseId: SafeStudioCodebaseId }),
       Schema.Struct({ kind: Schema.Literal("skip") }),
     ]),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeMoveThread = Schema.decodeUnknownOption(
+  Schema.Struct({
+    chatId: SafeStudioChatId,
+    parentChatId: Schema.NullOr(SafeStudioChatId),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -804,6 +813,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.stopStudioThread]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioStopThreadResult>>;
+  readonly [StudioIpcChannel.moveStudioThread]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioMoveThreadResult>>;
   readonly [StudioIpcChannel.decideStudioApproval]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioApproval>>;
@@ -1114,6 +1126,10 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
 
     [StudioIpcChannel.stopStudioThread]: onValid(decodeStopThread, "stop request", (req) =>
       studio.stopThread(req),
+    ),
+
+    [StudioIpcChannel.moveStudioThread]: onValid(decodeMoveThread, "move request", (req) =>
+      studio.moveThread(req),
     ),
 
     [StudioIpcChannel.decideStudioApproval]: onValid(

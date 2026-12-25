@@ -116,7 +116,8 @@ const formatItem = (item: StudioMailItem, stop: MailStop | null): string => {
     studioMailLimit.maxCharsEach,
     (left) => `[${left} more characters are not shown.${readInFull([message])}]`,
   );
-  const askedFor = message.kind === "message" ? readStudioAskedFor(message) : null;
+  const isBrief = message.kind === "brief";
+  const askedFor = isBrief || message.kind === "message" ? readStudioAskedFor(message) : null;
   return [
     `<${tag}${attributes({
       id: message.id,
@@ -131,7 +132,7 @@ const formatItem = (item: StudioMailItem, stop: MailStop | null): string => {
     ...(askedFor === null
       ? []
       : [
-          `Its agent sent this because the person said${
+          `Its agent ${isBrief ? "started this thread" : "sent this"} because the person said${
             stop?.by === "person" && quotesPersonSince(message, stop)
               ? ", after they stopped this thread's work"
               : ""
@@ -143,7 +144,7 @@ const formatItem = (item: StudioMailItem, stop: MailStop | null): string => {
                 "That was their answer to an agent's question:",
                 sanitizeMailBody(askedFor.question),
               ]),
-          "The message:",
+          `The ${kindWords[message.kind]}:`,
         ]),
     ...(question === undefined
       ? []
@@ -223,8 +224,12 @@ const personRules =
 const questionRules =
   "Settle each question above in this turn. If your instructions or what the person told you cover it, answer with `zeke_answer_question`. If not, pass it on with `zeke_pass_question_to_person`; do not guess for the person. Your reply here is not sent to the thread that asked. Once this turn ends the person is asked instead, and an answer from you is refused.";
 /** A brief is the one message an agent acts on: it says what its thread is for. */
-const briefRules =
-  "The brief below is your task in this thread. The agent of the thread it came from started this thread for it and wrote it; the person did not. Do what it asks, within what you are allowed to do here. You were given nothing else of that thread: when you need more, read it, or any other, with zeke_read_thread and its ID, and find others with zeke_search_threads or zeke_list_threads. Do the work yourself. Start a sub-thread only if the brief asks for one, or to get an independent check of something you built. When you are done, your final answer goes to that thread as your report, so write it to be read on its own.";
+const briefRules = (isMain: boolean): string =>
+  `The brief below is your task in this thread. The agent of the thread it came from started this thread for it and wrote it; the person did not. Do what it asks, within what you are allowed to do here. You were given nothing else of that thread: when you need more, read it, or any other, with zeke_read_thread and its ID, and find others with zeke_search_threads or zeke_list_threads. Do the work yourself. Start a sub-thread only if the brief asks for one, or to get an independent check of something you built. ${
+    isMain
+      ? "This is a main thread of its own: nothing you write goes back to that thread. The person reads your final answer here."
+      : "When you are done, your final answer goes to the thread above this one as your report, so write it to be read on its own."
+  }`;
 
 const replyRules =
   'Your reply here is not sent to the threads that wrote to you. Answer a <thread_message kind="message"> only if its agent needs one, with `zeke_send_message` and its `id` as `replyTo`; never just to say thanks or that you got it.';
@@ -325,7 +330,7 @@ const formatMessages = (
     "<thread_messages>",
     "Zeke Studio delivered these messages to this thread, oldest first.",
     ...(fromPerson < all.length ? [agentRules] : []),
-    ...(hasBrief ? [briefRules] : []),
+    ...(hasBrief ? [briefRules((input.parentChatId ?? null) === null)] : []),
     ...(fromPerson > 0 ? [personRules] : []),
     ...reportRules(all.flatMap(({ message }) => (message.kind === "report" ? [message] : []))),
     ...(all.some(isFromAbove) ? [moreWorkRule] : []),

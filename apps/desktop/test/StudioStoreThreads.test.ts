@@ -1975,6 +1975,8 @@ describe("StudioStore thread query plans", () => {
       handQuestionsToPersonInTx: unused,
       keepTreeCountInTx: unused,
       takeOverStopInTx: unused,
+      separateStartStateInTx: unused,
+      noteSeparateStartInTx: unused,
       inheritPrivateFilesInTx: unused,
     });
     assert.isAbove(statements.length, 20);

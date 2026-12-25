@@ -702,6 +702,30 @@ describe("the card of the threads a turn started", () => {
     expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
   });
 
+  it("offers to take in a thread that is on its own, and has no Stop for it", async () => {
+    const { parent, ...own } = { ...landing, startedInChatId: "Launch plan" };
+    const threads = [plan[0]!, own, audience];
+    const { zeke, user } = await show("Launch plan", { threads });
+    expect(rowTexts()).toEqual([
+      "Landing pageOpus High · On its own · Own copy of example-siteWorking, 2 minMove under this threadOpen",
+      "AudienceCodex, Astra HighWorking, 2 minStopOpen",
+    ]);
+    const move = within(row("Landing page")).getByRole("button", {
+      name: "Move Landing page under this thread",
+    });
+    act(() => move.focus());
+    await user.keyboard("{Enter}");
+    expect(zeke.studioCalls.at(-1)).toMatchObject({
+      name: "moveStudioThread",
+      args: [{ chatId: "Landing page", parentChatId: parent, expectedScope: scope }],
+    });
+    await push(upsert(landing));
+    expect(row("Landing page").textContent).toBe(
+      "Landing pageOpus High · Own copy of example-siteWorking, 2 minStopOpen",
+    );
+    expect(document.activeElement).toBe(row("Landing page"));
+  });
+
   it("opens a thread with the Threads pane as it was: open or closed", async () => {
     const { user } = await show("Launch plan");
     await user.click(screen.getByRole("button", { name: "Open Landing page" }));

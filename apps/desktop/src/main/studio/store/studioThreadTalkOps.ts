@@ -43,6 +43,9 @@ import { assertNonEmptyId } from "./studioValidation.ts";
  *   tree, and over separate threads that write to each other, it ends what many
  *   pairs keep up together.
  *
+ * A thread an agent starts outside its tree is linked with it from the start and counts as such
+ * a run, or a tree at its limit could go on in new ones.
+ *
  * Only the person's own word takes these numbers down (`personSpokeInTx`).
  * Deleting or moving a thread hands its share on. Stop is a fact of its own, noted on
  * every thread it was for. A tree's holds until the person writes in that thread or one
@@ -237,11 +240,12 @@ export const makeThreadTalkRules = (args: {
     `UPDATE thread_wakes SET runs = max(0, runs - 1), outside_runs = max(0, outside_runs - ?)
       WHERE chat_id = ?`,
   );
+  // A brief from outside is not looked for: starting the thread counted it (`noteSeparateStartInTx`).
   const selectWakeRunStmt = db.prepare(
     `SELECT r.origin, r.chat_id,
             EXISTS (
               SELECT 1 FROM thread_messages m JOIN chats f ON f.chat_id = m.from_chat_id
-               WHERE m.delivered_run_id = r.run_id
+               WHERE m.delivered_run_id = r.run_id AND m.kind <> 'brief'
                  AND COALESCE(f.root_chat_id, f.chat_id) <> COALESCE(c.root_chat_id, c.chat_id)
             ) AS is_from_outside
        FROM runs r JOIN chats c ON c.chat_id = r.chat_id
@@ -253,7 +257,7 @@ export const makeThreadTalkRules = (args: {
     `SELECT r.chat_id, COALESCE(c.root_chat_id, c.chat_id) AS root,
             EXISTS (
               SELECT 1 FROM thread_messages m JOIN chats f ON f.chat_id = m.from_chat_id
-               WHERE m.to_chat_id = r.chat_id
+               WHERE m.to_chat_id = r.chat_id AND m.kind <> 'brief'
                  AND ((m.state = 'pending' AND m.state_reason IS NULL)
                    OR m.delivered_run_id = r.run_id)
                  AND COALESCE(f.root_chat_id, f.chat_id) <> COALESCE(c.root_chat_id, c.chat_id)
@@ -448,6 +452,23 @@ export const makeThreadTalkRules = (args: {
         : "open";
     },
 
+    /**
+     * Whether a run in `from` may start a thread outside its tree. It goes by the
+     * tree's main thread as well, or every thread in a tree could start as many.
+     */
+    separateStartStateInTx: (from: string): "open" | "full" | "stopped" => {
+      const root = rootOf(from);
+      if (isStopped(from, "tree") || isStopped(root, "group") || isStopped(from, "group")) {
+        return "stopped";
+      }
+      return isTreeFull(root) || isGroupFull(groupOf(from, root)) ? "full" : "open";
+    },
+    /** Counts the thread at once, though its first run may only come later, and joins it to those. */
+    noteSeparateStartInTx: (from: string, started: string): void => {
+      for (const chatId of new Set([from, rootOf(from)])) linkStmt.run(...sorted(chatId, started));
+      addWakesStmt.run(started, 0, 1);
+    },
+
     /** Notes what a message just saved says about its two threads and its sender's run. */
     noteMessageInTx: (
       message: Pick<StudioThreadMessage, "id" | "fromChatId" | "fromRunId" | "toChatId" | "kind">,
@@ -494,8 +515,10 @@ export const makeThreadTalkRules = (args: {
       liftTreeStopStmt.run(chatId, talkStop | workStop);
       liftGroupStopStmt.run(chatId);
       resetTalksOfStmt.run(chatId);
-      resetTreeInTx(rootOf(chatId));
-      resetGroupInTx(chatId, false);
+      const root = rootOf(chatId);
+      resetTreeInTx(root);
+      // What any thread of the tree started outside it counts at the main thread.
+      for (const each of new Set([chatId, root])) resetGroupInTx(each, false);
     },
 
     /** A thread just started inside another is part of whatever the person stopped there. */

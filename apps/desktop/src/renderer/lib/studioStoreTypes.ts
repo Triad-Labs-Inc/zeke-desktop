@@ -365,6 +365,8 @@ export interface StudioStoreActions {
     seen?: StudioStopThreadRequest["seen"],
     isForAll?: boolean,
   ) => Promise<StudioStopThreadResult | null>;
+  /** Moves a thread, with everything inside it, under another one, or out to the top (`null`). */
+  readonly moveThread: (chatId: string, parentChatId: string | null) => Promise<void>;
   readonly decideApproval: (
     runId: string,
     approvalId: string,

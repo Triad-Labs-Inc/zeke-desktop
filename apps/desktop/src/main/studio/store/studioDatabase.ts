@@ -110,6 +110,7 @@ import {
 } from "./studioThreadTalkOps.ts";
 import {
   type CreateChildChatInput,
+  type CreateSeparateChatInput,
   type CreateChildChatResult,
   makeThreadOps,
   makeThreadTreeWrites,
@@ -172,6 +173,7 @@ export type {
   CancelThreadMessagesFilter,
   ClaimThreadMessagesLimit,
   CreateChildChatInput,
+  CreateSeparateChatInput,
   CreateChildChatResult,
   DecideTalkInput,
   DeleteChatResult,
@@ -487,6 +489,8 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       placeInTx: threadTree.placeInTx,
       keepTreeCountInTx: talkRules.keepTreeCountInTx,
       takeOverStopInTx: talkRules.takeOverStopInTx,
+      separateStartStateInTx: talkRules.separateStartStateInTx,
+      noteSeparateStartInTx: talkRules.noteSeparateStartInTx,
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
       inheritPrivateFilesInTx: codebase.helpers.inheritPrivateFilesInTx,
     });

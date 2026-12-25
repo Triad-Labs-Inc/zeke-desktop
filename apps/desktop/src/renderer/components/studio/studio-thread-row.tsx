@@ -16,6 +16,7 @@ import {
 } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { setStudioThreadFold } from "../../lib/studioThreadFolds.ts";
+import { moveStudioThread, studioThreadMoveOf } from "../../lib/studioThreadMove.ts";
 import {
   isStudioRunAtWork,
   studioThreadLine,
@@ -136,16 +137,35 @@ const menuShownClass =
 const menuHidesClass =
   "group-hover/row:opacity-0 group-has-[:focus-visible]/row:opacity-0 group-has-[[aria-haspopup][aria-expanded=true]]/row:opacity-0";
 
+const rowButtonOf = (chatId: string): HTMLElement | null =>
+  document.querySelector(`button[data-studio-thread-row="${CSS.escape(chatId)}"]`);
+
+/** Its row goes elsewhere in the list, and the keyboard with it. */
+const moveAndFollow = async (chatId: string, to: string | null): Promise<void> => {
+  await moveStudioThread(chatId, to);
+  requestAnimationFrame(() => {
+    // The row it left may have handed the focus to another one; anything else is the person's doing.
+    const active = document.activeElement;
+    const isInList = active?.matches("[data-studio-thread-row], [data-studio-done]") === true;
+    if (active !== null && active !== document.body && !isInList) return;
+    // A thread that is done may be folded away where it went.
+    (rowButtonOf(chatId) ?? (to === null ? null : rowButtonOf(to)))?.focus();
+  });
+};
+
 /** A thread's ⋯ menu. Settle and Move say what they mean for the threads around it. */
 function StudioThreadMenuItems({
   node,
   projects,
   onRename,
+  onMove,
   onDelete,
 }: {
   readonly node: StudioThreadNode;
   readonly projects: ReadonlyArray<StudioProject>;
   readonly onRename: () => void;
+  /** Under that thread, or out of the one it is in. */
+  readonly onMove: (to: string | null) => void;
   readonly onDelete: () => void;
 }) {
   const actions = useStudioStore((s) => s.actions);
@@ -153,6 +173,9 @@ function StudioThreadMenuItems({
   const { chat } = node.summary;
   const currentProjectId = activeProjectIdOf(chat.projectId, projects);
   const insideCount = node.inside.total;
+  // The menu is open for a moment only, so it may look through the list.
+  const chats = useStudioStore((s) => s.chats);
+  const move = studioThreadMoveOf(node.summary, chats);
   const staysWhy =
     chat.parentChatId !== null
       ? studioThreadInsideStaysMessage
@@ -218,6 +241,18 @@ function StudioThreadMenuItems({
             </DropdownMenuItem>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+      )}
+      {move === null ? null : (
+        <DropdownMenuItem
+          label={move.label}
+          disabled={busyAction}
+          description={move.description}
+          onSelect={() => onMove(move.to)}
+        >
+          <span className="truncate" title={move.label}>
+            {move.label}
+          </span>
+        </DropdownMenuItem>
       )}
       <DropdownMenuSeparator />
       <DropdownMenuItem variant="destructive" disabled={busyAction} onSelect={onDelete}>
@@ -423,7 +458,7 @@ export const StudioThreadRow = memo(function StudioThreadRow({
       {foldButton}
       <button
         type="button"
-        data-studio-thread-row=""
+        data-studio-thread-row={chat.chatId}
         aria-current={current}
         aria-describedby={`${detailId} ${ageId}`}
         onClick={(event) => {
@@ -480,6 +515,7 @@ export const StudioThreadRow = memo(function StudioThreadRow({
             node={node}
             projects={context.projects}
             onRename={() => then(() => context.onRename(chat.chatId))}
+            onMove={(to) => then(() => void moveAndFollow(chat.chatId, to))}
             onDelete={() => then(() => context.onDelete(chat.chatId, title))}
           />
         )}

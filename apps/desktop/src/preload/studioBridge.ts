@@ -59,6 +59,7 @@ export const createStudioPreloadApi = (
   startStudioRun: (request) => ipcRenderer.invoke(StudioIpcChannel.startStudioRun, request),
   cancelStudioRun: (request) => ipcRenderer.invoke(StudioIpcChannel.cancelStudioRun, request),
   stopStudioThread: (request) => ipcRenderer.invoke(StudioIpcChannel.stopStudioThread, request),
+  moveStudioThread: (request) => ipcRenderer.invoke(StudioIpcChannel.moveStudioThread, request),
   decideStudioApproval: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.decideStudioApproval, request),
   answerStudioQuestion: (request) =>
