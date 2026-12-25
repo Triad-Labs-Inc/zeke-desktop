@@ -11,6 +11,7 @@ const promptTagNames = [
   "closed_questions",
   "threads_under_this_one",
   "whiteboard_\\w+",
+  "named_in_message",
   "system-reminder",
   "function_results",
   "tool_result",

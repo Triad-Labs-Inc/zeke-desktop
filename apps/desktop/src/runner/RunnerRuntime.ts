@@ -203,6 +203,10 @@ const startAdapterRun = (args: {
     resolveSettled = resolve;
   });
 
+  const zekeToolActivities = makeZekeToolActivities(command.chatId);
+  /** Of the text so far, as Main counts it (`contentOffset`). */
+  let textLength = 0;
+
   const emitTerminalInternal = (
     info: Parameters<AdapterRunEmitter["emitTerminal"]>[0],
     allowReserved = false,
@@ -225,6 +229,9 @@ const startAdapterRun = (args: {
     // `interrupted (app_shutdown)` rather than racing a synthetic `cancelled`.
     if (runEntry.abortedByShutdown && info.status !== "completed") {
       return;
+    }
+    for (const item of zekeToolActivities.unreported()) {
+      queue.emit({ _tag: "ActivityEvent", runId: command.runId, item });
     }
     queue.emit({
       _tag: "RunTerminal",
@@ -349,7 +356,6 @@ const startAdapterRun = (args: {
       refusal: (error, message) => ({ ok: false, error, message }),
     });
 
-  const zekeToolActivities = makeZekeToolActivities();
   const zekeTools: AdapterZekeToolsBridge = {
     definitions: zekeToolDefinitions,
     execute: (tool, toolArgs) =>
@@ -373,7 +379,7 @@ const startAdapterRun = (args: {
         },
         refusal: (error, message) => ({ ok: false, error, message }),
       }).then((response) => {
-        zekeToolActivities.answered(tool, toolArgs, response);
+        zekeToolActivities.answered(tool, toolArgs, response, textLength);
         return response;
       }),
   };
@@ -446,6 +452,7 @@ const startAdapterRun = (args: {
         return;
       }
       markPromptHandedOver();
+      textLength += delta.length;
       coalescer.push(command.runId, delta);
     },
     emitActivity: (item, call) => {

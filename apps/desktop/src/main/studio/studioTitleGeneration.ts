@@ -4,6 +4,7 @@ import {
   sanitizeGeneratedTitle,
   studioTitlePrompt,
 } from "@zeke/shared/studioTitles";
+import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import { Effect, Fiber, type Scope } from "effect";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
@@ -96,7 +97,10 @@ export const makeStudioTitleGenerator = (deps: StudioTitleGeneratorDeps) => {
       const raw = yield* supervisor.generateTitle({
         provider: choice.provider,
         model: choice.model,
-        prompt: studioTitlePrompt(userMessage.content, reply?.content ?? ""),
+        prompt: studioTitlePrompt(
+          withPlainStudioMentions(userMessage.content),
+          withPlainStudioMentions(reply?.content ?? ""),
+        ),
       });
       // The runner cleans titles too; Main never trusts its output as-is.
       const title = raw === null ? null : sanitizeGeneratedTitle(raw);

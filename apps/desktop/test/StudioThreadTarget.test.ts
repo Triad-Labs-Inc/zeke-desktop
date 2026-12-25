@@ -126,7 +126,7 @@ describe("zeke_start_thread", () => {
     "mcp(studio_documents/zeke_start_thread)",
     "studio_documents_zeke_start_thread",
   ])("reads plainly in the conversation as %s", (name) => {
-    const { describe: titled } = makeZekeToolActivities();
+    const { describe: titled } = makeZekeToolActivities("own");
     const item = {
       id: "step",
       kind: "tool",

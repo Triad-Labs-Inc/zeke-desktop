@@ -69,9 +69,10 @@ export const noMentionNames = (readerId: string): MentionNames => ({
  * How a mention is drawn (`mention-chip.tsx`): `other`, a
  * tinted clay chip, for someone else; `you`, a solid clay chip, for the
  * person looking and for `@channel` and `@here` that reached them;
- * `slack`, a neutral chip with the Slack mark, for someone only in Slack.
+ * `slack`, a neutral chip with the Slack mark, for someone only in Slack;
+ * `thread`, in the colour of a link, for a Studio thread or project.
  */
-export type MentionChip = "other" | "you" | "slack";
+export type MentionChip = "other" | "you" | "slack" | "thread";
 
 /** What one token shows: its words, and its chip, or `null` for plain words. */
 export interface MentionLook {
@@ -685,7 +686,7 @@ interface WrittenPlace {
  * pick of that name holds it ({@link withTokens}). One reading of the text,
  * however many people.
  */
-function placesOf(
+export function placesOf(
   text: string,
   people: ReadonlyArray<NamedPerson>,
 ): ReadonlyMap<string, ReadonlyArray<WrittenPlace>> {
@@ -733,6 +734,44 @@ export const withPickAt = (
 };
 
 /**
+ * The changed stretch of `before`: from where the texts part to where they meet again, and by how
+ * much it grew. A change ends at the caret (`caret`, in `after`, when known), which tells deleting
+ * the first of "@Sam @Sam" from deleting the second.
+ */
+export const changedStretch = (
+  before: string,
+  after: string,
+  caret?: number,
+): { readonly start: number; readonly changedEnd: number; readonly grown: number } => {
+  const grown = after.length - before.length;
+  const endsAtCaret =
+    caret !== undefined &&
+    caret >= Math.max(0, grown) &&
+    caret <= after.length &&
+    after.slice(caret) === before.slice(caret - grown);
+  let changedEnd = endsAtCaret ? caret - grown : before.length;
+  const startLimit = endsAtCaret
+    ? Math.min(caret, changedEnd)
+    : Math.min(before.length, after.length);
+  let start = 0;
+  while (start < startLimit && before[start] === after[start]) {
+    start += 1;
+  }
+  if (!endsAtCaret) {
+    let end = 0;
+    while (
+      end < before.length - start &&
+      end < after.length - start &&
+      before[before.length - 1 - end] === after[after.length - 1 - end]
+    ) {
+      end += 1;
+    }
+    changedEnd = before.length - end;
+  }
+  return { start, changedEnd, grown };
+};
+
+/**
  * The picks after the person changed the text from `before` to `after`:
  * of a name picked more than once, the picks whose place the change took
  * away (or broke) go, so the names after it keep their own people. A
@@ -764,34 +803,7 @@ export const picksAfterChange = (
   if (repeated.length === 0 || before === after) {
     return picked;
   }
-  // The changed stretch of `before`: from where the texts part to where
-  // they meet again. A change ends at the caret (`caret`, in `after`),
-  // which tells deleting the first of "@Sam @Sam" from deleting the second.
-  const grown = after.length - before.length;
-  const endsAtCaret =
-    caret !== undefined &&
-    caret >= Math.max(0, grown) &&
-    caret <= after.length &&
-    after.slice(caret) === before.slice(caret - grown);
-  let changedEnd = endsAtCaret ? caret - grown : before.length;
-  const startLimit = endsAtCaret
-    ? Math.min(caret, changedEnd)
-    : Math.min(before.length, after.length);
-  let start = 0;
-  while (start < startLimit && before[start] === after[start]) {
-    start += 1;
-  }
-  if (!endsAtCaret) {
-    let end = 0;
-    while (
-      end < before.length - start &&
-      end < after.length - start &&
-      before[before.length - 1 - end] === after[after.length - 1 - end]
-    ) {
-      end += 1;
-    }
-    changedEnd = before.length - end;
-  }
+  const { start, changedEnd, grown } = changedStretch(before, after, caret);
   // A pick goes when the place it holds was in the changed stretch, unless
   // the change kept the name whole: markers put around a selected name
   // ("@Sam" written again as "`@Sam`"), or taken away from around it (Undo).

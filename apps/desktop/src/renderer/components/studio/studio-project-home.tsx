@@ -15,6 +15,7 @@ import {
 import { StudioCodebaseRow } from "./studio-codebase-row.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioFileCard } from "./studio-file-card.tsx";
+import { StudioCopyIdItem } from "./studio-copy-id.tsx";
 import { StudioInlineTitleInput } from "./studio-inline-title.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 import { StudioRemoveCodebaseDialog } from "./studio-remove-codebase-dialog.tsx";
@@ -271,6 +272,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                   <DropdownMenuItem onSelect={() => then(() => setRenaming(true))}>
                     Rename
                   </DropdownMenuItem>
+                  <StudioCopyIdItem id={project.projectId} />
                   <DropdownMenuItem
                     variant="destructive"
                     onSelect={() => {

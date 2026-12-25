@@ -1365,9 +1365,7 @@ const makeStudio = Effect.gen(function* () {
             store.updateChat(scope, { chatId, status: "archived" }),
           );
           if (updated.ok) {
-            if (visibleChatId === chatId) {
-              visibleChatId = null;
-            }
+            // It stays the visible chat while the window shows it, or its page would go stale once reopened.
             projection.clearHiddenDirty(scope, chatId);
             yield* projection.emitScopePatches(scope, [
               { kind: "chat_deleted", chatId, detachLibraryFiles: false },

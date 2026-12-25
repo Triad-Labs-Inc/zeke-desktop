@@ -8,6 +8,7 @@ import {
   isGitBackedChat,
   selectGitBackedChatId,
 } from "../../lib/studioGitReview.ts";
+import { isStudioThreadSettled } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { closeStudioWorkPane } from "../../lib/studioThreadsPane.ts";
 import { cn } from "../../lib/utils.ts";
@@ -27,7 +28,10 @@ import { StudioDiffCounts } from "./studio-diff-pane.tsx";
  * re-renders it, and none shows for a thread without a Git checkout.
  */
 
-/** What opens the open thread's PR panel: `Commit & PR`, or its PR (`PR #N · Open`); `null` for none. */
+/**
+ * What opens the open thread's PR panel: `Commit & PR`, or its PR (`PR #N · Open`); `null` for
+ * none. A settled thread has only its PR to look at, and until that was read, the way to it.
+ */
 export const useStudioPrLabel = (): string | null => {
   const chatId = useStudioStore(selectGitBackedChatId);
   const hasRemote = useStudioStore((s) => {
@@ -61,7 +65,10 @@ export const useStudioPrLabel = (): string | null => {
     const state = pr.state === "merged" ? "Merged" : pr.state === "closed" ? "Closed" : "Open";
     return `PR #${pr.number} · ${state}`;
   });
-  return prLabel ?? (hasRemote ? "Commit & PR" : null);
+  const isSettled = useStudioStore((s) => chatId !== null && isStudioThreadSettled(s, chatId));
+  const isRead = useStudioStore((s) => chatId !== null && s.prStatuses[chatId] !== undefined);
+  if (prLabel !== null || !hasRemote) return prLabel;
+  return isSettled ? (isRead ? null : "Pull request") : "Commit & PR";
 };
 
 /**
@@ -212,6 +219,7 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
   const working = useStudioStore(
     (s) => s.chatPages[chatId]?.runs.some((entry) => !isTerminalRunStatus(entry.status)) === true,
   );
+  const isSettled = useStudioStore((s) => isStudioThreadSettled(s, chatId));
   const actions = useStudioStore((s) => s.actions);
   const [phase, setPhase] = useState<UndoTurnPhase>({ kind: "idle" });
 
@@ -228,6 +236,10 @@ export function StudioUndoTurn({ run }: { readonly run: StudioRun }) {
         Undone
       </p>
     );
+  }
+
+  if (isSettled) {
+    return null;
   }
 
   const undo = async (confirmed: boolean) => {

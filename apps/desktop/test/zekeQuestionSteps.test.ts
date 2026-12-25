@@ -9,7 +9,7 @@ const titlesOf = (
   response: ZekeToolResponse,
   nameOf: (tool: string) => string = (name) => name,
 ): ReadonlyArray<string> => {
-  const activities = makeZekeToolActivities();
+  const activities = makeZekeToolActivities("own");
   const step = (status: StudioActivityItem["status"]): string => {
     const item: StudioActivityItem = {
       id: "call",
@@ -25,7 +25,7 @@ const titlesOf = (
     return described.title;
   };
   const first = step("running");
-  activities.answered(tool, args, response);
+  activities.answered(tool, args, response, 0);
   return [first, step(response.ok ? "completed" : "failed")];
 };
 const done = (data: unknown): ZekeToolResponse => ({ ok: true, data });

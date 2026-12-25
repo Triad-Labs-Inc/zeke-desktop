@@ -277,6 +277,14 @@
 - **A quote of the person proves their words, not their permission**
   ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)). Text Zeke puts
   in the message box counts as theirs, so it must mark anyone else's words with `>`.
+- **A thread or project named with `@` is a link inside the message's own text**
+  ([studioMentions.ts](../../packages/shared/src/studioMentions.ts)), so drafts, queued messages and
+  retries carry it with no code of their own. The ID in it is a claim and the name beside it is old:
+  main looks the ID up when the run begins and tells the agent today's title in its own words
+  ([studioMentionNote.ts](../../apps/desktop/src/main/studio/studioMentionNote.ts)), and whatever shows
+  or searches the text as words must take the link out (`withPlainStudioMentions`). Naming a thread is
+  no permission to write to it: an agent may have written its title, so the quote check never counts
+  a title as the person's wording.
 - **Agents read other threads only through the caller's own scope**
   ([studioThreadReading.ts](../../apps/desktop/src/main/studio/studioThreadReading.ts)): an ID or
   link that isn't in it answers exactly as one that never existed, and what was said there goes only

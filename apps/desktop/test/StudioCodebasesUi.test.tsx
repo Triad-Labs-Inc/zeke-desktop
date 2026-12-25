@@ -347,18 +347,18 @@ describe("Composer: codebase selector", () => {
     act(() => studioStore.getState().actions.startNewChat(null));
     expect(footerText()).toBe("Personal·No repoPrivate to you");
 
-    // A thread the snapshot doesn't hold: it may be any project's.
+    // A thread the snapshot doesn't hold: it may be any project's, or settled, so it has no box.
     let opened: Promise<unknown> = Promise.resolve();
     act(() => {
       opened = Promise.resolve(studioStore.getState().actions.selectChat("chat-elsewhere"));
     });
-    expect(footerText()).toBe("Private to you");
+    expect(screen.queryByText("Private to you")).toBeNull();
     await act(async () => {
       answerPage({ ok: false, error: "storage_error", message: "Could not open this thread." });
       await opened;
     });
     expect(studioStore.getState().chatErrors["chat-elsewhere"]).toBe("Could not open this thread.");
-    expect(footerText()).toBe("Private to you");
+    expect(screen.queryByText("Private to you")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Thread repo/ })).toBeNull();
     expect(zeke.studioCalls.map((call) => call.name)).not.toContain("setStudioChatExecutionTarget");
   });

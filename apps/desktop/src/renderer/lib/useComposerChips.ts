@@ -24,6 +24,8 @@ export interface ComposerChipsInput {
   /** The draft's picks now, and a way to replace them. */
   readonly pickedOf: () => ReadonlyArray<NamedPerson>;
   readonly setPicked: (picked: ReadonlyArray<NamedPerson>) => void;
+  /** How the box puts a pick among its others (`withPickAt` unless it has a way of its own). */
+  readonly pickAt?: typeof withPickAt;
   /** Whether an input method composes (the box's own flag, beside the event's). */
   readonly isComposing: () => boolean;
   /** Whether the mention picker is open: its keys are its own. */
@@ -135,11 +137,14 @@ export function useComposerChips(input: ComposerChipsInput): ComposerChipsContro
     event.clipboardData.setData("text/plain", value.slice(selectionStart, selectionEnd));
     event.clipboardData.setData(mentionsClipboardType, data);
     if (mode === "cut") {
-      edits.apply({
-        text: value.slice(0, selectionStart) + value.slice(selectionEnd),
-        selectionStart,
-        selectionEnd: selectionStart,
-      });
+      edits.apply(
+        {
+          text: value.slice(0, selectionStart) + value.slice(selectionEnd),
+          selectionStart,
+          selectionEnd: selectionStart,
+        },
+        { start: selectionStart, end: selectionEnd },
+      );
     }
   };
 
@@ -163,12 +168,13 @@ export function useComposerChips(input: ComposerChipsInput): ComposerChipsContro
     }
     event.preventDefault();
     const next = insertText(current, plain);
-    if (!edits.apply(next)) {
+    if (!edits.apply(next, { start: current.selectionStart, end: current.selectionEnd })) {
       return;
     }
+    const { pickAt = withPickAt } = input;
     let picks = input.pickedOf();
     for (const chip of pasted) {
-      picks = withPickAt(next.text, current.selectionStart + chip.start, picks, chip.person);
+      picks = pickAt(next.text, current.selectionStart + chip.start, picks, chip.person);
     }
     input.setPicked(picks);
   };

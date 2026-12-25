@@ -49,15 +49,16 @@ export const readStudioLink = (link: string): StudioLinkTarget | undefined => {
 };
 
 /**
- * The ID in what someone gave as a thread or project: a link of that kind, or
- * the ID itself. `undefined` for a link of any other kind. Still only a claim:
+ * The ID in what someone gave as a thread or project: a link of that kind, also
+ * in Markdown, or the ID itself. `undefined` for a link of any other kind. Still only a claim:
  * look it up before believing it.
  */
 export const readStudioReference = (
   kind: StudioLinkTarget["kind"],
   reference: string,
 ): string | undefined => {
-  const trimmed = reference.trim();
+  const given = reference.trim();
+  const trimmed = /^\[.*\]\((\S+)\)$/su.exec(given)?.[1] ?? given;
   if (trimmed.includes("://")) {
     const target = readStudioLink(trimmed);
     return target?.kind === kind ? target.id : undefined;

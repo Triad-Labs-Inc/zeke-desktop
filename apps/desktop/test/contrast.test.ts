@@ -168,6 +168,15 @@ describe.each([
     },
   );
 
+  it.each(["background", "card", "muted"])(
+    "keeps a Studio thread named with @ at 4.5:1 on its chip on --%s",
+    (surface) => {
+      // `bg-link/10` (`mention-chip.tsx`).
+      const chip = over(`${token("link")}1a`, over(token(surface), channels(token("background"))));
+      expect(contrast(channels(token("link")), chip)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
+
   it.each(["background", "card", "sidebar", "message-hover", "accent", "sidebar-accent"])(
     "keeps small clay words at 4.5:1 on --%s",
     (surface) => {

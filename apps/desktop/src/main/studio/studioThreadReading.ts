@@ -9,6 +9,7 @@ import type {
   ZekeToolResponse,
 } from "@zeke/shared";
 import { studioDocumentToolNames, zekeSearchPageSize, zekeThreadPageSize } from "@zeke/shared";
+import { studioMarkdownLink, studioMentionName } from "@zeke/shared/studioMentions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { readStudioReference } from "@zeke/shared/studioLinks";
 import type { StudioChatPullRequest } from "@zeke/shared/studioPrLoop";
@@ -181,9 +182,21 @@ const decodeCursor = (cursor: string): ActivityCursor | undefined => {
 
 const projectRow = (project: ProjectOverview) => ({
   id: project.projectId,
+  markdownLink: studioMarkdownLink({ kind: "project", id: project.projectId }, project.name),
   name: cleanThreadLabel(project.name, "Untitled project"),
   threads: project.threadCount,
   lastActivityAt: project.lastActivityAt,
+});
+
+const projectLabel = ({
+  projectId,
+  name,
+}: {
+  readonly projectId: string;
+  readonly name: string;
+}) => ({
+  id: projectId,
+  name: cleanThreadLabel(name, "Untitled project"),
 });
 
 const threadTitle = (title: string): string => cleanThreadLabel(title, "Untitled thread");
@@ -191,13 +204,7 @@ const threadTitle = (title: string): string => cleanThreadLabel(title, "Untitled
 const threadRow = (thread: ThreadOverview, situation: StudioThreadSituation | undefined) => ({
   id: thread.chatId,
   title: threadTitle(thread.title),
-  project:
-    thread.project === null
-      ? null
-      : {
-          id: thread.project.projectId,
-          name: cleanThreadLabel(thread.project.name, "Untitled project"),
-        },
+  project: thread.project === null ? null : projectLabel(thread.project),
   ...(thread.parentChatId === null
     ? {}
     : { parent: { id: thread.parentChatId, title: threadTitle(thread.parentTitle ?? "") } }),
@@ -214,6 +221,33 @@ const threadRow = (thread: ThreadOverview, situation: StudioThreadSituation | un
   messages: thread.messageCount,
   updatedAt: thread.updatedAt,
 });
+
+/** Of a long title that has its project after it, as much as leaves room for both. */
+const titleBesideProject = 60;
+
+/**
+ * Rows with a ready link each, to name the thread to the person. Of several with one
+ * title the link's words say the project too, for where links are only words.
+ */
+const withLinks = <
+  Row extends {
+    readonly id: string;
+    readonly title: string;
+    readonly project: { readonly name: string } | null;
+  },
+>(
+  found: ReadonlyArray<Row>,
+) => {
+  const byName = Map.groupBy(found, ({ title }) => studioMentionName(title));
+  return found.map((row) => {
+    const isAlone = byName.get(studioMentionName(row.title))?.length === 1;
+    const words =
+      isAlone || row.project === null
+        ? row.title
+        : `${Array.from(row.title).slice(0, titleBesideProject).join("")} (${row.project.name})`;
+    return { ...row, markdownLink: studioMarkdownLink({ kind: "thread", id: row.id }, words) };
+  });
+};
 
 /**
  * Who wrote a message that came from outside a thread. The store gives every
@@ -440,18 +474,11 @@ export const makeStudioThreadReading = ({
         threadRow(thread, situation),
       );
       return answer({
-        ...(project === undefined
-          ? {}
-          : {
-              project: {
-                id: project.projectId,
-                name: cleanThreadLabel(project.name, "Untitled project"),
-              },
-            }),
+        ...(project === undefined ? {} : { project: projectLabel(project) }),
         ...(parent === undefined
           ? {}
           : { parent: { id: parent.chatId, title: threadTitle(parent.title) } }),
-        threads: matching,
+        threads: withLinks(matching),
         next,
       });
     });
@@ -487,7 +514,10 @@ export const makeStudioThreadReading = ({
         page.map(({ chatId }) => chatId),
         { tells },
       );
-      const threads: Array<Readonly<Record<string, unknown>>> = [];
+      const threads: Array<
+        Pick<ReturnType<typeof threadRow>, "id" | "title" | "project"> &
+          Readonly<Record<string, unknown>>
+      > = [];
       for (const hit of page) {
         const thread = yield* store.getThreadOverview(scope, hit.chatId);
         if (thread === undefined) continue;
@@ -515,7 +545,8 @@ export const makeStudioThreadReading = ({
         });
       }
       return answer({
-        threads,
+        ...(project === undefined ? {} : { project: projectLabel(project) }),
+        threads: withLinks(threads),
         next: next === null ? null : `${next.searchId}~${next.offset}`,
         ...(isIncomplete || hasCutMessages
           ? {
@@ -562,7 +593,7 @@ export const makeStudioThreadReading = ({
           : yield* pullRequestOf(scope, chatId);
       return answer({
         thread: {
-          ...threadRow(thread, own?.situation),
+          ...withLinks([threadRow(thread, own?.situation)])[0],
           createdAt: thread.createdAt,
           ...(thread.branch === null ? {} : { branch: cleanThreadLabel(thread.branch, "") }),
         },

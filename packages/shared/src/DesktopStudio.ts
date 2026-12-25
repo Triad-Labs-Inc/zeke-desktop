@@ -236,12 +236,24 @@ export const StudioActivityItem = Schema.Struct({
   finishedAt: Schema.NullOr(StudioIsoTimestamp),
   /**
    * UTF-16 length of the run's assistant text when this step first appeared,
-   * stamped by Main (runners never send it). Studio splits a turn into bursts
-   * of steps and prose at these offsets; rows saved before it existed have none.
+   * stamped by Main; the runner sends one only for a step it tells of late.
+   * Studio splits a turn into bursts of steps and prose at these offsets; rows
+   * saved before it existed have none.
    */
   contentOffset: Schema.optionalKey(StudioNonNegativeInt),
   /** The thread this step started, once Zeke answered; its title is what it had then. */
   startedThread: Schema.optionalKey(Schema.Struct({ chatId: StudioChatId, title: Schema.String })),
+  /**
+   * The other threads this step was about, once Zeke answered: one it `read` or `answered`,
+   * or those it `looked` through, `inside` a project or thread. Titles are what they were then.
+   */
+  otherThreads: Schema.optionalKey(
+    Schema.Struct({
+      how: Schema.Literals(["read", "looked", "answered"]),
+      threads: Schema.Array(Schema.Struct({ chatId: StudioChatId, title: Schema.String })),
+      inside: Schema.optionalKey(Schema.String),
+    }),
+  ),
 });
 export type StudioActivityItem = typeof StudioActivityItem.Type;
 

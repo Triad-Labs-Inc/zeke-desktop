@@ -559,7 +559,7 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(snapshotCalls).toBe(3);
   });
 
-  it("resets selectedPermissionMode to supervised when deleting or archiving active chat even if chat_deleted arrives before IPC reply", async () => {
+  it("resets selectedPermissionMode to supervised when deleting the open chat even if chat_deleted arrives before IPC reply, and keeps one that is archived", async () => {
     const chat1 = makeChat("chat-1", "Full access chat", {
       lastTarget: {
         providerInstanceId: "claude-code:default",
@@ -644,10 +644,11 @@ describe("Studio Zustand store revisioning, scope isolation & draft/capability l
     expect(store.getState().selectedPermissionMode).toBe("full_access");
     store.getState().actions.setDraft("chat-2", "Archive draft");
     await store.getState().actions.archiveChat("chat-2");
-    expect(store.getState().selectedChatId).toBeNull();
-    expect(store.getState().selectedPermissionMode).toBe("supervised");
-    expect(store.getState().draftsByChat["chat-2"]).toBeUndefined();
-    expect(store.getState().chatPages["chat-2"]).toBeUndefined();
+    // A settled one stays open to read, with what was typed, but leaves the list.
+    expect(store.getState().selectedChatId).toBe("chat-2");
+    expect(store.getState().draftsByChat["chat-2"]).toBe("Archive draft");
+    expect(store.getState().chatPages["chat-2"]?.chat.status).toBe("archived");
+    expect(store.getState().chats).toEqual([]);
   });
 
   it("automatically discovers installed provider capabilities when snapshot returns empty capabilities", async () => {

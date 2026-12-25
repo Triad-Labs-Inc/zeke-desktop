@@ -5,6 +5,7 @@ import {
   type ZekeToolResponse,
   zekeTools,
 } from "@zeke/shared";
+import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import { clampStudioTitle, firstSingleLine, isRecord } from "./adapters/adapterUtils.ts";
 import { studioDocumentMcpServerName } from "./adapters/documentOpsTools.ts";
 import type { AdapterToolCall } from "./HarnessAdapter.ts";
@@ -21,7 +22,9 @@ import type { AdapterToolCall } from "./HarnessAdapter.ts";
 
 const textAt = (value: unknown, ...keys: ReadonlyArray<string>): string | undefined => {
   const found = keys.reduce<unknown>((at, key) => (isRecord(at) ? at[key] : undefined), value);
-  return typeof found === "string" && found.trim() !== "" ? firstSingleLine(found, 100) : undefined;
+  return typeof found === "string" && found.trim() !== ""
+    ? firstSingleLine(withPlainStudioMentions(found), 100)
+    : undefined;
 };
 
 /** What a step says for `args`, and once Zeke answered, for `data` too. */
@@ -71,6 +74,40 @@ const startedThreadIn = (tool: ZekeToolName, data: unknown): StartedThread | und
   return chatId === undefined ? undefined : { chatId, title: textAt(data, "title") ?? "" };
 };
 
+export type OtherThreads = NonNullable<StudioActivityItem["otherThreads"]>;
+
+const threadIn = (value: unknown): OtherThreads["threads"] => {
+  const chatId = textAt(value, "id");
+  return chatId === undefined ? [] : [{ chatId, title: textAt(value, "title") ?? "" }];
+};
+
+/**
+ * The other threads a call by the agent of `ownChatId` was about, for a line the person
+ * always sees. What it sent or started is told by a card of its own.
+ */
+const otherThreadsIn = (
+  tool: ZekeToolName,
+  data: unknown,
+  ownChatId: string,
+): OtherThreads | undefined => {
+  if (!isRecord(data)) return undefined;
+  if (tool === "zeke_read_thread") {
+    const [read] = threadIn(data.thread);
+    return read === undefined || read.chatId === ownChatId
+      ? undefined
+      : { how: "read", threads: [read] };
+  }
+  if (tool === "zeke_answer_question") {
+    return { how: "answered", threads: threadIn(data.askedBy) };
+  }
+  if (tool !== "zeke_list_threads" && tool !== "zeke_search_threads") return undefined;
+  const threads = (Array.isArray(data.threads) ? data.threads : [])
+    .flatMap(threadIn)
+    .filter(({ chatId }) => chatId !== ownChatId);
+  const inside = textAt(data, "parent", "title") ?? textAt(data, "project", "name");
+  return { how: "looked", threads, ...(inside === undefined ? {} : { inside }) };
+};
+
 /** What a failed step says, where the tool's own words would claim it was done. */
 const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_ask_user: "Tried to ask you a question",
@@ -111,24 +148,43 @@ const argumentsOf = (input: unknown): Readonly<Record<string, unknown>> | undefi
   return isRecord(input.Arguments) ? input.Arguments : {};
 };
 
-/** Answers kept for steps not yet reported done; a harness that never reports one must not add up. */
+/**
+ * Answers kept for steps not yet reported done; a harness that never reports one must not
+ * add up. Of older ones only the threads are kept, each once.
+ */
 const maxAnswersKept = 32;
 
+const howWords = { read: "Read", looked: "Looked through", answered: "Answered" } as const;
+
 export interface ZekeToolActivities {
-  /** Notes what Zeke answered a call, before the harness hears it. */
-  readonly answered: (tool: string, args: unknown, response: ZekeToolResponse) => void;
+  /** Notes what Zeke answered a call, before the harness hears it, and how much text came before. */
+  readonly answered: (
+    tool: string,
+    args: unknown,
+    response: ZekeToolResponse,
+    contentOffset: number,
+  ) => void;
   /** The step as the person should read it; any that isn't a Zeke tool's comes back as it is. */
   readonly describe: (item: StudioActivityItem, call?: AdapterToolCall) => StudioActivityItem;
+  /**
+   * Steps for calls about other threads that the harness never reported, such as a
+   * sub-agent's, so the person always sees them. For the end of the run, each with the
+   * place its answer had in the text: what was written after it is no older for it.
+   */
+  readonly unreported: () => ReadonlyArray<StudioActivityItem>;
 }
 
 /** What a step is told by Zeke's answer to its call. */
 interface ToolAnswer {
   readonly title: string;
   readonly startedThread: StartedThread | undefined;
+  readonly otherThreads: OtherThreads | undefined;
+  readonly at: string;
+  readonly contentOffset: number;
 }
 
-/** One for each run. */
-export const makeZekeToolActivities = (): ZekeToolActivities => {
+/** One for each run, by the thread it is in. */
+export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities => {
   const steps = new Map<
     string,
     {
@@ -144,6 +200,40 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
     }
   > = [];
 
+  /** The threads of answers no longer kept, by what was done with them and where they are. */
+  const older = new Map<
+    string,
+    {
+      readonly how: OtherThreads["how"];
+      readonly inside: string | undefined;
+      readonly threads: Map<string, OtherThreads["threads"][number]>;
+      at: string;
+      contentOffset: number;
+    }
+  >();
+  const keepThreads = ({ otherThreads, at, contentOffset }: ToolAnswer) => {
+    if (otherThreads === undefined || otherThreads.threads.length === 0) return;
+    const { how, inside, threads } = otherThreads;
+    const key = JSON.stringify([how, inside]);
+    const kept = older.get(key) ?? { how, inside, threads: new Map(), at, contentOffset };
+    for (const thread of threads) kept.threads.set(thread.chatId, thread);
+    older.set(key, Object.assign(kept, { at, contentOffset }));
+  };
+  const olderAnswers = () =>
+    [...older.values()].map(({ how, inside, threads, at, contentOffset }) => {
+      const [first, ...more] = threads.values();
+      return {
+        title: `${howWords[how]} ${more.length === 0 ? first?.title || "a thread" : `${threads.size} threads`}`,
+        otherThreads: {
+          how,
+          threads: [...threads.values()],
+          ...(inside === undefined ? {} : { inside }),
+        },
+        at,
+        contentOffset,
+      };
+    });
+
   const takeAnswer = (tool: ZekeToolName, args: unknown): ToolAnswer | undefined => {
     const key = args === undefined ? undefined : canonicalJsonStringify(args);
     const index = answers.findIndex(
@@ -153,15 +243,19 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
   };
 
   return {
-    answered: (tool, args, response) => {
+    answered: (tool, args, response, contentOffset) => {
       if (!isZekeToolName(tool) || !response.ok) return;
       answers.push({
         tool,
         args: canonicalJsonStringify(args),
         title: titles[tool](args, response.data),
         startedThread: startedThreadIn(tool, response.data),
+        otherThreads: otherThreadsIn(tool, response.data, ownChatId),
+        at: new Date().toISOString(),
+        contentOffset,
       });
-      if (answers.length > maxAnswersKept) answers.shift();
+      const dropped = answers.length > maxAnswersKept ? answers.shift() : undefined;
+      if (dropped !== undefined) keepThreads(dropped);
     },
 
     describe: (item, call) => {
@@ -189,7 +283,32 @@ export const makeZekeToolActivities = (): ZekeToolActivities => {
         ...(step.answer?.startedThread === undefined
           ? {}
           : { startedThread: step.answer.startedThread }),
+        ...(step.answer?.otherThreads === undefined
+          ? {}
+          : { otherThreads: step.answer.otherThreads }),
       };
+    },
+
+    unreported: () => {
+      const untold = [...olderAnswers(), ...answers.splice(0)];
+      older.clear();
+      return untold.flatMap(({ title, otherThreads, at, contentOffset }, index) =>
+        otherThreads === undefined
+          ? []
+          : [
+              {
+                id: `zeke-threads-${index}`,
+                kind: "tool" as const,
+                title: clampStudioTitle(title, "Used Zeke"),
+                detail: null,
+                status: "completed" as const,
+                startedAt: at,
+                finishedAt: at,
+                contentOffset,
+                otherThreads,
+              },
+            ],
+      );
     },
   };
 };

@@ -14,6 +14,7 @@ import {
   type StudioRun,
   type StudioThreadMessage,
 } from "@zeke/shared";
+import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import { randomUUID } from "node:crypto";
@@ -480,7 +481,10 @@ export const buildStudioHandoffPackage = (
     }
     const formatted = formatMessageBodyWithMetadata(msg.content, metadataLines);
     if (formatted.text.length > 0) {
-      const firstLine = sanitizeInlineLabel(msg.content.trim() || metadataLines[0] || "", 120);
+      const firstLine = sanitizeInlineLabel(
+        withPlainStudioMentions(msg.content).trim() || metadataLines[0] || "",
+        120,
+      );
       formattedEntries.push({
         key: `msg:${msg.messageId}`,
         role: msg.role,
