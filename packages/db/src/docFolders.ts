@@ -1,5 +1,5 @@
 import { normalizeDocFolderName } from "@zeke/shared/docRules";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect, Schema } from "effect";
 import {
@@ -37,6 +37,8 @@ import { lockActor, NotAWorkspaceMember, uuidShape, type WorkspaceMember } from 
 export interface DocFolder {
   readonly id: string;
   readonly name: string;
+  /** Its key among its owner's docs and folders outside Spaces (`placeOrder.ts`). */
+  readonly position: string | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -60,6 +62,7 @@ export class DocFolderNameNotValid extends Schema.TaggedError<
 const folderColumns = {
   id: docFolders.id,
   name: docFolders.name,
+  position: docFolders.position,
   createdAt: docFolders.createdAt,
   updatedAt: docFolders.updatedAt,
 };
@@ -110,6 +113,30 @@ export const lockOwnFolder = (
     }
     return folder.id;
   });
+
+/** One of `ownerId`'s own folders, by an id already known to be a uuid. */
+const ownFolder = (workspaceId: string, ownerId: string, folderId: string) =>
+  and(
+    eq(docFolders.id, folderId),
+    eq(docFolders.workspaceId, workspaceId),
+    eq(docFolders.ownerId, ownerId),
+  );
+
+/** `ownerId`'s own folder as they see it, for a write that holds it locked. */
+export const readOwnFolder = (
+  tx: Transaction,
+  workspaceId: string,
+  ownerId: string,
+  folderId: string,
+) =>
+  tx
+    .select(folderColumns)
+    .from(docFolders)
+    .where(ownFolder(workspaceId, ownerId, folderId))
+    .pipe(
+      Effect.mapError(toDatabaseError),
+      Effect.map((rows) => rows[0]),
+    );
 
 const folderNameOrFail = (name: string) => {
   const normalized = normalizeDocFolderName(name);
@@ -220,18 +247,21 @@ export const deleteDocFolder = (
         if (folder === undefined) {
           return yield* new DocFolderNotFound();
         }
-        const movedOut = yield* tx
-          .update(docs)
-          .set({ folderId: null })
-          .where(
-            and(
-              eq(docs.workspaceId, member.workspaceId),
-              eq(docs.ownerId, member.userId),
-              eq(docs.folderId, folder.id),
-            ),
-          )
-          .returning({ id: docs.id })
-          .pipe(Effect.mapError(toDatabaseError));
+        const movedOut = yield* (
+          tx
+            .update(docs)
+            // On top, newest first. Not an edit, so `updated_at` stays.
+            .set({ folderId: null, position: null, updatedAt: sql`${docs.updatedAt}` })
+            .where(
+              and(
+                eq(docs.workspaceId, member.workspaceId),
+                eq(docs.ownerId, member.userId),
+                eq(docs.folderId, folder.id),
+              ),
+            )
+            .returning({ id: docs.id })
+            .pipe(Effect.mapError(toDatabaseError))
+        );
         yield* tx.delete(docFolders).where(own).pipe(Effect.mapError(toDatabaseError));
         return movedOut.map((doc) => doc.id).toSorted();
       }),

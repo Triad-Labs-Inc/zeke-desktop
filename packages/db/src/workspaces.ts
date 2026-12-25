@@ -302,6 +302,10 @@ export const findWorkspaceMember = (input: {
  * Doc writes (`docs.ts`) lock member rows (step 2), then one `docs` row.
  * Space writes (`spaces.ts`) lock member rows (step 2), then one `spaces` row,
  * then `docs` (or `space_members`); no write locks `docs` before `spaces`.
+ * Arranging (`arranging.ts`) keeps that order and alone writes many `docs`
+ * rows of one place at once, always under the owner's member row or the
+ * Space's row `FOR UPDATE`; a person's own order of Spaces locks their
+ * `space_members` rows in Space id order after their member row.
  * Turning a doc's public link on puts the `workspaces` row `FOR SHARE`
  * between the two, and the workspace's public links switch locks the
  * actor's member row, then the `workspaces` row `FOR NO KEY UPDATE`, and

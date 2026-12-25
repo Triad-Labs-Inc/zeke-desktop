@@ -16,6 +16,7 @@ import {
   type Transaction,
   toDatabaseError,
 } from "./Database.ts";
+import type { DocAccess } from "./docs.ts";
 import {
   docs,
   spaceMembers,
@@ -25,6 +26,7 @@ import {
   workspaceMembers,
 } from "./schema.ts";
 import { isShareablePerson, unionOf } from "./shareTargets.ts";
+import { readFoldersOfSpacesOf, readSpaceFolders, type SpaceFolder } from "./spaceFolderRows.ts";
 import { dropUnfinishedPublishesLocked } from "./spacePublishDrops.ts";
 import {
   activeMember,
@@ -166,6 +168,10 @@ export interface SpaceSummary {
   /** Whether the caller may delete this Space now (creator while a member, else any editor). */
   readonly canDelete: boolean;
   readonly memberCount: number;
+  /** Its key in the caller's own list of Spaces (`arrangeSpace`). */
+  readonly position: string | null;
+  /** Its folders, by name. */
+  readonly folders: ReadonlyArray<SpaceFolder>;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -192,12 +198,14 @@ export interface DeletedSpace {
   readonly droppedPublishDocIds: ReadonlyArray<string>;
 }
 
-/** Metadata of a `spaces` row needed to build {@link SpaceDetails}. */
+/** What {@link SpaceDetails} needs of a Space beside its people and folders. */
 export interface SpaceRow {
   readonly id: string;
   readonly name: string;
   readonly description: string | null;
   readonly createdBy: string | null;
+  /** The reader's own, from their `space_members` row. */
+  readonly position: string | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -246,14 +254,15 @@ const byMemberName = (first: SpaceMemberDetails, second: SpaceMemberDetails) => 
 };
 
 /**
- * Builds {@link SpaceDetails} from an already-read `spaces` row and active
- * `members` list, as {@link readSpaceMembers} orders it.
+ * Builds {@link SpaceDetails} from an already-read `spaces` row, active
+ * `members` list, as {@link readSpaceMembers} orders it, and `folders`.
  */
 export const buildSpaceDetails = (
   space: SpaceRow,
   userId: string,
   role: DocAccessRole,
   members: ReadonlyArray<SpaceMemberDetails>,
+  folders: ReadonlyArray<SpaceFolder>,
 ): SpaceDetails => ({
   ...space,
   role,
@@ -263,6 +272,7 @@ export const buildSpaceDetails = (
     role,
   }),
   memberCount: members.length,
+  folders,
   members,
 });
 
@@ -326,6 +336,7 @@ export const readSpaceAccess = (
         userId: workspaceMembers.userId,
         workspaceRole: workspaceMembers.role,
         memberRole: spaceMembers.role,
+        position: spaceMembers.position,
         space: spaceRowColumns,
       })
       .from(workspaceMembers)
@@ -364,7 +375,7 @@ export const readSpaceAccess = (
         workspaceRole: row.workspaceRole,
         spaceRole: row.memberRole,
       },
-      space: row.space,
+      space: { ...row.space, position: row.position },
     };
   });
 
@@ -469,17 +480,21 @@ export const findSpaceAccess = (
     return access;
   }).pipe(Effect.withSpan("findSpaceAccess"));
 
+/** A doc in a Space, whose `DocAccess` came from the person's membership of it. */
+export type DocInSpace = DocAccess & { readonly spaceId: string };
+
 /**
  * The checks every Space write starts with, inside its transaction: locks the
  * member rows of the actor and of `otherUserIds` ({@link lockActorAmong}),
  * locks the `spaces` row, and reads the actor's Space access again under
  * those locks. `mode` is the row lock on `spaces`: `"update"` for a write
  * that changes the Space or its members (writers serialize), `"share"` for
- * one that only needs it to stay put, such as adding a document to it.
+ * one that only needs it to stay put, such as adding a document to it. A
+ * write that starts from a doc of the Space passes its {@link DocInSpace}.
  */
 export const lockSpace = (
   tx: Transaction,
-  access: SpaceAccess,
+  access: SpaceAccess | DocInSpace,
   mode: "update" | "share",
   otherUserIds: ReadonlyArray<string> = [],
 ) =>
@@ -513,7 +528,7 @@ export const lockSpace = (
 /** {@link lockSpace} requiring the actor to have `edit` role in the Space. */
 export const lockSpaceForEdit = (
   tx: Transaction,
-  access: SpaceAccess,
+  access: SpaceAccess | DocInSpace,
   mode: "update" | "share",
   otherUserIds: ReadonlyArray<string> = [],
 ) =>
@@ -602,7 +617,13 @@ export const createSpace = (
           .pipe(Effect.mapError(toDatabaseError));
         const members = yield* readSpaceMembers(tx, member.workspaceId, created.id);
         return {
-          space: buildSpaceDetails(created, member.userId, "edit", members),
+          space: buildSpaceDetails(
+            { ...created, position: null },
+            member.userId,
+            "edit",
+            members,
+            [],
+          ),
           affectedUserIds: members.map((each) => each.userId).toSorted(),
         };
       }),
@@ -631,6 +652,7 @@ export const listSpaces = (
       .select({
         ...spaceRowColumns,
         role: spaceMembers.role,
+        position: spaceMembers.position,
         creatorIsMember: sql<boolean>`(${spaces.createdBy} is not null and exists (
           select 1 ${activeMembersOfSpace} and ${sm.userId} = ${spaces.createdBy}
         ))`,
@@ -649,8 +671,10 @@ export const listSpaces = (
       )
       .orderBy(asc(spaces.name), asc(spaces.id))
       .pipe(Effect.mapError(toDatabaseError));
+    const folders = yield* readFoldersOfSpacesOf(drizzle, member.workspaceId, member.userId);
     return rows.map(({ creatorIsMember, ...row }): SpaceSummary => ({
       ...row,
+      folders: folders.get(row.id) ?? [],
       canDelete: mayDeleteInSpace({
         isPrivileged: row.createdBy === member.userId,
         privilegedStillIn: creatorIsMember,
@@ -679,7 +703,14 @@ export const getSpace = (
             return undefined;
           }
           const members = yield* readSpaceMembers(tx, access.workspaceId, access.spaceId);
-          return buildSpaceDetails(read.space, access.userId, read.access.spaceRole, members);
+          const folders = yield* readSpaceFolders(tx, access.workspaceId, access.spaceId);
+          return buildSpaceDetails(
+            read.space,
+            access.userId,
+            read.access.spaceRole,
+            members,
+            folders,
+          );
         }),
       { isolationLevel: "repeatable read", accessMode: "read only" },
     );
@@ -733,7 +764,13 @@ export const updateSpace = (
         }
         const members = yield* readSpaceMembers(tx, access.workspaceId, access.spaceId);
         return {
-          space: buildSpaceDetails(updated, access.userId, locked.access.spaceRole, members),
+          space: buildSpaceDetails(
+            { ...updated, position: locked.space.position },
+            access.userId,
+            locked.access.spaceRole,
+            members,
+            yield* readSpaceFolders(tx, access.workspaceId, access.spaceId),
+          ),
           affectedUserIds: members.map((member) => member.userId).toSorted(),
         };
       }),
@@ -742,7 +779,8 @@ export const updateSpace = (
 
 /**
  * Deletes `spaceId` under its `spaces` row lock: its documents move out
- * (`space_id = null`) first, each Private to its owner again. Answers the
+ * (`space_id = null`) first, each Private to its owner again, out of the
+ * Space's folders, which go with it. Answers the
  * detached doc ids and everyone affected: the Space's active members plus the
  * active owners of its documents (who may no longer have been in it).
  * `members` are the Space's active members, already read under the lock
@@ -758,7 +796,7 @@ export const deleteSpaceLocked = (
   Effect.gen(function* () {
     const movedOut = yield* tx
       .update(docs)
-      .set({ spaceId: null })
+      .set({ spaceId: null, spaceFolderId: null, position: null })
       .where(and(eq(docs.workspaceId, workspaceId), eq(docs.spaceId, spaceId)))
       .returning({ id: docs.id, ownerId: docs.ownerId })
       .pipe(Effect.mapError(toDatabaseError));

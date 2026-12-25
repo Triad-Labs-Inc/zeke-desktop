@@ -27,6 +27,7 @@ import {
   titleOrFail,
 } from "./docs.ts";
 import { clearDocSharingLocked } from "./docSharing.ts";
+import { placeOnTop } from "./placeOrder.ts";
 import { docs } from "./schema.ts";
 import {
   lockSpaceForEdit,
@@ -37,6 +38,13 @@ import {
   type SpaceRoleNotAllowed,
 } from "./spaces.ts";
 import { unionOf } from "./shareTargets.ts";
+import {
+  findSpaceFolder,
+  moveToSpaceFolderLocked,
+  nobodyTold,
+  type SpaceFolderNotFound,
+  toldInSpace,
+} from "./spaceFolders.ts";
 import type { NotAWorkspaceMember } from "./workspaces.ts";
 
 /**
@@ -58,6 +66,8 @@ export interface DocMovedToSpace {
   readonly changedUserIds: ReadonlyArray<string>;
   /** Whether the owner's Inbox lost the item of a public link someone else turned on. */
   readonly ownerInboxChanged: boolean;
+  /** Everyone in the Space when putting the doc on top gave its folders keys; else none. */
+  readonly spacesChangedFor: ReadonlyArray<string>;
 }
 
 /**
@@ -99,20 +109,27 @@ export const listSpaceDocs = (
   }).pipe(Effect.withSpan("listSpaceDocs"));
 
 /**
- * Creates a document directly inside `space`. Requires `edit` role in the
- * Space.
+ * Creates a document directly inside `space`, optionally in one of its
+ * folders ({@link SpaceFolderNotFound} for any other). Requires `edit` role
+ * in the Space.
  */
 export const createDocInSpace = (
   space: SpaceAccess,
   input: {
     readonly title?: string;
+    readonly folderId?: string | null;
     readonly kind?: DocKind;
     /** The stored format of a doc started from a given state; the first when left out. */
     readonly formatVersion?: number;
   },
 ): Effect.Effect<
   DocCreatedInSpace,
-  DocTitleNotValid | SpaceRoleNotAllowed | NoSpaceAccess | NotAWorkspaceMember | DatabaseError,
+  | DocTitleNotValid
+  | SpaceFolderNotFound
+  | SpaceRoleNotAllowed
+  | NoSpaceAccess
+  | NotAWorkspaceMember
+  | DatabaseError,
   Database
 > =>
   Effect.gen(function* () {
@@ -121,11 +138,16 @@ export const createDocInSpace = (
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
         yield* lockSpaceForEdit(tx, space, "share");
+        const spaceFolderId =
+          input.folderId === undefined || input.folderId === null
+            ? null
+            : yield* findSpaceFolder(tx, space, input.folderId);
         const doc = yield* insertDoc(tx, {
           workspaceId: space.workspaceId,
           ownerId: space.userId,
           folderId: null,
           spaceId: space.spaceId,
+          spaceFolderId,
           kind: input.kind,
           formatVersion: input.formatVersion,
           title,
@@ -143,8 +165,10 @@ export const createDocInSpace = (
  * Moves a document into a Space, from outside any Space or from another
  * Space, in one atomic write. A document coming from outside a Space loses
  * all its `doc_access` entries and any public link in the same transaction;
- * one already in a Space has neither. It leaves its owner's folder. Moving to
- * the Space it is already in changes nothing.
+ * one already in a Space has neither. It leaves its folder, its owner's or
+ * the old Space's, and goes on top of `folderId`'s in the new Space, or of
+ * the Space itself with `null` or none. Moving to the Space it is already in
+ * changes nothing, except its folder when one (or `null`) is named.
  *
  * Only the document's owner may move it, and only into a Space where they
  * have `edit` role. Only the destination Space row is locked (after the
@@ -156,9 +180,11 @@ export const createDocInSpace = (
 export const moveDocToSpace = (
   access: DocAccess,
   space: SpaceAccess,
+  input: { readonly folderId?: string | null } = {},
 ): Effect.Effect<
   DocMovedToSpace,
   | DocRoleNotAllowed
+  | SpaceFolderNotFound
   | SpaceRoleNotAllowed
   | NoDocAccess
   | NoSpaceAccess
@@ -173,7 +199,8 @@ export const moveDocToSpace = (
     const drizzle = drizzleOf(yield* Database);
     return yield* inTransaction(drizzle, (tx) =>
       Effect.gen(function* () {
-        yield* lockSpaceForEdit(tx, space, "share");
+        // Placing the doc may give keys to what is there (`placeOrder.ts`).
+        yield* lockSpaceForEdit(tx, space, "update");
         const lockedDoc = yield* lockDocRow(tx, access.workspaceId, access.userId, access.docId);
         if (lockedDoc.kind !== "access") {
           return yield* new NoDocAccess();
@@ -181,13 +208,22 @@ export const moveDocToSpace = (
         if (!lockedDoc.access.isOwner) {
           return yield* new DocRoleNotAllowed();
         }
+        const folderId =
+          input.folderId === undefined || input.folderId === null
+            ? null
+            : yield* findSpaceFolder(tx, space, input.folderId);
         if (lockedDoc.access.spaceId === space.spaceId) {
+          const told =
+            input.folderId === undefined
+              ? nobodyTold
+              : yield* moveToSpaceFolderLocked(tx, space, access.docId, folderId);
           const doc = yield* readDetails(tx, access);
           return {
             doc: doc ?? (yield* docVanished),
-            affectedUserIds: [],
+            affectedUserIds: told.docsChangedFor,
             changedUserIds: [],
             ownerInboxChanged: false,
+            spacesChangedFor: told.spacesChangedFor,
           };
         }
         const before = yield* readAudience(tx, access.workspaceId, access.docId);
@@ -197,9 +233,24 @@ export const moveDocToSpace = (
             : { ownerInboxChanged: false };
         yield* tx
           .update(docs)
-          .set({ spaceId: space.spaceId, folderId: null })
+          .set({
+            spaceId: space.spaceId,
+            folderId: null,
+            spaceFolderId: folderId,
+            position: null,
+          })
           .where(and(eq(docs.workspaceId, access.workspaceId), eq(docs.id, access.docId)))
           .pipe(Effect.mapError(toDatabaseError));
+        const placed = yield* placeOnTop(
+          tx,
+          {
+            kind: "space",
+            workspaceId: space.workspaceId,
+            spaceId: space.spaceId,
+            folderId,
+          },
+          access.docId,
+        );
         const after = yield* readAudience(tx, access.workspaceId, access.docId);
         const doc = yield* readDetails(tx, access);
         const affectedUserIds = unionOf(before, after);
@@ -208,6 +259,8 @@ export const moveDocToSpace = (
           affectedUserIds,
           changedUserIds: affectedUserIds,
           ownerInboxChanged: link.ownerInboxChanged,
+          spacesChangedFor: (yield* toldInSpace(tx, space, { ...placed, docs: false }))
+            .spacesChangedFor,
         };
       }),
     );

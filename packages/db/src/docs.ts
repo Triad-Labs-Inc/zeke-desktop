@@ -24,6 +24,7 @@ import {
   readDocAccesses,
   readSummary,
 } from "./docReads.ts";
+import { placeOnTop } from "./placeOrder.ts";
 import { docImages, docs } from "./schema.ts";
 import { mayDeleteInSpace, readSpaceDeleteContext } from "./spaces.ts";
 import {
@@ -493,6 +494,8 @@ export const insertDoc = (
     readonly ownerId: string;
     readonly folderId: string | null;
     readonly spaceId: string | null;
+    /** A folder of `spaceId`; none when left out. */
+    readonly spaceFolderId?: string | null;
     readonly kind: DocKind | undefined;
     /** The stored format; the first when `undefined`. */
     readonly formatVersion: number | undefined;
@@ -611,8 +614,9 @@ export const renameDoc = (
 
 /**
  * Moves the doc into one of its owner's folders, or out of any with
- * `null`. Its owner only. A shared doc keeps its folder, which only its
- * owner sees.
+ * `null`, on top of what is there. Its owner only. A shared doc keeps its
+ * folder, which only its owner sees, and moves between them without
+ * changing who has it. Arranging is not an edit: `updated_at` stays.
  */
 export const moveDocToFolder = (
   access: DocAccess,
@@ -636,11 +640,31 @@ export const moveDocToFolder = (
           input.folderId === null
             ? null
             : yield* lockOwnFolder(tx, access.workspaceId, access.userId, input.folderId);
-        yield* tx
+        const moved = yield* tx
           .update(docs)
-          .set({ folderId })
-          .where(and(eq(docs.workspaceId, access.workspaceId), eq(docs.id, access.docId)))
+          .set({ folderId, position: null, updatedAt: sql`${docs.updatedAt}` })
+          .where(
+            and(
+              eq(docs.workspaceId, access.workspaceId),
+              eq(docs.id, access.docId),
+              // Already there: it keeps its place.
+              sql`${docs.folderId} is distinct from ${folderId}::uuid`,
+            ),
+          )
+          .returning({ id: docs.id })
           .pipe(Effect.mapError(toDatabaseError));
+        if (moved.length > 0) {
+          yield* placeOnTop(
+            tx,
+            {
+              kind: "own",
+              workspaceId: access.workspaceId,
+              ownerId: access.userId,
+              folderId,
+            },
+            access.docId,
+          );
+        }
         const doc = yield* readSummary(tx, access.workspaceId, access.userId, access.docId);
         return doc ?? (yield* docVanished);
       }),

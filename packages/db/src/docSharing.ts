@@ -21,6 +21,7 @@ import {
   lockOwnDoc,
   NoDocAccess,
 } from "./docs.ts";
+import { placeOnTop } from "./placeOrder.ts";
 import { channelMembers, channels, docAccess, docs, type WorkspaceRole } from "./schema.ts";
 import { isShareablePerson, unionOf } from "./shareTargets.ts";
 import { type NotAWorkspaceMember, uuidShape } from "./workspaces.ts";
@@ -322,9 +323,9 @@ export const makeDocPrivate = (
 > =>
   changeSharing(access, [], (tx) =>
     Effect.gen(function* () {
-      yield* tx
+      const leftSpace = yield* tx
         .update(docs)
-        .set({ spaceId: null })
+        .set({ spaceId: null, spaceFolderId: null, position: null })
         .where(
           and(
             eq(docs.workspaceId, access.workspaceId),
@@ -332,7 +333,21 @@ export const makeDocPrivate = (
             isNotNull(docs.spaceId),
           ),
         )
+        .returning({ id: docs.id })
         .pipe(Effect.mapError(toDatabaseError));
+      // A shared doc of theirs was among their own already, and keeps its place.
+      if (leftSpace.length > 0) {
+        yield* placeOnTop(
+          tx,
+          {
+            kind: "own",
+            workspaceId: access.workspaceId,
+            ownerId: access.userId,
+            folderId: null,
+          },
+          access.docId,
+        );
+      }
       // Only the owner gets here (`lockOwnDoc`), so they are `ownerId`.
       return yield* clearDocSharingLocked(tx, access.workspaceId, access.docId, access.userId);
     }),
