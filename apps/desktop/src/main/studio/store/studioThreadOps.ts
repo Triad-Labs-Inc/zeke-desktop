@@ -181,7 +181,9 @@ const ownStateOf = (thread: {
   ) {
     return "running";
   }
-  if (thread.active.has("queued") || thread.hasPending) return "queued";
+  // Mail never restarts interrupted work: that waits for the person, whatever came for it.
+  const readsMail = thread.hasPending && thread.lastRunStatus !== "interrupted";
+  if (thread.active.has("queued") || readsMail) return "queued";
   if (thread.hasOpenQuestion) return "waiting";
   if (thread.lastRunStatus === null) return "none";
   if (thread.lastRunStatus === "completed" || thread.lastRunStatus === "interrupted") {

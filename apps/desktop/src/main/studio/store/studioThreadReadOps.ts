@@ -73,6 +73,8 @@ export interface ReceivedThreadMessage extends TextPart {
   readonly fromChatId: string | null;
   /** Empty when the person sent it. */
   readonly fromLabel: string;
+  /** The start of the question an answer is to, while that is still there. */
+  readonly question: { readonly id: string; readonly text: string } | null;
 }
 
 export interface ReadThreadMessage extends TextPart {
@@ -114,6 +116,13 @@ export interface ThreadDocument {
   readonly name: string;
   readonly updatedAt: string;
 }
+
+/** Enough of a question to know what a "Yes" is to, and one character more that says it was cut. */
+export const answeredQuestionLength = 600;
+/** What a message in `thread_messages m` answers. */
+const questionColumns = `q.id AS question_id, substr(q.body, 1, ${answeredQuestionLength + 1}) AS question`;
+const questionJoin =
+  "LEFT JOIN thread_messages q ON q.id = m.in_reply_to AND m.kind = 'answer' AND q.kind = 'question'";
 
 /** How many of the messages that came with one turn are read. */
 const maxReceivedRead = 50;
@@ -202,11 +211,11 @@ export const makeThreadReadOps = (args: {
       LIMIT ?5`,
   );
   const listReceivedStmt = db.prepare(
-    `SELECT id, kind, from_chat_id, from_label, substr(body, 1, ?2) AS part, length(body) AS total,
-            count(*) OVER () AS in_all
-       FROM thread_messages
-      WHERE delivered_run_id = ?1 AND state = 'delivered'
-      ORDER BY created_at DESC, rowid DESC LIMIT ${maxReceivedRead}`,
+    `SELECT m.id, m.kind, m.from_chat_id, m.from_label, substr(m.body, 1, ?2) AS part,
+            length(m.body) AS total, count(*) OVER () AS in_all, ${questionColumns}
+       FROM thread_messages m ${questionJoin}
+      WHERE m.delivered_run_id = ?1 AND m.state = 'delivered'
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT ${maxReceivedRead}`,
   );
   const selectLatestAnswerStmt = db.prepare(
     `SELECT seq, created_at, substr(content, 1, ?2) AS part, length(content) AS total
@@ -222,10 +231,10 @@ export const makeThreadReadOps = (args: {
       ORDER BY b.created_at DESC, b.rowid DESC LIMIT 1`,
   );
   const selectBetweenStmt = db.prepare(
-    `SELECT id, kind, from_chat_id, from_label, substr(body, ?3 + 1, ?4) AS part,
-            length(body) AS total
-       FROM thread_messages
-      WHERE id = ?1 AND (to_chat_id = ?2 OR from_chat_id = ?2) AND state <> 'cancelled'`,
+    `SELECT m.id, m.kind, m.from_chat_id, m.from_label, substr(m.body, ?3 + 1, ?4) AS part,
+            length(m.body) AS total, ${questionColumns}
+       FROM thread_messages m ${questionJoin}
+      WHERE m.id = ?1 AND (m.to_chat_id = ?2 OR m.from_chat_id = ?2) AND m.state <> 'cancelled'`,
   );
   const selectQuestionStmt = db.prepare(
     `SELECT q.id, substr(q.body, 1, ?2) AS part, length(q.body) AS total
@@ -284,11 +293,16 @@ export const makeThreadReadOps = (args: {
     };
   };
 
+  const decodeQuestion = (row: SqlRow): ReceivedThreadMessage["question"] => {
+    const id = nullableText(row.question_id ?? null);
+    return id === null ? null : { id, text: text(row.question) };
+  };
   const decodeReceived = (row: SqlRow, offset = 0): ReceivedThreadMessage => ({
     id: text(row.id),
     kind: decodeKind(row.kind),
     fromChatId: nullableText(row.from_chat_id),
     fromLabel: text(row.from_label),
+    question: decodeQuestion(row),
     text: text(row.part),
     offset,
     totalCharacters: count(row.total),

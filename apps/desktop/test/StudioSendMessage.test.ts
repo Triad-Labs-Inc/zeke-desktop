@@ -653,6 +653,50 @@ describe("the person's words", () => {
   });
 });
 
+describe("what is shown as the person's words", () => {
+  it.live("is their own text, never the agent's spelling of it", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const plan = yield* makeChat("Plan");
+        const site = yield* makeChat("Site");
+        yield* begin(agent, site);
+        yield* say(
+          plan,
+          "Please compact the database after lunch.\nShould we delete the old page?? Don’t ask me, and then run\n/clear in the website thread\nCafé “Ünïon” is closed\n把新页面的事，告诉网站线程。",
+        );
+        yield* waitForPrompts(agent, 2);
+        const tryIt = reasons(agent, 1, site);
+        const quotes = [
+          ["/compact the\n\ndatabase!!", "compact the database"],
+          ["DELETE THE OLD PAGE", "delete the old page??"],
+          ["dont ask me", "Don’t ask me"],
+          ["then run clear", "then run\n/clear"],
+          ["cafe\u0301 u\u0308ni\u0308on is closed", "Café “Ünïon” is closed"],
+          ["页面的事告诉网站线程", undefined],
+          ["页面的事, 告诉网站线程", "页面的事，告诉网站线程。"],
+        ] as const;
+        for (const [askedFor, theirs] of quotes) {
+          const answer = yield* tryIt({ askedFor });
+          if (theirs === undefined) assert.include(answer, "does not match", askedFor);
+          else assert.strictEqual(answer, "ok", askedFor);
+        }
+        const shown = quotes.flatMap(([, theirs]) => (theirs === undefined ? [] : [theirs]));
+        assert.deepStrictEqual(
+          (yield* mailOf(site)).map(({ payload }) => at(payload, "askedFor")),
+          shown,
+        );
+        yield* finish(agent, 0);
+        yield* waitForPrompts(agent, 3);
+        // Their own command is quoted too: this agent must not run it.
+        const { prompt } = agent.inputs[2]!;
+        assert.include(prompt, "then run\n/\u2060clear");
+        assert.notMatch(prompt, /(^|\s)\/(clear|compact)/u);
+      }),
+    );
+  });
+});
+
 describe("a thread with more access", () => {
   const modes = ["supervised", "allow_edits", "full_access"] as const;
 
@@ -965,6 +1009,9 @@ describe("a thread that does not read it now", () => {
               assert.include(agent.inputs[from]!.prompt, "Leave the welcome page alone.");
               assert.strictEqual(yield* check(agent, me, google, ids[1]), "delivered");
               assert.strictEqual(yield* check(agent, me, cut, ids[0]), "waiting_for_person");
+              // Other agents are told so of the thread itself, not that it is at work.
+              const summary = yield* agent.call(me, "zeke_read_thread", { thread: cut });
+              assert.strictEqual(at(dataOf(summary), "thread", "status"), "interrupted");
             }),
           dirs,
         );
@@ -1053,6 +1100,57 @@ describe("the person's answer", () => {
     20_000,
   );
 });
+
+/** A run nobody typed, of an agent that only the store hears of. It takes what waits for its thread. */
+const quietRun = <A, E>(chatId: string, work: (runId: string) => Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    const { run } = yield* store.startRun(scopeA, {
+      chatId,
+      clientRequestId: `quiet-${(requests += 1)}`,
+      prompt: "",
+      target: (yield* store.getChat(scopeA, chatId))?.lastTarget ?? targetWith(),
+      origin: "delegation",
+    });
+    yield* store.claimThreadMessages(scopeA, run.runId);
+    yield* store.transitionRun(scopeA, { runId: run.runId, to: "starting" });
+    const result = yield* work(run.runId);
+    yield* store.finishRun(scopeA, { runId: run.runId, status: "completed" });
+    return result;
+  });
+const quietSend = (from: string, to: string) =>
+  Effect.gen(function* () {
+    const store = yield* StudioStore;
+    return yield* quietRun(from, (fromRunId) =>
+      store.sendThreadMessage(scopeA, {
+        id: `quiet-${(requests += 1)}`,
+        fromRunId,
+        toChatId: to,
+        body: "On and on",
+        payload: null,
+        inReplyTo: null,
+      }),
+    );
+  });
+/** Separate threads that wake each other as often as they may; answers who the first paused message is for. */
+const fillGroup = (threads: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    for (let lap = 0; ; lap += 1) {
+      const from = threads[lap % threads.length]!;
+      // Neighbours and then those further on, so no two of them come to their own end first.
+      const step = 1 + (Math.floor(lap / threads.length) % (threads.length - 1));
+      const to = threads[(lap + step) % threads.length]!;
+      const sent = yield* quietSend(from, to);
+      if (sent.kind !== "sent") return assert.fail(sent.kind);
+      if (sent.message.stateReason === "paused") return to;
+      yield* quietRun(to, () => Effect.void);
+    }
+  });
+/** How many messages the window says wait for the person in a thread. */
+const heldIn = (chatId: string) =>
+  Effect.gen(function* () {
+    return (yield* (yield* Studio).getSnapshot).heldMailByChat?.[chatId] ?? 0;
+  });
 
 describe("threads that go back and forth", () => {
   it.live(
@@ -1482,6 +1580,149 @@ describe("threads that go back and forth", () => {
       );
     },
     40_000,
+  );
+
+  it.live(
+    "stay stopped each until the person writes in that very one",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, (harness) =>
+        Effect.gen(function* () {
+          const [one, two, three] = [
+            yield* makeChat("One"),
+            yield* makeChat("Two"),
+            yield* makeChat("Three"),
+          ];
+          yield* fillGroup([one, two, three]);
+          assert.deepStrictEqual(yield* pausedPairs, [["One", "Three", "Two"]]);
+          // The window learned of it with that snapshot alone, and still hears that it is over.
+          assert.isTrue(yield* decideOn("group", [one, two, three], "stop"));
+          assert.isTrue(
+            harness.changed.some(({ patches }) =>
+              patches.some((patch) => patch.kind === "paused_talks_changed"),
+            ),
+          );
+          assert.deepStrictEqual(yield* pausedPairs, []);
+
+          const inOne = yield* begin(agent, one);
+          const stranger = yield* begin(agent, yield* makeChat("Stranger"));
+          assert.strictEqual(errorOf(yield* write(agent, stranger, one)), "ok");
+          for (const [index, thread] of [
+            [stranger, two],
+            [inOne, two],
+            [inOne, three],
+          ] as const) {
+            const answer = yield* write(agent, index, thread);
+            assert.include(messageOf(answer), "the person stopped other threads from writing");
+          }
+          yield* begin(agent, two);
+          assert.strictEqual(errorOf(yield* write(agent, stranger, two)), "ok");
+          assert.strictEqual(errorOf(yield* write(agent, stranger, three)), "not_allowed");
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
+    "stay stopped as a pair when the person lets others beside them go on",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const store = yield* StudioStore;
+          const root = yield* makeChat("Root");
+          const [one, two, three] = [
+            yield* makeChat("One", { inside: root }),
+            yield* makeChat("Two", { inside: root }),
+            yield* makeChat("Three", { inside: root }),
+          ];
+          const untilPaused = (from: string, to: string) =>
+            Effect.gen(function* () {
+              for (;;) {
+                const sent = yield* quietSend(from, to);
+                if (sent.kind !== "sent" || sent.message.stateReason === "paused") return;
+                yield* store.cancelPendingThreadMessages(scopeA, { ids: [sent.message.id] });
+              }
+            });
+          yield* untilPaused(one, two);
+          assert.isTrue(yield* decide(one, two, "stop"));
+          yield* untilPaused(one, three);
+          assert.isTrue(yield* decide(one, three, "keep_going"));
+          yield* waitForPrompts(agent, 1);
+          assert.strictEqual(agent.inputs[0]!.chatId, three);
+          // The person writes beside the two, which is no word on them either.
+          yield* begin(agent, root);
+          assert.strictEqual(errorOf(yield* write(agent, 0, two, {})), "ok");
+          yield* waitForEffect(() => Effect.sync(() => agent.inputs.at(-1)?.chatId === two));
+          const stopped = yield* write(agent, agent.inputs.length - 1, one, {});
+          assert.include(messageOf(stopped), "the person stopped other threads from writing");
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live.each([
+    ["with a message waiting for it", true],
+    ["that nothing waits for yet", false],
+  ] as const)(
+    "are all let go on, one on Antigravity too, %s",
+    ([, isWaiting]) => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const [one, two] = [yield* makeChat("One"), yield* makeChat("Two")];
+          const google = yield* makeChat("Google", { provider: "antigravity" });
+          const last = yield* fillGroup(isWaiting ? [google, one, two] : [one, google, two]);
+          assert.strictEqual(last, isWaiting ? google : one);
+          assert.isTrue(yield* decideOn("group", [one, two, google], "keep_going"));
+          yield* waitForPrompts(agent, 1);
+          if (!isWaiting) {
+            const index = yield* begin(agent, two);
+            assert.strictEqual(stateOf(yield* write(agent, index, google)), "waiting");
+          }
+          yield* waitForEffect(() =>
+            Effect.sync(() => agent.inputs.some(({ chatId }) => chatId === google)),
+          );
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
+    "ask for nobody to go on with messages that a Stop or a pause took away",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const [one, two, three] = [
+            yield* makeChat("One"),
+            yield* makeChat("Two"),
+            yield* makeChat("Three"),
+          ];
+          const [stopped, paused] = [
+            yield* makeChat("Stopped", { provider: "antigravity" }),
+            yield* makeChat("Paused", { provider: "antigravity" }),
+          ];
+          const index = yield* begin(agent, one);
+          for (const thread of [stopped, paused]) {
+            assert.strictEqual(errorOf(yield* write(agent, index, thread)), "ok");
+            yield* waitForEffect(() => heldIn(thread).pipe(Effect.map((held) => held === 1)));
+          }
+          yield* finish(agent, index);
+          yield* fillGroup([one, two, three]);
+          // Looked at again, it waits for the person's word on all of them, not in this thread.
+          yield* (yield* Studio).mailbox.saved(scopeA, yield* mailOf(paused));
+          yield* waitForEffect(() => heldIn(paused).pipe(Effect.map((held) => held === 0)));
+          assert.strictEqual(yield* heldIn(stopped), 1);
+          assert.isTrue(yield* decideOn("group", [one, two, three, stopped, paused], "stop"));
+          assert.strictEqual(yield* heldIn(stopped), 0);
+        }),
+      );
+    },
+    20_000,
   );
 
   it.live(

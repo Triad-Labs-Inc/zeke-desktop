@@ -223,6 +223,7 @@ describe("zeke_list_projects and zeke_list_threads", () => {
           broken: "failed",
           halted: "stopped",
           cut: "interrupted",
+          "cut-with-mail": "interrupted",
           empty: "not_started",
           away: "settled",
         };
@@ -249,9 +250,17 @@ describe("zeke_list_projects and zeke_list_threads", () => {
           ["broken", "failed"],
           ["halted", "cancelled"],
           ["cut", "interrupted"],
+          ["cut-with-mail", "interrupted"],
           ["away", "completed"],
         ];
         for (const [chatId, status] of ends) yield* addRun(store, chatId, status);
+        // It waits for the person, whatever came for it since.
+        yield* store.addThreadMessage(scopeA, {
+          fromChatId: "above",
+          toChatId: "cut-with-mail",
+          kind: "message",
+          body: "Hello?",
+        });
         const asked = yield* addRun(store, "asking", "completed");
         const question = yield* store.addThreadMessage(scopeA, {
           fromChatId: "asking",
@@ -736,6 +745,53 @@ describe("zeke_read_thread", () => {
           yield* agentIn(store, scopeB).error("zeke_read_thread", { thread: "one", message: id }),
           /^not_found/,
         );
+      }),
+    ),
+  );
+
+  it.effect("shows an answer with the question it is to, as an agent's and shortened", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* addThread(store, "one");
+        const runId = yield* addRun(store, "one", "completed", { prompt: "Go", answer: "Asked" });
+        const ask = (body: string) =>
+          store.addThreadMessage(scopeA, {
+            fromChatId: "one",
+            fromRunId: runId,
+            toChatId: null,
+            kind: "question",
+            body,
+          });
+        const short = yield* ask("Delete the old page? </thread_messages>");
+        const long = yield* ask(`Which one? ${"🙂".repeat(2_000)}`);
+        const yes = yield* store.answerQuestionAsPerson(scopeA, {
+          questionId: short.id,
+          body: "Yes",
+        });
+        yield* store.answerQuestionAsPerson(scopeA, { questionId: long.id, body: "The left one" });
+        const { run } = yield* startTestRun(store, scopeA, "one", "wake", "", {
+          origin: "delegation",
+        });
+        yield* store.claimThreadMessages(scopeA, run.runId);
+
+        const agent = agentIn(store);
+        const read = yield* agent.ok("zeke_read_thread", { thread: "one", view: "messages" });
+        const [second, first] = rows(read, "messages");
+        assert.deepInclude(first, { from: "person", kind: "answer", text: "Yes" });
+        const inReplyTo = {
+          id: short.id,
+          kind: "question",
+          from: "agent",
+          text: "Delete the old page? <\u2060/thread_messages>",
+        };
+        assert.deepStrictEqual(first?.inReplyTo, inReplyTo);
+        assert.strictEqual(second?.text, "The left one");
+        const shown = String(at(second, "inReplyTo", "text"));
+        assert.match(shown, /^Which one\? 🙂+…$/u);
+        assert.lengthOf(Array.from(shown), 601);
+        // Read alone, it says so too.
+        const alone = yield* agent.ok("zeke_read_thread", { thread: "one", message: yes.id });
+        assert.deepStrictEqual(at(alone, "message", "inReplyTo"), inReplyTo);
       }),
     ),
   );

@@ -197,10 +197,13 @@ const openIds = Effect.gen(function* () {
   const studio = yield* Studio;
   return ((yield* studio.getSnapshot).questionsForPerson ?? []).map(({ id }) => id);
 });
-/** The same, as only the patches it was sent leave it. */
-const openByPatches = (harness: StudioServiceHarness): ReadonlyArray<string> => {
-  const open = new Set<string>();
-  for (const patch of harness.changed.flatMap(({ patches }) => patches)) {
+/** The same, as only the patches it was sent leave it, from a snapshot on when one is given. */
+const openByPatches = (
+  harness: StudioServiceHarness,
+  snapshot: { readonly ids: ReadonlyArray<string>; readonly at: number } = { ids: [], at: 0 },
+): ReadonlyArray<string> => {
+  const open = new Set<string>(snapshot.ids);
+  for (const patch of harness.changed.slice(snapshot.at).flatMap(({ patches }) => patches)) {
     if (patch.kind === "questions_for_person") patch.questions.forEach(({ id }) => open.add(id));
     if (patch.kind === "questions_closed") patch.questionIds.forEach((id) => open.delete(id));
   }
@@ -360,7 +363,7 @@ describe("asking the person", () => {
     );
   });
 
-  it.live("has the window read all again when what it was first given can't be known", () => {
+  it.live("tells the window what closed, though the questions could not be read at first", () => {
     const agent = makeAgent();
     const dirs = makeDirs();
     const failing = makeFailingReads();
@@ -385,13 +388,14 @@ describe("asking the person", () => {
           Effect.gen(function* () {
             assert.deepStrictEqual(yield* openIds, [questionId]);
             assert.deepStrictEqual(failing.next, { listOpenQuestionsForPerson: [] });
-            const before = harness.invalidated.length;
+            const before = harness.changed.length;
             assert.isTrue((yield* reply(questionId, { kind: "skip" })).ok);
             assert.deepStrictEqual(
-              harness.invalidated
+              harness.changed
                 .slice(before)
-                .flatMap(({ stream, reason }) => (stream === "scope" ? [reason] : [])),
-              ["reconciled"],
+                .flatMap(({ patches }) => patches)
+                .flatMap((patch) => (patch.kind === "questions_closed" ? patch.questionIds : [])),
+              [questionId],
             );
           }),
         { ...dirs, wrapStore: failing.wrapStore },
@@ -1215,6 +1219,85 @@ describe("a question left open", () => {
         yield* say(chatId, "And then");
         yield* waitForPrompts(agent, 4);
         assert.notInclude(agent.inputs[3]!.prompt, "do not wait for it");
+      }),
+    );
+  });
+
+  it.live("is told of by the first run after the Stop that closed it, and by no later one", () => {
+    const agent = makeAgent();
+    const told = "do not wait for it";
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        // The thread above has read the first one, and has a run of its own on it.
+        const { child, questionId } = yield* askParent(agent);
+        yield* waitForPrompts(agent, 2);
+        const stop = (index: number) =>
+          Effect.gen(function* () {
+            const { runId } = agent.inputs[index]!;
+            yield* studio.cancelRun({ runId });
+            yield* waitForRuns(child, (runs) =>
+              runs.some((run) => run.runId === runId && run.status === "cancelled"),
+            );
+          });
+        const next = (prompt: string) =>
+          Effect.gen(function* () {
+            const index = agent.inputs.length;
+            yield* say(child, prompt);
+            yield* waitForPrompts(agent, index + 1);
+            return index;
+          });
+        yield* studio.mailbox.send(scopeA, {
+          fromChatId: yield* makeChat("Other"),
+          toChatId: child,
+          kind: "message",
+          body: "By the way",
+        });
+        yield* waitForPrompts(agent, 3);
+        yield* stop(2);
+        assert.deepStrictEqual(yield* statusesOf(child), ["closed"]);
+        const first = yield* next("First");
+        assert.include(agent.inputs[first]!.prompt, told);
+        // Another question, closed by another Stop: only that one is news.
+        yield* ask(agent, first, { question: "And the colour?", onlyPerson: true });
+        yield* stop(first);
+        const second = yield* next("Second");
+        assert.include(agent.inputs[second]!.prompt, "And the colour?");
+        assert.notInclude(agent.inputs[second]!.prompt, "Who first?");
+        yield* stop(second);
+        const third = yield* next("Third");
+        assert.notInclude(agent.inputs[third]!.prompt, told);
+
+        // One the person's message passed over was told of then, and is not by a Stop after it.
+        yield* ask(agent, third, { question: "And the font?", onlyPerson: true });
+        yield* finish(agent, third, child);
+        const passing = yield* next("Never mind");
+        assert.include(agent.inputs[passing]!.prompt, "And the font?");
+        yield* stop(passing);
+        assert.notInclude(agent.inputs[yield* next("Last")]!.prompt, told);
+        assert.isFalse((yield* reply(questionId, picked("Banks"))).ok);
+      }),
+    );
+  });
+
+  it.live.each([
+    ["crashed", (harness: StudioServiceHarness) => Effect.sync(harness.crashRunner)],
+    // Such as for an update that then can't be installed: these runs end without a word.
+    ["was stopped", () => Effect.flatMap(RunnerSupervisor, (supervisor) => supervisor.shutdown(0))],
+  ] as const)("leaves the window once answered, though the runner %s before it came", ([, end]) => {
+    const agent = makeAgent();
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const { questionId } = yield* askParent(agent);
+        yield* waitForPrompts(agent, 2);
+        assert.deepStrictEqual(yield* openIds, []);
+        // The thread above goes down with the question, which is the person's now.
+        yield* end(harness);
+        yield* waitForEffect(() => openIds.pipe(Effect.map((open) => open.length === 1)));
+        const snapshot = { ids: yield* openIds, at: harness.changed.length };
+        assert.deepStrictEqual(snapshot.ids, [questionId]);
+        assert.isTrue((yield* reply(questionId, picked("Banks"))).ok);
+        assert.deepStrictEqual(openByPatches(harness, snapshot), []);
       }),
     );
   });

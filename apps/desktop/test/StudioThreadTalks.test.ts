@@ -279,6 +279,7 @@ describe("two threads that are paused, or stopped", () => {
   );
 });
 
+const pairOf = (...pair: ReadonlyArray<string>) => pair.toSorted().join(" ");
 const isFull = (store: StudioStoreService, chatId: string) => store.isTreeAtLimit(scopeA, chatId);
 const runs = (talk: ReturnType<typeof talkers>, chatId: string, count: number) =>
   Effect.forEach(Array.from({ length: count }), () => talk.inRun(chatId, () => Effect.void), {
@@ -322,12 +323,17 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
         assert.strictEqual(stateOf(yield* talk.send("deep", "last")), "talk_stopped");
         // Whoever writes: only the person's word there opens it.
         assert.strictEqual(stateOf(yield* talk.send("alone", "last")), "talk_stopped");
-        // Into another tree it brings both along.
+        // Into another tree it brings its count, and its Stop only for itself: nobody
+        // said Stop to that one, so there the person is asked.
         yield* store.reparentChat(scopeA, "last", "alone");
         assert.isTrue(yield* isFull(store, "alone"));
-        assert.strictEqual(stateOf(yield* talk.send("deep", "alone")), "talk_stopped");
-        yield* talk.personIn("last");
+        assert.strictEqual(stateOf(yield* talk.send("deep", "alone")), "paused");
+        assert.deepStrictEqual(yield* talk.talks, [["tree", "alone"]]);
+        yield* talk.personIn("alone");
         assert.isFalse(yield* isFull(store, "last"));
+        assert.strictEqual(stateOf(yield* talk.send("alone", "last")), "talk_stopped");
+        yield* talk.personIn("last");
+        assert.strictEqual(stateOf(yield* talk.send("alone", "last")), "pending");
       }),
     ),
   );
@@ -492,10 +498,143 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
         assert.strictEqual(yield* exchange("c", "d"), "talk_stopped");
         yield* store.deleteChat(scopeA, "b");
         assert.strictEqual(yield* exchange("c", "d"), "talk_stopped");
+        // It opens where the person writes, and nowhere else.
         yield* talk.personIn("e");
-        assert.strictEqual(yield* exchange("c", "d"), "pending");
+        assert.strictEqual(yield* exchange("c", "d"), "talk_stopped");
+        assert.strictEqual(yield* exchange("e", "d"), "talk_stopped");
+        assert.strictEqual(yield* exchange("c", "e"), "pending");
       }),
     ),
+  );
+
+  it.effect("keep two of them stopped when the person lets the group go on", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        for (const chatId of ["a", "b", "hub"]) yield* talk.chat(chatId);
+        yield* talk.untilPaused("a", "b");
+        yield* store.decideTalk(scopeA, { kind: "pair", chatIds: ["a", "b"], decision: "stop" });
+        for (const [from, to] of [
+          ["a", "hub"],
+          ["b", "hub"],
+          ["hub", "a"],
+          ["hub", "b"],
+        ] as const) {
+          for (let count = 0; count < rounds; count += 1) {
+            assert.strictEqual(stateOf(yield* talk.send(from, to)), "pending");
+            yield* talk.inWake(to);
+          }
+        }
+        assert.strictEqual(stateOf(yield* talk.send("hub", "a")), "paused");
+        assert.deepStrictEqual(yield* talk.talks, [["group", "a", "b", "hub"]]);
+        yield* store.decideTalk(scopeA, {
+          kind: "group",
+          chatIds: ["a", "b", "hub"],
+          decision: "keep_going",
+        });
+        assert.strictEqual(stateOf(yield* talk.send("hub", "a")), "pending");
+        assert.strictEqual(stateOf(yield* talk.send("a", "b")), "talk_stopped");
+        assert.strictEqual(stateOf(yield* talk.send("b", "a")), "talk_stopped");
+      }),
+    ),
+  );
+
+  it.effect(
+    "stay stopped until the person writes in that very thread, whatever else goes on",
+    () =>
+      withTalkers((store, talk) =>
+        Effect.gen(function* () {
+          let seed = 7_082_027;
+          const pick = <A>(items: ReadonlyArray<A>): A => {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+            return items[Math.floor((seed / 2_147_483_648) * items.length)]!;
+          };
+          const seen = { pair: 0, tree: 0, group: 0, goneOnBeside: 0, checked: 0 };
+          for (let round = 0; round < 8; round += 1) {
+            const live = Array.from({ length: 7 }, (_, index) => `r${round}-${index}`);
+            for (const [index, name] of live.entries()) {
+              yield* talk.chat(name, index < 3 ? undefined : pick([live[0], live[1]]));
+            }
+            /** What the person said Stop to and did not write in since. */
+            const stopped = {
+              pair: new Set<string>(),
+              tree: new Set<string>(),
+              group: new Set<string>(),
+            };
+            const treeOf = (chatId: string) =>
+              store
+                .listChatTree(scopeA, chatId)
+                .pipe(Effect.map((tree) => tree.map((chat) => chat.chatId)));
+            for (let step = 0; step < 40; step += 1) {
+              const [one, other] = [pick(live), pick(live)];
+              const what = pick(["talk", "talk", "talk", "wake", "wake", "run", "speak"]);
+              if (what === "talk" && one !== other) {
+                yield* talk.untilPaused(one, other);
+              } else if (what === "wake") {
+                // Many runs that threads of other trees started.
+                for (const to of live) {
+                  const inside = yield* treeOf(to);
+                  const from = live.find((chatId) => !inside.includes(chatId));
+                  if (from === undefined) continue;
+                  const sent = yield* talk.send(from, to);
+                  if (stateOf(sent) !== "pending") continue;
+                  for (let count = 0; count < 8; count += 1) {
+                    yield* store.addThreadMessage(scopeA, {
+                      fromChatId: from,
+                      toChatId: to,
+                      kind: "message",
+                      body: "More",
+                    });
+                    yield* talk.inWake(to);
+                  }
+                }
+              } else if (what === "run") {
+                yield* runs(talk, one, 100);
+              } else if (what === "speak") {
+                yield* talk.personIn(one);
+                stopped.tree.delete(one);
+                stopped.group.delete(one);
+                for (const pair of stopped.pair) {
+                  if (pair.split(" ").includes(one)) stopped.pair.delete(pair);
+                }
+              }
+              const asking = yield* store.listPausedTalks(scopeA);
+              if (asking.length > 0 && pick([true, false])) {
+                // A group is the rarest to come about.
+                const { kind, threads } =
+                  asking.find((talks) => talks.kind === "group") ?? pick(asking);
+                const ids = threads.map(({ chatId }) => chatId);
+                const decision = pick(["stop", "keep_going"] as const);
+                const members = kind === "tree" ? yield* treeOf(ids[0]!) : ids;
+                yield* store.decideTalk(scopeA, { kind, chatIds: ids, decision });
+                if (decision === "stop") {
+                  seen[kind] += 1;
+                  if (kind === "pair") stopped.pair.add(pairOf(...ids));
+                  else for (const chatId of members) stopped[kind].add(chatId);
+                } else if (stopped.pair.size + stopped.tree.size + stopped.group.size > 0) {
+                  seen.goneOnBeside += 1;
+                }
+              }
+              yield* store.releasePausedMessages(scopeA);
+              const [from, to] = [pick(live), pick(live)];
+              if (from === to) continue;
+              const isInside = (yield* treeOf(from)).includes(to);
+              const isStopped =
+                stopped.pair.has(pairOf(from, to)) ||
+                stopped.tree.has(to) ||
+                (!isInside && stopped.group.has(to));
+              const state = stateOf(yield* talk.send(from, to));
+              assert.strictEqual(state === "talk_stopped", isStopped, `${from} to ${to}: ${what}`);
+              if (isStopped) seen.checked += 1;
+            }
+            for (const chatId of live) {
+              yield* talk.personIn(chatId);
+              yield* store.updateChat(scopeA, { chatId, status: "archived" });
+            }
+          }
+          for (const [what, times] of Object.entries(seen)) assert.isAbove(times, 3, what);
+        }),
+      ),
+    30_000,
   );
 
   it.effect(

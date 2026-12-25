@@ -16,11 +16,10 @@ export interface StudioTalkFeed {
     scope: StudioScope,
     messages: ReadonlyArray<StudioThreadMessage>,
   ) => Effect.Effect<void>;
-  /**
-   * The window acted on talks that are not so any more: it is told them as they are, even if
-   * they are what it was told last, since a snapshot may have told it something else.
-   */
+  /** The window acted on talks that are not so any more: it is told them again, the same or not. */
   readonly tellAgain: (scope: StudioScope) => Effect.Effect<void>;
+  /** The window was given these with a snapshot. */
+  readonly given: (scope: StudioScope, talks: ReadonlyArray<StudioPausedTalk>) => void;
   /** Notes what the first snapshot of a scope just opened will hold. */
   readonly scopeOpened: (scope: StudioScope) => Effect.Effect<void>;
   readonly scopeClosed: (scope: StudioScope) => void;
@@ -33,11 +32,15 @@ const unknownTalks = "";
 
 export const makeStudioTalkFeed = (deps: {
   readonly store: Pick<StudioStoreService, "listPausedTalks">;
-  readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopePatches">;
+  readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopeChanges">;
   readonly isScopeOpen: (scopeKey: string) => boolean;
 }): StudioTalkFeed => {
   const { store, projection } = deps;
+  /** The talks that wait, by scope, as the window was last told. */
   const shownByScope = new Map<string, string>();
+  const given: StudioTalkFeed["given"] = (scope, talks) => {
+    shownByScope.set(scopeKeyOf(scope), keyOf(talks));
+  };
 
   const read = (scope: StudioScope) =>
     store.listPausedTalks(scope).pipe(
@@ -61,10 +64,17 @@ export const makeStudioTalkFeed = (deps: {
             { kind: "thread_message_sent", chatId: fromChatId, message },
           ]);
         }
-        const talks = yield* read(scope);
-        if (talks === undefined || keyOf(talks) === (shownByScope.get(scopeKey) ?? noTalks)) return;
-        shownByScope.set(scopeKey, keyOf(talks));
-        yield* projection.emitScopePatches(scope, [{ kind: "paused_talks_changed", talks }]);
+        yield* projection.emitScopeChanges(
+          scope,
+          read(scope).pipe(
+            Effect.map((talks) => {
+              const shown = shownByScope.get(scopeKey) ?? noTalks;
+              if (talks === undefined || keyOf(talks) === shown) return [];
+              given(scope, talks);
+              return [{ kind: "paused_talks_changed", talks }];
+            }),
+          ),
+        );
       }),
 
     tellAgain: (scope) =>
@@ -73,12 +83,9 @@ export const makeStudioTalkFeed = (deps: {
         return feed.changed(scope, []);
       }),
 
-    scopeOpened: (scope) =>
-      read(scope).pipe(
-        Effect.map((talks) => {
-          shownByScope.set(scopeKeyOf(scope), keyOf(talks ?? []));
-        }),
-      ),
+    given,
+
+    scopeOpened: (scope) => read(scope).pipe(Effect.map((talks) => given(scope, talks ?? []))),
 
     scopeClosed: (scope) => {
       shownByScope.delete(scopeKeyOf(scope));

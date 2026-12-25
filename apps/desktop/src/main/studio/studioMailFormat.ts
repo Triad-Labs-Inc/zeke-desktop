@@ -122,7 +122,7 @@ const formatItem = (item: StudioMailItem): string => {
       ? []
       : [
           "Its agent sent this because the person said, in that thread or one above it:",
-          sanitizePersonsBody(askedFor.askedFor),
+          sanitizeMailBody(askedFor.askedFor),
           ...(askedFor.question === undefined
             ? []
             : [

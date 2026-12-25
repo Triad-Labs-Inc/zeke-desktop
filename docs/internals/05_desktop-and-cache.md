@@ -212,6 +212,8 @@
   was last sent, rather than have each place report its own. The card in the thread that asked goes by
   the database's own notes instead, since an answer can also be dropped after its question closed, and
   so do the library versions kept for a question's pictures, which are let go of here too.
+  A snapshot tells the feed what it holds (`onSnapshot`), since runs that end with the runner tell
+  nobody.
 - **One change to the mailbox reaches the rows of other threads,** so nothing keeps a list of whose:
   triggers of the store's own connection note every thread whose mail changed
   ([studioThreadMailOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMailOps.ts)), and
@@ -235,7 +237,8 @@
 - **Only the person's own word lets threads that keep each other going start again**
   ([limits](../../packages/shared/src/studioThreadTalks.ts)): nothing else ends such a loop, so a run
   nobody typed must have origin `delegation` to be counted, and deleting or moving a thread keeps the
-  count.
+  count. Stop is kept on every thread it was for and goes along with it, until the person writes in
+  that very thread (or in either of a stopped pair); letting others go on never lifts it.
 - **A quote of the person proves their words, not their permission**
   ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)). Text Zeke puts
   in the message box counts as theirs, so it must mark anyone else's words with `>`.

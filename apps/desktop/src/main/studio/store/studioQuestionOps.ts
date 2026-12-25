@@ -146,8 +146,8 @@ export const makeQuestionOps = (args: {
       WHERE q.from_chat_id = ? AND q.kind = 'question'
         AND a.kind = 'answer' AND a.state <> 'cancelled'`,
   );
-  // One cancelled by Stop is told of by the first run after it. Of older ones no more can
-  // have been open at once than the limit, so the newest are enough.
+  // One a Stop closed names the last run its thread had by then (`closedAfterRunSql`), so only the
+  // first to start after that is told. No more can have been open at once than the limit.
   const listLostStmt = db.prepare(
     `SELECT * FROM (
      SELECT q.*, q.rowid AS position FROM thread_messages q
@@ -159,12 +159,12 @@ export const makeQuestionOps = (args: {
             q.state = 'cancelled' AND q.passed_by_run_id IS NULL
             AND EXISTS (
               SELECT 1 FROM runs now
-                JOIN runs stopped ON stopped.chat_id = now.chat_id AND stopped.rowid < now.rowid
-               WHERE now.run_id = ?1 AND stopped.error_code = '${studioUserStopErrorCode}'
+                JOIN runs before ON before.chat_id = now.chat_id AND before.rowid < now.rowid
+               WHERE now.run_id = ?1 AND before.run_id = q.delivered_run_id
                  AND NOT EXISTS (
                    SELECT 1 FROM runs since
                     WHERE since.chat_id = now.chat_id AND since.started_at IS NOT NULL
-                      AND since.rowid > stopped.rowid AND since.rowid < now.rowid
+                      AND since.rowid > before.rowid AND since.rowid < now.rowid
                  )
             )
           )
