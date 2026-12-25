@@ -37,7 +37,8 @@ afterEach(() => {
 
 const scope: StudioScope = { accountId: adaAccount.id, workspaceId: "w-engine" };
 const uuidOf = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-const at = (minutes: number) => new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString();
+const yesterday = Date.now() - 24 * 60 * 60_000;
+const at = (minutes: number) => new Date(yesterday + minutes * 60_000).toISOString();
 
 const chatOf = (index: number, title: string, fields: Partial<StudioChat> = {}): StudioChat => ({
   ...topLevelStudioChatPlace,
@@ -273,6 +274,24 @@ describe("@ in Studio's message box", () => {
     await press("Enter");
     expect(box().value).toBe("@Pricing ideas and @Pricing ideas ");
     expect(draft()).toBe(`${mention(pricing)} and ${mention(otherPricing)} `);
+  });
+
+  it("makes no link of the same words typed by hand, and leaves each link its own thread", async () => {
+    await open();
+    await type("@Pricing ideas is a name. See @pricing");
+    await waitFor(async () => expect(await options()).toHaveLength(3));
+    const user = userEvent.setup();
+    await user.click(screen.getAllByRole("option")[1]!);
+    await type("and @pricing");
+    await waitFor(async () => expect(await options()).toHaveLength(3));
+    await press("Enter");
+    const saved = `@Pricing ideas is a name. See ${mention(pricing)} and ${mention(otherPricing)} `;
+    expect(draft()).toBe(saved);
+    expect(chips()).toHaveLength(2);
+    // Nor of one more, typed after them.
+    await type("not @Pricing ideas, ok");
+    expect(draft()).toBe(`${saved}not @Pricing ideas, ok`);
+    expect(chips()).toHaveLength(2);
   });
 
   it("takes Enter only for what is typed by then", async () => {

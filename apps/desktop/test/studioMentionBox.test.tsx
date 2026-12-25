@@ -2,11 +2,13 @@ import type { StudioChat } from "@zeke/shared";
 import { studioMentionsIn, studioMentionText } from "@zeke/shared/studioMentions";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it } from "vitest";
-import { pickedStillIn, picksAfterChange } from "../src/renderer/lib/mentions.ts";
+import type { NamedPerson } from "../src/renderer/lib/mentions.ts";
 import {
   studioBoxChips,
   studioBoxOf,
   studioDraftOf,
+  studioPicksAfterChange,
+  withStudioPickAt,
 } from "../src/renderer/lib/studioMentionBox.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { makeBaseTarget } from "./studioRunnerTestHelpers.ts";
@@ -27,8 +29,8 @@ const reopened = (draft: string) => {
     /** What is saved once `typed` is put in at `at`, as the message box does it. */
     typing: (typed: string, at: number) => {
       const next = box.text.slice(0, at) + typed + box.text.slice(at);
-      const picks = picksAfterChange(box.text, next, box.picked, at + typed.length);
-      return studioDraftOf(next, pickedStillIn(next, picks));
+      const picks = studioPicksAfterChange(box.text, next, box.picked, at + typed.length);
+      return studioDraftOf(next, picks);
     },
   };
 };
@@ -47,7 +49,8 @@ describe("a draft with links, opened again", () => {
     ["in a row", `${plan}${mention(2, "Site")} ${mention(3, "Shop")}`, 2],
     ["beside a longer title", `${plan} B and ${mention(2, "Plan B")}`, 1],
     ["beside its words in code", `\`@Plan\` is ${plan}`, 1],
-    ["beside its words, typed", `@Plan is ${plan}`, 0],
+    ["beside its words, typed", `@Plan is ${plan}`, 1],
+    ["between its words, typed", `${plan} is @Plan, not ${mention(2, "Site")}`, 2],
     ["as an agent writes it", `[Plan](${linkTo(1)}) and ${plan}`, 1],
     ["with brackets in its title", `[@Fix [WIP] now](${linkTo(1)}) and ${plan}`, 1],
     ["of the development app", `[@Plan](${linkTo(1).replace(":", "-dev:")})`, 0],
@@ -82,6 +85,46 @@ describe("a draft with links, opened again", () => {
     const box = reopened(`\`${plan}\` and ${plan}`);
     expect(box.text).toBe(`\`${plan}\` and @Launch (new)`);
     expect(box.saved).toBe(`\`${plan}\` and ${mention(1, "Launch (new)")}`);
+  });
+});
+
+const pickAt = (box: { text: string; picked: ReadonlyArray<NamedPerson> }, index: number) => {
+  const at = box.text.length;
+  const picked = withStudioPickAt(box.text, at, box.picked, {
+    userId: `thread_${idOf(index)}`,
+    name: "Plan",
+  });
+  const text = `${box.text}@Plan `;
+  return { text, picked: studioPicksAfterChange(box.text, text, picked, text.length) };
+};
+const typed = (box: { text: string; picked: ReadonlyArray<NamedPerson> }, words: string) => {
+  let { text, picked } = box;
+  for (const letter of words) {
+    const next = text + letter;
+    picked = studioPicksAfterChange(text, next, picked, next.length);
+    text = next;
+  }
+  return { text, picked };
+};
+const savedOf = ({ text, picked }: { text: string; picked: ReadonlyArray<NamedPerson> }) =>
+  studioDraftOf(text, picked);
+
+describe("a pick beside the same name", () => {
+  it("leaves what was typed or put in code as words, wherever it is", () => {
+    let box = typed({ text: "", picked: [] }, "`@Plan` and @Plan, see ");
+    box = pickAt(box, 1);
+    box = typed(box, "or @Plan or ");
+    box = pickAt(box, 2);
+    const now = `\`@Plan\` and @Plan, see ${mention(1, "Plan")} or @Plan or ${mention(2, "Plan")} `;
+    expect(savedOf(box)).toBe(now);
+    expect(savedOf(reopened(now))).toBe(now);
+    // Taking the first word away moves no link to another.
+    const next = box.text.replace(" and @Plan,", " and");
+    const after = {
+      text: next,
+      picked: studioPicksAfterChange(box.text, next, box.picked, "`@Plan` and".length),
+    };
+    expect(savedOf(after)).toBe(now.replace(" and @Plan,", " and"));
   });
 });
 

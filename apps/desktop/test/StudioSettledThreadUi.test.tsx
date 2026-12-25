@@ -344,6 +344,22 @@ describe("a settled thread", () => {
     expect(within(panel).queryAllByRole("textbox")).toEqual([]);
   });
 
+  it("leads to its pull request before that was read, as after a restart, and to none after", async () => {
+    const { user } = await mount();
+    expect(studioStore.getState().prStatuses).toEqual({});
+    await user.click(screen.getByRole("button", { name: "Pull request" }));
+    const panel = screen.getByRole("complementary", { name: "Pull request" });
+    expect(await within(panel).findByText("lint")).toBeTruthy();
+    expect(button("PR #7 · Open")).toBeTruthy();
+    act(() =>
+      studioStore.setState((s) => ({
+        prStatuses: { Pricing: { ...s.prStatuses.Pricing!, pr: null } },
+      })),
+    );
+    expect(button("Pull request")).toBeNull();
+    expect(button("Commit & PR")).toBeNull();
+  });
+
   it("gets no work from a whiteboard beside it", async () => {
     const asked: Array<string | null> = [];
     const Ask = () => {

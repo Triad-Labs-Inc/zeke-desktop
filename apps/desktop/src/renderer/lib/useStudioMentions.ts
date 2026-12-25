@@ -10,18 +10,14 @@ import {
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { TriggerDefinition, TriggerMenuController } from "../components/ui/trigger-menu.tsx";
 import { createTriggerMenuController } from "../components/ui/trigger-menu.tsx";
-import {
-  type ComposerChip,
-  type NamedPerson,
-  picksAfterChange,
-  pickedStillIn,
-  withPickAt,
-} from "./mentions.ts";
+import { type ComposerChip, type NamedPerson, pickedStillIn } from "./mentions.ts";
 import {
   type StudioMentionBox,
   studioBoxChips,
   studioBoxOf,
   studioDraftOf,
+  studioPicksAfterChange,
+  withStudioPickAt,
 } from "./studioMentionBox.ts";
 import {
   maxStudioMentionsOffered,
@@ -202,7 +198,7 @@ export function useStudioMentions({
   const changeText = (next: string) => {
     const { text: before, picked: pickedBefore } = boxNow.current;
     const picks = history.picksFor(before, next, () =>
-      picksAfterChange(
+      studioPicksAfterChange(
         before,
         next,
         pickedBefore,
@@ -272,7 +268,7 @@ export function useStudioMentions({
       if (choice === undefined) return;
       const { text: before, picked: pickedBefore } = boxNow.current;
       const person = { userId: choice.key, name: choice.name };
-      keep({ picked: withPickAt(before, match.start, pickedBefore, person) });
+      keep({ picked: withStudioPickAt(before, match.start, pickedBefore, person) });
     },
   };
 }

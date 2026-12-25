@@ -3,7 +3,15 @@ import {
   studioMentionName,
   studioMentionText,
 } from "@zeke/shared/studioMentions";
-import { type ComposerChip, draftMentionsOf, type NamedPerson } from "./mentions.ts";
+import {
+  changedStretch,
+  type ComposerChip,
+  draftMentionsOf,
+  type NamedPerson,
+  pickedStillIn,
+  picksAfterChange,
+  placesOf,
+} from "./mentions.ts";
 import { studioMentionKey, studioMentionTargetOf } from "./studioMentionChoices.ts";
 import { studioReferenceTitle } from "./studioReferences.ts";
 import { studioStore } from "./studioStore.ts";
@@ -24,11 +32,95 @@ export interface StudioMentionBox {
 
 const noChips: ReadonlyArray<ComposerChip> = [];
 
+/**
+ * In the place of a key, for a name the person typed themselves: it stays words. Picks go by the
+ * order of a name in the text (`toSentText`), so without one of its own such a name takes that of
+ * another, and with two threads of one title a link would lead to the wrong one.
+ */
+const typedKey = "typed";
+const isTyped = ({ userId }: Pick<NamedPerson, "userId">): boolean => userId === typedKey;
+
+const allChips = (text: string, picked: ReadonlyArray<NamedPerson>): ReadonlyArray<ComposerChip> =>
+  picked.length === 0 ? noChips : draftMentionsOf(text, picked, false).chips;
+
 export const studioBoxChips = (
   text: string,
   picked: ReadonlyArray<NamedPerson>,
-): ReadonlyArray<ComposerChip> =>
-  picked.length === 0 ? noChips : draftMentionsOf(text, picked, false).chips;
+): ReadonlyArray<ComposerChip> => {
+  const chips = allChips(text, picked);
+  return picked.some(isTyped) ? chips.filter((chip) => !isTyped(chip)) : chips;
+};
+
+/** `picked` with these for `name`, one for each place it is written at, in order. */
+const withPicksOf = (
+  picked: ReadonlyArray<NamedPerson>,
+  name: string,
+  keys: ReadonlyArray<string>,
+): ReadonlyArray<NamedPerson> => [
+  ...picked.filter((pick) => pick.name !== name),
+  ...keys.map((userId) => ({ userId, name })),
+];
+
+/** Whose each place of `name` is: a pick's that holds it, or that its chip shares; else typed. */
+const keysOfPlaces = (
+  text: string,
+  picked: ReadonlyArray<NamedPerson>,
+  name: string,
+): ReadonlyArray<{ readonly at: number; readonly key: string }> => {
+  const picks = picked.filter((pick) => pick.name === name);
+  const isRead = picks.length > 0 ? picked : [...picked, { userId: typedKey, name }];
+  return (placesOf(text, isRead).get(`@${name}`) ?? []).map(({ at, counts, holds }) => ({
+    at,
+    key: (holds === -1 ? (counts ? picks.at(-1) : undefined) : picks[holds])?.userId ?? typedKey,
+  }));
+};
+
+/** The picks once `pick` is written at `at`, with every other place of its name as it is now. */
+export const withStudioPickAt = (
+  text: string,
+  at: number,
+  picked: ReadonlyArray<NamedPerson>,
+  pick: NamedPerson,
+): ReadonlyArray<NamedPerson> => {
+  const others = keysOfPlaces(text, picked, pick.name).filter((place) => place.at !== at);
+  return withPicksOf(picked, pick.name, [
+    ...others.filter((place) => place.at < at).map(({ key }) => key),
+    pick.userId,
+    ...others.filter((place) => place.at > at).map(({ key }) => key),
+  ]);
+};
+
+/**
+ * The picks after the text changed (`picksAfterChange`). Beside a name that has a typed one, one
+ * more that is typed is no link either, and leaves the others their own.
+ */
+export const studioPicksAfterChange = (
+  before: string,
+  after: string,
+  picked: ReadonlyArray<NamedPerson>,
+  caret?: number,
+): ReadonlyArray<NamedPerson> => {
+  let picks: ReadonlyArray<NamedPerson> = pickedStillIn(
+    after,
+    picksAfterChange(before, after, picked, caret),
+  );
+  for (const name of new Set(picks.filter(isTyped).map((pick) => pick.name))) {
+    const keys = picks.filter((pick) => pick.name === name).map(({ userId }) => userId);
+    const places = placesOf(after, picks).get(`@${name}`) ?? [];
+    if (places.length <= keys.length) continue;
+    const { start, grown } = changedStretch(before, after, caret);
+    const wasAt = new Set((placesOf(before, picked).get(`@${name}`) ?? []).map(({ at }) => at));
+    const isOld = ({ at }: { readonly at: number }) => wasAt.has(at < start ? at : at - grown);
+    if (places.filter(isOld).length !== keys.length) continue;
+    const left = keys.values();
+    picks = withPicksOf(
+      picks,
+      name,
+      places.map((place) => (isOld(place) ? (left.next().value ?? typedKey) : typedKey)),
+    );
+  }
+  return picks;
+};
 
 interface ShownMention extends NamedPerson {
   readonly start: number;
@@ -65,6 +157,25 @@ const boxWith = (
   return { box: { draft, text: text + draft.slice(from), picked }, starts };
 };
 
+/** The picks of a draft where these names are also written by hand. */
+const withTyped = (
+  { text, picked }: StudioMentionBox,
+  starts: ReadonlyArray<number>,
+  names: ReadonlySet<string>,
+): ReadonlyArray<NamedPerson> => {
+  const keyAt = new Map(starts.map((start, index) => [start, picked[index]?.userId]));
+  let picks = picked;
+  for (const name of names) {
+    const places = placesOf(text, picked).get(`@${name}`) ?? [];
+    picks = withPicksOf(
+      picks,
+      name,
+      places.map(({ at }) => keyAt.get(at) ?? typedKey),
+    );
+  }
+  return picks;
+};
+
 /**
  * What a draft shows in the box: a mention by today's title where that makes it a
  * chip, and any other link as it is written. In code, or beside a letter, `@Title`
@@ -74,7 +185,7 @@ export const studioBoxOf = (draft: string): StudioMentionBox => {
   let mentions = mentionsToShow(draft);
   for (;;) {
     const { box, starts } = boxWith(draft, mentions);
-    const chips = new Map(studioBoxChips(box.text, box.picked).map((chip) => [chip.start, chip]));
+    const chips = new Map(allChips(box.text, box.picked).map((chip) => [chip.start, chip]));
     const chipOf = ({ name }: ShownMention, index: number) => {
       const chip = chips.get(starts[index] ?? -1);
       return chip !== undefined && chip.end - chip.start === name.length + 1 ? chip : undefined;
@@ -92,6 +203,8 @@ export const studioBoxOf = (draft: string): StudioMentionBox => {
           .filter(({ start }) => !isShown.has(start))
           .map(({ start, end }) => box.text.slice(start + 1, end)),
       );
+      const picked = withTyped(box, starts, typed);
+      if (studioDraftOf(box.text, picked) === draft) return { ...box, picked };
       left = mentions.filter(({ name }) => !typed.has(name));
     }
     if (left.length === mentions.length) return box;
