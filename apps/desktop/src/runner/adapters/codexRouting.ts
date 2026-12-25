@@ -324,17 +324,11 @@ const handleFileChangeApproval = async (
       canEnforceNewFileOnly: false,
     }),
   );
-  let gitPath: string | null = null;
-  for (const policy of policies) {
-    if (
-      // Full access never asks about Git's folder.
-      mode !== "full_access" &&
-      policy.decision === "prompt" &&
-      policy.reason === "git_folder_requires_approval"
-    ) {
-      gitPath ??= policy.canonicalTarget;
-    }
-  }
+  // `allow_edits` asks only about Git's folder, which Full access never does.
+  const gitPath =
+    mode === "full_access"
+      ? null
+      : (policies.find((policy) => policy.decision === "prompt")?.canonicalTarget ?? null);
   if (
     mode !== "supervised" &&
     gitPath === null &&
@@ -360,7 +354,7 @@ const handleFileChangeApproval = async (
           ? `Codex wants permission to modify ${primaryPath}.`
           : "Codex wants permission to modify files.",
     technicalDetails: candidatePaths.length > 0 ? { ...params, candidatePaths } : params,
-    targetPath: gitPath ?? primaryPath,
+    targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Codex", gitPath) : {}),
   });
   if (mediated.outcome === "approved") {

@@ -600,7 +600,7 @@ export const handleAcpPermissionRequest = async (
     title,
     plainSummary,
     technicalDetails: params,
-    targetPath: gitPath ?? primaryPath,
+    targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Antigravity", gitPath) : {}),
   });
 

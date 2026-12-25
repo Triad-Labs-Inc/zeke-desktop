@@ -154,10 +154,9 @@ export const verifiedCodexExtraWritableRoots = (
   }).filter((canonical) => !isCanonicalDirEnclosingProtectedRoot(canonical, protectedRoots));
 
 /**
- * What a command may write beside `workDir` in "Auto", where Codex asks about none. Of a
- * shared Git folder that is only where Git keeps commits and branches, so its settings and
- * hooks still take the person's say. Codex itself guards the `.git` right in a writable root,
- * and a worktree's own folder in the shared one, so a commit from a worktree asks either way.
+ * What a command may write beside `workDir` in "Auto", where Codex asks about none that stay
+ * in its sandbox. Of a shared Git folder that is only what a new branch or tag needs, so its
+ * settings and hooks still take the person's say.
  */
 const withoutGitSettings = (extraRoot: string): ReadonlyArray<string> =>
   isInGitFolder(extraRoot, extraRoot)

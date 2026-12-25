@@ -446,8 +446,8 @@ export const evaluateStudioFileWritePolicy = (
   if (inspected.containmentDenial !== null) {
     return { decision: "deny", reason: inspected.containmentDenial };
   }
-  // Git runs hooks and settings from its own folder by itself, so changing them is as good
-  // as running a command, which these modes ask about.
+  // Git runs hooks and settings from its own folder by itself, so an edit there can run a
+  // command later.
   if (inspected.rootsHoldingTarget.some((root) => isInGitFolder(inspected.canonicalTarget, root))) {
     return {
       decision: "prompt",

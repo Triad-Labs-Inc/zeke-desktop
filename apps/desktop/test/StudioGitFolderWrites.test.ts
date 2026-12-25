@@ -1,4 +1,5 @@
 import type { StudioPermissionMode, StudioProvider } from "@zeke/shared";
+import { studioProviders } from "@zeke/shared/studioState";
 import {
   existsSync,
   mkdirSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it } from "vitest";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
 import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
 import { mapCodexPermissionPolicy } from "../src/runner/adapters/codexProtocol.ts";
@@ -69,8 +70,8 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
       "src/../.git/config",
       path.join(repo, ".git", "info", "attributes"),
     ]) {
-      expect(answers(repo, target), target).toEqual(asksAlways);
-      expect(evaluate(repo, target, "full_access").decision, target).toBe("allow");
+      assert.deepStrictEqual(answers(repo, target), asksAlways, target);
+      assert.strictEqual(evaluate(repo, target, "full_access").decision, "allow", target);
     }
   });
 
@@ -86,7 +87,7 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
       "src/hooks/config",
       "objects/HEAD",
     ]) {
-      expect(answers(repo, target), target).toEqual(["allow", "allow", "allow"]);
+      assert.deepStrictEqual(answers(repo, target), ["allow", "allow", "allow"], target);
     }
     expect(answers(repo, "README.md")).toEqual([
       "existing_file_requires_approval",
@@ -98,7 +99,7 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
   it("asks whatever the case of the name, and before a repository is there", () => {
     const folder = makeTempDir("zeke-git-write-");
     for (const target of [".GIT/config", ".Git", "nested/.gIt/hooks/pre-commit"]) {
-      expect(answers(folder, target), target).toEqual(asksAlways);
+      assert.deepStrictEqual(answers(folder, target), asksAlways, target);
     }
   });
 
@@ -110,7 +111,7 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
     mkdirSync(path.join(repo, ".git", "modules"));
     git(repo, "init", "--quiet", "--separate-git-dir", ".git/modules/module", "module");
     for (const target of ["nested/.git/config", ".git/modules/module/config", "module/.git"]) {
-      expect(answers(repo, target), target).toEqual(asksAlways);
+      assert.deepStrictEqual(answers(repo, target), asksAlways, target);
     }
     expect(answers(repo, "nested/src/a.ts")).toEqual(["allow", "allow", "allow"]);
   });
@@ -121,7 +122,7 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
     mkdirSync(path.join(folder, "app"));
     git(folder, "init", "--quiet", "--separate-git-dir", "app-git", "app");
     for (const target of ["store/config", "store/hooks/pre-push", "app-git/hooks/pre-commit"]) {
-      expect(answers(folder, target), target).toEqual(asksAlways);
+      assert.deepStrictEqual(answers(folder, target), asksAlways, target);
     }
     expect(answers(folder, "app/main.ts")).toEqual(["allow", "allow", "allow"]);
   });
@@ -145,8 +146,12 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
         path.join(common, "hooks", "pre-commit"),
         path.join(common, "worktrees", "work", "commondir"),
       ]) {
-        expect(answers(worktree, target, roots), target).toEqual(asksAlways);
-        expect(evaluate(worktree, target, "full_access", roots).decision, target).toBe("allow");
+        assert.deepStrictEqual(answers(worktree, target, roots), asksAlways, target);
+        assert.strictEqual(
+          evaluate(worktree, target, "full_access", roots).decision,
+          "allow",
+          target,
+        );
       }
       expect(answers(worktree, "new.ts", roots)).toEqual(["allow", "allow", "allow"]);
     }
@@ -183,10 +188,11 @@ describe.skipIf(gitBinary === null)("Writes to Git's own folder", () => {
         reason: "symlink_target_forbidden",
       });
       for (const target of ["away/config", path.join(other, ".git", "config")]) {
-        expect(evaluate(repo, target, mode), target).toEqual({
-          decision: "deny",
-          reason: "path_escapes_work_dir",
-        });
+        assert.deepStrictEqual(
+          evaluate(repo, target, mode),
+          { decision: "deny", reason: "path_escapes_work_dir" },
+          target,
+        );
       }
     }
     for (const mode of [...askingModes, "full_access"] as const) {
@@ -208,6 +214,43 @@ type Edit = (
   paths: readonly [string, ...ReadonlyArray<string>],
 ) => Promise<boolean>;
 
+const askCodex = async (
+  input: AdapterRunInput,
+  paths: ReadonlyArray<string>,
+  more: Readonly<Record<string, unknown>> = {},
+): Promise<boolean> => {
+  const router = createCodexTurnRouter();
+  const cancelController = new AbortController();
+  const controller = {
+    input,
+    threadId: "thread",
+    cancelController,
+    isUserCancelled: () => false,
+    fileChangePathsByItemId: new Map(),
+    streamedAgentMessageIds: new Set<string>(),
+    hasUnkeyedAgentDelta: false,
+    turnId: undefined,
+    settle: () => {},
+    settled: false,
+  };
+  const release = await router.beginTurnStart("thread", controller, cancelController.signal);
+  router.confirmTurnId("thread", controller, "turn");
+  release?.();
+  const answer = await router.handleServerRequest({
+    id: 1,
+    method: "item/fileChange/requestApproval",
+    params: {
+      threadId: "thread",
+      turnId: "turn",
+      reason: "Only fixes a typo.",
+      changes: paths.map((file) => ({ path: file })),
+      ...more,
+    },
+  });
+  router.unregisterTurn(controller);
+  return JSON.stringify(answer) === JSON.stringify({ decision: "accept" });
+};
+
 /** Asks an adapter for one edit of every path, as its agent does; `true` when it may go on. */
 const edits: Readonly<Record<StudioProvider, { readonly name: string; readonly edit: Edit }>> = {
   "claude-code": {
@@ -224,37 +267,7 @@ const edits: Readonly<Record<StudioProvider, { readonly name: string; readonly e
   },
   codex: {
     name: "Codex",
-    edit: async (input, paths) => {
-      const router = createCodexTurnRouter();
-      const cancelController = new AbortController();
-      const controller = {
-        input,
-        threadId: "thread",
-        cancelController,
-        isUserCancelled: () => false,
-        fileChangePathsByItemId: new Map(),
-        streamedAgentMessageIds: new Set<string>(),
-        hasUnkeyedAgentDelta: false,
-        turnId: undefined,
-        settle: () => {},
-        settled: false,
-      };
-      const release = await router.beginTurnStart("thread", controller, cancelController.signal);
-      router.confirmTurnId("thread", controller, "turn");
-      release?.();
-      const answer = await router.handleServerRequest({
-        id: 1,
-        method: "item/fileChange/requestApproval",
-        params: {
-          threadId: "thread",
-          turnId: "turn",
-          reason: "Only fixes a typo.",
-          changes: paths.map((file) => ({ path: file })),
-        },
-      });
-      router.unregisterTurn(controller);
-      return JSON.stringify(answer) === JSON.stringify({ decision: "accept" });
-    },
+    edit: (input, paths) => askCodex(input, paths),
   },
   antigravity: {
     name: "Antigravity",
@@ -304,14 +317,6 @@ const edits: Readonly<Record<StudioProvider, { readonly name: string; readonly e
   },
 };
 
-const providers = [
-  "claude-code",
-  "codex",
-  "antigravity",
-  "opencode",
-  "pi",
-] as const satisfies ReadonlyArray<StudioProvider>;
-
 const makeRun = (
   provider: StudioProvider,
   permissionMode: StudioPermissionMode,
@@ -339,60 +344,63 @@ const makeRun = (
   return { asked, input };
 };
 
-describe.skipIf(gitBinary === null).each(providers)("An edit of Git's folder by %s", (provider) => {
-  const { edit, name } = edits[provider];
+describe.skipIf(gitBinary === null).each(studioProviders)(
+  "An edit of Git's folder by %s",
+  (provider) => {
+    const { edit, name } = edits[provider];
 
-  it("asks in plain words and does what the person says", async () => {
-    const repo = makeGitRepo();
-    const hook = path.join(repo, ".git", "hooks", "pre-commit");
-    for (const mode of askingModes) {
-      for (const decision of ["approved", "denied"] as const) {
-        const { asked, input } = makeRun(provider, mode, repo, {}, decision);
-        expect(await edit(input, [hook]), mode).toBe(decision === "approved");
-        expect(asked).toHaveLength(1);
-        expect(asked[0]).toMatchObject({
-          kind: "file_write",
-          title: "Change a repository's Git folder",
-          targetPath: hook,
-        });
-        expect(asked[0]?.plainSummary).toContain(`${name} wants to change ${hook}`);
-        expect(asked[0]?.plainSummary).toContain("for example when you commit");
+    it("asks in plain words and does what the person says", async () => {
+      const repo = makeGitRepo();
+      const hook = path.join(repo, ".git", "hooks", "pre-commit");
+      for (const mode of askingModes) {
+        for (const decision of ["approved", "denied"] as const) {
+          const { asked, input } = makeRun(provider, mode, repo, {}, decision);
+          assert.strictEqual(await edit(input, [hook]), decision === "approved", mode);
+          expect(asked).toHaveLength(1);
+          expect(asked[0]).toMatchObject({
+            kind: "file_write",
+            title: "Change Git's own files",
+            targetPath: hook,
+          });
+          expect(asked[0]?.plainSummary).toContain(`${name} wants to change files Git keeps`);
+          expect(asked[0]?.plainSummary).toContain("for example when you commit");
+        }
       }
-    }
-  });
+    });
 
-  it("lets ordinary edits through unasked, and everything in Full access", async () => {
-    const repo = makeGitRepo();
-    for (const [mode, file] of [
-      ["allow_edits", "README.md"],
-      ["allow_edits", ".gitignore"],
-      ["auto", ".github/workflows/ci.yml"],
-      ["full_access", "README.md"],
-      ["full_access", ".git/config"],
-      ["full_access", ".git/hooks/pre-commit"],
-    ] as const) {
-      const { asked, input } = makeRun(provider, mode, repo);
-      expect(await edit(input, [path.join(repo, file)]), `${mode} ${file}`).toBe(true);
-      expect(asked).toHaveLength(0);
-    }
-  });
+    it("lets ordinary edits through unasked, and everything in Full access", async () => {
+      const repo = makeGitRepo();
+      for (const [mode, file] of [
+        ["allow_edits", "README.md"],
+        ["allow_edits", ".gitignore"],
+        ["auto", ".github/workflows/ci.yml"],
+        ["full_access", "README.md"],
+        ["full_access", ".git/config"],
+        ["full_access", ".git/hooks/pre-commit"],
+      ] as const) {
+        const { asked, input } = makeRun(provider, mode, repo);
+        assert.strictEqual(await edit(input, [path.join(repo, file)]), true, `${mode} ${file}`);
+        expect(asked).toHaveLength(0);
+      }
+    });
 
-  it("keeps Full access in a worktree as it was", async () => {
-    const repo = makeGitRepo();
-    const worktree = path.join(realpathSync.native(makeTempDir("zeke-git-write-")), "work");
-    git(repo, "worktree", "add", "--quiet", "-b", "feat/x", worktree);
-    const roots = { extraWritableRoots: [path.join(repo, ".git")], readOnlyRoots: [repo] };
-    const config = path.join(repo, ".git", "config");
+    it("asks for a worktree's shared Git folder, except in Full access", async () => {
+      const repo = makeGitRepo();
+      const worktree = path.join(realpathSync.native(makeTempDir("zeke-git-write-")), "work");
+      git(repo, "worktree", "add", "--quiet", "-b", "feat/x", worktree);
+      const roots = { extraWritableRoots: [path.join(repo, ".git")], readOnlyRoots: [repo] };
+      const config = path.join(repo, ".git", "config");
 
-    const full = makeRun(provider, "full_access", worktree, roots);
-    expect(await edit(full.input, [config])).toBe(true);
-    expect(full.asked).toHaveLength(0);
+      const full = makeRun(provider, "full_access", worktree, roots);
+      expect(await edit(full.input, [config])).toBe(true);
+      expect(full.asked).toHaveLength(0);
 
-    const narrower = makeRun(provider, "allow_edits", worktree, roots);
-    expect(await edit(narrower.input, [config])).toBe(false);
-    expect(narrower.asked.map(({ targetPath }) => targetPath)).toEqual([config]);
-  });
-});
+      const narrower = makeRun(provider, "allow_edits", worktree, roots);
+      expect(await edit(narrower.input, [config])).toBe(false);
+      expect(narrower.asked.map(({ targetPath }) => targetPath)).toEqual([config]);
+    });
+  },
+);
 
 describe.skipIf(gitBinary === null)("An edit that names several files", () => {
   it.each(["codex", "antigravity", "opencode"] as const)(
@@ -432,6 +440,29 @@ describe.skipIf(gitBinary === null)("An edit that names several files", () => {
     expect(await ask(hook, "allow_edits")).toEqual(["reject", 1]);
     expect(await ask(hook, "full_access")).toEqual(["once", 0]);
     expect(await ask(path.join(repo, "docs", "README.md"), "allow_edits")).toEqual(["once", 0]);
+  });
+});
+
+describe.skipIf(gitBinary === null)("What isn't an edit of one named file", () => {
+  it("asks when Codex wants a whole folder of Git's beside an ordinary edit", async () => {
+    const repo = makeGitRepo();
+    const hooks = path.join(repo, ".git", "hooks");
+    const { asked, input } = makeRun("codex", "allow_edits", repo);
+    expect(await askCodex(input, [path.join(repo, "README.md")], { grantRoot: hooks })).toBe(false);
+    expect(asked.map(({ targetPath }) => targetPath)).toEqual([hooks]);
+  });
+
+  it("doesn't call it a change when some other Pi tool names a path in Git's folder", async () => {
+    const repo = makeGitRepo();
+    const { asked, input } = makeRun("pi", "allow_edits", repo);
+    await evaluatePiToolGate({
+      input,
+      signal: new AbortController().signal,
+      gate: { toolName: "inspect", input: { path: ".git/config" }, cwd: repo },
+    });
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ kind: "tool" });
+    expect(asked[0]?.plainSummary).toContain("Pi wants permission to run inspect");
   });
 });
 

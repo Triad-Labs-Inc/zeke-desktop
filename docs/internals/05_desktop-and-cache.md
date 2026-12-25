@@ -336,10 +336,10 @@
   it was bound in (`provider_sessions.work_dir`).
 - **Git's own folder asks below Full access:** Git runs hooks and settings from it by itself, so the
   shared write policy never lets an edit there through unasked, whatever the folder is called
-  ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). Codex decides its own edits and
-  commands in Auto and Zeke never hears of them, so there only the sandbox's writable folders keep
-  them out of a worktree's shared Git folder. They don't cover a nested repository's `.git`, or hooks
-  a repository keeps in ordinary files (`core.hooksPath` such as `.husky`).
+  ([gitFolders.ts](../../apps/desktop/src/studio/gitFolders.ts)). In Auto, Codex
+  asks Zeke only about what its sandbox blocks, so of a worktree's shared Git folder just the commits
+  and branches are writable there; a nested repository's `.git` still is. Hooks kept in ordinary
+  files (`core.hooksPath`) count as ordinary files everywhere.
 
 ## Studio runner, harnesses, and local Git/PR loop
 

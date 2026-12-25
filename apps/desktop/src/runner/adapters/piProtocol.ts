@@ -1070,7 +1070,7 @@ export const evaluatePiToolGate = async (options: {
         }
         if (policy.decision !== "allow") {
           allAllowed = false;
-          if (policy.reason === "git_folder_requires_approval") {
+          if (isFileChange && policy.reason === "git_folder_requires_approval") {
             gitPath ??= policy.canonicalTarget;
           }
         }
@@ -1141,7 +1141,7 @@ export const evaluatePiToolGate = async (options: {
     title,
     plainSummary,
     technicalDetails: isRecord(gate.input) ? gate.input : { input: gate.input },
-    targetPath: gitPath ?? primaryPath,
+    targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("Pi", gitPath) : {}),
   });
   return mediated.outcome === "approved";

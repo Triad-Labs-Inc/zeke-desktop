@@ -1232,7 +1232,7 @@ export const evaluateOpenCodePermissionRequest = async (options: {
       patterns: request.patterns,
       metadata: request.metadata,
     },
-    targetPath: gitPath ?? primaryPath,
+    targetPath: primaryPath,
     ...(gitPath !== null ? gitFolderQuestion("OpenCode", gitPath) : {}),
   });
   return mediated.outcome === "approved" ? "once" : "reject";
