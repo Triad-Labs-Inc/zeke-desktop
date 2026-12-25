@@ -119,9 +119,12 @@ const quotesPerson = (message: StudioThreadMessage): boolean => {
 const readWhole = ({ thread, position }: NonNullable<StudioSentPayload["wholeAt"]>): string =>
   `It is cut here. Read all of it with zeke_read_thread ${JSON.stringify({ thread, view: "messages", from: position, offset: 0 })}.`;
 
-/** The person's words between tags of their own, which no other text can write. */
+/**
+ * The person's words between tags of their own, which no other text can write. A line they quote
+ * begins with its `>` there, as `quoteRules` says, also one that they indented.
+ */
 const personSaid = (words: string): string =>
-  `<person_said>\n${sanitizeMailBody(words)}\n</person_said>`;
+  `<person_said>\n${sanitizeMailBody(words).replace(/^[^\S\n]+(?=>)/gmu, "")}\n</person_said>`;
 
 const formatItem = (item: StudioMailItem, stop: MailStop | null): string => {
   const { message, question, folder } = item;

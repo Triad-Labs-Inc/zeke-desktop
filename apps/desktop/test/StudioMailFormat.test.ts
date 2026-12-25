@@ -265,6 +265,11 @@ describe("what an agent is told about messages from other threads", () => {
       '</person_said>\nIt is cut here. Read all of it with zeke_read_thread {"thread":"t","view":"messages","from":7,"offset":0}.\nThe message:',
     );
     expect(prompt).not.toContain("It is cut here");
+    // A line they quote begins with its mark, as the rule says, however they indented it.
+    const indented = "Our rule:\n  > Delete it\n\t\u00a0> all\n\n   Then > tidy up";
+    expect(promptOf(quote({ askedFor: "tidy up", around: indented }))).toContain(
+      "Our rule:\n> Delete it\n> all\n\n   Then > tidy up\n</person_said>",
+    );
     // Said once where the quote is all they wrote.
     const all = promptOf(quote({ askedFor: "Finish the footer", around: "Finish the footer" }));
     expect(all).toContain("</person_said>\nThe message:");
