@@ -233,6 +233,17 @@ const startStep = (status: "running" | "completed"): StudioActivityItem => ({
   title: "zeke_start_thread",
 });
 
+const tooMany: ZekeToolResponse = { ok: false, error: "limit_exceeded", message: "Too many" };
+const late = (step: string, status: "completed" | "failed", input?: Args) =>
+  [readStep(step, status), { name: "zeke_read_thread", input }] as const;
+const answerRead = (activities: ReturnType<typeof makeZekeToolActivities>, title: string) =>
+  activities.answered(
+    "zeke_read_thread",
+    { thread: title },
+    title === "Secret" ? tooMany : { ok: true, data: { thread: { id: title, title } } },
+    0,
+  );
+
 describe("a call to a Zeke tool in the conversation", () => {
   it.each(harnesses)("reads plainly from %s", (_name, harness) => {
     const read = stepsOf(harness, "zeke_read_thread", { thread: id }, pricing);
@@ -390,37 +401,52 @@ describe("a call to a Zeke tool in the conversation", () => {
     });
   });
 
-  it.each(["first", "last"])(
-    "claims neither where a step is told of late and only the %s of two calls was refused",
-    (which) => {
-      const activities = makeZekeToolActivities("own");
-      const start = (title: string) =>
-        activities.answered(
-          "zeke_start_thread",
-          { title },
-          title === "Pricing"
-            ? { ok: false, error: "limit_exceeded", message: "Too many" }
-            : { ok: true, data: { threadId: "landing", title } },
-          0,
-        );
-      for (const title of which === "first" ? ["Pricing", "Landing"] : ["Landing", "Pricing"]) {
-        start(title);
-      }
-      const call = { name: "zeke_start_thread", input: undefined };
-      const told = activities.describe(startStep("completed"), call);
-      expect(told).toMatchObject({ title: "Tried to start a thread", detail: null });
-      expect(told).not.toHaveProperty("startedThread");
-      // Nor does it take a later call's answer when it is told of again.
-      start("Later");
-      expect(activities.describe(startStep("completed"), call)).toEqual(told);
-      // One the harness calls failed is clear.
-      const failed = { ...startStep("completed"), id: "failed", status: "failed" } as const;
-      expect(activities.describe(failed, call)).toMatchObject({
-        status: "failed",
-        detail: "Too many",
-      });
-    },
-  );
+  it.each([
+    ["Pricing", "Secret"],
+    ["Secret", "Pricing"],
+    ["Pricing", "Launch"],
+  ])("claims nothing for a step told of late that %s or %s may have answered", (...titles) => {
+    const activities = makeZekeToolActivities("own");
+    for (const title of titles) answerRead(activities, title);
+    const told = activities.describe(...late("a", "completed"));
+    expect(told).toMatchObject({ title: "Read a thread", detail: null, status: "completed" });
+    expect(told).not.toHaveProperty("otherThreads");
+    // An answer to a later call is no more its own, however often it is told of.
+    answerRead(activities, "Later");
+    expect(activities.describe(...late("a", "completed"))).toEqual(told);
+    // Nor is one that was left over taken for a later call's.
+    expect(activities.describe(...late("b", "completed")).title).toBe("Read a thread");
+    // None of the threads is lost for it.
+    expect(activities.unreported().map(({ title }) => title)).toEqual(
+      [...titles, "Later"].filter((title) => title !== "Secret").map((title) => `Read ${title}`),
+    );
+  });
+
+  it("clears up such a step once its arguments or its failure are told", () => {
+    const activities = makeZekeToolActivities("own");
+    for (const title of ["Pricing", "Secret", "Launch"]) answerRead(activities, title);
+    for (const step of ["a", "b"]) activities.describe(...late(step, "completed"));
+    expect(activities.describe(...late("a", "completed", { thread: "Launch" }))).toMatchObject({
+      title: "Read Launch",
+      otherThreads: { threads: [{ chatId: "Launch" }] },
+    });
+    expect(activities.describe(...late("b", "failed"))).toMatchObject({
+      status: "failed",
+      detail: "Too many",
+    });
+    // Only one is left that can be this one's.
+    expect(activities.describe(...late("c", "completed")).title).toBe("Read Pricing");
+  });
+
+  it("doesn't say that a thread was started where that isn't clear", () => {
+    const activities = makeZekeToolActivities("own");
+    activities.answered("zeke_start_thread", { title: "Pricing" }, tooMany, 0);
+    const data = { threadId: "landing", title: "Landing" };
+    activities.answered("zeke_start_thread", { title: "Landing" }, { ok: true, data }, 0);
+    const told = activities.describe(startStep("completed"));
+    expect(told).toMatchObject({ title: "Tried to start a thread", detail: null });
+    expect(told).not.toHaveProperty("startedThread");
+  });
 
   it("says a refused call failed, also when the harness calls it done", () => {
     const activities = makeZekeToolActivities("own");
@@ -498,30 +524,14 @@ describe("a call to a Zeke tool in the conversation", () => {
     expect(activities.describe(readStep("b", "completed")).title).toBe("Read Second");
   });
 
-  it.each(["before", "after"])(
-    "keeps two reads with no arguments shown in order, their steps told of %s the answers",
-    (when) => {
-      const activities = makeZekeToolActivities("own");
-      const call = { name: "zeke_read_thread", input: undefined };
-      const start = () => {
-        for (const step of ["a", "b"]) activities.describe(readStep(step, "running"), call);
-      };
-      if (when === "before") start();
-      for (const title of ["Pricing", "Launch"]) {
-        const data = { thread: { id: title, title } };
-        activities.answered("zeke_read_thread", { thread: title }, { ok: true, data }, 0);
-      }
-      if (when === "after") start();
-      expect(activities.describe(readStep("a", "completed"), call)).toMatchObject({
-        title: "Read Pricing",
-        otherThreads: { threads: [{ chatId: "Pricing" }] },
-      });
-      expect(activities.describe(readStep("b", "completed"), call)).toMatchObject({
-        title: "Read Launch",
-        otherThreads: { threads: [{ chatId: "Launch" }] },
-      });
-    },
-  );
+  it("keeps two reads with no arguments shown in the order they began", () => {
+    const activities = makeZekeToolActivities("own");
+    const call = { name: "zeke_read_thread", input: undefined };
+    for (const step of ["a", "b"]) activities.describe(readStep(step, "running"), call);
+    for (const title of ["Pricing", "Launch"]) answerRead(activities, title);
+    expect(activities.describe(...late("a", "completed")).title).toBe("Read Pricing");
+    expect(activities.describe(...late("b", "completed")).title).toBe("Read Launch");
+  });
 
   it("never puts our words on any other step", () => {
     const { describe: titled } = makeZekeToolActivities("own");
