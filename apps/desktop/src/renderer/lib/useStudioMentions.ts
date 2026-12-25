@@ -223,6 +223,7 @@ export function useStudioMentions({
     },
     pickedOf: () => boxNow.current.picked,
     setPicked: (picks) => save(boxNow.current.text, picks),
+    pickAt: withStudioPickAt,
     isComposing,
     isPickerOpen: () => menu.isOpen(),
   });

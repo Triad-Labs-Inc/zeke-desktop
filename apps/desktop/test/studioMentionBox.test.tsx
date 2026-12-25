@@ -118,6 +118,10 @@ describe("a pick beside the same name", () => {
     const now = `\`@Plan\` and @Plan, see ${mention(1, "Plan")} or @Plan or ${mention(2, "Plan")} `;
     expect(savedOf(box)).toBe(now);
     expect(savedOf(reopened(now))).toBe(now);
+    // One more by hand beside links alone is a word too, and takes none of theirs.
+    const links = `${mention(1, "Plan")} ${mention(2, "Plan")}`;
+    const { text, picked } = reopened(links);
+    expect(savedOf(typed({ text: `${text} `, picked }, "@Plan, "))).toBe(`${links} @Plan, `);
     // Taking the first word away moves no link to another.
     const next = box.text.replace(" and @Plan,", " and");
     const after = {

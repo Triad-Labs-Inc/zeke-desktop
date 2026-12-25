@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { button as buttonPrimitive } from "@ui-sdk/core/button";
 import { mount } from "@ui-sdk/core/testing";
@@ -291,6 +291,36 @@ describe("@ in Studio's message box", () => {
     // Nor of one more, typed after them.
     await type("not @Pricing ideas, ok");
     expect(draft()).toBe(`${saved}not @Pricing ideas, ok`);
+    expect(chips()).toHaveLength(2);
+  });
+
+  it("pastes a chip with its thread beside the same words and another thread's", async () => {
+    await open();
+    await type("@pricing");
+    await waitFor(async () => expect(await options()).toHaveLength(3));
+    await press("Enter");
+    // Copied while it is there alone, and taken away again.
+    const copied = new Map<string, string>();
+    const clipboardData = {
+      get types() {
+        return [...copied.keys()];
+      },
+      getData: (kind: string) => copied.get(kind) ?? "",
+      setData: (kind: string, data: string) => void copied.set(kind, data),
+    };
+    box().setSelectionRange(0, "@Pricing ideas".length);
+    fireEvent.copy(box(), { clipboardData });
+    await userEvent.setup().clear(box());
+    expect(draft()).toBe("");
+
+    await type(" and @Pricing ideas is a name. See @pricing");
+    await waitFor(async () => expect(await options()).toHaveLength(3));
+    await userEvent.setup().click(screen.getAllByRole("option")[1]!);
+    const saved = ` and @Pricing ideas is a name. See ${mention(pricing)} `;
+    expect(draft()).toBe(saved);
+    box().setSelectionRange(0, 0);
+    fireEvent.paste(box(), { clipboardData });
+    expect(draft()).toBe(`${mention(otherPricing)}${saved}`);
     expect(chips()).toHaveLength(2);
   });
 

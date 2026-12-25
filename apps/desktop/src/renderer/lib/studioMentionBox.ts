@@ -75,7 +75,7 @@ const keysOfPlaces = (
   }));
 };
 
-/** The picks once `pick` is written at `at`, with every other place of its name as it is now. */
+/** The picks with `pick` at `at`, where it is or is about to be, and every other place as it is now. */
 export const withStudioPickAt = (
   text: string,
   at: number,
@@ -91,8 +91,8 @@ export const withStudioPickAt = (
 };
 
 /**
- * The picks after the text changed (`picksAfterChange`). Beside a name that has a typed one, one
- * more that is typed is no link either, and leaves the others their own.
+ * The picks after the text changed (`picksAfterChange`). One more of a name that has picks is typed
+ * until it is picked or pasted as one: it is no link, and leaves the others their own.
  */
 export const studioPicksAfterChange = (
   before: string,
@@ -104,9 +104,11 @@ export const studioPicksAfterChange = (
     after,
     picksAfterChange(before, after, picked, caret),
   );
-  for (const name of new Set(picks.filter(isTyped).map((pick) => pick.name))) {
+  if (picks.length === 0) return picks;
+  const written = placesOf(after, picks);
+  for (const name of new Set(picks.map((pick) => pick.name))) {
     const keys = picks.filter((pick) => pick.name === name).map(({ userId }) => userId);
-    const places = placesOf(after, picks).get(`@${name}`) ?? [];
+    const places = written.get(`@${name}`) ?? [];
     if (places.length <= keys.length) continue;
     const { start, grown } = changedStretch(before, after, caret);
     const wasAt = new Set((placesOf(before, picked).get(`@${name}`) ?? []).map(({ at }) => at));
