@@ -111,6 +111,11 @@ json-render and our own components. What is easy to undo by accident:
   extra read; `StudioThreadSignals.test.ts` fails when only one of the two changes. An unchanged
   thread keeps its node and rows are memoized on it, so what a row is given must stay the same
   object (`StudioThreadRowContext`), or every row redraws with each change.
+- **Studio's Changes and Threads share one frame** (`StudioWorkPane`): the Threads pane belongs to a
+  tree, so going to another of its threads must not remount it, or the keyboard's place and the scroll
+  are lost.
+- **What a Threads pane row draws from its node must also be in `looksTheSame`**, or it goes stale: a
+  change deep inside a thread remakes the node of every thread above it.
 
 - **A box the person decides something in goes away, and the next one slides under the pointer:**
   give each `usePressInPlace` (`lib/pressInPlace.ts`), or a double-click decides for two.

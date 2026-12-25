@@ -16,6 +16,10 @@ const minAdjacentWidthPx = 320;
 const clampWidth = (px: number, minWidth: number, maxWidth: number): number =>
   Math.max(minWidth, Math.min(maxWidth, px));
 
+/** Whether a page of this width has no room for a pane beside the chat, so it covers it. */
+export const isStudioPageCompact = (width: number): boolean =>
+  width > 0 && width < minAdjacentWidthPx + minPaneWidthPx;
+
 /**
  * A Studio pane beside the chat that is not a file, such as the diff viewer
  * or the Commit & PR panel. It behaves as the file preview does: a divider
@@ -70,7 +74,7 @@ export function StudioSidePane({
 
   // A hidden column (Settings over the workspace) measures 0: keep the last real width.
   const hasMeasurement = containerWidth !== null && containerWidth > 0;
-  const isCompact = hasMeasurement && containerWidth < minAdjacentWidthPx + minPaneWidthPx;
+  const isCompact = hasMeasurement && isStudioPageCompact(containerWidth);
   const maxSplitWidth = hasMeasurement
     ? Math.max(minPaneWidthPx, containerWidth - minAdjacentWidthPx)
     : maxPaneWidthPx;

@@ -32,6 +32,16 @@ export const formatProviderModelLabel = (
 const formatEffortLabel = (effort: StudioReasoningEffort | undefined): string | null =>
   effort !== undefined ? (effortLabels.get(effort) ?? effort) : null;
 
+/** "GPT-6.3 Astra High": a target's model, with its effort when one was chosen. */
+export const studioTargetLabel = (
+  target: RunTarget,
+  capabilities: ReadonlyArray<RunnerProviderCapability>,
+): string => {
+  const model = modelLabelFor(target.provider, target.model, capabilities);
+  const effort = formatEffortLabel(target.options.reasoningEffort);
+  return effort === null ? model : `${model} ${effort}`;
+};
+
 export const formatSameProviderSwitchLabel = (
   previous: RunTarget,
   next: RunTarget,
@@ -54,11 +64,7 @@ export const formatSameProviderSwitchLabel = (
   const nextEffortLabel = formatEffortLabel(nextEffort);
 
   if (modelChanged && effortChanged) {
-    const fromPart =
-      prevEffortLabel !== null ? `${prevModelLabel} ${prevEffortLabel}` : prevModelLabel;
-    const toPart =
-      nextEffortLabel !== null ? `${nextModelLabel} ${nextEffortLabel}` : nextModelLabel;
-    return `${fromPart} → ${toPart}`;
+    return `${studioTargetLabel(previous, capabilities)} → ${studioTargetLabel(next, capabilities)}`;
   }
   if (modelChanged) {
     return `${prevModelLabel} → ${nextModelLabel}`;

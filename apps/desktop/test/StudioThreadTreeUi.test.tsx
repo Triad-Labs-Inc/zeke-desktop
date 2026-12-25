@@ -653,7 +653,21 @@ describe("damaged data", () => {
 
 describe("timers", () => {
   it("tick only on the rows of threads at work themselves", async () => {
-    await mount(launchPlan, { activeRuns: [fakeRun("Audience"), fakeRun("Code review")] });
+    await mount(
+      [
+        ...launchPlan,
+        { id: "Next", activeRunStatus: "queued" },
+        { id: "Asks", activeRunStatus: "waiting_approval", pendingApprovalCount: 1 },
+      ],
+      {
+        activeRuns: [
+          fakeRun("Audience"),
+          fakeRun("Code review"),
+          fakeRun("Next", "queued"),
+          fakeRun("Asks", "waiting_approval"),
+        ],
+      },
+    );
     const ticking = [...document.querySelectorAll("[data-studio-elapsed]")];
     expect(ticking).toHaveLength(1);
     expect(row("Audience").contains(ticking[0] ?? null)).toBe(true);

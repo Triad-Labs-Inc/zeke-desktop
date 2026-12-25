@@ -280,7 +280,7 @@ export const StudioThreadFilesButton = memo(function StudioThreadFilesButton() {
       className={cn(open && "bg-accent")}
     >
       <FilesIcon aria-hidden="true" className="text-muted-foreground" />
-      <span className="@max-sm/page-header:hidden">Files</span>
+      <span className="hidden @[560px]/page-header:inline">Files</span>
       <span className="font-normal text-muted-foreground tabular-nums @max-[9rem]/page-header:hidden">
         {fileCount}
       </span>

@@ -18,6 +18,7 @@ import {
   type FakeThread,
   fakeThread,
   minuteOf,
+  pausedBetween,
   running,
 } from "./studioThreadFixtures.ts";
 
@@ -363,6 +364,16 @@ describe("what a row says", () => {
       "2 messages waiting for you inside",
     ]);
     expect(isStudioTreeAtWork(nodeOf(forest, "main"))).toBe(true);
+  });
+
+  it("knows a thread with a paused message is not done, before it hears between which two", () => {
+    const forest = grow(
+      { id: "main", ...completed },
+      { id: "sub", parent: "main", ...pausedBetween },
+    );
+    expect(wordsOf(forest, "sub")).toBe("Paused");
+    expect(isStudioThreadDone(nodeOf(forest, "sub"))).toBe(false);
+    expect(wordsOf(forest, "main", "main")).toBe("1 paused");
   });
 
   it("brings threads that wait to hear whether to keep going up from any depth", () => {

@@ -14,15 +14,12 @@ import {
 } from "lucide-react";
 import { memo, type ReactNode, useCallback, useEffect, useState } from "react";
 import { copyToClipboard } from "../../lib/clipboard.ts";
-import { changedFilesLabel, selectGitBackedChatId } from "../../lib/studioGitReview.ts";
+import { changedFilesLabel } from "../../lib/studioGitReview.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { SegmentedControl, SegmentedControlItem } from "../ui/segmented-control.tsx";
 import { StudioDiffTable, type StudioDiffViewMode } from "./studio-diff-view.tsx";
-import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
-import type { StudioPreviewFocus } from "./studio-preview-pane.tsx";
-import { StudioSidePane } from "./studio-side-pane.tsx";
 
 const copiedResetMillis = 1_500;
 
@@ -247,65 +244,66 @@ function CopyBranchButton({ branch }: { readonly branch: string }) {
   );
 }
 
+/** Where the person was in a thread's changes. */
+export interface StudioChangesPlace {
+  readonly chatId: string;
+  readonly filePath: string | null;
+  readonly mode: StudioDiffViewMode;
+}
+
 /**
  * The diff viewer beside a coding thread (board 03): every uncommitted change
- * in the thread's checkout, one file at a time, Unified or Split, with the
- * same divider and Expand ⌘\ as a file preview. Self-subscribed, so
- * streaming text in the chat never re-renders it.
+ * in the thread's checkout, one file at a time, Unified or Split, in the
+ * frame `StudioWorkPane` gives it. Self-subscribed, so streaming text in the
+ * chat never re-renders it.
  */
-export const StudioDiffPane = memo(function StudioDiffPane({
-  focus,
+export const StudioChangesView = memo(function StudioChangesView({
+  chatId,
+  place,
+  onPlace,
+  hasOwnBar,
+  expandToggle,
+  onClose,
 }: {
-  readonly focus?: StudioPreviewFocus | undefined;
+  readonly chatId: string;
+  /** Kept outside, so that the person comes back from the Threads tab to where they were. */
+  readonly place: StudioChangesPlace | null;
+  readonly onPlace: (place: StudioChangesPlace) => void;
+  /** Whether it is on its own, and names and closes itself. */
+  readonly hasOwnBar: boolean;
+  readonly expandToggle: ReactNode;
+  readonly onClose: () => void;
 }) {
-  const pane = useStudioStore((s) => {
-    const gitChatId = selectGitBackedChatId(s);
-    return gitChatId !== null && s.diffPane !== null && s.diffPane.chatId === gitChatId
-      ? s.diffPane
-      : null;
-  });
-  const chatId = pane?.chatId ?? null;
-  const summary = useStudioStore((s) => (chatId !== null ? s.diffSummaries[chatId] : undefined));
-  const summaryError = useStudioStore((s) =>
-    chatId !== null ? s.diffSummaryErrors[chatId] : undefined,
-  );
+  const kept = place?.chatId === chatId ? place : null;
+  const keptPath = kept?.filePath ?? null;
+  const filePath = useStudioStore((s) => s.diffPane?.filePath ?? null) ?? keptPath;
+  const mode = kept?.mode ?? "unified";
+  const summary = useStudioStore((s) => s.diffSummaries[chatId]);
+  const summaryError = useStudioStore((s) => s.diffSummaryErrors[chatId]);
   const executionMode = useStudioStore((s) => {
-    if (chatId === null) {
-      return null;
-    }
     const chat =
       s.chatPages[chatId]?.chat ?? s.chats.find((entry) => entry.chat.chatId === chatId)?.chat;
     return chat?.executionMode ?? null;
   });
   const actions = useStudioStore((s) => s.actions);
-  const [mode, setMode] = useState<StudioDiffViewMode>("unified");
   const [refreshing, setRefreshing] = useState(false);
 
   const refresh = useCallback(() => {
-    if (chatId === null) {
-      return;
-    }
     setRefreshing(true);
     void actions.refreshDiffSummary(chatId).finally(() => setRefreshing(false));
   }, [actions, chatId]);
 
   // A fresh read each time the viewer opens on a thread.
   useEffect(() => {
-    if (chatId !== null) {
-      void actions.refreshDiffSummary(chatId);
-    }
+    void actions.refreshDiffSummary(chatId);
   }, [actions, chatId]);
 
-  if (pane === null || chatId === null) {
-    return null;
-  }
+  useEffect(() => {
+    if (filePath !== keptPath) onPlace({ chatId, filePath, mode });
+  }, [onPlace, chatId, filePath, keptPath, mode]);
 
   const files = summary?.hasGitRepo === true ? summary.files : [];
-  const selected = files.find((file) => file.path === pane.filePath) ?? files[0] ?? null;
-  const expandToggle =
-    focus !== undefined ? (
-      <StudioExpandToggle expanded={focus.expanded} onToggle={focus.onToggleExpand} />
-    ) : null;
+  const selected = files.find((file) => file.path === filePath) ?? files[0] ?? null;
   const isolation =
     summary === undefined || !summary.hasGitRepo
       ? null
@@ -314,32 +312,21 @@ export const StudioDiffPane = memo(function StudioDiffPane({
         : `Main folder · ${summary.branch ?? "no branch"}`;
 
   return (
-    <StudioSidePane
-      label="Changed files"
-      defaultWidthRatio={0.55}
-      expanded={focus?.expanded === true}
-      onToggleExpand={focus?.onToggleExpand}
-      onClose={actions.closeDiffPane}
-      focusBanner={
-        focus !== undefined ? (
-          <StudioFocusBanner
-            backLabel={focus.backLabel}
-            onBack={focus.onToggleExpand}
-            onAskStudio={focus.onAskStudio}
-          />
-        ) : undefined
-      }
-    >
+    <>
       <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2">
-        <h2 className="text-sm font-semibold text-foreground">Changed files</h2>
+        {hasOwnBar ? (
+          <h2 className="text-sm font-semibold text-foreground">Changed files</h2>
+        ) : null}
         {summary !== undefined && summary.hasGitRepo && files.length > 0 ? (
           <>
             <span className="text-xs text-muted-foreground">{changedFilesLabel(summary)}</span>
-            <StudioDiffCounts
-              additions={summary.totalAdditions}
-              deletions={summary.totalDeletions}
-              className="text-xs"
-            />
+            {hasOwnBar ? (
+              <StudioDiffCounts
+                additions={summary.totalAdditions}
+                deletions={summary.totalDeletions}
+                className="text-xs"
+              />
+            ) : null}
           </>
         ) : null}
         <div className="ml-auto flex items-center gap-1">
@@ -349,7 +336,7 @@ export const StudioDiffPane = memo(function StudioDiffPane({
             value={mode}
             onValueChange={(next) => {
               if (next === "unified" || next === "split") {
-                setMode(next);
+                onPlace({ chatId, filePath, mode: next });
               }
             }}
           >
@@ -360,17 +347,21 @@ export const StudioDiffPane = memo(function StudioDiffPane({
               Split
             </SegmentedControlItem>
           </SegmentedControl>
-          {expandToggle}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Close changed files"
-            onClick={actions.closeDiffPane}
-            className="text-muted-foreground"
-          >
-            <XIcon aria-hidden="true" />
-          </Button>
+          {hasOwnBar ? (
+            <>
+              {expandToggle}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Close changed files"
+                onClick={onClose}
+                className="text-muted-foreground"
+              >
+                <XIcon aria-hidden="true" />
+              </Button>
+            </>
+          ) : null}
         </div>
       </div>
 
@@ -478,6 +469,6 @@ export const StudioDiffPane = memo(function StudioDiffPane({
           Refresh
         </Button>
       </div>
-    </StudioSidePane>
+    </>
   );
 });
