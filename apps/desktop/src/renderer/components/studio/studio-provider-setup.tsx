@@ -21,6 +21,8 @@ import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible.tsx";
+import { studioCardClass } from "./studio-card.tsx";
+import { studioColumnClass } from "./studio-chat-layout.ts";
 import { StudioProviderIcon } from "./studio-provider-icons.tsx";
 
 export type StudioProviderActionHandler = (
@@ -305,8 +307,9 @@ export function StudioProviderSetupCard({
       aria-busy={kind === "probing" || busy || undefined}
       data-recovery-kind={kind}
       className={cn(
-        "mx-auto flex w-full flex-col gap-3 rounded-xl border border-border bg-card text-detail",
-        compact ? "p-3" : "max-w-3xl p-4",
+        studioCardClass,
+        "flex w-full flex-col gap-3 text-detail",
+        compact ? "p-3" : cn(studioColumnClass, "p-4"),
       )}
     >
       <div className="flex items-start gap-2.5">
@@ -428,7 +431,7 @@ export function StudioProviderSetupCard({
             Prefer Terminal?
           </CollapsibleTrigger>
           <CollapsiblePanel>
-            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground">
+            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-card-fill px-3 py-2 font-mono text-xs text-foreground">
               <span className="min-w-0 flex-1 truncate">{terminalCommand}</span>
               <Button
                 type="button"

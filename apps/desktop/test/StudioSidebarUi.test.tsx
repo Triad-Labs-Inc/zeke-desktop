@@ -329,11 +329,11 @@ describe("Show N more", () => {
 });
 
 describe("studioThreadDetail", () => {
-  it("picks the branch, then the place, then the model, then Project only", () => {
+  it("picks the branch, then the place, then the model, then No repo", () => {
     expect(detailOf(worktree("feat/x"))).toBe("feat/x");
     expect(detailOf(worktree(null))).toBe("marketing-site · worktree");
     expect(detailOf({})).toBe("Sonnet");
-    expect(detailOf({}, null)).toBe("Project only");
+    expect(detailOf({}, null)).toBe("No repo");
     expect(detailOf({ projectId: null }, null)).toBeNull();
   });
 });
@@ -549,8 +549,8 @@ describe("An unsent new thread", () => {
 });
 
 describe("Studio's header", () => {
-  it("reads as Project, then Thread, and names every action it folds to an icon", async () => {
-    const { user } = await mount({
+  it("reads as Project, then Thread, and names every action it folds", async () => {
+    const { user, zeke } = await mount({
       chats: [summaryOf(makeChat("c-fix", "Fix redirect", worktree("fix/redirect")))],
     });
     await user.click(screen.getByRole("button", { name: "Fix redirect" }));
@@ -565,6 +565,18 @@ describe("Studio's header", () => {
     for (const name of ["Copy branch name fix/redirect", "Open in Terminal", "Open in editor"]) {
       expect(inHeader.getByRole("button", { name })).toBeTruthy();
     }
+    // A very narrow one keeps them in a menu instead.
+    await user.click(inHeader.getByRole("button", { name: "More thread actions" }));
+    const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    expect(items).toEqual([
+      "Commit & PR",
+      "Copy branch name",
+      "Open in Terminal",
+      "Open in editor",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: "Open in Terminal" }));
+    expect(zeke.studioCalls.map((call) => call.name)).toContain("openStudioChatInTerminal");
+
     await user.click(inHeader.getByRole("button", { name: "Spring launch" }));
     expect(studioStore.getState().activeView).toBe("project");
   });

@@ -97,14 +97,17 @@ export const studioPersonalCodebases = (
 export const studioRepoCountLabel = (count: number): string =>
   count === 1 ? "1 repo" : `${count} repos`;
 
+/** A thread that works in no codebase. Main's messages name this choice too. */
+export const studioNoCodebaseLabel = "No repo";
+
 const executionModeLabels: Readonly<Record<StudioExecutionMode, string>> = {
-  worktree: "Worktree",
+  worktree: "Own copy",
   main: "Main folder",
   folder: "Folder",
-  project_only: "Project only",
+  project_only: studioNoCodebaseLabel,
 };
 
-/** The composer's words for where a thread works. */
+/** The words under the message box for where in a codebase a thread works. */
 export const studioExecutionModeLabel = (mode: StudioExecutionMode): string =>
   executionModeLabels[mode];
 
@@ -118,8 +121,8 @@ export interface StudioThreadDetail {
 
 /**
  * The most telling thing known about a thread: the branch it works on, else
- * where it works ("zeke-desktop · worktree"), else its model, else "Project
- * only" in a project with folders. `null` when none is known. `codebases` are
+ * where it works ("zeke-desktop · worktree"), else its model, else "No
+ * repo" in a project with folders. `null` when none is known. `codebases` are
  * the folders it could work in.
  */
 export const studioThreadDetail = (
@@ -144,7 +147,7 @@ export const studioThreadDetail = (
     return { kind: "model", text: modelLabel, short: modelLabel };
   }
   return chat.projectId !== null && codebases.length > 0
-    ? { kind: "place", text: "Project only", short: "Project only" }
+    ? { kind: "place", text: studioNoCodebaseLabel, short: studioNoCodebaseLabel }
     : null;
 };
 

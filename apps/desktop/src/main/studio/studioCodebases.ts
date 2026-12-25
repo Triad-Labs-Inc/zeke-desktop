@@ -507,7 +507,7 @@ export const resolveExecutionDirectory = (args: {
       return yield* new StudioCodebaseError({
         code: "changed",
         message:
-          "This thread's folder is no longer attached to its project. Choose another folder or Project only.",
+          "This thread's folder is no longer attached to its project. Choose another folder or No repo.",
       });
     }
     if (chat.executionMode === "worktree") {
@@ -544,7 +544,7 @@ export const codebaseRunNote = (managedWorkDir: string): string =>
 const codebaseRefusalMessages: Readonly<Record<string, string>> = {
   already_attached: "That folder is already attached to this project.",
   codebase_not_in_chat_project: "That folder belongs to another project.",
-  codebase_required: "Choose a folder for this thread, or Project only.",
+  codebase_required: "Choose a folder for this thread, or No repo.",
   mode_not_allowed_for_codebase: "That folder can't be used that way.",
   worktree_required: "Threads in a Git repository always work in their own copy.",
 };

@@ -4,7 +4,9 @@ import { CheckIcon, FolderIcon, GitBranchIcon } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 import { activeProjectIdOf } from "../../lib/studioProjects.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { cn } from "../../lib/utils.ts";
 import { RowMenu } from "../docs-sidebar-rows.tsx";
+import { buttonVariants } from "../ui/button.tsx";
 import {
   DropdownMenuItem,
   DropdownMenuSeparator,
@@ -12,6 +14,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "../ui/dropdown-menu.tsx";
+import { StudioCardIcon, StudioCardRow, studioCardClass } from "./studio-card.tsx";
 import { StudioProjectBadge } from "./studio-project-badge.tsx";
 import { StudioRemoveCodebaseDialog } from "./studio-remove-codebase-dialog.tsx";
 
@@ -83,7 +86,7 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
 
   return (
     <div className="flex flex-col gap-1.5">
-      <ul aria-label="Codebases from this turn" className="flex flex-col gap-1.5">
+      <ul aria-label="Codebases from this turn" className="flex flex-col gap-2">
         {matching.map((codebase) => {
           const Icon = codebase.isGitRepo ? GitBranchIcon : FolderIcon;
           const managed = isManagedStudioCodebaseOrigin(codebase.origin);
@@ -92,28 +95,36 @@ export const StudioRunCodebaseReceipts = memo(function StudioRunCodebaseReceipts
             <li
               key={codebase.codebaseId}
               data-studio-codebase-receipt={codebase.codebaseId}
-              className="group/receipt flex w-full max-w-md items-center gap-2 rounded-xl border border-border bg-card px-3 py-2.5 transition-colors hover:bg-accent/40 dark:hover:bg-accent"
+              className={cn(studioCardClass, "flex w-full items-center gap-2 py-3 pr-3 pl-4")}
             >
               <button
                 type="button"
-                aria-label={`Open ${codebase.name} folder`}
+                aria-label={`Open folder, ${codebase.name}`}
                 onClick={() => {
                   void runAction(() => actions.revealCodebaseFolder(codebase.codebaseId));
                 }}
-                className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-ring"
+                className="group/receipt flex min-w-0 flex-1 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
               >
-                <span
-                  aria-hidden="true"
-                  className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
-                >
-                  <Icon className="size-4" />
-                </span>
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate text-sm font-medium text-foreground">
-                    {codebase.name}
-                  </span>
-                  <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
-                </span>
+                <StudioCardRow
+                  mark={
+                    <StudioCardIcon>
+                      <Icon />
+                    </StudioCardIcon>
+                  }
+                  title={codebase.name}
+                  detail={subtitle}
+                  action={
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        buttonVariants({ variant: "outline" }),
+                        "group-hover/receipt:bg-quiet-button-hover",
+                      )}
+                    >
+                      Open folder
+                    </span>
+                  }
+                />
               </button>
               <RowMenu
                 label={`Actions for ${codebase.name}`}

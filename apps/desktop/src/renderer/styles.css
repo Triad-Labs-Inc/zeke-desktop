@@ -283,6 +283,10 @@
   --onboarding-canvas: #f7f6f3;
   --onboarding-surface: #ffffff;
   --onboarding-border: #e9e9e7;
+  /* A doc's tile on Studio's cards (studio-file-kind.tsx): its fill, edge and icon. */
+  --doc-tile: #e6edf8;
+  --doc-tile-edge: #c9d6ea;
+  --doc-tile-icon: #42618f;
   /*
    * A document's kind tile (doc-kind-mark.tsx), as Studio's file tiles:
    * a Doc grey, Slides clay, a Sheet green, each on its own tint. Dark
@@ -323,6 +327,9 @@
 }
 
 .dark {
+  --doc-tile: #2a3342;
+  --doc-tile-edge: #3a465a;
+  --doc-tile-icon: #9db8e0;
   --kind-doc: #a39f9a;
   --kind-doc-tile: #2a2927;
   --kind-slides: #d9795a;
@@ -450,6 +457,9 @@
 @theme inline {
   --font-display: var(--font-display);
   --color-online: var(--online);
+  --color-doc-tile: var(--doc-tile);
+  --color-doc-tile-edge: var(--doc-tile-edge);
+  --color-doc-tile-icon: var(--doc-tile-icon);
   --color-kind-doc: var(--kind-doc);
   --color-kind-doc-tile: var(--kind-doc-tile);
   --color-kind-slides: var(--kind-slides);
@@ -503,9 +513,9 @@
   /* A message's text, wherever one shows, and a page's line of description. */
   --text-message: 15px;
   --text-message--line-height: 22px;
-  /* Long reading: Studio's answers and its message box, as a doc's body. */
+  /* Longer reading: Studio's conversation and its message box. */
   --text-reading: 15px;
-  --text-reading--line-height: 25px;
+  --text-reading--line-height: 23px;
   /* A doc's title, and a Space's or the Docs home's name. */
   --text-display: 34px;
   --text-display--line-height: 42px;

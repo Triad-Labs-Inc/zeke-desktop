@@ -2,9 +2,13 @@ import type { StudioLibraryFile } from "@zeke/shared";
 import { formatFileSize } from "@zeke/shared/fileSizes";
 import { isNativeStudioDocumentPath, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { ArrowRightIcon, FilesIcon } from "lucide-react";
-import { memo } from "react";
+import { memo, type ReactNode } from "react";
+import { cn } from "../../lib/utils.ts";
+import { buttonVariants } from "../ui/button.tsx";
+import { StudioCardIcon, StudioCardRow, studioCardClass } from "./studio-card.tsx";
 import { studioUpdatedLabel } from "./studio-file-card.tsx";
 import {
+  type StudioFileDisplayKind,
   StudioFileKindTile,
   studioFileDisplayKind,
   studioFileKindLabel,
@@ -12,6 +16,39 @@ import {
 
 /** Up to 3 deliverables show as individual cards; 4+ collapse into one summary card (board 03). */
 export const studioInlineArtifactLimit = 3;
+
+const openWords: Readonly<Record<StudioFileDisplayKind, string>> = {
+  slides: "Open slides",
+  sheets: "Open sheet",
+  doc: "Open doc",
+  whiteboard: "Open board",
+  pdf: "Open PDF",
+  image: "Open image",
+  code: "Open",
+  file: "Open",
+};
+
+// The whole card is the button; the words at its end only look like one.
+const cardButtonClass = cn(
+  studioCardClass,
+  "group/artifact flex w-full px-4 py-3 text-left transition-colors hover:border-border-strong",
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+);
+
+function CardButtonWords({ children }: { readonly children: ReactNode }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        buttonVariants({ variant: "outline" }),
+        "group-hover/artifact:bg-quiet-button-hover",
+      )}
+    >
+      {children}
+      <ArrowRightIcon />
+    </span>
+  );
+}
 
 const summaryPreviewNames = (files: ReadonlyArray<StudioLibraryFile>): string => {
   const firstTwo = files.slice(0, 2).map((file) => studioDisplayTitle(file));
@@ -45,34 +82,23 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
         data-studio-artifact-summary=""
         aria-label={`${live.length} files created — View in panel`}
         onClick={onOpenFilesPanel}
-        className="group/artifact flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/40 dark:hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+        className={cardButtonClass}
       >
-        <span
-          aria-hidden="true"
-          className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
-        >
-          <FilesIcon className="size-4" />
-        </span>
-        <span className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-sm font-medium text-foreground">
-            {live.length} files created
-          </span>
-          <span className="truncate text-xs text-muted-foreground">
-            {summaryPreviewNames(live)}
-          </span>
-        </span>
-        <span
-          aria-hidden="true"
-          className="flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground group-hover/artifact:text-foreground"
-        >
-          View in panel
-          <ArrowRightIcon className="size-3.5" />
-        </span>
+        <StudioCardRow
+          mark={
+            <StudioCardIcon>
+              <FilesIcon />
+            </StudioCardIcon>
+          }
+          title={`${live.length} files created`}
+          detail={summaryPreviewNames(live)}
+          action={<CardButtonWords>View in panel</CardButtonWords>}
+        />
       </button>
     );
   }
   return (
-    <ul aria-label="Files from this turn" className="flex flex-col gap-1.5">
+    <ul aria-label="Files from this turn" className="flex flex-col gap-2">
       {live.map((file) => {
         const kind = studioFileDisplayKind(file);
         const title = studioDisplayTitle(file);
@@ -82,28 +108,24 @@ export const StudioRunArtifacts = memo(function StudioRunArtifacts({
             <button
               type="button"
               data-studio-artifact-card=""
-              aria-label={`Open ${title}`}
+              aria-label={`${openWords[kind]}, ${title}`}
               onClick={() => onOpen(file.fileId)}
-              className="group/artifact flex w-full max-w-md items-center gap-3 rounded-xl border border-border bg-card px-3 py-2.5 text-left transition-colors hover:bg-accent/40 dark:hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              className={cardButtonClass}
             >
-              <StudioFileKindTile kind={kind} />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-sm font-medium text-foreground">{title}</span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {studioFileKindLabel[kind]}
-                  {updated.length > 0 ? ` · ${updated}` : ""}
-                  {isNativeStudioDocumentPath(file.relativePath)
-                    ? ""
-                    : ` · ${formatFileSize(file.sizeBytes)}`}
-                </span>
-              </span>
-              <span
-                aria-hidden="true"
-                className="flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground group-hover/artifact:text-foreground"
-              >
-                Open
-                <ArrowRightIcon className="size-3.5" />
-              </span>
+              <StudioCardRow
+                mark={<StudioFileKindTile kind={kind} size="lg" />}
+                title={title}
+                detail={
+                  <>
+                    {studioFileKindLabel[kind]}
+                    {updated.length > 0 ? ` · ${updated}` : ""}
+                    {isNativeStudioDocumentPath(file.relativePath)
+                      ? ""
+                      : ` · ${formatFileSize(file.sizeBytes)}`}
+                  </>
+                }
+                action={<CardButtonWords>{openWords[kind]}</CardButtonWords>}
+              />
             </button>
           </li>
         );

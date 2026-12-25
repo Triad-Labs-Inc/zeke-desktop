@@ -34,6 +34,8 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "../ui/dropdown-menu.tsx";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip.tsx";
+import { studioQuietTriggerClass } from "./studio-chat-layout.ts";
 
 const permissionIcons: Readonly<Record<StudioPermissionMode, LucideIcon>> = {
   supervised: LockIcon,
@@ -78,6 +80,7 @@ export function StudioPermissionControl({
     !disabled && !fullAccessAcknowledged && supportedModes.includes("full_access");
   const ActiveIcon = permissionIcons[mode];
   const activeLabel = studioPermissionLabel(mode);
+  const triggerLabel = `Permissions: ${activeLabel}`;
 
   if (!canConfirmFullAccess && confirmingFullAccess) {
     setConfirmingFullAccess(false);
@@ -97,42 +100,57 @@ export function StudioPermissionControl({
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              disabled={disabled}
-              aria-label={`Permissions: ${activeLabel}`}
-              data-permission-mode={mode}
-              data-full-access={isFullAccess ? "true" : "false"}
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <DropdownMenuTrigger
+                // Off, it keeps the pointer and the focus, so its tooltip still says which.
+                disabled={disabled}
+                focusableWhenDisabled
+                render={
+                  <button
+                    type="button"
+                    aria-label={triggerLabel}
+                    data-permission-mode={mode}
+                    data-full-access={isFullAccess ? "true" : "false"}
+                    className={cn(
+                      studioQuietTriggerClass,
+                      "h-7 shrink-0 text-detail font-medium text-foreground",
+                      scope === "default" &&
+                        "border border-input bg-quiet-button px-2.5 hover:bg-quiet-button-hover",
+                      isFullAccess && "bg-away/10 hover:bg-away/15",
+                      isFullAccess && scope === "default" && "border-away/50",
+                      disabled && "opacity-50 hover:bg-transparent",
+                      disabled && isFullAccess && "hover:bg-away/10",
+                    )}
+                  />
+                }
+              />
+            }
+          >
+            <ActiveIcon
+              aria-hidden="true"
               className={cn(
-                "inline-flex h-7 max-w-full min-w-0 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-detail font-medium transition-colors",
-                "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                "disabled:pointer-events-none disabled:opacity-50",
-                isFullAccess
-                  ? "border-away/50 bg-away/10 text-foreground hover:bg-away/15"
-                  : "border-input bg-quiet-button text-foreground hover:bg-muted dark:hover:bg-quiet-button-hover",
+                "size-3.5 shrink-0",
+                isFullAccess ? "text-away" : "text-muted-foreground",
+              )}
+              strokeWidth={1.75}
+            />
+            {/* A narrow message box keeps the icon alone; the button's name still says which. */}
+            <span className={cn("truncate", scope === "thread" && "@max-lg:hidden")}>
+              {activeLabel}
+            </span>
+            <ChevronDownIcon
+              aria-hidden="true"
+              className={cn(
+                "size-3.5 shrink-0",
+                isFullAccess ? "text-away" : "text-muted-foreground",
+                scope === "thread" && "@max-md:hidden",
               )}
             />
-          }
-        >
-          <ActiveIcon
-            aria-hidden="true"
-            className={cn(
-              "size-3.5 shrink-0",
-              isFullAccess ? "text-away" : "text-muted-foreground",
-            )}
-            strokeWidth={1.75}
-          />
-          <span className="truncate">{activeLabel}</span>
-          <ChevronDownIcon
-            aria-hidden="true"
-            className={cn(
-              "size-3.5 shrink-0",
-              isFullAccess ? "text-away" : "text-muted-foreground",
-            )}
-          />
-        </DropdownMenuTrigger>
+          </TooltipTrigger>
+          <TooltipContent side="top">{triggerLabel}</TooltipContent>
+        </Tooltip>
 
         <DropdownMenuContent
           aria-label="Permissions"

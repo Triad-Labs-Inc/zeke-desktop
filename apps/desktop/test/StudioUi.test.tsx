@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type {
   StudioApproval,
@@ -188,7 +188,249 @@ const makeChatPage = (
   ...overrides,
 });
 
+/** Studio with one open thread, whose task is in this state (`null`: none has run). */
+const mountThread = async (
+  status: StudioRun["status"] | null,
+  options: Parameters<typeof stubZeke>[0] = {},
+) => {
+  const chat1 = makeChat("chat-1", "Daily brief");
+  const run = status === null ? null : makeRun("run-1", "chat-1", status);
+  const zeke = stubZeke({
+    studioSnapshot: {
+      ...emptyStudioSnapshot(scopeA),
+      scopeRevision: 1,
+      chats: [makeSummary(chat1, { activeRunStatus: status })],
+      activeRuns: run === null ? [] : [run],
+    },
+    studioHandlers: {
+      getStudioChatPage: () =>
+        Promise.resolve({
+          ok: true,
+          data: makeChatPage(chat1, 1, {
+            messages: [makeMessage("m-1", "chat-1", "user", "Go", { runId: run?.runId ?? null })],
+            runs: run === null ? [] : [run],
+          }),
+        }),
+      ...options.studioHandlers,
+    },
+  });
+  render(<StudioPage />);
+  act(() => {
+    studioStore.getState().actions.setScope(scopeA);
+    studioStore.getState().actions.setVisible(true);
+  });
+  await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+  await act(async () => {
+    await studioStore.getState().actions.selectChat("chat-1");
+  });
+  await screen.findByText("Go");
+  return zeke;
+};
+
+/** The thread's tasks as Main reports them, one event each. */
+const reportRuns = (revision: number, ...runs: ReadonlyArray<StudioRun>) =>
+  act(() => {
+    studioStore.getState().actions.applyChangedEvent({
+      accountId: scopeA.accountId,
+      workspaceId: scopeA.workspaceId,
+      stream: "scope",
+      baseRevision: revision,
+      nextRevision: revision + 1,
+      patches: runs.map((run) => ({ kind: "run_upserted" as const, run })),
+    });
+  });
+
+/** Lets fake time pass. */
+const wait = (millis: number) =>
+  act(() => {
+    vi.advanceTimersByTime(millis);
+  });
+
 describe("Studio private chat UI", () => {
+  it.each([
+    ["Send message", null, "running"],
+    ["Queue message", "running", "queued"],
+  ] as const)(
+    "a double-click on %s sends once and never stops the task",
+    async (name, before, after) => {
+      const started = makeRun("run-2", "chat-1", after);
+      const zeke = await mountThread(before, {
+        studioHandlers: {
+          startStudioRun: () =>
+            Promise.resolve({ ok: true, data: { run: started, replayed: false } }),
+        },
+      });
+      const user = userEvent.setup();
+      await user.type(screen.getByRole("textbox", { name: "Message Studio" }), "And then this");
+      const button = screen.getByRole("button", { name });
+      await user.click(button);
+      act(() => {
+        studioStore.getState().actions.applyChangedEvent({
+          accountId: scopeA.accountId,
+          workspaceId: scopeA.workspaceId,
+          stream: "scope",
+          baseRevision: 1,
+          nextRevision: 2,
+          patches: [{ kind: "run_upserted", run: started }],
+        });
+      });
+      const stop = await screen.findByRole("button", { name: "Stop task" });
+
+      // The same element is still where the pointer is, off, with Stop before it.
+      expect(button.isConnected).toBe(true);
+      expect(button.getAttribute("aria-label")).toBe("Queue message");
+      expect(stop.nextElementSibling).toBe(button);
+      await user.click(button);
+      const calls = zeke.studioCalls.map((call) => call.name);
+      expect(calls.filter((call) => call === "startStudioRun")).toHaveLength(1);
+      expect(calls).not.toContain("cancelStudioRun");
+
+      await user.click(stop);
+      expect(zeke.studioCalls.map((call) => call.name)).toContain("cancelStudioRun");
+    },
+  );
+
+  it("a second Stop, by press or Escape, never cancels the queued message", async () => {
+    const zeke = await mountThread("running");
+    const cancelled = () =>
+      zeke.studioCalls
+        .filter((call) => call.name === "cancelStudioRun")
+        .map((call) => call.args[0]);
+    reportRuns(1, makeRun("run-2", "chat-1", "queued", { createdAt: "2026-01-01T00:00:01.000Z" }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const box = screen.getByRole("textbox", { name: "Message Studio" });
+      const stop = screen.getByRole("button", { name: "Stop task" });
+      fireEvent.click(stop);
+      fireEvent.click(stop);
+      // The task takes longer to stop than the guard after the press lasts.
+      wait(600);
+      reportRuns(2, makeRun("run-1", "chat-1", "cancelled"));
+      expect(screen.getByRole("button", { name: "Stop task" })).toBe(stop);
+      fireEvent.click(stop);
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect(cancelled()).toEqual([expect.objectContaining({ runId: "run-1" })]);
+
+      // Later it stops the message that was queued.
+      wait(600);
+      fireEvent.click(stop);
+      expect(cancelled()).toEqual([
+        expect.objectContaining({ runId: "run-1" }),
+        expect.objectContaining({ runId: "run-2" }),
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Stop keeps its place for a moment after the task, without holding up Send", async () => {
+    await mountThread("running");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stop = screen.getByRole("button", { name: "Stop task" });
+      fireEvent.change(screen.getByRole("textbox", { name: "Message Studio" }), {
+        target: { value: "And then this" },
+      });
+      reportRuns(1, makeRun("run-1", "chat-1", "completed"));
+      expect(stop.isConnected).toBe(true);
+      expect(stop.hasAttribute("disabled")).toBe(true);
+      const send = screen.getByRole("button", { name: "Send message" });
+      expect(stop.nextElementSibling).toBe(send);
+      expect(send.hasAttribute("disabled")).toBe(false);
+      wait(600);
+      expect(stop.isConnected).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a growing message box keeps the end in view, and leaves whoever reads further up alone", async () => {
+    const callbacks = new Set<() => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        readonly #callback: () => void;
+        constructor(callback: (entries: ReadonlyArray<never>) => void) {
+          this.#callback = () => callback([]);
+        }
+        observe() {
+          callbacks.add(this.#callback);
+        }
+        unobserve() {}
+        disconnect() {
+          callbacks.delete(this.#callback);
+        }
+      },
+    );
+    await mountThread(null);
+    const viewport = document.querySelector<HTMLElement>("[data-studio-scroll-viewport]")!;
+    Object.defineProperty(viewport, "scrollHeight", { value: 2000 });
+    const showAt = (height: number) => {
+      Object.defineProperty(viewport, "clientHeight", { value: height, configurable: true });
+      act(() => {
+        for (const callback of callbacks) callback();
+      });
+    };
+    const scrollTo = (top: number) => {
+      viewport.scrollTop = top;
+      fireEvent.scroll(viewport);
+    };
+
+    showAt(400);
+    scrollTo(1600);
+    showAt(250);
+    expect(viewport.scrollTop).toBe(1750);
+
+    // Settings hides the page, which then measures nothing.
+    showAt(0);
+    showAt(250);
+    expect(viewport.scrollTop).toBe(1750);
+
+    scrollTo(900);
+    showAt(100);
+    expect(viewport.scrollTop).toBe(900);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+
+    // More room brings the end near, but not into view: that is no wish to follow it.
+    scrollTo(1550);
+    showAt(250);
+    expect(viewport.scrollTop).toBe(1550);
+    showAt(380);
+    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
+    showAt(450);
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).toBeNull();
+  });
+
+  it("focuses the text from the message box's empty space, but not from its controls", async () => {
+    await mountThread(null);
+    const user = userEvent.setup();
+    const box = screen.getByRole("textbox", { name: "Message Studio" });
+    await user.click(box.parentElement!);
+    expect(document.activeElement).toBe(box);
+    await user.click(screen.getByRole("button", { name: "Permissions: Supervised" }));
+    expect(document.activeElement).not.toBe(box);
+  });
+
+  it.each([
+    ["waiting_approval", "Waiting for your approval", false],
+    ["queued", "Queued…", false],
+    ["running", "Thinking…", true],
+  ] as const)(
+    "the scrolled-up pill of a %s task says so, turning only while it works",
+    async (status, words, turns) => {
+      await mountThread(status);
+      const viewport = document.querySelector("[data-studio-scroll-viewport]")!;
+      Object.defineProperty(viewport, "clientHeight", { value: 400 });
+      Object.defineProperty(viewport, "scrollHeight", { value: 2000 });
+      act(() => {
+        viewport.dispatchEvent(new Event("scroll"));
+      });
+      const pill = document.querySelector<HTMLElement>("[data-studio-live-pill]")!;
+      expect(within(pill).getByText(words)).toBeTruthy();
+      expect(pill.querySelector("[data-studio-working-mark]") !== null).toBe(turns);
+    },
+  );
+
   it("supports keyboard send, double-send protection, streaming text deltas without wiping drafts, cancel, approval, and interrupted recovery", async () => {
     const chat1 = makeChat("chat-1", "Daily brief");
     const activeRun = makeRun("run-1", "chat-1", "running");

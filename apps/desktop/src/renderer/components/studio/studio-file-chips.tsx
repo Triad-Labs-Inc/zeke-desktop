@@ -26,11 +26,11 @@ export const StudioPendingAttachmentChips = memo(function StudioPendingAttachmen
       {attachments.map((att) => (
         <span
           key={att.fileId ?? att.relativePath}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2 py-1 text-xs text-foreground"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-sm border border-border bg-card-fill px-2 py-1 text-xs text-foreground"
         >
           <PaperclipIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
           <span className="max-w-[200px] truncate">{studioDisplayTitle(att.name)}</span>
-          <span className="shrink-0 text-xs text-muted-foreground">
+          <span className="shrink-0 text-xs text-muted-foreground @max-[14rem]:hidden">
             {formatFileSize(att.sizeBytes)}
           </span>
           <button
@@ -38,7 +38,7 @@ export const StudioPendingAttachmentChips = memo(function StudioPendingAttachmen
             disabled={disabled}
             aria-label={`Remove ${studioDisplayTitle(att.name)}`}
             onClick={() => onRemove(att.relativePath)}
-            className="-my-1 -mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+            className="-my-1 -mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
           >
             <XIcon aria-hidden="true" className="size-3" />
           </button>
@@ -67,7 +67,7 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
       {attachments.map((att) => (
         <div
           key={att.fileId ?? att.relativePath}
-          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-background/80 px-2 py-1 text-xs text-foreground"
+          className="inline-flex max-w-full items-center gap-1.5 rounded-sm border border-border bg-background px-2 py-1 dark:border-border-strong dark:bg-quiet-button text-xs text-foreground"
         >
           <PaperclipIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
           {att.fileId !== undefined && onPreviewFile !== undefined ? (
@@ -78,7 +78,7 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
                   onPreviewFile(att.fileId);
                 }
               }}
-              className="max-w-[200px] truncate text-left hover:underline"
+              className="min-h-6 max-w-[200px] truncate rounded-xs text-left hover:underline focus-visible:outline-2 focus-visible:outline-ring"
             >
               {studioDisplayTitle(att.name)}
             </button>
@@ -99,7 +99,7 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
                   void onStartNewChatWithFile(att.fileId);
                 }
               }}
-              className="inline-flex items-center gap-1 rounded px-1 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+              className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-xs px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
             >
               <MessageSquarePlusIcon aria-hidden="true" className="size-3" />
               <span>New chat</span>
