@@ -21,6 +21,7 @@ import {
 } from "../src/main/studio/store/studioThreadSearchIndex.ts";
 import {
   makeThreadSearchOps,
+  type ThreadSearchOptions,
   threadSearchTextLimit,
 } from "../src/main/studio/store/studioThreadSearchOps.ts";
 import {
@@ -52,11 +53,25 @@ const takeInAll = (store: StudioStoreService, scope: StudioScope = scopeA) =>
     }
   });
 
+/** A search in the index as it is now, which must not be told it goes on from nowhere. */
+const searchIn = (
+  store: StudioStoreService,
+  query: string,
+  options: ThreadSearchOptions,
+  scope: StudioScope = scopeA,
+) =>
+  store.searchThreads(scope, query, options).pipe(
+    Effect.map((result) => {
+      if (result === undefined) throw new Error("That search is not kept.");
+      return result;
+    }),
+  );
+
 /** What a search finds in the index as it is now. */
 const foundNow = (store: StudioStoreService, query: string, scope: StudioScope = scopeA) =>
-  store
-    .searchThreads(scope, query, { limit: 50 })
-    .pipe(Effect.map(({ hits }) => hits.map(({ chatId, position }) => `${chatId}:${position}`)));
+  searchIn(store, query, { limit: 50 }, scope).pipe(
+    Effect.map(({ hits }) => hits.map(({ chatId, position }) => `${chatId}:${position}`)),
+  );
 
 /** What it finds once everything is in, as an agent's search does. */
 const found = (store: StudioStoreService, query: string, scope: StudioScope = scopeA) =>
@@ -80,7 +95,7 @@ const turn = (store: StudioStoreService, chatId: string, prompt: string, answer:
 const cut = (store: StudioStoreService, query: string, projectId?: string) =>
   takeInAll(store).pipe(
     Effect.andThen(
-      store.searchThreads(scopeA, query, {
+      searchIn(store, query, {
         limit: 5,
         ...(projectId === undefined ? {} : { projectId }),
       }),
@@ -294,20 +309,55 @@ describe("the search index of threads", () => {
             });
           }
         }
-        const pages = yield* Effect.forEach([0, 3, 6, 9], (offset) =>
-          Effect.andThen(
-            takeInAll(store),
-            store.searchThreads(scopeA, "granite", { limit: 3, offset }),
-          ).pipe(Effect.map(({ hits }) => hits)),
-        );
+        yield* takeInAll(store);
+        const first = yield* searchIn(store, "granite", { limit: 3 });
+        // What comes in between two pages would rank before all there is.
+        yield* store.createChat(scopeA, { chatId: "later", title: "Granite granite" });
+        yield* takeInAll(store);
+        const pages = [first.hits];
+        for (let { next } = first; next !== null;) {
+          const page = yield* searchIn(store, "granite", { limit: 3, after: next });
+          pages.push(page.hits);
+          next = page.next;
+        }
         assert.deepStrictEqual(
           pages.map((page) => page.length),
-          [3, 3, 1, 0],
+          [3, 3, 1],
         );
         const all = pages.flat();
         assert.strictEqual(new Set(all.map(({ chatId }) => chatId)).size, 7);
         assert.deepInclude(all[0], { chatId: "t3", position: null, role: null });
         assert.include(all[1]?.snippet, "granite");
+        const again = yield* searchIn(store, "granite", { limit: 1 });
+        assert.strictEqual(again.hits[0]?.chatId, "later");
+      }),
+    ),
+  );
+
+  it.effect("goes on only in the same search, and only in the latest few", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* store.createProject(scopeA, { projectId: "p", name: "P" });
+        for (const chatId of ["a", "b", "c"]) {
+          yield* store.createChat(scopeA, { chatId, title: "Granite walnut" });
+        }
+        yield* takeInAll(store);
+        const { next } = yield* searchIn(store, "granite", { limit: 1 });
+        assert.isNotNull(next);
+        const goOn = (query: string, more: Partial<ThreadSearchOptions> = {}) =>
+          store.searchThreads(scopeA, query, { limit: 1, after: next, ...more });
+        assert.isUndefined(yield* goOn("walnut"));
+        assert.isUndefined(yield* goOn("granite", { projectId: "p" }));
+        assert.isUndefined(
+          yield* store.searchThreads(scopeB, "granite", { limit: 1, after: next }),
+        );
+        for (let count = 0; count < 9; count += 1) yield* searchIn(store, "walnut", { limit: 1 });
+        // Going on in it makes it a late one again.
+        assert.lengthOf((yield* goOn("granite"))?.hits ?? [], 1);
+        for (let count = 0; count < 9; count += 1) yield* searchIn(store, "walnut", { limit: 1 });
+        assert.lengthOf((yield* goOn("granite"))?.hits ?? [], 1);
+        for (let count = 0; count < 10; count += 1) yield* searchIn(store, "walnut", { limit: 1 });
+        assert.isUndefined(yield* goOn("granite"));
       }),
     ),
   );
@@ -339,7 +389,7 @@ describe("the search index of threads", () => {
           "a".repeat(5_000),
           "more ".repeat(500),
         ]) {
-          yield* store.searchThreads(scopeA, query, { limit: 5 });
+          yield* searchIn(store, query, { limit: 5 });
         }
         assert.deepStrictEqual(yield* found(store, "file.ts costs"), ["one:0"]);
         // As operators these would match; as words nothing holds them all.
@@ -393,7 +443,7 @@ describe("threads from before the search index", () => {
           yield* store.appendUserMessage(scopeA, { chatId: "old-1", content: "lighthouse new" });
           assert.isTrue(yield* store.indexNextThreadMessages(scopeA));
           assert.deepStrictEqual(yield* foundNow(store, "lighthouse new"), ["old-1:400"]);
-          assert.isTrue((yield* store.searchThreads(scopeA, "new", { limit: 1 })).isIncomplete);
+          assert.isTrue((yield* searchIn(store, "new", { limit: 1 })).isIncomplete);
           assert.isTrue(yield* store.indexNextThreadMessages(scopeA));
         }),
       );
@@ -407,7 +457,7 @@ describe("threads from before the search index", () => {
           assert.lengthOf(yield* found(store, "word399"), 2);
           assert.isFalse(yield* store.isThreadSearchBehind(scopeA));
           assert.isFalse(yield* store.indexNextThreadMessages(scopeA));
-          assert.isFalse((yield* store.searchThreads(scopeA, "new", { limit: 1 })).isIncomplete);
+          assert.isFalse((yield* searchIn(store, "new", { limit: 1 })).isIncomplete);
           assert.lengthOf(yield* foundNow(store, "harbour"), 2);
         }),
       );
@@ -623,7 +673,7 @@ describe("a damaged search index", () => {
           yield* store.openScope(scopeA);
           assert.lengthOf(yield* store.listMessages(scopeA, "one"), 300);
           yield* store.appendUserMessage(scopeA, { chatId: "one", content: "still writing" });
-          const first = yield* store.searchThreads(scopeA, "lighthouse", { limit: 5 });
+          const first = yield* searchIn(store, "lighthouse", { limit: 5 });
           assert.isTrue(first.isIncomplete);
           assert.deepStrictEqual(yield* found(store, "still writing"), ["one:300"]);
           assert.deepStrictEqual(yield* foundNow(store, "word299"), ["one:299"]);
@@ -800,10 +850,9 @@ describe("words in languages written without spaces", () => {
         assert.deepStrictEqual(yield* found(store, "iphone 価格"), ["mixed:0"]);
         assert.deepStrictEqual(yield* found(store, "価格 nothing"), []);
         assert.deepStrictEqual(yield* found(store, "「価格」%_"), yield* found(store, "価格"));
-        const { hits, isIncomplete } = yield* store.searchThreads(scopeA, "価格", {
-          limit: 1,
-          offset: 2,
-        });
+        const { next } = yield* searchIn(store, "価格", { limit: 2 });
+        assert.isNotNull(next);
+        const { hits, isIncomplete } = yield* searchIn(store, "価格", { limit: 1, after: next });
         assert.include(hits[0]?.snippet, "価格の話");
         assert.isFalse(isIncomplete);
       }),
@@ -835,7 +884,7 @@ describe("words in languages written without spaces", () => {
         assert.deepStrictEqual(yield* found(store, "café"), ["accents:0"]);
         assert.deepStrictEqual(yield* found(store, "価格 stripe"), ["english:0"]);
         assert.deepStrictEqual(yield* found(store, "Stripe連携"), ["japanese:0"]);
-        const { hits } = yield* store.searchThreads(scopeA, "nginx", { limit: 1 });
+        const { hits } = yield* searchIn(store, "nginx", { limit: 1 });
         assert.strictEqual(hits[0]?.snippet, "サーバーNginxーを");
       }),
     ),
@@ -860,18 +909,36 @@ describe("words in languages written without spaces", () => {
           yield* add(`long-${index}`, "あ".repeat(100_000), 2);
         }
         yield* add("newest", "新しい価格", 3);
-        const all = yield* store.searchThreads(scopeA, "価格", { limit: 5 });
+        const all = yield* searchIn(store, "価格", { limit: 5 });
         assert.deepStrictEqual(
           all.hits.map(({ chatId }) => chatId),
           ["newest"],
         );
         assert.isTrue(all.isIncomplete);
-        const inProject = yield* store.searchThreads(scopeA, "価格", { limit: 5, projectId: "p" });
+        const inProject = yield* searchIn(store, "価格", { limit: 5, projectId: "p" });
         assert.deepStrictEqual(
           inProject.hits.map(({ chatId }) => chatId),
           ["oldest"],
         );
         assert.isFalse(inProject.isIncomplete);
+      }),
+    ),
+  );
+
+  it.effect("count towards the budget when they match too", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        for (let index = 0; index < 25; index += 1) {
+          const chatId = `long-${index}`;
+          yield* store.createChat(scopeA, { chatId, title: "x" });
+          yield* store.appendUserMessage(scopeA, {
+            chatId,
+            content: `${"あ".repeat(99_998)}価格`,
+          });
+        }
+        const { hits, isIncomplete } = yield* searchIn(store, "価格", { limit: 50 });
+        assert.lengthOf(hits, 20);
+        assert.isTrue(isIncomplete);
       }),
     ),
   );
@@ -893,10 +960,9 @@ describe("a word in nearly every message", () => {
         isCut: false,
       }));
       index.update(texts, 1);
-      const options = { limit: 5, offset: 0 };
-      assert.isTrue(index.search('"common"', options).isCapped);
+      assert.isTrue(index.search('"common"').isCapped);
       // The project's messages are the oldest, so a cap put on first would leave them out.
-      const small = index.search('"common"', { ...options, chatIds: ["small"] });
+      const small = index.search('"common"', ["small"]);
       assert.deepStrictEqual(
         small.matches.map(({ chatId }) => chatId),
         ["small"],

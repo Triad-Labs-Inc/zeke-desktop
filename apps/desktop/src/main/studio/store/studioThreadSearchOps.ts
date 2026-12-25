@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { quoteFtsQuery } from "./studioFtsQuery.ts";
 import { clampSqlLimit, readNullableTextColumn, readTextColumn } from "./studioRows.ts";
@@ -5,7 +6,7 @@ import { studioSearchFilePath } from "./studioStoreFiles.ts";
 import {
   isUnspaced,
   makeThreadSearchIndex,
-  maxRankedMatches,
+  type ThreadSearchMatch,
   type ThreadSearchProgress,
   type ThreadSearchText,
 } from "./studioThreadSearchIndex.ts";
@@ -13,7 +14,7 @@ import {
 /**
  * Search over thread titles, the person's messages and agents' finished
  * answers, for one scoped Studio SQLite database. The database only logs what
- * changed (migration 11's triggers); this brings the index, which is a file of
+ * changed (migration 12's triggers); this brings the index, which is a file of
  * its own (`studioThreadSearchIndex.ts`), up to that, a little at a time.
  */
 
@@ -21,7 +22,14 @@ export interface ThreadSearchOptions {
   /** Only threads of this project; the caller checks it is one. */
   readonly projectId?: string;
   readonly limit: number;
-  readonly offset?: number;
+  /** Where to go on in an earlier search with the same words and project. */
+  readonly after?: ThreadSearchPlace;
+}
+
+/** A place in what an earlier search found (`ThreadSearchResult.next`). */
+export interface ThreadSearchPlace {
+  readonly searchId: string;
+  readonly offset: number;
 }
 
 /** A thread that matched, with its best match. */
@@ -37,10 +45,22 @@ export interface ThreadSearchHit {
 
 export interface ThreadSearchResult {
   readonly hits: ReadonlyArray<ThreadSearchHit>;
+  /** Where the rest begins, if there is more. */
+  readonly next: ThreadSearchPlace | null;
   /** Whether a match may be missing, because not every message was looked at. */
   readonly isIncomplete: boolean;
   /** Whether one may be missing past `threadSearchTextLimit`, in a message longer than that. */
   readonly hasCutMessages: boolean;
+}
+
+/** Everything a search found, the best match first. */
+interface FoundThreads extends Pick<ThreadSearchResult, "isIncomplete" | "hasCutMessages"> {
+  readonly matches: ReadonlyArray<ThreadSearchMatch>;
+}
+
+interface KeptSearch extends FoundThreads {
+  readonly query: string;
+  readonly projectId: string | undefined;
 }
 
 /** How much of one message is searchable, in characters. */
@@ -62,6 +82,12 @@ const maxBatchCharacters = 25_000;
  */
 const maxScannedMessages = 5_000;
 const maxScannedCharacters = 2_000_000;
+
+/**
+ * How many searches with more than one page can be gone on with. Each keeps its
+ * matches in their order, since that changes as the index takes in more.
+ */
+const maxKeptSearches = 10;
 
 const snippetBefore = 60;
 const snippetLength = 180;
@@ -226,12 +252,13 @@ export const makeThreadSearchOps = (args: {
   const isBehind = (progress: ThreadSearchProgress | undefined): boolean =>
     progress === undefined || progress.isBackfilling || progress.appliedChange < lastChange();
 
+  /** `undefined` when the message was deleted since it was found. */
   const hitOf = (
-    chatId: string,
-    messageId: string | null,
+    { chatId, messageId }: ThreadSearchMatch,
     words: ReadonlyArray<string>,
-  ): ThreadSearchHit => {
+  ): ThreadSearchHit | undefined => {
     const message = messageId === null ? undefined : selectHitStmt.get(messageId);
+    if (messageId !== null && message === undefined) return undefined;
     return {
       chatId,
       position: message === undefined ? null : Number(message.seq),
@@ -242,16 +269,16 @@ export const makeThreadSearchOps = (args: {
   };
 
   /** Looks for `words` anywhere in the text: every title, and messages while the budget lasts. */
-  const scan = (words: ReadonlyArray<string>, options: ThreadSearchOptions): ThreadSearchResult => {
+  const scan = (words: ReadonlyArray<string>, projectId: string | undefined): FoundThreads => {
     const holdsAll = (text: string): boolean => {
       const lower = text.toLowerCase();
       return words.every((word) => lower.includes(word));
     };
-    const chats = listChatsStmt.all(options.projectId ?? null).map((row) => ({
+    const chats = listChatsStmt.all(projectId ?? null).map((row) => ({
       chatId: readTextColumn(dbPath, row.chat_id),
       isTitled: holdsAll(readTextColumn(dbPath, row.title)),
     }));
-    const inMessages: Array<{ readonly chatId: string; readonly messageId: string }> = [];
+    const inMessages: Array<ThreadSearchMatch> = [];
     let messages = 0;
     let characters = 0;
     let hasCutMessages = false;
@@ -262,29 +289,57 @@ export const makeThreadSearchOps = (args: {
       let hasCutHere = false;
       for (const row of listNewestTextsStmt.iterate(chatId)) {
         const text = readTextColumn(dbPath, row.body);
+        messages += 1;
+        characters += text.length;
         if (holdsAll(text)) {
           inMessages.push({ chatId, messageId: readTextColumn(dbPath, row.message_id) });
           hasCutHere = false;
           break;
         }
         hasCutHere ||= row.is_cut === 1;
-        messages += 1;
-        characters += text.length;
         if (isSpent()) break;
       }
       hasCutMessages ||= hasCutHere;
     }
-    const offset = options.offset ?? 0;
     return {
-      hits: [
+      matches: [
         ...chats.flatMap(({ chatId, isTitled }) => (isTitled ? [{ chatId, messageId: null }] : [])),
         ...inMessages,
-      ]
-        .slice(offset, offset + options.limit)
-        .map(({ chatId, messageId }) => hitOf(chatId, messageId, words)),
+      ],
       isIncomplete: isSpent(),
       hasCutMessages,
     };
+  };
+
+  const findAll = (
+    query: string,
+    match: string,
+    words: ReadonlyArray<string>,
+    projectId: string | undefined,
+  ): FoundThreads => {
+    if (isUnspaced(query)) return scan(words, projectId);
+    const chatIds =
+      projectId === undefined
+        ? undefined
+        : listProjectChatIdsStmt.all(projectId).map((row) => readTextColumn(dbPath, row.chat_id));
+    const { matches, isCapped, hasCut } = index.search(match, chatIds);
+    return {
+      matches,
+      isIncomplete: isCapped || isBehind(index.progress()),
+      hasCutMessages: hasCut,
+    };
+  };
+
+  /** Searches that found more than their first page, the one used last at the end. */
+  const kept = new Map<string, KeptSearch>();
+
+  const keep = (searchId: string, search: KeptSearch): void => {
+    kept.delete(searchId);
+    kept.set(searchId, search);
+    for (const oldest of kept.keys()) {
+      if (kept.size <= maxKeptSearches) break;
+      kept.delete(oldest);
+    }
   };
 
   return {
@@ -328,35 +383,40 @@ export const makeThreadSearchOps = (args: {
       /**
        * The threads whose title or one of whose messages holds every word of
        * `query`, the best match first. `query` is plain text: none of FTS5's own
-       * syntax gets through. Nothing is found when it holds no word.
+       * syntax gets through. Nothing is found when it holds no word. `undefined`
+       * when `after` is of no search still kept with this query and project.
        */
-      searchThreads: (query: string, options: ThreadSearchOptions): ThreadSearchResult =>
+      searchThreads: (
+        query: string,
+        { projectId, after, ...options }: ThreadSearchOptions,
+      ): ThreadSearchResult | undefined =>
         runOp("search_threads", () => {
           const match = quoteFtsQuery(query, minPrefixLength);
           const limit = clampSqlLimit(options.limit, 0, 100);
-          const offset = clampSqlLimit(options.offset ?? 0, 0, maxRankedMatches);
           if (match === undefined || limit === 0) {
-            return { hits: [], isIncomplete: false, hasCutMessages: false };
+            return { hits: [], next: null, isIncomplete: false, hasCutMessages: false };
+          }
+          const earlier = after === undefined ? undefined : kept.get(after.searchId);
+          if (
+            after !== undefined &&
+            (earlier?.query !== query || earlier.projectId !== projectId)
+          ) {
+            return undefined;
           }
           const words = wordsOf(query);
-          if (isUnspaced(query)) {
-            return scan(words, { ...options, limit, offset });
+          const { matches, isIncomplete, hasCutMessages } =
+            earlier ?? findAll(query, match, words, projectId);
+          const { searchId, offset } = after ?? { searchId: randomUUID(), offset: 0 };
+          const end = offset + limit;
+          const hasMore = end < matches.length;
+          if (hasMore || earlier !== undefined) {
+            keep(searchId, { query, projectId, matches, isIncomplete, hasCutMessages });
           }
-          const { matches, isCapped, hasCut } = index.search(match, {
-            limit,
-            offset,
-            ...(options.projectId === undefined
-              ? {}
-              : {
-                  chatIds: listProjectChatIdsStmt
-                    .all(options.projectId)
-                    .map((row) => readTextColumn(dbPath, row.chat_id)),
-                }),
-          });
           return {
-            hits: matches.map(({ chatId, messageId }) => hitOf(chatId, messageId, words)),
-            isIncomplete: isCapped || isBehind(index.progress()),
-            hasCutMessages: hasCut,
+            hits: matches.slice(offset, end).flatMap((found) => hitOf(found, words) ?? []),
+            next: hasMore ? { searchId, offset: end } : null,
+            isIncomplete,
+            hasCutMessages,
           };
         }),
     },

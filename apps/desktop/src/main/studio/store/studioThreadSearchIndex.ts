@@ -91,7 +91,7 @@ const rankSql = (inChats: boolean): string =>
         ${
           inChats
             ? `AND +rowid IN (
-                 SELECT entry_id FROM entries WHERE chat_id IN (SELECT value FROM json_each(?4))
+                 SELECT entry_id FROM entries WHERE chat_id IN (SELECT value FROM json_each(?2))
                )`
             : ""
         }
@@ -101,8 +101,7 @@ const rankSql = (inChats: boolean): string =>
    SELECT e.chat_id, e.message_id, min(m.score) AS best, (SELECT count(*) FROM matches) AS ranked
      FROM matches m CROSS JOIN entries e ON e.entry_id = m.entry_id
     GROUP BY e.chat_id
-    ORDER BY best ASC, e.chat_id ASC
-    LIMIT ?2 OFFSET ?3`;
+    ORDER BY best ASC, e.chat_id ASC`;
 
 interface OpenIndex {
   readonly db: DatabaseSync;
@@ -437,13 +436,10 @@ export const makeThreadSearchIndex = (args: {
       }) ?? false,
 
     /** The best match of each thread, best first; `chatIds` narrows it before anything is capped. */
+    /** Every thread that matched, the best first; `chatIds` keeps it to those. */
     search: (
       match: string,
-      options: {
-        readonly limit: number;
-        readonly offset: number;
-        readonly chatIds?: ReadonlyArray<string>;
-      },
+      chatIds?: ReadonlyArray<string>,
     ): {
       readonly matches: ReadonlyArray<ThreadSearchMatch>;
       readonly isCapped: boolean;
@@ -451,12 +447,9 @@ export const makeThreadSearchIndex = (args: {
       readonly hasCut: boolean;
     } =>
       withIndex((index) => {
-        const { limit, offset, chatIds } = options;
         const inChats = chatIds === undefined ? null : JSON.stringify(chatIds);
         const rows =
-          inChats === null
-            ? index.rank.all(match, limit, offset)
-            : index.rankInChats.all(match, limit, offset, inChats);
+          inChats === null ? index.rank.all(match) : index.rankInChats.all(match, inChats);
         return {
           matches: rows.map((row) => ({
             chatId: String(row.chat_id),

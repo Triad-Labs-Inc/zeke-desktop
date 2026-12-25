@@ -1067,6 +1067,10 @@ describe("zeke_search_threads", () => {
         });
         assert.strictEqual(at(second, "threads", 0, "id"), "one");
         assert.isNull(at(second, "next"));
+        assert.include(
+          yield* agent.error("zeke_search_threads", { query: "desks", cursor: at(first, "next") }),
+          "Search again without it",
+        );
         const asked = yield* agent.ok("zeke_search_threads", { query: "compare walnut" });
         assert.deepStrictEqual(at(asked, "threads", 0, "match"), {
           in: "message",

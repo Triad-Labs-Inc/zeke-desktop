@@ -420,26 +420,27 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
       if (!/[\p{L}\p{N}]/u.test(args.query)) {
         return invalid("Give at least one word to search for.");
       }
-      if (args.cursor !== undefined && !/^\d{1,5}$/.test(args.cursor)) return badCursor;
+      const [, searchId, offset] = /^([\da-f-]{36})~(\d{1,5})$/.exec(args.cursor ?? "") ?? [];
+      if (args.cursor !== undefined && searchId === undefined) return badCursor;
       const project = yield* findProject(scope, args.project);
       if (project === null) return projectNotFound;
       const limit = args.limit ?? zekeSearchPageSize.usual;
-      const offset = Number(args.cursor ?? 0);
-      // Whatever was said just now should be found too.
+      // Whatever was said just now should be found too, but another page is of the search before.
       for (let batches = 0; batches < maxBatchesBeforeSearch; batches += 1) {
-        if (!(yield* store.indexNextThreadMessages(scope))) break;
+        if (searchId !== undefined || !(yield* store.indexNextThreadMessages(scope))) break;
         yield* Effect.yieldNow;
       }
-      const {
-        hits: found,
-        isIncomplete,
-        hasCutMessages,
-      } = yield* store.searchThreads(scope, args.query, {
-        limit: limit + 1,
-        offset,
+      const found = yield* store.searchThreads(scope, args.query, {
+        limit,
+        ...(searchId === undefined ? {} : { after: { searchId, offset: Number(offset) } }),
         ...(project === undefined ? {} : { projectId: project.projectId }),
       });
-      const page = found.slice(0, limit);
+      if (found === undefined) {
+        return invalid(
+          "This `cursor` is of another search, or of one too long ago. Search again without it.",
+        );
+      }
+      const { hits: page, next, isIncomplete, hasCutMessages } = found;
       const situations = yield* store.describeThreads(
         scope,
         page.map(({ chatId }) => chatId),
@@ -473,7 +474,7 @@ export const makeStudioThreadReading = ({ store, pullRequestOf }: StudioThreadRe
       }
       return answer({
         threads,
-        next: found.length > limit ? String(offset + limit) : null,
+        next: next === null ? null : `${next.searchId}~${next.offset}`,
         ...(isIncomplete || hasCutMessages
           ? {
               incomplete: [
