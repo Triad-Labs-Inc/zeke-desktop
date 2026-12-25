@@ -181,6 +181,11 @@ const treeScroller = () => {
 };
 const here = () => items().filter((row) => row.getAttribute("aria-current") === "page");
 const focused = () => titleOf(document.activeElement);
+/** The rows with a ring that turns. */
+const turning = () =>
+  items()
+    .filter((row) => row.querySelector("[data-studio-thread-working]") !== null)
+    .map(titleOf);
 const steps = (row: Element) => row.querySelectorAll("[data-studio-tree-step]").length;
 
 describe("when the pane shows", () => {
@@ -380,6 +385,15 @@ describe("the tree", () => {
     expect(screen.getByRole("complementary", { name: "Threads" }).textContent).toContain(
       "3 working",
     );
+  });
+
+  it("turns a ring only for a thread at work itself, not for one that waits for those inside", async () => {
+    await show("Launch plan");
+    expect(turning()).toEqual(["Code review", "Access check", "Audience"]);
+    change("Landing page", running);
+    expect(turning()).toEqual(["Landing page", "Code review", "Access check", "Audience"]);
+    change("Landing page", completed);
+    expect(turning()).toEqual(["Code review", "Access check", "Audience"]);
   });
 
   it("opens a row's thread and stays, whatever kind of thread it is", async () => {

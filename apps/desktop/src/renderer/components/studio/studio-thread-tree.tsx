@@ -70,7 +70,7 @@ function Indent({ level }: { readonly level: number }) {
   ));
 }
 
-/** The row's own status: what is inside it has rows of its own. */
+/** The row's own status: what is inside it, at work or not, has rows of its own. */
 function RowStatus({
   node,
   isMain,
@@ -81,12 +81,11 @@ function RowStatus({
   readonly isDone: boolean;
 }) {
   const needs = studioNeedsYou(node.summary, node.heldMail, node.isPaused);
-  const isWorking = isMain ? node.state === "running" : node.isWorking;
   return (
     <span aria-hidden="true" className="flex w-3.5 shrink-0 items-center justify-center">
       {studioNeedsAnything(needs) ? (
         <StudioNeedsYouMark needs={needs} />
-      ) : isWorking ? (
+      ) : node.state === "running" ? (
         <StudioWorkingRing />
       ) : isMain ? (
         <MessageSquareIcon className="size-3.5 text-muted-foreground" />
@@ -132,7 +131,6 @@ const looksTheSame = (one: StudioThreadNode, other: StudioThreadNode): boolean =
     one.wait === other.wait &&
     one.heldMail === other.heldMail &&
     one.isPaused === other.isPaused &&
-    one.isWorking === other.isWorking &&
     one.inside.open === other.inside.open &&
     one.inside.running === other.inside.running &&
     one.needs.approvals === other.needs.approvals &&
