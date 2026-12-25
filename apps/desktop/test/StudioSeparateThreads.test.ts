@@ -413,6 +413,58 @@ describe("a thread the person moves", () => {
     );
   });
 
+  it.live("doesn't go under a thread inside one that may do less than it", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const make = (title: string, parentChatId?: string) =>
+          (parentChatId === undefined
+            ? store.createChat(scopeA, { title, lastTarget: withMode("full_access") })
+            : store
+                .createChildChat(scopeA, {
+                  title,
+                  parentChatId,
+                  lastTarget: withMode("full_access"),
+                })
+                .pipe(Effect.map(({ chat }) => chat))
+          ).pipe(Effect.map(({ chatId }) => chatId));
+        const main = yield* make("Main");
+        const outer = yield* make("Outer", main);
+        const inner = yield* make("Inner", outer);
+        const own = yield* make("Prices");
+        const deep = yield* make("Deep", own);
+        yield* setMode(main, "supervised");
+        assert.strictEqual(
+          yield* move(own, inner),
+          "invalid_state: “Prices” has more access than “Main”, which “Inner” is inside, so it can’t go under “Inner”. Give it less access first.",
+        );
+        yield* setMode(own, "supervised");
+        assert.strictEqual(
+          yield* move(own, inner),
+          "invalid_state: “Deep”, inside “Prices”, has more access than “Main”, which “Inner” is inside, so “Prices” can’t go under “Inner”. Give “Deep” less access first.",
+        );
+        // The nearest one is named.
+        yield* setMode(outer, "supervised");
+        assert.match(`${yield* move(own, inner)}`, /more access than “Outer”, which “Inner”/);
+        assert.isNull((yield* chatOf(own)).parentChatId);
+
+        // Given more since, but one above is at work with less.
+        yield* store.startRun(scopeA, {
+          chatId: main,
+          clientRequestId: "narrow",
+          prompt: "Next",
+          target: withMode("supervised"),
+        });
+        for (const chatId of [main, outer]) yield* setMode(chatId, "full_access");
+        assert.match(`${yield* move(own, inner)}`, /“Deep”.* more access than “Main”/);
+        yield* setMode(deep, "supervised");
+        assert.isTrue(yield* move(own, inner));
+      }),
+    );
+  });
+
   it.live.each([
     ["goes under a stopped one, which ends what waited there", true],
     ["joins its tree, where what separate threads did together holds nothing up", false],

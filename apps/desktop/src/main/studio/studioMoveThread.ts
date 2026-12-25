@@ -21,7 +21,7 @@ import { cleanThreadLabel } from "./studioThreadReading.ts";
  * Only the person does: no agent has a tool for it, as it changes which Stop and
  * which limits hold a thread, and who hears of its work.
  *
- * A thread may do no more than the one above it, so one that may, or that holds one that
+ * A thread may do no more than any above it, so one that may, or that holds one that
  * may, is refused rather than narrowed: it could be at work, and the person would lose
  * access they gave it without being told.
  */
@@ -52,20 +52,28 @@ const reachesOf = ({ chat, unfinished }: ThreadInMove): ReadonlyArray<StudioThre
 ];
 
 /** Why a thread can't go under another, or `null`. */
-const whyNot = ({ threads, parent }: ThreadMove): string | null => {
+const whyNot = ({ threads, parent, aboveParent }: ThreadMove): string | null => {
   const [moved] = threads;
   if (moved === undefined) return null;
   const settled = [moved.chat, parent.chat].find(({ status }) => status !== "active");
   if (settled !== undefined) return `“${titleOf(settled)}” is settled. Reopen it first.`;
-  const above = reachesOf(parent);
-  const wide = threads.find((thread) =>
-    reachesOf(thread).some((reach) => !above.every((each) => mayStudioThreadReach(each, reach))),
-  );
-  if (wide === undefined) return null;
-  const [title, target] = [titleOf(moved.chat), titleOf(parent.chat)];
-  return wide === moved
-    ? `“${title}” has more access than “${target}”, so it can’t go under it. Give it less access first.`
-    : `“${titleOf(wide.chat)}”, inside “${title}”, has more access than “${target}”, so “${title}” can’t go under it. Give “${titleOf(wide.chat)}” less access first.`;
+  const above = [parent, ...aboveParent].map((each) => ({ each, limits: reachesOf(each) }));
+  for (const thread of threads) {
+    const reaches = reachesOf(thread);
+    const narrower = above.find(({ limits }) =>
+      limits.some((limit) => reaches.some((reach) => !mayStudioThreadReach(limit, reach))),
+    )?.each;
+    if (narrower === undefined) continue;
+    const [title, target, wide, narrow] = [moved, parent, thread, narrower].map(
+      ({ chat }) => `“${titleOf(chat)}”`,
+    );
+    const [who, it, given] =
+      thread === moved ? [wide, "it", "it"] : [`${wide}, inside ${title},`, title, wide];
+    const [limit, there] =
+      narrower === parent ? [target, "it"] : [`${narrow}, which ${target} is inside`, target];
+    return `${who} has more access than ${limit}, so ${it} can’t go under ${there}. Give ${given} less access first.`;
+  }
+  return null;
 };
 
 export const makeMoveThread = ({ store, mailbox, isChatDeleting, showMoved }: MoveThreadDeps) => {

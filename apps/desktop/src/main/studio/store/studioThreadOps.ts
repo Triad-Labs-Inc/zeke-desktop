@@ -99,6 +99,8 @@ export interface ThreadMove {
   /** The thread to move first, then every one inside it, settled ones too. */
   readonly threads: ReadonlyArray<ThreadInMove>;
   readonly parent: ThreadInMove;
+  /** Every thread above that parent, the nearest first: each may have been given less since. */
+  readonly aboveParent: ReadonlyArray<ThreadInMove>;
 }
 
 export interface ReparentChatResult extends PlacedChat {
@@ -301,9 +303,13 @@ export const makeThreadOps = (args: {
     return ancestors;
   };
 
-  const readMove = (chat: StudioChat, parent: StudioChat): ThreadMove => {
+  const readMove = (
+    chat: StudioChat,
+    parent: StudioChat,
+    aboveParent: ReadonlyArray<StudioChat>,
+  ): ThreadMove => {
     const threads = [chat, ...decodeChats(listDescendantsStmt.all(chat.chatId))];
-    const ids = JSON.stringify([...threads, parent].map((each) => each.chatId));
+    const ids = JSON.stringify([...threads, parent, ...aboveParent].map((each) => each.chatId));
     const byChat = Map.groupBy(
       listUnfinishedRunsStmt.all(ids).map((row) => decodeRunRow(dbPath, row)),
       (run) => run.chatId,
@@ -312,7 +318,11 @@ export const makeThreadOps = (args: {
       chat: each,
       unfinished: (byChat.get(each.chatId) ?? []).map(({ target }) => target),
     });
-    return { threads: threads.map(inMove), parent: inMove(parent) };
+    return {
+      threads: threads.map(inMove),
+      parent: inMove(parent),
+      aboveParent: aboveParent.map(inMove),
+    };
   };
 
   /** The thread this very run made under that ID before; refuses a run that may start no more. */
@@ -479,13 +489,11 @@ export const makeThreadOps = (args: {
             return move({ parentChatId: null, rootChatId: null });
           }
           const parent = requireLiveChat(parentChatId);
-          if (
-            parentChatId === chatId ||
-            ancestorsOf(parentChatId).some((above) => above.chatId === chatId)
-          ) {
+          const aboveParent = ancestorsOf(parentChatId);
+          if (parentChatId === chatId || aboveParent.some((above) => above.chatId === chatId)) {
             refuseCycle();
           }
-          const refused = whyNot(readMove(chat, parent));
+          const refused = whyNot(readMove(chat, parent, aboveParent));
           return refused === null
             ? move({ parentChatId, rootChatId: studioChatRootId(parent) })
             : { chat, descendants: [], questionsForPerson: [], reports: [], refused };

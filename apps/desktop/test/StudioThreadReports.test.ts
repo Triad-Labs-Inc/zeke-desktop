@@ -1568,9 +1568,90 @@ describe("stopping a thread with everything inside it", () => {
           told.map(([from, outcome, , state]) => [from, outcome, state]),
           [
             ["a1x", "finished", "delivered"],
-            ["a1", "finished", "pending"],
+            ["a1", "finished", "cancelled"],
           ],
         );
+      }),
+    ),
+  );
+
+  it.effect.each([
+    ["had read it", "delivered"],
+    ["had yet to read it", "pending"],
+    ["was stopped before it read it", "kept"],
+    ["was stopped along with the thread", "held back"],
+  ])("keeps what a moved thread told its old parent from the new one, when that %s", ([, how]) =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* store.createChat(scopeA, {
+          chatId: "other",
+          title: "Other",
+          lastTarget: defaultTarget,
+        });
+        yield* start(store, "other", "run-other");
+        yield* end(store, "run-other");
+        yield* start(store, "a1", "run-a1");
+        if (how === "held back") {
+          yield* stop(store, "a", "thread");
+          yield* end(store, "run-a1", "cancelled");
+        } else {
+          yield* end(store, "run-a1");
+          if (how === "delivered") yield* start(store, "a", "run-a");
+          if (how === "kept") yield* stop(store, "a", "person");
+        }
+        yield* store.reparentChat(scopeA, "a1", "other");
+        yield* store.deleteChat(scopeA, "a");
+
+        // It says that this was told, and is nobody's to read.
+        assert.lengthOf(yield* reportsTo(store, "other"), 1);
+        assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "other"), []);
+        assert.deepStrictEqual(yield* store.listPendingThreadMessages(scopeA, "other"), []);
+        assert.notInclude(yield* store.listChatsWithPendingThreadMessages(scopeA), "other");
+        const { status } = (yield* store.describeThreads(scopeA, ["other"])).get("other")!;
+        assert.strictEqual(status, "done");
+        yield* startTestRun(store, scopeA, "other", "req-next", "And now?", { runId: "next" });
+        assert.deepStrictEqual(yield* store.claimThreadMessages(scopeA, "next"), []);
+
+        // What it does from now on is told there, also after one more parent is gone.
+        yield* store.createChat(scopeA, { chatId: "third", title: "Third" });
+        yield* store.reparentChat(scopeA, "a1", "third");
+        yield* store.deleteChat(scopeA, "other");
+        assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "third"), []);
+        yield* startTestRun(store, scopeA, "a1", "req-more", "More", { runId: "more" });
+        yield* store.transitionRun(scopeA, { runId: "more", to: "starting" });
+        yield* store.transitionRun(scopeA, { runId: "more", to: "running" });
+        assert.deepStrictEqual(
+          (yield* end(store, "more")).map(({ toChatId, body }) => [toChatId, body]),
+          [["third", "Answer of more"]],
+        );
+        assert.deepStrictEqual(yield* unread(store, "third"), ["Answer of more"]);
+      }),
+    ),
+  );
+
+  it.effect.each([
+    ["is there still", false],
+    ["is deleted", true],
+  ])("gives a new parent the words that only the old one had, when that %s", ([, isDeleted]) =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* store.createChat(scopeA, { chatId: "other", title: "Other" });
+        yield* start(store, "a1", "run-a1");
+        yield* end(store, "run-a1");
+        yield* store.reparentChat(scopeA, "a1", "other");
+        if (isDeleted) yield* store.deleteChat(scopeA, "a");
+        // Work that never began is news, and has no words of its own.
+        const failToStart = (runId: string) =>
+          start(store, "a1", runId, "queued").pipe(
+            Effect.andThen(end(store, runId, "failed", { errorCode: "start_failed" })),
+            Effect.map((reports) => reports.map(({ toChatId, body }) => [toChatId, body])),
+          );
+        assert.deepStrictEqual(yield* failToStart("first"), [["other", "Answer of run-a1"]]);
+        assert.deepStrictEqual(yield* failToStart("second"), [
+          ["other", "This thread ended without writing a report."],
+        ]);
       }),
     ),
   );

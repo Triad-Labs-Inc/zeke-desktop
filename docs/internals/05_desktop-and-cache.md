@@ -193,7 +193,7 @@
   could go on in new ones.
 - **Only the person puts a thread under another one, or takes it out**
   ([studioMoveThread.ts](../../apps/desktop/src/main/studio/studioMoveThread.ts)), with everything
-  inside it, whatever it is doing. If any of them may do more than the new parent, it is refused, not narrowed:
+  inside it, whatever it is doing. If any of them may do more than any thread it would be inside, it is refused, not narrowed:
   narrowing would have to reach its queued runs and all inside it, and would take access away unsaid.
   Anything new that goes by a thread's place must be right after a move as well, and
   [StudioThreadsRandom.test.ts](../../apps/desktop/test/StudioThreadsRandom.test.ts) moves threads

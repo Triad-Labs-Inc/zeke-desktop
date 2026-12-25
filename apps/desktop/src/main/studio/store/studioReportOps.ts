@@ -149,7 +149,8 @@ export const makeReportOps = (args: {
       ORDER BY p.rowid ASC`,
   );
   const selectBranchStmt = db.prepare("SELECT worktree_branch FROM chats WHERE chat_id = ?");
-  // The last run an agent worked in. Its words may have been in an earlier report.
+  // The last run an agent worked in, and whether the thread it is under now had its words in a
+  // report since: of that run, or of a later one that never began.
   const selectAnswerStmt = db.prepare(
     `SELECT a.content, a.seq,
             COALESCE((SELECT MAX(json_extract(e.payload_json, '$.contentOffset'))
@@ -157,7 +158,11 @@ export const makeReportOps = (args: {
                        WHERE e.run_id = r.run_id AND e.kind = 'activity'), 0) AS last_step_at,
             EXISTS (
               SELECT 1 FROM thread_messages told
-               WHERE told.from_run_id = r.run_id AND told.kind = 'report'
+                JOIN runs ended ON ended.run_id = told.from_run_id
+                JOIN chats c ON c.chat_id = told.from_chat_id
+               WHERE told.from_chat_id = r.chat_id AND told.kind = 'report'
+                 AND ended.rowid >= r.rowid AND told.to_chat_id = c.parent_chat_id
+                 AND told.state <> 'cancelled' AND told.state_reason IS NOT 'thread_deleted'
             ) AS is_told
        FROM messages said
        JOIN runs r ON r.run_id = said.run_id
@@ -191,7 +196,8 @@ export const makeReportOps = (args: {
   );
   const keepMovedReportsStmt = db.prepare(
     `UPDATE thread_messages AS told
-        SET state_reason = NULL,
+        SET state = iif(told.state = 'pending', 'cancelled', told.state),
+            state_reason = 'thread_deleted',
             to_chat_id = (SELECT parent_chat_id FROM chats WHERE chat_id = told.from_chat_id)
       WHERE told.to_chat_id = ?1 AND told.kind = 'report'
         AND EXISTS (
@@ -379,8 +385,8 @@ export const makeReportOps = (args: {
 
       /**
        * Before a thread is deleted: its parent must not wait for work that is gone. What threads
-       * told it that are under another one by now goes to that one. Else nothing would say that
-       * they had told of their work, and they would again.
+       * told it that are under another one by now is kept with that one, but never delivered there:
+       * it only says that they told of that work, or they would again.
        */
       reportDeletedInTx: (chatId: string): StudioThreadMessage | null => {
         keepMovedReportsStmt.run(chatId);
