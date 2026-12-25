@@ -1,5 +1,5 @@
 import { CheckIcon, ChevronRightIcon } from "lucide-react";
-import { memo, useLayoutEffect, useRef } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { setStudioThreadFold, useStudioThreadFold } from "../../lib/studioThreadFolds.ts";
 import { type StudioThreadNode, studioThreadsInside } from "../../lib/studioThreadTree.ts";
@@ -91,7 +91,9 @@ const useKeptFocus = (doneIds: ReadonlySet<string>) => {
  * have no rows; the row they are inside of speaks for them. Folded, what
  * needs the person and the open thread stay in sight, as does a row while it
  * is being renamed. It starts open while something inside is unfinished or
- * open, until the person folds it.
+ * open, and while its "3 done" is. Once it shows open only the person folds
+ * it: they may be reading, pointing or typing there when the last thread
+ * finishes.
  */
 export const StudioThreadBranch = memo(function StudioThreadBranch({
   node,
@@ -115,7 +117,12 @@ export const StudioThreadBranch = memo(function StudioThreadBranch({
   const title = studioThreadTitle(node.summary.chat);
   const chosenOpen = useStudioThreadFold("threads", chatId);
   const doneOpen = useStudioThreadFold("done", chatId) ?? false;
-  const open = chosenOpen ?? (node.inside.open > 0 || openRowId !== null);
+  const [hasShownOpen, setHasShownOpen] = useState(false);
+  const open =
+    chosenOpen ?? (hasShownOpen || doneOpen || node.inside.open > 0 || openRowId !== null);
+  if (open && !hasShownOpen) {
+    setHasShownOpen(true);
+  }
   const kept = new Set([openRowId, renamingId].filter((id) => id !== null));
   const { rows, done } = studioThreadsInside(node, { folded: !open, kept });
   const { branch, holderOf } = useKeptFocus(

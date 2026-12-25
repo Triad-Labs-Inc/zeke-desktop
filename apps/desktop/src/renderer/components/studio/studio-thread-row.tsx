@@ -429,7 +429,9 @@ export const StudioThreadRow = memo(function StudioThreadRow({
         {slot}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-center gap-2">
-            <span className={cn("min-w-0 flex-1 truncate", titleClass)}>{title}</span>
+            <span dir="auto" className={cn("min-w-0 flex-1 truncate", titleClass)}>
+              {title}
+            </span>
             {spoken.length === 0 ? null : <span className="sr-only">, {spoken.join(", ")}</span>}
             <span
               aria-hidden="true"

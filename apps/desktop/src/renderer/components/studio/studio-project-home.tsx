@@ -360,7 +360,7 @@ export function StudioProjectHome({ projectId }: { readonly projectId: string })
                         aria-hidden="true"
                         className="size-3.5 shrink-0 text-muted-foreground"
                       />
-                      <span className="min-w-0 flex-1 truncate">
+                      <span dir="auto" className="min-w-0 flex-1 truncate">
                         {studioThreadTitle(summary.chat)}
                       </span>
                     </button>

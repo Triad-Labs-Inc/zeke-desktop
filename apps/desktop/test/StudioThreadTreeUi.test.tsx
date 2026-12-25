@@ -227,6 +227,49 @@ describe("threads inside a main thread", () => {
   });
 });
 
+/** Everything inside the main thread is done, while the person looks on. */
+const finishAll = () =>
+  act(() => {
+    studioStore.setState((state) => ({
+      chats: state.chats.map((summary) => {
+        const thread = launchPlan.find(({ id }) => id === summary.chat.chatId);
+        return thread === undefined
+          ? summary
+          : fakeThread({ ...thread, ...completed, activeRunStatus: null });
+      }),
+    }));
+  });
+
+describe("a branch that shows, once its last thread finishes", () => {
+  it("stays open, with the focus and the finished threads the person looks at", async () => {
+    const { user } = await mount(launchPlan);
+    await user.click(row("2 done, threads inside Launch plan"));
+    const read = row("Date check");
+    act(() => read.focus());
+    finishAll();
+    expect(document.activeElement).toBe(read);
+    expect(rowsInside("Launch plan")).toHaveLength(5);
+    // Only the person folds it, and that holds.
+    await user.click(fold("Launch plan"));
+    expect(inside("Launch plan")).toBeNull();
+  });
+
+  it("stays open untouched, so no row under it moves", async () => {
+    await mount(launchPlan);
+    finishAll();
+    expect(rowsInside("Launch plan")).toEqual(["4 done, threads inside Launch plan"]);
+  });
+
+  it("is still open when the list comes back, if its done line was opened", async () => {
+    const { user } = await mount(launchPlan);
+    await user.click(row("2 done, threads inside Launch plan"));
+    finishAll();
+    cleanup();
+    render(<StudioSidebar />);
+    expect(rowsInside("Launch plan")).toHaveLength(5);
+  });
+});
+
 describe("the open thread", () => {
   it("marks its row, or the one it is deep inside of, even folded or done", async () => {
     const { user } = await mount(launchPlan);
@@ -382,6 +425,12 @@ describe("a thread's actions", () => {
   });
 });
 
+it("cuts a right-to-left title at its end, not its start", async () => {
+  const title = "خطة إطلاق المنتج الجديد في الأسواق العربية خلال الربع القادم";
+  await mount([{ id: title, ...completed }]);
+  expect(row(title).querySelector("span.truncate")?.getAttribute("dir")).toBe("auto");
+});
+
 describe("the keyboard", () => {
   it("walks, opens and folds the list with arrow keys", async () => {
     const { user } = await mount(launchPlan);
@@ -438,6 +487,33 @@ describe("a row that finishes while the person is on it", () => {
       "3 done, threads inside Launch plan",
     ]);
     expect(document.activeElement).toBe(row("3 done, threads inside Launch plan"));
+  });
+
+  it.each([
+    [
+      "settled threads",
+      () => studioStore.getState().actions.openSettled(),
+      () => studioStore.getState().actions.closeSettled(),
+    ],
+    [
+      "the project's files",
+      () => studioStore.getState().actions.setSidebarPane("files"),
+      () => studioStore.getState().actions.setSidebarPane("threads"),
+    ],
+  ])("stops renaming when the list gives way to %s", async (_, leave, comeBack) => {
+    const { user } = await mount(
+      launchPlan.map((thread) => ({ ...thread, ...inLaunch })),
+      { projects: [launch] },
+    );
+    act(() => studioStore.getState().actions.selectProject(launch.projectId));
+    await user.click(row("Actions for Audience"));
+    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+    await screen.findByRole("textbox", { name: "Rename Audience" });
+    await act(async () => leave());
+    expect(screen.queryByRole("textbox", { name: "Rename Audience" })).toBeNull();
+    await act(async () => comeBack());
+    expect(row("Audience")).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Rename Audience" })).toBeNull();
   });
 
   it("keeps a main thread in sight past the limit while it is renamed", async () => {

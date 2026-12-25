@@ -251,10 +251,13 @@ export function StudioSidebar({
   }
 
   const [renaming, setRenaming] = useState<string | null>(null);
-  if (renaming !== null && !forest.byId.has(renaming)) {
+  const renamingMainId = renaming === null ? null : (forest.places.get(renaming)?.mainId ?? null);
+  const listsThreads =
+    sidebarMode === "active" && (selectedProject === undefined || sidebarPane === "threads");
+  // Its name field went with the list, and must not come back with it.
+  if (renaming !== null && (renamingMainId === null || !listsThreads)) {
     setRenaming(null);
   }
-  const renamingMainId = renaming === null ? null : (forest.places.get(renaming)?.mainId ?? null);
   const keptMainIds = new Set([openMainId, renamingMainId].filter((id) => id !== null));
 
   const askDelete = useCallback((chatId: string, title: string) => {
