@@ -61,6 +61,8 @@ export interface StudioSentPayload {
   readonly question?: string;
   /** For what they typed, the message it is from: "Do not…" can stand right before a quote. */
   readonly around?: string;
+  /** Where all of that message is, when `around` is only a part of it. */
+  readonly wholeAt?: { readonly thread: string; readonly position: number };
 }
 
 const textIn = (payload: unknown, key: keyof StudioSentPayload): string | undefined => {
@@ -71,6 +73,19 @@ const textIn = (payload: unknown, key: keyof StudioSentPayload): string | undefi
   return typeof text === "string" && text.trim() !== "" ? text : undefined;
 };
 
+const placeIn = (payload: unknown): StudioSentPayload["wholeAt"] => {
+  const place: unknown =
+    typeof payload === "object" && payload !== null && "wholeAt" in payload
+      ? payload.wholeAt
+      : undefined;
+  if (typeof place !== "object" || place === null) return undefined;
+  if (!("thread" in place) || !("position" in place)) return undefined;
+  const { thread, position } = place;
+  return typeof thread === "string" && typeof position === "number"
+    ? { thread, position }
+    : undefined;
+};
+
 export const readStudioAskedFor = ({
   payload,
 }: Pick<StudioThreadMessage, "payload">): StudioSentPayload | null => {
@@ -78,6 +93,7 @@ export const readStudioAskedFor = ({
   const saidAt = textIn(payload, "saidAt");
   const question = textIn(payload, "question");
   const around = textIn(payload, "around");
+  const wholeAt = placeIn(payload);
   return askedFor === undefined
     ? null
     : {
@@ -85,6 +101,7 @@ export const readStudioAskedFor = ({
         ...(saidAt === undefined ? {} : { saidAt }),
         ...(question === undefined ? {} : { question }),
         ...(around === undefined ? {} : { around }),
+        ...(wholeAt === undefined ? {} : { wholeAt }),
       };
 };
 

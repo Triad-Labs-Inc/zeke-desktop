@@ -39,11 +39,8 @@ export const standsAlone = (quote: string): boolean =>
  * What is left without quoted lines: a message can carry somebody else's words, such as a
  * review comment Zeke put in the message box (`buildStudioAddressFeedbackPrompt`).
  */
-const ownWords = (text: string): string =>
-  text
-    .split("\n")
-    .filter((line) => !/^\s*>/u.test(line))
-    .join("\n");
+const ownWords = (text: string): string => text.split("\n").filter(isOwnLine).join("\n");
+const isOwnLine = (line: string): boolean => !/^\s*>/u.test(line);
 
 const unspaced =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
@@ -161,19 +158,41 @@ const countOwnWords = (words: string, names: ReadonlyArray<Range>, quote: Range)
 interface Quoted {
   /** As they wrote it, each link by its words. */
   readonly piece: string;
-  /** The message it is from, or as much of that as fits around it. */
+  /** The message it is from with all it quotes, or as much of that as fits around it. */
   readonly around: string;
+  readonly isCut: boolean;
   readonly ownWords: number;
 }
 
-/** As much of `text` around a part of it as another agent is shown, with a "…" where it is cut. */
-const aroundIn = (text: string, { start, end }: Range): string => {
+/** Where in all of a message a place in only its own lines (`ownWords`) is. */
+const placeInAll = (all: string, place: number): number => {
+  let own = 0;
+  let start = 0;
+  for (const line of all.split("\n")) {
+    if (isOwnLine(line)) {
+      if (place <= own + line.length) return start + place - own;
+      own += line.length + 1;
+    }
+    start += line.length + 1;
+  }
+  return all.length;
+};
+
+/**
+ * As much of a message around a part of its own lines as another agent is shown, with a "…" where
+ * it is cut. What it quotes stays in it: that can be the very condition of what it asks.
+ */
+const aroundIn = (all: string, own: Range): Pick<Quoted, "around" | "isCut"> => {
   const { aroundQuoteLength: length } = studioTalkLimits;
-  if (text.length <= length) return text;
-  const before = Math.max(length / 4, (length - (end - start)) / 2);
-  const from = Math.max(0, Math.min(Math.floor(start - before), text.length - length));
-  const shown = text.slice(from, from + length).toWellFormed();
-  return `${from === 0 ? "" : "…"}${shown}${from + length === text.length ? "" : "…"}`;
+  if (all.length <= length) return { around: all, isCut: false };
+  const start = placeInAll(all, own.start);
+  const room = Math.max(length / 4, (length - (placeInAll(all, own.end) - start)) / 2);
+  const from = Math.max(0, Math.min(Math.floor(start - room), all.length - length));
+  const shown = all.slice(from, from + length).toWellFormed();
+  // The rest of a line they quote must not read as their own.
+  const [line = ""] = all.slice(all.lastIndexOf("\n", from - 1) + 1).split("\n", 1);
+  const mark = from === 0 ? "" : isOwnLine(line) ? "…" : "> …";
+  return { around: `${mark}${shown}${from + length === all.length ? "" : "…"}`, isCut: true };
 };
 
 /**
@@ -202,7 +221,7 @@ const quotedIn = (text: string, quote: string): Quoted | undefined => {
     const after = signsAfter.exec(readable.slice(last.end, last.end + 20))?.[0] ?? "";
     best = {
       piece: before + readable.slice(first.start, last.end) + after,
-      around: aroundIn(readable, { start: first.start, end: last.end }),
+      ...aroundIn(withPlainStudioMentions(text), { start: first.start, end: last.end }),
       ownWords: count,
     };
   }
@@ -282,10 +301,15 @@ export const findPersonsWords = (
       }
       if (questionId !== undefined) continue;
       // The newest first, so the first that holds the quote is the last time they said it.
-      for (const { text, at } of yield* store.listTypedMessages(scope, thread)) {
+      for (const { text, at, position } of yield* store.listTypedMessages(scope, thread)) {
         const found = theirsIn(text);
         if (found === undefined) continue;
-        said.push({ askedFor: excerpt(found.piece), saidAt: at, around: found.around });
+        said.push({
+          askedFor: excerpt(found.piece),
+          saidAt: at,
+          around: found.around,
+          ...(found.isCut ? { wholeAt: { thread, position } } : {}),
+        });
         break;
       }
     }

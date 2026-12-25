@@ -259,6 +259,12 @@ describe("what an agent is told about messages from other threads", () => {
     expect(prompt).toContain("If the person's words quoted above ask something of this thread");
     // The person's own message for the turn says what to do then.
     expect(promptOf(quoting, "Carry on")).not.toContain("If the person's words quoted above");
+    // Where that is cut, with how to read all of it.
+    const cut = { askedFor: "tidy up", around: "…tidy up…", wholeAt: { thread: "t", position: 7 } };
+    expect(promptOf(quote(cut))).toContain(
+      '</person_said>\nIt is cut here. Read all of it with zeke_read_thread {"thread":"t","view":"messages","from":7,"offset":0}.\nThe message:',
+    );
+    expect(prompt).not.toContain("It is cut here");
     // Said once where the quote is all they wrote.
     const all = promptOf(quote({ askedFor: "Finish the footer", around: "Finish the footer" }));
     expect(all).toContain("</person_said>\nThe message:");
