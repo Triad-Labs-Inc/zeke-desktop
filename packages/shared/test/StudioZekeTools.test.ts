@@ -93,16 +93,10 @@ describe("the Zeke tools", () => {
     }
   });
 
-  it("are all offered to agents, but for those about questions", () => {
-    const offered = new Set(zekeToolDefinitions.map(({ name }) => name));
+  it("are all offered to agents", () => {
     assert.deepStrictEqual(
-      zekeTools.map(({ name }) => name).filter((name) => !offered.has(name)),
-      [
-        "zeke_ask_user",
-        "zeke_question_guide",
-        "zeke_answer_question",
-        "zeke_pass_question_to_person",
-      ],
+      zekeToolDefinitions.map(({ name }) => name),
+      zekeTools.map(({ name }) => name),
     );
   });
 

@@ -82,7 +82,10 @@ const makeFailingReads = () => {
     return {
       getThreadMessage: flaky("getThreadMessage", real.getThreadMessage),
       getThreadQuestion: flaky("getThreadQuestion", real.getThreadQuestion),
-      listOpenQuestions: flaky("listOpenQuestions", real.listOpenQuestions),
+      listOpenQuestionsForPerson: flaky(
+        "listOpenQuestionsForPerson",
+        real.listOpenQuestionsForPerson,
+      ),
     };
   };
   return Object.assign(failing, { wrapStore });
@@ -375,13 +378,13 @@ describe("asking the person", () => {
           }),
         dirs,
       );
-      failing.next = { listOpenQuestions: [true] };
+      failing.next = { listOpenQuestionsForPerson: [true] };
       yield* withApp(
         agent,
         (harness) =>
           Effect.gen(function* () {
             assert.deepStrictEqual(yield* openIds, [questionId]);
-            assert.deepStrictEqual(failing.next, { listOpenQuestions: [] });
+            assert.deepStrictEqual(failing.next, { listOpenQuestionsForPerson: [] });
             const before = harness.invalidated.length;
             assert.isTrue((yield* reply(questionId, { kind: "skip" })).ok);
             assert.deepStrictEqual(

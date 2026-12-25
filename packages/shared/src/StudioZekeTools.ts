@@ -237,18 +237,10 @@ export const zekeTools = [
 
 export type ZekeToolName = (typeof zekeTools)[number]["name"];
 
-/** Main answers these, but no agent is offered them until the window can show a question. */
-const toolsNotOfferedYet: ReadonlySet<ZekeToolName> = new Set([
-  zekeAskUserTool.name,
-  zekeQuestionGuideTool.name,
-  zekeAnswerQuestionTool.name,
-  zekePassQuestionTool.name,
-]);
-
 /** The part of each tool that crosses to an agent. */
-export const zekeToolDefinitions: ReadonlyArray<ZekeToolDefinition> = zekeTools
-  .filter(({ name }) => !toolsNotOfferedYet.has(name))
-  .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+export const zekeToolDefinitions: ReadonlyArray<ZekeToolDefinition> = zekeTools.map(
+  ({ name, description, inputSchema }) => ({ name, description, inputSchema }),
+);
 
 export const zekeMaxToolNameLength = 128;
 /** A call's arguments, as JSON. The runner refuses more, and main checks again. */

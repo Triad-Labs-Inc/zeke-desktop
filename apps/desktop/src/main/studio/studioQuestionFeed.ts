@@ -23,7 +23,10 @@ export interface StudioQuestionFeed {
 
 export const makeStudioQuestionFeed = (deps: {
   readonly store: Pick<StudioStoreService, "listOpenQuestionsForPerson">;
-  readonly projection: Pick<StudioProjection, "emitChangedThreadMail" | "emitScopePatches">;
+  readonly projection: Pick<
+    StudioProjection,
+    "emitChangedThreadMail" | "emitScopeInvalidated" | "emitScopePatches"
+  >;
   readonly isScopeOpen: (scopeKey: string) => boolean;
 }): StudioQuestionFeed => {
   const { store, projection } = deps;
@@ -35,14 +38,16 @@ export const makeStudioQuestionFeed = (deps: {
   const read = (scope: StudioScope) =>
     Effect.gen(function* () {
       const scopeKey = scopeKeyOf(scope);
-      const before = knownByScope.get(scopeKey) ?? new Set<string>();
+      const before = knownByScope.get(scopeKey);
       const open = yield* store.listOpenQuestionsForPerson(scope);
       const now = new Set(open.map(({ id }) => id));
       knownByScope.set(scopeKey, now);
-      return {
-        opened: open.filter(({ id }) => !before.has(id)),
-        closed: [...before].filter((id) => !now.has(id)),
-      };
+      return before === undefined
+        ? undefined
+        : {
+            opened: open.filter(({ id }) => !before.has(id)),
+            closed: [...before].filter((id) => !now.has(id)),
+          };
     });
 
   const locked = (scope: StudioScope, work: Effect.Effect<void, { readonly _tag: string }>) =>
@@ -60,7 +65,14 @@ export const makeStudioQuestionFeed = (deps: {
       locked(
         scope,
         Effect.gen(function* () {
-          const { opened, closed } = yield* read(scope);
+          const difference = yield* read(scope);
+          if (difference === undefined) {
+            // Nobody could read what the window was given, so it reads all of it again.
+            yield* projection.emitScopeInvalidated(scope, "reconciled");
+            yield* projection.emitChangedThreadMail(scope);
+            return;
+          }
+          const { opened, closed } = difference;
           const patches: ReadonlyArray<StudioPatch> = [
             ...(opened.length === 0
               ? []

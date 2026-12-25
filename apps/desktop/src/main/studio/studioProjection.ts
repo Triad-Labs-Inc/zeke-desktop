@@ -49,6 +49,7 @@ import {
   StudioStoreVersionError,
   studioScopeHash,
 } from "./store/StudioStore.ts";
+import type { ChangedQuestion } from "./store/studioThreadMailOps.ts";
 import { isTakenBack } from "./studioWakeRules.ts";
 
 /**
@@ -485,6 +486,8 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   // Tracks hidden chats that already received a coarse `background_chat_changed`
   // invalidation so streaming tokens in hidden chats emit at most ONCE.
   const dirtyHiddenChats = new Set<string>();
+  /** Questions that changed and that no thread was told of yet, by scope and ID. */
+  const untoldQuestions = new Map<string, ReadonlyMap<string, ChangedQuestion>>();
   /** The versions kept for questions when last looked at, with their files, by scope. */
   const keptVersions = new Map<string, ReadonlyMap<string, string>>();
 
@@ -503,6 +506,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   };
 
   const resetScope = (scope: StudioScope): void => {
+    untoldQuestions.delete(scopeKeyOf(scope));
     keptVersions.delete(scopeKeyOf(scope));
     const prefix = `${scopeKeyOf(scope)}::`;
     for (const key of Array.from(revisions.keys())) {
@@ -649,8 +653,14 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   const sendChangedQuestions = (scope: StudioScope): Effect.Effect<void> =>
     Effect.gen(function* () {
       const changed: Array<StudioThreadQuestion> = [];
-      const noted = yield* deps.store.takeChangedQuestions(scope);
-      for (const { questionId, askedBy } of noted) {
+      const scopeKey = scopeKeyOf(scope);
+      const untold = new Map(untoldQuestions.get(scopeKey));
+      for (const each of yield* deps.store.takeChangedQuestions(scope)) {
+        untold.set(each.questionId, each);
+      }
+      // The store tells each once, so they are kept here until all of them could be read.
+      untoldQuestions.set(scopeKey, untold);
+      for (const { questionId, askedBy } of untold.values()) {
         const question = yield* deps.store.getThreadQuestion(scope, questionId);
         if (question !== undefined) {
           changed.push(question);
@@ -664,7 +674,8 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           }
         }
       }
-      yield* freePictures(scope, noted.length > 0);
+      yield* freePictures(scope, untold.size > 0);
+      untoldQuestions.delete(scopeKey);
       // The window adds new ones in the order they come.
       for (const question of changed.toSorted((a, b) =>
         a.question.createdAt.localeCompare(b.question.createdAt),
@@ -677,7 +688,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
         ]);
       }
     }).pipe(
-      // The thread's next page has them.
+      // The next change sends them, and the thread's next page has them.
       Effect.catch((error) =>
         Effect.logError(`Studio could not read changed questions: ${error["_tag"]}`),
       ),
