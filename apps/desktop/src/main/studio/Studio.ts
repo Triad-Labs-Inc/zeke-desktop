@@ -833,6 +833,7 @@ const makeStudio = Effect.gen(function* () {
       projection.resetScope(scope);
       questionFeed.scopeClosed(scope);
       talkFeed.scopeClosed(scope);
+      limitHolds.scopeClosed(scope);
       yield* store.closeScope(scope);
     });
 

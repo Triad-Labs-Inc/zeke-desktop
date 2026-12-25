@@ -16,7 +16,11 @@ import type {
   IsPausedByLimit,
   LimitToSave,
 } from "./runnerEventCommitter.ts";
-import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
+import type {
+  EndedProviderLimit,
+  StudioStoreError,
+  StudioStoreService,
+} from "./store/StudioStore.ts";
 import type { StudioDispatcher } from "./studioDispatch.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
 import type { ProviderLimitTiming, StudioProviderLimits } from "./studioProviderLimits.ts";
@@ -168,18 +172,27 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
     }
   });
 
-  /** Work that is not queued yet has only what was saved as the limit cut it off. */
-  const forgetEndedLimits: Effect.Effect<void> = Effect.suspend(() => {
-    const ended = limits.takeEnded();
-    const scopes = new Map(
-      Array.from(paused.values()).map(({ scope }) => [scopeKeyOf(scope), scope]),
-    );
-    return Effect.forEach(
-      Array.from(scopes.values()).flatMap((scope) => ended.map((limit) => ({ scope, limit }))),
-      ({ scope, limit }) =>
-        logged("forget a limit that is over", store.forgetCutOffLimit(scope, limit)),
+  /** The limits that ended while the app runs, for a workspace that opens only later. */
+  const ended = new Map<string, EndedProviderLimit>();
+  const forgetIn = (scope: StudioScope, over: Iterable<EndedProviderLimit>): Effect.Effect<void> =>
+    Effect.forEach(
+      over,
+      (limit) => logged("forget a limit that is over", store.forgetCutOffLimit(scope, limit)),
       { discard: true },
     );
+  /** Work that is not queued yet has only what was saved as the limit cut it off. */
+  const forgetEndedLimits: Effect.Effect<void> = Effect.suspend(() => {
+    const over = limits.takeEnded();
+    for (const { at, ...about } of over) ended.set(JSON.stringify(about), { ...about, at });
+    const scopes = new Map(
+      Array.from(paused.values()).flatMap(({ scope }) =>
+        // Writing to one that was closed would open it again, or bring back what was deleted.
+        deps.isScopeOpen(scopeKeyOf(scope)) ? [[scopeKeyOf(scope), scope] as const] : [],
+      ),
+    );
+    return over.length === 0
+      ? Effect.void
+      : Effect.forEach(scopes.values(), (scope) => forgetIn(scope, over), { discard: true });
   });
 
   const look: Effect.Effect<void> = Effect.suspend(() => {
@@ -472,6 +485,13 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
       limits.heldBy(entry) !== null &&
       mayWake(entry.target.provider, false),
 
+    /** Paused work is read again from what is saved once the workspace opens. */
+    scopeClosed: (scope: StudioScope): void => {
+      for (const [key, item] of Array.from(paused)) {
+        if (scopeKeyOf(item.scope) === scopeKeyOf(scope)) paused.delete(key);
+      }
+    },
+
     /** Takes up what waited when the scope was last open. Call it holding the scope lock. */
     scopeOpened: (scope: StudioScope): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -479,6 +499,7 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
         for (const [key, item] of Array.from(paused)) {
           if (scopeKeyOf(item.scope) === scopeKey) paused.delete(key);
         }
+        yield* forgetIn(scope, ended.values());
         const supervise = (run: StudioRun) =>
           store.updateRunTarget(scope, run.runId, supervised(run.target), { keepLastTarget: true });
         const held = (yield* logged("read waiting threads", store.listHeldRuns(scope))) ?? [];

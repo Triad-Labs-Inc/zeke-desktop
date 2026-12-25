@@ -9,9 +9,11 @@ import { studioProviderLimitErrorCode } from "@zeke/shared/studioState";
 import { readStudioReport } from "@zeke/shared/studioThreadProgress";
 import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
 import { Effect } from "effect";
+import { existsSync, renameSync } from "node:fs";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import {
+  studioDbPath,
   StudioStore,
   StudioStoreIOError,
   type StudioStoreService,
@@ -29,7 +31,12 @@ import {
   makeTempDir,
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
-import { makeStudioHarness, scopeA, scopeB } from "./studioServiceTestHelpers.ts";
+import {
+  makeStudioHarness,
+  scopeA,
+  scopeB,
+  scopeOtherAccount,
+} from "./studioServiceTestHelpers.ts";
 import { runStudioSqlForTests } from "./studioStoreTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
@@ -1420,6 +1427,51 @@ describe("Usage limits across a restart", () => {
       });
     },
   );
+
+  it.live("leaves a closed workspace alone as the limit ends, and tells it once it opens", () => {
+    const agents = makeAgents();
+    const harness = makeStudioHarness({
+      adapters: () => agents.adapters,
+      mailboxDelays: { wakeMillis: 5, retryMillis: [5, 5] },
+      ...notQueued(agents),
+    });
+    return Effect.gen(function* () {
+      const studio = yield* Studio;
+      const store = yield* StudioStore;
+      yield* (yield* RunnerSupervisor).waitUntilReady();
+      const isOpen = ({ workspaceId }: StudioScope) =>
+        waitForEffect(() =>
+          studio.getSnapshot.pipe(Effect.map(({ scope }) => scope?.workspaceId === workspaceId)),
+        );
+      const thread = yield* wakeThread("cut off");
+      const cutOff = yield* workingRun(agents, thread);
+      agents.fail(cutOff, anHour());
+      yield* waitForStatuses(thread, ["interrupted"]);
+      assert.isDefined(yield* store.getCutOffLimit(scopeA, cutOff));
+
+      yield* harness.selectWorkspace(scopeOtherAccount.accountId, scopeOtherAccount.workspaceId);
+      yield* isOpen(scopeOtherAccount);
+      yield* harness.signOutAccount(scopeA.accountId);
+      // Whatever writes there now would make it again.
+      const file = studioDbPath(harness.storageRoot, scopeA);
+      yield* waitForEffect(() => Effect.sync(() => !existsSync(`${file}-wal`)));
+      renameSync(file, `${file}.kept`);
+      const chat = yield* store.createChat(scopeOtherAccount, { title: "other" });
+      const typed = yield* say(chat.chatId, "Does it work again?");
+      yield* workingRun(agents, chat.chatId, scopeOtherAccount);
+      agents.say(typed, "Yes");
+      agents.finish(typed);
+      yield* waitForStatuses(chat.chatId, ["completed"], scopeOtherAccount);
+      yield* longEnough;
+      assert.isFalse(existsSync(file));
+
+      renameSync(`${file}.kept`, file);
+      yield* harness.signInAccount(scopeA.accountId);
+      yield* harness.selectWorkspace(scopeA.accountId, scopeA.workspaceId);
+      yield* isOpen(scopeA);
+      assert.isUndefined(yield* store.getCutOffLimit(scopeA, cutOff));
+    }).pipe(Effect.provide(harness.layer));
+  });
 
   it.live("still waits, for the same reason, and then goes on one at a time", () => {
     const dirs = makeDirs();
