@@ -2,7 +2,6 @@ import type { StudioScope, StudioThreadMessage, ZekeToolResponse } from "@zeke/s
 import {
   checkGeneratedUi,
   generatedUiLimits,
-  generatedUiQuestions,
   type GeneratedUiSpec,
   readSavedGeneratedUi,
 } from "@zeke/shared/generatedUi";
@@ -25,7 +24,7 @@ import type {
   StudioAnswerQuestionResult,
   StudioQuestionReply,
 } from "../../studioIpc.ts";
-import { studioQuestionLimits } from "./store/studioQuestionOps.ts";
+import { type AskQuestionResult, studioQuestionLimits } from "./store/studioQuestionOps.ts";
 import {
   StudioInvalidInputError,
   StudioInvalidTransitionError,
@@ -36,8 +35,10 @@ import {
 import type { StudioMailbox } from "./studioMailbox.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
 import {
+  type FoundPicture,
   type LibraryPicture,
   nameLayoutPictures,
+  picturesIn,
   type StudioNamedPictures,
   withLibraryPictures,
 } from "./studioNamedPictures.ts";
@@ -82,15 +83,23 @@ const askedNext =
 
 const tooLate = "Zeke was too busy to do this in time. Nothing was done.";
 
-/** The pictures a layout shows, by the library file each is a version of. */
-const imagesIn = (spec: GeneratedUiSpec) =>
-  generatedUiQuestions(spec).flatMap((question) =>
-    question.type !== "Compare"
-      ? []
-      : question.props.options.flatMap(({ preview }) =>
-          preview.kind === "image" ? [preview] : [],
-        ),
-  );
+const askRefusals: Readonly<
+  Record<Exclude<AskQuestionResult["kind"], "asked" | "asked_before">, ZekeToolResponse>
+> = {
+  run_ended: refuse("not_found", "This turn is over, so the question was not asked."),
+  too_many_open: refuse(
+    "limit_exceeded",
+    `The question was not asked: ${studioQuestionLimits.open} of yours still wait for an answer. End your turn; the answers come to you.`,
+  ),
+  too_many_in_run: refuse(
+    "limit_exceeded",
+    `The question was not asked: this turn already asked ${studioQuestionLimits.perRun}. End your turn, and put several questions in one \`layout\` next time.`,
+  ),
+  picture_gone: refuse(
+    "not_found",
+    "The question was not asked: one of its pictures was saved again or deleted meanwhile. Call again.",
+  ),
+};
 
 type ReadReply =
   | { readonly ok: true; readonly body: string; readonly payload: StudioAnswerPayload }
@@ -162,7 +171,7 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
   ) =>
     Effect.gen(function* () {
       const problems: Array<string> = [];
-      for (const { fileId, versionNumber } of imagesIn(spec)) {
+      for (const { fileId, versionNumber } of picturesIn(spec)) {
         if (named.has(fileId)) continue;
         const file = yield* findImage(scope, fileId);
         const versions =
@@ -217,17 +226,37 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       }
       // A retry is answered as the first try was, whatever became of its pictures.
       const isRetry = (yield* store.getThreadQuestion(scope, call.callKey)) !== undefined;
-      const problems = isRetry ? [] : yield* missingImages(scope, check.spec, named.names);
-      const pictures = new Map<string, LibraryPicture>();
-      for (const [placeholder, name] of isRetry || problems.length > 0 ? [] : named.names) {
-        const found = yield* deps.pictures.find(call, name);
-        if (found.ok) pictures.set(placeholder, found.picture);
-        else problems.push(found.message);
+      let { spec } = check;
+      if (!isRetry) {
+        // Everything is looked at before anything is taken in, or a refused question would
+        // leave its pictures in the library.
+        const problems = yield* missingImages(scope, spec, named.names);
+        const found = new Map<string, Extract<FoundPicture, { readonly ok: true }>>();
+        for (const [placeholder, name] of named.names) {
+          const picture = yield* deps.pictures.find(call, name);
+          if (picture.ok) found.set(placeholder, picture);
+          else problems.push(picture.message);
+        }
+        if (problems.length > 0) {
+          return refuse("not_found", `The question was not asked. ${problems.join(" ")}`);
+        }
+        const refusal = yield* store.getAskRefusal(scope, runId);
+        if (refusal !== null) {
+          return askRefusals[refusal];
+        }
+        const pictures = new Map<string, LibraryPicture>();
+        for (const [placeholder, { take }] of found) {
+          if (!call.canStillAct()) {
+            return refuse("storage_error", tooLate);
+          }
+          const taken = yield* take;
+          if (!taken.ok) {
+            return refuse("not_found", `The question was not asked. ${taken.message}`);
+          }
+          pictures.set(placeholder, taken.picture);
+        }
+        spec = withLibraryPictures(spec, pictures);
       }
-      if (problems.length > 0) {
-        return refuse("not_found", `The question was not asked. ${problems.join(" ")}`);
-      }
-      const spec = withLibraryPictures(check.spec, pictures);
       if (!call.canStillAct()) {
         return refuse("storage_error", tooLate);
       }
@@ -237,22 +266,10 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
         onlyPerson,
         body,
         payload: studioQuestionPayload(spec),
+        pictures: picturesIn(spec),
       });
-      switch (asked.kind) {
-        case "run_ended":
-          return refuse("not_found", "This turn is over, so the question was not asked.");
-        case "too_many_open":
-          return refuse(
-            "limit_exceeded",
-            `The question was not asked: ${studioQuestionLimits.open} of yours still wait for an answer. End your turn; the answers come to you.`,
-          );
-        case "too_many_in_run":
-          return refuse(
-            "limit_exceeded",
-            `The question was not asked: this turn already asked ${studioQuestionLimits.perRun}. End your turn, and put several questions in one \`layout\` next time.`,
-          );
-        case "asked":
-        case "asked_before":
+      if (asked.kind !== "asked" && asked.kind !== "asked_before") {
+        return askRefusals[asked.kind];
       }
       const { question } = asked;
       yield* mailbox.saved(scope, [question]);
@@ -423,7 +440,7 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
       }
       if (reply.kind !== "skip") {
         const reading = readSavedGeneratedUi(savedStudioQuestion(found.question));
-        for (const { fileId } of reading.status === "ready" ? imagesIn(reading.spec) : []) {
+        for (const { fileId } of reading.status === "ready" ? picturesIn(reading.spec) : []) {
           if ((yield* findImage(scope, fileId)) === undefined) {
             return no(
               "invalid_state",

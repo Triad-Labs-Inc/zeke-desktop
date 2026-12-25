@@ -523,6 +523,8 @@ export type LocatedWorkFile =
   | { readonly kind: "outside" }
   | { readonly kind: "symlink" }
   | { readonly kind: "too_large" }
+  /** It, or a folder on the way to it, does not let us in. */
+  | { readonly kind: "unreadable" }
   /** There, but in a place or of a kind `collectWorkFiles` leaves out; `part` is what it goes by. */
   | { readonly kind: "left_out"; readonly part: string };
 
@@ -545,6 +547,15 @@ const partsBelow = (roots: ReadonlyArray<string>, given: string): ReadonlyArray<
  * hold any number of files.
  */
 export const locateWorkFile = (workDir: string, given: string): LocatedWorkFile => {
+  try {
+    return locateReadableWorkFile(workDir, given);
+  } catch {
+    return { kind: "unreadable" };
+  }
+};
+
+/** Throws for a folder that can't be listed, or whose files can't be looked at. */
+const locateReadableWorkFile = (workDir: string, given: string): LocatedWorkFile => {
   let workReal: string;
   try {
     if (!lstatSync(workDir).isDirectory()) {
@@ -562,12 +573,7 @@ export const locateWorkFile = (workDir: string, given: string): LocatedWorkFile 
   let relPrefix = "";
   let rules: ReadonlyArray<GitignoreRule> = [];
   for (const [depth, part] of parts.entries()) {
-    let names: ReadonlyArray<string>;
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return { kind: "none" };
-    }
+    const names = readdirSync(dir);
     if (depth > studioMaxScanDepth || (depth > 0 && isClonedGitRepository(dir, names))) {
       return { kind: "left_out", part: relPrefix };
     }

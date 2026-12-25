@@ -256,6 +256,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       answerQuestionAsPerson: lift((db) => db.answerQuestionAsPerson),
       listThreadMessages: lift((db) => db.listThreadMessages),
       askQuestion: lift((db) => db.askQuestion),
+      getAskRefusal: lift((db) => db.getAskRefusal),
       getThreadQuestion: lift((db) => db.getThreadQuestion),
       listThreadQuestions: lift((db) => db.listThreadQuestions),
       listOpenQuestions: lift((db) => db.listOpenQuestions),

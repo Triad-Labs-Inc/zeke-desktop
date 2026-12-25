@@ -2,6 +2,7 @@ import type { StudioScope } from "@zeke/shared";
 import { Effect, Semaphore } from "effect";
 import type { StudioPatch } from "../../studioIpc.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
+import { picturesOfQuestion } from "./studioNamedPictures.ts";
 import { scopeKeyOf, type StudioProjection } from "./studioProjection.ts";
 
 /**
@@ -23,6 +24,8 @@ interface KnownQuestion {
   readonly fromChatId: string | null;
   /** Who has it; `null` for the person. */
   readonly toChatId: string | null;
+  /** The library files its pictures are versions of. */
+  readonly pictureFileIds: ReadonlyArray<string>;
 }
 
 const isPersons = (known: KnownQuestion | undefined): boolean => known?.toChatId === null;
@@ -31,6 +34,11 @@ export const makeStudioQuestionFeed = (deps: {
   readonly store: Pick<StudioStoreService, "listOpenQuestions" | "getThreadQuestion">;
   readonly projection: Pick<StudioProjection, "emitChatPatchesOrInvalidate" | "emitScopePatches">;
   readonly isScopeOpen: (scopeKey: string) => boolean;
+  /** Questions that showed versions of these files are gone, so the versions may go too. */
+  readonly onPicturesFreed: (
+    scope: StudioScope,
+    fileIds: ReadonlyArray<string>,
+  ) => Effect.Effect<void>;
 }): StudioQuestionFeed => {
   const { store, projection } = deps;
   const knownByScope = new Map<string, ReadonlyMap<string, KnownQuestion>>();
@@ -43,7 +51,14 @@ export const makeStudioQuestionFeed = (deps: {
       const before = knownByScope.get(scopeKey) ?? new Map<string, KnownQuestion>();
       const open = yield* store.listOpenQuestions(scope);
       const now = new Map<string, KnownQuestion>(
-        open.map(({ id, fromChatId, toChatId }) => [id, { fromChatId, toChatId }]),
+        open.map((question) => [
+          question.id,
+          {
+            fromChatId: question.fromChatId,
+            toChatId: question.toChatId,
+            pictureFileIds: picturesOfQuestion(question).map(({ fileId }) => fileId),
+          },
+        ]),
       );
       knownByScope.set(scopeKey, now);
       return { before, open, now };
@@ -80,6 +95,10 @@ export const makeStudioQuestionFeed = (deps: {
               : [{ kind: "questions_closed" as const, questionIds: closed }]),
           ];
           yield* projection.emitScopePatches(scope, patches);
+          const freed = [...before].flatMap(([id, known]) =>
+            now.has(id) ? [] : known.pictureFileIds,
+          );
+          yield* deps.onPicturesFreed(scope, [...new Set(freed)]);
 
           for (const [id, { fromChatId }] of new Map([...before, ...now])) {
             const isSame = before.has(id) && before.get(id)?.toChatId === now.get(id)?.toChatId;

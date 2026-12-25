@@ -336,6 +336,8 @@ const makeStudio = Effect.gen(function* () {
   const questionFeed = makeStudioQuestionFeed({
     store,
     projection,
+    // Made below, before any question can close.
+    onPicturesFreed: (scope, fileIds) => fileCapture.freeOldVersions(scope, fileIds),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
   });
 

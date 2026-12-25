@@ -39,16 +39,24 @@ export interface AskQuestionInput extends Pick<AddThreadMessageInput, "body" | "
   readonly fromRunId: string;
   /** Skips the thread above, which could otherwise answer. */
   readonly onlyPerson: boolean;
+  /** Every picture it shows. All must be there as it is saved: from then on they are kept for it. */
+  readonly pictures?: ReadonlyArray<{ readonly fileId: string; readonly versionNumber: number }>;
 }
+
+/** Why a run can't ask now, whatever it asks. */
+export type AskRefusal =
+  | "too_many_open"
+  | "too_many_in_run"
+  /** The run is over, so nobody would be left to take the question back. */
+  | "run_ended";
 
 export type AskQuestionResult =
   | { readonly kind: "asked"; readonly question: StudioThreadMessage }
   /** An earlier try saved it; nothing changed. */
   | { readonly kind: "asked_before"; readonly question: StudioThreadMessage }
-  | { readonly kind: "too_many_open" }
-  | { readonly kind: "too_many_in_run" }
-  /** The run is over, so nobody would be left to take the question back. */
-  | { readonly kind: "run_ended" };
+  | { readonly kind: AskRefusal }
+  /** A picture was deleted, or its version let go of for a newer one, since it was looked up. */
+  | { readonly kind: "picture_gone" };
 
 export const makeQuestionOps = (args: {
   readonly db: DatabaseSync;
@@ -121,6 +129,35 @@ export const makeQuestionOps = (args: {
      ORDER BY created_at ASC, position ASC`,
   );
 
+  const hasVersionStmt = db.prepare(
+    `SELECT 1 FROM library_file_versions v JOIN library_files f ON f.file_id = v.file_id
+      WHERE v.file_id = ? AND v.version_number = ? AND f.deleted_at IS NULL`,
+  );
+
+  const isInLibrary = (picture: { readonly fileId: string; readonly versionNumber: number }) =>
+    hasVersionStmt.get(picture.fileId, picture.versionNumber) !== undefined;
+
+  const readAsker = (runId: string) => {
+    const asker = selectAskerStmt.get(runId);
+    if (asker === undefined) {
+      throw new StudioNotFoundError({ entity: "run", id: runId });
+    }
+    const chatId = readTextColumn(dbPath, asker.chat_id, "corrupt_run_chat_id");
+    const counts = countAskedStmt.get(chatId, runId);
+    const refusal: AskRefusal | null = isTerminalRunStatus(decodeRunStatus(dbPath, asker.status))
+      ? "run_ended"
+      : Number(counts?.in_run) >= studioQuestionLimits.perRun
+        ? "too_many_in_run"
+        : Number(counts?.open) >= studioQuestionLimits.open
+          ? "too_many_open"
+          : null;
+    return {
+      chatId,
+      parentChatId: readNullableTextColumn(dbPath, asker.parent_chat_id),
+      refusal,
+    };
+  };
+
   const decode = (row: SqlRow): StudioThreadMessage => decodeThreadMessageRow(dbPath, row);
 
   return {
@@ -146,28 +183,18 @@ export const makeQuestionOps = (args: {
             }
             return { kind: "asked_before", question };
           }
-          const asker = selectAskerStmt.get(input.fromRunId);
-          if (asker === undefined) {
-            throw new StudioNotFoundError({ entity: "run", id: input.fromRunId });
+          const asker = readAsker(input.fromRunId);
+          if (asker.refusal !== null) {
+            return { kind: asker.refusal };
           }
-          if (isTerminalRunStatus(decodeRunStatus(dbPath, asker.status))) {
-            return { kind: "run_ended" };
-          }
-          const fromChatId = readTextColumn(dbPath, asker.chat_id, "corrupt_run_chat_id");
-          const counts = countAskedStmt.get(fromChatId, input.fromRunId);
-          if (Number(counts?.in_run) >= studioQuestionLimits.perRun) {
-            return { kind: "too_many_in_run" };
-          }
-          if (Number(counts?.open) >= studioQuestionLimits.open) {
-            return { kind: "too_many_open" };
+          if (!(input.pictures ?? []).every(isInLibrary)) {
+            return { kind: "picture_gone" };
           }
           const question = addThreadMessageInTx({
             id: input.id,
-            fromChatId,
+            fromChatId: asker.chatId,
             fromRunId: input.fromRunId,
-            toChatId: input.onlyPerson
-              ? null
-              : readNullableTextColumn(dbPath, asker.parent_chat_id),
+            toChatId: input.onlyPerson ? null : asker.parentChatId,
             kind: "question",
             body: input.body,
             payload: input.payload,
@@ -175,6 +202,10 @@ export const makeQuestionOps = (args: {
           return { kind: "asked", question };
         });
       }),
+
+    /** Whether `askQuestion` would refuse this run now, to know before its files are taken in. */
+    getAskRefusal: (runId: string): AskRefusal | null =>
+      runOp("get_ask_refusal", () => readAsker(runId).refusal),
 
     /** One question with its answer, or `undefined` when there is no question with that id. */
     getThreadQuestion: (id: string): StudioThreadQuestion | undefined =>

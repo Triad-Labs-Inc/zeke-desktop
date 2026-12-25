@@ -25,6 +25,7 @@ import {
   makeKeyedEffectLock,
   makeLibraryFileLock,
   promoteFileVersionToLibrary,
+  pruneExcessVersions,
   readStagedManifest,
   recordStagedManifestEntries,
   safeLstatEffect,
@@ -865,6 +866,10 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
    * after it would: that one finds it taken, and saves it again only if it changed.
    * A file of a checkout, which no capture reads, is taken as the chat's own under
    * `checkout/`, so it is never confused with an attachment of the same name.
+   *
+   * The library may have moved on from the file and kept none of its bytes: an
+   * attachment nobody touched here, say, that another thread changed. Then it is
+   * taken as a file of its own, never as an old version of the one others share.
    * Answers the version that holds exactly the bytes of `expectedSha256`.
    */
   const takeWorkFile = (args: {
@@ -895,9 +900,8 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
       return taken?.sha256 === expectedSha256 ? taken.fileId : undefined;
     });
 
-    const fromCheckout = Effect.gen(function* () {
+    const asOwnFile = Effect.fnUntraced(function* (relativePath: string) {
       const { file } = located;
-      const relativePath = `checkout/${file.relativePath}`;
       if (relativePath.length > 1024) return undefined;
       const existing = yield* deps.store.getLibraryFileByChatPath(scope, chatId, relativePath);
       const promoted = yield* promoteFileVersionToLibrary({
@@ -941,13 +945,57 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
           const workReal = resolveExistingDirectory(
             deps.directories.chatPaths(scope, chatId).workDir,
           );
-          const fileId = yield* located.workReal === workReal ? fromWork : fromCheckout;
-          if (fileId === undefined) return undefined;
-          const versions = yield* deps.store.listLibraryFileVersions(scope, fileId);
-          return versions.find(({ sha256 }) => sha256 === expectedSha256);
+          const { relativePath } = located.file;
+          const versionIn = Effect.fnUntraced(function* (fileId: string | undefined) {
+            const versions =
+              fileId === undefined ? [] : yield* deps.store.listLibraryFileVersions(scope, fileId);
+            return versions.find(({ sha256 }) => sha256 === expectedSha256);
+          });
+          const taken = yield* located.workReal === workReal
+            ? fromWork
+            : asOwnFile(`checkout/${relativePath}`);
+          return (
+            (yield* versionIn(taken)) ??
+            (yield* versionIn(yield* asOwnFile(`shown in a question/${relativePath}`)))
+          );
         }),
       ),
     );
+  };
+
+  /** Lets go of older versions kept only for questions that are closed now (`deleteLibraryFileVersions`). */
+  const freeOldVersions = (
+    scope: StudioScope,
+    fileIds: ReadonlyArray<string>,
+  ): Effect.Effect<void> => {
+    const sKey = scopeKeyOf(scope);
+    const freeAll = Effect.forEach(
+      fileIds,
+      (fileId) =>
+        fileLock(
+          scope,
+          fileId,
+          Effect.suspend(() =>
+            deps.isScopeOpen(sKey)
+              ? pruneExcessVersions(
+                  deps.store,
+                  deps.directories,
+                  scope,
+                  fileId,
+                  deps.maxVersions ?? studioMaxLibraryVersions,
+                )
+              : Effect.succeed(0),
+          ),
+          // The file's next save tries again.
+        ).pipe(Effect.orElseSucceed(() => 0)),
+      { discard: true },
+    );
+    return fileIds.length === 0
+      ? Effect.void
+      : Effect.forkIn(
+          trackInflight(captureChatKey(sKey, "old-versions"), freeAll),
+          deps.serviceScope,
+        ).pipe(Effect.asVoid);
   };
 
   /**
@@ -1086,6 +1134,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
     fileLock,
     schedulePostRunCapture,
     takeWorkFile,
+    freeOldVersions,
     drainAndVerifyBeforeDelete,
     cancelScopeAndAwait,
     hasPendingCapture: (scopeKey: string, chatId: string): boolean => {

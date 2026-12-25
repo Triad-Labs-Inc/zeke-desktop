@@ -1,10 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { StudioScope, ZekeToolResponse } from "@zeke/shared";
+import type { StudioAttachmentRef, StudioScope, ZekeToolResponse } from "@zeke/shared";
 import { readSavedGeneratedUi } from "@zeke/shared/generatedUi";
 import { savedStudioQuestion } from "@zeke/shared/studioQuestions";
 import { Effect } from "effect";
 import {
-  appendFileSync,
+  chmodSync,
   copyFileSync,
   mkdirSync,
   realpathSync,
@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
+import { studioQuestionLimits } from "../src/main/studio/store/studioQuestionOps.ts";
 import { StudioStore } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { git, gitBinary, makeGitRepo } from "./studioGitTestHelpers.ts";
@@ -59,7 +60,7 @@ const withApp = <A, E>(
 };
 
 /** Starts a run in a thread and answers its folder. */
-const begin = (agent: Agent, chatId: string) =>
+const begin = (agent: Agent, chatId: string, attachments?: ReadonlyArray<StudioAttachmentRef>) =>
   Effect.gen(function* () {
     const index = agent.inputs.length;
     const started = yield* (yield* Studio).startRun({
@@ -67,6 +68,7 @@ const begin = (agent: Agent, chatId: string) =>
       clientRequestId: `request-${index}`,
       prompt: "Go",
       target: makeBaseTarget(),
+      ...(attachments === undefined ? {} : { attachments }),
     });
     assert.isTrue(started.ok);
     yield* waitForEffect(() => Effect.sync(() => agent.inputs.length > index), 15_000);
@@ -110,6 +112,7 @@ const askWith = (
   index: number,
   preview: Readonly<Record<string, unknown>>,
   more: Readonly<Record<string, unknown>> = {},
+  other?: Readonly<Record<string, unknown>>,
 ) =>
   Effect.promise(() =>
     agent.inputs[index]!.zekeTools!.execute("zeke_ask_user", {
@@ -124,7 +127,11 @@ const askWith = (
               label: "Look",
               options: [
                 { label: "A", preview: { kind: "image", ...preview } },
-                { label: "B", preview: { kind: "text", text: "b" } },
+                {
+                  label: "B",
+                  preview:
+                    other === undefined ? { kind: "text", text: "b" } : { kind: "image", ...other },
+                },
               ],
             },
           },
@@ -171,6 +178,9 @@ describe("a picture the run just made", () => {
         const file = path.join(workDir, "drafts", "a b.png");
         writeFileSync(file, redPng);
         const found = [];
+        // No address, for all its colon.
+        writeFileSync(path.join(workDir, "v2:final.png"), bluePng);
+        yield* askAndSee(agent, index, "v2:final.png", bluePng);
         for (const name of [
           "drafts/a b.png",
           "./drafts/../drafts/a b.png",
@@ -185,7 +195,7 @@ describe("a picture the run just made", () => {
         const files = yield* store.listLibraryFiles(scopeA, { sourceChatId: chatId });
         assert.sameMembers(
           files.map(({ relativePath }) => relativePath),
-          ["drafts/a b.png", `zz-${index}.txt`],
+          ["drafts/a b.png", "v2:final.png", `zz-${index}.txt`],
         );
         const versions = yield* store.listLibraryFileVersions(scopeA, fileId);
         assert.deepStrictEqual(
@@ -213,16 +223,141 @@ describe("a picture the run just made", () => {
         assert.deepStrictEqual(yield* versionsNow, [2, 1]);
         assert.deepStrictEqual(yield* shown(picture), redPng);
 
-        // Nobody needs it once the question is answered, so the next save lets it go.
+        // Nobody needs it once the question is answered.
         const answered = yield* (yield* Studio).answerQuestion({
           questionId,
           reply: { kind: "answers", answers: { look: "A" } },
         });
         assert.isTrue(answered.ok);
-        yield* waitForEffect(() => Effect.sync(() => agent.inputs.length === 2));
-        appendFileSync(file, "more");
-        yield* end(agent, 1, chatId);
-        assert.deepStrictEqual(yield* versionsNow, [3]);
+        yield* waitForEffect(() =>
+          versionsNow.pipe(Effect.map((now) => now.length === 1 && now[0] === 2)),
+        );
+        assert.isNull(yield* shown(picture));
+      }),
+    ),
+  );
+
+  it.live.each(["stopped", "deleted"])("is let go of when its thread is %s", (how) =>
+    withApp((agent) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const chatId = yield* makeThread("Layouts");
+        const { index, workDir } = yield* begin(agent, chatId);
+        const file = path.join(workDir, "a.png");
+        writeFileSync(file, redPng);
+        const { picture } = yield* askAndSee(agent, index, "a.png", redPng);
+        writeFileSync(file, bluePng);
+        const versions = store
+          .listLibraryFileVersions(scopeA, picture.fileId)
+          .pipe(Effect.map((all) => all.map(({ versionNumber }) => versionNumber)));
+        if (how === "stopped") {
+          assert.isTrue((yield* askWith(agent, index, { file: "a.png" }, { repeat: 2 })).ok);
+          assert.deepStrictEqual(yield* versions, [2, 1]);
+          yield* studio.cancelRun({ runId: agent.inputs[index]!.runId });
+        } else {
+          yield* end(agent, index, chatId);
+          assert.deepStrictEqual(yield* versions, [2, 1]);
+          assert.isTrue((yield* studio.deleteChat(chatId)).ok);
+        }
+        yield* waitForEffect(() => versions.pipe(Effect.map((all) => all.length === 1)));
+        assert.deepStrictEqual(yield* versions, [2]);
+        assert.lengthOf(yield* store.listOpenQuestions(scopeA), 0);
+      }),
+    ),
+  );
+
+  it.live("is shown as this thread has it when another moved its shared copy on", () =>
+    withApp((agent) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const source = path.join(makeTempDir("zeke-photo-"), "photo.png");
+        writeFileSync(source, redPng);
+        const imported = yield* studio.importAttachments({ chatId: null, filePaths: [source] });
+        assert.isTrue(imported.ok);
+        if (!imported.ok) return;
+        const sharedId = imported.data[0]!.fileId!;
+        const one = yield* makeThread("One");
+        const first = yield* begin(agent, one, imported.data);
+        yield* end(agent, first.index, one);
+        const two = yield* makeThread("Two");
+        const second = yield* begin(agent, two, imported.data);
+        writeFileSync(path.join(second.workDir, "photo.png"), bluePng);
+        yield* end(agent, second.index, two);
+        const sharedVersions = store
+          .listLibraryFileVersions(scopeA, sharedId)
+          .pipe(Effect.map((all) => all.map(({ versionNumber }) => versionNumber)));
+        assert.deepStrictEqual(yield* sharedVersions, [2]);
+
+        const again = yield* begin(agent, one);
+        const { picture } = yield* askAndSee(agent, again.index, "photo.png", redPng);
+        assert.notStrictEqual(picture.fileId, sharedId);
+        const repeated = yield* askWith(agent, again.index, { file: "./photo.png" });
+        assert.isTrue(repeated.ok, messageOf(repeated));
+        assert.deepStrictEqual((yield* savedPicture).picture, picture);
+        yield* end(agent, again.index, one);
+        assert.deepStrictEqual(yield* sharedVersions, [2]);
+        assert.deepStrictEqual(yield* shown({ fileId: sharedId, versionNumber: 2 }), bluePng);
+        const file = yield* store.getLibraryFile(scopeA, picture.fileId);
+        assert.deepInclude(file, { sourceChatId: one, displayName: "photo.png" });
+      }),
+    ),
+  );
+
+  it.live("is not taken in for a question that is refused, for its other pictures or a limit", () =>
+    withApp((agent) =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const chatId = yield* makeThread("Layouts");
+        const { index, workDir } = yield* begin(agent, chatId);
+        writeFileSync(path.join(workDir, "a.png"), redPng);
+        const taken = store
+          .listLibraryFiles(scopeA, { sourceChatId: chatId })
+          .pipe(Effect.map((files) => files.length));
+        const missing = yield* askWith(agent, index, { file: "a.png" }, {}, { file: "b.png" });
+        assert.include(messageOf(missing), 'No picture "b.png"');
+        assert.strictEqual(yield* taken, 0);
+        for (let number = 0; number < studioQuestionLimits.open; number += 1) {
+          const asked = yield* Effect.promise(() =>
+            agent.inputs[index]!.zekeTools!.execute("zeke_ask_user", { question: `${number}?` }),
+          );
+          assert.isTrue(asked.ok);
+        }
+        const tooMany = yield* askWith(agent, index, { file: "a.png" });
+        assert.include(messageOf(tooMany), "still wait for an answer");
+        assert.strictEqual(yield* taken, 0);
+      }),
+    ),
+  );
+
+  it.live("must still be there as the question is saved, also one given by its ID", () =>
+    withApp((agent) =>
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const chatId = yield* makeThread("Layouts");
+        const { index, workDir } = yield* begin(agent, chatId);
+        const file = path.join(workDir, "a.png");
+        writeFileSync(file, redPng);
+        const { questionId, picture } = yield* askAndSee(agent, index, "a.png", redPng);
+        const answered = yield* (yield* Studio).answerQuestion({
+          questionId,
+          reply: { kind: "skip" },
+        });
+        assert.isTrue(answered.ok);
+        // Taking in the new `a.png` lets go of the version the other option was given by ID.
+        writeFileSync(file, bluePng);
+        const refused = yield* askWith(agent, index, picture, {}, { file: "a.png" });
+        assert.include(messageOf(refused), "Call again");
+        assert.lengthOf(yield* store.listOpenQuestions(scopeA), 0);
+        const gone = yield* store.askQuestion(scopeA, {
+          id: "gone",
+          fromRunId: agent.inputs[index]!.runId,
+          onlyPerson: true,
+          body: "Which?",
+          pictures: [picture],
+        });
+        assert.deepStrictEqual(gone, { kind: "picture_gone" });
       }),
     ),
   );
@@ -249,7 +384,12 @@ describe("a picture the run just made", () => {
         put(".gitignore", "hidden/\n");
         put("hidden/a.png", redPng);
         put("large.png", Buffer.concat([redPng, Buffer.alloc(16 * 1024 * 1024)]));
+        put("closed/a.png", redPng);
+        // Its names can be listed, and nothing in it looked at.
+        chmodSync(path.join(workDir, "closed"), 0o600);
+        const isRoot = process.getuid?.() === 0;
         const cases: ReadonlyArray<readonly [string, string]> = [
+          ...(isRoot ? [] : [["closed/a.png", "can't be read"] as const]),
           ["layout-a.png", 'No picture "layout-a.png" in this thread\'s folder'],
           ["Drawing.png", "No picture"],
           ["node_modules", "No picture"],
@@ -265,11 +405,13 @@ describe("a picture the run just made", () => {
           ["hidden/a.png", "a place Studio leaves out"],
           ["large.png", "larger than 16 MB"],
           ["https://example.com/a.png", "is an address"],
+          ["data:image/png;base64,AAAA", "is an address"],
         ];
         for (const [file, words] of cases) {
           const refused = yield* askWith(agent, index, { file });
           assert.include(messageOf(refused), words, file);
         }
+        chmodSync(path.join(workDir, "closed"), 0o700);
         for (const preview of [{ file: 5 }, { file: " " }, { file: "a.png", fileId: "f" }]) {
           const refused = yield* askWith(agent, index, preview);
           assert.strictEqual(refused.ok ? "" : refused.error, "invalid_payload");

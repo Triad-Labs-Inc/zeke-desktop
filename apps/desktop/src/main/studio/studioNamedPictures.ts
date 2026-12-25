@@ -1,10 +1,11 @@
 import {
   type StudioLibraryFile,
-  type StudioLibraryFileVersion,
   studioMimeTypeForPath,
+  type StudioThreadMessage,
 } from "@zeke/shared";
 import { docImageKindOf, docImageProblem } from "@zeke/shared/docImageRules";
-import type { GeneratedUiSpec } from "@zeke/shared/generatedUi";
+import { type GeneratedUiSpec, readSavedGeneratedUi } from "@zeke/shared/generatedUi";
+import { savedStudioQuestion } from "@zeke/shared/studioQuestions";
 import { Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import type { VerifiedRunCaller } from "./runnerSupervisorTypes.ts";
@@ -13,7 +14,7 @@ import { readFileBytesNoFollowAsync, resolveContainedLibraryFile } from "./studi
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
 import { StudioCaptureError, type StudioFileCaptureController } from "./studioFileCapture.ts";
 import { studioMaxImagePreviewBytes } from "./studioPreviewReader.ts";
-import { blobVariantsOf, pickLikelyCopies } from "./studioPrivatePaths.ts";
+import { blobVariantOf, pickLikelyCopies } from "./studioPrivatePaths.ts";
 import { type LocatedWorkFile, locateWorkFile } from "./studioWorkScan.ts";
 
 /**
@@ -116,19 +117,46 @@ export const withLibraryPictures = (
         ),
       };
 
+/** Every picture a layout shows. */
+export const picturesIn = (spec: GeneratedUiSpec): ReadonlyArray<LibraryPicture> =>
+  Object.values(spec.elements).flatMap((element) =>
+    element.type !== "Compare"
+      ? []
+      : element.props.options.flatMap(({ preview }) =>
+          preview.kind === "image"
+            ? [{ fileId: preview.fileId, versionNumber: preview.versionNumber }]
+            : [],
+        ),
+  );
+
+/** The same for a saved question; none when it can't be read. */
+export const picturesOfQuestion = (
+  question: Pick<StudioThreadMessage, "payload">,
+): ReadonlyArray<LibraryPicture> => {
+  const reading = readSavedGeneratedUi(savedStudioQuestion(question));
+  return reading.status === "ready" ? picturesIn(reading.spec) : [];
+};
+
+/** What to do about it, for the agent. */
+export interface PictureRefusal {
+  readonly ok: false;
+  readonly message: string;
+}
+export type TakenPicture = { readonly ok: true; readonly picture: LibraryPicture } | PictureRefusal;
 export type FoundPicture =
-  | { readonly ok: true; readonly picture: LibraryPicture }
-  /** What to do about it, for the agent. */
-  | { readonly ok: false; readonly message: string };
+  /** It can be shown. `take` puts it in the library, unless it is there. */
+  | { readonly ok: true; readonly take: Effect.Effect<TakenPicture, StudioStoreError> }
+  | PictureRefusal;
 
 export interface StudioNamedPictures {
+  /** Finds and checks a picture, and changes nothing yet. */
   readonly find: (
     caller: Pick<VerifiedRunCaller, "scope" | "chatId" | "runId">,
     name: string,
   ) => Effect.Effect<FoundPicture, StudioStoreError>;
 }
 
-const no = (message: string): FoundPicture => ({ ok: false, message });
+const no = (message: string): PictureRefusal => ({ ok: false, message });
 const quoted = (name: string): string =>
   JSON.stringify(name.length > 120 ? `…${name.slice(-120)}` : name);
 
@@ -162,6 +190,9 @@ const pictureProblem = (name: string, relativePath: string, bytes: Uint8Array | 
   }
 };
 
+const unreadable = (name: string): string =>
+  `${quoted(name)} can't be read. Check that it and its folder can be opened, or save a copy elsewhere in your working folder and name that.`;
+
 const locateProblem = (
   name: string,
   located: Exclude<LocatedWorkFile, { readonly kind: "found" | "none" }>,
@@ -174,6 +205,8 @@ const locateProblem = (
       return `${quoted(name)} is outside this thread's folder. Save a copy in your working folder and name that.`;
     case "symlink":
       return `${quoted(name)} is a link. Save a copy of the picture itself in your working folder and name that.`;
+    case "unreadable":
+      return unreadable(name);
     default:
       return `${quoted(name)} is too large. Save a smaller copy and name that.`;
   }
@@ -204,12 +237,15 @@ export const makeStudioNamedPictures = (deps: {
           : yield* store.listChatPrivateFiles(scope, chat.readsChatId)),
       ];
       if (files.length === 0) return false;
-      const likeId = files.find(({ blobId }) => blobId !== "")?.blobId ?? "";
-      const entries = blobVariantsOf(Buffer.from(bytes), likeId).map(({ blobId }) => ({
+      // A copy is saved with each line ending it could have, so its own bytes are enough to go by.
+      const alike = files.find(
+        ({ blobId, sizeBytes }) => blobId !== "" && sizeBytes === bytes.byteLength,
+      );
+      const entry = {
         name: located.file.relativePath,
-        blobId,
-      }));
-      return pickLikelyCopies(located.workReal, { files, startCommit: null }, entries).length > 0;
+        blobId: alike === undefined ? "" : blobVariantOf(Buffer.from(bytes), alike.blobId).blobId,
+      };
+      return pickLikelyCopies(located.workReal, { files, startCommit: null }, [entry]).length > 0;
     });
 
   const fromFolder = (
@@ -223,7 +259,7 @@ export const makeStudioNamedPictures = (deps: {
         readFileBytesNoFollowAsync(file.absolutePath, studioMaxImagePreviewBytes, workReal),
       );
       if (!read.ok && read.reason !== "too_large") {
-        return no(`${quoted(name)} could not be read. Save it again and call again.`);
+        return no(unreadable(name));
       }
       const problem = pictureProblem(name, file.relativePath, read.ok ? read.bytes : null);
       if (problem !== null || !read.ok) {
@@ -232,25 +268,25 @@ export const makeStudioNamedPictures = (deps: {
       if (yield* isPrivateCopy(caller, located, read.bytes)) {
         return no(`${quoted(name)} is a private file of the person's and can't be shown.`);
       }
-      const version: StudioLibraryFileVersion | undefined = yield* deps
-        .takeWorkFile({
-          scope: caller.scope,
-          chatId: caller.chatId,
-          runId: caller.runId,
-          located,
-          expectedSha256: createHash("sha256").update(read.bytes).digest("hex"),
-        })
-        .pipe(
-          Effect.catchIf(
-            (error): error is StudioCaptureError => error instanceof StudioCaptureError,
-            () => Effect.succeed(undefined),
-          ),
-        );
-      return version === undefined
-        ? no(
-            `${quoted(name)} could not be saved, or changed meanwhile. Call again once it is done.`,
-          )
-        : { ok: true, picture: { fileId: version.fileId, versionNumber: version.versionNumber } };
+      const { scope, chatId, runId } = caller;
+      const expectedSha256 = createHash("sha256").update(read.bytes).digest("hex");
+      const take = deps.takeWorkFile({ scope, chatId, runId, located, expectedSha256 }).pipe(
+        Effect.catchIf(
+          (error): error is StudioCaptureError => error instanceof StudioCaptureError,
+          () => Effect.succeed(undefined),
+        ),
+        Effect.map((version): TakenPicture =>
+          version === undefined
+            ? no(
+                `${quoted(name)} could not be saved, or changed meanwhile. Call again once it is done.`,
+              )
+            : {
+                ok: true,
+                picture: { fileId: version.fileId, versionNumber: version.versionNumber },
+              },
+        ),
+      );
+      return { ok: true, take };
     });
 
   const fromLibrary = (
@@ -317,7 +353,13 @@ export const makeStudioNamedPictures = (deps: {
         }
         const problem = pictureProblem(name, file.relativePath, read.ok ? read.bytes : null);
         return problem === null
-          ? { ok: true, picture: { fileId: file.fileId, versionNumber: latest.versionNumber } }
+          ? {
+              ok: true,
+              take: Effect.succeed({
+                ok: true,
+                picture: { fileId: file.fileId, versionNumber: latest.versionNumber },
+              }),
+            }
           : no(problem);
       }
       return no(
@@ -328,13 +370,6 @@ export const makeStudioNamedPictures = (deps: {
   return {
     find: (caller, name) =>
       Effect.suspend(() => {
-        if (/^[a-z][a-z0-9+.-]+:/iu.test(name)) {
-          return Effect.succeed(
-            no(
-              `${quoted(name)} is an address. Save the picture in your working folder and give its path.`,
-            ),
-          );
-        }
         const workDir = deps.workDirOf(caller.runId);
         const located: LocatedWorkFile =
           workDir === undefined ? { kind: "none" } : locateWorkFile(workDir, name);
@@ -342,7 +377,13 @@ export const makeStudioNamedPictures = (deps: {
           case "found":
             return fromFolder(caller, name, located);
           case "none":
-            return fromLibrary(caller, name);
+            return /^(?:[a-z][a-z0-9+.-]*:\/\/|data:)/iu.test(name)
+              ? Effect.succeed(
+                  no(
+                    `${quoted(name)} is an address. Save the picture in your working folder and give its path.`,
+                  ),
+                )
+              : fromLibrary(caller, name);
           default:
             return Effect.succeed(no(locateProblem(name, located)));
         }
