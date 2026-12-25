@@ -17,6 +17,7 @@ import {
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
+import { runStudioSqlForTests } from "./studioStoreTestHelpers.ts";
 
 afterEach(cleanupTempDirs);
 
@@ -117,12 +118,13 @@ const say = (agent: Agent, chatId: string, prompt = "Go") =>
 const makeMain = (
   agent: Agent,
   place?: { readonly projectId: string; readonly codebaseId: string },
+  prompt?: string,
 ) =>
   Effect.gen(function* () {
     const studio = yield* Studio;
     const chat = yield* studio.createChat({ title: "Main", ...place });
     if (!chat.ok) return yield* Effect.die(new Error(chat.message));
-    yield* say(agent, chat.data.chatId);
+    yield* say(agent, chat.data.chatId, prompt);
     return chat.data.chatId;
   });
 
@@ -611,6 +613,65 @@ describe("Stop", () => {
       }),
     );
   });
+});
+
+describe("a message that waits for the person's word, to a thread in another tree", () => {
+  /** What the person does to the thread it is for, or to the tree that is in. */
+  const endings = {
+    "stop that thread": (inner: string) => stop(inner),
+    "stop its whole tree": (_inner: string, top: string) => stop(top),
+    "settle it": (inner: string) =>
+      Effect.flatMap(Studio, (studio) => studio.archiveChat(inner)).pipe(
+        Effect.map(({ ok }) => assert.isTrue(ok)),
+      ),
+    "delete it": (inner: string) =>
+      Effect.flatMap(Studio, (studio) => studio.deleteChat(inner)).pipe(
+        Effect.map(({ ok }) => assert.isTrue(ok)),
+      ),
+  };
+  it.live.each(Object.entries(endings))(
+    "holds back its sender's report only until they %s",
+    ([, endIt]) => {
+      const agent = makeAgent();
+      const dirs = makeDirs();
+      return withApp(
+        agent,
+        Effect.gen(function* () {
+          const top = yield* makeMain(agent);
+          const receiver = yield* startIn(agent, top, "Receiver");
+          const words = "Please ask the other one";
+          const main = yield* makeMain(agent, undefined, words);
+          const sender = yield* startIn(agent, main, "Sender");
+          const write = (message: string) =>
+            callTool(agent, sender, "zeke_send_message", {
+              thread: receiver,
+              message,
+              askedFor: words,
+            });
+          assert.isTrue((yield* write("Look at this.")).ok);
+          // It reads that one, so only what is paused still waits for it.
+          agent.finish(receiver, "Ready for more.");
+          yield* waitForRun(agent, receiver, 2);
+          runStudioSqlForTests(
+            dirs.storageRoot,
+            scopeA,
+            "UPDATE thread_talks SET low_runs = 100, high_runs = 100",
+          );
+          assert.include(JSON.stringify(yield* write("And this.")), "waiting_for_person");
+          agent.finish(main, "Waiting.");
+          agent.finish(sender, "I asked the other one.");
+          yield* waitForStatus(sender, "waiting_for_person");
+          yield* settle;
+          assert.strictEqual(agent.runsOf(main), 1);
+          yield* endIt(receiver, top);
+          yield* waitForRun(agent, main, 2);
+          assert.include(agent.promptOf(main), "I asked the other one.");
+          assert.strictEqual(yield* statusOf(sender), "done");
+        }),
+        dirs,
+      );
+    },
+  );
 });
 
 describe("after Stop", () => {

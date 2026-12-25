@@ -203,15 +203,19 @@
   runs can end only as stopped, start no thread and send nothing, so nothing slips past while they
   end. A new kind of waiting must be closed there as well. Only Stop itself cancels what waits for a
   thread: what comes while its runs still end is new work, often from the agent that stopped it.
+  A run at work may still complete then, and counts as done; or turn out never to have had its agent,
+  and only its end can tell. So Stop saves a run of its own only where none will say it was stopped,
+  and `finishRun` makes up for one that had begun and leaves no trace.
 - **Who stopped a thread, and when, decides what it may take up again**
   ([studioMailFormat.ts](../../apps/desktop/src/main/studio/studioMailFormat.ts)): what an agent
   stopped, that agent may ask for again; what the person stopped, only with words of theirs from after
   the Stop. So a quote is saved with the time it was said, and a run being stopped has its
   `finished_at` from the moment of the Stop.
 - **A message that waits for "Keep going?" keeps its sender open**, or that would report "finished"
-  with its last words undelivered. So whatever ends that wait must look for the sender's report
-  (`tellSenders` in [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), and the
-  sender must be among the threads that ask.
+  with its last words undelivered. So whatever ends that wait must look for the sender's report,
+  which may be in another tree (`tellSenders` in
+  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), and the sender must be
+  among the threads that ask.
 - **A question with no receiving thread is for the person**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)),
   and no agent can answer it. An open question never waits on a thread that will not answer: it
@@ -264,6 +268,7 @@
   others go on never lifts it.
   A thread whose work the person stopped keeps by the same rule: reports from inside it wait there
   for them, while more work may still start it, and one its parent's agent stopped wakes as usual.
+  A thread started under a stopped one is as stopped as that, so its brief waits for them too.
 - **A quote of the person proves their words, not their permission**
   ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)). Text Zeke puts
   in the message box counts as theirs, so it must mark anyone else's words with `>`.

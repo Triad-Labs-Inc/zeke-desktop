@@ -457,6 +457,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       nextMessageSeq: chat.helpers.nextMessageSeq,
       joinBoardInTx: boardRuns.helpers.joinBoardInTx,
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
+      moveHeldBackInTx: reports.helpers.moveHeldBackInTx,
       settleRunInTx: threadMessages.helpers.settleRunInTx,
       closePassedQuestionsInTx: threadMessages.helpers.closePassedQuestionsInTx,
       noteRunStartedInTx: talkRules.noteRunStartedInTx,

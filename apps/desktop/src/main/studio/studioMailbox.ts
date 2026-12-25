@@ -676,8 +676,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         Effect.andThen(
           Effect.forEach(
             new Set(
-              messages.flatMap(({ kind, stateReason, fromChatId }) =>
-                kind === "message" && stateReason !== "paused" ? (fromChatId ?? []) : [],
+              messages.flatMap(({ kind, state, stateReason, fromChatId }) =>
+                kind === "message" && !(state === "pending" && stateReason === "paused")
+                  ? (fromChatId ?? [])
+                  : [],
               ),
             ),
             (chatId) => reportIfDone(scope, chatId),
@@ -730,6 +732,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         yield* deps.questions.changed(scope);
         yield* setHeld(scope, chatId, 0);
         yield* reportIfDone(scope, chatId);
+        // Also the rows of threads elsewhere, which wait to hear about a message no longer.
+        yield* projection.emitChangedThreadMail(scope);
       }),
     ).pipe(Effect.asVoid);
 

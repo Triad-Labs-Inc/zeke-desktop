@@ -129,6 +129,9 @@ export const makeReportOps = (args: {
   const stopAgainStmt = db.prepare(
     "UPDATE thread_messages SET created_at = ?, payload_json = json_patch(payload_json, ?) WHERE id = ?",
   );
+  const moveHeldBackStmt = db.prepare(
+    `UPDATE thread_messages SET from_run_id = ?2 WHERE from_run_id = ?1 AND ${isHeldBackSql}`,
+  );
   const forgetOldStopsStmt = db.prepare(
     `UPDATE thread_messages SET payload_json = json_patch(payload_json, '{"stoppedAlong":false}')
       WHERE from_chat_id = ? AND from_run_id IS NOT ? AND ${isHeldBackSql}`,
@@ -268,6 +271,11 @@ export const makeReportOps = (args: {
 
       /** Whether a run's end is already not to be told to the thread above. */
       isHeldBackInTx: (runId: string): boolean => selectHeldBackStmt.get(runId) !== undefined,
+
+      /** Another run says now that the thread was stopped, so what was held back is about that one. */
+      moveHeldBackInTx: (fromRunId: string, toRunId: string): void => {
+        moveHeldBackStmt.run(fromRunId, toRunId);
+      },
 
       /**
        * Notes that a run's end is not to be told to the thread above, once however often it is

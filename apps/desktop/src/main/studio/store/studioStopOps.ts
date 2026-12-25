@@ -47,11 +47,12 @@ const isUnsent = (run: StudioRun): boolean =>
   run.status === "queued" && run.origin !== "delegation";
 
 /**
- * Whether ending a run may leave no trace of it (`isTracelessStudioRun`): the
- * person's message, for which no agent has written a word.
+ * Whether a run being stopped leaves no trace (`isTracelessStudioRun`): the person's
+ * message, still in the queue. One that began stands for the Stop itself, and when its
+ * agent turns out never to have had it, its end sees to that (`keepStopOfInTx`).
  */
-const mayLeaveNoTrace = (run: StudioRun): boolean =>
-  run.origin !== "delegation" && run.assistantMessageId === null;
+const leavesNoTrace = (run: StudioRun): boolean =>
+  run.origin !== "delegation" && run.startedAt === null;
 
 /** Whether a thread has yet to report, so that it must be saved as stopped if no run of its says so. */
 const isUnfinished = (thread: ReadThread): boolean =>
@@ -151,7 +152,7 @@ export const makeStopOps = (args: {
             /** Stopped before, and that has yet to end. */
             const wasEnding = ending.length > 0 && ending.every(isEnding);
             const isAtRest = ending.length === 0 && !isUnfinished(thread);
-            let endedBy = ending.findLast((run) => !mayLeaveNoTrace(run))?.runId ?? null;
+            let endedBy = ending.findLast((run) => !leavesNoTrace(run))?.runId ?? null;
             if (endedBy === null && (wasEnding || isAtRest)) {
               endedBy = thread.lastRunId;
             } else if (endedBy === null && !(isTop && goesOn)) {

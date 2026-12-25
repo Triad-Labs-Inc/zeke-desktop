@@ -53,7 +53,9 @@ import {
  *   (`user_stop`), but for reports, which wait for the thread's next run
  *   (`keptReason`). Once it started, the agent may have read them, so they
  *   are never sent a second time.
- * - A run stopped on purpose takes back the questions it asked.
+ * - A run stopped on purpose takes back the questions it asked. Stop takes back
+ *   whatever its thread asked, so when the run had begun, and its agent never got the answers
+ *   it held, their questions go too.
  *
  * A question is open until it is answered, or cancelled: with the thread that
  * asked it, by its id, or once the person goes on in that thread instead
@@ -296,6 +298,12 @@ const byAge = (left: SqlRow, right: SqlRow): number =>
       ? 1
       : Number(left.position) - Number(right.position);
 
+/** The questions that the cancelled answers among these were for. */
+const questionIdsOf = (rows: ReadonlyArray<SqlRow>) =>
+  rows
+    .filter((row) => row.kind === "answer" && row.state === "cancelled")
+    .map((row) => row.in_reply_to);
+
 const invalidMessage = (field: string, reason: string): StudioInvalidInputError =>
   new StudioInvalidInputError({ entity: "thread_message", field, reason });
 
@@ -413,6 +421,10 @@ export const makeThreadMessageOps = (args: {
         AND ${isOpenQuestionSql("q")}
       ${withPosition}`,
   );
+  const closeUnansweredStmt = db.prepare(
+    `UPDATE thread_messages AS q SET state = 'cancelled', delivered_run_id = ${closedAfterRunSql("q")}
+      WHERE q.id IN (SELECT value FROM json_each(?)) AND ${isOpenQuestionSql("q")}`,
+  );
   const closePassedQuestionsStmt = db.prepare(
     `UPDATE thread_messages AS q SET state = 'cancelled', passed_by_run_id = ?1
       WHERE q.kind = 'question'
@@ -469,6 +481,7 @@ export const makeThreadMessageOps = (args: {
       ${withPosition}`,
   );
   // A thread among the stopped ones takes its question with it; any other still wants an answer.
+  // What was paused waits for nobody's word any more, so it keeps no reason.
   const cancelToChatsStmt = db.prepare(
     `UPDATE thread_messages AS m
         SET state = CASE
@@ -476,8 +489,7 @@ export const makeThreadMessageOps = (args: {
                 AND m.from_chat_id NOT IN (SELECT value FROM json_each(?1)) THEN 'pending'
               WHEN m.kind = 'report' THEN 'pending'
               ELSE 'cancelled' END,
-            state_reason = CASE
-              WHEN m.kind = 'report' THEN '${keptReason}' ELSE m.state_reason END,
+            state_reason = CASE WHEN m.kind = 'report' THEN '${keptReason}' END,
             to_chat_id = CASE
               WHEN m.kind = 'question'
                 AND m.from_chat_id NOT IN (SELECT value FROM json_each(?1)) THEN NULL
@@ -491,7 +503,7 @@ export const makeThreadMessageOps = (args: {
       ${withPosition}`,
   );
   const cancelIdsStmt = db.prepare(
-    `UPDATE thread_messages AS m SET state = 'cancelled'
+    `UPDATE thread_messages AS m SET state = 'cancelled', state_reason = NULL
       WHERE m.id IN (SELECT value FROM json_each(?)) AND m.kind <> 'question'
         AND m.state = 'pending'
       ${withPosition}`,
@@ -725,17 +737,18 @@ export const makeThreadMessageOps = (args: {
 
   /** The questions these cancelled answers were for, which the person is asked again. */
   const askAgainFor = (rows: ReadonlyArray<SqlRow>): ReadonlyArray<SqlRow> => {
-    const questionIds = rows
-      .filter((row) => row.kind === "answer" && row.state === "cancelled")
-      .map((row) => row.in_reply_to);
+    const questionIds = questionIdsOf(rows);
     return questionIds.length === 0 ? [] : askPersonAgainStmt.all(JSON.stringify(questionIds));
   };
 
   const settleWith = (
     statements: ReturnType<typeof prepareSettle>,
+    /** The run was at work for all anybody knew, also when it was stopped. */
+    hadBegun: boolean,
     ...params: ReadonlyArray<string>
   ): SettledRunMessages => {
     const unread = statements.returnUnread.all(...params);
+    if (hadBegun) closeUnansweredStmt.run(JSON.stringify(questionIdsOf(unread)));
     const again = askAgainFor(unread);
     const read = statements.askPersonWhatWasRead.all(...params);
     // Asked by a run that was stopped too, so what the first steps did with it is out of date.
@@ -777,7 +790,7 @@ export const makeThreadMessageOps = (args: {
     const isForgotten = neverReachedAgent && Number(forgetStartStmt.run(runId).changes) > 0;
     if (isForgotten) talks.noteRunForgottenInTx(runId);
     const reopened = isForgotten ? reopenPassedInTx(runId) : [];
-    const settled = settleWith(settleOneStmts, runId);
+    const settled = settleWith(settleOneStmts, isForgotten, runId);
     return {
       ...settled,
       questionsForPerson: [
@@ -860,7 +873,7 @@ export const makeThreadMessageOps = (args: {
         decodeByAge(cancelToChatsInTx(chatIds)),
       settleRunInTx,
       /** The same for every run that has ended, when the app starts. */
-      settleEndedRunsInTx: (): SettledRunMessages => settleWith(settleAllStmts),
+      settleEndedRunsInTx: (): SettledRunMessages => settleWith(settleAllStmts, false),
       /** The person's run is at work: what its thread had asked before is passed over. */
       closePassedQuestionsInTx: (runId: string): void => {
         closePassedQuestionsStmt.run(runId);

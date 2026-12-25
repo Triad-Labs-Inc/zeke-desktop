@@ -75,6 +75,8 @@ export type CommittedRunEventDetail =
       readonly reopenedQuestions: ReadonlyArray<StudioThreadMessage>;
       /** What sub-threads tell their parents now that it ended (`studioReportOps.ts`). */
       readonly reports: ReadonlyArray<StudioThreadMessage>;
+      /** Saved to say in its place that the thread was stopped (`finishRun`). */
+      readonly stoppedRun?: StudioRun;
     };
 
 export type RunScopedRunnerPayload =
@@ -178,6 +180,7 @@ export const finalizeRunInStore = (
           readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
           readonly reopenedQuestions: ReadonlyArray<StudioThreadMessage>;
           readonly reports: ReadonlyArray<StudioThreadMessage>;
+          readonly stoppedRun: StudioRun | null;
         }
       | { readonly kind: "invalid_transition" }
       | { readonly kind: "error"; readonly outcome: CommitOutcome };
@@ -200,6 +203,7 @@ export const finalizeRunInStore = (
           questionsForPerson: value.questionsForPerson,
           reopenedQuestions: value.reopenedQuestions,
           reports: value.reports,
+          stoppedRun: value.stoppedRun,
         })),
         Effect.catch((error): Effect.Effect<FinishAttempt> => {
           if (error instanceof StudioInvalidTransitionError) {
@@ -320,6 +324,9 @@ export const finalizeRunInStore = (
           reopenedQuestions:
             finishAttempt.kind === "finished" ? finishAttempt.reopenedQuestions : [],
           reports: finishAttempt.kind === "finished" ? finishAttempt.reports : [],
+          ...(finishAttempt.kind === "finished" && finishAttempt.stoppedRun !== null
+            ? { stoppedRun: finishAttempt.stoppedRun }
+            : {}),
         },
       };
     }

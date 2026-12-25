@@ -133,6 +133,8 @@ export interface FinishRunResult extends SettledRunMessages {
    * thread, or one above it that waited only for this one.
    */
   readonly reports: ReadonlyArray<StudioThreadMessage>;
+  /** Saved because this one no longer says that its thread was stopped (`keepStopOfInTx`). */
+  readonly stoppedRun: StudioRun | null;
 }
 
 /**
@@ -166,6 +168,7 @@ export const makeRunOps = (args: {
     scope: DueReportsScope,
     at: string,
   ) => ReadonlyArray<StudioThreadMessage>;
+  readonly moveHeldBackInTx: (fromRunId: string, toRunId: string) => void;
   readonly settleRunInTx: (runId: string, neverReachedAgent: boolean) => SettledRunMessages;
   readonly closePassedQuestionsInTx: (runId: string) => void;
   readonly noteRunStartedInTx: (runId: string) => void;
@@ -305,6 +308,14 @@ export const makeRunOps = (args: {
   const selectReplacedTargetStmt = db.prepare(
     `SELECT * FROM run_events WHERE run_id = ? AND kind = '${replacedTargetEventKind}'`,
   );
+  // One the same Stop ends in the queue says nothing either.
+  const selectWentOnSinceStmt = db.prepare(
+    `SELECT 1 FROM runs since
+      WHERE since.chat_id = ?1 AND since.rowid > (SELECT rowid FROM runs WHERE run_id = ?2)
+        AND NOT ${isTracelessRunSql("since")}
+        AND NOT (since.status = 'cancelling' AND since.started_at IS NULL)
+      LIMIT 1`,
+  );
   const listSentRunsStmt = db.prepare(
     `SELECT r.*
        FROM runs r JOIN messages m ON m.message_id = r.user_message_id
@@ -404,63 +415,84 @@ export const makeRunOps = (args: {
     };
   };
 
+  /**
+   * Gives a thread that rests, but whose work goes on elsewhere, a run that is
+   * stopped already: what stands after it is that somebody stopped the thread.
+   */
+  const recordStoppedRunInTx = (chatId: string, target: RunTarget, at: string): StudioRun => {
+    const runId = randomUUID();
+    const userMessageId = randomUUID();
+    const targetJson = JSON.stringify(target);
+    const origin = "delegation";
+    insertUserMessageStmt.get(
+      userMessageId,
+      chatId,
+      nextMessageSeq(chatId),
+      runId,
+      "",
+      "[]",
+      at,
+      at,
+      null,
+    );
+    const requestHash = computeStartRunRequestHash({
+      chatId,
+      prompt: "",
+      attachments: [],
+      target,
+      origin,
+      parentRunId: null,
+      recoveryOfRunId: null,
+    });
+    insertRunStmt.get(
+      runId,
+      chatId,
+      userMessageId,
+      `stopped:${runId}`,
+      requestHash,
+      targetJson,
+      origin,
+      null,
+      null,
+      at,
+    );
+    const row = finishRunStmt.get(
+      "cancelled",
+      null,
+      null,
+      studioUserStopErrorCode,
+      null,
+      at,
+      runId,
+    );
+    return decodeRunRow(dbPath, requireRow(dbPath, row, "missing_run_after_insert"));
+  };
+
+  /**
+   * A run that was at work when its thread was stopped says so for the thread. When its agent
+   * turns out never to have had it, it leaves no trace, so another run says it from here on,
+   * unless the person's next message says how it went on. A Stop, unlike a single run's
+   * cancellation, notes when it came (`finishedAt`).
+   */
+  const keepStopOfInTx = (before: StudioRun, ended: StudioRun): StudioRun | null => {
+    const { chatId, runId } = ended;
+    const stoppedAt = before.status === "cancelling" ? before.finishedAt : null;
+    if (stoppedAt === null || before.startedAt === null) return null;
+    if (ended.origin === "delegation" || !isTakenBack(ended)) return null;
+    const chat = getChat(chatId);
+    if (chat === undefined || chat.parentChatId === null || chat.status === "archived") return null;
+    if (selectWentOnSinceStmt.get(chatId, runId) !== undefined) return null;
+    const recorded = recordStoppedRunInTx(chatId, chat.lastTarget ?? ended.target, stoppedAt);
+    args.moveHeldBackInTx(runId, recorded.runId);
+    return recorded;
+  };
+
   return {
     helpers: {
       getRun: getRunSync,
       runSummaryOf,
 
-      /**
-       * Gives a thread that rests, but whose work goes on elsewhere, a run that is
-       * stopped already: what stands after it is that somebody stopped the thread.
-       */
-      recordStoppedRunInTx: (chatId: string, target: RunTarget, at: string): StudioRun => {
-        const runId = randomUUID();
-        const userMessageId = randomUUID();
-        const targetJson = JSON.stringify(target);
-        const origin = "delegation";
-        insertUserMessageStmt.get(
-          userMessageId,
-          chatId,
-          nextMessageSeq(chatId),
-          runId,
-          "",
-          "[]",
-          at,
-          at,
-          null,
-        );
-        const requestHash = computeStartRunRequestHash({
-          chatId,
-          prompt: "",
-          attachments: [],
-          target,
-          origin,
-          parentRunId: null,
-          recoveryOfRunId: null,
-        });
-        insertRunStmt.get(
-          runId,
-          chatId,
-          userMessageId,
-          `stopped:${runId}`,
-          requestHash,
-          targetJson,
-          origin,
-          null,
-          null,
-          at,
-        );
-        const row = finishRunStmt.get(
-          "cancelled",
-          null,
-          null,
-          studioUserStopErrorCode,
-          null,
-          at,
-          runId,
-        );
-        return decodeRunRow(dbPath, requireRow(dbPath, row, "missing_run_after_insert"));
-      },
+      recordStoppedRunInTx,
     },
 
     ops: {
@@ -735,6 +767,7 @@ export const makeRunOps = (args: {
               requireRow(dbPath, selectRunStmt.get(input.runId), "missing_run_after_finish"),
             );
             undoTakenBackTargetInTx(run);
+            const stoppedRun = keepStopOfInTx(existing, run);
             const questionsForPerson =
               input.chatStatus === "archived"
                 ? [
@@ -749,6 +782,7 @@ export const makeRunOps = (args: {
               assistantMessage,
               compactedChunkCount,
               reports,
+              stoppedRun,
               ...settled,
               questionsForPerson,
             };

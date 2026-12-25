@@ -720,6 +720,114 @@ describe("stopping a thread with everything inside it", () => {
       ),
   );
 
+  const typedRunStops = {
+    "it, by the person": ["a", "person"],
+    "it, by its parent": ["a", "thread"],
+    "all, by the person": ["main", "person"],
+  } as const;
+  const typedRunEnds = Object.entries(typedRunStops).flatMap(([what, [stopped, by]]) =>
+    (["completes", "is cancelled", "never had its agent"] as const).map((how) => ({
+      what,
+      how,
+      stopped,
+      by,
+    })),
+  );
+  it.effect.each(typedRunEnds)(
+    "stops $what, while a run the person typed is at work and $how",
+    ({ how, stopped, by }) =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          yield* start(store, "a", "before");
+          yield* end(store, "before");
+          yield* start(store, "main", "reads");
+          yield* end(store, "reads");
+          yield* mine(store, "a");
+          yield* store.transitionRun(scopeA, { runId: "mine-a", to: "running" });
+          const messages = store.listMessages(scopeA, "a").pipe(Effect.map(({ length }) => length));
+          const before = yield* messages;
+          const { recorded } = yield* stop(store, stopped, by);
+          assert.deepStrictEqual(recorded, [], "Its own run says that it was stopped");
+          assert.strictEqual(yield* messages, before);
+          const hasAgent = how !== "never had its agent";
+          const { stoppedRun } = yield* store.finishRun(scopeA, {
+            runId: "mine-a",
+            status: how === "completes" ? "completed" : "cancelled",
+            ...(how === "completes" ? { assistantContent: "All ready" } : {}),
+            neverReachedAgent: !hasAgent,
+          });
+          assert.strictEqual(stoppedRun === null, hasAgent);
+          assert.strictEqual(yield* messages, before + (how === "is cancelled" ? 0 : 1));
+          const status = (yield* store.describeThreads(scopeA, ["a"])).get("a")?.status;
+          assert.strictEqual(status, how === "completes" ? "done" : "stopped");
+
+          const told = (yield* reportsTo(store, "main")).slice(1);
+          const isTold = stopped === "a" && by === "person";
+          const outcome = how === "completes" && isTold ? "finished" : "stopped";
+          assert.deepStrictEqual(
+            told.map(([, each, , state]) => [each, state]),
+            [[outcome, isTold ? "pending" : "cancelled"]],
+          );
+          assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "main"), []);
+          // Whichever run says so, who stopped it stays known, and it is said of no other.
+          if (how === "completes") return;
+          const last = (yield* store.listRuns(scopeA, "a")).at(-1)!;
+          assert.strictEqual((yield* store.whoStopped(scopeA, last.runId)).by, by);
+          const again = yield* stop(store, stopped, by);
+          assert.deepStrictEqual([again.wasOpen, again.recorded, again.reports], [false, [], []]);
+        }),
+      ),
+  );
+
+  it.effect(
+    "asks the person nothing again when the answer was in a run that had yet to begin",
+    () =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          for (const reached of ["queued", "starting"] as const) {
+            const chatId = `asks-${reached}`;
+            yield* store.createChat(scopeA, { chatId, lastTarget: defaultTarget });
+            yield* start(store, chatId, `asking-${reached}`);
+            yield* store.askQuestion(scopeA, {
+              id: reached,
+              fromRunId: `asking-${reached}`,
+              onlyPerson: true,
+              body: "?",
+            });
+            yield* end(store, `asking-${reached}`);
+            yield* store.answerQuestionAsPerson(scopeA, { questionId: reached, body: "Yes" });
+            yield* start(store, chatId, `reads-${reached}`, reached);
+            yield* stop(store, chatId, "person");
+            yield* end(store, `reads-${reached}`, "cancelled", { neverReachedAgent: true });
+            assert.deepStrictEqual(yield* store.listOpenQuestionsForPerson(scopeA), [], reached);
+            const status = (yield* store.describeThreads(scopeA, [chatId])).get(chatId)?.status;
+            assert.strictEqual(status, "stopped", reached);
+          }
+        }),
+      ),
+  );
+
+  it.effect("leaves it to the person's next message when the stopped one never had its agent", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* mine(store, "a");
+        yield* store.transitionRun(scopeA, { runId: "mine-a", to: "running" });
+        yield* stop(store, "a", "person");
+        yield* startTestRun(store, scopeA, "a", "req-next", "Rather this", { runId: "next" });
+        const { stoppedRun, reports } = yield* store.finishRun(scopeA, {
+          runId: "mine-a",
+          status: "cancelled",
+          neverReachedAgent: true,
+        });
+        assert.deepStrictEqual([stoppedRun, reports], [null, []]);
+        yield* store.transitionRun(scopeA, { runId: "next", to: "running" });
+        assert.lengthOf(yield* end(store, "next"), 1);
+      }),
+    ),
+  );
+
   it.effect("keeps the reports a stopped thread has not read, for its next run", () =>
     Effect.gen(function* () {
       const root = makeTempRoot();

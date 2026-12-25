@@ -51,9 +51,9 @@ import { assertNonEmptyId } from "./studioValidation.ts";
  * lifts it.
  *
  * `is_tree_stopped` holds two bits, which lift by a tree's rule. `talkStop` is the one above,
- * of a tree, and ends messages; a thread started under a stopped one takes it over.
- * `workStop` says the person stopped the thread itself, in whichever way. Either keeps reports
- * from starting it (`isHeldByStopSql`). A thread its parent's agent stopped has neither.
+ * of a tree, and ends messages. `workStop` says the person stopped the thread itself, in
+ * whichever way. Either keeps reports from starting it (`isHeldByStopSql`), and a thread started
+ * under a stopped one takes over both. A thread its parent's agent stopped has neither.
  */
 const talkStop = 1;
 const workStop = 2;
@@ -108,14 +108,16 @@ export type ThreadTalkState = "open" | "paused" | "full" | "stopped";
 
 /**
  * Whether the person's Stop keeps what waits for the thread in `chatId` from starting it, until
- * they go on there or above it. More work may start it, and so may the brief of one that was
- * only started since; its run then takes the rest along.
+ * they go on there or above it. More work may start it, and so may its brief once only the tree's
+ * messages are stopped and not its work; its run then takes the rest along. Where messages are
+ * stopped, one from a thread deleted since is still there, and starts nothing either.
  */
 export const isHeldByStopSql = (chatId: string): string => `COALESCE((
   SELECT w.is_tree_stopped <> 0 AND NOT EXISTS (
     SELECT 1 FROM thread_messages starts
      WHERE starts.to_chat_id = w.chat_id AND ${waitsForRunSql}
-       AND (starts.kind = 'message' OR starts.from_label = ''
+       AND (starts.from_label = ''
+         OR (starts.kind = 'message' AND NOT w.is_tree_stopped & ${talkStop})
          OR (starts.kind = 'brief' AND NOT w.is_tree_stopped & ${workStop}))
   ) FROM thread_wakes w WHERE w.chat_id = ${chatId}
 ), 0)`;
@@ -480,9 +482,10 @@ export const makeThreadTalkRules = (args: {
       resetGroupInTx(chatId, false);
     },
 
-    /** A thread just started inside another is part of what the person said Stop to there. */
+    /** A thread just started inside another is part of whatever the person stopped there. */
     takeOverStopInTx: (parentChatId: string, chatId: string): void => {
-      if (isStopped(parentChatId, "tree")) stopStmt.run(chatId, talkStop, 0);
+      const stopped = Number(selectWakesStmt.get(parentChatId)?.is_tree_stopped ?? 0);
+      if (stopped !== 0) stopStmt.run(chatId, stopped, 0);
     },
 
     /**

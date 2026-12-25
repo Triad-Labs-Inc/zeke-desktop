@@ -885,6 +885,11 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
             chatPatches.push(patch);
             scopePatches.push(patch);
           }
+          if (detail.stoppedRun !== undefined) {
+            const patch: StudioPatch = { kind: "run_upserted", run: detail.stoppedRun };
+            chatPatches.push(patch);
+            scopePatches.push(patch);
+          }
           yield* emitChatPatchesOrInvalidate(scope, chatId, chatPatches);
           yield* emitSummaryAndScopePatches(scope, chatId, scopePatches);
           return;

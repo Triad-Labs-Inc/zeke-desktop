@@ -372,29 +372,51 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
     ),
   );
 
-  it.effect("keep a brief unread that the person stopped, and not that of one started since", () =>
+  it.effect(
+    "keep a brief unread that the person stopped, and that of one started under it since",
+    () =>
+      withTalkers((store, talk) =>
+        Effect.gen(function* () {
+          yield* talk.chat("root");
+          const begin = (chatId: string, parentChatId = "root") =>
+            store.createChildChat(scopeA, {
+              chatId,
+              parentChatId,
+              title: chatId,
+              brief: { body: "Work" },
+            });
+          yield* begin("before");
+          yield* runs(talk, "root", runsInTree);
+          yield* store.decideTalk(scopeA, { kind: "tree", chatIds: ["root"], decision: "stop" });
+          yield* talk.personIn("before");
+          yield* begin("since");
+          yield* begin("beside", "before");
+          const areHeld = Effect.forEach(["before", "since", "beside"], (chatId) =>
+            store.isHeldByStop(scopeA, chatId),
+          );
+          assert.deepStrictEqual(yield* areHeld, [false, true, false]);
+          const threads = yield* store.describeThreads(scopeA, ["since"]);
+          assert.strictEqual(threads.get("since")?.status, "waiting_for_person");
+          yield* talk.personIn("root");
+          assert.deepStrictEqual(yield* areHeld, [false, false, false]);
+        }),
+      ),
+  );
+
+  it.effect("are not started by a thread deleted since, once the person said Stop", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {
         yield* talk.chat("root");
-        const begin = (chatId: string) =>
-          store.createChildChat(scopeA, {
-            chatId,
-            parentChatId: "root",
-            title: chatId,
-            brief: { body: "Work" },
-          });
-        yield* begin("before");
+        for (const chatId of ["stopped", "sender"]) yield* talk.chat(chatId, "root");
+        yield* talk.send("sender", "stopped");
+        yield* store.deleteChat(scopeA, "sender");
         yield* runs(talk, "root", runsInTree);
         yield* store.decideTalk(scopeA, { kind: "tree", chatIds: ["root"], decision: "stop" });
-        yield* begin("since");
-        const areHeld = Effect.forEach(["before", "since"], (chatId) =>
-          store.isHeldByStop(scopeA, chatId),
-        );
-        assert.deepStrictEqual(yield* areHeld, [true, false]);
-        const threads = yield* store.describeThreads(scopeA, ["before"]);
-        assert.strictEqual(threads.get("before")?.status, "waiting_for_person");
+        // Nobody is left to hear that it was not delivered, so it stays for them to go on with.
+        assert.lengthOf(yield* store.listPendingThreadMessages(scopeA, "stopped"), 1);
+        assert.isTrue(yield* store.isHeldByStop(scopeA, "stopped"));
         yield* talk.personIn("root");
-        assert.deepStrictEqual(yield* areHeld, [false, false]);
+        assert.isFalse(yield* store.isHeldByStop(scopeA, "stopped"));
       }),
     ),
   );
@@ -837,6 +859,8 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
               for (const id of before.keys()) {
                 const now = yield* store.getThreadMessage(scopeA, id);
                 if (now === undefined || now.fromChatId === null) continue;
+                // Making more of them talk stops what the other was to read.
+                if (what === "talk" && now.state === "cancelled" && !now.stateReason) continue;
                 // Paused still, or lost with the thread it was for, and said so.
                 assert.include(["paused", "thread_deleted", "talk_stopped"], now.stateReason, what);
                 kept += 1;
