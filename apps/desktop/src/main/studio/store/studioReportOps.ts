@@ -149,7 +149,8 @@ export const makeReportOps = (args: {
       ORDER BY p.rowid ASC`,
   );
   const selectBranchStmt = db.prepare("SELECT worktree_branch FROM chats WHERE chat_id = ?");
-  // The last run an agent worked in. Its words may have been in an earlier report.
+  // The last run an agent worked in, and whether the thread it is under now had its words in a
+  // report since: of that run, or of a later one that never began.
   const selectAnswerStmt = db.prepare(
     `SELECT a.content, a.seq,
             COALESCE((SELECT MAX(json_extract(e.payload_json, '$.contentOffset'))
@@ -157,7 +158,11 @@ export const makeReportOps = (args: {
                        WHERE e.run_id = r.run_id AND e.kind = 'activity'), 0) AS last_step_at,
             EXISTS (
               SELECT 1 FROM thread_messages told
-               WHERE told.from_run_id = r.run_id AND told.kind = 'report'
+                JOIN runs ended ON ended.run_id = told.from_run_id
+                JOIN chats c ON c.chat_id = told.from_chat_id
+               WHERE told.from_chat_id = r.chat_id AND told.kind = 'report'
+                 AND ended.rowid >= r.rowid AND told.to_chat_id = c.parent_chat_id
+                 AND told.state <> 'cancelled' AND told.state_reason IS NOT 'thread_deleted'
             ) AS is_told
        FROM messages said
        JOIN runs r ON r.run_id = said.run_id
@@ -180,12 +185,35 @@ export const makeReportOps = (args: {
   const moveHeldBackStmt = db.prepare(
     `UPDATE thread_messages SET from_run_id = ?2 WHERE from_run_id = ?1 AND ${isHeldBackSql}`,
   );
+  const listHeldBackStopsStmt = db.prepare(
+    `SELECT id FROM thread_messages
+      WHERE from_chat_id = ?1 AND to_chat_id <> ?2 AND ${isHeldBackSql}`,
+  );
+  const takeAlongStmt = db.prepare(
+    `UPDATE thread_messages
+        SET to_chat_id = ?2, payload_json = json_patch(payload_json, '{"stoppedAlong":false}')
+      WHERE id = ?1`,
+  );
+  const keepMovedReportsStmt = db.prepare(
+    `UPDATE thread_messages AS told
+        SET state = iif(told.state = 'pending', 'cancelled', told.state),
+            state_reason = 'thread_deleted',
+            to_chat_id = (SELECT parent_chat_id FROM chats WHERE chat_id = told.from_chat_id)
+      WHERE told.to_chat_id = ?1 AND told.kind = 'report'
+        AND EXISTS (
+          SELECT 1 FROM chats c WHERE c.chat_id = told.from_chat_id AND c.parent_chat_id <> ?1
+        )`,
+  );
   const forgetOldStopsStmt = db.prepare(
     `UPDATE thread_messages SET payload_json = json_patch(payload_json, '{"stoppedAlong":false}')
       WHERE from_chat_id = ? AND from_run_id IS NOT ? AND ${isHeldBackSql}`,
   );
   const selectStopStmt = db.prepare(
-    `SELECT r.finished_at, c.created_by = 'agent' AND c.parent_chat_id IS NULL AS lost_parent
+    `SELECT r.finished_at,
+            c.created_by = 'agent' AND (c.parent_chat_id IS NULL OR EXISTS (
+              SELECT 1 FROM thread_messages b
+               WHERE b.to_chat_id = c.chat_id AND b.kind = 'brief' AND b.from_chat_id IS NULL
+            )) AS lost_parent
        FROM runs r JOIN chats c ON c.chat_id = r.chat_id
       WHERE r.run_id = ?`,
   );
@@ -355,14 +383,30 @@ export const makeReportOps = (args: {
         return parents.length === 0 ? [] : saveDueIn(parents, at);
       },
 
-      /** Before a thread is deleted: its parent must not wait for work that is gone. */
+      /**
+       * Before a thread is deleted: its parent must not wait for work that is gone. What threads
+       * told it that are under another one by now is kept with that one, but never delivered there:
+       * it only says that they told of that work, or they would again.
+       */
       reportDeletedInTx: (chatId: string): StudioThreadMessage | null => {
+        keepMovedReportsStmt.run(chatId);
         const thread = readThreads([chatId]).get(chatId);
         if (thread === undefined || thread.parentId === null || !hasWork(thread)) return null;
         const isTold = isReported(thread);
         // With its runs gone, nothing shows any more that it went on after a Stop.
         forgetOldStopsStmt.run(chatId, isTold ? thread.lastRunId : null);
         return isTold ? null : reportInTx(thread, thread.parentId, "deleted", undefined);
+      },
+
+      /**
+       * After a thread went under another one: that it was stopped is that one's to know now, which
+       * was not stopped along with it. One moved out has nobody above it, so the thread it was
+       * stopped with still hears of it.
+       */
+      takeHeldBackAlongInTx: (chatId: string, parentChatId: string): void => {
+        for (const { id } of listHeldBackStopsStmt.all(chatId, parentChatId)) {
+          takeAlongStmt.run(id ?? null, parentChatId);
+        }
       },
 
       /** Whether a run's end is already not to be told to the thread above. */
@@ -416,7 +460,8 @@ export const makeReportOps = (args: {
 
       /**
        * Who stopped a run on purpose, by the report held back for it, and when. `null` when that
-       * went with the thread it was for: an agent there may have done it, or the person.
+       * went with the thread it was for, wherever this one was moved since: an agent there may have
+       * done it, or the person.
        */
       whoStopped: (runId: string): { readonly by: StoppedBy | null; readonly at: string } =>
         runOp("who_stopped", () => {

@@ -63,13 +63,13 @@ export const readThreadStart = (
 
 /**
  * Whether a run goes without its harness's own setup; yes when Zeke can't tell. Asked again for
- * each one: the person may have put it, or a thread above, on another provider or in another
- * repository since it started.
+ * each one: the person may have moved it, or have put it or a thread above on another provider or
+ * in another repository since it started.
  */
 export const runsWithoutOwnSetup = (
   store: Pick<
     StudioStoreService,
-    "getThreadMessage" | "getChat" | "listProvidersAbove" | "listChatAncestors"
+    "getThreadMessage" | "getChat" | "getRun" | "listProvidersAbove" | "listChatAncestors"
   >,
   scope: StudioScope,
   chatId: string,
@@ -80,14 +80,27 @@ export const runsWithoutOwnSetup = (
     : Effect.gen(function* () {
         const chat = yield* store.getChat(scope, chatId);
         if (chat?.createdBy !== "agent") return false;
-        const start = yield* readThreadStart(store, scope, chatId);
-        if (start?.withoutOwnSetup === true) return true;
-        const above = yield* store.listProvidersAbove(scope, chatId);
-        if ([...above].some((provider) => provider !== target.provider)) return true;
+        const threadsAbove = yield* store.listChatAncestors(scope, chatId);
+        const starts = yield* Effect.forEach([chat, ...threadsAbove], (each) =>
+          readThreadStart(store, scope, each.chatId),
+        );
+        if (starts.some((start) => start?.withoutOwnSetup === true)) return true;
+        // Nothing is above the main thread, but an agent in another one may have given it its task.
+        const { spawnedByRunId } = threadsAbove.at(-1) ?? chat;
+        const startedBy =
+          spawnedByRunId === null ? undefined : yield* store.getRun(scope, spawnedByRunId);
+        const providers = [
+          ...(yield* store.listProvidersAbove(scope, chatId)),
+          ...(startedBy === undefined ? [] : [startedBy.target.provider]),
+        ];
+        if (providers.some((provider) => provider !== target.provider)) return true;
         // What another repository sets up is none that those above it work under.
         if (chat.codebaseId === null) return false;
-        const threadsAbove = yield* store.listChatAncestors(scope, chatId);
-        return threadsAbove.some(({ codebaseId }) => codebaseId !== chat.codebaseId);
+        const starter =
+          startedBy === undefined ? undefined : yield* store.getChat(scope, startedBy.chatId);
+        return [...threadsAbove, ...(starter === undefined ? [] : [starter])].some(
+          ({ codebaseId }) => codebaseId !== chat.codebaseId,
+        );
       }).pipe(Effect.orElseSucceed(() => true));
 
 /** What a thread's new worktree in `codebase` starts from, and whether Git's hooks may run for it. */

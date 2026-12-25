@@ -3,6 +3,7 @@ import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { isStudioThreadStateOpen } from "@zeke/shared/studioThreadProgress";
 import { studioThreadTitle } from "./studioProjects.ts";
 import { studioStore } from "./studioStore.ts";
+import { isRightAfterStudioMove } from "./studioThreadMove.ts";
 import {
   studioThreadCountWords,
   studioThreadForestOf,
@@ -71,6 +72,7 @@ export const studioRunsInTurn = (
  * quick presses does nothing: it would be aimed at what the first one let go next.
  */
 export const stopStudioThread = (chatId: string, isForAll = false): void => {
+  if (isRightAfterStudioMove(chatId)) return;
   if (stopped?.isForAll === isForAll && isRightAfterStudioStop(chatId)) return;
   stopped = { chatId, isForAll, at: Date.now() };
   const state = studioStore.getState();

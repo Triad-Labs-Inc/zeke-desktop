@@ -18,6 +18,7 @@ import { type CommittedRunEventDetail, finalizeRunInStore } from "./runnerEventC
 import {
   type AddThreadMessageInput,
   type DecideTalkInput,
+  type ReparentChatResult,
   StudioNotFoundError,
   type StopThreadsResult,
   type StudioStoreError,
@@ -302,6 +303,18 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       return projection.emitScopePatches(scope, [{ kind: "thread_mail_held", chatId, count }]);
     });
 
+  const hasPersonSpokenInTree = (
+    scope: StudioScope,
+    chatId: string,
+  ): Effect.Effect<boolean, StudioStoreError> =>
+    store
+      .listChatTree(scope, chatId)
+      .pipe(
+        Effect.map((tree) =>
+          tree.some((chat) => spokenIn.has(`${scopeKeyOf(scope)}:${chat.chatId}`)),
+        ),
+      );
+
   /** Whether a thread in this one's tree may start on `provider` without the person (`mayWake`). */
   const mayStartOn = (
     scope: StudioScope,
@@ -309,15 +322,21 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     provider: StudioProvider,
   ): Effect.Effect<boolean, StudioStoreError> =>
     // Only one harness needs to know, and every wake asks.
-    mayWake(provider, false)
-      ? Effect.succeed(true)
-      : store
-          .listChatTree(scope, chatId)
-          .pipe(
-            Effect.map((tree) =>
-              tree.some((chat) => spokenIn.has(`${scopeKeyOf(scope)}:${chat.chatId}`)),
-            ),
-          );
+    mayWake(provider, false) ? Effect.succeed(true) : hasPersonSpokenInTree(scope, chatId);
+
+  /**
+   * Two threads that one tree held, or that one of them started, come apart: the person's
+   * word there since the app started counts for both (`mayWake`).
+   */
+  const shareSpoken = (scope: StudioScope, one: string, other: string): Effect.Effect<void> =>
+    Effect.all([hasPersonSpokenInTree(scope, one), hasPersonSpokenInTree(scope, other)]).pipe(
+      Effect.map((spoke) => {
+        if (!spoke.includes(true)) return;
+        for (const chatId of [one, other]) spokenIn.add(`${scopeKeyOf(scope)}:${chatId}`);
+      }),
+      (work) => logged("read what the person said", work),
+      Effect.asVoid,
+    );
 
   /**
    * Records why the thread cannot be woken as an interrupted run, which waits for the person.
@@ -1089,6 +1108,31 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       sentToIt: ReadonlyArray<StudioThreadMessage>,
     ): Effect.Effect<void> =>
       releasePaused(scope).pipe(Effect.andThen(tellSenders(scope, sentToIt))),
+
+    startedOnItsOwn: (scope: StudioScope, chatId: string, startedId: string): Effect.Effect<void> =>
+      shareSpoken(scope, chatId, startedId),
+
+    /**
+     * The person moved a thread out of `oldParentId`'s or under another one. What waited
+     * for a thread, or for the person, may go on or end in its new tree.
+     */
+    threadMoved: (
+      scope: StudioScope,
+      chatId: string,
+      oldParentId: string | null,
+      moved: Pick<ReparentChatResult, "reports" | "questionsForPerson">,
+    ): Effect.Effect<void> =>
+      (oldParentId === null ? Effect.void : shareSpoken(scope, chatId, oldParentId)).pipe(
+        Effect.andThen(releasePaused(scope)),
+        Effect.andThen(saved(scope, [...moved.reports, ...moved.questionsForPerson])),
+        Effect.andThen(
+          Effect.suspend(() =>
+            lookAt(scope, [...(heldByScope.get(scopeKeyOf(scope))?.keys() ?? [])]),
+          ),
+        ),
+        Effect.andThen(deps.questions.changed(scope)),
+        Effect.andThen(deps.talks.changed(scope, [])),
+      ),
 
     mayStart: mayStartOn,
 

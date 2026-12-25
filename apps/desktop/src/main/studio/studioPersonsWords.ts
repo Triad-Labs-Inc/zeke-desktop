@@ -31,6 +31,10 @@ const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });
 const countWords = (text: string): number =>
   [...segmenter.segment(text)].filter(({ isWordLike }) => isWordLike === true).length;
 
+/** Whether a quote says enough by itself; a shorter answer needs the question it was to. */
+export const standsAlone = (quote: string): boolean =>
+  countWords(plainWords(withPlainStudioMentions(quote))) >= studioTalkLimits.quotedWords;
+
 /**
  * What is left without quoted lines: a message can carry somebody else's words, such as a
  * review comment Zeke put in the message box (`buildStudioAddressFeedbackPrompt`).

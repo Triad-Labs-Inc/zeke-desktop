@@ -1,4 +1,5 @@
 import type {
+  RunTarget,
   StudioChat,
   StudioChatAccess,
   StudioChatPlace,
@@ -7,12 +8,17 @@ import type {
   StudioThreadMessage,
   StudioThreadSituation,
 } from "@zeke/shared";
-import { isTerminalRunStatus, studioChatRootId } from "@zeke/shared/studioState";
+import {
+  isTerminalRunStatus,
+  studioChatRootId,
+  topLevelStudioChatPlace,
+} from "@zeke/shared/studioState";
 import { studioThreadStatusOf } from "@zeke/shared/studioThreadProgress";
 import type { DatabaseSync } from "node:sqlite";
 import type { CreateChatInput } from "./studioChatOps.ts";
 import {
   decodeChatRow,
+  decodeRunRow,
   inStudioTransaction,
   nonTerminalRunSql,
   readTextColumn,
@@ -29,6 +35,7 @@ import {
 } from "./studioValidation.ts";
 import { type AddThreadMessageInput, isOpenQuestionSql } from "./studioThreadMessageOps.ts";
 import type { ReadThreads } from "./studioThreadStates.ts";
+import type { ThreadTalkRules } from "./studioThreadTalkOps.ts";
 
 /**
  * Threads inside threads, for one scoped Studio SQLite database. A
@@ -62,6 +69,13 @@ export interface CreateChildChatInput extends CreateChatInput {
   readonly maxFromRun?: number;
 }
 
+/** A main thread an agent starts, with no place in the tree of the thread that started it. */
+export interface CreateSeparateChatInput extends CreateChatInput {
+  readonly spawnedByRunId: string;
+  readonly brief: Pick<AddThreadMessageInput, "id" | "body" | "payload">;
+  readonly maxFromRun?: number;
+}
+
 export interface CreateChildChatResult {
   readonly chat: StudioChat;
   readonly brief: StudioThreadMessage | null;
@@ -75,7 +89,23 @@ interface PlacedChat {
   readonly descendants: ReadonlyArray<StudioChat>;
 }
 
+/** A thread as a move finds it, with what its runs at work or in the queue run on. */
+export interface ThreadInMove {
+  readonly chat: StudioChat;
+  readonly unfinished: ReadonlyArray<RunTarget>;
+}
+
+export interface ThreadMove {
+  /** The thread to move first, then every one inside it, settled ones too. */
+  readonly threads: ReadonlyArray<ThreadInMove>;
+  readonly parent: ThreadInMove;
+  /** Every thread above that parent, the nearest first: each may have been given less since. */
+  readonly aboveParent: ReadonlyArray<ThreadInMove>;
+}
+
 export interface ReparentChatResult extends PlacedChat {
+  /** Why nothing moved, in the words `whyNot` gave. */
+  readonly refused?: string;
   /** What it had asked its old parent and still waits to hear, now for the person to answer. */
   readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
   /** What is due now: from a thread above that waited only for this one, and in its new place. */
@@ -137,6 +167,10 @@ const refuseCycle = (): never => {
   throw new StudioInvalidInputError({ entity: "chat", field: "parentChatId", reason: "cycle" });
 };
 
+const refuseStart = (reason: string): never => {
+  throw new StudioInvalidInputError({ entity: "chat", field: "spawnedByRunId", reason });
+};
+
 export const makeThreadOps = (args: {
   readonly db: DatabaseSync;
   readonly dbPath: string;
@@ -161,7 +195,10 @@ export const makeThreadOps = (args: {
   readonly placeInTx: ReturnType<typeof makeThreadTreeWrites>["placeInTx"];
   readonly keepTreeCountInTx: (chatId: string) => () => void;
   readonly takeOverStopInTx: (parentChatId: string, chatId: string) => void;
+  readonly separateStartStateInTx: ThreadTalkRules["separateStartStateInTx"];
+  readonly noteSeparateStartInTx: ThreadTalkRules["noteSeparateStartInTx"];
   readonly saveDueReportsInTx: (scope: DueReportsScope) => ReadonlyArray<StudioThreadMessage>;
+  readonly takeHeldBackAlongInTx: (chatId: string, parentChatId: string) => void;
   readonly inheritPrivateFilesInTx: (
     toChatId: string,
     fromChatId: string,
@@ -206,6 +243,10 @@ export const makeThreadOps = (args: {
       WHERE r.status IN (${nonTerminalRunSql})
          OR r.rowid = (SELECT max(newest.rowid) FROM runs newest WHERE newest.chat_id = r.chat_id)`,
   );
+  const listUnfinishedRunsStmt = db.prepare(
+    `SELECT * FROM runs
+      WHERE status IN (${nonTerminalRunSql}) AND chat_id IN (SELECT value FROM json_each(?))`,
+  );
   // `CROSS JOIN` keeps SQLite starting from the tree, not from every chat there is.
   const listDescendantsStmt = db.prepare(
     `${insideSql}
@@ -221,6 +262,12 @@ export const makeThreadOps = (args: {
       WHERE (chat_id = (SELECT chat_id FROM top) OR root_chat_id = (SELECT chat_id FROM top))
         AND deleted_at IS NULL
       ORDER BY root_chat_id IS NOT NULL, created_at ASC, chat_id ASC`,
+  );
+  const listStartersStmt = db.prepare(
+    `SELECT c.chat_id, r.chat_id AS starter_id
+       FROM chats c JOIN runs r ON r.run_id = c.spawned_by_run_id
+      WHERE c.spawned_by_run_id IS NOT NULL AND c.parent_chat_id IS NULL
+        AND c.deleted_at IS NULL`,
   );
   const selectOpenQuestionStmt = db.prepare(
     `SELECT q.to_chat_id FROM thread_messages q
@@ -256,6 +303,61 @@ export const makeThreadOps = (args: {
     return ancestors;
   };
 
+  const readMove = (
+    chat: StudioChat,
+    parent: StudioChat,
+    aboveParent: ReadonlyArray<StudioChat>,
+  ): ThreadMove => {
+    const threads = [chat, ...decodeChats(listDescendantsStmt.all(chat.chatId))];
+    const ids = JSON.stringify([...threads, parent, ...aboveParent].map((each) => each.chatId));
+    const byChat = Map.groupBy(
+      listUnfinishedRunsStmt.all(ids).map((row) => decodeRunRow(dbPath, row)),
+      (run) => run.chatId,
+    );
+    const inMove = (each: StudioChat): ThreadInMove => ({
+      chat: each,
+      unfinished: (byChat.get(each.chatId) ?? []).map(({ target }) => target),
+    });
+    return {
+      threads: threads.map(inMove),
+      parent: inMove(parent),
+      aboveParent: aboveParent.map(inMove),
+    };
+  };
+
+  /** The thread this very run made under that ID before; refuses a run that may start no more. */
+  const madeBefore = (
+    input: Pick<CreateChildChatInput, "chatId" | "maxFromRun">,
+    starter: StudioChat,
+    spawnedByRunId: string,
+  ): StudioChat | undefined => {
+    const run = args.runSummaryOf(spawnedByRunId);
+    if (run?.chatId !== starter.chatId) {
+      throw new StudioNotFoundError({ entity: "run", id: spawnedByRunId });
+    }
+    const made = input.chatId === undefined ? undefined : getChat(input.chatId);
+    if (made?.spawnedByRunId === spawnedByRunId) return made;
+    // Stop has gone through its tree already, or the report that all of it is done: a thread
+    // added now would escape the one and belie the other.
+    if (run.status === "cancelling" || isTerminalRunStatus(run.status)) refuseStart("run_over");
+    if (
+      input.maxFromRun !== undefined &&
+      Number(countFromRunStmt.get(spawnedByRunId)?.count) >= input.maxFromRun
+    ) {
+      refuseStart("too_many_from_run");
+    }
+    return undefined;
+  };
+
+  /** A new thread sits in its starter's project unless told otherwise. */
+  const projectFor = (input: CreateChatInput, starter: StudioChat): string | null => {
+    if (input.projectId !== undefined) return input.projectId;
+    // An archived project's threads count as in no project, and take no new ones.
+    return starter.projectId !== null && args.isActiveProject(starter.projectId)
+      ? starter.projectId
+      : null;
+  };
+
   return {
     /**
      * Starts a thread inside another, with its brief when one is given, or
@@ -275,56 +377,15 @@ export const makeThreadOps = (args: {
         return inStudioTransaction(db, () => {
           const parent = requireLiveChat(input.parentChatId);
           const spawnedByRunId = input.spawnedByRunId ?? null;
-          const spawnedBy = spawnedByRunId === null ? null : args.runSummaryOf(spawnedByRunId);
-          if (spawnedByRunId !== null && spawnedBy?.chatId !== parent.chatId) {
-            throw new StudioNotFoundError({ entity: "run", id: spawnedByRunId });
-          }
-          const made = input.chatId === undefined ? undefined : getChat(input.chatId);
-          if (
-            made !== undefined &&
-            spawnedByRunId !== null &&
-            made.spawnedByRunId === spawnedByRunId
-          ) {
-            return { chat: made, brief: null, replayed: true };
-          }
-          // Stop has gone through this tree already, or the report that all of it is done: a
-          // thread added now would escape the one and belie the other.
-          const runStatus = spawnedBy?.status;
-          if (
-            runStatus !== undefined &&
-            (runStatus === "cancelling" || isTerminalRunStatus(runStatus))
-          ) {
-            throw new StudioInvalidInputError({
-              entity: "chat",
-              field: "spawnedByRunId",
-              reason: "run_over",
-            });
-          }
-          if (
-            spawnedByRunId !== null &&
-            input.maxFromRun !== undefined &&
-            Number(countFromRunStmt.get(spawnedByRunId)?.count) >= input.maxFromRun
-          ) {
-            throw new StudioInvalidInputError({
-              entity: "chat",
-              field: "spawnedByRunId",
-              reason: "too_many_from_run",
-            });
-          }
+          const made =
+            spawnedByRunId === null ? undefined : madeBefore(input, parent, spawnedByRunId);
+          if (made !== undefined) return { chat: made, brief: null, replayed: true };
           const readsChatId = input.readsChatId ?? null;
           if (readsChatId !== null) {
             requireLiveChat(readsChatId);
           }
-          // An archived project's threads count as in no project, and take no new ones.
-          const inheritedProjectId =
-            parent.projectId !== null && args.isActiveProject(parent.projectId)
-              ? parent.projectId
-              : null;
           const chat = args.insertChatInTx(
-            {
-              ...input,
-              projectId: input.projectId === undefined ? inheritedProjectId : input.projectId,
-            },
+            { ...input, projectId: projectFor(input, parent) },
             {
               parentChatId: parent.chatId,
               rootChatId: studioChatRootId(parent),
@@ -353,8 +414,49 @@ export const makeThreadOps = (args: {
         });
       }),
 
-    /** Moves a thread, with everything inside it, under another one or to the top (`null`). */
-    reparentChat: (chatId: string, parentChatId: string | null): ReparentChatResult =>
+    /**
+     * Starts a main thread for a run, with its brief. It leaves the tree whose
+     * counts and Stop hold the run, so it counts among the separate threads that
+     * go on together (`runsInGroup`) instead, and is refused once those are at
+     * their limit (`group_full`) or the person stopped them (`talk_stopped`).
+     */
+    createSeparateChat: (input: CreateSeparateChatInput): CreateChildChatResult =>
+      runOp("create_separate_chat", () => {
+        assertNonEmptyId("chat", "spawnedByRunId", input.spawnedByRunId);
+        return inStudioTransaction(db, () => {
+          const { spawnedByRunId } = input;
+          const starter = requireLiveChat(args.runSummaryOf(spawnedByRunId)?.chatId ?? "");
+          const made = madeBefore(input, starter, spawnedByRunId);
+          if (made !== undefined) return { chat: made, brief: null, replayed: true };
+          const state = args.separateStartStateInTx(starter.chatId);
+          if (state !== "open") refuseStart(state === "full" ? "group_full" : "talk_stopped");
+          const chat = args.insertChatInTx(
+            { ...input, projectId: projectFor(input, starter) },
+            { ...topLevelStudioChatPlace, createdBy: "agent", spawnedByRunId },
+          );
+          args.noteSeparateStartInTx(starter.chatId, chat.chatId);
+          const brief = addThreadMessageInTx({
+            ...input.brief,
+            fromChatId: starter.chatId,
+            fromRunId: spawnedByRunId,
+            toChatId: chat.chatId,
+            kind: "brief",
+            createdAt: chat.createdAt,
+          });
+          return { chat, brief, replayed: false };
+        });
+      }),
+
+    /**
+     * Moves a thread, with everything inside it, under another one or to the top (`null`).
+     * `whyNot` is asked before one goes under another, in the same transaction: a run started or
+     * an access raised in between would slip past an earlier look.
+     */
+    reparentChat: (
+      chatId: string,
+      parentChatId: string | null,
+      whyNot: (move: ThreadMove) => string | null = () => null,
+    ): ReparentChatResult =>
       runOp("reparent_chat", () => {
         assertNonEmptyId("chat", "chatId", chatId);
         assertNullableId("chat", "parentChatId", parentChatId);
@@ -373,6 +475,12 @@ export const makeThreadOps = (args: {
             const keepTreeCount = args.keepTreeCountInTx(chatId);
             const placed = placeInTx(chatId, place);
             keepTreeCount();
+            if (place.parentChatId !== null) {
+              args.takeHeldBackAlongInTx(chatId, place.parentChatId);
+              for (const each of [placed.chat, ...placed.descendants]) {
+                args.takeOverStopInTx(place.parentChatId, each.chatId);
+              }
+            }
             const trees = [...new Set([studioChatRootId(chat), studioChatRootId(placed.chat)])];
             const reports = trees.flatMap((treeOf) => args.saveDueReportsInTx({ treeOf }));
             return { ...placed, questionsForPerson, reports };
@@ -381,15 +489,31 @@ export const makeThreadOps = (args: {
             return move({ parentChatId: null, rootChatId: null });
           }
           const parent = requireLiveChat(parentChatId);
-          if (
-            parentChatId === chatId ||
-            ancestorsOf(parentChatId).some((above) => above.chatId === chatId)
-          ) {
+          const aboveParent = ancestorsOf(parentChatId);
+          if (parentChatId === chatId || aboveParent.some((above) => above.chatId === chatId)) {
             refuseCycle();
           }
-          return move({ parentChatId, rootChatId: studioChatRootId(parent) });
+          const refused = whyNot(readMove(chat, parent, aboveParent));
+          return refused === null
+            ? move({ parentChatId, rootChatId: studioChatRootId(parent) })
+            : { chat, descendants: [], questionsForPerson: [], reports: [], refused };
         });
       }),
+
+    /** For each main thread an agent started: the thread whose agent did, while that is there. */
+    listSeparateStarters: (): ReadonlyMap<string, string> =>
+      runOp(
+        "list_separate_starters",
+        () =>
+          new Map(
+            listStartersStmt
+              .all()
+              .map((row) => [
+                readTextColumn(dbPath, row.chat_id, "corrupt_chat_id"),
+                readTextColumn(dbPath, row.starter_id, "corrupt_chat_id"),
+              ]),
+          ),
+      ),
 
     /** The threads directly inside one, settled ones too, oldest first. */
     listChatChildren: (chatId: string): ReadonlyArray<StudioChat> =>

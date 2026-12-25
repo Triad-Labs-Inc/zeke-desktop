@@ -5,6 +5,7 @@ import type { MarkdownLocalLinkResolution } from "../file-preview/markdown-conte
 import { studioCardClass } from "./studio-card.tsx";
 import { StudioFoldedText } from "./studio-folded-text.tsx";
 import { StudioOtherThread, useStudioThreadName } from "./studio-other-thread.tsx";
+import { StudioAskedFor } from "./studio-sent-mail.tsx";
 
 /**
  * What the thread above asked this one to do, first in its conversation. An
@@ -31,6 +32,7 @@ export const StudioTaskBrief = memo(function StudioTaskBrief({
         Task from <StudioOtherThread chatId={brief.fromChatId} label={brief.fromLabel} isWhole /> ·
         Written by its agent
       </p>
+      <StudioAskedFor message={brief} />
       <StudioFoldedText
         id={brief.id}
         text={brief.body}

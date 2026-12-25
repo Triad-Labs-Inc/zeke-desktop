@@ -75,6 +75,7 @@ export const StudioIpcChannel = {
   startStudioRun: "studio:start-run",
   cancelStudioRun: "studio:cancel-run",
   stopStudioThread: "studio:stop-thread",
+  moveStudioThread: "studio:move-thread",
   decideStudioApproval: "studio:decide-approval",
   recoverStudioRun: "studio:recover-run",
   continueStudioChatWithMail: "studio:continue-with-mail",
@@ -169,6 +170,7 @@ export const studioChannels = [
   StudioIpcChannel.startStudioRun,
   StudioIpcChannel.cancelStudioRun,
   StudioIpcChannel.stopStudioThread,
+  StudioIpcChannel.moveStudioThread,
   StudioIpcChannel.decideStudioApproval,
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.continueStudioChatWithMail,
@@ -339,6 +341,8 @@ export interface StudioChatSummary {
    * is not: it still counts there. Missing otherwise.
    */
   readonly insideChatId?: string;
+  /** For a main thread an agent started: the thread it was started from, while that is there. */
+  readonly startedInChatId?: string;
 }
 
 /** What the person did with a question. */
@@ -967,6 +971,17 @@ export interface StudioStopThreadResult {
   readonly stoppedInside: number;
 }
 
+export interface StudioMoveThreadRequest extends StudioExpectedScopeGuard {
+  readonly chatId: string;
+  /** The thread it goes under, with everything inside it; `null` makes it a main thread. */
+  readonly parentChatId: string | null;
+}
+
+export interface StudioMoveThreadResult {
+  /** `false` when it was there already. */
+  readonly moved: boolean;
+}
+
 export interface StudioDecideApprovalRequest extends StudioExpectedScopeGuard {
   readonly runId: string;
   readonly approvalId: string;
@@ -1364,6 +1379,9 @@ export interface StudioZekeApi {
   readonly stopStudioThread: (
     request: StudioStopThreadRequest,
   ) => Promise<StudioAnswer<StudioStopThreadResult>>;
+  readonly moveStudioThread: (
+    request: StudioMoveThreadRequest,
+  ) => Promise<StudioAnswer<StudioMoveThreadResult>>;
   readonly decideStudioApproval: (
     request: StudioDecideApprovalRequest,
   ) => Promise<StudioAnswer<StudioApproval>>;

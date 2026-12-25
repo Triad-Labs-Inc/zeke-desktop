@@ -702,6 +702,52 @@ describe("the card of the threads a turn started", () => {
     expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
   });
 
+  it("offers to take in a thread that is on its own, and has no Stop for it", async () => {
+    const { parent, ...own } = { ...landing, startedInChatId: "Launch plan" };
+    const threads = [plan[0]!, own, audience];
+    const { zeke, user } = await show("Launch plan", { threads });
+    expect(rowTexts()).toEqual([
+      "Landing pageOpus High · On its own · Own copy of example-siteWorking, 2 minMove under this threadOpen",
+      "AudienceCodex, Astra HighWorking, 2 minStopOpen",
+    ]);
+    const move = within(row("Landing page")).getByRole("button", {
+      name: "Move Landing page under this thread",
+    });
+    act(() => move.focus());
+    await user.keyboard("{Enter}");
+    expect(zeke.studioCalls.at(-1)).toMatchObject({
+      name: "moveStudioThread",
+      args: [{ chatId: "Landing page", parentChatId: parent, expectedScope: scope }],
+    });
+    await push(upsert(landing));
+    expect(row("Landing page").textContent).toBe(
+      "Landing pageOpus High · Own copy of example-siteWorking, 2 minStopOpen",
+    );
+    expect(document.activeElement).toBe(row("Landing page"));
+    // The second half of a double-click finds Stop where Move was.
+    const stop = within(row("Landing page")).getByRole("button", { name: /^Stop Landing page/ });
+    await user.click(stop);
+    expect(stoppedIn(zeke)).toEqual([]);
+    pause();
+    await user.click(stop);
+    expect(stoppedIn(zeke)).toEqual(["Landing page"]);
+  });
+
+  it("offers no move under a thread that is settled", async () => {
+    const { parent: _, ...own } = { ...landing, startedInChatId: "Launch plan" };
+    await show("Launch plan", { threads: [plan[0]!, own] });
+    expect(rowTexts().join()).toContain("Move under this thread");
+    act(() => {
+      studioStore.setState((state) => ({
+        chats: state.chats.filter(({ chat }) => chat.chatId !== "Launch plan"),
+      }));
+    });
+    expect(rowTexts()).toEqual([
+      "Landing pageOpus High · On its own · Own copy of example-siteWorking, 2 minOpen",
+      "AudienceDeleted",
+    ]);
+  });
+
   it("opens a thread with the Threads pane as it was: open or closed", async () => {
     const { user } = await show("Launch plan");
     await user.click(screen.getByRole("button", { name: "Open Landing page" }));
@@ -1149,6 +1195,8 @@ const taskPage = (brief: Partial<StudioThreadMessage> = {}): Partial<StudioChatP
     threadMessagesByRun: { "run-first": [task] },
   };
 };
+const showStartedFor = (payload: unknown) =>
+  show("Landing page", { pages: { "Landing page": taskPage({ payload }) } });
 
 describe("inside a thread another one started", () => {
   it("starts with its task, told as the agent's and shown once", async () => {
@@ -1160,6 +1208,23 @@ describe("inside a thread another one started", () => {
     expect(task.compareDocumentPosition(screen.getByText("The page is up."))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+  });
+
+  it("says which of the person's words it was started for on its own", async () => {
+    await showStartedFor({ start: {}, askedFor: "a brand new thread" });
+    expect(screen.getByText("Because you wrote: “a brand new thread”")).toBeTruthy();
+    cleanup();
+    await showStartedFor({
+      start: {},
+      askedFor: "Separate",
+      question: "Where should this thread go?",
+    });
+    expect(
+      screen.getByText("Because you answered “Separate” to “Where should this thread go?”"),
+    ).toBeTruthy();
+    cleanup();
+    await showStartedFor({ start: {} });
+    expect(screen.queryByText(/^Because you/)).toBeNull();
   });
 
   it("shows it once also when a second try was the one to read it", async () => {

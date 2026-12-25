@@ -240,6 +240,7 @@ export const summarizeChatFromRows = (
   pendingApprovals: ReadonlyArray<StudioApproval>,
   mail?: StudioThreadMail,
   insideChatId?: string,
+  startedInChatId?: string,
 ): StudioChatSummary => {
   const activeRun = runs.find((run) => !isTerminalRunStatus(run.status));
   const latestRun = runs.findLast((run) => !isTracelessStudioRun(run));
@@ -253,6 +254,7 @@ export const summarizeChatFromRows = (
     ...(workedMs === 0 ? {} : { workedMs }),
     ...(mail === undefined ? {} : { mail }),
     ...(insideChatId === undefined ? {} : { insideChatId }),
+    ...(startedInChatId === undefined ? {} : { startedInChatId }),
   };
 };
 
@@ -272,7 +274,18 @@ export const buildSingleChatSummary = (
       store.getThreadMail(scope, chatId),
     ]);
     const above = chat.parentChatId === null ? [] : yield* store.listChatAncestors(scope, chatId);
-    return summarizeChatFromRows(chat, runs, pendingApprovals, mail, listedAbove(chat, above));
+    const startedInChatId =
+      chat.parentChatId === null && chat.spawnedByRunId !== null
+        ? (yield* store.listSeparateStarters(scope)).get(chatId)
+        : undefined;
+    return summarizeChatFromRows(
+      chat,
+      runs,
+      pendingApprovals,
+      mail,
+      listedAbove(chat, above),
+      startedInChatId,
+    );
   });
 
 type StudioScopeRows = Pick<StudioSnapshot, "chats" | "activeRuns" | "pendingApprovals"> & {
@@ -285,15 +298,23 @@ const buildAllChatSummaries = (
   scope: StudioScope,
 ): Effect.Effect<StudioScopeRows, StudioStoreError> =>
   Effect.gen(function* () {
-    const [allChats, activeRuns, pendingApprovals, latestStatusByChat, mailByChat, workedByChat] =
-      yield* Effect.all([
-        store.listChats(scope),
-        store.listActiveRuns(scope),
-        store.listApprovals(scope, { pendingOnly: true }),
-        store.listLatestRunStatusByChat(scope),
-        store.listThreadMail(scope),
-        store.listWorkedMsByChat(scope),
-      ]);
+    const [
+      allChats,
+      activeRuns,
+      pendingApprovals,
+      latestStatusByChat,
+      mailByChat,
+      workedByChat,
+      starters,
+    ] = yield* Effect.all([
+      store.listChats(scope),
+      store.listActiveRuns(scope),
+      store.listApprovals(scope, { pendingOnly: true }),
+      store.listLatestRunStatusByChat(scope),
+      store.listThreadMail(scope),
+      store.listWorkedMsByChat(scope),
+      store.listSeparateStarters(scope),
+    ]);
     const activeChats = allChats.filter((chat) => chat.status === "active");
     const activeRunByChat = new Map<string, StudioRun>();
     for (const run of activeRuns) {
@@ -322,6 +343,7 @@ const buildAllChatSummaries = (
       const insideChatId = listedAbove(chat, threadsAbove(chat));
       const lastRunStatus = latestStatusByChat.get(chat.chatId) ?? null;
       const mail = mailByChat.get(chat.chatId);
+      const startedInChatId = starters.get(chat.chatId);
       const workedMs = workedByChat.get(chat.chatId);
       return {
         chat,
@@ -332,6 +354,7 @@ const buildAllChatSummaries = (
         ...(workedMs === undefined ? {} : { workedMs }),
         ...(mail === undefined ? {} : { mail }),
         ...(insideChatId === undefined ? {} : { insideChatId }),
+        ...(startedInChatId === undefined ? {} : { startedInChatId }),
       };
     });
     return {

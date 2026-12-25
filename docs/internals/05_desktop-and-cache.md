@@ -184,8 +184,20 @@
   already has.
 - **A sub-thread is an ordinary chat with a parent**
   ([studioThreadOps.ts](../../apps/desktop/src/main/studio/store/studioThreadOps.ts)), at any depth,
-  so nothing may recurse over a tree in JavaScript. Deleting, settling or moving a thread never takes
-  the work inside it along: sub-threads of a deleted one become top-level.
+  so nothing may recurse over a tree in JavaScript. Deleting or settling a thread never takes the work
+  inside it along: sub-threads of a deleted one become top-level. Only a move does.
+- **An agent starts a main thread only in the person's own words for it**
+  ([studioStartThread.ts](../../apps/desktop/src/main/studio/studioStartThread.ts)), since neither
+  the Stop nor the limits of its tree reach one. It counts among the separate threads that go on
+  together from the moment it is made, for the whole tree that made it: else a tree at its limit
+  could go on in new ones.
+- **Only the person puts a thread under another one, or takes it out**
+  ([studioMoveThread.ts](../../apps/desktop/src/main/studio/studioMoveThread.ts)), with everything
+  inside it, whatever it is doing. If any of them may do more than any thread it would be inside, it is refused, not narrowed:
+  narrowing would have to reach its queued runs and all inside it, and would take access away unsaid.
+  Anything new that goes by a thread's place must be right after a move as well, and
+  [StudioThreadsRandom.test.ts](../../apps/desktop/test/StudioThreadsRandom.test.ts) moves threads
+  in every state.
 - **Messages between threads are delivered at most once**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)):
   once an agent may have read one it is never sent again, even if the app can't tell that it arrived.
@@ -258,8 +270,8 @@
   ends without it puts its messages back to be sent again.
 - **Mail wakes an Antigravity thread only while the person is there** (`mayWake` in
   [studioWakeRules.ts](../../apps/desktop/src/main/studio/studioWakeRules.ts)): Google's terms rule
-  out unattended runs on a personal login, so it needs a message from them in the thread's tree since
-  the app started, which is kept in memory only.
+  out unattended runs on a personal login, so it needs a message from them in the thread's tree,
+  or in the one it was started or moved from, since the app started, which is kept in memory only.
 - **Words go up to more access only as a question or a report**, to the direct parent
   ([studioThreadTalkOps.ts](../../apps/desktop/src/main/studio/store/studioThreadTalkOps.ts)): it asked
   for that work. Any other message, and an answer, never reaches a thread that may do more than its
@@ -267,7 +279,8 @@
 - **Only the person's own word lets threads that keep each other going start again**
   ([limits](../../packages/shared/src/studioThreadTalks.ts)): nothing else ends such a loop, so a run
   nobody typed must have origin `delegation` to be counted, and deleting or moving a thread keeps the
-  count. Stop is kept on every thread it was for and goes along with it. The person speaks to a
+  count. Stop is kept on every thread it was for and goes along with it; what is moved under a stopped
+  thread takes its Stop over. The person speaks to a
   thread and what is under it, so a tree's Stop holds until they write in that thread or one above
   it; between separate threads, only in that very one (or in either of a stopped pair). Letting
   others go on never lifts it.
@@ -326,7 +339,8 @@
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
   agent or version is listed only once its real CLI held against them. A sub-thread on another harness
   than any thread above it, or in another repo, runs without that setup too (`withoutOwnSetup`), or that one could do
-  through it what it must ask for itself. Each run asks anew, since the person can switch either.
+  through it what it must ask for itself. Each run asks anew, since the person can switch or move any
+  of them. For a main thread, the agent that started it counts as above it.
   Both go without the person's own setup as well: a plugin or MCP server acts by merely starting,
   before anything is asked. Only sign-ins, models and providers stay, so an agent whose CLI has no
   switch for the rest is shown a config folder made for the run

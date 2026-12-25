@@ -12,6 +12,7 @@ import {
 } from "@zeke/shared";
 import { readStudioReference, studioLinkOf } from "@zeke/shared/studioLinks";
 import { studioMarkdownLink, withPlainStudioMentions } from "@zeke/shared/studioMentions";
+import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
 import { Effect } from "effect";
 import { whyCantOnlyRead, whyItMightNotAsk } from "../../studio/readOnlyAgents.ts";
 import {
@@ -32,6 +33,7 @@ import {
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
 import { parsePorcelainStatusZ, withoutPrivateCopies } from "./studioGitDiff.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
+import { findPersonsWords, standsAlone } from "./studioPersonsWords.ts";
 import {
   type ChatRepositories,
   chooseRepository,
@@ -45,7 +47,12 @@ import { hasWorktreeBase } from "./studioWorktreeBase.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**
- * `zeke_start_thread`: an agent starts a thread inside its own.
+ * `zeke_start_thread`: an agent starts a thread inside its own, or on its own.
+ *
+ * One on its own is a main thread: it reports to nobody, and neither the Stop nor the
+ * limits of this tree reach it. So it takes the person's own words for it, found as
+ * for a message outside the tree (`studioPersonsWords.ts`), and nothing of the
+ * starting thread's work goes along. Everything else holds the same for both.
  *
  * Everything that can be refused is checked first, and then the thread and its
  * brief are saved in one transaction. From there it is an ordinary thread with
@@ -79,6 +86,12 @@ export interface StartThreadDeps {
     chatId: string,
     provider: StudioProvider,
   ) => Effect.Effect<boolean, StudioStoreError>;
+  /** A main thread was started in this one's tree, where the person had their say (`mayWake`). */
+  readonly startedOnItsOwn: (
+    scope: StudioScope,
+    chatId: string,
+    startedId: string,
+  ) => Effect.Effect<void>;
   /** Shows a new thread in the window. */
   readonly showThread: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
   readonly mailSaved: (
@@ -107,6 +120,9 @@ interface Workplace {
     "codebaseId" | "executionMode" | "access" | "readsChatId" | "startsFromParentCommit"
   >;
 }
+
+const ownWorkNote =
+  "It is a main thread of its own in the sidebar: it sends no report here, and stopping this thread does not stop it.";
 
 const workplaceWords: Readonly<Record<ThreadStart["workplace"], string>> = {
   own_copy: "its own copy and branch of the repository",
@@ -192,6 +208,37 @@ const pickRepository = (
         `No repository with that name or ID is linked to this thread's project. zeke_list_repositories has those that are. ${askWhich}`,
       );
   }
+};
+
+/** Why the person's words for a thread on its own are missing. */
+const refuseUnasked = (askedFor: string, questionId: string | undefined): Refusal =>
+  refuse(
+    "not_allowed",
+    `Nothing was started: ${
+      askedFor === ""
+        ? "a thread on its own needs the person's own words for it in `askedFor`."
+        : questionId !== undefined
+          ? "`askedFor` does not match what the person answered to the question in `questionId`."
+          : !standsAlone(askedFor)
+            ? `\`askedFor\` is too short to stand alone. If it answered a question, give its \`questionId\`; else quote at least ${studioTalkLimits.quotedWords} of the person's own words.`
+            : `\`askedFor\` does not match anything the person wrote or answered in this thread or one above it. Quote at least ${studioTalkLimits.quotedWords} of their own words exactly.`
+    } If they did not ask for a separate thread, leave \`where\` out to start it under this one, or ask them "Where should this thread go?" with \`zeke_ask_user\`.`,
+  );
+
+/** The store's reasons to refuse a new thread, for the agent. */
+const refusedStarts: Readonly<Record<string, readonly [ZekeToolFailureCode, string]>> = {
+  too_many_from_run: [
+    "limit_exceeded",
+    `One turn can start ${maxThreadsStartedPerRun} threads at most, and this one has. Do the rest yourself, or end your turn and wait for the reports.`,
+  ],
+  group_full: [
+    "limit_exceeded",
+    "Nothing was started: these threads have started as much as they may without the person. Tell them what you wanted to start; it works again once they write in this thread, or in the main thread above it.",
+  ],
+  talk_stopped: [
+    "not_allowed",
+    "Nothing was started: the person stopped these threads from going on together. It works again once they write in this thread.",
+  ],
 };
 
 export const makeStartThread = (deps: StartThreadDeps) => {
@@ -305,10 +352,11 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       };
     });
 
-  /** Another repository of the project, where the thread starts from the latest and not from its parent's work. */
-  const otherRepository = (
+  /** A repository of the project, where the thread starts from the latest and not from its parent's work. */
+  const latestOf = (
     scope: StudioScope,
     codebase: StudioProjectCodebase,
+    [copy, folder]: readonly ["own_copy", "folder"] | readonly ["other_copy", "other_folder"],
   ): Effect.Effect<Workplace | Refusal> =>
     Effect.gen(function* () {
       const guard = deps.directories;
@@ -318,7 +366,7 @@ export const makeStartThread = (deps: StartThreadDeps) => {
         yield* requireTrustedRoot(codebase, guard, scope);
         return {
           start: {
-            workplace: "other_folder" as const,
+            workplace: folder,
             base: null,
             notes: [`${name} isn't a Git repository, so its work changes that folder directly.`],
           },
@@ -343,7 +391,7 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       }
       return {
         start: {
-          workplace: "other_copy" as const,
+          workplace: copy,
           base: null,
           notes: [
             `It starts from the latest default branch of ${name}. Nothing you changed in this thread is there.`,
@@ -420,12 +468,25 @@ export const makeStartThread = (deps: StartThreadDeps) => {
     args: StartThreadArgs,
   ): Effect.Effect<Workplace | Refusal, StudioStoreError> =>
     Effect.gen(function* () {
+      const isSeparate = args.where === "on_its_own";
       if (args.reviewOf !== undefined) {
+        if (isSeparate) {
+          return refuse(
+            "invalid_payload",
+            "A review reports back, so it goes under this thread. Leave `where` out.",
+          );
+        }
         return args.repository === undefined
           ? yield* review(scope, parent, args.reviewOf)
           : refuse("invalid_payload", "Pass `reviewOf` or `repository`, not both.");
       }
       if (parent.access === "read_only") {
+        if (isSeparate) {
+          return refuse(
+            "not_allowed",
+            "This thread may only read, so it can't start a thread on its own. Tell the person what it should do.",
+          );
+        }
         return refuse(
           "invalid_payload",
           "This thread may only read, so the threads it starts may too. Pass `reviewOf`.",
@@ -437,8 +498,18 @@ export const makeStartThread = (deps: StartThreadDeps) => {
         args.repository,
       );
       if (repository === "none") return noRepository;
-      if (repository === "own") return yield* ownCopy(scope, parent);
-      return isRefusal(repository) ? repository : yield* otherRepository(scope, repository);
+      if (repository !== "own") {
+        return isRefusal(repository)
+          ? repository
+          : yield* latestOf(scope, repository, ["other_copy", "other_folder"]);
+      }
+      const own =
+        isSeparate && parent.codebaseId !== null
+          ? yield* store.getCodebase(scope, parent.codebaseId)
+          : undefined;
+      return own === undefined
+        ? yield* ownCopy(scope, parent)
+        : yield* latestOf(scope, own, ["own_copy", "folder"]);
     });
 
   const start = (
@@ -472,6 +543,17 @@ export const makeStartThread = (deps: StartThreadDeps) => {
         return refuse("not_found", "This thread was settled or deleted, so it can't start others.")
           .refused;
       }
+
+      const isSeparate = args.where === "on_its_own";
+      const askedFor = args.askedFor?.trim() ?? "";
+      const words = isSeparate
+        ? yield* findPersonsWords(store, scope, parent.chatId, {
+            quote: askedFor,
+            questionId: args.questionId,
+          })
+        : undefined;
+      if (isSeparate && words === undefined)
+        return refuseUnasked(askedFor, args.questionId).refused;
 
       const workplace = yield* findWorkplace(scope, parent, args);
       if (isRefusal(workplace)) return workplace.refused;
@@ -508,23 +590,29 @@ export const makeStartThread = (deps: StartThreadDeps) => {
           isInOtherRepository ||
           above?.withoutOwnSetup === true,
         byFullAccess: run.target.options.permissionMode === "full_access",
-        notes: [...workplace.start.notes, ...chosen.notes],
+        notes: [...(isSeparate ? [ownWorkNote] : []), ...workplace.start.notes, ...chosen.notes],
       };
+      const chat = {
+        ...workplace.chat,
+        chatId,
+        spawnedByRunId: runId,
+        title,
+        // An agent chose the words, so the person may change them and no model need.
+        titleSource: "generated",
+        lastTarget: target,
+        maxFromRun: maxThreadsStartedPerRun,
+        brief: {
+          id: threadBriefId(chatId),
+          body: brief,
+          payload: { start: threadStart, ...words },
+        },
+      } as const;
       return yield* Effect.suspend(
         (): Effect.Effect<CreateChildChatResult | Refusal, StudioStoreError> =>
           caller.canStillAct()
-            ? store.createChildChat(scope, {
-                ...workplace.chat,
-                chatId,
-                parentChatId: parent.chatId,
-                spawnedByRunId: runId,
-                title,
-                // An agent chose the words, so the person may change them and no model need.
-                titleSource: "generated",
-                lastTarget: target,
-                maxFromRun: maxThreadsStartedPerRun,
-                brief: { id: threadBriefId(chatId), body: brief, payload: { start: threadStart } },
-              })
+            ? isSeparate
+              ? store.createSeparateChat(scope, chat)
+              : store.createChildChat(scope, { ...chat, parentChatId: parent.chatId })
             : Effect.succeed(
                 refuse(
                   "storage_error",
@@ -533,33 +621,32 @@ export const makeStartThread = (deps: StartThreadDeps) => {
               ),
       ).pipe(
         Effect.catch((error) =>
-          error instanceof StudioInvalidInputError && error.reason === "too_many_from_run"
+          error instanceof StudioInvalidInputError || error instanceof StudioNotFoundError
             ? Effect.succeed(
                 refuse(
-                  "limit_exceeded",
-                  `One turn can start ${maxThreadsStartedPerRun} threads at most, and this one has. Do the rest yourself, or end your turn and wait for the reports.`,
-                ),
-              )
-            : error instanceof StudioInvalidInputError || error instanceof StudioNotFoundError
-              ? Effect.succeed(
-                  refuse(
+                  ...((error instanceof StudioInvalidInputError
+                    ? refusedStarts[error.reason]
+                    : undefined) ?? [
                     "not_found",
                     "This thread, its project or its repository changed just now. Nothing was started.",
-                  ),
-                )
-              : Effect.fail(error),
+                  ]),
+                ),
+              )
+            : Effect.fail(error),
         ),
         Effect.flatMap((created) =>
           isRefusal(created)
             ? Effect.succeed(created.refused)
             : created.replayed
               ? answerAgain(scope, created.chat)
-              : deps
-                  .showThread(scope, chatId)
-                  .pipe(
-                    Effect.andThen(deps.mailSaved(scope, [created.brief])),
-                    Effect.as(answerFor(created.chat, target, threadStart)),
-                  ),
+              : (isSeparate
+                  ? deps.startedOnItsOwn(scope, parent.chatId, chatId)
+                  : Effect.void
+                ).pipe(
+                  Effect.andThen(deps.showThread(scope, chatId)),
+                  Effect.andThen(deps.mailSaved(scope, [created.brief])),
+                  Effect.as(answerFor(created.chat, target, threadStart)),
+                ),
         ),
       );
     });

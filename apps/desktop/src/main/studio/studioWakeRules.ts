@@ -73,8 +73,8 @@ export const isTakenBack = (run: StudioRun): boolean => !hadAgent(run) && isStop
 /**
  * Whether a thread on this harness may start without the person around.
  * Google's terms leave no room for unattended runs on a personal login, so an
- * Antigravity thread needs a message from the person, somewhere in its tree,
- * since the app started.
+ * Antigravity thread needs a message from the person, somewhere in its tree or
+ * the one it came from, since the app started.
  */
 export const mayWake = (provider: StudioProvider, personSpokeInTree: boolean): boolean =>
   provider !== "antigravity" || personSpokeInTree;

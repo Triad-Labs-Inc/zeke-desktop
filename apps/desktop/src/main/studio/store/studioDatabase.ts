@@ -110,10 +110,13 @@ import {
 } from "./studioThreadTalkOps.ts";
 import {
   type CreateChildChatInput,
+  type CreateSeparateChatInput,
   type CreateChildChatResult,
   makeThreadOps,
   makeThreadTreeWrites,
   type ReparentChatResult,
+  type ThreadInMove,
+  type ThreadMove,
 } from "./studioThreadOps.ts";
 import {
   makeStopOps,
@@ -172,6 +175,7 @@ export type {
   CancelThreadMessagesFilter,
   ClaimThreadMessagesLimit,
   CreateChildChatInput,
+  CreateSeparateChatInput,
   CreateChildChatResult,
   DecideTalkInput,
   DeleteChatResult,
@@ -183,6 +187,8 @@ export type {
   OpenQuestionsFilter,
   SettledRunMessages,
   ReparentChatResult,
+  ThreadInMove,
+  ThreadMove,
   PruneLibraryCheckpointsOptions,
   RecordLibraryCheckpointInput,
   RecordLibraryCheckpointResult,
@@ -487,7 +493,10 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       placeInTx: threadTree.placeInTx,
       keepTreeCountInTx: talkRules.keepTreeCountInTx,
       takeOverStopInTx: talkRules.takeOverStopInTx,
+      separateStartStateInTx: talkRules.separateStartStateInTx,
+      noteSeparateStartInTx: talkRules.noteSeparateStartInTx,
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
+      takeHeldBackAlongInTx: reports.helpers.takeHeldBackAlongInTx,
       inheritPrivateFilesInTx: codebase.helpers.inheritPrivateFilesInTx,
     });
     const stops = makeStopOps({

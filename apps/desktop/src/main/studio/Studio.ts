@@ -50,6 +50,8 @@ import type {
   StudioListBoardRunsRequest,
   StudioStopBoardRunsResult,
   StudioStopThreadRequest,
+  StudioMoveThreadRequest,
+  StudioMoveThreadResult,
   StudioStopThreadResult,
 } from "../../studioIpc.ts";
 import { Accounts, SystemBrowser } from "../accounts/Accounts.ts";
@@ -93,6 +95,7 @@ import { makeStudioTalkFeed } from "./studioThreadTalks.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { keepThreadSearchUpToDate } from "./studioThreadSearchBackfill.ts";
 import { refuseWritesOfReaders } from "./studioReaderDocuments.ts";
+import { makeMoveThread } from "./studioMoveThread.ts";
 import { makeStartThread } from "./studioStartThread.ts";
 import { makeStopThreads } from "./studioStopThreads.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
@@ -261,6 +264,10 @@ export interface StudioService
   readonly stopThread: (
     request: StudioStopThreadRequest,
   ) => Effect.Effect<StudioAnswer<StudioStopThreadResult>>;
+  /** Moves a thread under another one, or out of its tree (`studioMoveThread.ts`). */
+  readonly moveThread: (
+    request: StudioMoveThreadRequest,
+  ) => Effect.Effect<StudioAnswer<StudioMoveThreadResult>>;
   readonly stopBoardRuns: (
     request: StudioListBoardRunsRequest,
   ) => Effect.Effect<StudioAnswer<StudioStopBoardRunsResult>>;
@@ -562,6 +569,30 @@ const makeStudio = Effect.gen(function* () {
   });
 
   const stopThreads = makeStopThreads({ store, dispatcher, mailbox, projection });
+
+  /** The rows of threads that have another place now, already told to the open page. */
+  const patchesOfMoved = (scope: StudioScope, chatIds: ReadonlyArray<string>) =>
+    Effect.gen(function* () {
+      const moved = yield* buildChatSummaryPatches(store, scope, chatIds);
+      // Only the open page can be on its way with the old place; others take it from the rows.
+      const open = moved.filter(
+        (patch) => patch.kind === "chat_upserted" && patch.summary.chat.chatId === visibleChatId,
+      );
+      if (visibleChatId !== null) {
+        yield* projection.emitChatPatchesOrInvalidate(scope, visibleChatId, open);
+      }
+      return moved;
+    });
+  const moveThread = makeMoveThread({
+    store,
+    mailbox,
+    isChatDeleting: (scope, chatId) =>
+      deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
+    showMoved: (scope, chatIds) =>
+      patchesOfMoved(scope, chatIds).pipe(
+        Effect.flatMap((moved) => projection.emitScopePatches(scope, moved)),
+      ),
+  });
 
   const questions = makeStudioQuestions({
     store,
@@ -1029,6 +1060,7 @@ const makeStudio = Effect.gen(function* () {
         directories,
         capabilities: (scope) => capabilities.cached(scope),
         mayStart: mailbox.mayStart,
+        startedOnItsOwn: mailbox.startedOnItsOwn,
         mailSaved: mailbox.saved,
         showThread: (scope, chatId) =>
           buildSingleChatSummary(store, scope, chatId).pipe(
@@ -1476,19 +1508,10 @@ const makeStudio = Effect.gen(function* () {
                 projection.clearHiddenDirty(scope, chatId);
                 if (sameStudioScope(currentScope, scope)) {
                   // The threads that were inside it are top-level now, or inside another one.
-                  const moved = yield* buildChatSummaryPatches(
-                    store,
+                  const moved = yield* patchesOfMoved(
                     scope,
                     deleted.data.movedChats.map((chat) => chat.chatId),
                   );
-                  // Only the open page can be on its way with the old place; others take it from the rows.
-                  const open = moved.filter(
-                    (patch) =>
-                      patch.kind === "chat_upserted" && patch.summary.chat.chatId === visibleChatId,
-                  );
-                  if (visibleChatId !== null) {
-                    yield* projection.emitChatPatchesOrInvalidate(scope, visibleChatId, open);
-                  }
                   yield* projection.emitScopePatches(scope, [
                     { kind: "chat_deleted", chatId, detachLibraryFiles: true },
                     ...moved,
@@ -1680,6 +1703,12 @@ const makeStudio = Effect.gen(function* () {
     cancelRun,
 
     stopThread,
+    moveThread: ({ chatId, parentChatId, expectedScope }) =>
+      withActiveScope(expectedScope, (scope) =>
+        runStoreAnswer(scope, moveThread(scope, chatId, parentChatId)).pipe(
+          Effect.map((answer) => (answer.ok ? answer.data : answer)),
+        ),
+      ),
 
     stopBoardRuns: ({ fileId, expectedScope }) =>
       Effect.gen(function* () {

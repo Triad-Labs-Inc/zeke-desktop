@@ -1332,6 +1332,14 @@ export const createStudioStore = (
         return result;
       },
 
+      moveThread: async (chatId, parentChatId) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not move this thread.",
+          run: (api, scope) => api.moveStudioThread({ chatId, parentChatId, expectedScope: scope }),
+        });
+      },
+
       decideApproval: async (runId, approvalId, decision) => {
         await runScopedAction({
           fallbackError: "Could not record approval decision.",

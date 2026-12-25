@@ -275,6 +275,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
       }
       return Promise.resolve({ ok: true, data: { stopped: true, stoppedInside: 0 } });
     },
+    moveStudioThread: (request) => {
+      record("moveStudioThread", request);
+      if (options.studioHandlers?.moveStudioThread !== undefined) {
+        return options.studioHandlers.moveStudioThread(request);
+      }
+      return Promise.resolve({ ok: true, data: { moved: true } });
+    },
     decideStudioApproval: (request) => {
       record("decideStudioApproval", request);
       if (options.studioHandlers?.decideStudioApproval !== undefined) {
