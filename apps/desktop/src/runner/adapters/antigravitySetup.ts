@@ -11,7 +11,11 @@ import {
   setupFailed as failed,
   signInTimeoutMillis,
 } from "./providerSetupStep.ts";
-import { installVendorCli, vendorCliInstallTimeoutMillis } from "./vendorCliInstall.ts";
+import {
+  installVendorCli,
+  updateVendorCli,
+  vendorCliInstallTimeoutMillis,
+} from "./vendorCliInstall.ts";
 
 /**
  * The two steps behind Studio's "Set up Antigravity" button. Both run only
@@ -29,29 +33,32 @@ export interface AntigravitySetupDeps extends ProviderSignInDeps {
   readonly installTimeoutMillis?: number;
 }
 
+const installDepsFor = (deps: AntigravitySetupDeps) => ({
+  provider: "antigravity" as const,
+  cliLabel: "Antigravity CLI",
+  installerLabel: "Google's installer",
+  configDirEnvKey: "ANTIGRAVITY_HOME",
+  configDir: deps.configDir,
+  probe: deps.probe,
+  tracker: deps.tracker,
+  // Google's installer stops when `agy` already exists, so an old one updates itself.
+  outdatedArgs: ["update"],
+  ...(deps.discoveryDeps !== undefined ? { discoveryDeps: deps.discoveryDeps } : {}),
+  ...(deps.installTimeoutMillis !== undefined
+    ? { installTimeoutMillis: deps.installTimeoutMillis }
+    : {}),
+});
+
 /** Installs `agy` with Google's installer, or updates one that is too old. */
 export const installAntigravityCli = (
   deps: AntigravitySetupDeps,
   signal: AbortSignal,
-): Promise<ProviderSetupResult> =>
-  installVendorCli(
-    {
-      provider: "antigravity",
-      cliLabel: "Antigravity CLI",
-      installerLabel: "Google's installer",
-      configDirEnvKey: "ANTIGRAVITY_HOME",
-      configDir: deps.configDir,
-      probe: deps.probe,
-      tracker: deps.tracker,
-      // Google's installer stops when `agy` already exists, so an old one updates itself.
-      outdatedArgs: ["update"],
-      ...(deps.discoveryDeps !== undefined ? { discoveryDeps: deps.discoveryDeps } : {}),
-      ...(deps.installTimeoutMillis !== undefined
-        ? { installTimeoutMillis: deps.installTimeoutMillis }
-        : {}),
-    },
-    signal,
-  );
+): Promise<ProviderSetupResult> => installVendorCli(installDepsFor(deps), signal);
+
+export const updateAntigravityCli = (
+  deps: AntigravitySetupDeps,
+  signal: AbortSignal,
+): Promise<ProviderSetupResult> => updateVendorCli(installDepsFor(deps), signal);
 
 const offersGoogleSignIn = (initResult: unknown): boolean =>
   isRecord(initResult) &&

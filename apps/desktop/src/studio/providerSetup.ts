@@ -35,6 +35,14 @@ export const antigravityInstallCommand = vendorInstallCommands.antigravity;
 export const hasGuidedInstall = (provider: StudioProvider): provider is GuidedInstallProvider =>
   Object.hasOwn(vendorInstallCommands, provider);
 
+/** How a CLI its vendor's installer put in place updates itself. Pi's own does not, so it is absent. */
+export const selfUpdateArgs = {
+  "claude-code": ["update"],
+  codex: ["update"],
+  antigravity: ["update"],
+  opencode: ["upgrade", "--method", "curl"],
+} as const satisfies Record<GuidedInstallProvider, ReadonlyArray<string>>;
+
 /** Providers Studio can also sign in to from the app (via the vendor's own protocol). */
 const guidedSignInProviders: ReadonlySet<StudioProvider> = new Set([
   "antigravity",
@@ -81,10 +89,11 @@ export const hasGuidedSignOut = (provider: StudioProvider): boolean =>
 
 export const hasGuidedSetupStep = (
   provider: StudioProvider,
-  step: "install" | "sign_in" | "sign_out",
+  step: "install" | "update" | "sign_in" | "sign_out",
 ): boolean => {
   switch (step) {
     case "install":
+    case "update":
       return hasGuidedInstall(provider);
     case "sign_in":
       return hasGuidedSignIn(provider);

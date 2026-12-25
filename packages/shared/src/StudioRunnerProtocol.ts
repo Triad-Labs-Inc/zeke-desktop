@@ -217,10 +217,10 @@ export const GenerateTitleCommand = Schema.TaggedStruct("GenerateTitle", {
   prompt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(8_000)),
 });
 
-export const ProviderSetupStep = Schema.Literals(["install", "sign_in", "sign_out"]);
+export const ProviderSetupStep = Schema.Literals(["install", "update", "sign_in", "sign_out"]);
 export type ProviderSetupStep = typeof ProviderSetupStep.Type;
 
-/** One click-started setup step for a provider Studio can install, sign in to or sign out of. */
+/** One click-started setup step for a provider Studio can install, update, sign in to or sign out of. */
 export const RunProviderSetupCommand = Schema.TaggedStruct("RunProviderSetup", {
   probeId: StudioNonEmptyId,
   provider: StudioProvider,

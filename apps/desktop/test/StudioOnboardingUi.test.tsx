@@ -20,7 +20,11 @@ import { OpenSettingsContext } from "../src/renderer/lib/openSettings.ts";
 import type { SettingsSection } from "../src/renderer/lib/settingsSections.ts";
 import { buildRunTarget, readOnboardingCompleted } from "../src/renderer/lib/studioModels.ts";
 import { studioStore, useStudioStore } from "../src/renderer/lib/studioStore.ts";
-import type { StudioProviderActionRequest, StudioSnapshot } from "../src/studioIpc.ts";
+import type {
+  StudioCliUpdate,
+  StudioProviderActionRequest,
+  StudioSnapshot,
+} from "../src/studioIpc.ts";
 import { emptyStudioSnapshot, type FakeStudioOptions } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
@@ -504,6 +508,12 @@ const setupAnswer = (
   capabilities: ReadonlyArray<RunnerProviderCapability>,
 ) => ({ ok: true as const, data: { setup: { outcome, message }, capabilities } });
 
+const foundUpdate = (
+  checkedVersion: string | null,
+  latestVersion: string | null,
+  action: StudioCliUpdate["action"],
+): StudioCliUpdate => ({ checkedVersion, latestVersion, action });
+
 function LiveCodexCard() {
   const capability = useStudioStore((s) => s.capabilities[0]);
   return (
@@ -697,6 +707,88 @@ describe("Settings › Studio › AI Accounts", () => {
     await user.click(screen.getByRole("button", { name: "Sign in to ChatGPT" }));
     expect(screen.getByRole("button", { name: "Open again" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Use a code instead" })).toBeNull();
+  });
+
+  it("checks for updates when asked, updates one CLI, and copies the command for another", async () => {
+    let codexVersion = "0.180.0";
+    const caps = () => [
+      readyCap("claude-code"),
+      capWith("codex", { status: "ready", version: codexVersion }),
+      capWith("opencode", { status: "ready", version: "2.0.18" }),
+      capWith("pi", { status: "not_installed", binaryPath: null, version: null }),
+    ];
+    let finishUpdate: ((ok: boolean) => void) | undefined;
+    const zeke = stubZeke({
+      studioSnapshot: snapshotWith({ capabilities: caps() }),
+      studioHandlers: {
+        getStudioCapabilities: async () => caps(),
+        triggerStudioProviderAction: (request) => {
+          if (request.action === "check_update") {
+            const update =
+              request.provider === "codex"
+                ? foundUpdate("0.180.0", "0.181.0", "update")
+                : request.provider === "opencode"
+                  ? foundUpdate("2.0.18", "2.6.7", "copy")
+                  : foundUpdate(caps()[0]?.version ?? null, null, null);
+            return Promise.resolve({ ok: true, data: { update } });
+          }
+          if (request.action === "update") {
+            return new Promise((resolve) => {
+              finishUpdate = (ok) => {
+                if (ok) codexVersion = "0.181.0";
+                resolve({
+                  ok: true,
+                  data: {
+                    setup: ok
+                      ? { outcome: "done", message: null }
+                      : { outcome: "failed", message: "The update did not finish: offline" },
+                    ...(ok ? { capabilities: caps() } : {}),
+                  },
+                });
+              };
+            });
+          }
+          return Promise.resolve({ ok: true, data: { copiedText: "x" } });
+        },
+      },
+    });
+    const user = userEvent.setup();
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+    });
+    await waitFor(() => expect(studioStore.getState().snapshotLoaded).toBe(true));
+    render(<StudioSettings />);
+    const accounts = await screen.findByRole("list", { name: "AI Accounts" });
+    // Nothing is looked up until the person asks.
+    expect(providerActions(zeke)).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: "Check for updates" }));
+    expect(await screen.findByText("2 updates available")).toBeTruthy();
+    expect(providerActions(zeke).map((a) => `${a.action}:${a.provider}`)).toEqual([
+      "check_update:claude-code",
+      "check_update:codex",
+      "check_update:opencode",
+    ]);
+    expect(accounts.textContent).toContain("Couldn't check for updates");
+    expect(accounts.textContent).toContain("v0.181.0 available");
+    await user.click(
+      within(accounts).getByRole("button", { name: "Copy update command for OpenCode" }),
+    );
+    expect(providerActions(zeke).at(-1)).toMatchObject({
+      provider: "opencode",
+      action: "copy_update",
+    });
+
+    // A failed update says why and can be tried again.
+    await user.click(within(accounts).getByRole("button", { name: "Update ChatGPT" }));
+    expect(accounts.textContent).toContain("Updating…");
+    await act(async () => finishUpdate?.(false));
+    expect((await within(accounts).findByRole("alert")).textContent).toContain("offline");
+    await user.click(within(accounts).getByRole("button", { name: "Update ChatGPT" }));
+    await act(async () => finishUpdate?.(true));
+    await waitFor(() => expect(accounts.textContent).toContain("Up to date"));
+    expect(within(accounts).queryByRole("button", { name: "Update ChatGPT" })).toBeNull();
+    expect(screen.getByText("1 update available")).toBeTruthy();
   });
 
   it("shows each setup step on the card, keeps the finished install, and retries only the sign-in", async () => {

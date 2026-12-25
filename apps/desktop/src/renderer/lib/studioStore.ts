@@ -67,6 +67,7 @@ import {
   newChatPermissionMode,
   sameStudioScope,
   type StudioProviderSetupState,
+  type StudioProviderUpdateState,
   type StudioSetupStep,
   type StudioStoreActions,
   type StudioStoreSlice,
@@ -899,6 +900,7 @@ export const createStudioStore = (
           action === "disconnect" ||
           action === "recheck" ||
           action === "install" ||
+          action === "update" ||
           action === "sign_in" ||
           action === "sign_out";
         const reqSeq = mutatesCapabilities ? ++capabilitiesRequestSeq : capabilitiesRequestSeq;
@@ -998,6 +1000,69 @@ export const createStudioStore = (
         if (atWork) {
           void get().actions.triggerProviderAction(provider, "cancel_setup");
         }
+      },
+
+      checkProviderUpdates: async () => {
+        await get().actions.refreshCapabilities(true);
+        const installed = get().capabilities.filter((cap) => cap.version !== null);
+        await Promise.all(
+          installed.map(async ({ provider }) => {
+            if (get().providerUpdates[provider]?.updating === true) {
+              return;
+            }
+            const result = await get().actions.triggerProviderAction(provider, "check_update");
+            const found = result?.update;
+            if (found !== undefined && get().providerUpdates[provider]?.updating !== true) {
+              set((prev) => ({
+                providerUpdates: {
+                  ...prev.providerUpdates,
+                  [provider]: { ...found, updating: false, error: null },
+                },
+              }));
+            }
+          }),
+        );
+      },
+
+      updateProvider: async (provider) => {
+        const found = get().providerUpdates[provider];
+        if (found === undefined || found.updating) {
+          return;
+        }
+        const working = { ...found, updating: true, error: null };
+        const settle = (next: StudioProviderUpdateState) => {
+          // A cancelled update has already been put back.
+          if (get().providerUpdates[provider] === working) {
+            set((prev) => ({ providerUpdates: { ...prev.providerUpdates, [provider]: next } }));
+          }
+        };
+        set((prev) => ({ providerUpdates: { ...prev.providerUpdates, [provider]: working } }));
+        const { scopeGeneration } = get();
+        const result = await get().actions.triggerProviderAction(provider, "update");
+        const outcome = result?.setup?.outcome;
+        settle({
+          ...found,
+          error:
+            outcome === "done" ||
+            outcome === "cancelled" ||
+            get().scopeGeneration !== scopeGeneration
+              ? null
+              : (result?.setup?.message ?? "Could not finish the update. Try again."),
+        });
+      },
+
+      cancelProviderUpdate: (provider) => {
+        const found = get().providerUpdates[provider];
+        if (found?.updating !== true) {
+          return;
+        }
+        set((prev) => ({
+          providerUpdates: {
+            ...prev.providerUpdates,
+            [provider]: { ...found, updating: false, error: null },
+          },
+        }));
+        void get().actions.triggerProviderAction(provider, "cancel_setup");
       },
 
       submitSignInCode: async (provider, code) => {

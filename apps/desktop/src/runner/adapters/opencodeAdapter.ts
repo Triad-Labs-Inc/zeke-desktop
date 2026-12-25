@@ -80,7 +80,7 @@ import {
   startStudioDocumentMcpHttpServer,
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
-import { installVendorCli, unsupportedSetupStep } from "./vendorCliInstall.ts";
+import { installVendorCli, unsupportedSetupStep, updateVendorCli } from "./vendorCliInstall.ts";
 
 /**
  * OpenCode harness adapter supporting both OpenCode 1.x (REST/SSE) and
@@ -768,31 +768,32 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
     probeCapability: async (): Promise<RunnerProviderCapability> =>
       (await probeOpenCodeCapability({ useCache: false })).capability,
 
-    runSetupStep: (step, abortSignal) =>
-      step === "install"
-        ? installVendorCli(
-            {
-              provider: "opencode",
-              cliLabel: "OpenCode CLI",
-              installerLabel: "OpenCode's installer",
-              configDirEnvKey: opencodeConfigDirEnvKey,
-              configDir: options.configDir ?? null,
-              probe: async (signal) => {
-                invalidateCache();
-                return (await probeOpenCodeCapability({ useCache: false, signal })).capability;
-              },
-              tracker: probeTracker,
-              ...(options.discoveryDeps !== undefined
-                ? { discoveryDeps: options.discoveryDeps }
-                : {}),
-            },
-            abortSignal,
-          )
-        : Promise.resolve(
-            unsupportedSetupStep(
-              step === "sign_in" ? "opencode auth login" : "opencode auth logout",
-            ),
-          ),
+    runSetupStep: (step, abortSignal) => {
+      const cli = {
+        provider: "opencode" as const,
+        cliLabel: "OpenCode CLI",
+        installerLabel: "OpenCode's installer",
+        configDirEnvKey: opencodeConfigDirEnvKey,
+        configDir: options.configDir ?? null,
+        probe: async (signal: AbortSignal) => {
+          invalidateCache();
+          return (await probeOpenCodeCapability({ useCache: false, signal })).capability;
+        },
+        tracker: probeTracker,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      switch (step) {
+        case "install":
+          return installVendorCli(cli, abortSignal);
+        case "update":
+          return updateVendorCli(cli, abortSignal);
+        case "sign_in":
+          return Promise.resolve(unsupportedSetupStep("opencode auth login"));
+        case "sign_out":
+          return Promise.resolve(unsupportedSetupStep("opencode auth logout"));
+      }
+      return step satisfies never;
+    },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(

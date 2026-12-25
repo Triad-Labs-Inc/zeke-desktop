@@ -29,6 +29,7 @@ import type { SignInPage } from "./runnerSupervisorTypes.ts";
 import type { StudioStoreService } from "./store/StudioStore.ts";
 import type { makeStudioCapabilities } from "./studioCapabilities.ts";
 import type { makeStudioDispatcher, PreparedRunCancellation } from "./studioDispatch.ts";
+import { type CheckedCliUpdate, checkCliUpdate, type FetchText } from "./studioCliUpdates.ts";
 import { normalizeCapabilityIdentity } from "./studioCapabilitySanitize.ts";
 import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
 
@@ -318,6 +319,9 @@ interface RunningSignIn {
 /** The sign-ins running now, for the person to open their pages again. */
 export type RunningSignIns = Map<StudioProvider, RunningSignIn>;
 
+/** What the last check found for each provider, so an update does only what was offered. */
+export type CheckedCliUpdates = Map<StudioProvider, CheckedCliUpdate>;
+
 const setupFailed = (message: string): ProviderSetupResult => ({ outcome: "failed", message });
 
 /** Runs one setup step, opening the vendor's sign-in page when the CLI hands one over. */
@@ -403,6 +407,8 @@ const runProviderAction = (deps: {
   /** The tools being signed out; the dispatcher starts no run for one of them. */
   readonly signingOut: Set<StudioProvider>;
   readonly beginSignOut: () => void;
+  readonly cliUpdates: CheckedCliUpdates;
+  readonly fetchText: FetchText;
 }): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
   Effect.gen(function* () {
     const {
@@ -421,6 +427,8 @@ const runProviderAction = (deps: {
       signIns,
       signingOut,
       beginSignOut,
+      cliUpdates,
+      fetchText,
     } = deps;
 
     type ActionPhase =
@@ -449,7 +457,12 @@ const runProviderAction = (deps: {
           /** The page that shows a code, instead of the one that comes back by itself. */
           readonly showsCode: boolean;
         }
-      | { readonly kind: "sign_in_code"; readonly code: string };
+      | { readonly kind: "sign_in_code"; readonly code: string }
+      | {
+          readonly kind: "check_update";
+          readonly installed: Pick<RunnerProviderCapability, "binaryPath" | "version">;
+        }
+      | { readonly kind: "copy_update"; readonly command: string };
 
     const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -517,6 +530,34 @@ const runProviderAction = (deps: {
           yield* capabilities.prepareRecheckProvider(request.provider);
           return { kind: "probe" as const, activeScope };
         }
+        if (request.action === "check_update") {
+          const installed = capabilities
+            .cached(activeScope)
+            .find((cap) => cap.provider === request.provider);
+          return {
+            kind: "check_update" as const,
+            installed: {
+              binaryPath: installed?.binaryPath ?? null,
+              version: installed?.version ?? null,
+            },
+          };
+        }
+        if (request.action === "copy_update" || request.action === "update") {
+          const offered = cliUpdates.get(request.provider);
+          if (request.action === "copy_update" && offered?.command != null) {
+            return { kind: "copy_update" as const, command: offered.command };
+          }
+          if (request.action !== "update" || offered?.update.action !== "update") {
+            return {
+              kind: "answer" as const,
+              answer: {
+                ok: false as const,
+                error: "invalid_state" as const,
+                message: "Check for updates again first.",
+              },
+            };
+          }
+        }
         if (request.action === "submit_sign_in_code") {
           // Claude takes one line, so a code with a break in it would be read as two.
           const code = request.code?.trim() ?? "";
@@ -549,6 +590,7 @@ const runProviderAction = (deps: {
         }
         if (
           request.action === "install" ||
+          request.action === "update" ||
           request.action === "sign_in" ||
           request.action === "sign_out"
         ) {
@@ -621,6 +663,23 @@ const runProviderAction = (deps: {
       }
       return { ok: true as const, data: { capabilities: phase.updated } };
     }
+    if (phase.kind === "check_update") {
+      const checked = yield* checkCliUpdate(request.provider, phase.installed, fetchText);
+      cliUpdates.set(request.provider, checked);
+      return { ok: true as const, data: { update: checked.update } };
+    }
+    if (phase.kind === "copy_update") {
+      return yield* clipboard.writeText(phase.command).pipe(
+        Effect.as({ ok: true as const, data: { copiedText: phase.command } }),
+        Effect.catch(() =>
+          Effect.succeed({
+            ok: false as const,
+            error: "internal_error" as const,
+            message: "Zeke could not copy that command to the clipboard.",
+          }),
+        ),
+      );
+    }
     if (phase.kind === "sign_in_code") {
       const codeRefusal = yield* supervisor.submitSignInCode(request.provider, phase.code);
       return { ok: true as const, data: { codeRefusal } };
@@ -667,8 +726,12 @@ const runProviderAction = (deps: {
       if (setup.outcome !== "done" && phase.step !== "sign_out") {
         return { ok: true as const, data: { setup } };
       }
-      // The account may have changed or gone, so earlier sessions must not resume.
-      yield* scopeSyncMutex.withPermits(1)(capabilities.prepareRecheckProvider(request.provider));
+      if (phase.step === "update") {
+        cliUpdates.delete(request.provider);
+      } else {
+        // The account may have changed or gone, so earlier sessions must not resume.
+        yield* scopeSyncMutex.withPermits(1)(capabilities.prepareRecheckProvider(request.provider));
+      }
       const fresh = yield* capabilities.getCapabilities(true, phase.activeScope);
       return { ok: true as const, data: { setup, capabilities: fresh } };
     }

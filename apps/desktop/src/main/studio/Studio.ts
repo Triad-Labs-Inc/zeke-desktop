@@ -121,7 +121,12 @@ import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import type { StudioSlidesPreviewRenderer } from "./studioSlidesPreview.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
-import { type RunningSignIns, runScopedStudioProviderAction } from "./studioProviderActions.ts";
+import { type FetchText, fetchTextFromWeb } from "./studioCliUpdates.ts";
+import {
+  type CheckedCliUpdates,
+  type RunningSignIns,
+  runScopedStudioProviderAction,
+} from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
   buildPatchesInside,
@@ -185,6 +190,8 @@ export class StudioConfig extends Context.Service<
     readonly ghBinary?: string | null;
     /** Tests wait less for a provider's usage limit, and set the clock. */
     readonly providerLimitTiming?: ProviderLimitTiming;
+    /** Tests answer for the vendors' version pages. */
+    readonly fetchText?: FetchText;
     /** Tests wait less before a message wakes its thread. */
     readonly mailboxDelays?: StudioMailboxDelays;
   }
@@ -343,6 +350,7 @@ const makeStudio = Effect.gen(function* () {
   const browser = yield* SystemBrowser;
   const signIns: RunningSignIns = new Map();
   const signingOut = new Set<StudioProvider>();
+  const cliUpdates: CheckedCliUpdates = new Map();
   const clipboard = yield* Clipboard;
   const store = yield* StudioStore;
   const directories = yield* StudioDirectories;
@@ -1868,6 +1876,8 @@ const makeStudio = Effect.gen(function* () {
         clipboard,
         signIns,
         signingOut,
+        cliUpdates,
+        fetchText: config.fetchText ?? fetchTextFromWeb,
       }),
 
     hasAccountData: (accountId) =>

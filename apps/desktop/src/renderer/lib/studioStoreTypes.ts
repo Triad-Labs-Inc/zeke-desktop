@@ -59,6 +59,7 @@ import type {
   StudioImportSlidesImageRequest,
   StudioInvalidatedEvent,
   StudioLibraryFilePreviewPayload,
+  StudioCliUpdate,
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
@@ -201,6 +202,12 @@ export interface StudioProviderSetupState {
   readonly error: string | null;
 }
 
+/** What the last check for a newer version of one CLI found, and an update at work. */
+export interface StudioProviderUpdateState extends StudioCliUpdate {
+  readonly updating: boolean;
+  readonly error: string | null;
+}
+
 export interface StudioStoreState {
   readonly scope: StudioScope | null;
   readonly scopeGeneration: number;
@@ -306,6 +313,8 @@ export interface StudioStoreState {
   readonly actionError: string | null;
   /** One-click setup at work, or why it last failed; none otherwise. Shared by every card for the provider. */
   readonly providerSetup: Readonly<Partial<Record<StudioProvider, StudioProviderSetupState>>>;
+  /** Filled only when the person asks. It is about this Mac, so it outlives a workspace switch. */
+  readonly providerUpdates: Readonly<Partial<Record<StudioProvider, StudioProviderUpdateState>>>;
 }
 
 export type StudioDownloadsExportAnswer =
@@ -353,6 +362,11 @@ export interface StudioStoreActions {
   readonly setUpProvider: (provider: StudioProvider) => Promise<void>;
   /** Stops setup at work, or clears why it failed. */
   readonly cancelProviderSetup: (provider: StudioProvider) => void;
+  /** Reads every installed CLI's version again and looks up its newest one. */
+  readonly checkProviderUpdates: () => Promise<void>;
+  /** Lets the CLI update itself, once a check has found something newer. */
+  readonly updateProvider: (provider: StudioProvider) => Promise<void>;
+  readonly cancelProviderUpdate: (provider: StudioProvider) => void;
   /** Passes on the code pasted for a running sign-in: `null` once taken, else why not. */
   readonly submitSignInCode: (provider: StudioProvider, code: string) => Promise<string | null>;
   /** Signs the CLI itself out: `null` once done, else the reason it did not. */
@@ -753,6 +767,7 @@ export const initialScopedFields = (): Omit<
   pendingHandoff: null,
   actionError: null,
   providerSetup: {},
+  providerUpdates: {},
 });
 
 /**

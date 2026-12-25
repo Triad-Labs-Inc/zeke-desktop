@@ -1,5 +1,10 @@
 import type { ProviderSetupResult, RunnerProviderCapability } from "@zeke/shared";
-import { type GuidedInstallProvider, vendorInstallCommands } from "../../studio/providerSetup.ts";
+import { realpath } from "node:fs/promises";
+import {
+  type GuidedInstallProvider,
+  selfUpdateArgs,
+  vendorInstallCommands,
+} from "../../studio/providerSetup.ts";
 import { buildSanitizedChildEnv, resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
 import { type CliDiscoveryDeps, type CliExecResult, defaultExecProbe } from "./cliDiscovery.ts";
@@ -166,6 +171,66 @@ export const installVendorCli = async (
     );
   }
   return done;
+};
+
+/**
+ * Lets a CLI its vendor's installer put in place update itself. Main offers this
+ * only for such an install: over a package manager's copy it would leave two.
+ */
+export const updateVendorCli = async (
+  deps: VendorCliInstallDeps & {
+    /** Variables the updater needs to find the install it belongs to. */
+    readonly envFor?: (realBinaryPath: string) => Readonly<Record<string, string>>;
+  },
+  signal: AbortSignal,
+): Promise<ProviderSetupResult> => {
+  const before = await deps.probe(signal);
+  if (signal.aborted) {
+    return cancelled;
+  }
+  if (before.binaryPath === null) {
+    return failed(`Studio can't find ${deps.cliLabel}.`);
+  }
+  const realBinaryPath = await realpath(before.binaryPath).catch(() => null);
+  const env = {
+    ...(await buildVendorInstallerEnv(deps)),
+    ...(realBinaryPath !== null ? deps.envFor?.(realBinaryPath) : {}),
+  };
+  if (signal.aborted) {
+    return cancelled;
+  }
+  const result = await (deps.discoveryDeps?.execProbe ?? defaultExecProbe)(
+    before.binaryPath,
+    selfUpdateArgs[deps.provider],
+    {
+      env,
+      timeoutMillis: deps.installTimeoutMillis ?? vendorCliInstallTimeoutMillis,
+      signal,
+      tracker: deps.tracker,
+      allowLargeOutput: true,
+    },
+  );
+  if (signal.aborted) {
+    return cancelled;
+  }
+  if (result.timedOut) {
+    return failed("The update took too long. Check your connection, then try again.");
+  }
+  if (result.exitCode !== 0) {
+    const reason = failureReason(result);
+    return failed(
+      reason === null
+        ? "The update did not finish. Try again."
+        : `The update did not finish: ${reason}`,
+    );
+  }
+  const after = await deps.probe(signal);
+  if (signal.aborted) {
+    return cancelled;
+  }
+  return after.version !== null && after.version === before.version
+    ? failed(`${deps.cliLabel} found no newer version to install, and stays on ${after.version}.`)
+    : done;
 };
 
 /** A step this tool leaves to the person, who runs its own command. */
