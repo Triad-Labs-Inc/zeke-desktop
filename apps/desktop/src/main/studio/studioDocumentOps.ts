@@ -1779,7 +1779,7 @@ export const makeStudioDocumentOps = (deps: StudioDocumentOpsDeps): StudioDocume
         if (run === undefined && request.action === "discard") {
           return failDocOp(
             "not_found",
-            "These changes were kept already: you carried on in that chat.",
+            "These changes were kept already: you carried on in that thread.",
           );
         }
         if (request.action === "keep") {

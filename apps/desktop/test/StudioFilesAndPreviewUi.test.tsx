@@ -723,12 +723,12 @@ describe("Studio M1 PR 12 · File cards, split preview, private search & preserv
     });
     expect(screen.getByText("brief.pdf")).toBeTruthy();
 
-    // Switch to Files, open preview, then click "Open source chat" -> lands in chat-source.
+    // Switch to Files, open preview, then click "Open its thread" -> lands in chat-source.
     await user.click(screen.getByRole("button", { name: /^All files/i }));
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: "Open source chat" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Open its thread" })).toBeTruthy();
     });
-    await user.click(screen.getByRole("button", { name: "Open source chat" }));
+    await user.click(screen.getByRole("button", { name: "Open its thread" }));
 
     await waitFor(() => {
       expect(studioStore.getState().selectedChatId).toBe("chat-source");
@@ -1172,9 +1172,9 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     expect(deckRow.querySelector("[data-studio-file-project]")?.textContent).toContain(
       "Q3 Board Prep",
     );
-    expect(within(deckRow).getByRole("button", { name: "Open source chat" })).toBeTruthy();
+    expect(within(deckRow).getByRole("button", { name: "Open its thread" })).toBeTruthy();
     expect(
-      within(deckRow).getByRole("button", { name: "New chat with Q3 Board Deck" }),
+      within(deckRow).getByRole("button", { name: "New thread with Q3 Board Deck" }),
     ).toBeTruthy();
   });
 
@@ -1380,7 +1380,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     expect(mainColumn?.getAttribute("data-studio-main-column")).toBe("folded");
     expect(mainColumn?.hasAttribute("inert")).toBe(true);
     expect(screen.getByLabelText("Message Studio")).toBeTruthy();
-    const back = screen.getByRole("button", { name: "Back to chat, Studio is working" });
+    const back = screen.getByRole("button", { name: "Back to thread, Studio is working" });
     expect(back.querySelector("[data-clay-scanner]")).not.toBeNull();
     expect(back.textContent).toContain("Working");
 

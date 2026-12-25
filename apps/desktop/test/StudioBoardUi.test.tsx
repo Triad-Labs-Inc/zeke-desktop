@@ -384,7 +384,7 @@ describe("a private whiteboard's header", () => {
       "Open in app",
       "Show in Finder",
       "Save a copy",
-      "New chat with this whiteboard",
+      "New thread with this whiteboard",
     ]);
     await user.click(screen.getByRole("menuitem", { name: "Export…" }));
     expect(await screen.findByRole("dialog", { name: "Export whiteboard" })).toBeTruthy();
@@ -604,7 +604,7 @@ describe("publishing a private whiteboard", () => {
     ]);
     expect(listOf("Never included")).toEqual([
       "What your copy keeps of the cards",
-      "This chat and your prompts",
+      "This thread and your prompts",
       "Other files in your library",
       "The whiteboard's version history",
     ]);
@@ -918,9 +918,9 @@ describe("asking an agent from the open whiteboard", () => {
     cleanup();
     const second = await readyToAsk({}, state);
     await second.box();
-    await second.user.click(screen.getByRole("button", { name: "When: now, in a new chat" }));
+    await second.user.click(screen.getByRole("button", { name: "When: now, in a new thread" }));
     await second.user.click(
-      await screen.findByRole("menuitemradio", { name: "Next in this chat" }),
+      await screen.findByRole("menuitemradio", { name: "Next in this thread" }),
     );
     await fieldHasFocus();
     await second.user.keyboard("And this?{Enter}");
@@ -1063,9 +1063,9 @@ describe("several agents on the open whiteboard", () => {
     const said = within(await screen.findByTestId("studio-board-runs")).getAllByRole("status");
     expect(said.map(({ textContent }) => textContent)).toEqual([
       "3 agents are working for you · 1 waiting",
-      "Codex needs your permission in its chat to go on.",
+      "Codex needs your permission in its thread to go on.",
     ]);
-    expect(screen.getByRole("button", { name: "Show Codex’s chat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show Codex’s thread" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop all" }));
     const stops = zeke.studioCalls.filter(({ name }) => name === "stopStudioBoardRuns");
     expect(stops.map(({ args }) => args[0])).toEqual([{ fileId: "board-1", expectedScope: scope }]);
@@ -1092,7 +1092,7 @@ describe("several agents on the open whiteboard", () => {
     ).toEqual([
       [
         "Claude Code 4, Is it right?",
-        "Claude Code 4 finished and changed nothing on the board. Its answer is in the chat.",
+        "Claude Code 4 finished and changed nothing on the board. Its answer is in the thread.",
       ],
       [
         "Claude Code 3, Sort by theme",

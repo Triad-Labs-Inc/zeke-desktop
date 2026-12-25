@@ -503,7 +503,7 @@ const makeStudioDirectories = Effect.gen(function* () {
           workDir,
         };
       },
-      catch: (error) => toDirectoryError(error, "Failed to prepare Studio chat working directory."),
+      catch: (error) => toDirectoryError(error, "Could not prepare this thread's folder."),
     });
 
   const ensureLibraryFileDirectories = (

@@ -1264,7 +1264,7 @@ export function StudioPage({
             ? "Back to repos"
             : homeProjectId !== null
               ? "Back to project"
-              : "Back to chat",
+              : "Back to thread",
       onAskStudio: hasComposer ? askStudio : undefined,
     }),
     [expanded, toggleExpanded, activeView, homeProjectId, hasComposer, askStudio],

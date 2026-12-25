@@ -32,10 +32,10 @@ export function StudioBoardRunsBar({
         type="button"
         variant="ghost"
         size="sm"
-        aria-label={`Show ${name}’s chat`}
+        aria-label={`Show ${name}’s thread`}
         onClick={() => onShowChat(chatId)}
       >
-        Show chat
+        Show thread
       </Button>
     );
   return (
@@ -71,7 +71,7 @@ export function StudioBoardRunsBar({
           <div key={agent.runId} className="flex min-h-9 items-center gap-1.5 pr-2 pl-3.5">
             <p role="status" className="min-w-0 flex-1 wrap-anywhere">
               {agent.name} needs your permission in {agent.chatId === chatBeside ? "the" : "its"}{" "}
-              chat to go on.
+              thread to go on.
             </p>
             {showChat(agent)}
           </div>

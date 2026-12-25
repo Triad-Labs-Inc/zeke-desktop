@@ -206,12 +206,12 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
     addItem("Open in app", previewActions.onOpenExternal);
     addItem("Show in Finder", previewActions.onReveal);
     addItem("Save a copy", previewActions.onSaveCopy);
-    addItem(`New chat with this ${noun}`, previewActions.onStartNewChat);
+    addItem(`New thread with this ${noun}`, previewActions.onStartNewChat);
     const sourceChat = source.sourceChat;
     if (sourceChat?.status === "active" && previewActions.onOpenSourceChat !== undefined) {
       const openSourceChat = previewActions.onOpenSourceChat;
       fileItems.push({
-        label: "Open the chat that made it",
+        label: "Open the thread that made it",
         onSelect: () => openSourceChat(sourceChat.chatId),
       });
     }

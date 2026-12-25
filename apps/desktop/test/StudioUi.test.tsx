@@ -879,7 +879,7 @@ describe("Studio private chat UI", () => {
       within(accountsMain).getByRole("button", { name: "Remove grace@test.invalid" }),
     );
     const checkbox = await screen.findByRole("checkbox", {
-      name: /Also permanently remove this account's local Studio chats and move its files to Trash/i,
+      name: /Also permanently remove this account's local Studio threads and move its files to Trash/i,
     });
     await user.click(checkbox);
     const dialog = screen.getByRole("alertdialog");

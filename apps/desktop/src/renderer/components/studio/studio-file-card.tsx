@@ -235,11 +235,11 @@ export function StudioFileCard({
                 </span>
                 <button
                   type="button"
-                  aria-label="Open source chat"
+                  aria-label="Open its thread"
                   title={
                     file.sourceChatTitle !== null
                       ? `Open ${file.sourceChatTitle}`
-                      : "Open source chat"
+                      : "Open its thread"
                   }
                   onClick={() => {
                     if (file.sourceChatId !== null) {
@@ -249,7 +249,7 @@ export function StudioFileCard({
                   className="inline-flex min-w-0 items-center gap-1 rounded-sm hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <MessageSquareIcon aria-hidden="true" className="size-3 shrink-0" />
-                  <span className="truncate">{file.sourceChatTitle ?? "Source chat"}</span>
+                  <span className="truncate">{file.sourceChatTitle ?? "Its thread"}</span>
                 </button>
               </>
             ) : hasDeletedSourceChat ? (
@@ -277,13 +277,13 @@ export function StudioFileCard({
             variant="outline"
             size="sm"
             disabled={busy}
-            aria-label={`New chat with ${title}`}
+            aria-label={`New thread with ${title}`}
             onClick={() => {
               void onStartNewChatWithFile(file.fileId);
             }}
           >
             <MessageSquarePlusIcon aria-hidden="true" />
-            New chat
+            New thread
           </Button>
           <RowMenu
             label={`Actions for ${title}`}

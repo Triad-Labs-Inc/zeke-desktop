@@ -256,12 +256,12 @@ export function StudioBoardAskBox({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      aria-label={`When: ${waits ? "next in this chat" : "now, in a new chat"}`}
+                      aria-label={`When: ${waits ? "next in this thread" : "now, in a new thread"}`}
                       className="text-muted-foreground"
                     />
                   }
                 >
-                  {waits ? "Next in this chat" : "Now, in a new chat"}
+                  {waits ? "Next in this thread" : "Now, in a new thread"}
                   <ChevronDownIcon aria-hidden="true" />
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
@@ -274,10 +274,10 @@ export function StudioBoardAskBox({
                     onValueChange={(value) => setWaits(value === "wait")}
                   >
                     <DropdownMenuRadioItem value="now" closeOnSelect>
-                      Now, in a new chat
+                      Now, in a new thread
                     </DropdownMenuRadioItem>
                     <DropdownMenuRadioItem value="wait" closeOnSelect>
-                      Next in this chat
+                      Next in this thread
                     </DropdownMenuRadioItem>
                   </DropdownMenuRadioGroup>
                 </DropdownMenuContent>

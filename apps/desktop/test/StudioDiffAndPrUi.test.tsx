@@ -295,7 +295,7 @@ describe("Diff viewer", () => {
 
     await user.click(within(pane).getByRole("button", { name: "Expand preview" }));
     expect(pane.getAttribute("data-preview-expanded")).toBe("true");
-    await user.click(within(pane).getByRole("button", { name: "Back to chat" }));
+    await user.click(within(pane).getByRole("button", { name: "Back to thread" }));
     expect(pane.getAttribute("data-preview-expanded")).toBeNull();
 
     await user.click(within(pane).getByRole("button", { name: "Close changed files" }));
