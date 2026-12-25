@@ -148,13 +148,14 @@ describe.runIf(process.platform === "linux")("on a machine", () => {
 
   test("a job ends the one before it, whatever that was doing", async () => {
     const machine = makeMachine();
+    const installing = path.join(machine.home, "installing");
     // In git's place while the code is put there: it would come back and undo it.
     writeFileSync(
       path.join(machine.home, "pnpm-does"),
-      `sleep 3; cd "${machine.home}/zeke" && git checkout -q --force --detach HEAD && echo late > kept.txt`,
+      `touch "${installing}"; sleep 3; cd "${machine.home}/zeke" && git checkout -q --force --detach HEAD && echo late > kept.txt`,
     );
     const first = machine.start("echo first");
-    while (machine.calls().length === 0) {
+    while (!existsSync(installing)) {
       await sleep(20);
     }
     rmSync(path.join(machine.home, "pnpm-does"));
