@@ -89,10 +89,8 @@ json-render and our own components. What is easy to undo by accident:
   its breadcrumb shrinks; the actions keep their width. An action added there must drop its words to
   an icon (or go into a menu) at a width where the smallest window (`windowMinimumSize`, with the
   widest sidebar) still leaves the thread's title room.
-- **A Studio sidebar row never moves under the pointer:** the age's slot is as wide as the menu button
-  that covers it. "Show N more" never hides a thread that is open, at work or waiting on the person
-  (`studioThreadsAtRest`), and whatever folds threads away shows what they need from the person on
-  itself (`studioNeedsYou`), so a new state that needs the person belongs in both rules.
+- **Studio's sidebar never hides that a thread needs the person:** a new state that does must keep its
+  thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`).
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state

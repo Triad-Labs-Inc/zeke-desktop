@@ -2,7 +2,7 @@ import type { StudioProject, StudioProjectCodebase } from "@zeke/shared";
 import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
 import { unreadCountWords } from "@zeke/shared/unreadCounts";
 import { CheckIcon, GitBranchIcon, LoaderCircleIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useId } from "react";
 import type { StudioChatSummary } from "../../../studioIpc.ts";
 import { compactRelativeTime } from "../../lib/relativeTime.ts";
 import { studioTimeMs } from "../../lib/studioActivityBursts.ts";
@@ -102,6 +102,8 @@ export function StudioThreadRow({
   now,
   onOpen,
   onDelete,
+  renaming,
+  onRename,
 }: {
   readonly summary: StudioChatSummary;
   readonly selected: boolean;
@@ -114,10 +116,12 @@ export function StudioThreadRow({
   readonly now: number;
   readonly onOpen: () => void;
   readonly onDelete: (chatId: string, title: string) => void;
+  /** Its title is a field now. The sidebar holds which row's is, to keep that row in sight. */
+  readonly renaming: boolean;
+  readonly onRename: (chatId: string | null) => void;
 }) {
   const actions = useStudioStore((s) => s.actions);
   const busyAction = useStudioStore((s) => s.busyAction);
-  const [renaming, setRenaming] = useState(false);
   const { chat } = summary;
   const title = studioThreadTitle(chat);
   const currentProjectId = activeProjectIdOf(chat.projectId, projects);
@@ -182,7 +186,7 @@ export function StudioThreadRow({
                 titleClass,
               )}
               onCommit={(next) => actions.renameChat(chat.chatId, next)}
-              onDone={() => setRenaming(false)}
+              onDone={() => onRename(null)}
             />
           </span>
           {secondLine}
@@ -253,7 +257,7 @@ export function StudioThreadRow({
       >
         {(then) => (
           <>
-            <DropdownMenuItem onSelect={() => then(() => setRenaming(true))}>
+            <DropdownMenuItem onSelect={() => then(() => onRename(chat.chatId))}>
               Rename
             </DropdownMenuItem>
             <DropdownMenuItem

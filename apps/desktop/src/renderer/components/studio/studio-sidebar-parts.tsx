@@ -92,25 +92,34 @@ export function StudioSectionHeading({
 
 /**
  * A list of threads. Past `limit` it folds the rest behind "Show N more", in
- * place, but never the open one or one that is at work or waiting on the
+ * place, but never one that is open, being renamed, at work or waiting on the
  * person (`studioThreadsAtRest`).
  */
 export function StudioThreadList({
   threads,
   label,
   limit,
-  selectedChatId,
+  keptChatIds,
   children,
 }: {
   readonly threads: ReadonlyArray<StudioChatSummary>;
   readonly label: string;
   readonly limit: number;
-  readonly selectedChatId: string | null;
+  /** Threads that must stay in sight: the open one, and one being renamed. */
+  readonly keptChatIds: ReadonlySet<string>;
   /** One thread's `li`. */
   readonly children: (summary: StudioChatSummary) => ReactNode;
 }) {
   const [showsAll, setShowsAll] = useState(false);
-  const atRest = studioThreadsAtRest(threads, limit, selectedChatId);
+  const atRest = studioThreadsAtRest(
+    threads,
+    limit,
+    (summary) =>
+      keptChatIds.has(summary.chat.chatId) ||
+      summary.activeRunStatus !== null ||
+      summary.pendingApprovalCount > 0 ||
+      summary.hasInterruptedRun,
+  );
   const hiddenCount = threads.length - atRest.length;
   const words = showsAll ? "Show less" : `Show ${hiddenCount} more`;
   return (

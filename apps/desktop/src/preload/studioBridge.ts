@@ -154,11 +154,16 @@ export const createStudioPreloadApi = (
       chatId,
       ...(expectedScope !== undefined ? { expectedScope } : {}),
     }),
-  listArchivedStudioChats: (expectedScope) =>
-    ipcRenderer.invoke(
-      StudioIpcChannel.listArchivedStudioChats,
-      expectedScope !== undefined ? { expectedScope } : {},
-    ),
+  listArchivedStudioChats: (expectedScope, view) =>
+    ipcRenderer.invoke(StudioIpcChannel.listArchivedStudioChats, {
+      ...view,
+      ...(expectedScope !== undefined ? { expectedScope } : {}),
+    }),
+  countArchivedStudioChats: (projectId, expectedScope) =>
+    ipcRenderer.invoke(StudioIpcChannel.countArchivedStudioChats, {
+      projectId,
+      ...(expectedScope !== undefined ? { expectedScope } : {}),
+    }),
   moveStudioChatToProject: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.moveStudioChatToProject, request),
   moveStudioFileToProject: (request) =>

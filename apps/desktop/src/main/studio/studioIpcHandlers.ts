@@ -275,6 +275,15 @@ const decodeScopeOnly = Schema.decodeUnknownOption(
   Schema.Struct({ expectedScope: Schema.optionalKey(ExpectedScope) }),
 );
 
+const decodeListSettledChats = Schema.decodeUnknownOption(
+  Schema.Struct({
+    projectId: Schema.optionalKey(Schema.NullOr(SafeStudioProjectId)),
+    text: Schema.optionalKey(Schema.String),
+    limit: Schema.optionalKey(Schema.Int),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
 const decodeMoveChatToProject = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
@@ -818,6 +827,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.listArchivedStudioChats]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<ReadonlyArray<StudioChat>>>;
+  readonly [StudioIpcChannel.countArchivedStudioChats]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<number>>;
   readonly [StudioIpcChannel.moveStudioChatToProject]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -1219,9 +1231,15 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
     ),
 
     [StudioIpcChannel.listArchivedStudioChats]: onValid(
-      decodeScopeOnly,
+      decodeListSettledChats,
       "list settled chats request",
-      (req) => studio.listArchivedChats(req.expectedScope),
+      ({ expectedScope, ...view }) => studio.listArchivedChats(expectedScope, view),
+    ),
+
+    [StudioIpcChannel.countArchivedStudioChats]: onValid(
+      decodeProjectIdRequest,
+      "count settled chats request",
+      (req) => studio.countArchivedChats(req.projectId, req.expectedScope),
     ),
 
     [StudioIpcChannel.moveStudioChatToProject]: onValid(

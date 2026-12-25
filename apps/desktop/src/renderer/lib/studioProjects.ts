@@ -78,9 +78,7 @@ export const studioFilesIn = (
 ): ReadonlyArray<StudioLibraryFile> =>
   files.filter((file) => file.deletedAt === null && file.projectId === projectId);
 
-/** A thread's title as the sidebar shows it. */
-export const studioThreadTitle = (chat: Pick<StudioChat, "title">): string =>
-  chat.title.trim().length > 0 ? chat.title : "New conversation";
+export { studioThreadTitle } from "../../studio/threadTitles.ts";
 
 /** The folders attached to one project, oldest first. */
 export const studioCodebasesIn = (
@@ -189,19 +187,11 @@ export const studioNeedsYouWords = ({ approvals, interrupted }: StudioNeedsYou):
 
 /**
  * The threads a list shows before "Show N more": the first `limit`, and any
- * further down that is open or needs the person or is at work, so none of
- * those is ever out of sight.
+ * further down that must stay in sight (open, at work, or waiting on the
+ * person), so none of those is ever hidden.
  */
-export const studioThreadsAtRest = (
-  threads: ReadonlyArray<StudioChatSummary>,
+export const studioThreadsAtRest = <T>(
+  threads: ReadonlyArray<T>,
   limit: number,
-  selectedChatId: string | null,
-): ReadonlyArray<StudioChatSummary> =>
-  threads.filter(
-    (summary, index) =>
-      index < limit ||
-      summary.chat.chatId === selectedChatId ||
-      summary.activeRunStatus !== null ||
-      summary.pendingApprovalCount > 0 ||
-      summary.hasInterruptedRun,
-  );
+  staysInSight: (thread: T) => boolean,
+): ReadonlyArray<T> => threads.filter((thread, index) => index < limit || staysInSight(thread));

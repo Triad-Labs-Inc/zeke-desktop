@@ -136,7 +136,6 @@ export function StudioSidebar({
   const sidebarPane = useStudioStore((s) => s.sidebarPane);
   const sidebarMode = useStudioStore((s) => s.sidebarMode);
   const archivedChatCount = useStudioStore((s) => s.archivedChatCount);
-  const settledChats = useStudioStore((s) => s.settledChats);
   const activeView = useStudioStore((s) => s.activeView);
   const capabilities = useStudioStore((s) => s.capabilities);
   const previewFileId = useStudioStore((s) => s.previewTarget?.fileId ?? null);
@@ -196,21 +195,41 @@ export function StudioSidebar({
     return labels;
   }, [chats, capabilities]);
   // The window knows how many threads are settled, not in which project: with
-  // one chosen, its own count comes from the list, read again whenever the
-  // total changes.
+  // one chosen, its own count is read, again whenever the total changes.
   const selectedId = selectedProject?.projectId ?? null;
+  const [settledInProject, setSettledInProject] = useState<{
+    readonly projectId: string;
+    readonly count: number | null;
+  } | null>(null);
   const settledCount =
     selectedId === null
       ? archivedChatCount
       : archivedChatCount === 0
         ? 0
-        : (settledChats?.filter((chat) => chat.projectId === selectedId).length ?? null);
+        : settledInProject?.projectId === selectedId
+          ? settledInProject.count
+          : null;
   useEffect(() => {
-    if (selectedId !== null && archivedChatCount > 0) {
-      void actions.refreshSettled();
+    if (selectedId === null || archivedChatCount === 0) {
+      return undefined;
     }
+    let isCurrent = true;
+    void actions.countSettled(selectedId).then((count) => {
+      if (isCurrent) {
+        setSettledInProject({ projectId: selectedId, count });
+      }
+    });
+    return () => {
+      isCurrent = false;
+    };
   }, [actions, selectedId, archivedChatCount]);
   const looseThreads = useMemo(() => studioThreadsIn(chats, null, projects), [chats, projects]);
+
+  const [renaming, setRenaming] = useState<string | null>(null);
+  if (renaming !== null && !chats.some(({ chat }) => chat.chatId === renaming)) {
+    setRenaming(null);
+  }
+  const keptChatIds = new Set([selectedChatId, renaming].filter((id) => id !== null));
 
   const askDelete = (chatId: string, title: string) => {
     setConfirmDelete({ chatId, title });
@@ -234,7 +253,7 @@ export function StudioSidebar({
       threads={rows}
       label={label}
       limit={limit}
-      selectedChatId={selectedChatId}
+      keptChatIds={keptChatIds}
     >
       {(summary) => {
         const { chatId, projectId, lastTarget } = summary.chat;
@@ -259,6 +278,8 @@ export function StudioSidebar({
               void actions.selectChat(chatId);
             }}
             onDelete={askDelete}
+            renaming={renaming === chatId}
+            onRename={setRenaming}
           />
         );
       }}
@@ -551,7 +572,7 @@ export function StudioSidebar({
             if (sidebarMode === "settled") {
               actions.closeSettled();
             } else {
-              void actions.openSettled();
+              actions.openSettled();
             }
           }}
           className={cn(studioNavRowClass, "px-2.5 text-muted-foreground")}

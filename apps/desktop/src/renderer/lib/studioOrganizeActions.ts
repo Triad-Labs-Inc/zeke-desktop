@@ -13,7 +13,9 @@ import type {
   StudioZekeApi,
 } from "../../studioIpc.ts";
 import { clampPermissionModeForProvider, writeDefaultPermissionMode } from "./studioModels.ts";
+import { withoutVanishedDrafts } from "./studioNewThreadDrafts.ts";
 import { upsertStudioProject } from "./studioPatches.ts";
+import { studioSettledPage, withSettledRead } from "./studioSettled.ts";
 import {
   newChatPermissionMode,
   type StudioStoreActions,
@@ -33,6 +35,7 @@ type OrganizeActionKeys =
   | "setSidebarPane"
   | "openSettled"
   | "refreshSettled"
+  | "countSettled"
   | "closeSettled"
   | "createProject"
   | "updateProject"
@@ -105,35 +108,46 @@ export const createStudioOrganizeActions = (
   deps: StudioOrganizeDeps,
 ): Pick<StudioStoreActions, OrganizeActionKeys> => {
   const { getApi, get, set, runScopedAction, syncMainVisibility } = deps;
-  let settledRequestSeq = 0;
 
-  /** The list also loads behind the sidebar, for its count: a failure is told only in the drawer. */
+  /** A failure is told only in the drawer, where the person asked for the list. */
   const settledError = (message: string): Partial<StudioStoreSlice> =>
     get().sidebarMode === "settled" ? { actionError: message } : {};
 
-  const loadSettled = async (): Promise<void> => {
+  // Main answers in the order it is asked, so each answer is newer than what the window knows.
+  const loadSettled: StudioStoreActions["refreshSettled"] = async (view = {}) => {
     const api = getApi();
     const state = get();
     if (api === undefined || state.scope === null) {
-      return;
+      return null;
     }
     const gen = state.scopeGeneration;
-    const seq = ++settledRequestSeq;
+    const limit = view.limit ?? studioSettledPage;
     set({ settledLoading: true });
     try {
-      const answer = await api.listArchivedStudioChats(state.scope);
-      if (get().scopeGeneration !== gen || seq !== settledRequestSeq) {
-        return;
+      const answer = await api.listArchivedStudioChats(state.scope, { ...view, limit: limit + 1 });
+      if (get().scopeGeneration !== gen) {
+        return null;
       }
-      set(
-        answer.ok
-          ? { settledChats: answer.data, settledLoading: false }
-          : { settledLoading: false, ...settledError(answer.message) },
-      );
+      if (!answer.ok) {
+        set({ settledLoading: false, ...settledError(answer.message) });
+        return null;
+      }
+      const hasMore = answer.data.length > limit;
+      set((prev) => ({
+        settledChats: withSettledRead(
+          prev.settledChats ?? [],
+          answer.data.slice(0, limit),
+          view,
+          hasMore,
+        ),
+        settledLoading: false,
+      }));
+      return { hasMore };
     } catch {
-      if (get().scopeGeneration === gen && seq === settledRequestSeq) {
+      if (get().scopeGeneration === gen) {
         set({ settledLoading: false, ...settledError("Could not load settled threads.") });
       }
+      return null;
     }
   };
 
@@ -195,12 +209,22 @@ export const createStudioOrganizeActions = (
       }
     },
 
-    openSettled: async () => {
+    openSettled: () => {
       set({ sidebarMode: "settled" });
-      await loadSettled();
     },
 
     refreshSettled: loadSettled,
+
+    countSettled: async (projectId) => {
+      const { scope, scopeGeneration } = get();
+      if (scope === null) {
+        return null;
+      }
+      const answer = await getApi()
+        ?.countArchivedStudioChats(projectId, scope)
+        .catch(() => undefined);
+      return answer?.ok === true && get().scopeGeneration === scopeGeneration ? answer.data : null;
+    },
 
     closeSettled: () => {
       set({ sidebarMode: "active" });
@@ -245,6 +269,7 @@ export const createStudioOrganizeActions = (
         onSuccess: (project) => {
           set((prev) => ({
             projects: upsertStudioProject(prev.projects, project),
+            ...withoutVanishedDrafts(prev, upsertStudioProject(prev.projects, project)),
             codebases: prev.codebases.filter((codebase) => codebase.projectId !== projectId),
             ...(prev.selectedProjectId === projectId
               ? {

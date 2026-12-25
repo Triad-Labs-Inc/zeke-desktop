@@ -40,7 +40,8 @@ const emptyPendingAttachments: ReadonlyArray<StudioAttachmentRef> = [];
  */
 export const StudioComposer = memo(function StudioComposer() {
   const selectedChatId = useStudioStore((s) => s.selectedChatId);
-  const draftKey = draftKeyOf(selectedChatId);
+  const newChatProjectId = useStudioStore((s) => s.newChatProjectId);
+  const draftKey = draftKeyOf(selectedChatId, newChatProjectId);
   const draft = useStudioStore((s) => s.draftsByChat[draftKey] ?? "");
   const pendingAttachments = useStudioStore(
     (s) => s.pendingAttachmentsByChat[draftKey] ?? emptyPendingAttachments,

@@ -1,16 +1,19 @@
 import type { StudioProject } from "@zeke/shared";
 import { ArrowLeftIcon, Loader2Icon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
+import { studioSettledIn, studioSettledPage } from "../../lib/studioSettled.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { SearchInput } from "../ui/search-input.tsx";
-import { StudioSidebarScroll } from "./studio-sidebar-parts.tsx";
+import { StudioSidebarScroll, studioRowClass } from "./studio-sidebar-parts.tsx";
 
 /**
- * The sidebar's Settled drawer: threads put away with Settle, searchable
- * by title and only `project`'s when the sidebar is narrowed to one, each with Reopen and Delete. Delete asks first, as from the
- * thread's own menu (`onDelete`).
+ * The sidebar's Settled drawer: threads put away with Settle, searchable by
+ * title and only `project`'s when the sidebar is narrowed to one, each with
+ * Reopen and Delete. Delete asks first, as from the thread's own menu
+ * (`onDelete`).
  */
 export function StudioSettledDrawer({
   project,
@@ -20,21 +23,36 @@ export function StudioSettledDrawer({
   readonly onDelete: (chatId: string, title: string) => void;
 }) {
   const settledChats = useStudioStore((s) => s.settledChats);
+  const archivedChatCount = useStudioStore((s) => s.archivedChatCount);
   const settledLoading = useStudioStore((s) => s.settledLoading);
   const busyAction = useStudioStore((s) => s.busyAction);
   const actions = useStudioStore((s) => s.actions);
   const projectId = project?.projectId ?? null;
   const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(studioSettledPage);
+  const [hasMore, setHasMore] = useState(false);
+  const text = query.trim();
 
-  const shown = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
-    const all = (settledChats ?? []).filter(
-      (chat) => projectId === null || chat.projectId === projectId,
-    );
-    return needle.length === 0
-      ? all
-      : all.filter((chat) => studioThreadTitle(chat).toLocaleLowerCase().includes(needle));
-  }, [settledChats, projectId, query]);
+  // What the window knows shows at once; the store then answers for all it has, however old.
+  const shown = useMemo(
+    () => studioSettledIn(settledChats ?? [], { projectId, text }),
+    [settledChats, projectId, text],
+  );
+  useEffect(() => {
+    // Read again whenever the total changes, while there are any.
+    if (archivedChatCount === 0) {
+      return undefined;
+    }
+    let isCurrent = true;
+    void actions.refreshSettled({ projectId, text, limit }).then((read) => {
+      if (isCurrent && read !== null) {
+        setHasMore(read.hasMore);
+      }
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [actions, projectId, text, limit, archivedChatCount]);
 
   return (
     <section aria-label="Settled threads" className="mt-3 flex min-h-0 flex-1 flex-col gap-2">
@@ -57,14 +75,14 @@ export function StudioSettledDrawer({
           onClear={() => setQuery("")}
         />
       </div>
-      {settledChats === null && settledLoading ? (
+      {shown.length === 0 && settledLoading ? (
         <p className="flex items-center gap-2 px-2.5 py-2 text-detail text-muted-foreground">
           <Loader2Icon aria-hidden="true" className="size-3.5 animate-spin" />
           Loading…
         </p>
       ) : shown.length === 0 ? (
         <p className="px-2.5 py-2 text-detail text-muted-foreground">
-          {query.trim().length > 0
+          {text.length > 0
             ? "No settled threads match."
             : "Threads you settle rest here, out of the way."}
         </p>
@@ -106,6 +124,16 @@ export function StudioSettledDrawer({
               );
             })}
           </ul>
+          {hasMore ? (
+            <button
+              type="button"
+              disabled={settledLoading}
+              onClick={() => setLimit(limit + studioSettledPage)}
+              className={cn(studioRowClass, "h-7 px-2.5 text-xs text-muted-foreground")}
+            >
+              Show more
+            </button>
+          ) : null}
         </StudioSidebarScroll>
       )}
     </section>
