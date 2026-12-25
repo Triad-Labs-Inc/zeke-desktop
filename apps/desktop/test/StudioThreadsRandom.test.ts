@@ -46,14 +46,15 @@ afterEach(cleanupTempDirs);
  * store, scheduler, dispatcher, mailbox and Stop, and a runner that does as it is
  * told. Some steps come while runs still start and end; whenever all is at rest: no run is
  * reported twice, nobody owes a report or lost one, Stop left nothing open inside
- * and took no message sent after it, no message reached a thread that may do more than
+ * and took no message sent after it, no run of a thread the person stopped starts for less than
+ * more work until they go on there or above it, no message reached a thread that may do more than
  * its sender, and the window counts what the store does. No prompt contradicts
  * itself or what happened (`checkPrompt`). In the end everybody does what is asked
  * of them, and then nothing may wait any more, nor have waited for a report in vain.
  */
 
 /** Several, for one alone may never come to a rare order. */
-const seeds = [20_261_226, 1, 77, 4_242, 999_331];
+const seeds = [20_261_226, 1, 77, 4_242, 999_331, 735_790_730, 1_228_840_886, 1_849_819_359];
 const sequences = 12;
 const stepsEach = 14;
 
@@ -131,6 +132,10 @@ const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   // Stopped, and given more work or stopped again before that is over.
   ["send", "start a thread", "start a thread", "agent stops and goes on", "stop twice"],
   ["send", "start a thread", "finish", "start a thread", "stop twice", "send inside", "send"],
+  // The person goes on in one inside, and those above it hear of that only with their word.
+  ["send", "start a thread", "finish", "start a thread", "stop all", "send inside", "finish"],
+  ["send", "start a thread", "near the limit", "write", "no more", "send inside", "finish"],
+  ["send", "start a thread", "finish", "start a thread", "finish", "start a thread", "stop all"],
   // The main thread reads the question once its own turn is over.
   ["send", "start a thread", "ask", "ask", "answer as a thread", "settle", "finish"],
   ["send", "start a thread", "ask", "agent stops and goes on", "ask", "answer as a thread"],
@@ -313,6 +318,7 @@ const seen = {
   toldOfStop: { person: 0, thread: 0, nobody: 0 },
   withoutOwnSetup: 0,
   answered: 0,
+  waitsForPerson: 0,
 };
 
 const namesIn = (line: string | undefined): ReadonlyArray<string> =>
@@ -350,6 +356,16 @@ it.effect.each(seeds)(
       const problems: Array<string> = [];
       /** Who stopped a thread last, when there was anything to stop. */
       const stoppedBy = new Map<string, "person" | "thread">();
+      /** Threads the person stopped, and has not gone on in, or above, since. */
+      const stoppedByPerson = new Set<string>();
+      const personGoesOn = (chatId: string) =>
+        store.listChatDescendants(scopeA, chatId).pipe(
+          Effect.map((inside) => {
+            for (const each of [chatId, ...inside.map((chat) => chat.chatId)]) {
+              stoppedByPerson.delete(each);
+            }
+          }),
+        );
       /** Whom a prompt said its thread waits for, and when. */
       const waits: Array<{ readonly by: string; readonly on: string; readonly at: string }> = [];
 
@@ -360,6 +376,15 @@ it.effect.each(seeds)(
           const complain = (what: string) =>
             problems.push(`${chatId}: ${what}\n${prompt.split("</zeke_instructions>").at(-1)}`);
           const sent = yield* store.listThreadMessages(scopeA, chatId);
+          // What the person had queued before the Stop goes on after it.
+          if ((yield* store.getRun(scopeA, runId))?.origin === "studio")
+            yield* personGoesOn(chatId);
+          if (stoppedByPerson.has(chatId)) {
+            const isMoreWork = sent.some(
+              ({ kind, deliveredRunId }) => deliveredRunId === runId && kind === "message",
+            );
+            if (!isMoreWork) complain("It started, though the person stopped it");
+          }
           for (const name of said.stoppedAlong) {
             if (said.waitsFor.includes(name)) complain(`${name} was stopped and is waited for`);
             const heldBack = sent.findLast(
@@ -493,12 +518,16 @@ it.effect.each(seeds)(
           const permissionMode = pick(modes);
           const provider = pick(["claude-code", "claude-code", "codex"] as const);
           const chosen = makeBaseTarget(undefined, provider);
-          return app.dispatcher.startRun(scopeA, {
-            chatId,
-            clientRequestId: randomUUID(),
-            prompt: words,
-            target: { ...chosen, options: { ...chosen.options, permissionMode } },
-          });
+          return personGoesOn(chatId).pipe(
+            Effect.andThen(
+              app.dispatcher.startRun(scopeA, {
+                chatId,
+                clientRequestId: randomUUID(),
+                prompt: words,
+                target: { ...chosen, options: { ...chosen.options, permissionMode } },
+              }),
+            ),
+          );
         };
         const write = (run: readonly [string, string], thread: string) =>
           Effect.gen(function* () {
@@ -552,11 +581,18 @@ it.effect.each(seeds)(
               if (!isStillSo) continue;
               seen.asked += 1;
               const chatIds = threads.map(({ chatId }) => chatId);
+              if (decision === "stop" && kind !== "pair") {
+                const inside =
+                  kind === "tree" ? yield* store.listChatTree(scopeA, chatIds[0]!) : [];
+                for (const each of inside) stoppedByPerson.add(each.chatId);
+                if (kind === "group") for (const chatId of chatIds) stoppedByPerson.add(chatId);
+              }
               yield* app.mailbox.decideTalk(scopeA, { kind, chatIds, decision });
             }
           });
         const continueHeld = Effect.gen(function* () {
           for (const chatId of Object.keys(app.mailbox.heldMail(scopeA))) {
+            yield* personGoesOn(chatId);
             yield* app.mailbox.personContinued(scopeA, chatId);
           }
         });
@@ -567,6 +603,7 @@ it.effect.each(seeds)(
               (each) => !isTracelessStudioRun(each),
             );
             if (run?.status !== "interrupted") return;
+            yield* personGoesOn(chatId);
             yield* app.dispatcher.recoverRun(scopeA, {
               chatId,
               runId: run.runId,
@@ -576,6 +613,7 @@ it.effect.each(seeds)(
           });
         const replyAll = Effect.gen(function* () {
           for (const question of yield* store.listOpenQuestionsForPerson(scopeA)) {
+            if (question.fromChatId !== null) yield* personGoesOn(question.fromChatId);
             const answer = yield* store.answerQuestionAsPerson(scopeA, {
               questionId: question.id,
               body: "Yes",
@@ -596,6 +634,10 @@ it.effect.each(seeds)(
             const before = yield* store.describeThreads(scopeA, reached);
             for (const each of reached) {
               const { status = "done", inside } = before.get(each) ?? {};
+              const hadWork =
+                !["done", "settled", "stopped", "failed", "not_started"].includes(status) ||
+                (inside?.open ?? 0) > 0;
+              if (by === "person" && status !== "settled" && hadWork) stoppedByPerson.add(each);
               const isOpen = !["done", "settled", "stopped", "failed", "not_started"].includes(
                 status,
               );
@@ -760,9 +802,12 @@ it.effect.each(seeds)(
                 }
                 return;
               }
-              case "start a thread":
-                if (run !== undefined && made.length < 9) yield* startChild(run[1], run[0]);
+              case "start a thread": {
+                // Often from the last one that started, or trees would seldom get deep.
+                const from = pick([true, false]) ? [...working].at(-1) : run;
+                if (from !== undefined && made.length < 9) yield* startChild(from[1], from[0]);
                 return;
+              }
               case "stop":
                 if (thread !== undefined) yield* stopAndCheck(thread.chatId, "person");
                 return;
@@ -887,6 +932,12 @@ it.effect.each(seeds)(
             const pending = yield* store.listPendingThreadMessages(scopeA, chatId);
             const isPersons = runs.at(-1)?.status === "interrupted" || status === "archived";
             const isHeld = app.mailbox.heldMail(scopeA)[chatId] !== undefined;
+            if (isHeld && stoppedByPerson.has(chatId)) {
+              const now = (yield* store.describeThreads(scopeA, [chatId])).get(chatId)?.status;
+              // One that was cut off before says that, which waits for them as well.
+              assert.include(["waiting_for_person", "interrupted"], now, `${chatId} waits`);
+              seen.waitsForPerson += 1;
+            }
             const isWoken = pending.length === 0 || isBusy || isPersons || isHeld;
             assert.isTrue(isWoken, `${chatId} was not woken`);
           }
@@ -1009,4 +1060,5 @@ it("came to what it is about", () => {
   assert.isAbove(seen.toldOfStop.thread, 1);
   assert.isAbove(seen.withoutOwnSetup, 8);
   assert.isAbove(seen.answered, 1);
+  assert.isAbove(seen.waitsForPerson, 1);
 });

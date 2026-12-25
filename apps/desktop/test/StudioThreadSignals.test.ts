@@ -187,6 +187,16 @@ describe("the window's counts and the store's", () => {
           });
         }
 
+        // Stopped by the person, with a report from inside it to read.
+        yield* store.stopThreads(scopeA, { chatId: "t1", by: "person" });
+        yield* store.finishRun(scopeA, { runId: "run-t1", status: "cancelled" });
+        yield* store.addThreadMessage(scopeA, {
+          fromChatId: "t8",
+          toChatId: "t1",
+          kind: "report",
+          body: "Done",
+        });
+
         const { chats } = yield* buildStudioScopeData(store, scopeA);
         const { byId } = growStudioThreadForest(chats);
         const inStore = yield* store.countThreadsInside(
@@ -195,6 +205,7 @@ describe("the window's counts and the store's", () => {
         );
         assert.strictEqual(byId.size, 60);
         assert.strictEqual(byId.get("t15")?.state, "interrupted");
+        assert.strictEqual(byId.get("t1")?.state, "waiting");
         for (const [chatId, counts] of inStore) {
           assert.deepStrictEqual(byId.get(chatId)?.inside, counts, chatId);
         }

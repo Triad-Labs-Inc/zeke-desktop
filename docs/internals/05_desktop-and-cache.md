@@ -262,6 +262,8 @@
   thread and what is under it, so a tree's Stop holds until they write in that thread or one above
   it; between separate threads, only in that very one (or in either of a stopped pair). Letting
   others go on never lifts it.
+  A thread whose work the person stopped keeps by the same rule: reports from inside it wait there
+  for them, while more work may still start it, and one its parent's agent stopped wakes as usual.
 - **A quote of the person proves their words, not their permission**
   ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)). Text Zeke puts
   in the message box counts as theirs, so it must mark anyone else's words with `>`.

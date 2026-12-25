@@ -68,6 +68,7 @@ export const makeStopOps = (args: {
   readonly cancelToChatsInTx: (
     chatIds: ReadonlyArray<string>,
   ) => ReadonlyArray<StudioThreadMessage>;
+  readonly noteWorkStoppedInTx: (chatIds: ReadonlyArray<string>) => void;
   readonly recordStoppedRunInTx: (chatId: string, target: RunTarget, at: string) => StudioRun;
   readonly isHeldBackInTx: (runId: string) => boolean;
   readonly holdReportBackInTx: (input: HoldReportBackInput) => void;
@@ -128,6 +129,17 @@ export const makeStopOps = (args: {
             .all(JSON.stringify(toStop.map(({ runId }) => runId)), at, input.by)
             .map((row) => decodeRunRow(dbPath, row));
           const messages = args.cancelToChatsInTx([...threads.keys()]);
+
+          if (input.by === "person") {
+            args.noteWorkStoppedInTx(
+              [...threads.values()]
+                .filter(
+                  ({ state, inside }) =>
+                    state !== "settled" && (isStudioThreadStateOpen(state) || inside.open > 0),
+                )
+                .map(({ chatId }) => chatId),
+            );
+          }
 
           const recorded: Array<StudioRun> = [];
           let stillReports = false;

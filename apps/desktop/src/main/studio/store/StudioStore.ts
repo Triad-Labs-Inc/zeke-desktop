@@ -278,6 +278,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       listTypedMessages: lift((db) => db.listTypedMessages),
       notePersonSpoke: lift((db) => db.notePersonSpoke),
       holdAtLimit: lift((db) => db.holdAtLimit),
+      isHeldByStop: lift((db) => db.isHeldByStop),
       isTreeAtLimit: lift((db) => db.isTreeAtLimit),
       answerQuestionAsThread: lift((db) => db.answerQuestionAsThread),
       decideTalk: lift((db) => db.decideTalk),

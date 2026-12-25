@@ -56,6 +56,8 @@ export interface StudioThreadFacts {
   readonly isAtWork: boolean;
   /** A run waits for its turn, or a message to be read. */
   readonly hasWorkWaiting: boolean;
+  /** Something to read that waits for the person, who stopped the thread. */
+  readonly isHeldByStop: boolean;
   readonly hasOpenQuestion: boolean;
   /** A message it sent waits for the person to say whether to keep going. */
   readonly hasPausedMessage: boolean;
@@ -80,6 +82,7 @@ export const studioThreadStateOf = (facts: StudioThreadFacts): StudioThreadState
   if (facts.isAtWork) return "running";
   // Mail never restarts interrupted work: that waits for the person, whatever came for it.
   if (facts.hasWorkWaiting && facts.lastRunStatus !== "interrupted") return "queued";
+  if (facts.isHeldByStop && facts.lastRunStatus !== "interrupted") return "waiting";
   if (facts.hasOpenQuestion) return "waiting";
   switch (facts.lastRunStatus) {
     case null:

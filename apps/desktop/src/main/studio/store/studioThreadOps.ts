@@ -438,6 +438,7 @@ export const makeThreadOps = (args: {
           const waitsForParent =
             thread.state === "waiting" &&
             !thread.needsApproval &&
+            !thread.isHeldByStop &&
             typeof selectOpenQuestionStmt.get(chatId)?.to_chat_id === "string";
           situations.set(chatId, {
             status: studioThreadStatusOf({

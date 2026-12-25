@@ -720,6 +720,101 @@ describe("after Stop", () => {
   });
 });
 
+const heldIn = (chatId: string) =>
+  Effect.gen(function* () {
+    return (yield* (yield* Studio).getSnapshot).heldMailByChat?.[chatId] ?? 0;
+  });
+
+describe("a report to a thread that was stopped", () => {
+  it.live("waits for the person when they stopped it, and those above it are told so", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        const beside = yield* startIn(agent, main, "Beside");
+        yield* stop(outer);
+        yield* waitForStatus(outer, "stopped");
+        yield* waitForStatus(inner, "stopped");
+        // On its own, a thread inside it is gone on with, and has something to report.
+        yield* say(agent, inner, "You go on, though.");
+        agent.finish(inner, "Inner is ready.");
+        yield* waitForEffect(() => heldIn(outer).pipe(Effect.map((held) => held === 1)));
+        assert.strictEqual(yield* statusOf(outer), "waiting_for_person");
+        yield* settle;
+        assert.strictEqual(agent.runsOf(outer), 1);
+
+        const before = agent.runsOf(main);
+        agent.finish(main, "Waiting.");
+        yield* waitForRun(agent, main, before + 1);
+        agent.finish(beside, "Beside is ready.");
+        agent.finish(main, "Waiting.");
+        yield* waitForRun(agent, main, before + 2);
+        assert.include(agent.promptOf(main), '"Outer" (waits for the person)');
+
+        assert.isTrue((yield* (yield* Studio).continueWithMail({ chatId: outer })).ok);
+        yield* waitForRun(agent, outer, 2);
+        assert.include(agent.promptOf(outer), "Inner is ready.");
+        assert.strictEqual(yield* heldIn(outer), 0);
+        // They went on with it, so the next one wakes it as usual.
+        agent.finish(outer, "Going on.");
+        yield* say(agent, inner, "One more thing.");
+        agent.finish(inner, "That too.");
+        yield* waitForRun(agent, outer, 3);
+      }),
+    );
+  });
+
+  it.live("waits until they write above it too, also over a restart", () => {
+    const agent = makeAgent();
+    const dirs = makeDirs();
+    return Effect.gen(function* () {
+      const { main, outer } = yield* withApp(
+        agent,
+        Effect.gen(function* () {
+          const made = yield* makeThree(agent);
+          yield* stop(made.main);
+          yield* waitForStatus(made.main, "stopped");
+          yield* waitForStatus(made.inner, "stopped");
+          yield* say(agent, made.inner, "You go on, though.");
+          agent.finish(made.inner, "Inner is ready.");
+          yield* waitForEffect(() => heldIn(made.outer).pipe(Effect.map((held) => held === 1)));
+          return made;
+        }),
+        dirs,
+      );
+      yield* withApp(
+        agent,
+        Effect.gen(function* () {
+          yield* waitForEffect(() => heldIn(outer).pipe(Effect.map((held) => held === 1)));
+          yield* settle;
+          assert.strictEqual(agent.runsOf(outer), 1);
+          yield* say(agent, main, "Go on, all of you.");
+          yield* waitForRun(agent, outer, 2);
+          assert.include(agent.promptOf(outer), "Inner is ready.");
+        }),
+        dirs,
+      );
+    });
+  });
+
+  it.live("wakes one that only its parent's agent stopped", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        yield* stopFrom(agent, main, outer);
+        yield* waitForStatus(outer, "stopped");
+        yield* waitForStatus(inner, "stopped");
+        yield* say(agent, inner, "You go on, though.");
+        agent.finish(inner, "Inner is ready.");
+        yield* waitForRun(agent, outer, 2);
+      }),
+    );
+  });
+});
+
 const stopFrom = (agent: Agent, chatId: string, thread: string) =>
   callTool(agent, chatId, "zeke_stop_thread", { thread }).pipe(
     Effect.map((answer) => assert.isTrue(answer.ok)),

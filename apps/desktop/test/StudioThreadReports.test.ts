@@ -468,6 +468,43 @@ describe("work that ends without a run of its own ending", () => {
     ),
   );
 
+  it.effect("a deleted thread's report still says that the beginning of it is left out", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        // What is inside it still goes on, so it has yet to report.
+        yield* start(store, "a1", "at-work");
+        yield* start(store, "a", "long");
+        const account = "I read another file. ".repeat(600);
+        yield* store.appendRunEvent(scopeA, {
+          runId: "long",
+          kind: "activity",
+          payload: { contentOffset: account.length },
+        });
+        const written = `${account}All done.`;
+        assert.deepStrictEqual(
+          yield* end(store, "long", "completed", { assistantContent: written }),
+          [],
+        );
+        yield* store.deleteChat(scopeA, "a");
+        const reports = (yield* store.listThreadMessages(scopeA, "main")).filter(
+          ({ kind }) => kind === "report",
+        );
+        assert.deepStrictEqual(
+          reports.map((report) => [
+            readStudioReport(report).outcome,
+            readStudioReport(report).more?.isEnd,
+          ]),
+          [["deleted", true]],
+        );
+        const prompt = formatMailPrompt({ items: [{ message: reports[0]! }], request: null });
+        assert.include(prompt, "[This is the end of what it wrote; the beginning is left out.]");
+        assert.include(prompt, "All done.\n</thread_message>");
+        assert.notInclude(prompt, "Read it from the beginning");
+      }),
+    ),
+  );
+
   it.effect("a thread that waited only for one moved away reports as that moves", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {
@@ -633,7 +670,13 @@ describe("stopping a thread with everything inside it", () => {
         );
         for (const { runId } of runs) yield* end(store, runId, "cancelled");
         assert.deepStrictEqual(yield* reportsTo(store, "main"), []);
+        const areStopped = Effect.forEach(["a", "a1"], (chatId) =>
+          store.isHeldByStop(scopeA, chatId),
+        );
+        assert.deepStrictEqual(yield* areStopped, [true, true]);
         yield* store.transitionRun(scopeA, { runId: "mine-a", to: "running" });
+        // That is them going on there, and with what is inside it.
+        assert.deepStrictEqual(yield* areStopped, [false, false]);
         assert.lengthOf(yield* end(store, "mine-a"), 1);
       }),
     ),

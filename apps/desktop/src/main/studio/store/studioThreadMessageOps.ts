@@ -146,7 +146,12 @@ export interface ClaimThreadMessagesLimit {
 }
 
 export type CancelThreadMessagesFilter =
-  { readonly toChatIds: ReadonlyArray<string> } | { readonly ids: ReadonlyArray<string> };
+  | {
+      readonly toChatIds: ReadonlyArray<string>;
+      /** The person stopped their work, so no report starts them until they go on. */
+      readonly byPerson?: boolean;
+    }
+  | { readonly ids: ReadonlyArray<string> };
 
 export interface ListThreadMessagesOptions {
   /** How many of the newest to read; 500 unless given, 1,000 at most. */
@@ -951,11 +956,11 @@ export const makeThreadMessageOps = (args: {
         filter: CancelThreadMessagesFilter,
       ): ReadonlyArray<StudioThreadMessage> =>
         runOp("cancel_pending_thread_messages", () =>
-          inStudioTransaction(db, () =>
-            decodeByAge(
-              "ids" in filter ? cancelIdsInTx(filter.ids) : cancelToChatsInTx(filter.toChatIds),
-            ),
-          ),
+          inStudioTransaction(db, () => {
+            if ("ids" in filter) return decodeByAge(cancelIdsInTx(filter.ids));
+            if (filter.byPerson === true) talks.noteWorkStoppedInTx(filter.toChatIds);
+            return decodeByAge(cancelToChatsInTx(filter.toChatIds));
+          }),
         ),
 
       /** The thread that was asked passes an open question on to the person. */

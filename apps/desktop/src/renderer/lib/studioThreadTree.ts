@@ -75,7 +75,9 @@ const stateOf = (summary: StudioChatSummary): StudioThreadState => {
       summary.pendingApprovalCount > 0,
     ),
     isAtWork: active === "starting" || active === "running" || active === "cancelling",
-    hasWorkWaiting: active === "queued" || mail?.hasPending === true,
+    hasWorkWaiting:
+      active === "queued" || (mail?.hasPending === true && mail.isHeldByStop !== true),
+    isHeldByStop: mail?.isHeldByStop === true,
     hasOpenQuestion: mail !== undefined && (mail.questionsForPerson > 0 || mail.awaitsThread),
     hasPausedMessage: mail?.hasPausedMessage === true,
     lastRunStatus: summary.hasInterruptedRun ? "interrupted" : (summary.lastRunStatus ?? null),

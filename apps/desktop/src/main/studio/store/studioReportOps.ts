@@ -203,7 +203,8 @@ export const makeReportOps = (args: {
     const payload: StudioReportPayload = {
       outcome,
       branch: readNullableTextColumn(dbPath, selectBranchStmt.get(thread.chatId)?.worktree_branch),
-      more: outcome === "deleted" ? null : more,
+      // Nobody can read on in a deleted one, but that the beginning is missing must still be said.
+      more: outcome === "deleted" && more?.isEnd !== true ? null : more,
     };
     return addReportInTx({
       fromChatId: thread.chatId,

@@ -488,6 +488,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       readThreads,
       getChat: chat.helpers.getChat,
       cancelToChatsInTx: threadMessages.helpers.cancelToChatsInTx,
+      noteWorkStoppedInTx: talkRules.noteWorkStoppedInTx,
       recordStoppedRunInTx: run.helpers.recordStoppedRunInTx,
       isHeldBackInTx: reports.helpers.isHeldBackInTx,
       holdReportBackInTx: reports.helpers.holdReportBackInTx,

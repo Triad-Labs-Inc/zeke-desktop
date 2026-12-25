@@ -1921,6 +1921,7 @@ describe("StudioStore thread query plans", () => {
       readThreads,
       getChat: unused,
       cancelToChatsInTx: unused,
+      noteWorkStoppedInTx: unused,
       recordStoppedRunInTx: unused,
       isHeldBackInTx: unused,
       holdReportBackInTx: unused,

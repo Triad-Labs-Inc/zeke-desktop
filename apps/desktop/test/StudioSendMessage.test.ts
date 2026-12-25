@@ -1640,6 +1640,67 @@ describe("threads that go back and forth", () => {
   );
 
   it.live(
+    "of one stopped tree read what those inside report once the person goes on above",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const root = yield* makeChat("Root");
+          const parent = yield* makeChat("Parent", { inside: root });
+          const child = yield* makeChat("Child", { inside: parent });
+          for (let count = 0; count < studioTalkLimits.runsInTree; count += 1) {
+            yield* quietRun(root, () => Effect.void);
+          }
+          yield* quietSend(root, parent);
+          assert.isTrue(yield* decideOn("tree", [root], "stop"));
+          const index = yield* begin(agent, child);
+          yield* finish(agent, index);
+          yield* waitForEffect(() => heldIn(parent).pipe(Effect.map((held) => held === 1)));
+          yield* settle;
+          assert.isFalse(agent.inputs.some(({ chatId }) => chatId === parent));
+          yield* begin(agent, root);
+          yield* waitForEffect(() =>
+            Effect.sync(() => agent.inputs.some(({ chatId }) => chatId === parent)),
+          );
+          assert.strictEqual(yield* heldIn(parent), 0);
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
+    "do not start after a Stop for a report that had them queued already",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const root = yield* makeChat("Root");
+          const parent = yield* makeChat("Parent", { inside: root });
+          const child = yield* makeChat("Child", { inside: parent });
+          const busy = yield* makeChat("Busy");
+          yield* studio.updateSettings({ maxRunningThreads: 1 });
+          const working = yield* begin(agent, child);
+          yield* say(busy);
+          yield* finish(agent, working);
+          yield* waitForPrompts(agent, 2);
+          yield* waitForRuns(parent, ([run]) => run?.status === "queued");
+          for (let count = 0; count < studioTalkLimits.runsInTree; count += 1) {
+            yield* quietRun(root, () => Effect.void);
+          }
+          yield* quietSend(root, child);
+          assert.isTrue(yield* decideOn("tree", [root], "stop"));
+          yield* finish(agent, 1);
+          yield* waitForEffect(() => heldIn(parent).pipe(Effect.map((held) => held === 1)));
+          assert.lengthOf(agent.inputs, 2);
+        }),
+      );
+    },
+    20_000,
+  );
+
+  it.live(
     "of one tree stay stopped until the person writes in them, or above them",
     () => {
       const agent = makeAgent();

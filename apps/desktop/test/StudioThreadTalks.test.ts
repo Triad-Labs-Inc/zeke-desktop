@@ -366,7 +366,35 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
           paused: [],
           ended: [],
           isHeld: true,
+          isHeldByStop: true,
         });
+      }),
+    ),
+  );
+
+  it.effect("keep a brief unread that the person stopped, and not that of one started since", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        yield* talk.chat("root");
+        const begin = (chatId: string) =>
+          store.createChildChat(scopeA, {
+            chatId,
+            parentChatId: "root",
+            title: chatId,
+            brief: { body: "Work" },
+          });
+        yield* begin("before");
+        yield* runs(talk, "root", runsInTree);
+        yield* store.decideTalk(scopeA, { kind: "tree", chatIds: ["root"], decision: "stop" });
+        yield* begin("since");
+        const areHeld = Effect.forEach(["before", "since"], (chatId) =>
+          store.isHeldByStop(scopeA, chatId),
+        );
+        assert.deepStrictEqual(yield* areHeld, [true, false]);
+        const threads = yield* store.describeThreads(scopeA, ["before"]);
+        assert.strictEqual(threads.get("before")?.status, "waiting_for_person");
+        yield* talk.personIn("root");
+        assert.deepStrictEqual(yield* areHeld, [false, false]);
       }),
     ),
   );
@@ -558,7 +586,13 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
         yield* fill(["a", "b"], ["b", "c"], ["c", "a"], ["b", "a"]);
         yield* talk.send("a", "c");
         yield* store.decideTalk(scopeA, { ...asked, decision: "stop" });
+        // No report starts one of them either, until the person goes on there.
+        const areStopped = Effect.forEach(["a", "b", "c"], (chatId) =>
+          store.isHeldByStop(scopeA, chatId),
+        );
+        assert.deepStrictEqual(yield* areStopped, [true, true, true]);
         for (const chatId of ["a", "c"]) yield* talk.personIn(chatId);
+        assert.deepStrictEqual(yield* areStopped, [false, true, false]);
         yield* fill(["a", "c"], ["c", "a"], ["b", "a"], ["b", "c"]);
         assert.strictEqual(stateOf(yield* talk.send("a", "c")), "paused");
         assert.deepStrictEqual(yield* talk.talks, [["group", "a", "c"]]);

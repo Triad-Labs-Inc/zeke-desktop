@@ -405,7 +405,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       if (runs.some((run) => !isTerminalRunStatus(run.status))) return;
       const { interrupted, goesOnFrom, needsLeastAccess, failedWakes, usual, mayStart } =
         yield* standingOf(scope, stored, runs);
-      const { paused, ended, isHeld } = yield* store.holdAtLimit(scope, chatId);
+      const { paused, ended, isHeld, isHeldByStop } = yield* store.holdAtLimit(scope, chatId);
       if (paused.length > 0 || ended.length > 0 || isHeld) {
         const taken = new Set([...paused, ...ended].map(({ id }) => id));
         pending = pending.filter(({ id }) => !taken.has(id));
@@ -424,6 +424,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       const isHeldBack =
         // Their answer goes through, however many runs others started since they gave it.
         (isHeld && personsAnswers.length === 0) ||
+        isHeldByStop ||
         (interrupted !== null && !chat.isAsked && !hasAnswerSince(interrupted, personsAnswers));
       if (usual === null || !mayStart || isHeldBack) {
         // Looked at again once the person speaks (`personSpoke`). An interrupted last run asks for
@@ -719,7 +720,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     logged(
       "cancel messages",
       Effect.gen(function* () {
-        const cancelled = yield* store.cancelPendingThreadMessages(scope, { toChatIds: [chatId] });
+        const cancelled = yield* store.cancelPendingThreadMessages(scope, {
+          toChatIds: [chatId],
+          byPerson: true,
+        });
         yield* noteStopped(scope, chatId, runId, cancelled);
         yield* tellSenders(scope, cancelled);
         // Another thread's question outlives the thread it was for.
@@ -852,6 +856,11 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           waited.isAsked = false;
           waited.isLetGoOn = false;
         }
+        // Stopped since it was queued: what woke it waits for the person now, as `wake` will say.
+        if (entry.origin === "delegation" && (yield* store.isHeldByStop(scope, chatId))) {
+          waitFor(scope, chatId);
+          return { kind: "nothing_to_say" as const };
+        }
         const runs = yield* store.listRuns(scope, chatId);
         const delivered = yield* store.listDeliveredThreadMessages(scope, chatId);
         const unanswered = unansweredRunsBefore(runs, runId);
@@ -953,11 +962,6 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     wakeWaiting,
   };
 
-  const lookForAll = (scope: StudioScope): Effect.Effect<void> =>
-    logged("look for messages", store.listChatsWithPendingThreadMessages(scope)).pipe(
-      Effect.flatMap((chatIds) => lookAt(scope, chatIds ?? [])),
-    );
-
   return {
     ...runHooks,
 
@@ -1058,10 +1062,17 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
 
     /**
      * A thread was settled. It reads nothing, so nobody needs to say whether a message to it may
-     * go on, and its end may have saved reports.
+     * go on, nor is one held for them there, and its end may have saved reports.
      */
     threadSettled: (scope: StudioScope): Effect.Effect<void> =>
-      releasePaused(scope).pipe(Effect.andThen(lookForAll(scope))),
+      releasePaused(scope).pipe(
+        Effect.andThen(lookEverywhere(scope)),
+        Effect.andThen(
+          Effect.suspend(() =>
+            lookAt(scope, Array.from(heldByScope.get(scopeKeyOf(scope))?.keys() ?? [])),
+          ),
+        ),
+      ),
 
     /** A thread is gone: what it had sent waits for nobody's word, and what it was sent is lost. */
     threadDeleted: (
@@ -1084,7 +1095,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       releasePaused(scope).pipe(Effect.andThen(lookEverywhere(scope))),
 
     /** After a change that may have saved reports without saying whose: a thread was deleted. */
-    lookForAll,
+    lookForAll: (scope: StudioScope): Effect.Effect<void> => lookEverywhere(scope),
 
     /** Looks again at a thread that could not be woken for a while: it was settled, or being deleted. */
     lookAgain: (scope: StudioScope, chatId: string): Effect.Effect<void> => lookAt(scope, [chatId]),

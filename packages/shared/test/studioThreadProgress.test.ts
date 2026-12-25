@@ -161,6 +161,14 @@ const cases: ReadonlyArray<Case> = [
     told: "failed",
   },
   {
+    name: "stopped by the person, with a report from inside still to read",
+    facts: { ...last("cancelled"), isHeldByStop: true },
+    errorCode: "user_stop",
+    state: "waiting",
+    status: "waiting_for_person",
+    told: null,
+  },
+  {
     name: "settled, whatever it was at",
     facts: { ...last("interrupted"), isSettled: true, hasWorkWaiting: true },
     openInside: 1,
@@ -177,6 +185,7 @@ describe("how a thread is doing, and when its parent is told", () => {
       needsApproval: false,
       isAtWork: false,
       hasWorkWaiting: false,
+      isHeldByStop: false,
       hasOpenQuestion: false,
       hasPausedMessage: false,
       lastRunStatus: null,

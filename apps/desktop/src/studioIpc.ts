@@ -311,6 +311,8 @@ export interface StudioThreadMail {
   readonly awaitsThread: boolean;
   /** A message it sent waits for the person to say whether to keep going. */
   readonly hasPausedMessage: boolean;
+  /** What is saved for it waits for the person, who stopped it. Missing otherwise. */
+  readonly isHeldByStop?: boolean;
 }
 
 export interface StudioChatSummary {

@@ -18,7 +18,7 @@ import {
   readTextColumn,
 } from "./studioRows.ts";
 import { isOpenQuestionSql, waitsForRunSql } from "./studioThreadMessageOps.ts";
-import { holdsUpSenderSql } from "./studioThreadTalkOps.ts";
+import { holdsUpSenderSql, isHeldByStopSql } from "./studioThreadTalkOps.ts";
 
 /**
  * How threads are doing, read from their runs and messages in two queries
@@ -44,6 +44,8 @@ export interface ReadThread {
   readonly lastRunErrorCode: string | null;
   readonly needsApproval: boolean;
   readonly hasPending: boolean;
+  /** What is pending waits for the person, who stopped the thread. */
+  readonly isHeldByStop: boolean;
   readonly hasOpenQuestion: boolean;
   readonly inside: MutableStudioThreadCounts;
   /** Direct sub-threads not counted yet. */
@@ -93,6 +95,7 @@ export const makeReadThreads = (args: {
               SELECT 1 FROM thread_messages p
                WHERE p.to_chat_id = t.chat_id AND ${waitsForRunSql}
             ) AS has_pending,
+            ${isHeldByStopSql("t.chat_id")} AS is_stopped,
             EXISTS (
               SELECT 1 FROM thread_messages q
                WHERE q.from_chat_id = t.chat_id AND q.kind = 'question'
@@ -126,6 +129,7 @@ export const makeReadThreads = (args: {
         row.last_run_status === null ? null : decodeRunStatus(dbPath, row.last_run_status);
       const needsApproval = needsStudioApproval([...active], row.has_open_approval === 1);
       const hasPending = row.has_pending === 1;
+      const isHeldByStop = hasPending && row.is_stopped === 1;
       const hasOpenQuestion = row.has_open_question === 1;
       threads.set(chatId, {
         chatId,
@@ -134,7 +138,8 @@ export const makeReadThreads = (args: {
           isSettled: row.chat_status === "archived",
           needsApproval,
           isAtWork: active.has("running") || active.has("starting") || active.has("cancelling"),
-          hasWorkWaiting: active.has("queued") || hasPending,
+          hasWorkWaiting: active.has("queued") || (hasPending && !isHeldByStop),
+          isHeldByStop,
           hasOpenQuestion,
           hasPausedMessage: row.has_paused === 1,
           lastRunStatus,
@@ -144,6 +149,7 @@ export const makeReadThreads = (args: {
         lastRunErrorCode: readNullableTextColumn(dbPath, row.last_run_error_code),
         needsApproval,
         hasPending,
+        isHeldByStop,
         hasOpenQuestion,
         inside: { ...noStudioThreadCounts },
         childrenLeft: 0,
