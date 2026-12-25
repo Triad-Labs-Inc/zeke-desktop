@@ -614,7 +614,8 @@ describe("after Stop", () => {
           yield* waitForRun(agent, outer, 2);
           const input = agent.inputOf(outer);
           assert.include(input?.prompt, "Do this instead.");
-          assert.include(input?.prompt, "This thread's work was stopped on purpose");
+          assert.include(input?.prompt, "The person stopped the work this thread was on");
+          assert.include(input?.prompt, "Do the new work the thread above gives you");
           assert.strictEqual(input?.target.options.permissionMode, "supervised");
           agent.finish(outer, "Noted.");
           yield* waitForStatus(outer, "done");
@@ -622,6 +623,35 @@ describe("after Stop", () => {
         dirs,
       );
     });
+  });
+
+  it.live("a thread its own parent stopped takes up what that asks of it, also at rest", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        const beside = yield* startIn(agent, main, "Beside");
+        // `outer` rests while `inner` works, and `beside` is at work itself.
+        agent.finish(outer, "Waiting.");
+        yield* waitForStatus(outer, "waiting_for_threads");
+        for (const thread of [outer, beside]) {
+          assert.isTrue((yield* callTool(agent, main, "zeke_stop_thread", { thread })).ok);
+          yield* waitForStatus(thread, "stopped");
+          yield* (yield* Studio).mailbox.send(scopeA, {
+            fromChatId: main,
+            toChatId: thread,
+            kind: "message",
+            body: "Go on after all.",
+          });
+          yield* waitForRun(agent, thread, 2);
+          assert.include(agent.promptOf(thread), "Go on after all.");
+          assert.include(agent.promptOf(thread), "The thread above stopped the work");
+          assert.notInclude(agent.promptOf(thread), "Do not take that work up");
+        }
+        yield* waitForStatus(inner, "stopped");
+      }),
+    );
   });
 
   it.live("a report it had not read comes with the person's next message, and wakes nobody", () => {

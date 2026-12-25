@@ -11,7 +11,7 @@ import {
 } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import {
-  isLastWordStop,
+  lastWordStop,
   maxFailedWakes,
   mayWake,
   messagesWaitingErrorCode,
@@ -820,7 +820,7 @@ describe("StudioMailbox", () => {
         yield* send(chatId, "New", { from: other });
         yield* waitForPrompts(agent, 2);
         assert.notInclude(agent.prompts()[1], "Too late");
-        assert.include(agent.prompts()[1], "This thread's work was stopped on purpose");
+        assert.include(agent.prompts()[1], "The person stopped the work this thread was on");
         assert.notInclude(agent.prompts()[1], "Go on with your work");
       }),
     );
@@ -1197,7 +1197,7 @@ describe("StudioMailbox", () => {
         yield* send(chatId, "Later report", { from: other });
         yield* waitForPrompts(agent, 4);
         assert.deepStrictEqual(
-          agent.prompts().map((prompt) => prompt.includes("stopped on purpose")),
+          agent.prompts().map((prompt) => prompt.includes("The person stopped the work")),
           [false, true, false, false],
         );
       }),
@@ -1966,7 +1966,7 @@ describe("waking rules", () => {
     const mine = makeRun({ origin: "studio", status: "completed", startedAt });
     const next = makeRun({ runId: "next", status: "queued" });
     const isStop = (runs: ReadonlyArray<StudioRun>, hearing: ReadonlyArray<string> = []) =>
-      isLastWordStop([...runs, next], "next", new Set(hearing));
+      lastWordStop([...runs, next], "next", new Set(hearing)) !== null;
     assert.isTrue(isStop([stopped]));
     assert.isTrue(isStop([mine, stopped, woken, takenBack]));
     assert.isFalse(isStop([stopped, mine]));

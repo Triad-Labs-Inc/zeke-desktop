@@ -252,6 +252,7 @@ const makeStudioStore = (options: { readonly storageRoot: string }) =>
       claimThreadMessages: lift((db) => db.claimThreadMessages),
       cancelPendingThreadMessages: lift((db) => db.cancelPendingThreadMessages),
       saveDueReports: lift((db) => db.saveDueReports),
+      whoStopped: lift((db) => db.whoStopped),
       listStoppedWith: lift((db) => db.listStoppedWith),
       stopThreads: lift((db) => db.stopThreads),
       listOpenQuestionsForPerson: lift((db) => db.listOpenQuestionsForPerson),

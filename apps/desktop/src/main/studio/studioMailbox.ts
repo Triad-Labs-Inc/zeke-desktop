@@ -34,8 +34,8 @@ import {
   answersFromPerson,
   hadAgent,
   hasAnswerSince,
-  isLastWordStop,
   isStopped,
+  lastWordStop,
   maxFailedWakes,
   mayWake,
   messagesWaitingErrorCode,
@@ -867,6 +867,12 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         const items = yield* read(taken);
         const beforeItems = yield* read(before);
         const chat = yield* logged("read a thread", store.getChat(scope, chatId));
+        const stop = lastWordStop(runs, runId, hearingPerson);
+        const stoppedBy =
+          stop === null
+            ? null
+            : ((yield* logged("read who stopped a thread", store.whoStopped(scope, stop.runId))) ??
+              "person");
         return {
           kind: "mail" as const,
           promptWith: (request: string) =>
@@ -878,7 +884,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
               subThreads,
               parentChatId: chat?.parentChatId ?? null,
               request: request.trim() === "" ? null : request,
-              isStopped: isLastWordStop(runs, runId, hearingPerson),
+              stoppedBy,
             }),
         };
       }).pipe(

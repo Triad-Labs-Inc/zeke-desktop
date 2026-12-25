@@ -206,22 +206,23 @@ export const unansweredRunsBefore = (
 };
 
 /**
- * Whether the thread's work was stopped on purpose and the person has not
- * been heard since: only other threads' messages have started runs after it.
+ * The run that says the thread's work was stopped on purpose, when the person has
+ * not been heard since: only other threads' messages have started runs after it.
+ * Who stopped it, the person or the thread above, is the store's to know (`whoStopped`).
  */
-export const isLastWordStop = (
+export const lastWordStop = (
   runs: ReadonlyArray<StudioRun>,
   runId: string,
   /** Runs that took a message of the person's, such as an answer. */
   runsHearingPerson: ReadonlySet<string | null>,
-): boolean => {
+): StudioRun | null => {
   for (const run of runsBefore(runs, runId)) {
-    if (isStoppedAtRest(run)) return true;
+    if (isStoppedAtRest(run)) return run;
     if (!hadAgent(run)) continue;
-    if (isStopped(run)) return true;
-    if (run.origin !== "delegation" || runsHearingPerson.has(run.runId)) return false;
+    if (isStopped(run)) return run;
+    if (run.origin !== "delegation" || runsHearingPerson.has(run.runId)) return null;
   }
-  return false;
+  return null;
 };
 
 /**

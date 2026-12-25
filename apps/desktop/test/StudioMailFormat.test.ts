@@ -47,6 +47,15 @@ const promptLeavingOut = (leftOut: number): string =>
     request: null,
   });
 
+/** What a stopped thread is told of a message from `fromChatId`, inside "above". */
+const promptAfter = (stoppedBy: "person" | "thread", fromChatId: string) =>
+  formatMailPrompt({
+    items: [{ message: mail({ kind: "message", fromChatId }) }],
+    request: null,
+    parentChatId: "above",
+    stoppedBy,
+  });
+
 describe("what an agent is told about messages from other threads", () => {
   it.each([
     [
@@ -164,12 +173,29 @@ describe("what an agent is told about messages from other threads", () => {
 
   it("does not send an agent back to work the person stopped", () => {
     const items = [{ message: mail() }];
-    const stopped = formatMailPrompt({ items, request: null, isStopped: true });
+    const stopped = formatMailPrompt({ items, request: null, stoppedBy: "person" });
     expect(stopped).toContain("Do not take that work up again");
     expect(stopped).not.toContain("Go on with your work");
     expect(formatMailPrompt({ items, request: null })).toContain("Go on with your work");
     // The person's own words are the last word again.
-    expect(formatMailPrompt({ items, request: "Go", isStopped: true })).not.toContain("stopped");
+    for (const stoppedBy of ["person", "thread"] as const) {
+      expect(formatMailPrompt({ items, request: "Go", stoppedBy })).not.toContain("stopped");
+    }
+  });
+
+  it("lets the thread above give a stopped thread new work, whoever stopped it", () => {
+    const byPerson = promptAfter("person", "above");
+    expect(byPerson).toContain("Do the new work the thread above gives you, and only that.");
+    expect(byPerson).toContain("Do not take that work up again");
+    const byThread = promptAfter("thread", "above");
+    expect(byThread).toContain(
+      "Do what it asks, also where that takes up some of the stopped work",
+    );
+    expect(byThread).not.toContain("Do not take that work up");
+    for (const stoppedBy of ["person", "thread"] as const) {
+      expect(promptAfter(stoppedBy, "beside")).toContain("Do not take that work up");
+      expect(promptAfter(stoppedBy, "beside")).toContain("end your turn");
+    }
   });
 
   it("tells again of as much as one run may take, newest first", () => {

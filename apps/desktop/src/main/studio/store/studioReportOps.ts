@@ -101,6 +101,12 @@ export const makeReportOps = (args: {
       ORDER BY told.created_at ASC, told.rowid ASC`,
   );
 
+  const selectStoppedByThreadStmt = db.prepare(
+    `SELECT 1 FROM thread_messages
+      WHERE from_run_id = ? AND kind = 'report' AND state = 'cancelled'
+        AND json_extract(payload_json, '$.heldBackFor') = 'thread'`,
+  );
+
   const isReported = (thread: ReadThread): boolean =>
     selectReportedStmt.get(thread.chatId, thread.lastRunId, thread.parentId) !== undefined;
 
@@ -227,6 +233,12 @@ export const makeReportOps = (args: {
       saveDueReports: (chatId: string): ReadonlyArray<StudioThreadMessage> =>
         runOp("save_due_reports", () =>
           inStudioTransaction(db, () => saveDueReportsInTx({ treeOf: chatId })),
+        ),
+
+      /** Who stopped a run on purpose, by the report held back for it: `thread` for the one above. */
+      whoStopped: (runId: string): "person" | "thread" =>
+        runOp("who_stopped", () =>
+          selectStoppedByThreadStmt.get(runId) === undefined ? "person" : "thread",
         ),
 
       /**
