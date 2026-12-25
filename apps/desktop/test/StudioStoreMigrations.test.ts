@@ -794,7 +794,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
                 chatId,
                 codebaseId: "cb-1",
                 startCommit: from,
-                files: [{ path: file, blobIds: blobId === "" ? [] : [blobId], sizeBytes: 8 }],
+                files: [{ path: file, variants: blobId === "" ? [] : [{ blobId, sizeBytes: 8 }] }],
               });
             yield* note(".env", first!);
             yield* note(".env", first!);
@@ -805,7 +805,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
             assert.deepStrictEqual(yield* studio.listChatPrivateFiles(scope, "legacy-chat"), [
               { ...noted, path: ".env", blobId: first! },
               { ...noted, path: ".env", blobId: second! },
-              { ...noted, path: "web/.env", blobId: "" },
+              { ...noted, path: "web/.env", blobId: "", sizeBytes: 0 },
             ]);
             for (const [file, blobId] of [
               ["../x", first!],

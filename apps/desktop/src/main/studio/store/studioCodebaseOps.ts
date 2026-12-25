@@ -577,7 +577,9 @@ export const makeCodebaseOps = (args: {
           if (
             !isObjectId(input.startCommit) ||
             !input.files.every(
-              (file) => isStudioPrivateFilePath(file.path) && file.blobIds.every(isObjectId),
+              (file) =>
+                isStudioPrivateFilePath(file.path) &&
+                file.variants.every((variant) => isObjectId(variant.blobId)),
             )
           ) {
             throw new StudioInvalidInputError({
@@ -594,13 +596,15 @@ export const makeCodebaseOps = (args: {
               selectChatStartCommitStmt.get(input.chatId, input.codebaseId)?.start_commit ??
               input.startCommit;
             for (const file of input.files) {
-              for (const blobId of file.blobIds.length > 0 ? file.blobIds : [""]) {
+              const variants =
+                file.variants.length > 0 ? file.variants : [{ blobId: "", sizeBytes: 0 }];
+              for (const { blobId, sizeBytes } of variants) {
                 insertChatPrivateFileStmt.run(
                   input.chatId,
                   input.codebaseId,
                   file.path,
                   blobId,
-                  file.sizeBytes,
+                  sizeBytes,
                   startCommit,
                 );
               }

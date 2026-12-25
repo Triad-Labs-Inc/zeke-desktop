@@ -182,26 +182,19 @@
   one that copies a secret into another file, renames an edited copy, or puts it in a file the repo
   already has.
 - **A sub-thread is an ordinary chat with a parent**
-  ([studioThreadOps.ts](../../apps/desktop/src/main/studio/store/studioThreadOps.ts)): there is no
-  depth limit, so nothing may recurse over a tree in JavaScript, and `root_chat_id` is only a copy
-  of the tree's top that every move rewrites for the whole subtree. Deleting a thread never deletes
-  the work inside it: its direct sub-threads become top-level and keep their own. Settling a thread
-  or moving it to another project touches that thread alone.
+  ([studioThreadOps.ts](../../apps/desktop/src/main/studio/store/studioThreadOps.ts)), at any depth,
+  so nothing may recurse over a tree in JavaScript. Deleting, settling or moving a thread never takes
+  the work inside it along: sub-threads of a deleted one become top-level.
 - **Messages between threads are delivered at most once**
   ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)):
-  a queued run claims everything pending for its thread, and `runs.started_at` is the line after
-  which the agent may have read it. A run that ends before that line gives its messages back in the
-  same transaction, to wait again, or cancelled if somebody stopped it on purpose (`user_stop`, not
-  a settled thread or a disconnected tool). After the line they are never sent again, even when the
-  app cannot tell whether they arrived, unless the caller knows they did not (`neverReachedAgent`).
-  A report is saved in the transaction that ends its run (`finishRun`), to the parent the thread
-  has at that moment, and is shortened rather than refused, so it can never keep a run from ending.
-- **A question with no receiving thread is for the person:** only a `question` row may lack
-  `to_chat_id`, and no agent can answer such a row. An open question never waits on a thread that
-  will not answer it: when the run that read it ends without an answer, or the asked thread is
-  stopped, settled, deleted or no longer the asker's parent, the store makes it the person's in the
-  same transaction. Only stopping the asker, its id, or the person going on in the asker's thread
-  closes it, and "going on" goes by `messages.seq`, never by the clock.
+  once an agent may have read one it is never sent again, even if the app can't tell that it arrived.
+  A report is saved in the transaction that ends its run, and shortened rather than refused, so it
+  can never keep a run from ending.
+- **A question with no receiving thread is for the person**
+  ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)),
+  and no agent can answer it. An open question never waits on a thread that will not answer: it
+  becomes the person's. Only an answer, stopping or deleting the asker, cancelling it by its ID, or
+  the person going on in the asker's thread closes it.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode

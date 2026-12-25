@@ -433,7 +433,10 @@ describe.skipIf(gitBinary === null)("private files Git or a big repo could hide"
         record: ({ files }) =>
           Effect.sync(() => {
             for (const file of files) {
-              noted.set(file.path, file.blobIds);
+              noted.set(
+                file.path,
+                file.variants.map((variant) => variant.blobId),
+              );
             }
             return true;
           }),
@@ -791,13 +794,16 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
           });
           assert.isTrue(updated.ok);
           const runId = yield* runTurn(chatId, "req-2", "completed");
-          // What the first try copied is still noted beside what this one added.
+          // What the first try copied is still noted beside what this one added, and `.env` both
+          // as copied and as the setup left it.
+          const noted = yield* (yield* StudioStore).listChatPrivateFiles(scopeA, chatId);
           assert.deepStrictEqual(
-            (yield* (yield* StudioStore).listChatPrivateFiles(scopeA, chatId)).map(
-              (file) => file.path,
-            ),
-            // `.env` twice: as copied, and as the setup left it.
-            [".env", ".env", ".env.local", ".env.sealed"],
+            [...new Set(noted.map((file) => file.path))],
+            [".env", ".env.local", ".env.sealed"],
+          );
+          assert.lengthOf(
+            noted.filter((file) => file.path === ".env" && file.blobId === ""),
+            1,
           );
           assert.strictEqual(runs[0]!.workDir, realpathSync.native(worktree));
           assert.isTrue(existsSync(path.join(worktree, ".env.local")));
@@ -877,11 +883,11 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
           const { chatId, worktree } = yield* newChat(codebaseId);
           const runId = yield* runTurn(chatId, "req-1", "completed");
           const noted = yield* store.listChatPrivateFiles(scopeA, chatId);
-          assert.deepStrictEqual(
-            noted.map((file) => file.path),
-            copied,
+          assert.deepStrictEqual([...new Set(noted.map((file) => file.path))], copied);
+          assert.include(
+            noted.map((file) => file.blobId),
+            git(repo, "hash-object", ".env"),
           );
-          assert.strictEqual(noted[0]!.blobId, git(repo, "hash-object", ".env"));
           assert.strictEqual(noted[0]!.startCommit, git(repo, "rev-parse", "main"));
 
           const summary = yield* studio.getChatDiffSummary({ chatId });
@@ -1123,6 +1129,61 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
           const refused = yield* studio.pushChatBranch({ chatId });
           assert.isFalse(refused.ok);
           assert.include(refused.ok ? "" : refused.message, "hold settings.bak");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    45_000,
+  );
+
+  it.effect(
+    "knows a moved copy by its content whichever line endings it was rewritten with",
+    () =>
+      Effect.gen(function* () {
+        const windows = "FIRST=0123456789\r\nSECOND=2\r\n";
+        const unix = windows.replaceAll("\r\n", "\n");
+        const { repo, harness } = yield* threadWith((workDir) => {
+          writeFileSync(path.join(workDir, ".gitignore"), "dist/\n");
+          for (const [from, to, content] of [
+            [".env", "settings.txt", unix],
+            ["apps/web/.env", "other.txt", windows],
+          ] as const) {
+            rmSync(path.join(workDir, from));
+            write(workDir, to, content);
+          }
+        });
+        write(repo, ".env", windows);
+        write(repo, "apps/web/.env", unix);
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const codebaseId = yield* attachRepo({ repo, privateFiles: choose(copied) });
+          const { chatId, worktree } = yield* newChat(codebaseId);
+          const runId = yield* runTurn(chatId, "req-1", "completed");
+          const moved = ["other.txt", "settings.txt"];
+
+          const summary = yield* studio.getChatDiffSummary({ chatId });
+          assert.deepStrictEqual(summary.ok && summary.data.files.map((file) => file.path), [
+            ".gitignore",
+          ]);
+          const { post } = yield* closedSnapshot(runId);
+          const snapshots = path.join(
+            (yield* StudioDirectories).scopeDir(scopeA),
+            "snapshots",
+            chatId,
+          );
+          assert.deepStrictEqual(git(snapshots, "ls-tree", "-r", "--name-only", post).split("\n"), [
+            ".gitignore",
+            "README.md",
+          ]);
+          const committed = yield* studio.commitChatChanges({ chatId, message: "Ignore less" });
+          assert.isTrue(committed.ok, committed.ok ? "" : committed.message);
+          assert.sameMembers(committed.ok ? [...committed.data.leftOut] : [], moved);
+          assert.strictEqual(
+            git(worktree, "show", "--name-only", "--format=", "HEAD"),
+            ".gitignore",
+          );
+          // Commit and the status that offers it agree that nothing is left.
+          const status = yield* studio.getChatPrStatus({ chatId });
+          assert.isFalse(status.ok && status.data.hasUncommittedChanges);
+          assert.isFalse((yield* studio.commitChatChanges({ chatId, message: "Again" })).ok);
         }).pipe(Effect.provide(harness.layer));
       }),
     45_000,

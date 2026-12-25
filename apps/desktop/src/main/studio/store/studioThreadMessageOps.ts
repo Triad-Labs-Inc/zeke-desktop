@@ -394,6 +394,14 @@ export const makeThreadMessageOps = (args: {
     `UPDATE thread_messages AS q SET state = 'cancelled'
       WHERE q.from_chat_id = ? AND q.kind = 'question' AND ${isOpenQuestionSql("q")}`,
   );
+  // Closed because the person went on, but open again if that never reached the agent: by then
+  // only the person is left to ask, and a question still naming the thread would go with it.
+  const forgetAskedInPassedStmt = db.prepare(
+    `UPDATE thread_messages
+        SET to_chat_id = NULL, delivered_run_id = NULL, delivered_at = NULL
+      WHERE to_chat_id = ? AND kind = 'question' AND state = 'cancelled'
+        AND passed_by_run_id IS NOT NULL`,
+  );
   const handQuestionsToPersonStmt = db.prepare(
     `UPDATE thread_messages AS q
         SET ${askPersonSql}
@@ -691,6 +699,7 @@ export const makeThreadMessageOps = (args: {
       settleQuestionsOfDeletedInTx: (chatId: string): ReadonlyArray<StudioThreadMessage> => {
         deleteQuestionsToPersonStmt.run(chatId);
         cancelQuestionsFromStmt.run(chatId);
+        forgetAskedInPassedStmt.run(chatId);
         return handQuestionsToPersonInTx(chatId, null);
       },
     },
