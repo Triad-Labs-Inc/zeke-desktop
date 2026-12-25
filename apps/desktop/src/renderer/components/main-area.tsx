@@ -29,7 +29,7 @@ import { ChannelBrowsePage } from "./channel-browse.tsx";
 import { ChannelPage, type ChannelPageView } from "./channel-page.tsx";
 import { OpenDocContext } from "./doc-message-card.tsx";
 import { CreateSpaceDialog } from "./create-space-dialog.tsx";
-import { DocPage, DocsHome } from "./doc-page.tsx";
+import { DocPage } from "./doc-page.tsx";
 import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import { SheetPage } from "./sheet-page.tsx";
 import { DeckPage } from "./deck-page.tsx";
@@ -42,6 +42,7 @@ import { SharedWithMe } from "./shared-with-me.tsx";
 import { SpaceHome } from "./space-home.tsx";
 import { SpaceMembersDialog } from "./space-members-dialog.tsx";
 import { SpacesOverview } from "./spaces-overview.tsx";
+import { SpacesStart } from "./spaces-start.tsx";
 import type { DocsController } from "../lib/useDocs.ts";
 import { InvitePage } from "./invite-hub.tsx";
 import { MembersPage } from "./members.tsx";
@@ -223,7 +224,7 @@ export function MainArea({
           creatingDoc={docs.creating}
           onNewDoc={async () => {
             // The notes' Docs tab says why not: Notes has no Docs sidebar for the notice.
-            const error = await docs.createDoc(null, { showsOwnError: true });
+            const error = await docs.createDoc(null, "doc", { showsOwnError: true });
             if (error === null) {
               pages.go("docs");
             }
@@ -377,7 +378,13 @@ export function MainArea({
               notices={notices}
             />
           ) : (
-            <DocsHome docs={docs} notices={notices} />
+            <SpacesStart
+              key={`${accountId} ${workspaceId}`}
+              entry={selected}
+              docs={docs}
+              onOpenStudio={studioEnabled ? () => pages.go("studio") : null}
+              notices={notices}
+            />
           );
         return (
           <>

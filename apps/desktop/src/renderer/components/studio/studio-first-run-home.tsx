@@ -9,31 +9,16 @@ import { type ReactNode, useState } from "react";
 import { studioPermissionLabel } from "../../lib/studioModels.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { draftKeyOf } from "../../lib/studioStoreTypes.ts";
+import {
+  focusStudioMessageBox,
+  isUntouchedStudioDraft,
+  studioStarterPrompts,
+} from "../../lib/studioThreadStart.ts";
 import { cn } from "../../lib/utils.ts";
 import { studioCardClass, studioCardDetailClass, studioCardTitleClass } from "./studio-card.tsx";
 import { studioColumnClass } from "./studio-chat-layout.ts";
 import { StudioNewProjectDialog } from "./studio-new-project-dialog.tsx";
 import { StudioSplitIcon } from "./studio-split-icon.tsx";
-
-/** Starter prompts the composer is filled with; the person edits before sending. */
-export const studioStarterPrompts = {
-  deck: "Draft a 6-slide deck about ",
-  sheet: "Build a spreadsheet that tracks ",
-  brief: "Write a one-page brief about ",
-} as const;
-
-const focusComposerAtEnd = () => {
-  // The message box is in the page on the next frame.
-  requestAnimationFrame(() => {
-    const box = document.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Message Studio"]',
-    );
-    if (box !== null) {
-      box.focus();
-      box.setSelectionRange(box.value.length, box.value.length);
-    }
-  });
-};
 
 function StarterCard({
   icon,
@@ -80,11 +65,10 @@ export function StudioFirstRunHome({ chatId }: { readonly chatId: string | null 
   const prefill = (text: string) => {
     const { draftsByChat, newChatProjectId } = studioStore.getState();
     const current = draftsByChat[draftKeyOf(chatId, newChatProjectId)] ?? "";
-    const isStarter = Object.values(studioStarterPrompts).some((prompt) => prompt === current);
-    if (current.trim().length === 0 || isStarter) {
+    if (isUntouchedStudioDraft(current)) {
       actions.setDraft(chatId, text);
     }
-    focusComposerAtEnd();
+    focusStudioMessageBox();
   };
 
   return (

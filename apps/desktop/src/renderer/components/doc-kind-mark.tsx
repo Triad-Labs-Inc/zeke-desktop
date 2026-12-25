@@ -90,7 +90,7 @@ export function KindIcon({
   );
 }
 
-type TileSize = "row" | "narrow" | "header" | "card";
+type TileSize = "row" | "narrow" | "header" | "start" | "card";
 
 const tileSizes: Record<
   TileSize,
@@ -99,13 +99,15 @@ const tileSizes: Record<
   row: { tile: "size-6 rounded-sm", icon: "size-3.5", strokeWidth: 2.2 },
   narrow: { tile: "size-7 rounded-sm", icon: "size-[15px]", strokeWidth: 2.2 },
   header: { tile: "size-7 rounded-sm", icon: "size-4", strokeWidth: 2.1 },
+  start: { tile: "size-7.5 rounded-md", icon: "size-[17px]", strokeWidth: 2 },
   card: { tile: "size-8 rounded-md", icon: "size-[18px]", strokeWidth: 2 },
 };
 
 /**
  * A kind's tile: 24 with a 14 icon in a row (`size="row"`), 28 with a 15
  * icon in a narrow window's two-line row (`"narrow"`), 28 with a 16 icon
- * in an editor's header (`"header"`, D23), 32 with an 18 icon
+ * in an editor's header (`"header"`, D23), 30 with a 17 icon on the start
+ * page (`"start"`, board 9), 32 with an 18 icon
  * in the empty Space's choices (`"card"`). It says its kind to a screen
  * reader only when `labelled`, where nothing beside it does.
  */

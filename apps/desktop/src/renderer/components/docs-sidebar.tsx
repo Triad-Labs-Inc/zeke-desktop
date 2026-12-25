@@ -1,5 +1,6 @@
 import { CloudOffIcon, FileTextIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
+import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import {
   type DocsSpaceGroup,
@@ -13,6 +14,7 @@ import {
 } from "../lib/docsSidebar.ts";
 import { useDocsSidebarOpenState } from "../lib/docsSidebarPreferences.ts";
 import { docsListViewOf, spacesListViewOf } from "../lib/spaces.ts";
+import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import type { SpacesPage } from "../lib/useSpaces.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
@@ -32,11 +34,12 @@ import {
 } from "./docs-sidebar-rows.tsx";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocsSidebarTopRows } from "./docs-sidebar-top-rows.tsx";
+import { newMenuClass, PersonalNewItems } from "./documents-home.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { SpaceGroupRow } from "./space-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
-import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
 
 /**
  * The Spaces place's sidebar (board 14): its title, which opens the Spaces
@@ -48,9 +51,10 @@ import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
  *
  * Under the list, only while there are any: docs whose Space the list does
  * not have yet, and docs the list lost that still have unsent edits, so
- * both stay reachable. New (a doc in Personal) is pinned at the foot. Long
- * lists end in a quiet "N more". Whether Personal and its folders are
- * closed is remembered on this computer (`docsSidebarPreferences.ts`).
+ * both stay reachable. New (a document or folder in Personal, or a Space)
+ * is pinned at the foot. Long lists end in a quiet "N more". Whether
+ * Personal and its folders are closed is remembered on this computer
+ * (`docsSidebarPreferences.ts`).
  */
 export function DocsSidebar({
   entry,
@@ -111,10 +115,22 @@ export function DocsSidebar({
     openState.setPersonalOpen(true);
     show({ kind: "personal" });
   };
-  const createDoc = (folderId: string | null) => {
+  const createDoc = (folderId: string | null, kind?: CreatableDocKind) => {
     leaveSearch();
-    void docs.createDoc(folderId);
+    void docs.createDoc(folderId, kind);
   };
+  const createSpace = () => {
+    leaveSearch();
+    docs.setCreateSpaceOpen(true);
+  };
+  const newItems = (then: (run: () => void) => void) => (
+    <PersonalNewItems
+      // After the menu gave the focus back, which the new document's title then takes.
+      onNew={(kind) => then(() => createDoc(null, kind))}
+      onNewFolder={() => then(() => setDialog({ kind: "new-folder" }))}
+      onNewSpace={() => then(createSpace)}
+    />
+  );
 
   const docRow = (doc: DocEncoded, indent: RowIndent) => (
     <DocRow
@@ -190,15 +206,9 @@ export function DocsSidebar({
           icon={<PlusIcon aria-hidden="true" strokeWidth={2.2} />}
           align="end"
           className={cn(rowMenuButtonClass, "[&_svg]:size-3.5")}
+          contentClassName={newMenuClass}
         >
-          {(then) => (
-            <>
-              <DropdownMenuItem onSelect={() => createDoc(null)}>New doc</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => then(() => setDialog({ kind: "new-folder" }))}>
-                New folder
-              </DropdownMenuItem>
-            </>
-          )}
+          {newItems}
         </RowMenu>
       }
     >
@@ -279,10 +289,7 @@ export function DocsSidebar({
           size="icon-xs"
           aria-label="New Space"
           className="shrink-0 text-muted-foreground [&_svg]:size-4"
-          onClick={() => {
-            leaveSearch();
-            docs.setCreateSpaceOpen(true);
-          }}
+          onClick={createSpace}
         >
           <PlusIcon aria-hidden="true" strokeWidth={2.2} />
         </Button>
@@ -355,7 +362,7 @@ export function DocsSidebar({
           </section>
         )}
       </nav>
-      <NewDocButton pending={docs.creating} onCreate={() => createDoc(null)} />
+      <NewButton pending={docs.creating}>{newItems}</NewButton>
       <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
     </>
   );
@@ -412,29 +419,44 @@ function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }
   );
 }
 
-/**
- * New, pinned under the list (A1): a doc in Personal, opened with its title
- * focused. Its name says what it makes until it offers other kinds.
- */
-function NewDocButton({ pending, onCreate }: { pending: boolean; onCreate: () => void }) {
+/** New, pinned under the list (boards A1 and 9), and its menu; `children` as {@link RowMenu}'s. */
+function NewButton({
+  pending,
+  children,
+}: {
+  pending: boolean;
+  children: (then: (run: () => void) => void) => ReactNode;
+}) {
+  const afterMenu = useAfterMenuClose();
   return (
-    <button
-      type="button"
-      aria-label="New doc"
-      disabled={pending}
-      onClick={onCreate}
-      className={cn(
-        "flex h-8 w-full shrink-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-normal text-sidebar-foreground",
-        "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
-      )}
+    <DropdownMenu
+      onOpenChange={afterMenu.onOpenChange}
+      onOpenChangeComplete={afterMenu.onOpenChangeComplete}
     >
-      <PlusIcon
-        aria-hidden="true"
-        strokeWidth={2.2}
-        className="size-[15px] text-muted-foreground"
-      />
-      New
-    </button>
+      <DropdownMenuTrigger
+        render={
+          <button
+            ref={afterMenu.trigger}
+            type="button"
+            disabled={pending}
+            className={cn(
+              "flex h-8 w-full shrink-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-normal text-sidebar-foreground",
+              "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60 aria-expanded:bg-accent",
+            )}
+          />
+        }
+      >
+        <PlusIcon
+          aria-hidden="true"
+          strokeWidth={2.2}
+          className="size-[15px] text-muted-foreground"
+        />
+        New
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className={newMenuClass}>
+        {children(afterMenu.afterClose)}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

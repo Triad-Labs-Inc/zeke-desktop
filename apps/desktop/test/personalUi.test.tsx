@@ -192,10 +192,19 @@ describe("Personal's home (boards 14 and 18)", () => {
     expect(await within(menu).findByRole("button", { name: "Stop sharing" })).toBeTruthy();
   });
 
-  it("makes a doc or a folder from New, and starts an empty Personal", async () => {
+  it("makes a document, a folder or a Space from New, and starts an empty Personal", async () => {
     const { zeke, user, main } = await openPersonal({ docs: engineDocs([]) });
     expect(within(main).getByText("Only you")).toBeTruthy();
-    await user.click(within(main).getByRole("button", { name: "New doc" }));
+    await user.click(within(main).getByRole("button", { name: "New" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+      "DocWriting, notes, plans",
+      "SlidesA deck to present",
+      "SheetNumbers, tables, charts",
+      "WhiteboardLoose ideas, sketches",
+      "New folder",
+      "New Space",
+    ]);
+    await user.click(screen.getByRole("menuitem", { name: /^Doc/ }));
     await waitFor(() =>
       expect(zeke.docCalls.find((call) => call.name === "createDoc")?.args).toEqual([
         adaAccount.id,
@@ -210,6 +219,9 @@ describe("Personal's home (boards 14 and 18)", () => {
     const dialog = await screen.findByRole("dialog", { name: "New folder" });
     await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Hiring{Enter}");
     expect(await within(docsNav()).findByRole("button", { name: "Hiring" })).toBeTruthy();
+    await user.click(within(again).getByRole("button", { name: "New" }));
+    await user.click(await screen.findByRole("menuitem", { name: "New Space" }));
+    expect(await screen.findByRole("dialog", { name: "New Space" })).toBeTruthy();
   });
 
   it("says the docs could not load, never that Personal is empty", async () => {

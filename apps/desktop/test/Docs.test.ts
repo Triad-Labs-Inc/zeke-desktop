@@ -635,6 +635,63 @@ describe("Docs", () => {
     }),
   );
 
+  it.effect("makes every kind in Personal, each ready to open, and says so when offline", () =>
+    Effect.gen(function* () {
+      const setup = adaWorld();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const handlers = yield* makeDocsIpcHandlers;
+          const create = (request: { readonly kind?: string; readonly folderId?: string }) =>
+            handlers[IpcChannel.createDoc]({
+              accountId: ada.id,
+              workspaceId: setup.engine,
+              request,
+            });
+          const docs = yield* Docs;
+          const folder = yield* docs.createFolder(ada.id, setup.engine, "Drafts");
+          if (folder.status !== "done") throw new Error(folder.message);
+          const asked = setup.world.server.requests.length;
+          const made = [
+            yield* create({}),
+            yield* create({ kind: "slides", folderId: folder.value.id }),
+            yield* create({ kind: "sheets" }),
+            yield* create({ kind: "whiteboard" }),
+          ].map((answer) => {
+            if (answer.status !== "done") throw new Error(answer.message);
+            const { title, kind, spaceId, folderId } = answer.value;
+            return { title, kind, spaceId: spaceId ?? null, folderId };
+          });
+          assert.deepStrictEqual(made, [
+            { title: "", kind: "doc", spaceId: null, folderId: null },
+            { title: "Untitled deck", kind: "slides", spaceId: null, folderId: folder.value.id },
+            { title: "Untitled sheet", kind: "sheets", spaceId: null, folderId: null },
+            { title: "Untitled whiteboard", kind: "whiteboard", spaceId: null, folderId: null },
+          ]);
+          // Only a prose doc can start from nothing: the others' editors need their seed.
+          const seeded = setup.world.server.requests
+            .slice(asked)
+            .filter((request) => request.method === "POST")
+            .map((request) => (request.body ?? "").includes('"seed":{"snapshot":"'));
+          assert.deepStrictEqual(seeded, [false, true, true, true]);
+
+          const before = setup.world.server.requests.length;
+          assert.deepStrictEqual(yield* create({ kind: "video" }), {
+            status: "error",
+            message: notValidSentence,
+          });
+          assert.strictEqual(setup.world.server.requests.length, before);
+          setup.world.server.mode = "down";
+          for (const kind of ["doc", "slides", "sheets", "whiteboard"]) {
+            assert.deepStrictEqual(yield* create({ kind }), {
+              status: "error",
+              message: docNotices.unreachable,
+            });
+          }
+        }),
+      );
+    }),
+  );
+
   it.effect("creates, renames, moves, shares and deletes, keeping the list and the cache", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

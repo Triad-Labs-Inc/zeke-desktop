@@ -75,10 +75,20 @@ export interface DocsCallRecord {
   readonly args: ReadonlyArray<unknown>;
 }
 
+/** What main calls a new document until someone renames it (`newSpaceDocs.ts`). */
+const untitled = {
+  doc: "Untitled doc",
+  sheets: "Untitled sheet",
+  slides: "Untitled deck",
+  whiteboard: "Untitled whiteboard",
+} as const;
+
 export interface FakeDocsOptions {
   readonly docs?: DocsViewEncoded;
   /** What `moveDocToSpace` and `makeDocPrivate` answer instead of moving the doc. */
   readonly placeAnswer?: DocsAnswer<DocDetailsEncoded>;
+  /** What `createDoc` answers instead of making a document in Personal. */
+  readonly createDocAnswer?: Awaited<ReturnType<DocsZekeApi["createDoc"]>>;
   /** What `createSpaceDoc` answers instead of making a doc in the Space. */
   readonly createSpaceDocAnswer?: Awaited<ReturnType<DocsZekeApi["createSpaceDoc"]>>;
   /** The state a doc opens with; by default its listed role, live and synced. */
@@ -411,9 +421,14 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
     },
     createDoc: (...args) => {
       record("createDoc", args);
+      if (options.createDocAnswer !== undefined) {
+        return Promise.resolve(options.createDocAnswer);
+      }
       created += 1;
-      const doc = fakeDoc(`d-new-${created}`, args[2].title ?? "", {
-        folderId: args[2].folderId ?? null,
+      const { title, folderId = null, kind = "doc" } = args[2];
+      const doc = fakeDoc(`d-new-${created}`, title ?? (kind === "doc" ? "" : untitled[kind]), {
+        folderId,
+        ...(kind === "doc" ? {} : { kind }),
       });
       change((docs) => ({ docs: [doc, ...docs] }));
       return Promise.resolve({ status: "done", value: doc });
@@ -425,13 +440,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
       }
       created += 1;
       const kind = args[3] ?? "doc";
-      const titles = {
-        doc: "Untitled doc",
-        sheets: "Untitled sheet",
-        slides: "Untitled deck",
-        whiteboard: "Untitled whiteboard",
-      };
-      const doc = fakeDoc(`d-new-${created}`, titles[kind], {
+      const doc = fakeDoc(`d-new-${created}`, untitled[kind], {
         spaceId: args[2],
         isShared: true,
         ...(kind === "doc" ? {} : { kind }),

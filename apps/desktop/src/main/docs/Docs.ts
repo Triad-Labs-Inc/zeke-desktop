@@ -415,16 +415,18 @@ const makeDocs = Effect.gen(function* () {
         return Effect.flatMap(current, tellFollowers);
       }),
     refresh: list.refresh,
-    createDoc: (accountId, workspaceId, request) =>
-      withTitle(request.title ?? "", (title) =>
+    createDoc: (accountId, workspaceId, { title: asked = "", folderId, kind = "doc" }) =>
+      withTitle(asked, (title) =>
         act(
           accountId,
           workspaceId,
           "Creating a doc",
           (token) =>
             server.createDoc(token, workspaceId, {
-              title,
-              ...(request.folderId === undefined ? {} : { folderId: request.folderId }),
+              // A prose doc of the person's own starts untitled; the other kinds as in a Space.
+              ...(kind === "doc" ? { title } : newSpaceDocRequest(kind)),
+              ...(title === "" ? {} : { title }),
+              ...(folderId === undefined ? {} : { folderId }),
             }),
           withDoc,
         ),
@@ -700,6 +702,7 @@ export class Docs extends Context.Service<
       request: {
         readonly title?: string | undefined;
         readonly folderId?: string | null | undefined;
+        readonly kind?: CreatableDocKind | undefined;
       },
     ): Effect.Effect<DocsAnswer<Doc>>;
     /**

@@ -97,6 +97,7 @@ const decodeCreate = Schema.decodeUnknownOption(
     request: Schema.Struct({
       title: Schema.optionalKey(Schema.String),
       folderId: Schema.optionalKey(Schema.NullOr(Uuid)),
+      kind: Schema.optionalKey(Schema.Literals(creatableDocKinds)),
     }),
   }),
 );

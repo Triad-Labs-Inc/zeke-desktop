@@ -29,6 +29,7 @@ import {
   HomeToolbar,
   NewMenu,
   NewMenuAction,
+  NewMenuItems,
   PersonCell,
   useHomeFilters,
 } from "./documents-home.tsx";
@@ -209,16 +210,14 @@ export function SpaceHome({
             searchLabel="Search this Space"
             action={
               canCreate ? (
-                <NewMenu
-                  kinds={creatableDocKinds}
-                  creating={docs.creating}
-                  onNew={(kind) => void create(kind)}
-                >
-                  <NewMenuAction
-                    icon={ArrowRightIcon}
-                    label="Move a document here…"
-                    onSelect={() => setMovingHere(true)}
-                  />
+                <NewMenu creating={docs.creating}>
+                  <NewMenuItems onNew={(kind) => void create(kind)}>
+                    <NewMenuAction
+                      icon={ArrowRightIcon}
+                      label="Move a document here…"
+                      onSelect={() => setMovingHere(true)}
+                    />
+                  </NewMenuItems>
                 </NewMenu>
               ) : null
             }

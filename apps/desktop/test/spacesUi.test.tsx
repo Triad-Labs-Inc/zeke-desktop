@@ -592,7 +592,7 @@ describe("New Space (board 15)", () => {
 });
 
 describe("Leaving the Spaces", () => {
-  it("returns to the plain Docs page when Docs is chosen again", async () => {
+  it("returns to the start page when Spaces is chosen again", async () => {
     launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
@@ -600,7 +600,7 @@ describe("Leaving the Spaces", () => {
     expect(await homeOf("Q1 planning")).toBeTruthy();
     const places = screen.getByRole("navigation", { name: "Places" });
     await user.click(within(places).getByRole("button", { name: "Spaces" }));
-    expect(await homeOf("Docs")).toBeTruthy();
+    expect(await homeOf("Start in Spaces")).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Q1 planning" })).toBeNull();
   });
 });

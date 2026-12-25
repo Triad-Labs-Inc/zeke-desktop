@@ -58,11 +58,11 @@ export interface DocsController {
   readonly spaces: SpacesController;
   /**
    * What the main column shows with no doc open: the Spaces overview, a
-   * home, Shared with me, or `null` for the plain Docs page.
+   * home, Shared with me, or `null` for the start page.
    */
   readonly spacesPage: SpacesPage | null;
   /**
-   * Shows one of the Spaces pages, or with `null` the plain Docs page,
+   * Shows one of the Spaces pages, or with `null` the start page,
    * closing the doc open.
    */
   readonly showSpaces: (page: SpacesPage | null) => void;
@@ -80,9 +80,10 @@ export interface DocsController {
    * opening the doc again later never shows that comment again.
    */
   readonly clearCommentFocus: (request: number) => void;
-  /** A new doc in Personal, optionally in a folder, opened with its title focused. */
+  /** A new document of `kind` in Personal, optionally in a folder, opened with its title focused. */
   readonly createDoc: (
     folderId?: string | null,
+    kind?: CreatableDocKind,
     options?: DocsActionOptions,
   ) => Promise<ActionError>;
   /**
@@ -96,7 +97,7 @@ export interface DocsController {
    * the list does not hold it yet; `undefined` when neither knows it.
    */
   readonly kindOf: (docId: string) => DocKind | undefined;
-  /** Whether a `createDoc` or `createSpaceDoc` is on its way: New doc waits for it. */
+  /** Whether a `createDoc` or `createSpaceDoc` is on its way: New waits for it. */
   readonly creating: boolean;
   readonly renameDoc: (
     docId: string,
@@ -385,10 +386,13 @@ export function useDocs(entry: AccountWorkspace | undefined): DocsController {
       setState((previous) =>
         previous.commentFocus?.request === request ? { ...previous, commentFocus: null } : previous,
       ),
-    createDoc: (folderId = null, options) =>
+    createDoc: (folderId = null, kind = "doc", options) =>
       createAndOpen(
         (accountId, workspaceId) =>
-          window.zeke.createDoc(accountId, workspaceId, folderId === null ? {} : { folderId }),
+          window.zeke.createDoc(accountId, workspaceId, {
+            ...(folderId === null ? {} : { folderId }),
+            ...(kind === "doc" ? {} : { kind }),
+          }),
         options,
       ),
     createSpaceDoc: (spaceId, kind) =>
