@@ -632,6 +632,8 @@ const threadWith = (edit: (workDir: string, turn: number) => void) =>
     git(repo, "config", "user.name", "Zeke Test");
     git(repo, "config", "user.email", "test@example.invalid");
     git(repo, "config", "commit.gpgsign", "false");
+    // Files are stored byte for byte, whatever this machine's own Git does to line endings.
+    git(repo, "config", "core.autocrlf", "false");
     const bare = path.join(path.dirname(repo), "origin.git");
     git(path.dirname(repo), "init", "--quiet", "--bare", "--initial-branch=main", bare);
     git(repo, "remote", "add", "origin", bare);
