@@ -185,12 +185,13 @@ export const click = (
 /** Stickies that take `bytes`, or hardly less, in the document the server keeps, with `items` among them. */
 export const filledBoard = (bytes: number, items: ReadonlyArray<NewWhiteboardItem> = []): Y.Doc => {
   const long = whiteboardMaxTextLength;
+  const fill = (i: number) => sticky(`fill${i}`, 0, 2_000, { text: "x".repeat(long) });
+  const fillBytes =
+    storedBytesOf(boardWith([fill(100), fill(101)])) - storedBytesOf(boardWith([fill(100)]));
   const withLast = (count: number, last: number) =>
     boardWith([
       ...items,
-      ...Array.from({ length: count }, (_, i) =>
-        sticky(`fill${i}`, 0, 2_000, { text: "x".repeat(long) }),
-      ),
+      ...Array.from({ length: count }, (_, i) => fill(i)),
       sticky("last", 0, 2_000, { text: "x".repeat(last) }),
     ]);
   let count = 0;
@@ -199,12 +200,12 @@ export const filledBoard = (bytes: number, items: ReadonlyArray<NewWhiteboardIte
     const ydoc = withLast(count, last);
     const missing = bytes - storedBytesOf(ydoc);
     if (missing >= 0 && missing < 50) return ydoc;
-    last += missing;
-    // What the last cannot hold goes into others, each a little larger than its text.
-    const more = Math.floor(last / (long + 100));
+    // A little below what is missing: more items make the others' order keys a little longer.
+    last += missing - 25;
+    // What the last cannot hold goes into others.
+    const more = Math.floor(last / fillBytes);
     count += more;
-    last -= more * (long + 100);
-    last = Math.min(last, long);
+    last = Math.min(last - more * fillBytes, long);
   }
   throw new Error("The board could not be filled so far.");
 };

@@ -632,7 +632,16 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     const { getWorkbook } = await setupRealSheetsPreview();
     render(<StudioPreviewPane />);
     const grid = screen.getByRole("grid", { name: "Spreadsheet Budget" });
-    const cellOf = (ref: string) => getWorkbook().sheets[0]?.cells[ref];
+    // The file has a change before the window does, and the next click starts from what the window shows.
+    const cellOf = (ref: string) => {
+      const { previewState } = studioStore.getState();
+      const shown =
+        previewState.status === "ready" && previewState.payload.kind === "sheets"
+          ? previewState.payload.workbook.sheets[0]?.cells[ref]
+          : undefined;
+      expect(shown).toEqual(getWorkbook().sheets[0]?.cells[ref]);
+      return shown;
+    };
     const formats = () => [cellOf("B2")?.numberFormat, cellOf("B3")?.numberFormat];
 
     fireEvent.pointerDown(getCell("B2"), { button: 0 });
@@ -644,9 +653,7 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Format as currency" }));
     await waitFor(() => expect(formats()).toEqual(["$#,##0.00", "$#,##0.00"]));
-    expect(
-      screen.getByRole("button", { name: "Format as currency" }).getAttribute("aria-pressed"),
-    ).toBe("true");
+    await screen.findByRole("button", { name: "Format as currency", pressed: true });
     fireEvent.click(screen.getByRole("button", { name: "More decimal places" }));
     await waitFor(() => expect(formats()).toEqual(["$#,##0.000", "$#,##0.000"]));
     fireEvent.click(screen.getByRole("button", { name: "Fewer decimal places" }));
@@ -659,7 +666,7 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Text colour" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Red" }));
     await waitFor(() => expect(cellOf("B3")?.style?.textColor).toBe("#B4412F"));
-    expect(getCell("B3").style.color).not.toBe("");
+    await waitFor(() => expect(getCell("B3").style.color).not.toBe(""));
     fireEvent.click(screen.getByRole("button", { name: "Fill colour" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Yellow" }));
     await waitFor(() => expect(cellOf("B2")?.style?.bgColor).toBe("#FDECC8"));
@@ -853,16 +860,15 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
 
     // Add a second sheet -> becomes active tab "Sheet2".
     fireEvent.click(screen.getByRole("button", { name: "Add sheet" }));
-    const sheet2Tab = await screen.findByRole("tab", { name: "Sheet2" });
-    expect(sheet2Tab.getAttribute("aria-selected")).toBe("true");
+    // The tab shows with the saved file, and is chosen once the save has answered.
+    await screen.findByRole("tab", { name: "Sheet2", selected: true });
 
     // Rename "Sheet2" -> "Forecast".
     fireEvent.click(screen.getByRole("button", { name: "Rename sheet Sheet2" }));
     const renameInput = screen.getByRole("textbox", { name: "Rename sheet" });
     fireEvent.change(renameInput, { target: { value: "Forecast" } });
     fireEvent.keyDown(renameInput, { key: "Enter" });
-    const forecastTab = await screen.findByRole("tab", { name: "Forecast" });
-    expect(forecastTab.getAttribute("aria-selected")).toBe("true");
+    await screen.findByRole("tab", { name: "Forecast", selected: true });
 
     // Delete "Forecast" -> falls back to "Budget".
     fireEvent.click(screen.getByRole("button", { name: "Delete sheet Forecast" }));
@@ -1013,7 +1019,7 @@ describe("<StudioSheetsViewer> and <StudioPreviewPane> (#389)", () => {
     // 4. Deleting a sheet prunes its undo entries so Cmd+Z can still undo earlier Budget edits.
     fireEvent.click(screen.getByRole("button", { name: "Clear filter" }));
     fireEvent.click(screen.getByRole("button", { name: "Add sheet" }));
-    await screen.findByRole("tab", { name: "Sheet2" });
+    await screen.findByRole("tab", { name: "Sheet2", selected: true });
     const grid2 = screen.getByRole("grid", { name: "Spreadsheet Sheet2" });
     fireEvent.pointerDown(getCell("A1"), { button: 0 });
     fireEvent.keyDown(grid2, { key: "9" });

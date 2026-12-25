@@ -686,11 +686,21 @@ describe("a reaction racing", () => {
           const team = yield* makeTeam;
           const emoji = Array.from("😀😃😄😁😆😅🤣😂🙂🙃😉😊😇🥰😍🤩😘😗😚");
           assert.lengthOf(emoji, maxReactionsPerMessage - 1);
+          const sent = yield* team.send(team.ada, team.generalId, "race");
+          // At once, as only the race matters here: nineteen reactions, each a
+          // transaction of its own, were most of this test's time.
+          yield* drizzleOf(yield* Database)
+            .insert(messageReactions)
+            .values(
+              emoji.map((each) => ({
+                workspaceId: team.workspaceId,
+                channelId: team.generalId,
+                messageId: sent.message.id,
+                emoji: each,
+                userId: team.ada,
+              })),
+            );
           for (let round = 0; round < 4; round += 1) {
-            const sent = yield* team.send(team.ada, team.generalId, `race ${round}`);
-            for (const each of emoji) {
-              yield* team.react(team.ada, team.generalId, sent.message.id, each);
-            }
             const [first, second] = yield* Effect.all(
               [
                 Effect.result(team.react(team.linus, team.generalId, sent.message.id, "🤔")),
@@ -707,6 +717,10 @@ describe("a reaction racing", () => {
               (yield* storedReactions(sent.message.id)).map((row) => row.emoji),
             );
             assert.strictEqual(stored.size, maxReactionsPerMessage);
+            // Taken back, the message has nineteen again for the next round.
+            yield* Result.isSuccess(first)
+              ? team.react(team.linus, team.generalId, sent.message.id, "🤔", false)
+              : team.react(team.owner, team.generalId, sent.message.id, "🙏", false);
           }
         }),
       ),
