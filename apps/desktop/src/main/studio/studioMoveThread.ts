@@ -1,4 +1,9 @@
-import type { StudioChat, StudioScope } from "@zeke/shared";
+import {
+  isTerminalRunStatus,
+  type StudioChat,
+  type StudioRun,
+  type StudioScope,
+} from "@zeke/shared";
 import { mayStudioThreadReach, studioThreadReach } from "@zeke/shared/studioThreadTalks";
 import { Effect } from "effect";
 import type { StudioAnswer } from "../../studioIpc.ts";
@@ -39,18 +44,30 @@ const refuse = (message: string): StudioAnswer<never> => ({
 });
 
 /** Why a thread can't go under another, or `null`. */
-const whyNot = (chat: StudioChat, parent: StudioChat): string | null => {
+const whyNot = (
+  chat: StudioChat,
+  runs: ReadonlyArray<StudioRun>,
+  parent: StudioChat,
+): string | null => {
   const settled = [chat, parent].find(({ status }) => status !== "active");
   if (settled !== undefined) return `“${titleOf(settled)}” is settled. Reopen it first.`;
-  const mode = chat.lastTarget?.options.permissionMode;
+  // A run at work or in the queue keeps its own access, whatever was chosen since.
+  const targets = [
+    chat.lastTarget,
+    ...runs.filter(({ status }) => !isTerminalRunStatus(status)).map(({ target }) => target),
+  ];
   const reach = studioThreadReach(
     parent.access,
     parent.lastTarget?.options.permissionMode ?? "supervised",
   );
-  // One that never ran does what the person picks for it.
-  return mode === undefined || mayStudioThreadReach(reach, studioThreadReach(chat.access, mode))
+  // One that never ran has no target, and does what the person picks for it.
+  return targets.every(
+    (target) =>
+      target === null ||
+      mayStudioThreadReach(reach, studioThreadReach(chat.access, target.options.permissionMode)),
+  )
     ? null
-    : `“${titleOf(chat)}” has more access than “${titleOf(parent)}”, so it can’t go under it.`;
+    : `“${titleOf(chat)}” has more access than “${titleOf(parent)}”, so it can’t go under it. Give it less access first.`;
 };
 
 export const makeMoveThread = ({ store, mailbox, isChatDeleting, showMoved }: MoveThreadDeps) => {
@@ -71,7 +88,7 @@ export const makeMoveThread = ({ store, mailbox, isChatDeleting, showMoved }: Mo
       const chat = yield* findThread(scope, chatId);
       if (parentChatId !== null) {
         const parent = yield* findThread(scope, parentChatId);
-        const reason = whyNot(chat, parent);
+        const reason = whyNot(chat, yield* store.listRuns(scope, chatId), parent);
         if (reason !== null) return refuse(reason);
       }
       if (chat.parentChatId === parentChatId) return { ok: true, data: { moved: false } } as const;

@@ -33,7 +33,7 @@ import {
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
 import { parsePorcelainStatusZ, withoutPrivateCopies } from "./studioGitDiff.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
-import { findPersonsWords } from "./studioPersonsWords.ts";
+import { findPersonsWords, standsAlone } from "./studioPersonsWords.ts";
 import {
   type ChatRepositories,
   chooseRepository,
@@ -211,13 +211,17 @@ const pickRepository = (
 };
 
 /** Why the person's words for a thread on its own are missing. */
-const refuseUnasked = (askedFor: string): Refusal =>
+const refuseUnasked = (askedFor: string, questionId: string | undefined): Refusal =>
   refuse(
     "not_allowed",
     `Nothing was started: ${
       askedFor === ""
         ? "a thread on its own needs the person's own words for it in `askedFor`."
-        : `\`askedFor\` does not match anything the person wrote or answered in this thread or one above it. Quote at least ${studioTalkLimits.quotedWords} of their own words exactly.`
+        : questionId !== undefined
+          ? "`askedFor` does not match what the person answered to the question in `questionId`."
+          : !standsAlone(askedFor)
+            ? `\`askedFor\` is too short to stand alone. If it answered a question, give its \`questionId\`; else quote at least ${studioTalkLimits.quotedWords} of the person's own words.`
+            : `\`askedFor\` does not match anything the person wrote or answered in this thread or one above it. Quote at least ${studioTalkLimits.quotedWords} of their own words exactly.`
     } If they did not ask for a separate thread, leave \`where\` out to start it under this one, or ask them "Where should this thread go?" with \`zeke_ask_user\`.`,
   );
 
@@ -543,9 +547,13 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       const isSeparate = args.where === "on_its_own";
       const askedFor = args.askedFor?.trim() ?? "";
       const words = isSeparate
-        ? yield* findPersonsWords(store, scope, parent.chatId, { quote: askedFor })
+        ? yield* findPersonsWords(store, scope, parent.chatId, {
+            quote: askedFor,
+            questionId: args.questionId,
+          })
         : undefined;
-      if (isSeparate && words === undefined) return refuseUnasked(askedFor).refused;
+      if (isSeparate && words === undefined)
+        return refuseUnasked(askedFor, args.questionId).refused;
 
       const workplace = yield* findWorkplace(scope, parent, args);
       if (isRefusal(workplace)) return workplace.refused;

@@ -407,7 +407,7 @@ describe("a thread's actions", () => {
       "Copy ID",
       "Settle",
       `Move to project${studioThreadInsideStaysMessage}`,
-      "Make it a separate threadIt keeps working, but no longer reports back.",
+      "Make it a separate threadIt no longer reports back.",
       "Delete",
     ]);
     await user.click(screen.getByRole("menuitem", { name: "Rename" }));

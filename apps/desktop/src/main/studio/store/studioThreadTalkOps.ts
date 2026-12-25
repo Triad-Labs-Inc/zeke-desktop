@@ -231,6 +231,13 @@ export const makeThreadTalkRules = (args: {
   const sumGroupStmt = db.prepare(
     `SELECT COALESCE(SUM(outside_runs), 0) AS runs FROM thread_wakes WHERE chat_id IN ${idsSql}`,
   );
+  const sumRunsStmt = db.prepare(
+    `SELECT COALESCE(SUM(runs), 0) AS runs FROM thread_wakes WHERE chat_id IN ${idsSql}`,
+  );
+  const forgetRunsStmt = db.prepare(
+    `UPDATE thread_wakes SET runs = 0 WHERE chat_id IN ${idsSql} AND runs > 0`,
+  );
+  const listChildrenStmt = db.prepare("SELECT chat_id FROM chats WHERE parent_chat_id = ?");
   const addWakesStmt = db.prepare(
     `INSERT INTO thread_wakes AS w (chat_id, runs, outside_runs) VALUES (?, ?, ?)
      ON CONFLICT (chat_id) DO UPDATE SET
@@ -529,25 +536,49 @@ export const makeThreadTalkRules = (args: {
 
     /**
      * Call before threads change place, and what it answers right after: every
-     * tree they are in then has at least what theirs had counted. A Stop goes along
-     * with each thread. Deleting or moving a thread is not the person taking part.
+     * tree they are in then has what theirs had counted, or what it had itself
+     * when that is more. Not the sum: moving out and back would count the same
+     * runs twice, and only the person can move a thread. The main thread over a
+     * moved one goes on in the group of the one it had before. A Stop on a tree
+     * goes along with each thread. Deleting or moving a thread is not the person
+     * taking part.
      */
     keepTreeCountInTx: (chatId: string): (() => void) => {
       const root = rootOf(chatId);
       const runs = Number(sumTreeStmt.get(root)?.runs);
-      if (runs === 0) return () => {};
-      const members = new Set(treeOf(root));
+      const wasGroupStopped = isStopped(root, "group");
+      const members = treeOf(root);
       return () => {
-        const roots = new Set([...members].flatMap((member) => findRoot(member) ?? []));
-        for (const next of roots) {
-          const missing = runs - Number(sumTreeStmt.get(next)?.runs);
-          if (missing > 0) addWakesStmt.run(next, missing, 0);
+        const membersIn = Map.groupBy(
+          members.filter((member) => findRoot(member) !== undefined),
+          rootOf,
+        );
+        for (const [next, came] of membersIn) {
+          const theirs = JSON.stringify(came);
+          const others =
+            Number(sumTreeStmt.get(next)?.runs) - Number(sumRunsStmt.get(theirs)?.runs);
+          forgetRunsStmt.run(theirs);
+          if (runs > others) addWakesStmt.run(next, runs - others, 0);
         }
+        const now = findRoot(chatId);
+        if (now === undefined || now === root) return;
+        linkStmt.run(...sorted(root, now));
+        if (wasGroupStopped) stopStmt.run(now, 0, 1);
       };
     },
 
-    /** Hands what a thread about to be deleted counts in its group to those it is linked with. */
+    /**
+     * Hands what a thread about to be deleted counts in its group to those it is linked with, and
+     * its Stop there; for a main thread, that includes the ones that take its place.
+     */
     keepGroupCountInTx: (chatId: string): void => {
+      const wasStopped = isStopped(chatId, "group");
+      if (rootOf(chatId) === chatId && (wasStopped || listLinkedStmt.get(chatId) !== undefined)) {
+        for (const row of listChildrenStmt.all(chatId)) {
+          linkStmt.run(...sorted(chatId, idIn(row)));
+          if (wasStopped) stopStmt.run(idIn(row), 0, 1);
+        }
+      }
       const [heir, ...others] = listLinkedStmt.all(chatId).map((row) => idIn(row));
       if (heir === undefined) return;
       addWakesStmt.run(heir, 0, Number(selectWakesStmt.get(chatId)?.outside_runs ?? 0));

@@ -281,6 +281,23 @@ describe("two threads that are paused, or stopped", () => {
 
 const pairOf = (...pair: ReadonlyArray<string>) => pair.toSorted().join(" ");
 const isFull = (store: StudioStoreService, chatId: string) => store.isTreeAtLimit(scopeA, chatId);
+/** What comes of an agent starting a thread on its own. */
+const startsSeparate = (store: StudioStoreService, talk: ReturnType<typeof talkers>) => {
+  let made = 0;
+  return (from: string) =>
+    talk.inRun(from, (runId) =>
+      store
+        .createSeparateChat(scopeA, {
+          chatId: `separate-${(made += 1)}`,
+          spawnedByRunId: runId,
+          brief: { body: "Do it" },
+        })
+        .pipe(
+          Effect.as("started"),
+          Effect.catch((error) => Effect.succeed("reason" in error ? error.reason : error["_tag"])),
+        ),
+    );
+};
 const runs = (talk: ReturnType<typeof talkers>, chatId: string, count: number) =>
   Effect.forEach(Array.from({ length: count }), () => talk.inRun(chatId, () => Effect.void), {
     discard: true,
@@ -340,26 +357,79 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
     ),
   );
 
+  it.effect("count once what two trees share, however often a thread goes out and back", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        for (const chatId of ["root", "small", "large"]) yield* talk.chat(chatId);
+        yield* talk.chat("child", "root");
+        yield* talk.chat("deep", "child");
+        const shared = Math.ceil(runsInTree / 2) + 5;
+        yield* runs(talk, "deep", shared - 10);
+        yield* runs(talk, "root", 10);
+        for (let trip = 0; trip < 8; trip += 1) {
+          yield* store.reparentChat(scopeA, "child", null);
+          yield* store.reparentChat(scopeA, "child", "root");
+        }
+        yield* runs(talk, "root", runsInTree - shared - 1);
+        assert.isFalse(yield* isFull(store, "deep"));
+        yield* runs(talk, "deep", 1);
+        assert.isTrue(yield* isFull(store, "root"));
+
+        // Into another tree it brings its own along, and the larger of the two counts.
+        yield* runs(talk, "large", runsInTree - 1);
+        yield* runs(talk, "small", 20);
+        yield* store.reparentChat(scopeA, "small", "large");
+        assert.isFalse(yield* isFull(store, "small"));
+        yield* runs(talk, "small", 1);
+        assert.isTrue(yield* isFull(store, "large"));
+      }),
+    ),
+  );
+
+  it.effect("stay in the group, and stopped in it, when a thread leaves its main one", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        const start = startsSeparate(store, talk);
+        for (const chatId of ["root", "other", "gone"]) yield* talk.chat(chatId);
+        for (const chatId of ["one", "two", "three"]) yield* talk.chat(chatId, "root");
+        yield* Effect.forEach(Array.from({ length: runsInGroup }), () => start("one"));
+        // The one that started them, one that did not, and one that goes under another thread.
+        for (const [chatId, to] of [
+          ["one", null],
+          ["two", null],
+          ["three", "other"],
+        ] as const) {
+          yield* store.reparentChat(scopeA, chatId, to);
+          assert.strictEqual(yield* start(chatId), "group_full", chatId);
+        }
+        assert.strictEqual(yield* start("other"), "group_full");
+        yield* talk.personIn("two");
+        assert.strictEqual(yield* start("two"), "started");
+
+        yield* talk.chat("four", "gone");
+        yield* talk.chat("five", "gone");
+        yield* Effect.forEach(Array.from({ length: runsInGroup }), () => start("gone"));
+        yield* talk.send("gone", "other");
+        const asked = (yield* store.listPausedTalks(scopeA)).flatMap(({ kind, threads }) =>
+          kind === "group" ? [threads.map(({ chatId }) => chatId)] : [],
+        );
+        assert.lengthOf(asked, 1);
+        assert.lengthOf((yield* deciding(store)("stop", "group", ...asked[0]!)) ?? [], 1);
+        yield* store.reparentChat(scopeA, "four", null);
+        assert.strictEqual(yield* start("four"), "talk_stopped");
+        // Nor does a thread get away from it by losing the one above.
+        yield* store.deleteChat(scopeA, "gone");
+        assert.strictEqual(yield* start("five"), "talk_stopped");
+        yield* talk.personIn("five");
+        assert.strictEqual(yield* start("five"), "started");
+      }),
+    ),
+  );
+
   it.effect("count the threads a tree starts outside itself, whichever of its threads does", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {
-        let made = 0;
-        const start = (from: string) =>
-          talk.inRun(from, (runId) => {
-            const chatId = `separate-${(made += 1)}`;
-            return store
-              .createSeparateChat(scopeA, {
-                chatId,
-                spawnedByRunId: runId,
-                brief: { body: "Do it" },
-              })
-              .pipe(
-                Effect.as("started"),
-                Effect.catch((error) =>
-                  Effect.succeed("reason" in error ? error.reason : error["_tag"]),
-                ),
-              );
-          });
+        const start = startsSeparate(store, talk);
         yield* talk.chat("root");
         for (const chatId of ["one", "two"]) yield* talk.chat(chatId, "root");
         for (let count = 0; count < runsInGroup; count += 1) {

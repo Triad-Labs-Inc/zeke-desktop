@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { ZekeToolResponse } from "@zeke/shared";
+import type { RunTarget, ZekeToolResponse } from "@zeke/shared";
 import { Effect, Schema } from "effect";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -18,7 +18,6 @@ import {
   makeMain,
   openIn,
   say,
-  settle,
   startIn,
   statusOf,
   stop,
@@ -65,17 +64,26 @@ const rowOf = (chatId: string) =>
     const { chats } = yield* (yield* Studio).getSnapshot;
     return chats.find(({ chat }) => chat.chatId === chatId);
   });
+/** Saved with the end of the work they tell of, so none here means none will come. */
+const reportsTo = (chatId: string) =>
+  Effect.gen(function* () {
+    const messages = yield* (yield* StudioStore).listThreadMessages(scopeA, chatId);
+    return messages.filter(({ kind, toChatId }) => kind === "report" && toChatId === chatId);
+  });
 const move = (chatId: string, parentChatId: string | null) =>
   Effect.gen(function* () {
     const answer = yield* (yield* Studio).moveThread({ chatId, parentChatId });
     return answer.ok ? answer.data.moved : `${answer.error}: ${answer.message}`;
   });
+const withMode = (permissionMode: "supervised" | "full_access"): RunTarget => {
+  const target = makeBaseTarget();
+  return { ...target, options: { ...target.options, permissionMode } };
+};
 const setMode = (chatId: string, permissionMode: "supervised" | "full_access") =>
   Effect.gen(function* () {
-    const target = makeBaseTarget();
     yield* (yield* StudioStore).updateChat(scopeA, {
       chatId,
-      lastTarget: { ...target, options: { ...target.options, permissionMode } },
+      lastTarget: withMode(permissionMode),
     });
   });
 
@@ -105,12 +113,9 @@ describe("a thread an agent starts on its own", () => {
         assert.strictEqual(idOf(yield* startOnItsOwn(agent, main, "Prices")), own);
 
         assert.deepStrictEqual(yield* stop(main), { stopped: true, stoppedInside: 0 });
-        yield* settle;
         assert.strictEqual(yield* statusOf(own), "working");
         agent.finish(own, "Prices are ready.");
         yield* waitForStatus(own, "done");
-        yield* settle;
-        assert.strictEqual(agent.runsOf(main), 1);
         assert.lengthOf(yield* store.listThreadMessages(scopeA, main), 1);
       }),
     );
@@ -137,17 +142,22 @@ describe("a thread an agent starts on its own", () => {
         const { questionId } = Schema.decodeUnknownSync(
           Schema.Struct({ questionId: Schema.String }),
         )(asked.ok ? asked.data : asked);
-        const choose = { askedFor: "On its own" };
+        const choose = { askedFor: "Separate", questionId };
         assert.match(yield* tryIn(main, choose), /^not_allowed: /);
         const question = (yield* (yield* StudioStore).listOpenQuestionsForPerson(scopeA))[0]!;
         assert.strictEqual(question.id, questionId);
         const answered = yield* (yield* Studio).answerQuestion({
           questionId,
-          reply: { kind: "words", text: "On its own" },
+          reply: { kind: "words", text: "Separate" },
         });
         assert.isTrue(answered.ok);
         agent.finish(main, "I asked.");
         yield* waitForRun(agent, main, 2);
+        assert.match(yield* tryIn(main, { askedFor: "Separate" }), /too short to stand alone/);
+        assert.match(
+          yield* tryIn(main, { askedFor: "Together", questionId }),
+          /does not match what the person answered/,
+        );
         assert.strictEqual(yield* tryIn(main, choose), "started");
       }),
     );
@@ -251,10 +261,9 @@ describe("a thread the person moves", () => {
         assert.include(yield* chatOf(inner), { parentChatId: own, rootChatId: own });
         assert.strictEqual((yield* rowOf(own))?.startedInChatId, main);
         assert.isTrue(yield* move(own, main));
+        assert.lengthOf(yield* reportsTo(main), 1);
         agent.finish(main, "Done.");
         yield* waitForStatus(main, "done");
-        yield* settle;
-        assert.strictEqual(agent.runsOf(main), 2);
       }),
     );
   });
@@ -280,8 +289,7 @@ describe("a thread the person moves", () => {
         yield* stop(main);
         agent.finish(inner, "Inner is ready.");
         yield* waitForStatus(inner, "done");
-        yield* settle;
-        assert.strictEqual(agent.runsOf(outer), 1);
+        assert.deepStrictEqual(yield* reportsTo(outer), []);
       }),
     );
   });
@@ -308,11 +316,8 @@ describe("a thread the person moves", () => {
         assert.isTrue(answered.ok);
         yield* waitForRun(agent, child, 2);
         assert.include(agent.promptOf(child), "Blue");
-        // The parent is at work still, and had never read it.
-        agent.finish(main, "Done.");
-        yield* waitForStatus(main, "done");
-        yield* settle;
-        assert.strictEqual(agent.runsOf(main), 1);
+        // The parent is at work still, and has nothing of it left to read.
+        assert.deepStrictEqual(yield* store.listPendingThreadMessages(scopeA, main), []);
       }),
     );
   });
@@ -330,9 +335,18 @@ describe("a thread the person moves", () => {
         yield* setMode(own, "full_access");
         assert.strictEqual(
           yield* move(own, main),
-          "invalid_state: “Prices” has more access than “Main”, so it can’t go under it.",
+          "invalid_state: “Prices” has more access than “Main”, so it can’t go under it. Give it less access first.",
         );
         assert.isNull((yield* chatOf(own)).parentChatId);
+        // What it is at work with counts, though it was given less since.
+        yield* store.startRun(scopeA, {
+          chatId: own,
+          clientRequestId: "wide",
+          prompt: "Next",
+          target: withMode("full_access"),
+        });
+        yield* setMode(own, "supervised");
+        assert.match(`${yield* move(own, main)}`, /has more access than/);
         for (const chatId of [main, own, inner]) yield* setMode(chatId, "full_access");
         assert.match(`${yield* move(own, inner)}`, /^invalid_request/);
         assert.match(`${yield* move(own, own)}`, /^invalid_request/);

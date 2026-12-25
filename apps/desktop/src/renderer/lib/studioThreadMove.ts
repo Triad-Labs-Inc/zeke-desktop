@@ -25,7 +25,7 @@ export const studioThreadMoveOf = (
     return {
       to: null,
       label: "Make it a separate thread",
-      description: "It keeps working, but no longer reports back.",
+      description: "It no longer reports back.",
     };
   }
   const starter = chats.find((summary) => summary.chat.chatId === startedInChatId);

@@ -1173,6 +1173,8 @@ const taskPage = (brief: Partial<StudioThreadMessage> = {}): Partial<StudioChatP
     threadMessagesByRun: { "run-first": [task] },
   };
 };
+const showStartedFor = (payload: unknown) =>
+  show("Landing page", { pages: { "Landing page": taskPage({ payload }) } });
 
 describe("inside a thread another one started", () => {
   it("starts with its task, told as the agent's and shown once", async () => {
@@ -1184,6 +1186,23 @@ describe("inside a thread another one started", () => {
     expect(task.compareDocumentPosition(screen.getByText("The page is up."))).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+  });
+
+  it("says which of the person's words it was started for on its own", async () => {
+    await showStartedFor({ start: {}, askedFor: "a brand new thread" });
+    expect(screen.getByText("Because you wrote: “a brand new thread”")).toBeTruthy();
+    cleanup();
+    await showStartedFor({
+      start: {},
+      askedFor: "Separate",
+      question: "Where should this thread go?",
+    });
+    expect(
+      screen.getByText("Because you answered “Separate” to “Where should this thread go?”"),
+    ).toBeTruthy();
+    cleanup();
+    await showStartedFor({ start: {} });
+    expect(screen.queryByText(/^Because you/)).toBeNull();
   });
 
   it("shows it once also when a second try was the one to read it", async () => {

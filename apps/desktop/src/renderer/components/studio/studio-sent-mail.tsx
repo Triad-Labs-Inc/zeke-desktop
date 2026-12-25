@@ -23,9 +23,10 @@ const useThread = (chatId: string | null) =>
     chatId === null ? undefined : s.chats.find(({ chat }) => chat.chatId === chatId),
   );
 
-/** What the person said that an agent sent a message for. */
+/** What the person said that an agent sent a message for, or started a separate thread. */
 export function StudioAskedFor({ message }: { readonly message: StudioThreadMessage }) {
-  const said = message.kind === "message" ? readStudioAskedFor(message) : null;
+  const said =
+    message.kind === "message" || message.kind === "brief" ? readStudioAskedFor(message) : null;
   return said === null ? null : (
     <p className="text-detail wrap-anywhere text-muted-foreground">
       {said.question === undefined
