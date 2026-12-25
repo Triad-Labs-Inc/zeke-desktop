@@ -116,7 +116,7 @@ const logged = <A>(
 
 export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
   const { store, scheduler, limits, dispatcher, timing } = deps;
-  /** What was last saved for each held run, so only a change is written. */
+  /** What was last saved for each held run (`held_runs`), so only a change is written. */
   const saved = new Map<string, string>();
   /** By `chatKeyOf`. One stays until its work is queued, or nothing is left to do. */
   const paused = new Map<string, PausedThread>();
@@ -142,8 +142,18 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
       if (!queuedIds.has(runId)) saved.delete(runId);
     }
     for (const entry of queued) {
+      if (!deps.isScopeOpen(entry.scopeKey)) continue;
       const held = limits.savedFor(entry);
-      if (held === null || !deps.isScopeOpen(entry.scopeKey)) continue;
+      if (held === null) {
+        // It may still wait for a slot or its folder, as any other run does.
+        if (!saved.has(entry.runId)) continue;
+        const isReleased = yield* logged(
+          "note that a thread's limit is over",
+          store.releaseHeldRuns(entry.scope, [entry.runId]).pipe(Effect.as(true)),
+        );
+        if (isReleased === true) saved.delete(entry.runId);
+        continue;
+      }
       const version = `${held.key}#${held.revision}`;
       if (saved.get(entry.runId) === version) continue;
       const isSaved = yield* logged(
@@ -364,7 +374,7 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
     isPausedWork: (entry: QueuedRunEntry): Effect.Effect<boolean> =>
       entry.isFromPerson
         ? Effect.succeed(false)
-        : saved.has(entry.runId) || limits.heldBy(entry) !== null
+        : limits.heldBy(entry) !== null
           ? Effect.succeed(true)
           : store.getRun(entry.scope, entry.runId).pipe(
               Effect.map((run) => run?.clientRequestId.startsWith(goOnRequestPrefix) === true),
@@ -413,7 +423,9 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
 
     /** Whether a queued run stays queued when the app closes. */
     staysQueued: (entry: QueuedRunEntry): boolean =>
-      saved.has(entry.runId) && mayWake(entry.target.provider, false),
+      saved.has(entry.runId) &&
+      limits.heldBy(entry) !== null &&
+      mayWake(entry.target.provider, false),
 
     /** Takes up what waited when the scope was last open. Call it holding the scope lock. */
     scopeOpened: (scope: StudioScope): Effect.Effect<void> =>

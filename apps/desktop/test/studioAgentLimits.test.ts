@@ -6,6 +6,7 @@ import { afterEach, assert, describe, it } from "vitest";
 import {
   codexLimitOf,
   makeClaudeLimitReader,
+  makeCodexRateLimits,
   openCode2LimitOf,
   openCodeLimitOf,
 } from "../src/runner/adapters/agentLimits.ts";
@@ -92,6 +93,26 @@ describe("When a limit ends, from words", () => {
     const read = readResetTime(text, now);
     assert.strictEqual(read === null ? null : new Date(read).toISOString(), expected);
   });
+
+  const inZones = Date.parse("2026-12-25T13:00:00Z");
+  it.each([
+    ["You've hit your session limit · resets 5pm (America/New_York)", "2026-12-25T22:00:00.000Z"],
+    ["resets 5pm (UTC)", "2026-12-25T17:00:00.000Z"],
+    ["Try again at 5:00 PM UTC.", "2026-12-25T17:00:00.000Z"],
+    ["Try again at 9:30 PM GMT+5:30", "2026-12-25T16:00:00.000Z"],
+    // It is Friday evening there, and Monday begins hours before it does here.
+    ["resets Mon 12:00am (Asia/Tokyo)", "2026-12-27T15:00:00.000Z"],
+    // Their clocks have changed by then.
+    ["resets Jul 3, 9am (America/New_York)", "2027-07-03T13:00:00.000Z"],
+  ])("in the time zone it names: %s", (text, expected) => {
+    const read = readResetTime(text, inZones);
+    assert.strictEqual(read === null ? null : new Date(read).toISOString(), expected);
+  });
+
+  it.each(["resets 5pm (Mars/Base)", "Try again at 5:00 PM PST", "resets 5pm (IST)"])(
+    "says nothing for a time zone nobody can tell: %s",
+    (text) => assert.isNull(readResetTime(text, inZones)),
+  );
 
   it("says nothing for words without a time, and keeps one that just passed in the past", () => {
     assert.isNull(readResetTime("You've hit your usage limit. Try again later.", now));
@@ -228,6 +249,25 @@ describe("Claude Code", () => {
   });
 });
 
+describe("Claude Code once it went on", () => {
+  const wentOn = notice(undefined, "Working on it");
+
+  it("tells of a limit after an overload it got past", () => {
+    const overload = notice("overloaded", "API Error: Repeated 529 Overloaded errors");
+    for (const before of [[overload, wentOn], [overload]]) {
+      assert.deepStrictEqual(limitAfter([...before, rejected()], "Usage limit reached"), {
+        resetsAt: at(15, 40),
+      });
+    }
+  });
+
+  it("takes a later failure for no limit", () => {
+    for (const before of [rejected(), notice("rate_limit", sessionLimit)]) {
+      assert.isNull(limitAfter([before, wentOn], "The process crashed."));
+    }
+  });
+});
+
 const snapshot = (more: Record<string, unknown> = {}) => ({
   limitId: "codex",
   limitName: null,
@@ -297,6 +337,33 @@ describe("Codex", () => {
       codexLimitOf(used, snapshot({ secondary: weekly }), "gpt-5.5", now)?.resetsAt,
       at(9, 0, 30),
     );
+  });
+
+  it("goes by what the server says of this very failure", () => {
+    const clock = { now };
+    const limits = makeCodexRateLimits(() => clock.now);
+    const words = "You’ve hit your usage limit.";
+    const limitOf = (model: string, text = words) =>
+      codexLimitOf(
+        codexError("usageLimitExceeded", text),
+        limits.newestFor(model, text),
+        model,
+        now,
+      );
+    // Another thread's turn, on a model with a limit of its own.
+    limits.sees(snapshot({ limitId: "codex_other", limitName: "GPT-5.5 Spark" }));
+    assert.deepStrictEqual(limitOf("gpt-5.5"), { resetsAt: null });
+    assert.strictEqual(limitOf("gpt-5.5-spark")?.model, "gpt-5.5-spark");
+    // The account's holds for all of them, but one that is not used up explains nothing.
+    limits.sees(snapshot());
+    assert.deepStrictEqual(limitOf("gpt-5.5"), { resetsAt: at(15, 40) });
+    limits.sees(snapshot({ primary: { usedPercent: 3, resetsAt: seconds(at(20, 0)) } }));
+    assert.deepStrictEqual(limitOf("gpt-5.5"), { resetsAt: at(15, 40) });
+
+    limits.sees(snapshot({ rateLimitReachedType: "workspace_member_credits_depleted" }));
+    assert.isNull(limitOf("gpt-5.5"));
+    clock.now += minute;
+    assert.deepStrictEqual(limitOf("gpt-5.5"), { resetsAt: null }, "that was long ago");
   });
 
   it("tells one model's own limit from the account's", () => {
@@ -386,7 +453,7 @@ describe("OpenCode 1", () => {
         message: "Too Many Requests",
         statusCode: 429,
         isRetryable: true,
-        responseHeaders: { "retry-after": "120" },
+        responseHeaders: { "Retry-After": "120" },
       }),
     });
     assert.isTrue(turnEnded);

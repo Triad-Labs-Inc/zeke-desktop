@@ -940,33 +940,44 @@ describe("StudioMailbox", () => {
     );
   });
 
-  it.live("shows mail behind an interruption once the person takes back a message", () => {
-    const agent = makeAgent();
-    return withApp(agent, () =>
-      Effect.gen(function* () {
-        const studio = yield* Studio;
-        const chatId = yield* makeChat("Mine");
-        yield* say(chatId, "Work");
-        yield* waitForPrompts(agent, 1);
-        agent.inputs[0]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
-        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
-        yield* send(chatId, "Waiting mail", { from: yield* makeChat("Other") });
-        yield* fillSlots(agent);
-        const runId = yield* say(chatId, "Never mind");
-        yield* studio.cancelRun({ runId });
-        for (const index of [1, 2, 3]) agent.finish(index);
-        yield* waitForHeld(chatId, 1);
-        assert.lengthOf(agent.inputs, 4);
-        // Continue goes on from the interruption, with the least access.
-        yield* studio.continueWithMail({ chatId });
-        yield* waitForPrompts(agent, 5);
-        assert.include(agent.prompts()[4], "Waiting mail");
-        const last = (yield* runsOf(chatId)).at(-1);
-        assert.strictEqual(last?.recoveryOfRunId, (yield* runsOf(chatId))[0]?.runId);
-        assert.strictEqual(yield* heldIn(chatId), 0);
-      }),
-    );
-  });
+  it.live(
+    "leaves mail behind an interruption to its own Continue, also after a message taken back",
+    () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const chatId = yield* makeChat("Mine");
+          yield* say(chatId, "Work");
+          yield* waitForPrompts(agent, 1);
+          agent.inputs[0]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
+          yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
+          yield* send(chatId, "Waiting mail", { from: yield* makeChat("Other") });
+          yield* fillSlots(agent);
+          const runId = yield* say(chatId, "Never mind");
+          yield* studio.cancelRun({ runId });
+          for (const index of [1, 2, 3]) agent.finish(index);
+          yield* waitForRuns(chatId, (runs) => runs.at(-1)?.status === "cancelled");
+          yield* settle;
+          assert.lengthOf(agent.inputs, 4);
+          // The thread says that it was interrupted, so it need not ask about the mail beside that.
+          assert.strictEqual(yield* heldIn(chatId), 0);
+          const [interrupted] = yield* runsOf(chatId);
+          yield* studio.recoverRun({
+            chatId,
+            runId: interrupted!.runId,
+            clientRequestId: "continue",
+            mode: "continue",
+          });
+          yield* waitForPrompts(agent, 5);
+          assert.include(agent.prompts()[4], "Waiting mail");
+          const last = (yield* runsOf(chatId)).at(-1);
+          assert.strictEqual(last?.recoveryOfRunId, (yield* runsOf(chatId))[0]?.runId);
+          assert.strictEqual(yield* heldIn(chatId), 0);
+        }),
+      );
+    },
+  );
 
   describe("after work with Full access was interrupted", () => {
     const fullAccess = {
@@ -1002,7 +1013,7 @@ describe("StudioMailbox", () => {
           yield* fillSlots(agent);
           yield* studio.cancelRun({ runId: yield* say(chatId, "Never mind") });
           for (const index of [1, 2, 3]) agent.finish(index);
-          yield* waitForHeld(chatId, 1);
+          yield* settle;
           agent.control.refusals = 1;
           const continued = yield* studio.continueWithMail({ chatId });
           assert.isTrue(continued.ok);

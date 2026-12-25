@@ -62,13 +62,23 @@ export const makeClaudeLimitReader = (now: () => number = Date.now): ClaudeLimit
       if (message.type === "rate_limit_event" && isRecord(message.rate_limit_info)) {
         const info = message.rate_limit_info;
         rejected = info.status === "rejected" && info.isUsingOverage !== true ? info : null;
+        if (rejected !== null) {
+          // An error from before it says nothing about why the turn ends now.
+          notice = "";
+          if (lastError !== null) lastError = "rate_limit";
+        }
         return false;
       }
       if (message.type !== "assistant" || nonEmpty(message.parent_tool_use_id) !== "") {
         return false;
       }
       lastError = nonEmpty(message.error) || null;
-      if (lastError === null) return false;
+      if (lastError === null) {
+        // The agent went on, so whatever stood in its way is over.
+        notice = "";
+        rejected = null;
+        return false;
+      }
       const content = isRecord(message.message) ? message.message.content : undefined;
       notice = Array.isArray(content)
         ? content.map((block) => (isRecord(block) ? nonEmpty(block.text) : "")).join("")
@@ -105,17 +115,69 @@ const codexCreditTypes = new Set([
   "workspace_member_usage_limit_reached",
 ]);
 
-/** Whether a used-up limit is one model's own: those have a name, the account's is `codex`. */
-const isCodexModelLimit = (rateLimits: Record<string, unknown> | null, text: string): boolean => {
-  const name = nonEmpty(rateLimits?.limitName).trim().toLowerCase();
-  const id = nonEmpty(rateLimits?.limitId).trim().toLowerCase();
-  return (
-    (name !== "" && id !== "codex" && name !== "codex" && name !== "gpt-reserve") ||
-    /usage limit for .+ switch to another model/i.test(text)
-  );
+const codexModelLimitPattern = /usage limit for .+ switch to another model/i;
+/** "GPT-5.5 Spark" as the model's ID has it. */
+const codexModelIdOf = (name: string): string => name.toLowerCase().replace(/[^a-z0-9.]+/g, "-");
+
+/** The name of a limit of one model's own; `null` for the account's, which is `codex`. */
+const codexModelLimitName = (rateLimits: Record<string, unknown>): string | null => {
+  const name = nonEmpty(rateLimits.limitName).trim().toLowerCase();
+  const id = nonEmpty(rateLimits.limitId).trim().toLowerCase();
+  const isAccounts = id === "codex" || name === "codex" || name === "gpt-reserve";
+  return isAccounts || (name === "" && id === "") ? null : name;
+};
+const isCodexModelLimit = (rateLimits: Record<string, unknown> | null, text: string): boolean =>
+  (rateLimits !== null && codexModelLimitName(rateLimits) !== null) ||
+  codexModelLimitPattern.test(text);
+
+/** Codex sends it just before the turn fails. What came long before may not hold any more. */
+const codexSnapshotMillis = 10_000;
+
+export interface CodexRateLimits {
+  /** Keeps a snapshot (`account/rateLimits/updated`), which names no thread. */
+  readonly sees: (rateLimits: unknown) => void;
+  /**
+   * The newest one that says why a turn on `model` fails now with `text`: all threads of a server
+   * share its account, but one may be about the limit of another model.
+   */
+  readonly newestFor: (model: string, text: string) => Record<string, unknown> | null;
+}
+
+export const makeCodexRateLimits = (now: () => number = Date.now): CodexRateLimits => {
+  let seen: ReadonlyArray<{ readonly at: number; readonly rateLimits: Record<string, unknown> }> =
+    [];
+  const recent = () => seen.filter(({ at }) => now() - at <= codexSnapshotMillis);
+  return {
+    sees: (rateLimits) => {
+      if (isRecord(rateLimits)) seen = [{ at: now(), rateLimits }, ...recent()];
+    },
+    newestFor: (model, text) => {
+      const isModels = codexModelLimitPattern.test(text);
+      const own = recent().filter(({ rateLimits }) => {
+        const name = codexModelLimitName(rateLimits);
+        if (name === null) return !isModels;
+        // Without a name nobody can tell which model it is about.
+        return (
+          name !== "" &&
+          (codexModelIdOf(name) === codexModelIdOf(model) || text.toLowerCase().includes(name))
+        );
+      });
+      const isUsedUp = ({ rateLimits }: (typeof own)[number]): boolean =>
+        codexUsedUpWindows(rateLimits).length > 0;
+      return (own.find(isUsedUp) ?? own[0])?.rateLimits ?? null;
+    },
+  };
 };
 
-/** `rateLimits` is the last snapshot the server sent (`account/rateLimits/updated`). */
+/** When each window that is used up ends. */
+const codexUsedUpWindows = (rateLimits: Record<string, unknown> | null): ReadonlyArray<number> =>
+  [rateLimits?.primary, rateLimits?.secondary].flatMap((window) =>
+    isRecord(window) && typeof window.usedPercent === "number" && window.usedPercent >= 100
+      ? (epochSecondsOf(window.resetsAt) ?? [])
+      : [],
+  );
+
+/** `rateLimits` is what the server sent about this failure (`makeCodexRateLimits`). */
 export const codexLimitOf = (
   error: Record<string, unknown> | undefined,
   rateLimits: Record<string, unknown> | null,
@@ -131,11 +193,7 @@ export const codexLimitOf = (
       needsPersonForProvider(text) ||
       /check your plan|with your ChatGPT plan/i.test(text);
     if (needsPerson) return null;
-    const usedUp = [rateLimits?.primary, rateLimits?.secondary].flatMap((window) =>
-      isRecord(window) && typeof window.usedPercent === "number" && window.usedPercent >= 100
-        ? (epochSecondsOf(window.resetsAt) ?? [])
-        : [],
-    );
+    const usedUp = codexUsedUpWindows(rateLimits);
     return providerLimit(
       usedUp.length > 0 ? Math.max(...usedUp) : readResetTime(text, now),
       isCodexModelLimit(rateLimits, text) ? model : null,

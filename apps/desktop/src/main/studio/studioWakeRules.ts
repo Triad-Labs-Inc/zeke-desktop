@@ -7,20 +7,22 @@ import {
   type StudioRun,
   type StudioThreadMessage,
 } from "@zeke/shared";
+import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
 import {
-  isThreadMessageFromPerson,
-  studioProviderLimitErrorCode,
-  studioUserStopErrorCode,
-} from "@zeke/shared/studioState";
-import {
-  chatArchivedErrorCode,
-  nothingToDeliverErrorCode,
-  studioSpentWakeErrorCodes,
+  isCutOffByLimit,
+  isGoingOnAfterLimit,
+  isStopped,
+  pausedRunOf,
 } from "@zeke/shared/studioThreadProgress";
 export {
+  goOnRequestPrefix,
+  isCutOffByLimit,
+  isStopped,
   joinedByMessageErrorCode,
   keptByStopErrorCode,
   nothingToDeliverErrorCode,
+  pausedRunOf,
+  tellingRunOf,
 } from "@zeke/shared/studioThreadProgress";
 
 /**
@@ -60,14 +62,6 @@ const retriedInterruptions: ReadonlySet<string> = new Set([
   "runner_suspended_or_busy",
   "storage_error",
 ]);
-
-/**
- * Stopped on purpose, as against a run Studio ended for reasons of its own.
- * Stops saved before they had a code of their own have none.
- */
-export const isStopped = (run: Pick<StudioRun, "status" | "errorCode">): boolean =>
-  run.errorCode === studioUserStopErrorCode ||
-  (run.status === "cancelled" && run.errorCode === null);
 
 /**
  * Whether a run says that its thread was stopped while no agent was at work: a
@@ -233,52 +227,6 @@ export const unansweredRunsBefore = (
   return found;
 };
 
-/** Whether its account's usage limit cut a run off, which Studio goes on with by itself. */
-export const isCutOffByLimit = (run: Pick<StudioRun, "status" | "errorCode">): boolean =>
-  run.status === "interrupted" && run.errorCode === studioProviderLimitErrorCode;
-
-/** Starts the request ID of runs Studio queues by itself to go on after a usage limit. */
-export const goOnRequestPrefix = "limit:";
-const isGoingOn = ({ clientRequestId }: Pick<StudioRun, "clientRequestId">): boolean =>
-  clientRequestId.startsWith(goOnRequestPrefix);
-
-const endedAt = ({ finishedAt }: Pick<StudioRun, "finishedAt">): number =>
-  finishedAt === null ? Number.POSITIVE_INFINITY : Date.parse(finishedAt);
-
-/**
- * The work a usage limit paused in a thread and that is still to do, by the run
- * that was cut off, or that waited and made way for the person. What they say
- * there meanwhile takes its place only once it comes to something: a message
- * that failed changes nothing. This is all there is to know of paused work, so
- * it is read from the saved runs whenever it matters, and kept nowhere else.
- */
-export const pausedRunOf = (runs: ReadonlyArray<StudioRun>): StudioRun | null => {
-  const at = runs.findLastIndex(isCutOffByLimit);
-  const paused = runs[at];
-  if (paused === undefined) return null;
-  const isOver = runs.slice(at + 1).some((run, index, since) => {
-    // The person put the thread away, whatever it was at.
-    if (run.errorCode === chatArchivedErrorCode) return true;
-    // A message taken back while that work still went on says nothing about it.
-    if (endedAt(run) < endedAt(paused)) return false;
-    if (studioSpentWakeErrorCodes.some((code) => code === run.errorCode)) {
-      // A Stop may have kept that work from going on. But with nothing left to tell its agent
-      // it is over, or it would be tried again at once, for ever.
-      return isGoingOn(run) && run.errorCode === nothingToDeliverErrorCode;
-    }
-    if (run.status === "interrupted") {
-      // The thread asks for the person, unless their next message was waiting already.
-      const next = since[index + 1];
-      return next === undefined || Date.parse(next.createdAt) > endedAt(run);
-    }
-    const cameToNothing =
-      run.status === "failed" || (run.status === "cancelled" && !isStopped(run));
-    // When that work itself fails, it is over like any other.
-    return !cameToNothing || isGoingOn(run);
-  });
-  return isOver ? null : paused;
-};
-
 /**
  * Whether a run is to go on with paused work that is over by now: an agent stopped the
  * thread in the moment between looking at that work and queueing this run.
@@ -286,7 +234,7 @@ export const pausedRunOf = (runs: ReadonlyArray<StudioRun>): StudioRun | null =>
 export const isGoingOnForNothing = (runs: ReadonlyArray<StudioRun>, runId: string): boolean => {
   const at = runs.findIndex((run) => run.runId === runId);
   const run = runs[at];
-  return run !== undefined && isGoingOn(run) && pausedRunOf(runs.slice(0, at)) === null;
+  return run !== undefined && isGoingOnAfterLimit(run) && pausedRunOf(runs.slice(0, at)) === null;
 };
 
 /** What paused work may go on with: what it had, unless the thread was interrupted since. */

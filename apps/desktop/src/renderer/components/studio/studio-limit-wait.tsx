@@ -1,6 +1,6 @@
 import type { StudioRun } from "@zeke/shared";
 import { useRef } from "react";
-import { studioProviderLimitErrorCode } from "@zeke/shared/studioState";
+import { isCutOffByLimit } from "@zeke/shared/studioThreadProgress";
 import { usePressInPlace } from "../../lib/pressInPlace.ts";
 import { isStudioRunLimited } from "../../lib/studioRunWaits.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
@@ -8,7 +8,7 @@ import { Button } from "../ui/button.tsx";
 
 /** Whether the AI account's usage limit cut a run off. Studio goes on with it in the next one. */
 export const isStudioRunCutOff = (run: StudioRun | undefined): boolean =>
-  run?.status === "interrupted" && run.errorCode === studioProviderLimitErrorCode;
+  run !== undefined && isCutOffByLimit(run);
 
 /** Beside "Waiting for Claude": the thread goes on by itself, but need not wait to be asked. */
 export function StudioTryLimitNow({ run }: { readonly run: StudioRun }) {

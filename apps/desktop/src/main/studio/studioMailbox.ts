@@ -52,6 +52,7 @@ import {
   pausedRunOf,
   readWakeHistory,
   scopeClosedErrorCode,
+  tellingRunOf,
   unansweredRunsBefore,
   wakeTargetOf,
 } from "./studioWakeRules.ts";
@@ -506,11 +507,11 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           // Paused work goes on by itself anyway, so their answer need not be newer.
           (paused === null || personsAnswers.length === 0));
       if (usual === null || !mayStart || isHeldBack) {
-        // Looked at again once the person speaks (`personSpoke`). An interrupted last run asks for
+        // Looked at again once the person speaks (`personSpoke`). Interrupted work asks for
         // them by itself; anything else would leave the messages waiting unseen. What the thread
         // was asked need not wait for that: they can answer it.
         forget(chat);
-        const isAlreadyAsking = runs.at(-1)?.status === "interrupted";
+        const isAlreadyAsking = tellingRunOf(runs)?.status === "interrupted";
         const others = yield* askPersonInstead(chat, pending);
         yield* setHeld(scope, chatId, isAlreadyAsking ? 0 : others.length);
         return;

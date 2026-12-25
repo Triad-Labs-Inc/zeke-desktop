@@ -12,7 +12,7 @@ import {
   raceWithAbort,
   requestMediatedApproval,
 } from "./adapterUtils.ts";
-import { codexLimitOf } from "./agentLimits.ts";
+import { codexLimitOf, makeCodexRateLimits } from "./agentLimits.ts";
 import { tryHandleStudioToolRpcRequest } from "./documentOpsTools.ts";
 import {
   extractCodexFileChangePaths,
@@ -431,7 +431,7 @@ const handlePermissionsApproval = async (
 };
 
 export const createCodexTurnRouter = (): CodexTurnRouter => {
-  let lastRateLimits: Record<string, unknown> | null = null;
+  const rateLimits = makeCodexRateLimits();
   const activeTurnsByTurnId = new Map<string, ActiveTurnController>();
   const pendingTurnByThread = new Map<string, ActiveTurnController>();
   const retiredTurnIds = new Set<string>();
@@ -627,7 +627,7 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
     handleNotification: (notification) => {
       const params = isRecord(notification.params) ? notification.params : {};
       if (notification.method === "account/rateLimits/updated") {
-        lastRateLimits = isRecord(params.rateLimits) ? params.rateLimits : null;
+        rateLimits.sees(params.rateLimits);
         return;
       }
       const turn = resolveTurn(params);
@@ -720,7 +720,11 @@ export const createCodexTurnRouter = (): CodexTurnRouter => {
             errorMessage: errMsg,
             limit: authExpired
               ? null
-              : codexLimitOf(errorObj, lastRateLimits, turn.input.target.model),
+              : codexLimitOf(
+                  errorObj,
+                  rateLimits.newestFor(turn.input.target.model, errMsg),
+                  turn.input.target.model,
+                ),
           });
         } else {
           turn.settle({ status: "completed" });

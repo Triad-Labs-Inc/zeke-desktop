@@ -14,6 +14,7 @@ import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/renderer/App.tsx";
+import { summarizeChatFromRows } from "../src/main/studio/studioProjection.ts";
 import { StudioComposer } from "../src/renderer/components/studio/studio-composer.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { StudioSidebar } from "../src/renderer/components/studio/studio-sidebar.tsx";
@@ -591,6 +592,59 @@ describe("Studio private chat UI", () => {
     });
     await user.click(within(recoveryBanner).getByRole("button", { name: "Continue" }));
     expect(zeke.studioCalls.some((c) => c.name === "recoverStudioRun")).toBe(true);
+  });
+
+  const cutOff = { origin: "delegation", errorCode: "provider_limit" } as const;
+  it.each([
+    [
+      "a Stop kept from going on after a usage limit",
+      cutOff,
+      { ...cutOff, status: "cancelled", errorCode: "kept_by_stop", clientRequestId: "limit:cut" },
+    ],
+    ["a usage limit cut off, though a message there failed since", cutOff, { status: "failed" }],
+    [
+      "the app's end cut off, though a message was taken back since",
+      { errorCode: "app_shutdown" },
+      { status: "cancelled", errorCode: "user_stop" },
+    ],
+  ] as const)("offers to go on with work %s", async (_, first, next) => {
+    const chat = makeChat("chat-paused", "Paused thread");
+    const runs = [
+      makeRun("cut", chat.chatId, "interrupted", { ...first, finishedAt: now }),
+      makeRun("next", chat.chatId, next.status, { startedAt: null, finishedAt: now, ...next }),
+    ];
+    const zeke = stubZeke({
+      studioSnapshot: {
+        ...emptyStudioSnapshot(scopeA),
+        scopeRevision: 1,
+        chats: [summarizeChatFromRows(chat, runs, [])],
+      },
+      studioHandlers: {
+        getStudioChatPage: () =>
+          Promise.resolve({
+            ok: true,
+            data: makeChatPage(chat, 1, {
+              messages: runs.map(({ runId }) =>
+                makeMessage(`m-${runId}`, chat.chatId, "user", "", { runId }),
+              ),
+              runs,
+            }),
+          }),
+      },
+    });
+    const user = userEvent.setup();
+    render(<StudioPage />);
+    act(() => {
+      studioStore.getState().actions.setScope(scopeA);
+      studioStore.getState().actions.setVisible(true);
+    });
+    await act(() => studioStore.getState().actions.selectChat(chat.chatId));
+    // The sidebar says that it needs them, so the thread must say what for.
+    expect(studioStore.getState().chats[0]?.hasInterruptedRun).toBe(true);
+    const banner = await screen.findByRole("region", { name: "Interrupted task recovery" });
+    await user.click(within(banner).getByRole("button", { name: "Continue" }));
+    const recovered = zeke.studioCalls.find(({ name }) => name === "recoverStudioRun");
+    expect(recovered?.args[0]).toMatchObject({ runId: "cut" });
   });
 
   it("shows what other threads sent as theirs, never as the person's words", async () => {

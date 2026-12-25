@@ -66,30 +66,86 @@ const readDuration = (text: string): number => {
   return total;
 };
 
-/** A time of day as these agents write it: in this computer's own time zone. */
+/**
+ * What names a time zone right after a time: anything in brackets, as in Claude Code's
+ * "resets 5pm (America/New_York)", or capitals, as in "5:00 PM UTC".
+ */
+const zonePattern =
+  /^\s*(?:\(([^)\n]{1,40})\)|((?:UTC|GMT)?[+-]\d{1,2}(?::?\d\d)?\b|[A-Z][A-Za-z]+(?:\/[\w+-]+)+|[A-Z]{2,5}\b))/;
+
+/** The zone `Intl` knows by that name. Short ones ("PST", "IST") mean several, so they are not read. */
+const zoneNamed = (name: string): string | null => {
+  const [, sign, hours, minutes = "00"] =
+    /^(?:UTC|GMT)?([+-])(\d{1,2})(?::?(\d\d))?$/i.exec(name) ?? [];
+  const zone = /^(?:UTC|GMT|Z)$/i.test(name)
+    ? "UTC"
+    : sign !== undefined && hours !== undefined
+      ? `${sign}${hours.padStart(2, "0")}:${minutes}`
+      : name;
+  if (zone !== "UTC" && sign === undefined && !name.includes("/")) return null;
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: zone }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+};
+
+/** How far the clocks of a zone, or of this computer, are ahead of UTC at a moment. */
+const clockAheadOf = (at: number, zone: string | undefined): number => {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    ...(zone === undefined ? {} : { timeZone: zone }),
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+  }).formatToParts(at);
+  const read = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  const shown = Date.UTC(
+    read("year"),
+    read("month") - 1,
+    read("day"),
+    read("hour"),
+    read("minute"),
+    read("second"),
+  );
+  return shown - Math.floor(at / secondMillis) * secondMillis;
+};
+
+/** A time of day: in the zone it names, or else in this computer's own, as these agents write it. */
 const readClock = (match: RegExpExecArray, now: number): number | null => {
-  const [, weekday, month, day, year, hourText, minuteText, half] = match;
+  const [found, weekday, month, day, year, hourText, minuteText, half] = match;
   const hour = (Number(hourText) % 12) + (half?.toLowerCase() === "p" ? 12 : 0);
   if (Number(hourText) > 12 || Number(minuteText ?? 0) > 59) return null;
-  const at = new Date(now);
+  const named = zonePattern.exec(match.input.slice(match.index + found.length));
+  const zone = named === null ? undefined : zoneNamed((named[1] ?? named[2] ?? "").trim());
+  if (zone === null) return null;
+  // What the clocks there show, counted as if that were UTC.
+  const shownNow = now + clockAheadOf(now, zone);
+  const at = new Date(shownNow);
   if (month !== undefined) {
-    at.setFullYear(
-      year === undefined ? at.getFullYear() : Number(year),
+    at.setUTCFullYear(
+      year === undefined ? at.getUTCFullYear() : Number(year),
       months.indexOf(month.toLowerCase()),
       Number(day),
     );
   }
-  at.setHours(hour, Number(minuteText ?? 0), 0, 0);
-  const isPassed = at.getTime() < now - justPassedMillis;
+  at.setUTCHours(hour, Number(minuteText ?? 0), 0, 0);
+  const isPassed = at.getTime() < shownNow - justPassedMillis;
   if (month !== undefined) {
-    if (isPassed && year === undefined) at.setFullYear(at.getFullYear() + 1);
+    if (isPassed && year === undefined) at.setUTCFullYear(at.getUTCFullYear() + 1);
   } else if (weekday !== undefined) {
-    const days = (weekdays.indexOf(weekday.toLowerCase()) - at.getDay() + 7) % 7;
-    at.setDate(at.getDate() + (days === 0 && isPassed ? 7 : days));
+    const days = (weekdays.indexOf(weekday.toLowerCase()) - at.getUTCDay() + 7) % 7;
+    at.setUTCDate(at.getUTCDate() + (days === 0 && isPassed ? 7 : days));
   } else if (isPassed) {
-    at.setDate(at.getDate() + 1);
+    at.setUTCDate(at.getUTCDate() + 1);
   }
-  return at.getTime();
+  // The clocks may change in between, so it goes by how far ahead they are then.
+  const shown = at.getTime();
+  const near = shown - clockAheadOf(shown - clockAheadOf(now, zone), zone);
+  return shown - clockAheadOf(near, zone);
 };
 
 /** When a limit ends, from words, in epoch milliseconds; `null` when they do not say. */
@@ -142,7 +198,7 @@ export const limitFromText = (text: string, now = Date.now()): RunProviderLimit 
 export const readRetryAfterHeaders = (headers: unknown, now = Date.now()): number | null => {
   if (!isRecord(headers)) return null;
   const read = (name: string): string => {
-    const value = headers[name];
+    const value = Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1];
     return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
   };
   const millis = Number.parseFloat(read("retry-after-ms"));

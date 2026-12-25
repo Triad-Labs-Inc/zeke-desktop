@@ -193,6 +193,8 @@ const ThreadRow = memo(function ThreadRow({
   // The line has room for two things: with "under …", what is quiet gives way.
   const shownLine =
     place !== null && under !== null && stateLine?.tone === "quiet" ? null : stateLine;
+  /** Too long to keep whole beside anything: it says which AI, and until when. */
+  const isLimitWait = shownLine !== null && isStudioLimitWait(node.wait) && !shownLine.isOwn;
   const saidCount = [place, shownLine, under].filter((part) => part !== null).length;
   const words = [
     ...(place === null ? [] : [{ text: place, className: "shrink-0" }]),
@@ -202,10 +204,13 @@ const ThreadRow = memo(function ThreadRow({
           {
             text: shownLine.words,
             title: shownLine.title ?? undefined,
-            className: cn("shrink-0", studioLineToneClass[shownLine.tone]),
+            className: cn(
+              isLimitWait ? "truncate" : "shrink-0",
+              studioLineToneClass[shownLine.tone],
+            ),
           },
         ]),
-    ...(detail === null || saidCount > 1
+    ...(detail === null || saidCount > 1 || isLimitWait
       ? []
       : [
           {

@@ -515,6 +515,35 @@ const limitOn = (provider: "claude-code" | "codex") =>
   ({ kind: "limit", provider, until: null }) as const;
 
 describe("an AI account that is out of usage", () => {
+  it("gives way in a narrow pane, with nothing after it", async () => {
+    const queued = { activeRunStatus: "queued", lastRunStatus: "queued" } as const;
+    const lastTarget = {
+      providerInstanceId: "claude-code:default",
+      provider: "claude-code",
+      model: "claude-sonnet-4-6",
+      options: { permissionMode: "supervised" },
+    } as const;
+    await show("Launch plan", [
+      { id: "Launch plan", ...running },
+      { id: "Audience", parent: "Launch plan", started: 1, ...queued, chat: { lastTarget } },
+      { id: "Name ideas", parent: "Launch plan", started: 2, ...queued, chat: { lastTarget } },
+    ]);
+    const until = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    act(() => {
+      studioStore.setState({
+        runWaits: {
+          "run-Audience": { ...limitOn("claude-code"), until },
+          "run-Name ideas": "slot",
+        },
+      });
+    });
+    const words = within(item(/^Audience/)).getByTitle(/^Waiting for Claude until /);
+    expect(words.parentElement?.className).not.toContain("shrink-0");
+    expect(words.parentElement?.nextElementSibling).toBeNull();
+    const short = within(item(/^Name ideas/)).getByTitle("Waiting for a free slot");
+    expect(short.parentElement?.nextElementSibling).not.toBeNull();
+  });
+
   it("is named in the rows of the threads that wait for it, the main one's too", async () => {
     const queued = { activeRunStatus: "queued", lastRunStatus: "queued" } as const;
     const threads: ReadonlyArray<FakeThread> = [

@@ -24,6 +24,7 @@ import { makeStudioMailbox } from "../src/main/studio/studioMailbox.ts";
 import { makeStudioSendMessage } from "../src/main/studio/studioSendMessage.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
+import { tellingRunOf } from "../src/main/studio/studioWakeRules.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
 import { makeStudioHarness, scopeA } from "./studioServiceTestHelpers.ts";
 
@@ -647,7 +648,7 @@ it.effect(
             }
             if (message.state === "pending") {
               assert.isUndefined(givenWith.get(id), `${id} waits, but was given to an agent`);
-              const isShown = waitingShown > 0 || all.at(-1)?.status === "interrupted";
+              const isShown = waitingShown > 0 || tellingRunOf(all)?.status === "interrupted";
               assert.isTrue(isBusy || isShown, `${id} waits and nothing says so`);
             }
           }

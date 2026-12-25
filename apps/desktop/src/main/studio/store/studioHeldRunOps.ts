@@ -56,6 +56,9 @@ export const makeHeldRunOps = (args: {
        limited_at = excluded.limited_at, wait_until = excluded.wait_until,
        resets_at = excluded.resets_at, tries = excluded.tries, model = excluded.model`,
   );
+  const releaseStmt = db.prepare(
+    "DELETE FROM held_runs WHERE run_id IN (SELECT value FROM json_each(?))",
+  );
   const listStmt = db.prepare(
     `SELECT r.*, h.provider AS held_provider, h.account AS held_account,
             h.upstream AS held_upstream, h.limited_at AS held_limited_at,
@@ -109,6 +112,12 @@ export const makeHeldRunOps = (args: {
             );
           }
         });
+      }),
+
+    /** These wait for no limit any more, though they may still wait for their turn. */
+    releaseHeldRuns: (runIds: ReadonlyArray<string>): void =>
+      runOp("release_held_runs", () => {
+        releaseStmt.run(JSON.stringify(runIds));
       }),
 
     listHeldRuns: (): ReadonlyArray<HeldRun> =>

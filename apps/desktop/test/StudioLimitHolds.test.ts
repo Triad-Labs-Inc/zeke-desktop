@@ -1181,6 +1181,72 @@ const makeDirs = () => ({
 });
 
 describe("Usage limits across a restart", () => {
+  it.live("waits for no limit once that is over, though there is no slot for it yet", () => {
+    const dirs = makeDirs();
+    const before = makeAgents();
+    const after = makeAgents();
+    return Effect.gen(function* () {
+      const waiting = yield* withApp(
+        before,
+        Effect.gen(function* () {
+          const store = yield* StudioStore;
+          const studio = yield* Studio;
+          yield* studio.updateSettings({ maxRunningThreads: 2 });
+          const first = yield* cutOffThread(before, "first", noTime);
+          const second = yield* wakeThread("second");
+          const third = yield* wakeThread("third");
+          const held = (yield* store.listHeldRuns(scopeA)).map(({ run }) => run.chatId);
+          assert.sameMembers(held, [first, second, third]);
+          yield* workingRun(before, yield* wakeThread("on codex", "codex"));
+          yield* before.pass(3);
+          before.say(yield* workingRun(before, first), "Working again");
+
+          for (const chatId of [second, third]) {
+            yield* waitForEffect(() => waitOf(chatId).pipe(Effect.map((on) => on === "slot")));
+            yield* waitForEffect(() =>
+              statusOf(chatId).pipe(Effect.map((status) => status === "working")),
+            );
+          }
+          assert.deepStrictEqual(yield* store.listHeldRuns(scopeA), []);
+          assert.strictEqual(studio.activeRunCount(), 4, "closing the app ends them all");
+          return [second, third];
+        }),
+        dirs,
+      );
+      yield* withApp(
+        after,
+        Effect.gen(function* () {
+          // Like any other that was only queued: their messages wake them again.
+          for (const chatId of waiting) {
+            assert.strictEqual((yield* statusesOf(chatId))[0], "interrupted");
+          }
+        }),
+        dirs,
+      );
+    });
+  });
+
+  it.live("waits for no limit once the person said to try now, though there is no slot", () => {
+    const agents = makeAgents();
+    return withApp(
+      agents,
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const studio = yield* Studio;
+        yield* studio.updateSettings({ maxRunningThreads: 1 });
+        const held = yield* cutOffThread(agents, "held", anHour());
+        yield* workingRun(agents, yield* wakeThread("on codex", "codex"));
+        yield* studio.tryHeldRunNow({ runId: (yield* runsOf(held)).at(-1)?.runId ?? "" });
+        yield* waitForEffect(() => waitOf(held).pipe(Effect.map((on) => on === "slot")));
+        yield* waitForEffect(() =>
+          statusOf(held).pipe(Effect.map((status) => status === "working")),
+        );
+        assert.deepStrictEqual(yield* store.listHeldRuns(scopeA), []);
+        assert.strictEqual(studio.activeRunCount(), 2);
+      }),
+    );
+  });
+
   it.live("still waits, for the same reason, and then goes on one at a time", () => {
     const dirs = makeDirs();
     const before = makeAgents();

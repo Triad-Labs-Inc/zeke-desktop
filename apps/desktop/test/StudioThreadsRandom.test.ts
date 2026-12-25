@@ -39,7 +39,12 @@ import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
 import { makeMoveThread } from "../src/main/studio/studioMoveThread.ts";
 import { makeStudioSendMessage } from "../src/main/studio/studioSendMessage.ts";
 import { makeStopThreads } from "../src/main/studio/studioStopThreads.ts";
-import { goOnRequestPrefix, hadAgent, pausedRunOf } from "../src/main/studio/studioWakeRules.ts";
+import {
+  goOnRequestPrefix,
+  hadAgent,
+  pausedRunOf,
+  tellingRunOf,
+} from "../src/main/studio/studioWakeRules.ts";
 import { growStudioThreadForest } from "../src/renderer/lib/studioThreadTree.ts";
 import { listAsAgent } from "./studioListAsAgent.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
@@ -73,7 +78,7 @@ const seeds = [
  * These also have AI accounts run out of usage (`limitSteps`), which would give the others an
  * order of their own again. `ZEKE_THREAD_SEEDS=1-300` runs others than these, both ways.
  */
-const limitSeeds = [2, 3, 5, 8, 13, 3_042];
+const limitSeeds = [3, 5, 23, 202, 212, 3_042];
 const sequencesToRun = ((): ReadonlyArray<{
   readonly seed: number;
   readonly hasLimits: boolean;
@@ -324,6 +329,11 @@ const limitMeetings: typeof meetings = [
   [
     ...(["send to main", "start a thread", "start a thread", "reach the limit inside"] as const),
     ...(["stop all", "make separate", "the limit ends", "move under"] as const),
+  ],
+  // The limit ends while others have the only slot, so it waits for that one now.
+  [
+    ...(["send to main", "start a thread", "start a thread", "reach the limit inside"] as const),
+    ...(["fill the slots", "the limit ends", "quit"] as const),
   ],
   // Its parent waits as well, and may do less by the time it goes on.
   [
@@ -603,6 +613,8 @@ const seen = {
   limitedAsStopped: 0,
   /** The person had typed in one that waits, and its agent never had that as it was stopped. */
   limitedAndNeverHad: 0,
+  /** Runs found waiting for a slot whose limit was over. */
+  limitOverInQueue: 0,
   wentOn: 0,
 };
 
@@ -670,6 +682,8 @@ it.effect.each(sequencesToRun)(
             }
           }),
         );
+      /** Runs that waited for a limit at some time. */
+      const everHeld = new Set<string>();
       /** Whom a prompt said its thread waits for, and when. */
       const waits: Array<{ readonly by: string; readonly on: string; readonly at: string }> = [];
       /** The same, kept whatever becomes of the threads. */
@@ -1632,6 +1646,20 @@ it.effect.each(sequencesToRun)(
               assert.isNull(paused, `${chatId} goes on, and was reported as failed`);
             }
           }
+          // The window, the store and a quit say of the same runs that they wait for a limit.
+          const runWaits = app.scheduler.runWaits(scopeKey);
+          const rows = (yield* store.listHeldRuns(scopeA)).map(({ run }) => run.runId);
+          const staying = app.scheduler.queuedMatching(app.limitHolds.staysQueued);
+          assert.sameMembers(
+            staying.map(({ runId }) => runId),
+            rows,
+            "A quit ends others than are saved as waiting",
+          );
+          for (const [runId, on] of Object.entries(runWaits)) {
+            assert.strictEqual(rows.includes(runId), typeof on === "object", `${runId} waits`);
+            if (typeof on === "object") everHeld.add(runId);
+            else if (everHeld.has(runId)) seen.limitOverInQueue += 1;
+          }
           for (const { chatId, status, parentChatId } of yield* all) {
             if (parentChatId === null) {
               const owed = yield* store.saveDueReports(scopeA, chatId);
@@ -1646,7 +1674,7 @@ it.effect.each(sequencesToRun)(
             );
             const { status: situation } =
               (yield* store.describeThreads(scopeA, [chatId])).get(chatId) ?? {};
-            const wait = app.scheduler.runWaits(scopeKey)[runs.at(-1)?.runId ?? ""];
+            const wait = runWaits[runs.at(-1)?.runId ?? ""];
             if (typeof wait === "object") {
               seen.limited += 1;
               if (parentChatId !== null) seen.limitedInside += 1;
@@ -1665,7 +1693,7 @@ it.effect.each(sequencesToRun)(
               (run) => run.clientRequestId.startsWith(goOnRequestPrefix) && hadAgent(run),
             ).length;
             const pending = yield* store.listPendingThreadMessages(scopeA, chatId);
-            const isPersons = runs.at(-1)?.status === "interrupted" || status === "archived";
+            const isPersons = tellingRunOf(runs)?.status === "interrupted" || status === "archived";
             const isHeld = app.mailbox.heldMail(scopeA)[chatId] !== undefined;
             // What keeps the others is how much their tree did, which their status doesn't say.
             if (
@@ -1852,5 +1880,6 @@ it.skipIf(process.env.ZEKE_THREAD_SEEDS !== undefined)("came to what it is about
   assert.isAbove(seen.limitedUnderStop, 1);
   assert.isAbove(seen.limitedAsStopped, 1);
   assert.isAbove(seen.limitedAndNeverHad, 1);
+  assert.isAbove(seen.limitOverInQueue, 1);
   assert.isAbove(seen.wentOn, 20);
 });
