@@ -947,6 +947,43 @@ describe("stopping a thread with everything inside it", () => {
     ),
   );
 
+  it.effect.each([
+    { waits: "a report from inside", isMore: false },
+    { waits: "a report from inside and more work", isMore: true },
+  ])("when the task it was aimed at just ended and $waits waits, goes on: $isMore", ({ isMore }) =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* passTask(store);
+        yield* store.createChildChat(scopeA, {
+          parentChatId: "a",
+          chatId: "a2",
+          title: "a2",
+          lastTarget: defaultTarget,
+        });
+        yield* start(store, "a2", "run-a2");
+        yield* end(store, "run-a2");
+        if (isMore) yield* sendWork(store, "a");
+        assert.include(yield* store.listChatsWithPendingThreadMessages(scopeA), "a");
+        const { runs, openInside: inside } = yield* stopSeen(store, true);
+        assert.strictEqual(inside, 2);
+        for (const { runId } of runs) yield* end(store, runId, "cancelled");
+        assert.strictEqual(
+          (yield* store.listChatsWithPendingThreadMessages(scopeA)).includes("a"),
+          isMore,
+        );
+        // The report is kept, for when `a` next has a turn.
+        yield* start(store, "a", "next");
+        const read = (yield* store.listThreadMessages(scopeA, "a")).filter(
+          ({ deliveredRunId, kind }) => deliveredRunId === "next" && kind === "report",
+        );
+        assert.include(
+          read.map(({ fromLabel }) => fromLabel),
+          "a2",
+        );
+      }),
+    ),
+  );
+
   it.effect("stops the task it was aimed at with everything inside, seen or not", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {

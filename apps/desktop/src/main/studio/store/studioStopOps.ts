@@ -12,6 +12,7 @@ import {
   storedInstant,
 } from "./studioRows.ts";
 import { StudioNotFoundError } from "./studioStoreErrors.ts";
+import { waitsForRunSql } from "./studioThreadMessageOps.ts";
 import type { ReadThreads } from "./studioThreadStates.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
@@ -115,6 +116,10 @@ export const makeStopOps = (args: {
       WHERE run_id IN (SELECT value FROM json_each(?1))
       RETURNING *`,
   );
+  const hasMoreThanReportsStmt = db.prepare(
+    `SELECT 1 FROM thread_messages
+      WHERE to_chat_id = ? AND kind <> 'report' AND ${waitsForRunSql} LIMIT 1`,
+  );
 
   return {
     /**
@@ -127,7 +132,8 @@ export const makeStopOps = (args: {
      * came after that alone: the person never saw it. The threads inside still stop if the
      * button said so, since that is as true as it was. While the thread goes on with something
      * else, they stop as if each was stopped by itself, so that it hears of it; otherwise as by
-     * any Stop for the threads inside alone, or their reports would start the thread again.
+     * any Stop for the threads inside alone, or their reports would start the thread again. One
+     * that waits for it already is still of the work being stopped, and nothing else to go on with.
      */
     stopThreads: (input: StopThreadsInput): StopThreadsResult =>
       runOp("stop_threads", () => {
@@ -151,7 +157,9 @@ export const makeStopOps = (args: {
           const isPast = seen !== undefined && seen.runId !== firstOfTop?.runId;
           if (isPast && !seen.withInside) return stoppedNothing;
           /** The thread goes on with something the person did not see. */
-          const isSpared = isPast && wasOpen;
+          const isSpared =
+            isPast &&
+            (firstOfTop !== undefined || hasMoreThanReportsStmt.get(input.chatId) !== undefined);
           if (isSpared) threads.delete(input.chatId);
           const toStop = unfinished.filter((run) =>
             run.chatId === input.chatId
