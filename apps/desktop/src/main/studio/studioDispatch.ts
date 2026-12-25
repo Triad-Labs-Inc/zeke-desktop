@@ -47,8 +47,6 @@ import { quoteSlashCommands } from "./studioHandoffFormat.ts";
 import type { StudioMailboxRunHooks } from "./studioMailbox.ts";
 import {
   deleteFailedErrorCode,
-  hadAgent,
-  isStopped,
   joinedByMessageErrorCode,
   nothingToDeliverErrorCode,
 } from "./studioWakeRules.ts";
@@ -284,17 +282,6 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         yield* projection.emitCommittedDetail(scope, chatId, input.runId, result.detail);
         if (result.detail.kind === "run_finished") {
           yield* deps.mailbox?.runEnded(scope, result.detail) ?? Effect.void;
-          if (!hadAgent(result.detail.run) && isStopped(result.detail.run)) {
-            // Its model and access went with it, so the open page goes back to those before it.
-            const summary = yield* buildSingleChatSummary(store, scope, chatId).pipe(
-              Effect.orElseSucceed(() => null),
-            );
-            if (summary !== null) {
-              yield* projection.emitChatPatchesOrInvalidate(scope, chatId, [
-                { kind: "chat_upserted", summary },
-              ]);
-            }
-          }
         }
       }
       return result;
@@ -1236,8 +1223,8 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         ...(execution.dir.kind === "codebase" ? { checkoutKey: execution.dir.dir } : {}),
         resumeGeneration: extra?.resumeGeneration ?? 0,
       });
-      if (origin !== "delegation") yield* dropQueuedWakes(scope, request.chatId);
-      if (origin !== "delegation" || (extra?.recoveryOfRunId ?? null) !== null) {
+      if (origin !== "delegation") {
+        yield* dropQueuedWakes(scope, request.chatId);
         yield* deps.mailbox?.personSpoke(scope, request.chatId) ?? Effect.void;
       }
       yield* pumpScheduler;
@@ -1415,6 +1402,9 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         request.mode === "retry"
           ? (originalUserMsg?.content ?? "Retry the previous request.")
           : "Continue from where the previous interrupted task left off.";
+
+      // Pressing Continue or Retry is the person speaking, whoever's run they go on from.
+      yield* deps.mailbox?.personSpoke(scope, run.chatId) ?? Effect.void;
 
       // Always default recovery to Supervised so elevated permissions from an
       // interrupted task are never silently restored without fresh user consent.

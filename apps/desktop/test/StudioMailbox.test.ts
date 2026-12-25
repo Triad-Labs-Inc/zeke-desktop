@@ -40,12 +40,19 @@ afterEach(cleanupTempDirs);
 const makeAgent = () => {
   const inputs: Array<AdapterRunInput> = [];
   const endings = new Map<string, () => void>();
-  const control = { refuse: false };
+  const control = {
+    refuse: false,
+    /** How many of the next runs it refuses. */
+    refusals: 0,
+    /** Its runs start, and get no further than that. */
+    isSettingUp: false,
+  };
   const adapterFor = (provider: StudioProvider): HarnessAdapter => ({
     ...makeFakeAdapter({ provider, generateTitle: null }),
     startRun: async (input) => {
       inputs.push(input);
-      if (control.refuse) {
+      if (control.refuse || control.refusals > 0) {
+        control.refusals = Math.max(0, control.refusals - 1);
         // As a harness does whose process or sign-in fails: it started, but gave no prompt to anyone.
         input.emitter.emitStarted();
         input.emitter.emitTerminal({
@@ -56,7 +63,7 @@ const makeAgent = () => {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
       input.emitter.emitStarted();
-      input.emitter.emitPromptHandedOver();
+      if (!control.isSettingUp) input.emitter.emitPromptHandedOver();
       const done = new Promise<void>((resolve) => {
         endings.set(input.runId, () => {
           input.emitter.emitTextDelta("Done");
@@ -250,6 +257,25 @@ const fillSlots = (agent: ReturnType<typeof makeAgent>) =>
       yield* say(yield* makeChat(name), `Fill ${name}`);
     }
     yield* waitForPrompts(agent, count + 3);
+  });
+
+/** One failed try, then one that works: both from the same interruption, both supervised. */
+const expectSupervised = (agent: ReturnType<typeof makeAgent>, chatId: string, firstTry: number) =>
+  Effect.gen(function* () {
+    yield* waitForPrompts(agent, firstTry + 2);
+    assert.deepStrictEqual(
+      agent.inputs.slice(firstTry).map(({ target }) => target.options.permissionMode),
+      ["supervised", "supervised"],
+    );
+    const runs = yield* runsOf(chatId);
+    assert.deepStrictEqual(
+      runs.slice(-2).map(({ status, recoveryOfRunId }) => [status, recoveryOfRunId]),
+      [
+        ["failed", runs[0]!.runId],
+        [runs.at(-1)!.status, runs[0]!.runId],
+      ],
+    );
+    assert.include(agent.prompts().at(-1), "Waiting mail");
   });
 
 describe("StudioMailbox", () => {
@@ -726,6 +752,153 @@ describe("StudioMailbox", () => {
         const last = (yield* runsOf(chatId)).at(-1);
         assert.strictEqual(last?.recoveryOfRunId, (yield* runsOf(chatId))[0]?.runId);
         assert.strictEqual(yield* heldIn(chatId), 0);
+      }),
+    );
+  });
+
+  describe("after work with Full access was interrupted", () => {
+    const fullAccess = {
+      ...makeBaseTarget(),
+      options: { ...makeBaseTarget().options, permissionMode: "full_access" as const },
+    };
+    /** Mail waits behind the interruption, and the harness refuses the next run only. */
+    const interruptedWork = (agent: ReturnType<typeof makeAgent>) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chatId = yield* makeChat("Mine");
+        const started = yield* studio.startRun({
+          chatId,
+          clientRequestId: "wide",
+          prompt: "Work",
+          target: fullAccess,
+        });
+        assert.isTrue(started.ok);
+        yield* waitForPrompts(agent, 1);
+        agent.inputs[0]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
+        yield* send(chatId, "Waiting mail", { from: yield* makeChat("Other") });
+        yield* settle;
+        assert.lengthOf(agent.inputs, 1);
+        return chatId;
+      });
+    it.live("Continue goes on supervised, also when its first try fails", () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const chatId = yield* interruptedWork(agent);
+          yield* fillSlots(agent);
+          yield* studio.cancelRun({ runId: yield* say(chatId, "Never mind") });
+          for (const index of [1, 2, 3]) agent.finish(index);
+          yield* waitForHeld(chatId, 1);
+          agent.control.refusals = 1;
+          const continued = yield* studio.continueWithMail({ chatId });
+          assert.isTrue(continued.ok);
+          yield* expectSupervised(agent, chatId, 4);
+        }),
+      );
+    });
+
+    it.live("Retry goes on supervised, also when its first try fails", () => {
+      const agent = makeAgent();
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          const chatId = yield* makeChat("Woken");
+          yield* store.updateChat(scopeA, { chatId, lastTarget: fullAccess });
+          const other = yield* makeChat("Other");
+          yield* send(chatId, "Work", { from: other });
+          yield* waitForPrompts(agent, 1);
+          assert.strictEqual(agent.inputs[0]?.target.options.permissionMode, "full_access");
+          agent.inputs[0]!.emitter.emitTerminal({ status: "interrupted", errorCode: "x" });
+          yield* waitForRuns(chatId, (runs) => runs[0]?.status === "interrupted");
+          yield* send(chatId, "Waiting mail", { from: other });
+          agent.control.refusals = 1;
+          const [run] = yield* runsOf(chatId);
+          const retried = yield* studio.recoverRun({
+            chatId,
+            runId: run!.runId,
+            clientRequestId: "retry",
+            mode: "retry",
+          });
+          assert.isTrue(retried.ok);
+          yield* expectSupervised(agent, chatId, 1);
+        }),
+      );
+    });
+  });
+
+  it.live("asks for a model when Continue has none to go on with", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const store = yield* StudioStore;
+        const { chatId } = yield* store.createChat(scopeA, { title: "No model" });
+        yield* send(chatId, "Mail");
+        yield* waitForHeld(chatId, 1);
+        const continued = yield* studio.continueWithMail({ chatId });
+        assert.deepStrictEqual(continued, {
+          ok: false,
+          error: "invalid_state",
+          message: "Choose a model and send a message to go on.",
+        });
+        assert.strictEqual(yield* heldIn(chatId), 1);
+      }),
+    );
+  });
+
+  it.live("keeps what a run at work was given when Studio ends that run itself", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chatId = yield* makeChat("At work");
+        yield* send(chatId, "Given");
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "running");
+        yield* studio.triggerProviderAction({ provider: "claude-code", action: "disconnect" });
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "cancelled");
+        yield* settle;
+        const runs = yield* runsOf(chatId);
+        assert.lengthOf(runs, 1);
+        assert.isNotNull(runs[0]?.startedAt);
+        assert.deepStrictEqual(yield* pendingOf(chatId), []);
+      }),
+    );
+  });
+
+  it.live("gives the open page its model back when Stop comes before the prompt left", () => {
+    const agent = makeAgent();
+    agent.control.isSettingUp = true;
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const chatId = yield* makeChat("Open");
+        yield* studio.setVisibleChat(chatId);
+        const wide = makeBaseTarget(undefined, "claude-code", "bigger-model");
+        const started = yield* studio.startRun({
+          chatId,
+          clientRequestId: "wide",
+          prompt: "Open",
+          target: { ...wide, options: { ...wide.options, permissionMode: "full_access" } },
+        });
+        assert.isTrue(started.ok);
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "running");
+        const [run] = yield* runsOf(chatId);
+        harness.changed.length = 0;
+        yield* studio.cancelRun({ runId: run!.runId });
+        yield* waitForRuns(chatId, (runs) => runs[0]?.status === "cancelled");
+        yield* settle;
+        assert.isNull((yield* runsOf(chatId))[0]?.startedAt);
+        const shown = harness.changed
+          .filter(({ stream }) => stream !== "scope")
+          .flatMap(({ patches }) =>
+            patches.flatMap((patch) =>
+              patch.kind === "chat_upserted" ? [patch.summary.chat.lastTarget] : [],
+            ),
+          );
+        assert.deepStrictEqual(shown.at(-1), makeBaseTarget());
       }),
     );
   });
@@ -1387,6 +1560,10 @@ describe("waking rules", () => {
       waitsForPerson: false,
       failedWakes: 1,
     });
+    // Tries for the same interruption count together, and go on from it.
+    const retry = makeRun({ recoveryOfRunId: "held" });
+    const { goesOnFrom, failedWakes } = readWakeHistory([makeRun({}), held, retry, retry]);
+    assert.deepStrictEqual([goesOnFrom, failedWakes], ["held", 2]);
     // A retry the app quit on before it began leaves things as they were.
     const quitRetry = makeRun({
       status: "interrupted",
@@ -1394,6 +1571,7 @@ describe("waking rules", () => {
       recoveryOfRunId: "held",
     });
     assert.isTrue(historyOf([held, quitRetry]).waitsForPerson);
+    assert.isTrue(historyOf([held, retry, quitRetry]).waitsForPerson);
   });
 
   it("tells the next run of what earlier ones ended with, back to the last that answered", () => {

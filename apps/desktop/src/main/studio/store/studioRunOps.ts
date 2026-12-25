@@ -318,8 +318,9 @@ export const makeRunOps = (args: {
 
   /**
    * A message stopped before its agent got anything was taken back, and leaves
-   * the chat's model and access as they were before it. With several taken
-   * back in any order, that is what stood before the first of them.
+   * the chat with the model and access of the last message that stands, as they
+   * are now: they may have been narrowed since. Without one, with several taken
+   * back in any order, it is what stood before the first of them.
    */
   const undoTakenBackTargetInTx = (run: StudioRun): void => {
     if (!isTakenBack(run)) return;
@@ -328,7 +329,7 @@ export const makeRunOps = (args: {
     const at = sent.findIndex(({ runId }) => runId === run.runId);
     const first = sent[lastStanding + 1];
     if (at <= lastStanding || first === undefined) return;
-    const before = targetBefore(first);
+    const before = sent[lastStanding]?.target ?? targetBefore(first);
     updateChatLastTargetStmt.run(before === null ? null : JSON.stringify(before), run.chatId);
   };
 

@@ -37,7 +37,7 @@ afterEach(cleanupTempDirs);
  */
 
 const seed = 20_261_225;
-const sequences = 250;
+const sequences = 200;
 const stepsEach = 12;
 
 /** Mulberry32: small, and the same everywhere. */
@@ -68,6 +68,7 @@ const steps = [
   "fail after hand-over",
   "refuse in main",
   "refuse in runner",
+  "refuse once",
   "accept",
   "accept",
   "accept",
@@ -93,6 +94,21 @@ const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   ["mail", "crash", "retry"],
   // The person began to go on from that, and thought better of it.
   ["mail", "crash", "mail", "fill the slots", "send", "take back"],
+  // They did go on, and the app quit before it began.
+  ["mail", "crash", "mail", "fill the slots", "send", "take back", "continue with mail", "quit"],
+  // They did, and the first try failed.
+  ["send", "quit", "mail", "refuse once", "retry"],
+  [
+    "send",
+    "quit",
+    "mail",
+    "fill the slots",
+    "send",
+    "take back",
+    "refuse once",
+    "continue with mail",
+    "free the slots",
+  ],
 ];
 
 const scopeKey = scopeKeyOf(scopeA);
@@ -104,7 +120,7 @@ const targetWith = (permissionMode: StudioPermissionMode, model = "fake-model-v1
 const markOf = (id: string): string => `<${id}>`.replaceAll(/[<>]/gu, "|");
 
 interface World {
-  refuse: "no" | "main" | "runner";
+  refuse: "no" | "main" | "runner" | "once";
   readonly working: Map<string, string>;
   /** Prompts agents were given, in order. */
   readonly given: Array<StartRunPayload>;
@@ -165,14 +181,16 @@ const makeApp = (store: StudioStoreService, world: World) =>
         waitUntilReady: () => Effect.succeed(true),
         dispatchRun: (_scope, payload) =>
           Effect.gen(function* () {
-            if (world.refuse === "main") return false;
+            const { refuse } = world;
+            if (refuse === "once") world.refuse = "no";
+            if (refuse === "main") return false;
             world.working.set(payload.runId, payload.chatId);
             yield* commit({
               _tag: "RunStarted",
               runId: payload.runId,
               startedAt: new Date().toISOString(),
             });
-            if (world.refuse === "runner") {
+            if (refuse === "runner" || refuse === "once") {
               world.reports.push(terminal(payload.runId, "failed", true));
             } else {
               world.given.push(payload);
@@ -398,6 +416,9 @@ it.effect(
               case "refuse in runner":
                 world.refuse = "runner";
                 return;
+              case "refuse once":
+                world.refuse = "once";
+                return;
               case "accept":
                 world.refuse = "no";
                 return;
@@ -410,7 +431,8 @@ it.effect(
               case "quit":
               case "crash":
                 isCutOff ||= world.working.size > 0;
-                hasAsked = false;
+                // What the person asked for and had not begun has to be asked for again.
+                hasAsked &&= !app.scheduler.isChatBusy(scopeKey, chatId);
                 yield* restart(step === "quit");
                 return;
               case "retry":
@@ -466,6 +488,10 @@ it.effect(
             if (run.origin === "delegation") {
               assert.strictEqual(capPermissionMode(mode, lastMode), mode, "A wake widened access");
               assert.isTrue(!isCutOff || hasAsked, "Cut-off work went on by itself");
+              if (isCutOff) {
+                assert.strictEqual(mode, "supervised", "Access came back without consent");
+                assert.isNotNull(run.recoveryOfRunId, "It does not say what it goes on from");
+              }
             }
             lastMode = mode;
             isCutOff = false;

@@ -26,6 +26,7 @@ import {
 import {
   assertInvalidInput,
   createTempRootTracker,
+  defaultTarget,
   scopeA,
   scopeB,
   startTestRun,
@@ -91,6 +92,11 @@ const ask = (
     ...(createdAt === undefined ? {} : { createdAt }),
   });
 
+const targetOf = (model: string, permissionMode: "supervised" | "full_access") => ({
+  ...defaultTarget,
+  model,
+  options: { ...defaultTarget.options, permissionMode },
+});
 const ids = (items: ReadonlyArray<{ readonly chatId: string }>) => items.map((c) => c.chatId);
 const bodies = (items: ReadonlyArray<{ readonly body: string }>) => items.map((m) => m.body);
 const counts = (some: Partial<StudioThreadCounts>): StudioThreadCounts => ({
@@ -1292,6 +1298,42 @@ describe("StudioStore thread mailbox", () => {
           (yield* store.listDeliveredThreadMessages(scopeA, "a")).map((m) => m.deliveredRunId),
           ["run-1", "run-1", "run-2"],
         );
+      }),
+    ),
+  );
+
+  it.effect("gives back the model and access that stand when a message is taken back", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        const made = targetOf("made", "supervised");
+        yield* store.createChat(scopeA, { chatId: "chat", title: "Chat", lastTarget: made });
+        const sent = (runId: string) =>
+          store.startRun(scopeA, {
+            chatId: "chat",
+            runId,
+            clientRequestId: runId,
+            prompt: "Go",
+            target: targetOf(runId, "full_access"),
+          });
+        const takeBack = (runId: string) =>
+          store.finishRun(scopeA, { runId, status: "cancelled", errorCode: "user_stop" });
+        const current = store.getChat(scopeA, "chat").pipe(Effect.map((chat) => chat?.lastTarget));
+
+        // In any order, what stood before the first of them.
+        for (const runId of ["one", "two"]) yield* sent(runId);
+        yield* takeBack("one");
+        assert.deepStrictEqual(yield* current, targetOf("two", "full_access"));
+        yield* takeBack("two");
+        assert.deepStrictEqual(yield* current, made);
+
+        // One that stands counts as it is now, not as it was sent.
+        yield* sent("stands");
+        yield* sent("back");
+        const narrowed = targetOf("stands", "supervised");
+        yield* store.updateRunTarget(scopeA, "stands", narrowed);
+        yield* takeBack("back");
+        assert.deepStrictEqual(yield* current, narrowed);
+        assert.deepStrictEqual(yield* store.getMadeWithTarget(scopeA, "chat"), made);
       }),
     ),
   );

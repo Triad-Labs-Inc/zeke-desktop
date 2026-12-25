@@ -46,6 +46,7 @@ import {
   StudioStoreVersionError,
   studioScopeHash,
 } from "./store/StudioStore.ts";
+import { isTakenBack } from "./studioWakeRules.ts";
 
 /**
  * Projection builders, per-`(accountId, workspaceId, stream)` monotonic
@@ -639,6 +640,13 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           const chatPatches: Array<StudioPatch> = [{ kind: "run_upserted", run: detail.run }];
           if (detail.assistantMessage !== null) {
             chatPatches.push({ kind: "message_upserted", message: detail.assistantMessage });
+          }
+          if (isTakenBack(detail.run)) {
+            // Its model and access went with it, so the open page goes back to those before it.
+            const summary = yield* buildSingleChatSummary(deps.store, scope, chatId).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (summary !== null) chatPatches.push({ kind: "chat_upserted", summary });
           }
           const scopePatches: Array<StudioPatch> = [{ kind: "run_upserted", run: detail.run }];
           for (const approval of detail.settledApprovals) {

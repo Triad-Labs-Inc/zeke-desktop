@@ -2,6 +2,8 @@ import {
   isTerminalRunStatus,
   isThreadMessageFromPerson,
   type RunTarget,
+  type StudioChat,
+  type StudioRun,
   type StudioScope,
   type StudioThreadMessage,
 } from "@zeke/shared";
@@ -244,6 +246,18 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       })
       .pipe(Effect.andThen(Effect.sync(() => forget(chat))));
 
+  /** What a woken run would run on; `null` when nothing says, so the person has to choose. */
+  const usualTarget = (
+    scope: StudioScope,
+    chat: StudioChat,
+    runs: ReadonlyArray<StudioRun>,
+  ): Effect.Effect<RunTarget | null, StudioStoreError> =>
+    store
+      .getMadeWithTarget(scope, chat.chatId)
+      .pipe(
+        Effect.map((madeWith) => wakeTargetOf({ lastTarget: chat.lastTarget, madeWith }, runs)),
+      );
+
   /** Starts a run for what waits, unless the thread is busy or waits for the person. */
   const wake = (chat: WaitingChat): Effect.Effect<void, StudioStoreError> =>
     Effect.gen(function* () {
@@ -266,9 +280,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       if (yield* deps.isGitBusy(scope, chatId)) return;
       const runs = yield* store.listRuns(scope, chatId);
       if (runs.some((run) => !isTerminalRunStatus(run.status))) return;
-      const { interrupted, failedWakes } = readWakeHistory(runs);
-      const madeWith = yield* store.getMadeWithTarget(scope, chatId);
-      const usual = wakeTargetOf({ lastTarget: stored.lastTarget, madeWith }, runs);
+      const { interrupted, goesOnFrom, failedWakes } = readWakeHistory(runs);
+      const usual = yield* usualTarget(scope, stored, runs);
       const mayStart =
         usual !== null &&
         (interrupted === null || chat.isAsked) &&
@@ -284,7 +297,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       yield* setHeld(scope, chatId, 0);
       // Going on from an interruption starts with the least access, as it does from its own button.
       const target: RunTarget =
-        interrupted === null
+        goesOnFrom === null
           ? usual
           : { ...usual, options: { ...usual.options, permissionMode: "supervised" } };
       if (failedWakes >= maxFailedWakes && !chat.isAsked) {
@@ -302,7 +315,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
           origin: "delegation",
           parentRunId: pending.find((message) => message.fromRunId !== null)?.fromRunId ?? null,
           clearDraft: false,
-          ...(interrupted === null ? {} : { recoveryOfRunId: interrupted.runId }),
+          recoveryOfRunId: goesOnFrom,
         },
       );
       chat.isAsked = false;
@@ -578,11 +591,25 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     /** Looks again at a thread that could not be woken for a while: it was settled, or being deleted. */
     lookAgain: (scope: StudioScope, chatId: string): Effect.Effect<void> => lookAt(scope, [chatId]),
 
-    /** The person pressed Continue on messages that wait for them. */
-    personContinued: (scope: StudioScope, chatId: string): Effect.Effect<void> =>
-      Effect.suspend(() => {
+    /**
+     * The person pressed Continue on messages that wait for them; `false` when
+     * nothing says what the thread runs on, so they have to choose first.
+     */
+    personContinued: (
+      scope: StudioScope,
+      chatId: string,
+    ): Effect.Effect<boolean, StudioStoreError> =>
+      Effect.gen(function* () {
+        const chat = yield* store.getChat(scope, chatId);
+        if (chat === undefined) {
+          return yield* new StudioNotFoundError({ entity: "chat", id: chatId });
+        }
+        if ((yield* usualTarget(scope, chat, yield* store.listRuns(scope, chatId))) === null) {
+          return false;
+        }
         waitFor(scope, chatId).isAsked = true;
-        return personSpoke(scope, chatId);
+        yield* personSpoke(scope, chatId);
+        return true;
       }),
 
     /**

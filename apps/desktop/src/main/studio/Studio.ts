@@ -1444,9 +1444,18 @@ const makeStudio = Effect.gen(function* () {
 
     continueWithMail: (request) =>
       withActiveScope(request.expectedScope, (scope) =>
-        mailbox
-          .personContinued(scope, request.chatId)
-          .pipe(Effect.as({ ok: true as const, data: { continued: true as const } })),
+        runStoreAnswer(scope, mailbox.personContinued(scope, request.chatId)).pipe(
+          Effect.map((answer) => {
+            if (!answer.ok) return answer;
+            return answer.data
+              ? { ok: true as const, data: { continued: true as const } }
+              : {
+                  ok: false as const,
+                  error: "invalid_state" as const,
+                  message: "Choose a model and send a message to go on.",
+                };
+          }),
+        ),
       ),
 
     getCapabilities: (refresh) =>

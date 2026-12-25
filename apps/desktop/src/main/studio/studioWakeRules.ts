@@ -55,6 +55,9 @@ export const isStopped = (run: Pick<StudioRun, "status" | "errorCode">): boolean
   run.errorCode === studioUserStopErrorCode ||
   (run.status === "cancelled" && run.errorCode === null);
 
+/** Whether a message was stopped before its agent got anything, so it leaves no trace. */
+export const isTakenBack = (run: StudioRun): boolean => !hadAgent(run) && isStopped(run);
+
 /**
  * Whether a thread on this harness may start without the person around.
  * Google's terms leave no room for unattended runs on a personal login, so an
@@ -74,28 +77,45 @@ export const readWakeHistory = (
 ): {
   /** The interruption only the person may go on from. */
   readonly interrupted: StudioRun | null;
+  /**
+   * The interrupted run the next one goes on from: that one, or the one the
+   * person already chose to go on from when that failed before its agent had
+   * anything. Until an agent did, the next try is still theirs to have
+   * supervised.
+   */
+  readonly goesOnFrom: string | null;
   readonly failedWakes: number;
 } => {
   let failedWakes = 0;
+  let goesOnFrom: string | null = null;
+  /** The app went away while it was going on, so the person has to say so again. */
+  let isAskCutShort = false;
   for (const run of runs.toReversed()) {
     const isInterrupted = run.status === "interrupted";
+    if (goesOnFrom !== null && (hadAgent(run) || isInterrupted)) break;
     if (hadAgent(run)) {
-      return { interrupted: isInterrupted ? run : null, failedWakes };
+      const interrupted = isInterrupted ? run : null;
+      return { interrupted, goesOnFrom: interrupted?.runId ?? null, failedWakes };
     }
     const code = run.errorCode ?? "";
     const isWake = run.origin === "delegation";
     if (isInterrupted && !(isWake && retriedInterruptions.has(code))) {
-      return { interrupted: run, failedWakes };
+      return { interrupted: run, goesOnFrom: run.runId, failedWakes };
     }
-    if (isWake && (run.status === "failed" || isInterrupted) && !uncountedWakeEnds.has(code)) {
+    if (!isWake || !(run.status === "failed" || isInterrupted)) continue;
+    // Tries before the person chose to go on say nothing about the ones since.
+    if (goesOnFrom !== null && run.recoveryOfRunId !== goesOnFrom) break;
+    if (!uncountedWakeEnds.has(code)) {
       failedWakes += 1;
     }
-    if (isWake && run.status === "failed" && run.recoveryOfRunId !== null) {
-      // The person asked for this one, whatever came before it.
-      break;
+    if (run.recoveryOfRunId === null) continue;
+    if (isInterrupted) {
+      isAskCutShort = true;
+    } else if (!isAskCutShort) {
+      goesOnFrom = run.recoveryOfRunId;
     }
   }
-  return { interrupted: null, failedWakes };
+  return { interrupted: null, goesOnFrom, failedWakes };
 };
 
 const runsBefore = (runs: ReadonlyArray<StudioRun>, runId: string): ReadonlyArray<StudioRun> => {
