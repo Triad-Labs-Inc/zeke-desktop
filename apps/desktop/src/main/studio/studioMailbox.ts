@@ -283,7 +283,10 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       for (const { id } of questions) {
         yield* store.handQuestionToPerson(scope, { questionId: id, askedChatId: chatId });
       }
-      if (questions.length > 0) yield* deps.questions.changed(scope);
+      if (questions.length > 0) {
+        yield* deps.questions.changed(scope);
+        yield* reportIfDone(scope, chatId);
+      }
       return others;
     });
 
@@ -398,6 +401,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       if (!isLive || pending.length === 0) {
         forget(chat);
         yield* setHeld(scope, chatId, 0);
+        // Somebody else took care of it, and it may have been the last thing left to do here.
+        yield* reportIfDone(scope, chatId);
         return;
       }
       if (yield* deps.isGitBusy(scope, chatId)) return;
@@ -832,18 +837,18 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
         const stoppedWith = heldBack.filter(({ isNews }) => isNews);
         // The person's own message needs no news of threads that go on as they did.
         if (stoppedWith.length === 0 && (children.length === 0 || !hasMail)) return null;
-        const situations = yield* store.describeThreads(
-          scope,
-          children.map((child) => child.chatId),
-        );
         // Nothing comes from these, though one may look at work until it has ended.
         const isSilent = new Set(heldBack.map((stopped) => stopped.chatId));
+        const heard = children.filter((child) => !isSilent.has(child.chatId));
+        const situations = yield* store.describeThreads(
+          scope,
+          heard.map((child) => child.chatId),
+          { tellsParent: true },
+        );
         return formatSubThreads({
-          standing: children.flatMap((child) => {
+          standing: heard.flatMap((child) => {
             const status = situations.get(child.chatId)?.status;
-            return status === undefined || isSilent.has(child.chatId)
-              ? []
-              : [{ title: child.title, status }];
+            return status === undefined ? [] : [{ title: child.title, status }];
           }),
           stoppedWith,
         });

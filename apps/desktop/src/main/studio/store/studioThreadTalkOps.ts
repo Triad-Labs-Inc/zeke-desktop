@@ -164,6 +164,12 @@ export const makeThreadTalkRules = (args: {
        FROM runs r JOIN chats c ON c.chat_id = r.chat_id
       WHERE r.run_id = ?`,
   );
+  const noteAwaitedStmt = db.prepare(
+    `UPDATE thread_messages
+        SET payload_json = json_patch(COALESCE(payload_json, '{}'), json_object('awaitedBy', ?2))
+      WHERE from_chat_id = ?1 AND kind = 'report'
+        AND ?2 = (SELECT parent_chat_id FROM chats WHERE chat_id = ?1)`,
+  );
   const setReachStmt = db.prepare("UPDATE thread_messages SET sent_reach = ? WHERE id = ?");
 
   const selectTalkStmt = db.prepare(
@@ -457,6 +463,16 @@ export const makeThreadTalkRules = (args: {
     },
 
     /**
+     * `from` may take it from now on that the thread `to`, when that is directly under it, is at
+     * work or about to be: it was told so, or gave it more. So what that thread reported is not
+     * its last word (`studioReportOps.ts`). Call it in the transaction that makes it so, or the
+     * work could be over in between and nobody hear of it.
+     */
+    noteAwaitedInTx: ({ from, to }: Pair): void => {
+      noteAwaitedStmt.run(to, from);
+    },
+
+    /**
      * Counts a run nobody typed as its agent begins (`runs.started_at`): another
      * thread's words start it, or work goes on by itself. One of the person's goes on in the thread.
      */
@@ -687,6 +703,12 @@ export const makeThreadTalkOps = (args: {
       : studioThreadReach(decodeChatRow(dbPath, row).access, mode);
   };
 
+  /** One that is paused gives nobody work yet. */
+  const noteMoreWorkInTx = ({ fromChatId, toChatId }: StudioThreadMessage): void => {
+    if (fromChatId === null || toChatId === null) return;
+    rules.noteAwaitedInTx({ from: fromChatId, to: toChatId });
+  };
+
   /** Ends the messages to threads the person said Stop to, waiting for a run or for them. */
   const endStoppedInTx = (): ReadonlyArray<StudioThreadMessage> => {
     const stopped = listUnreadStmt.all().filter((row) => {
@@ -722,7 +744,10 @@ export const makeThreadTalkOps = (args: {
     });
     const released = free.length === 0 ? [] : setReasonStmt.all(idsOf(free), null).map(decode);
     // They are the first of the new count.
-    for (const message of released) rules.noteMessageInTx(message);
+    for (const message of released) {
+      rules.noteMessageInTx(message);
+      noteMoreWorkInTx(message);
+    }
     return [...ended, ...released];
   };
 
@@ -777,6 +802,7 @@ export const makeThreadTalkOps = (args: {
       inReplyTo: input.inReplyTo,
     });
     if (state === "paused") rules.setTalkStateInTx(pair, "paused");
+    if (state === "open") rules.noteAwaitedInTx(pair);
     const row = markSentStmt.get(receiver.title, state === "open" ? null : "paused", id);
     return {
       kind: "sent",

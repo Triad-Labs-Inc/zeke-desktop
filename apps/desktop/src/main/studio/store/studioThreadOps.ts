@@ -148,6 +148,7 @@ export const makeThreadOps = (args: {
   readonly runSummaryOf: (
     runId: string,
   ) => { readonly chatId: string; readonly status: StudioRunStatus } | undefined;
+  readonly noteToldInTx: (threads: ReturnType<ReadThreads>, chatIds: ReadonlyArray<string>) => void;
   readonly addThreadMessageInTx: (input: AddThreadMessageInput) => StudioThreadMessage;
   readonly handQuestionsToPersonInTx: (
     askedChatId: string,
@@ -427,9 +428,15 @@ export const makeThreadOps = (args: {
         return counts;
       }),
 
-    /** Each of these threads' own status, with how the ones inside it are doing. */
-    describeThreads: (chatIds: ReadonlyArray<string>): ReadonlyMap<string, StudioThreadSituation> =>
-      runOp("describe_threads", () => {
+    /**
+     * Each of these threads' own status, with how the ones inside it are doing. `tellsParent`
+     * when the thread above is told of it, and so waits for those that are not done.
+     */
+    describeThreads: (
+      chatIds: ReadonlyArray<string>,
+      options?: { readonly tellsParent?: boolean },
+    ): ReadonlyMap<string, StudioThreadSituation> => {
+      const describe = () => {
         const threads = readThreads(chatIds);
         const situations = new Map<string, StudioThreadSituation>();
         for (const chatId of chatIds) {
@@ -450,7 +457,12 @@ export const makeThreadOps = (args: {
             inside: thread.inside,
           });
         }
+        if (options?.tellsParent === true) args.noteToldInTx(threads, chatIds);
         return situations;
-      }),
+      };
+      return runOp("describe_threads", () =>
+        options?.tellsParent === true ? inStudioTransaction(db, describe) : describe(),
+      );
+    },
   };
 };

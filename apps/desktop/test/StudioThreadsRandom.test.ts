@@ -5,11 +5,8 @@ import {
   type StudioPermissionMode,
   type StudioRun,
 } from "@zeke/shared";
-import {
-  isStudioThreadStateOpen,
-  isTracelessStudioRun,
-  readStudioReport,
-} from "@zeke/shared/studioThreadProgress";
+import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
+import { isStudioThreadStateOpen, isTracelessStudioRun } from "@zeke/shared/studioThreadProgress";
 import { studioTalkLimits } from "@zeke/shared/studioThreadTalks";
 import { Effect, Exit, Fiber, Scope } from "effect";
 import { TestClock } from "effect/testing";
@@ -372,6 +369,7 @@ const seen = {
   deepest: 0,
   written: 0,
   refused: 0,
+  toldAgain: 0,
   asked: 0,
   /** Steps that did not wait for the one before to be over. */
   hurried: 0,
@@ -441,6 +439,8 @@ it.effect.each(seeds)(
         );
       /** Whom a prompt said its thread waits for, and when. */
       const waits: Array<{ readonly by: string; readonly on: string; readonly at: string }> = [];
+      /** The same, kept whatever becomes of the threads. */
+      const everWaited: typeof waits = [];
 
       const checkPrompt = (command: StartRunPayload) =>
         Effect.gen(function* () {
@@ -453,8 +453,11 @@ it.effect.each(seeds)(
           if ((yield* store.getRun(scopeA, runId))?.origin === "studio")
             yield* personGoesOn(chatId);
           if (stoppedByPerson.has(chatId)) {
+            // Or their own words from before: an answer they gave is there to be read.
             const isMoreWork = sent.some(
-              ({ kind, deliveredRunId }) => deliveredRunId === runId && kind === "message",
+              (message) =>
+                message.deliveredRunId === runId &&
+                (message.kind === "message" || isThreadMessageFromPerson(message)),
             );
             if (!isMoreWork) complain("It started, though the person stopped it");
           }
@@ -476,7 +479,10 @@ it.effect.each(seeds)(
           // As it took its messages: what is said of the others was read right after.
           const taken = sent.find(({ deliveredRunId }) => deliveredRunId === runId)?.deliveredAt;
           const read = taken ?? (yield* store.getRun(scopeA, runId))!.createdAt;
-          for (const name of said.waitsFor) waits.push({ by: chatId, on: name, at: read });
+          for (const name of said.waitsFor) {
+            waits.push({ by: chatId, on: name, at: read });
+            everWaited.push({ by: chatId, on: name, at: read });
+          }
           seen.stoppedAlong += said.stoppedAlong.length;
           seen.waitedFor += said.waitsFor.length;
 
@@ -575,6 +581,7 @@ it.effect.each(seeds)(
         const writtenWith = new Map<string, StudioPermissionMode>();
         const log: Array<string> = [];
         waits.length = 0;
+        everWaited.length = 0;
         /** The order of messages and Stops, and the last Stop that reached each thread. */
         let moment = 0;
         const sentAt = new Map<string, number>();
@@ -1047,26 +1054,29 @@ it.effect.each(seeds)(
             for (const message of yield* store.listThreadMessages(scopeA, chatId)) {
               if (message.kind !== "report" || message.toChatId !== chatId) continue;
               if (message.fromRunId === null) continue;
-              // Put away before it read more work, it says so beside its report of the run before.
-              const isOver = readStudioReport(message).outcome === "settled";
-              // So does one that was refused something since, once for all that was.
-              const isOfRefused = message.body.startsWith("[This thread never got what ");
-              if (isOfRefused) {
-                const theirs = yield* store.listThreadMessages(scopeA, message.fromChatId ?? "");
-                const place = theirs.findIndex(({ id }) => id === message.id);
-                const before = theirs.findLastIndex(
-                  (other, index) =>
-                    index < place &&
-                    other.kind === "report" &&
-                    other.fromChatId === message.fromChatId,
-                );
-                const isNew = theirs
-                  .slice(before + 1, place)
-                  .some(({ stateReason }) => stateReason === "more_access");
-                assert.isTrue(isNew, `${message.fromChatId} told again of what was refused`);
+              // Again only to one that was told to wait since, or gave it more: once for each time.
+              const { id, fromLabel, fromRunId, createdAt } = message;
+              const theirs = yield* store.listThreadMessages(scopeA, message.fromChatId ?? "");
+              const place = theirs.findIndex((each) => each.id === id);
+              const earlier = theirs
+                .slice(0, place)
+                .findLast((each) => each.kind === "report" && each.fromRunId === fromRunId);
+              if (earlier !== undefined) {
+                seen.toldAgain += 1;
+                const since = (when: string) => when >= earlier.createdAt && when <= createdAt;
+                const isAwaited =
+                  everWaited.some(
+                    ({ by, on, at: when }) => by === chatId && on === fromLabel && since(when),
+                  ) ||
+                  theirs.some(
+                    (each) =>
+                      each.kind === "message" &&
+                      each.fromChatId === chatId &&
+                      since(each.createdAt),
+                  );
+                assert.isTrue(isAwaited, `${fromRunId} reported twice`);
               }
-              const work =
-                isOver || isOfRefused ? `${message.fromRunId} ${message.id}` : message.fromRunId;
+              const work = earlier === undefined ? fromRunId : `${fromRunId} ${id}`;
               assert.isFalse(reported.has(work), `${work} reported twice`);
               reported.add(work);
               if (message.state === "cancelled") {
@@ -1217,6 +1227,7 @@ it("came to what it is about", () => {
   assert.isAtLeast(seen.deepest, 3);
   assert.isAbove(seen.written, 8);
   assert.isAbove(seen.refused, 3);
+  assert.isAbove(seen.toldAgain, 1);
   assert.isAbove(seen.asked, 1);
   assert.isAbove(seen.hurried, 100);
   assert.isAbove(seen.waitedFor, 8);

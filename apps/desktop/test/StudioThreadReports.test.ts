@@ -89,6 +89,10 @@ const reportsTo = (store: StudioStoreService, chatId: string) =>
       ),
     );
 
+/** The thread above `chatId` is told how that is doing, and waits for it if it is not done. */
+const tell = (store: StudioStoreService, chatId: string) =>
+  store.describeThreads(scopeA, [chatId], { tellsParent: true });
+
 /** Lets every sub-thread with something to read do so, until none has. */
 const drain = (store: StudioStoreService) =>
   Effect.gen(function* () {
@@ -415,44 +419,139 @@ describe("work that ends without a run of its own ending", () => {
     ),
   );
 
-  it.effect("one put away, taken up again and put away with nothing done reports both times", () =>
+  /** What a thread has to do when the one above is told to wait for it, and how that is over. */
+  const ends = {
+    "the person takes back what they had typed": [
+      (store: StudioStoreService) => mine(store, "a"),
+      (store: StudioStoreService) => end(store, "mine-a", "cancelled", { errorCode: "user_stop" }),
+    ],
+    "a run finds nothing left to read": [
+      (store: StudioStoreService) => start(store, "a", "spent", "queued"),
+      (store: StudioStoreService) =>
+        end(store, "spent", "cancelled", { errorCode: "nothing_to_deliver" }),
+    ],
+    "they take that back in a thread inside it": [
+      (store: StudioStoreService) => mine(store, "a1"),
+      (store: StudioStoreService) => end(store, "mine-a1", "cancelled", { errorCode: "user_stop" }),
+    ],
+  } as const;
+  it.effect.each(Object.entries(ends))(
+    "is told once to a parent that was told to wait, when %s",
+    ([, [begin, over]]) =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          for (const chatId of ["a1", "a"]) {
+            yield* start(store, chatId, `first-${chatId}`);
+            yield* end(store, `first-${chatId}`);
+          }
+          assert.lengthOf(yield* reportsTo(store, "main"), 1);
+          yield* begin(store);
+          yield* tell(store, "a");
+          assert.lengthOf(yield* reportsTo(store, "main"), 1);
+          yield* over(store);
+          assert.deepStrictEqual(
+            (yield* reportsTo(store, "main")).slice(1).map(([from, outcome]) => [from, outcome]),
+            [["a", "finished"]],
+          );
+          assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "a"), []);
+        }),
+      ),
+  );
+
+  it.effect("wakes no parent that was told nothing, or that heard of it", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "first");
+        yield* end(store, "first");
+        yield* tell(store, "a");
+        for (const time of [1, 2]) {
+          const runId = `typed-${time}`;
+          yield* startTestRun(store, scopeA, "a", runId, "And this", { runId });
+          // The second time, the thread above hears that it waits for this one.
+          if (time === 2) yield* tell(store, "a");
+          const reports = yield* end(store, runId, "cancelled", { errorCode: "user_stop" });
+          assert.lengthOf(reports, time - 1, runId);
+          if (time === 2) assert.include(reports[0]?.body, "done nothing itself since");
+        }
+      }),
+    ),
+  );
+
+  it.effect.each(["person", "thread"] as const)(
+    "tells nobody who was stopped along with it, or did that (%s)",
+    (by) => {
+      const root = makeTempRoot();
+      return withStudioStore(root, (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          yield* start(store, "a", "first");
+          yield* end(store, "first");
+          // A message that is paused leaves it at rest, though it was given more to do.
+          const { id } = yield* store.addThreadMessage(scopeA, {
+            fromChatId: "main",
+            toChatId: "a",
+            kind: "message",
+            body: "This too",
+          });
+          runStudioSqlForTests(
+            root,
+            scopeA,
+            "UPDATE thread_messages SET state_reason = 'paused' WHERE id = ?",
+            id,
+          );
+          const { reports } = yield* stop(store, by === "person" ? "main" : "a", by);
+          assert.deepStrictEqual(reports, []);
+          assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "a"), []);
+        }),
+      );
+    },
+  );
+
+  it.effect("waits with that while the person has yet to say whether to keep going", () => {
+    const root = makeTempRoot();
+    return withStudioStore(root, (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "first");
+        yield* end(store, "first");
+        yield* start(store, "main", "asks");
+        const { id } = yield* store.addThreadMessage(scopeA, {
+          fromChatId: "main",
+          fromRunId: "asks",
+          toChatId: "a",
+          kind: "message",
+          body: "This too",
+        });
+        runStudioSqlForTests(
+          root,
+          scopeA,
+          "UPDATE thread_messages SET state_reason = 'paused' WHERE id = ?",
+          id,
+        );
+        assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "a"), []);
+        yield* store.cancelPendingThreadMessages(scopeA, { ids: [id] });
+        assert.lengthOf(yield* store.saveDueReports(scopeA, "a"), 1);
+      }),
+    );
+  });
+
+  it.effect("one put away, taken up again and put away reports again to one that was told", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {
         yield* makeChain(store);
         yield* start(store, "a", "cut-off");
         yield* end(store, "cut-off", "interrupted", { errorCode: "app_restarted" });
-        // Done itself, but `a1x` inside it is not.
-        yield* start(store, "a1", "waits");
-        yield* start(store, "a1x", "works");
-        yield* end(store, "waits");
-        const outcomes = (chatId: string) =>
-          reportsTo(store, chatId).pipe(
-            Effect.map((reports) => reports.map(([, outcome]) => outcome)),
-          );
-        for (const chatId of ["a", "a1"]) {
-          yield* store.updateChat(scopeA, { chatId, status: "archived" });
-          yield* store.reopenChat(scopeA, chatId);
-          assert.deepStrictEqual(yield* store.saveDueReports(scopeA, chatId), []);
+        for (const isTold of [false, false, true]) {
+          yield* store.updateChat(scopeA, { chatId: "a", status: "archived" });
+          assert.lengthOf(yield* reportsTo(store, "main"), 1);
+          yield* store.reopenChat(scopeA, "a");
+          if (isTold) yield* tell(store, "a");
         }
         yield* store.updateChat(scopeA, { chatId: "a", status: "archived" });
-        assert.deepStrictEqual(yield* outcomes("main"), ["settled", "settled"]);
-        yield* end(store, "works");
-        yield* drain(store);
-        assert.deepStrictEqual(yield* outcomes("a"), ["settled", "finished"]);
-        // One whose own work ended as it was put away has no more to tell, whatever is inside it.
-        yield* start(store, "a", "ends");
-        yield* start(store, "a1", "goes-on");
-        yield* end(store, "ends", "cancelled", { errorCode: "chat_archived" });
-        yield* store.updateChat(scopeA, { chatId: "a", status: "archived" });
-        yield* store.reopenChat(scopeA, "a");
-        assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "a"), []);
-        assert.lengthOf(yield* outcomes("main"), 3);
-        yield* end(store, "goes-on");
-        // One that was done is not news again, whatever becomes of it.
-        yield* store.updateChat(scopeA, { chatId: "a1", status: "archived" });
-        yield* store.reopenChat(scopeA, "a1");
-        yield* store.updateChat(scopeA, { chatId: "a1", status: "archived" });
-        assert.lengthOf(yield* outcomes("a"), 3);
+        const outcomes = (yield* reportsTo(store, "main")).map(([, outcome]) => outcome);
+        assert.deepStrictEqual(outcomes, ["settled", "settled"]);
       }),
     ),
   );
@@ -1258,7 +1357,7 @@ describe("a message refused as it is delivered, for its thread may do more by th
   );
 
   it.effect(
-    "keeps its sender in another tree waiting no longer, and is told of above its thread",
+    "keeps its sender in another tree waiting no longer, and wakes nobody above its thread",
     () => {
       const root = makeTempRoot();
       return withStudioStore(root, (store) =>
@@ -1281,6 +1380,7 @@ describe("a message refused as it is delivered, for its thread may do more by th
             "UPDATE thread_messages SET state_reason = 'paused' WHERE id = 'to-a-writes'",
           );
           assert.deepStrictEqual(yield* end(store, "writes"), []);
+          yield* store.describeThreads(scopeA, ["a"], { tellsParent: true });
           yield* refuse(store, "a");
           yield* store.saveDueReports(scopeA, "b");
           assert.deepStrictEqual(
@@ -1292,7 +1392,8 @@ describe("a message refused as it is delivered, for its thread may do more by th
             [["b", "finished", "Answer of writes"]],
           );
           yield* store.saveDueReports(scopeA, "a");
-          assert.include((yield* reportsTo(store, "main"))[1]?.[2], refusedNote("b"));
+          // A message that was paused gave nobody work, so nothing is awaited there.
+          assert.lengthOf(yield* reportsTo(store, "main"), 1);
         }),
       );
     },

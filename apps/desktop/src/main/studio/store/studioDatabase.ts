@@ -424,6 +424,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runOp,
       readThreads,
       addReportInTx: threadMessages.helpers.addReportInTx,
+      noteAwaitedInTx: talkRules.noteAwaitedInTx,
     });
     const chat = makeChatOps({
       db: database,
@@ -437,7 +438,6 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       handQuestionsToPersonInTx: threadMessages.helpers.handQuestionsToPersonInTx,
       settleQuestionsOfDeletedInTx: threadMessages.helpers.settleQuestionsOfDeletedInTx,
       reportDeletedInTx: reports.helpers.reportDeletedInTx,
-      noteReopenedInTx: reports.helpers.noteReopenedInTx,
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
     });
     const reconcile = makeReconcileOps({
@@ -472,6 +472,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runOp,
       readThreads,
       getChat: chat.helpers.getChat,
+      noteToldInTx: reports.helpers.noteToldInTx,
       isActiveProject: chat.helpers.isActiveProject,
       insertChatInTx: chat.helpers.insertChatInTx,
       runSummaryOf: run.helpers.runSummaryOf,
@@ -492,6 +493,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       cancelToChatsInTx: threadMessages.helpers.cancelToChatsInTx,
       noteWorkStoppedInTx: talkRules.noteWorkStoppedInTx,
       recordStoppedRunInTx: run.helpers.recordStoppedRunInTx,
+      forgetAwaitedInTx: reports.helpers.forgetAwaitedInTx,
       isHeldBackInTx: reports.helpers.isHeldBackInTx,
       holdReportBackInTx: reports.helpers.holdReportBackInTx,
       saveDueReportsInTx: reports.helpers.saveDueReportsInTx,

@@ -894,7 +894,13 @@ export const makeThreadMessageOps = (args: {
     ops: {
       addThreadMessage: (input: AddThreadMessageInput): StudioThreadMessage =>
         runOp("add_thread_message", () =>
-          inStudioTransaction(db, () => addThreadMessageInTx(input)),
+          inStudioTransaction(db, () => {
+            const { fromChatId: from, toChatId: to } = input;
+            if (input.kind === "message" && from !== null && to !== null) {
+              talks.noteAwaitedInTx({ from, to });
+            }
+            return addThreadMessageInTx(input);
+          }),
         ),
 
       getThreadMessage: (id: string): StudioThreadMessage | undefined =>

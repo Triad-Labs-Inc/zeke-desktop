@@ -423,7 +423,12 @@ describe("StudioStore thread tree", () => {
             // Its sender still shows what became of it.
             ["Goes with it", "cancelled", "main", "Main"],
             // It was at work, and the thread above must not wait for that.
-            ["This thread ended without writing a report.", "pending", null, "a"],
+            [
+              "[This thread has done nothing itself since its last report, and has nothing left to do.]",
+              "pending",
+              null,
+              "a",
+            ],
           ],
         );
         assert.deepStrictEqual(bodies(yield* store.listPendingThreadMessages(scopeA, "a1")), [
@@ -1915,7 +1920,7 @@ describe("StudioStore thread query plans", () => {
     makeThreadTalkOps({ ...deps, rules: talks, addThreadMessageInTx: unused, askAgainFor: unused });
     const { placeInTx } = makeThreadTreeWrites(deps);
     const readThreads = makeReadThreads(deps);
-    makeReportOps({ ...deps, readThreads, addReportInTx: unused });
+    makeReportOps({ ...deps, readThreads, addReportInTx: unused, noteAwaitedInTx: unused });
     makeStopOps({
       ...deps,
       readThreads,
@@ -1924,12 +1929,14 @@ describe("StudioStore thread query plans", () => {
       noteWorkStoppedInTx: unused,
       recordStoppedRunInTx: unused,
       isHeldBackInTx: unused,
+      forgetAwaitedInTx: unused,
       holdReportBackInTx: unused,
       saveDueReportsInTx: unused,
     });
     makeThreadOps({
       ...deps,
       readThreads,
+      noteToldInTx: unused,
       placeInTx,
       saveDueReportsInTx: unused,
       getChat: unused,

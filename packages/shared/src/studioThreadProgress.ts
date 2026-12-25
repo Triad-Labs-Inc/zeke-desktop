@@ -104,6 +104,10 @@ export const isStudioThreadStateOpen = (state: StudioThreadState): boolean =>
 export const isStudioThreadDone = (state: StudioThreadState, openInside: number): boolean =>
   state === "completed" && openInside === 0;
 
+/** Whether more is to come of a thread, itself or from inside it, before it reports. */
+export const isStudioThreadUnfinished = (state: StudioThreadState, openInside: number): boolean =>
+  isStudioThreadStateOpen(state) || (state === "completed" && openInside > 0);
+
 export type MutableStudioThreadCounts = { -readonly [K in keyof StudioThreadCounts]: number };
 
 export const noStudioThreadCounts: StudioThreadCounts = {

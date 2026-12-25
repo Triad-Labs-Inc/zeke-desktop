@@ -1,6 +1,7 @@
 import type { StudioThreadMessage } from "@zeke/shared";
 import {
   isStudioThreadStateOpen,
+  isStudioThreadUnfinished,
   studioFinalAnswerOf,
   studioReportAnswerMaxLength,
   type StudioReportOutcome,
@@ -26,6 +27,10 @@ import { type ThreadReportInput, waitsForRunSql } from "./studioThreadMessageOps
  * work is over by `studioReportOutcomeOf` and the thread's last run has none. So
  * one piece of work is reported once, whatever order things happen in, and more
  * work is reported again.
+ *
+ * Not all work comes to a run: a message is taken back or refused, or the thread is put
+ * away. So once the thread above is told that it waits for one that reported, that report
+ * is not the last word any more (`noteAwaitedInTx`), and it hears once when that is over.
  *
  * A `cancelled` report was held back on purpose: the parent was stopped along
  * with the thread, or stopped it itself, and must not wake for it.
@@ -70,6 +75,10 @@ export interface DueReportsScope {
 /** Message `p` came to a thread that could do more by then than the one that sent it. */
 const isRefusedSql = "(p.state = 'cancelled' AND p.state_reason = 'more_access')";
 
+/** Said for a thread that has told of its last run, but whose parent waited for more. */
+const nothingNewNote =
+  "[This thread has done nothing itself since its last report, and has nothing left to do.]";
+
 /** Said before a thread's own words, which know nothing of it. */
 const refusedNote = (senders: ReadonlyArray<string>): string =>
   `[This thread never got what ${senders.map((title) => `"${title}"`).join(" and ")} last wrote to it, and has done nothing for it: it may do more now than the thread that wrote could then.]`;
@@ -86,6 +95,7 @@ export const makeReportOps = (args: {
   readonly runOp: <A>(operation: string, work: () => A) => A;
   readonly readThreads: ReadThreads;
   readonly addReportInTx: (input: ThreadReportInput) => StudioThreadMessage;
+  readonly noteAwaitedInTx: (pair: { readonly from: string; readonly to: string }) => void;
 }) => {
   const { db, dbPath, runOp, readThreads, addReportInTx } = args;
 
@@ -95,18 +105,22 @@ export const makeReportOps = (args: {
   const listParentsStmt = db.prepare(
     "SELECT DISTINCT parent_chat_id AS chat_id FROM chats WHERE parent_chat_id IS NOT NULL",
   );
-  // Something sent to it after a report made it look at work again. When that was never begun, or
-  // was refused, no run of its own says so, and whoever is told it is at work still waits. So does
-  // the thread above one that was put away, and then taken up again.
   const selectReportedStmt = db.prepare(
-    `SELECT 1 FROM thread_messages r
-      WHERE r.from_chat_id = ?1 AND r.kind = 'report' AND r.from_run_id IS ?2
-        AND json_extract(r.payload_json, '$.reopened') IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM thread_messages p
-           WHERE p.to_chat_id = ?1 AND p.kind = 'message' AND p.rowid > r.rowid
-             AND ((p.state = 'pending' AND p.state_reason IS NULL) OR ${isRefusedSql})
-        )`,
+    `SELECT count(*) AS told,
+            count(*) FILTER (
+              WHERE json_extract(payload_json, '$.awaitedBy') IS NOT ?3
+            ) AS settled,
+            EXISTS (
+              SELECT 1 FROM thread_messages
+               WHERE to_chat_id = ?1 AND from_chat_id = ?3
+                 AND state = 'pending' AND state_reason = 'paused'
+            ) AS is_paused
+       FROM thread_messages
+      WHERE from_chat_id = ?1 AND kind = 'report' AND from_run_id IS ?2`,
+  );
+  const forgetAwaitedStmt = db.prepare(
+    `UPDATE thread_messages SET payload_json = json_remove(payload_json, '$.awaitedBy')
+      WHERE from_chat_id = ? AND kind = 'report'`,
   );
   const listRefusedSinceStmt = db.prepare(
     `SELECT DISTINCT p.from_label FROM thread_messages p
@@ -116,11 +130,6 @@ export const makeReportOps = (args: {
            WHERE told.from_chat_id = ?1 AND told.kind = 'report' AND told.rowid > p.rowid
         )
       ORDER BY p.rowid ASC`,
-  );
-  const noteReopenedStmt = db.prepare(
-    `UPDATE thread_messages SET payload_json = json_patch(payload_json, '{"reopened":true}')
-      WHERE from_chat_id = ? AND kind = 'report' AND from_run_id IS ?
-        AND json_extract(payload_json, '$.outcome') = 'settled'`,
   );
   const selectBranchStmt = db.prepare("SELECT worktree_branch FROM chats WHERE chat_id = ?");
   // The last run an agent worked in. Its words may have been in an earlier report.
@@ -192,8 +201,16 @@ export const makeReportOps = (args: {
       ORDER BY told.created_at ASC, told.position ASC`,
   );
 
-  const isReported = (thread: ReadThread): boolean =>
-    selectReportedStmt.get(thread.chatId, thread.lastRunId) !== undefined;
+  /**
+   * Whether its last run was reported, and whether that is still the last word: the thread above
+   * waits for nothing since, or the person has yet to say whether what it sent may go on.
+   */
+  const readReported = ({ chatId, lastRunId, parentId }: ReadThread) => {
+    const row = selectReportedStmt.get(chatId, lastRunId, parentId);
+    const isTold = Number(row?.told) > 0;
+    return { isTold, isLastWord: Number(row?.settled) > 0 || (isTold && row?.is_paused === 1) };
+  };
+  const isReported = (thread: ReadThread): boolean => readReported(thread).isLastWord;
 
   const readAnswer = (
     chatId: string,
@@ -234,11 +251,17 @@ export const makeReportOps = (args: {
     const refused = listRefusedSinceStmt
       .all(thread.chatId)
       .map((row) => readTextColumn(dbPath, row.from_label, "corrupt_thread_message_label"));
+    const note =
+      refused.length > 0
+        ? refusedNote(refused)
+        : readReported(thread).isTold
+          ? nothingNewNote
+          : null;
     return addReportInTx({
       fromChatId: thread.chatId,
       fromRunId: thread.lastRunId,
       toChatId,
-      body: refused.length === 0 ? body : `${refusedNote(refused)}\n\n${body}`.trim(),
+      body: note === null ? body : `${note}\n\n${body}`.trim(),
       payload,
       ...(at === undefined ? {} : { createdAt: at }),
     });
@@ -276,17 +299,19 @@ export const makeReportOps = (args: {
     helpers: {
       saveDueReportsInTx,
 
-      /**
-       * After a thread that was put away is taken up again. With more to come of it, that it was
-       * put away is no longer the last word, however it ends now.
-       */
-      noteReopenedInTx: (chatId: string): void => {
-        const thread = readThreads([chatId]).get(chatId);
-        if (thread === undefined) return;
-        const isOpen =
-          isStudioThreadStateOpen(thread.state) ||
-          (thread.state === "completed" && thread.inside.open > 0);
-        if (isOpen) noteReopenedStmt.run(chatId, thread.lastRunId);
+      /** The threads above these are told how they are doing, and wait for those that are not done. */
+      noteToldInTx: (threads: ReturnType<ReadThreads>, chatIds: ReadonlyArray<string>): void => {
+        for (const chatId of chatIds) {
+          const thread = threads.get(chatId);
+          if (thread === undefined || thread.parentId === null) continue;
+          if (!isStudioThreadUnfinished(thread.state, thread.inside.open)) continue;
+          args.noteAwaitedInTx({ from: thread.parentId, to: chatId });
+        }
+      },
+
+      /** The thread above waits for this one no longer: it was stopped along with it, or did that. */
+      forgetAwaitedInTx: (chatId: string): void => {
+        forgetAwaitedStmt.run(chatId);
       },
 
       /** The same for every tree, when the app starts. */

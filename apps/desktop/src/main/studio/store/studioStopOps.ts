@@ -1,5 +1,8 @@
 import type { RunTarget, StudioChat, StudioRun, StudioThreadMessage } from "@zeke/shared";
-import { isStudioThreadStateOpen } from "@zeke/shared/studioThreadProgress";
+import {
+  isStudioThreadStateOpen,
+  isStudioThreadUnfinished,
+} from "@zeke/shared/studioThreadProgress";
 import type { DatabaseSync } from "node:sqlite";
 import type { DueReportsScope, HoldReportBackInput, StoppedBy } from "./studioReportOps.ts";
 import {
@@ -9,7 +12,7 @@ import {
   storedInstant,
 } from "./studioRows.ts";
 import { StudioNotFoundError } from "./studioStoreErrors.ts";
-import type { ReadThread, ReadThreads } from "./studioThreadStates.ts";
+import type { ReadThreads } from "./studioThreadStates.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
 /**
@@ -54,10 +57,6 @@ const isUnsent = (run: StudioRun): boolean =>
 const leavesNoTrace = (run: StudioRun): boolean =>
   run.origin !== "delegation" && run.startedAt === null;
 
-/** Whether a thread has yet to report, so that it must be saved as stopped if no run of its says so. */
-const isUnfinished = (thread: ReadThread): boolean =>
-  isStudioThreadStateOpen(thread.state) || (thread.state === "completed" && thread.inside.open > 0);
-
 const isEnding = (run: StudioRun): boolean => run.status === "cancelling";
 
 export const makeStopOps = (args: {
@@ -71,6 +70,7 @@ export const makeStopOps = (args: {
   ) => ReadonlyArray<StudioThreadMessage>;
   readonly noteWorkStoppedInTx: (chatIds: ReadonlyArray<string>) => void;
   readonly recordStoppedRunInTx: (chatId: string, target: RunTarget, at: string) => StudioRun;
+  readonly forgetAwaitedInTx: (chatId: string) => void;
   readonly isHeldBackInTx: (runId: string) => boolean;
   readonly holdReportBackInTx: (input: HoldReportBackInput) => void;
   readonly saveDueReportsInTx: (
@@ -148,10 +148,13 @@ export const makeStopOps = (args: {
             // A main thread owes nobody a report, and its own Continue stays of use.
             if (thread.parentId === null || thread.state === "settled") continue;
             const isTop = thread.chatId === input.chatId;
+            if (!isTop || input.by === "thread") args.forgetAwaitedInTx(thread.chatId);
             const ending = toStop.filter((run) => run.chatId === thread.chatId);
             /** Stopped before, and that has yet to end. */
             const wasEnding = ending.length > 0 && ending.every(isEnding);
-            const isAtRest = ending.length === 0 && !isUnfinished(thread);
+            // One that has yet to report must be saved as stopped if no run of its says so.
+            const isAtRest =
+              ending.length === 0 && !isStudioThreadUnfinished(thread.state, thread.inside.open);
             let endedBy = ending.findLast((run) => !leavesNoTrace(run))?.runId ?? null;
             if (endedBy === null && (wasEnding || isAtRest)) {
               endedBy = thread.lastRunId;
