@@ -1,11 +1,15 @@
 import type { StudioPermissionMode, StudioProvider } from "@zeke/shared";
 import { studioProviders } from "@zeke/shared/studioState";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { handleAcpPermissionRequest } from "../src/runner/adapters/antigravityPermissions.ts";
 import { evaluateClaudeToolPermission } from "../src/runner/adapters/claudePermissionMediator.ts";
-import { mapCodexPermissionPolicy } from "../src/runner/adapters/codexProtocol.ts";
+import {
+  mapCodexItemActivity,
+  mapCodexPermissionPolicy,
+} from "../src/runner/adapters/codexProtocol.ts";
 import { createCodexTurnRouter } from "../src/runner/adapters/codexRouting.ts";
 import { evaluateOpenCodePermissionRequest } from "../src/runner/adapters/opencodeProtocol.ts";
 import { evaluatePiToolGate } from "../src/runner/adapters/piProtocol.ts";
@@ -517,6 +521,51 @@ describe.skipIf(gitBinary === null)("Paths as Pi reads them", () => {
     }
   });
 
+  it("refuses an edit that finds a link to Git's file under another spelling", async () => {
+    const repo = makeGitRepo();
+    for (const name of [
+      "it\u2019s.md",
+      "odd name",
+      "Shot 1\u202FAM.png",
+      "re\u0301sume\u0301.md",
+    ]) {
+      symlinkSync(path.join(repo, ".git", "config"), path.join(repo, name));
+    }
+    for (const file of [
+      "it's.md",
+      `${repo}/it's.md`,
+      `file://${repo}/it's.md`,
+      `file://${repo}/odd%C2%A0name`,
+      "Shot 1 AM.png",
+      "r\u00E9sum\u00E9.md",
+    ]) {
+      assert.deepStrictEqual(await writeWithPi("allow_edits", repo, file), [false, 0], file);
+    }
+  });
+
+  it("lets such names through where they are only names", async () => {
+    const folder = path.join(makeTempDir("zeke-git-write-"), "Ann's caf\u00E9");
+    mkdirSync(folder);
+    for (const file of ["it's.md", `${folder}/it's.md`, "th\u00E9.md", "Shot 2 PM.png"]) {
+      assert.deepStrictEqual(await writeWithPi("allow_edits", folder, file), [true, 0], file);
+    }
+  });
+
+  it("follows links in a path from the home folder", async () => {
+    // A folder of our own there: `~` can't be pointed elsewhere without changing the environment.
+    const home = mkdtempSync(path.join(homedir(), ".zeke-test-"));
+    try {
+      git(home, "init", "--quiet");
+      symlinkSync(path.join(home, ".git", "hooks"), path.join(home, "link"));
+      const inHome = `~/${path.basename(home)}`;
+      const throughLink = await writeWithPi("allow_edits", home, `${inHome}/link/../config`);
+      expect(throughLink).toEqual([false, 0]);
+      expect(await writeWithPi("allow_edits", home, `${inHome}/notes.md`)).toEqual([true, 0]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("refuses the home folder and an address that names no file, and lets ordinary ones through", async () => {
     const repo = makeGitRepo();
     for (const file of ["~/.gitconfig", "~", "@~/notes.md", "file://%2F", "file:///a%2Fb"]) {
@@ -540,6 +589,13 @@ const writableRootsOf = (
   });
   return sandboxPolicy.writableRoots;
 };
+
+describe("The title of a Codex edit", () => {
+  it("counts a file whose name ends in a space once", () => {
+    const item = { id: "1", type: "fileChange", changes: [{ path: "notes " }] };
+    expect(mapCodexItemActivity(item, "completed")?.title).toBe("Update notes");
+  });
+});
 
 describe.skipIf(gitBinary === null)("Codex commands in Auto", () => {
   it("may not write a worktree's shared Git folder", () => {

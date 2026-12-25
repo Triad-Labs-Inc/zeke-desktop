@@ -986,7 +986,7 @@ export const mapCodexItemActivity = (
       detail = appendActivityDetailSuffix(detail, `Exit code ${item.exitCode}`);
     }
   } else if (itemType === "fileChange") {
-    const paths = extractCodexFileChangePaths(item);
+    const paths = Array.from(new Set(extractCodexFileChangePaths(item).map((file) => file.trim())));
     if (paths.length === 1) {
       rawTitle = `Update ${paths[0]}`;
     } else if (paths.length > 1) {

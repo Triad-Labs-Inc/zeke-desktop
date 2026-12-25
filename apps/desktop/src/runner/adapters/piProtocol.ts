@@ -12,6 +12,7 @@ import {
   studioProviderPermissionModes,
   studioReasoningEfforts,
 } from "@zeke/shared/studioState";
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -872,27 +873,40 @@ const piPathFieldKeys = new Set([
   "dir",
 ]);
 
-/** `~` and `file:` addresses as Pi resolves them. Throws for an address that names no path. */
-const expandPiPath = (text: string): string =>
-  text === "~" || text.startsWith("~/")
-    ? path.join(homedir(), text.slice(1))
-    : text.startsWith("file://")
-      ? fileURLToPath(text)
-      : text;
+const withPlainSpaces = (text: string): string =>
+  text.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+
+/** The names Pi looks for when it finds no file called `text`: spellings macOS gives a name. */
+const otherSpellings = (text: string): ReadonlyArray<string> =>
+  [text, text.normalize("NFD")].flatMap((each) => [
+    each,
+    each.replace(/ (AM|PM)\./gi, "\u202F$1."),
+    each.replace(/'/g, "\u2019"),
+  ]);
 
 /**
- * Every file `raw` may name to Pi, the likeliest first. Pi's versions differ in what they do
- * with odd spaces, one leading `@`, `~`, `file:` addresses, and the `..` of an absolute path,
- * which on disk leads elsewhere behind a link. All must pass, whichever version runs.
+ * Every file `raw` may name to Pi, the likeliest first. Pi's versions (0.50 to 1.12) differ in
+ * what they do with odd spaces, one leading `@`, `file:` addresses, and the `..` of an absolute
+ * path, which on disk leads elsewhere behind a link. All must pass, whichever version runs.
+ * Throws for a `file:` address that names no path.
  */
 const piPathReadings = (raw: string, cwd: string): ReadonlyArray<string> => {
+  const placed = (text: string): ReadonlyArray<string> => {
+    const file = text === "~" || text.startsWith("~/") ? `${homedir()}${text.slice(1)}` : text;
+    return path.isAbsolute(file) ? [path.resolve(file), file] : [path.resolve(cwd, file)];
+  };
   const bare = raw.replace(/^@/, "");
-  const plain = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ").replace(/^@/, "");
-  return [plain, bare, raw]
-    .flatMap((text) => [expandPiPath(text), text])
-    .flatMap((file) =>
-      path.isAbsolute(file) ? [path.resolve(file), file] : [path.resolve(cwd, file)],
-    );
+  const texts = [withPlainSpaces(bare), bare, raw]
+    .flatMap((text) => [text.startsWith("file://") ? fileURLToPath(text) : text, text])
+    .flatMap((text) => [text, withPlainSpaces(text)]);
+  const spellings = new Set(texts.flatMap(otherSpellings));
+  return [
+    ...texts.flatMap(placed),
+    ...Array.from(spellings)
+      .filter((text) => !texts.includes(text))
+      .flatMap(placed)
+      .filter((file) => existsSync(file)),
+  ];
 };
 
 const extractPiToolTargetPaths = (rawInput: unknown): ReadonlyArray<string> => {
