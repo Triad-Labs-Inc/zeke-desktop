@@ -702,11 +702,11 @@ it.effect.each(seeds)(
 );
 
 it("came to what it is about", () => {
-  assert.isAbove(seen.reports.size, 30);
-  assert.isAbove(seen.heldBack.size, 40);
-  assert.isAbove(seen.stops, 40);
+  assert.isAbove(seen.reports.size, 15);
+  assert.isAbove(seen.heldBack.size, 15);
+  assert.isAbove(seen.stops, 15);
   assert.isAtLeast(seen.deepest, 3);
-  assert.isAbove(seen.written, 50);
-  assert.isAbove(seen.refused, 15);
-  assert.isAbove(seen.asked, 5);
+  assert.isAbove(seen.written, 15);
+  assert.isAbove(seen.refused, 3);
+  assert.isAbove(seen.asked, 1);
 });

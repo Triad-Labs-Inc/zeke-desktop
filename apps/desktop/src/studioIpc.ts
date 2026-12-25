@@ -320,6 +320,11 @@ export interface StudioChatSummary {
   readonly lastRunStatus?: StudioRun["status"] | null;
   /** Missing when nothing in its mailbox waits. */
   readonly mail?: StudioThreadMail;
+  /**
+   * The nearest thread above it that is listed, when its own parent is settled and so
+   * is not: it still counts there. Missing otherwise.
+   */
+  readonly insideChatId?: string;
 }
 
 /** What the person did with a question. */

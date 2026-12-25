@@ -286,6 +286,42 @@ describe("a parent and its sub-threads", () => {
     );
   });
 
+  it.live("counts for the threads above when one between them is settled, and back", () => {
+    const agent = makeAgent();
+    const harness = makeStudioHarness({
+      adapters: () => agent.adapters,
+      mailboxDelays: { wakeMillis: 20, retryMillis: [20, 20] },
+    });
+    return Effect.gen(function* () {
+      yield* (yield* RunnerSupervisor).waitUntilReady();
+      const studio = yield* Studio;
+      const { main, outer, inner } = yield* makeThree(agent);
+      const deep = yield* startIn(agent, inner, "Deep");
+      const shown = () =>
+        harness.changed
+          .flatMap(({ patches }) => patches)
+          .findLast(
+            (patch) => patch.kind === "chat_upserted" && patch.summary.chat.chatId === deep,
+          );
+      for (const [change, expected] of [
+        [studio.archiveChat(inner), outer],
+        [studio.archiveChat(outer), main],
+        [studio.reopenChat(inner), undefined],
+      ] as const) {
+        harness.changed.length = 0;
+        assert.isTrue((yield* change).ok);
+        const patch = shown();
+        assert.isTrue(patch?.kind === "chat_upserted", "Its row was not brought up to date");
+        const { chats } = yield* studio.getSnapshot;
+        const listed = chats.find(({ chat }) => chat.chatId === deep)?.insideChatId;
+        assert.strictEqual(listed, expected);
+        if (patch?.kind === "chat_upserted") {
+          assert.strictEqual(patch.summary.insideChatId, expected);
+        }
+      }
+    }).pipe(Effect.provide(harness.layer));
+  });
+
   it.live("goes on without a parent that is gone, and keeps the report of a settled one", () => {
     const agent = makeAgent();
     return withApp(

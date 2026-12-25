@@ -102,17 +102,17 @@ const byAge = (one: StudioChatSummary, other: StudioChatSummary): number =>
 
 /**
  * Each thread's parent among the ones listed. One whose own parent is
- * settled or gone sits directly inside its main thread, if that is listed;
- * else it is a main thread. In a circle, the oldest is the main thread.
+ * settled or gone sits inside the next thread above that is listed, or else
+ * its main thread; with none it is a main thread. In a circle, the oldest is the main thread.
  */
 const parentsOf = (
   summaries: ReadonlyMap<string, StudioChatSummary>,
 ): ReadonlyMap<string, string | null> => {
   const parents = new Map<string, string | null>();
-  for (const [chatId, { chat }] of summaries) {
-    const parent = [chat.parentChatId, chat.parentChatId === null ? null : chat.rootChatId].find(
-      (id) => id !== null && id !== chatId && summaries.has(id),
-    );
+  for (const [chatId, { chat, insideChatId = null }] of summaries) {
+    const above =
+      chat.parentChatId === null ? [] : [chat.parentChatId, insideChatId, chat.rootChatId];
+    const parent = above.find((id) => id !== null && id !== chatId && summaries.has(id));
     parents.set(chatId, parent ?? null);
   }
   const checked = new Set<string>();

@@ -213,11 +213,20 @@ export const extractActivitiesForRun = (
   return items;
 };
 
+/** `insideChatId` of a chat's summary, from the threads above it, its parent first. */
+const listedAbove = (chat: StudioChat, above: Iterable<StudioChat>): string | undefined => {
+  for (const { chatId, status } of above) {
+    if (status === "active") return chatId === chat.parentChatId ? undefined : chatId;
+  }
+  return undefined;
+};
+
 export const summarizeChatFromRows = (
   chat: StudioChat,
   runs: ReadonlyArray<StudioRun>,
   pendingApprovals: ReadonlyArray<StudioApproval>,
   mail?: StudioThreadMail,
+  insideChatId?: string,
 ): StudioChatSummary => {
   const activeRun = runs.find((run) => !isTerminalRunStatus(run.status));
   const latestRun = runs.findLast((run) => !isTracelessStudioRun(run));
@@ -228,6 +237,7 @@ export const summarizeChatFromRows = (
     hasInterruptedRun: latestRun?.status === "interrupted",
     lastRunStatus: latestRun?.status ?? null,
     ...(mail === undefined ? {} : { mail }),
+    ...(insideChatId === undefined ? {} : { insideChatId }),
   };
 };
 
@@ -246,7 +256,8 @@ export const buildSingleChatSummary = (
       store.listApprovals(scope, { chatId, pendingOnly: true }),
       store.getThreadMail(scope, chatId),
     ]);
-    return summarizeChatFromRows(chat, runs, pendingApprovals, mail);
+    const above = chat.parentChatId === null ? [] : yield* store.listChatAncestors(scope, chatId);
+    return summarizeChatFromRows(chat, runs, pendingApprovals, mail, listedAbove(chat, above));
   });
 
 type StudioScopeRows = Pick<StudioSnapshot, "chats" | "activeRuns" | "pendingApprovals"> & {
@@ -278,7 +289,21 @@ const buildAllChatSummaries = (
     for (const approval of pendingApprovals) {
       pendingByChat.set(approval.chatId, (pendingByChat.get(approval.chatId) ?? 0) + 1);
     }
+    const byId = new Map(allChats.map((chat) => [chat.chatId, chat]));
+    const threadsAbove = function* (chat: StudioChat): Generator<StudioChat> {
+      // The first one listed ends it, so only settled ones are ever passed.
+      const seen = new Set<string>();
+      let next = chat.parentChatId;
+      while (next !== null && !seen.has(next)) {
+        const above = byId.get(next);
+        if (above === undefined) return;
+        seen.add(next);
+        yield above;
+        next = above.parentChatId;
+      }
+    };
     const chats = activeChats.map((chat): StudioChatSummary => {
+      const insideChatId = listedAbove(chat, threadsAbove(chat));
       const lastRunStatus = latestStatusByChat.get(chat.chatId) ?? null;
       const mail = mailByChat.get(chat.chatId);
       return {
@@ -288,6 +313,7 @@ const buildAllChatSummaries = (
         hasInterruptedRun: lastRunStatus === "interrupted",
         lastRunStatus,
         ...(mail === undefined ? {} : { mail }),
+        ...(insideChatId === undefined ? {} : { insideChatId }),
       };
     });
     return {
@@ -330,6 +356,23 @@ export const buildChatSummaryPatches = (
     Effect.orElseSucceed((): ReadonlyArray<StudioPatch> => []),
   );
 };
+
+/** The rows of the threads inside one that was settled or reopened: some count elsewhere now. */
+export const buildPatchesInside = (
+  store: StudioStoreService,
+  scope: StudioScope,
+  chatId: string,
+): Effect.Effect<ReadonlyArray<StudioPatch>> =>
+  store.listChatDescendants(scope, chatId).pipe(
+    Effect.orElseSucceed((): ReadonlyArray<StudioChat> => []),
+    Effect.flatMap((inside) =>
+      buildChatSummaryPatches(
+        store,
+        scope,
+        inside.map((chat) => chat.chatId),
+      ),
+    ),
+  );
 
 export const buildStudioScopeData = (
   store: StudioStoreService,

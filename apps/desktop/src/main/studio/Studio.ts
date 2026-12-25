@@ -107,6 +107,7 @@ import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
+  buildPatchesInside,
   buildSingleChatSummary,
   formatStudioStoreError,
   isRecoveryStoreError,
@@ -1338,6 +1339,7 @@ const makeStudio = Effect.gen(function* () {
             projection.clearHiddenDirty(scope, chatId);
             yield* projection.emitScopePatches(scope, [
               { kind: "chat_deleted", chatId, detachLibraryFiles: false },
+              ...(yield* buildPatchesInside(store, scope, chatId)),
               ...(yield* archivedCountPatches(store, scope)),
             ]);
             yield* questionFeed.changed(scope);
