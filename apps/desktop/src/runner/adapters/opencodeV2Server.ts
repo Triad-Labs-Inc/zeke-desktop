@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { sharedAgentServerId } from "../../studio/sharedAgentServers.ts";
 import type { AdapterRunInput } from "../HarnessAdapter.ts";
 import { pickProviderEnv } from "../providerEnv.ts";
 import { raceWithAbort } from "./adapterUtils.ts";
@@ -389,7 +390,7 @@ export const createOpenCode2ServerPool = (
 
     const promise = (async (): Promise<PooledOpenCode2Server> => {
       const started = await spawnAndVerify({
-        runId: `opencode2-server-${randomUUID()}`,
+        runId: sharedAgentServerId("opencode", randomUUID()),
         binaryPath: opts.binaryPath,
         cwd: tmpdir(),
         configDir: opts.configDir,

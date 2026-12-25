@@ -36,6 +36,7 @@ import { handedFilesOf } from "./handedFiles.ts";
 import { createSlidesPresenterPreloadApi } from "./slidesPresenterBridge.ts";
 import {
   createStudioPreloadApi,
+  createStudioMachineLoadPreloadApi,
   createStudioPrivateCopyPreloadApi,
   createStudioPublishPreloadApi,
 } from "./studioBridge.ts";
@@ -1056,6 +1057,7 @@ const api: ZekeApi = {
   ...createStudioSavesPreloadApi(ipcRenderer),
   ...createStudioPublishPreloadApi(ipcRenderer),
   ...createStudioPrivateCopyPreloadApi(ipcRenderer),
+  ...createStudioMachineLoadPreloadApi(ipcRenderer),
   ...createSlidesPresenterPreloadApi(ipcRenderer),
 };
 

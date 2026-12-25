@@ -1815,6 +1815,7 @@ export function stubZeke(
     presenter,
     setStudioSnapshot: studio.setStudioSnapshot,
     pushStudioChanged: studio.pushStudioChanged,
+    pushStudioMachineWarning: studio.pushStudioMachineWarning,
     pushStudioInvalidated: studio.pushStudioInvalidated,
   };
 }

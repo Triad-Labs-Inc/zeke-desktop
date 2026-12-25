@@ -32,6 +32,10 @@ import type {
 } from "../src/studioIpc.ts";
 import { emptyStudioDiffSummary } from "@zeke/shared/studioDiff";
 import type { StudioPrivateCopyZekeApi } from "../src/studioPrivateCopyIpc.ts";
+import type {
+  StudioMachineLoadZekeApi,
+  StudioMachineWarning,
+} from "../src/studioMachineLoadIpc.ts";
 import type { StudioPublishZekeApi } from "../src/studioPublishIpc.ts";
 
 /**
@@ -60,12 +64,14 @@ export interface FakeStudioOptions {
   readonly studioAccountData?: ReadonlyArray<string>;
   readonly studioPublishHandlers?: Partial<StudioPublishZekeApi>;
   readonly studioPrivateCopyHandlers?: Partial<StudioPrivateCopyZekeApi>;
+  readonly studioMachineLoadHandlers?: Partial<StudioMachineLoadZekeApi>;
 }
 
 export function fakeStudioApi(options: FakeStudioOptions) {
   let currentSnapshot = options.studioSnapshot ?? emptyStudioSnapshot();
   const changedListeners = new Set<(event: StudioChangedEvent) => void>();
   const invalidatedListeners = new Set<(event: StudioInvalidatedEvent) => void>();
+  const machineWarningListeners = new Set<(warning: StudioMachineWarning | null) => void>();
   const studioCalls: Array<{ readonly name: string; readonly args: ReadonlyArray<unknown> }> = [];
   const accountData = new Set(options.studioAccountData ?? []);
   // Chats as renames and moves left them, so a later call answers with the latest.
@@ -81,7 +87,8 @@ export function fakeStudioApi(options: FakeStudioOptions) {
   const api: StudioZekeApi &
     SlidesPresenterZekeApi &
     StudioPublishZekeApi &
-    StudioPrivateCopyZekeApi = {
+    StudioPrivateCopyZekeApi &
+    StudioMachineLoadZekeApi = {
     ...fakePresenterApi().api,
     getStudioSnapshot: () => {
       record("getStudioSnapshot");
@@ -1270,6 +1277,27 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         options.studioPrivateCopyHandlers?.listStudioCopiedFrom?.(request) ?? Promise.resolve([])
       );
     },
+    getStudioMachineWarning: () => {
+      record("getStudioMachineWarning");
+      return (
+        options.studioMachineLoadHandlers?.getStudioMachineWarning?.() ?? Promise.resolve(null)
+      );
+    },
+    dismissStudioMachineWarning: (appearance) => {
+      record("dismissStudioMachineWarning", appearance);
+      return Promise.resolve();
+    },
+    getStudioMachineUse: (request) => {
+      record("getStudioMachineUse", request);
+      return (
+        options.studioMachineLoadHandlers?.getStudioMachineUse?.(request) ??
+        Promise.resolve({ ok: true, data: [] })
+      );
+    },
+    onStudioMachineWarningChanged: (listener) => {
+      machineWarningListeners.add(listener);
+      return () => machineWarningListeners.delete(listener);
+    },
   };
 
   return {
@@ -1277,6 +1305,11 @@ export function fakeStudioApi(options: FakeStudioOptions) {
     studioCalls,
     setStudioSnapshot: (next: StudioSnapshot) => {
       currentSnapshot = next;
+    },
+    pushStudioMachineWarning: (warning: StudioMachineWarning | null) => {
+      for (const listener of machineWarningListeners) {
+        listener(warning);
+      }
     },
     pushStudioChanged: (event: StudioChangedEvent) => {
       for (const listener of changedListeners) {
