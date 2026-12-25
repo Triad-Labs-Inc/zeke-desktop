@@ -1228,12 +1228,12 @@ const makeStudio = Effect.gen(function* () {
       return yield* dispatcher.finishCancelledStartingRun(scope, step.chatId, step.runId);
     });
 
-  const stopThread: StudioService["stopThread"] = ({ chatId, seen, expectedScope }) =>
+  const stopThread: StudioService["stopThread"] = ({ chatId, expectedScope, ...aim }) =>
     withActiveScope(expectedScope, (scope) =>
       runStoreAnswer(
         scope,
         stopThreads
-          .stop(scope, chatId, "person", seen)
+          .stop(scope, chatId, "person", aim)
           .pipe(Effect.map(({ stopped, stoppedInside }) => ({ stopped, stoppedInside }))),
       ),
     );

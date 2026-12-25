@@ -2,7 +2,7 @@ import type { StudioScope, zekeStopThreadTool, ZekeToolResponse } from "@zeke/sh
 import { readStudioReference } from "@zeke/shared/studioLinks";
 import { Effect } from "effect";
 import {
-  type SeenTask,
+  type StopThreadsInput,
   StudioNotFoundError,
   type StudioStoreError,
   type StudioStoreService,
@@ -44,14 +44,10 @@ export const makeStopThreads = (deps: StopThreadsDeps) => {
     scope: StudioScope,
     chatId: string,
     by: "person" | "thread",
-    seen?: SeenTask,
+    aim: Pick<StopThreadsInput, "seen" | "isForAll"> = {},
   ): Effect.Effect<StoppedThreads, StudioStoreError> =>
     Effect.gen(function* () {
-      const stopped = yield* store.stopThreads(scope, {
-        chatId,
-        by,
-        ...(seen === undefined ? {} : { seen }),
-      });
+      const stopped = yield* store.stopThreads(scope, { ...aim, chatId, by });
       yield* mailbox.threadsStopped(scope, stopped);
       for (const run of [...stopped.runs, ...stopped.recorded]) {
         yield* projection.emitCommittedDetail(scope, run.chatId, run.runId, {

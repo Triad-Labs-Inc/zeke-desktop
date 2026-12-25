@@ -112,6 +112,7 @@ export const StudioIpcChannel = {
   createStudioProject: "studio:create-project",
   updateStudioProject: "studio:update-project",
   archiveStudioProject: "studio:archive-project",
+  findStudioChat: "studio:find-chat",
   renameStudioChat: "studio:rename-chat",
   reopenStudioChat: "studio:reopen-chat",
   listArchivedStudioChats: "studio:list-archived-chats",
@@ -205,6 +206,7 @@ export const studioChannels = [
   StudioIpcChannel.createStudioProject,
   StudioIpcChannel.updateStudioProject,
   StudioIpcChannel.archiveStudioProject,
+  StudioIpcChannel.findStudioChat,
   StudioIpcChannel.renameStudioChat,
   StudioIpcChannel.reopenStudioChat,
   StudioIpcChannel.listArchivedStudioChats,
@@ -328,6 +330,8 @@ export interface StudioChatSummary {
   readonly hasInterruptedRun: boolean;
   /** Its last run's status; missing or `null` before its first. */
   readonly lastRunStatus?: StudioRun["status"] | null;
+  /** How long its ended runs worked, together, in milliseconds; missing while none did. */
+  readonly workedMs?: number;
   /** Missing when nothing in its mailbox waits. */
   readonly mail?: StudioThreadMail;
   /**
@@ -425,10 +429,14 @@ export interface StudioChatPage {
   readonly threadMessagesByRun?: Readonly<Record<string, ReadonlyArray<StudioThreadMessage>>>;
   /** How many messages went undelivered with each run the person stopped. */
   readonly stoppedMessagesByRun?: Readonly<Record<string, number>>;
+  /** What the thread above asked this one to do, from the moment it was started. */
+  readonly brief?: StudioThreadMessage;
   /** Everything this thread asked, open or not, oldest first; `question.fromRunId` is the run that did. */
   readonly questions?: ReadonlyArray<StudioThreadQuestion>;
   /** What its agent sent to other threads, oldest first; `fromRunId` is the run that did. */
   readonly sentThreadMessages?: ReadonlyArray<StudioThreadMessage>;
+  /** The settled threads each run started, oldest first: the list of threads has none of them. */
+  readonly settledThreadsByRun?: Readonly<Record<string, ReadonlyArray<string>>>;
 }
 
 export type StudioPatch =
@@ -947,6 +955,8 @@ export interface StudioStopThreadRequest extends StudioExpectedScopeGuard {
     /** The button said that threads inside stop as well, so they do either way. */
     readonly withInside: boolean;
   };
+  /** Stop all: also what the person has queued in the thread itself, which goes next otherwise. */
+  readonly isForAll?: boolean;
 }
 
 /** What Stop stopped, so the window can say it. */
@@ -1467,6 +1477,11 @@ export interface StudioZekeApi {
     projectId: string,
     expectedScope?: StudioScope,
   ) => Promise<StudioAnswer<StudioProject>>;
+  /** One thread by its ID, settled or not, however many the window lists; `null` once it is deleted. */
+  readonly findStudioChat: (
+    chatId: string,
+    expectedScope?: StudioScope,
+  ) => Promise<StudioAnswer<StudioChat | null>>;
   readonly renameStudioChat: (
     request: StudioRenameChatRequest,
   ) => Promise<StudioAnswer<StudioChat>>;

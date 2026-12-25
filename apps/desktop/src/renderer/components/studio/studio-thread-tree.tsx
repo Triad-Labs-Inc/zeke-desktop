@@ -19,7 +19,13 @@ import {
   studioThreadDetail,
   studioThreadTitle,
 } from "../../lib/studioProjects.ts";
-import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
+import { useStudioStore } from "../../lib/studioStore.ts";
+import {
+  canStopStudioThread,
+  isRightAfterStudioStop,
+  stopStudioThread,
+  studioStopThreadLabel,
+} from "../../lib/studioThreadStop.ts";
 import { setStudioThreadFold, useStudioPaneDoneFolds } from "../../lib/studioThreadFolds.ts";
 import { moveInStudioThreads } from "../../lib/studioThreadKeys.ts";
 import {
@@ -95,12 +101,6 @@ function RowStatus({
     </span>
   );
 }
-
-const stopThread = (chatId: string): void => {
-  const { activeRuns, actions } = studioStore.getState();
-  const run = activeRuns.find((entry) => entry.chatId === chatId);
-  if (run !== undefined) void actions.cancelRun(run.runId);
-};
 
 interface ThreadRowProps {
   readonly node: StudioThreadNode;
@@ -215,7 +215,7 @@ const ThreadRow = memo(function ThreadRow({
   const isOneLine = isDone && !isHere;
   const changedMs = studioTimeMs(chat.updatedAt);
   const isTicking = isStudioRunAtWork(summary.activeRunStatus);
-  const canStop = summary.activeRunStatus !== null && summary.activeRunStatus !== "cancelling";
+  const canStop = canStopStudioThread(node);
   // What it needs, and what its run waits for, `studioThreadSpokenWords` says in full.
   const isSaid =
     node.wait !== null ||
@@ -291,11 +291,11 @@ const ThreadRow = memo(function ThreadRow({
               variant="ghost"
               size="icon-xs"
               tabIndex={isTabStop ? 0 : -1}
-              aria-label={`Stop ${title}`}
+              aria-label={studioStopThreadLabel(node)}
               title="Stop"
               onClick={(event) => {
                 event.stopPropagation();
-                stopThread(chat.chatId);
+                stopStudioThread(chat.chatId);
               }}
               className="absolute right-0 opacity-0 group-hover/row:opacity-100 group-focus-visible/row:opacity-100 hover:bg-foreground/10 focus-visible:opacity-100"
             >
@@ -448,6 +448,7 @@ function TreeRows({
   }, [mainId, openChatId, placeRef]);
 
   const open = useCallback((chatId: string, row: HTMLElement) => {
+    if (isRightAfterStudioStop(chatId)) return;
     // Too narrow for both, the pane lies over the thread it would open.
     const coversThread = row.closest('[data-preview-layout="compact"]') !== null;
     if (coversThread) leaveStudioWorkPane();

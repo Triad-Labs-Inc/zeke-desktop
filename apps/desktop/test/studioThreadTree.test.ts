@@ -65,9 +65,17 @@ describe("growStudioThreadForest", () => {
     expect(idsOf(forest.mains)).toEqual(["main", "other"]);
     expect(idsOf(nodeOf(forest, "main").children)).toEqual(["early", "late"]);
     expect(nodeOf(forest, "main").inside.total).toBe(4);
-    expect(forest.places.get("deeper")).toEqual({ mainId: "main", rowId: "early" });
-    expect(forest.places.get("early")).toEqual({ mainId: "main", rowId: "early" });
-    expect(forest.places.get("main")).toEqual({ mainId: "main", rowId: "main" });
+    expect(forest.places.get("deeper")).toEqual({
+      mainId: "main",
+      parentId: "deep",
+      rowId: "early",
+    });
+    expect(forest.places.get("early")).toEqual({
+      mainId: "main",
+      parentId: "main",
+      rowId: "early",
+    });
+    expect(forest.places.get("main")).toEqual({ mainId: "main", parentId: null, rowId: "main" });
   });
 
   it("moves a main thread up when something deep inside it changes", () => {
@@ -96,7 +104,9 @@ describe("growStudioThreadForest", () => {
     );
     expect(idsOf(forest.mains).toSorted()).toEqual(["alone", "main"]);
     expect(idsOf(nodeOf(forest, "main").children)).toEqual(["kept"]);
-    expect(forest.places.get("below")).toEqual({ mainId: "main", rowId: "kept" });
+    expect(forest.places.get("kept")?.parentId).toBe("main");
+    expect(forest.places.get("alone")?.parentId).toBeNull();
+    expect(forest.places.get("below")).toEqual({ mainId: "main", parentId: "kept", rowId: "kept" });
   });
 
   it("counts one whose parent is settled where Main says, which the list can't tell", () => {
@@ -106,6 +116,7 @@ describe("growStudioThreadForest", () => {
       { id: "at-work", parent: "settled", root: "main", insideChatId: "outer", ...running },
     );
     expect(idsOf(nodeOf(forest, "outer").children)).toEqual(["at-work"]);
+    expect(forest.places.get("at-work")?.parentId).toBe("outer");
     expect(isStudioThreadDone(nodeOf(forest, "outer"))).toBe(false);
     expect(nodeOf(forest, "main").inside).toMatchObject({ total: 2, open: 1, finished: 0 });
   });
@@ -160,7 +171,11 @@ describe("growStudioThreadForest", () => {
       })),
     );
     expect(nodeOf(forest, "t0").inside).toMatchObject({ total: depth, running: 1, finished: 0 });
-    expect(forest.places.get(`t${depth}`)).toEqual({ mainId: "t0", rowId: "t1" });
+    expect(forest.places.get(`t${depth}`)).toEqual({
+      mainId: "t0",
+      parentId: `t${depth - 1}`,
+      rowId: "t1",
+    });
     expect(wordsOf(forest, "t1")).toBe("1 working inside");
   });
 

@@ -1,5 +1,4 @@
 import type { StudioAttachmentRef, StudioRun } from "@zeke/shared";
-import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { ArrowUpIcon, LockIcon, PlusIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   type DragEvent,
@@ -14,6 +13,7 @@ import {
 import { buildRunTarget, supportedPermissionModesFor } from "../../lib/studioModels.ts";
 import { isStudioTalkPaused } from "../../lib/studioSentMail.ts";
 import { draftKeyOf, useStudioStore } from "../../lib/studioStore.ts";
+import { studioRunsInTurn } from "../../lib/studioThreadStop.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
 import { studioCardClass } from "./studio-card.tsx";
@@ -73,17 +73,7 @@ export const StudioComposer = memo(function StudioComposer() {
   const activeRuns = useStudioStore((s) => s.activeRuns);
   // Active (non-queued) runs always sort ahead of queued follow-ups, even on tied timestamps.
   const chatRuns = useMemo(
-    () =>
-      selectedChatId === null
-        ? []
-        : activeRuns
-            .filter((run) => run.chatId === selectedChatId && !isTerminalRunStatus(run.status))
-            .toSorted(
-              (a, b) =>
-                Number(a.status === "queued") - Number(b.status === "queued") ||
-                a.createdAt.localeCompare(b.createdAt) ||
-                a.runId.localeCompare(b.runId),
-            ),
+    () => (selectedChatId === null ? [] : studioRunsInTurn(activeRuns, selectedChatId)),
     [activeRuns, selectedChatId],
   );
   const activeRunId = chatRuns[0]?.runId ?? null;

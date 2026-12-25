@@ -15,13 +15,30 @@ import { studioBoardJobWords } from "@zeke/shared/studioBoardJobs";
 import { isStudioBoardPath } from "@zeke/shared/studioBoards";
 import { isTerminalRunStatus } from "@zeke/shared/studioState";
 import { ArrowDownIcon, Loader2Icon } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   RunnerSupervisorPhase,
   StudioChatPage,
   StudioRecoverMode,
 } from "../../../studioIpc.ts";
 import { splitStudioTurn, studioBurstEndMs } from "../../lib/studioActivityBursts.ts";
+import {
+  focusAfterStudioArrival,
+  keepStudioPlace,
+  restoreStudioPlace,
+  type StudioConversation,
+  StudioConversationContext,
+  takeStudioArrival,
+} from "../../lib/studioConversationPlace.ts";
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
@@ -54,6 +71,8 @@ import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioRunCodebaseReceipts } from "./studio-codebase-receipt.tsx";
 import { StudioQuestionCards } from "./studio-question-card.tsx";
 import { StudioQuestionWatch } from "./studio-question-notices.tsx";
+import { StudioStartedThreads } from "./studio-started-threads.tsx";
+import { StudioTaskBrief } from "./studio-task-brief.tsx";
 import { StudioComposer } from "./studio-composer.tsx";
 import { StudioMessageAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioElapsedTimer } from "./studio-elapsed-timer.tsx";
@@ -170,6 +189,7 @@ const hasBoard = (files: ReadonlyArray<StudioLibraryFile> | undefined): boolean 
  * One turn of the agent's work in the order it happened: prose and bursts of
  * steps interleaved (`splitStudioTurn`), the burst at the bottom of a running
  * turn as the live card, then approvals, a failure, and the harness's plan.
+ * The threads it started are one card, where the first of them was started.
  */
 function StudioTurn({
   run,
@@ -202,6 +222,20 @@ function StudioTurn({
   const segments = useMemo(() => splitStudioTurn(content, activities), [content, activities]);
   const working = run !== undefined && !isTerminalRunStatus(run.status);
   const lastSegment = segments.at(-1);
+  // How the turn ended belongs to its last steps, also with a card of threads under them.
+  const lastIndex = working
+    ? segments.length - 1
+    : segments.findLastIndex(({ kind }) => kind !== "threads");
+  const startedThreads =
+    run === undefined ? null : (
+      <StudioStartedThreads
+        key="threads"
+        chatId={run.chatId}
+        runId={run.runId}
+        ownProvider={run.target.provider}
+        items={activities}
+      />
+    );
   const endsInBurst = lastSegment?.kind === "burst";
   const caret = streaming ? (
     <span
@@ -215,6 +249,7 @@ function StudioTurn({
     working &&
     !endsInBurst &&
     (lastSegment === undefined ||
+      lastSegment.kind === "threads" ||
       run.status === "waiting_approval" ||
       run.status === "queued" ||
       run.status === "cancelling");
@@ -222,17 +257,20 @@ function StudioTurn({
   // Stopped and interrupted turns already say so below.
   const showsEmptyReceipt =
     run !== undefined &&
-    activities.length === 0 &&
+    segments.every(({ kind }) => kind !== "burst") &&
     (run.status === "completed" || run.status === "failed");
 
   return (
     <>
       {run !== undefined ? <StudioPlanCard run={run} /> : null}
       {showsEmptyReceipt ? (
-        <StudioBurstReceiptForRun run={run} items={activities} first last />
+        <StudioBurstReceiptForRun run={run} items={emptyActivities} first last />
       ) : null}
       {segments.map((segment, index) => {
-        const last = index === segments.length - 1;
+        const last = index === lastIndex;
+        if (segment.kind === "threads") {
+          return startedThreads;
+        }
         if (segment.kind === "prose") {
           return (
             <MarkdownContent
@@ -273,6 +311,8 @@ function StudioTurn({
           />
         );
       })}
+      {/* No step told of them: the threads themselves still name this turn. */}
+      {segments.some(({ kind }) => kind === "threads") ? null : startedThreads}
       {showsEmptyLiveCard ? (
         <StudioActiveBurstCard
           run={run}
@@ -357,6 +397,7 @@ function StudioMessageTimeline({
   stoppedMessagesByRun,
   questions,
   sentThreadMessages,
+  brief,
   capabilities,
   composerTarget,
   busyAction,
@@ -377,6 +418,7 @@ function StudioMessageTimeline({
   readonly stoppedMessagesByRun: StudioChatPage["stoppedMessagesByRun"];
   readonly questions: StudioChatPage["questions"];
   readonly sentThreadMessages: StudioChatPage["sentThreadMessages"];
+  readonly brief: StudioChatPage["brief"];
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
@@ -476,7 +518,8 @@ function StudioMessageTimeline({
     if (message.role === "user") {
       const runHasNoAssistantYet = run !== undefined && !assistantMessageRunIds.has(run.runId);
       const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
-      const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
+      const runActivities =
+        run !== undefined ? (activitiesByRun[run.runId] ?? emptyActivities) : emptyActivities;
       const mail = run !== undefined ? threadMessagesByRun?.[run.runId] : undefined;
       // A run other threads' messages started has none of the person's words.
       const isTyped = run?.origin !== "delegation";
@@ -490,7 +533,11 @@ function StudioMessageTimeline({
         return null;
       }
       return (
-        <div key={message.messageId} className="flex min-w-0 flex-col gap-4.5 empty:hidden">
+        <div
+          key={message.messageId}
+          data-studio-part={message.messageId}
+          className="flex min-w-0 flex-col gap-4.5 empty:hidden"
+        >
           {handoff !== undefined ? (
             <div
               role="separator"
@@ -517,6 +564,8 @@ function StudioMessageTimeline({
               messages={mail}
               answersShown={asked.answerIds}
               isAnswerWaiting={asked.isAnswerWaiting}
+              brief={brief}
+              isFirst={run === runs[0]}
               stoppedCount={stoppedCount}
               onOpenLink={openStudioLink}
               resolveLocalLink={resolveLocalLink}
@@ -585,12 +634,14 @@ function StudioMessageTimeline({
     }
 
     const runApprovals = run !== undefined ? (approvalsByRun.get(run.runId) ?? []) : [];
-    const runActivities = run !== undefined ? (activitiesByRun[run.runId] ?? []) : [];
+    const runActivities =
+      run !== undefined ? (activitiesByRun[run.runId] ?? emptyActivities) : emptyActivities;
 
     return (
       <article
         key={message.messageId}
         aria-label="Studio response"
+        data-studio-part={message.messageId}
         className="flex min-w-0 flex-col gap-2.5"
       >
         <StudioTurn
@@ -627,6 +678,13 @@ function StudioMessageTimeline({
 
   return (
     <div className={cn(studioColumnClass, "flex flex-col gap-4.5")}>
+      {brief === undefined ? null : (
+        <StudioTaskBrief
+          brief={brief}
+          onOpenLink={openStudioLink}
+          resolveLocalLink={resolveLocalLink}
+        />
+      )}
       {/* One list, so a run's questions stay the same elements when its reply comes in above them. */}
       {[
         ...messages.flatMap((message) => {
@@ -707,6 +765,13 @@ function StudioChatViewportInner({
   const lastViewHeightRef = useRef<number | null>(null);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
 
+  const [conversation] = useState<StudioConversation>(() => ({
+    openedAt: Date.now(),
+    stopFollowing: () => {
+      pinnedRef.current = false;
+    },
+  }));
+
   const lastMessageContentLength = page?.messages.at(-1)?.content.length ?? 0;
   const messageCount = page?.messages.length ?? 0;
   const approvalCount = page?.approvals.length ?? 0;
@@ -751,6 +816,26 @@ function StudioChatViewportInner({
       isNearBottom || (endStart !== null && el.scrollTop >= endStart - autoScrollThresholdPx);
     setShowJumpToLatest(!isAtLatest);
   }, []);
+
+  const showsTimeline =
+    page !== undefined &&
+    (page.messages.length > 0 || page.brief !== undefined) &&
+    (snapshotLoaded || !loadingSnapshot);
+  // Before the scroll to the end above, which is only for one that follows it.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!showsTimeline || el === null || selectedChatId === null) {
+      return undefined;
+    }
+    const arrival = takeStudioArrival(selectedChatId);
+    if (arrival !== null) {
+      if (arrival.kind === "back" && restoreStudioPlace(selectedChatId, el)) {
+        updateFollowing(autoScrollThresholdPx);
+      }
+      focusAfterStudioArrival(arrival, el);
+    }
+    return () => keepStudioPlace(selectedChatId, el, pinnedRef.current);
+  }, [selectedChatId, showsTimeline, updateFollowing]);
 
   const hasMessages = messageCount > 0;
   useEffect(() => {
@@ -833,31 +918,34 @@ function StudioChatViewportInner({
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
             Loading conversation…
           </div>
-        ) : page === undefined || page.messages.length === 0 ? (
+        ) : !showsTimeline ? (
           <StudioEmptyConversation chatId={selectedChatId} coveredBySettings={coveredBySettings} />
         ) : (
           <div ref={contentRef} className="min-w-0">
-            <StudioMessageTimeline
-              messages={page.messages}
-              runs={page.runs}
-              approvals={page.approvals}
-              activitiesByRun={page.activities}
-              handoffReceipts={page.handoffReceipts}
-              libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
-              filesByRun={page.filesByRun}
-              threadMessagesByRun={page.threadMessagesByRun}
-              stoppedMessagesByRun={page.stoppedMessagesByRun}
-              questions={page.questions}
-              sentThreadMessages={page.sentThreadMessages}
-              capabilities={capabilities}
-              composerTarget={composerTarget}
-              busyAction={busyAction}
-              onDecideApproval={onDecideApproval}
-              onRecoverRun={onRecoverRun}
-              onStartNewChatWithFile={onStartNewChatWithFile}
-              onPreviewFile={onPreviewFile}
-              onOpenFilesPanel={onOpenFilesPanel}
-            />
+            <StudioConversationContext value={conversation}>
+              <StudioMessageTimeline
+                messages={page.messages}
+                runs={page.runs}
+                approvals={page.approvals}
+                activitiesByRun={page.activities}
+                handoffReceipts={page.handoffReceipts}
+                libraryFiles={page.libraryFiles ?? emptyLibraryFiles}
+                filesByRun={page.filesByRun}
+                threadMessagesByRun={page.threadMessagesByRun}
+                stoppedMessagesByRun={page.stoppedMessagesByRun}
+                questions={page.questions}
+                sentThreadMessages={page.sentThreadMessages}
+                brief={page.brief}
+                capabilities={capabilities}
+                composerTarget={composerTarget}
+                busyAction={busyAction}
+                onDecideApproval={onDecideApproval}
+                onRecoverRun={onRecoverRun}
+                onStartNewChatWithFile={onStartNewChatWithFile}
+                onPreviewFile={onPreviewFile}
+                onOpenFilesPanel={onOpenFilesPanel}
+              />
+            </StudioConversationContext>
           </div>
         )}
       </div>

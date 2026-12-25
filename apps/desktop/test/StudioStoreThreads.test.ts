@@ -199,6 +199,34 @@ describe("StudioStore schema v10: threads inside threads", () => {
 });
 
 describe("StudioStore thread tree", () => {
+  it.effect("names the settled threads each run of a thread started, and no others", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* store.createChat(scopeA, { chatId: "main" });
+        yield* store.createChat(scopeA, { chatId: "other" });
+        const startedBy = (chatId: string, parentChatId: string, spawnedByRunId?: string) =>
+          store.createChildChat(scopeA, {
+            parentChatId,
+            chatId,
+            ...(spawnedByRunId === undefined ? {} : { spawnedByRunId }),
+          });
+        yield* startTestRun(store, scopeA, "main", "req-1", "Go", { runId: "run-1" });
+        yield* startTestRun(store, scopeA, "other", "req-2", "Go", { runId: "run-2" });
+        for (const chatId of ["settled", "open", "deleted"])
+          yield* startedBy(chatId, "main", "run-1");
+        yield* startedBy("no-run", "main");
+        yield* startedBy("elsewhere", "other", "run-2");
+        yield* store.deleteChat(scopeA, "deleted");
+        for (const chatId of ["settled", "no-run", "elsewhere"]) {
+          yield* store.updateChat(scopeA, { chatId, status: "archived" });
+        }
+        assert.deepStrictEqual(yield* store.listSettledThreadsStartedIn(scopeA, "main"), {
+          "run-1": ["settled"],
+        });
+      }),
+    ),
+  );
+
   it.effect("starts sub-threads at any depth, and reads children, ancestors and the tree", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {

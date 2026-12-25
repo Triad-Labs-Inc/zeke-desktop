@@ -949,6 +949,8 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
         assert.isFalse(snapshot.chats.some((summary) => summary.chat.chatId === chatId));
         const settled = yield* studio.listArchivedChats();
         assert.isTrue(settled.ok && settled.data.some((chat) => chat.chatId === chatId));
+        const found = yield* studio.findChat(chatId);
+        assert.isTrue(found.ok && found.data?.status === "archived");
 
         const reopened = yield* studio.reopenChat(chatId);
         assert.isTrue(reopened.ok && reopened.data.status === "active");
@@ -962,6 +964,10 @@ describe("Studio projects, settled chats, and two-phase titles", () => {
           .filter((p) => p.kind === "archived_count_changed")
           .map((p) => p.archivedChatCount);
         assert.deepStrictEqual(counts, [1, 0]);
+
+        assert.isTrue((yield* studio.deleteChat(chatId)).ok);
+        assert.deepStrictEqual(yield* studio.findChat(chatId), { ok: true, data: null });
+        assert.deepStrictEqual(yield* studio.findChat("never-was"), { ok: true, data: null });
       }).pipe(Effect.provide(harness.layer));
     }),
   );

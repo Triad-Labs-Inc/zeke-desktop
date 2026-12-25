@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudioStopThreadResult } from "../../../studioIpc.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import { studioThreadsToStopInside } from "../../lib/studioThreadStop.ts";
 import { studioThreadCountWords, studioThreadForestOf } from "../../lib/studioThreadTree.ts";
 import { cn } from "../../lib/utils.ts";
 import { studioColumnClass } from "./studio-chat-layout.ts";
 
 /**
  * Stop for a thread and everything inside it, as the message box has it: also
- * offered while only threads inside are at work, since nothing else there stops
+ * offered while only threads inside are open, since nothing else there stops
  * them, and followed by how many went with it.
  */
 
@@ -40,9 +41,9 @@ export const useStudioThreadStop = (
   runId: string | null,
 ): StudioThreadStop => {
   const isWorking = runId !== null;
-  const atWorkInside = useStudioStore((s) => {
+  const openInside = useStudioStore((s) => {
     const inside = chatId === null ? undefined : studioThreadForestOf(s).byId.get(chatId)?.inside;
-    return inside === undefined ? 0 : inside.running + inside.queued;
+    return inside === undefined ? 0 : studioThreadsToStopInside({ inside });
   });
   const stopThread = useStudioStore((s) => s.actions.stopThread);
   const [last, setLast] = useState<{ readonly chatId: string; readonly words: string } | null>(
@@ -56,10 +57,10 @@ export const useStudioThreadStop = (
   useEffect(() => clearTimer, [clearTimer]);
 
   return {
-    label: isWorking || atWorkInside > 0 ? stopLabel(isWorking, atWorkInside) : null,
+    label: isWorking || openInside > 0 ? stopLabel(isWorking, openInside) : null,
     stop: async () => {
       if (chatId === null) return;
-      const seen = runId === null ? undefined : { runId, withInside: atWorkInside > 0 };
+      const seen = runId === null ? undefined : { runId, withInside: openInside > 0 };
       const result = await stopThread(chatId, seen);
       if (result === null || result.stoppedInside === 0) return;
       clearTimer();

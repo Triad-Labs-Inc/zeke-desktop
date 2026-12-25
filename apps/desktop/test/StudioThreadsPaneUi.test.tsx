@@ -5,6 +5,7 @@ import type { StudioProjectCodebase, StudioScope } from "@zeke/shared";
 import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
+import { resetStudioThreadStopForTests } from "../src/renderer/lib/studioThreadStop.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import { resetStudioThreadFoldsForTests } from "../src/renderer/lib/studioThreadFolds.ts";
 import {
@@ -33,6 +34,7 @@ afterEach(() => {
   studioStore.getState().actions.resetForTests();
   resetStudioThreadFoldsForTests();
   resetStudioThreadsPaneForTests();
+  resetStudioThreadStopForTests();
   window.localStorage.clear();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -506,23 +508,114 @@ describe("the tree", () => {
   });
 });
 
+const pressStop = () => fireEvent.click(screen.getByRole("button", { name: "Stop Audience" }));
+const stopAll = () => screen.queryByRole("button", { name: "Stop all threads in Launch plan" });
+
 describe("stopping", () => {
-  it("stops the run of the one row, without opening it", async () => {
+  it("stops the thread of the one row with everything inside it, without opening it", async () => {
     const { zeke, user } = await show("Launch plan");
     await user.click(screen.getByRole("button", { name: "Stop Audience" }));
-    const stopped = zeke.studioCalls.filter((call) => call.name === "cancelStudioRun");
-    expect(stopped).toHaveLength(1);
-    expect(stopped[0]?.args[0]).toMatchObject({ runId: "run-Audience" });
+    // Its own work is done, but not that of the two inside it.
+    await user.click(screen.getByRole("button", { name: "Stop 2 threads inside Landing page" }));
+    const stopped = zeke.studioCalls.filter((call) => call.name === "stopStudioThread");
+    // The task the row shows is named, so that one that takes its place is left alone.
+    expect(stopped.map(({ args }) => args[0])).toEqual([
+      {
+        chatId: "Audience",
+        seen: { runId: "run-Audience", withInside: false },
+        expectedScope: scope,
+      },
+      { chatId: "Landing page", expectedScope: scope },
+    ]);
     expect(studioStore.getState().selectedChatId).toBe("Launch plan");
+  });
+
+  it("takes two quick presses for one, so what goes next is not stopped as well", async () => {
+    const { zeke } = await show("Launch plan");
+    const stops = () => zeke.studioCalls.filter((call) => call.name === "stopStudioThread").length;
+    const now = vi.spyOn(Date, "now").mockReturnValue(10_000);
+    pressStop();
+    // The next task in its queue is up by now.
+    act(() =>
+      studioStore.setState((state) => ({
+        activeRuns: state.activeRuns.map((run) =>
+          run.chatId === "Audience" ? { ...run, runId: "run-next" } : run,
+        ),
+      })),
+    );
+    now.mockReturnValue(10_300);
+    pressStop();
+    expect(stops()).toBe(1);
+    now.mockReturnValue(10_600);
+    pressStop();
+    expect(stops()).toBe(2);
   });
 
   it("is offered only where something can be stopped", async () => {
     await show("Launch plan");
-    expect(screen.queryByRole("button", { name: "Stop Landing page" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Stop all/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Stop .*Name ideas/ })).toBeNull();
     change("Audience", { activeRunStatus: "cancelling" });
     expect(screen.queryByRole("button", { name: "Stop Audience" })).toBeNull();
     expect(item(/^Audience/).textContent).toContain("Stopping…");
+  });
+
+  it("names no task when it stops all of them, and with a row's, what is inside", async () => {
+    const { zeke, user } = await show(
+      "Launch plan",
+      plan.map((thread) =>
+        ["Launch plan", "Landing page"].includes(thread.id) ? { ...thread, ...running } : thread,
+      ),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Stop Landing page and 2 threads inside" }),
+    );
+    await user.click(stopAll()!);
+    const stopped = zeke.studioCalls.filter((call) => call.name === "stopStudioThread");
+    expect(stopped.map(({ args }) => args[0])).toEqual([
+      {
+        chatId: "Landing page",
+        seen: { runId: "run-Landing page", withInside: true },
+        expectedScope: scope,
+      },
+      { chatId: "Launch plan", isForAll: true, expectedScope: scope },
+    ]);
+  });
+
+  it("stops the whole tree from any thread in it, and keeps the keyboard there", async () => {
+    const { zeke, user } = await show("Code review");
+    act(() => stopAll()?.focus());
+    await user.keyboard("{Enter}");
+    const stopped = zeke.studioCalls.filter((call) => call.name === "stopStudioThread");
+    expect(stopped.map(({ args }) => args[0])).toMatchObject([{ chatId: "Launch plan" }]);
+    expect(document.activeElement).toBe(stopAll());
+    for (const id of ["Code review", "Access check"]) {
+      change(id, { lastRunStatus: "cancelled" });
+    }
+    // One thread is still at work, and then only waits for an approval.
+    change("Audience", { activeRunStatus: "waiting_approval", pendingApprovalCount: 1 });
+    expect(stopAll()).not.toBeNull();
+    change("Audience", { lastRunStatus: "cancelled" });
+    expect(stopAll()).toBeNull();
+    expect(focused()).toBe("Code review");
+    await user.keyboard("{Enter}");
+    expect(studioStore.getState().selectedChatId).toBe("Code review");
+  });
+
+  it("opens nothing for the second of two quick presses on a row's Stop", async () => {
+    const { user } = await show("Launch plan");
+    act(() => screen.getByRole("button", { name: "Stop Audience" }).focus());
+    await user.keyboard("{Enter}");
+    change("Audience", { activeRunStatus: "cancelling" });
+    expect(focused()).toBe("Audience");
+    await user.keyboard("{Enter}");
+    expect(studioStore.getState().selectedChatId).toBe("Launch plan");
+  });
+
+  it("offers Stop all beside the tree only, not beside the changes", async () => {
+    const { user } = await show("Landing page");
+    expect(stopAll()).not.toBeNull();
+    await user.click(screen.getByRole("tab", { name: /^Changes/ }));
+    expect(stopAll()).toBeNull();
   });
 });
 

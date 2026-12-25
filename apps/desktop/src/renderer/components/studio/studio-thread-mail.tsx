@@ -7,8 +7,10 @@ import {
   type MarkdownLocalLinkResolution,
 } from "../file-preview/markdown-content.tsx";
 import { studioCardClass } from "./studio-card.tsx";
-import { StudioAskedFor, StudioThreadLink } from "./studio-sent-mail.tsx";
+import { StudioOtherThread } from "./studio-other-thread.tsx";
+import { StudioAskedFor } from "./studio-sent-mail.tsx";
 import { studioColumnClass } from "./studio-chat-layout.ts";
+import { StudioThreadReport } from "./studio-thread-report.tsx";
 
 /**
  * What a run read from other threads, above the reply. Never drawn like the
@@ -41,6 +43,8 @@ export function StudioThreadMail({
   messages,
   answersShown,
   isAnswerWaiting,
+  brief,
+  isFirst,
   stoppedCount,
   onOpenLink,
   resolveLocalLink,
@@ -51,13 +55,18 @@ export function StudioThreadMail({
   readonly answersShown: ReadonlySet<string>;
   /** The person answered this thread, and no run has read it yet. */
   readonly isAnswerWaiting: boolean;
+  /** The thread's task, which shows above everything and not among these. */
+  readonly brief: StudioThreadMessage | undefined;
+  /** The thread's first run, which waits for its task alone. */
+  readonly isFirst: boolean;
   /** How many went undelivered when the person stopped the run, said below it. */
   readonly stoppedCount: number;
   readonly onOpenLink: (url: string) => void;
   readonly resolveLocalLink: (filePath: string) => MarkdownLocalLinkResolution | null;
 }) {
   if (messages === undefined || messages.length === 0) {
-    return run.origin === "delegation" && stoppedCount === 0 ? (
+    const isStarting = isFirst && brief !== undefined && !isTerminalRunStatus(run.status);
+    return run.origin === "delegation" && stoppedCount === 0 && !isStarting ? (
       <p className="text-detail text-muted-foreground">
         {isTerminalRunStatus(run.status)
           ? "Messages from other threads were not delivered."
@@ -67,7 +76,13 @@ export function StudioThreadMail({
       </p>
     ) : null;
   }
-  const others = messages.filter(({ id }) => !answersShown.has(id));
+  const others = messages.filter(
+    ({ id, kind, state }) =>
+      !answersShown.has(id) &&
+      id !== brief?.id &&
+      // A cancelled report was held back on purpose: its thread was stopped along with this one.
+      !(kind === "report" && state === "cancelled"),
+  );
   if (others.length === 0) {
     return null;
   }
@@ -75,6 +90,16 @@ export function StudioThreadMail({
     <ul aria-label="Messages from other threads" className="flex min-w-0 flex-col gap-2">
       {others.map((message) => {
         const isFromPerson = isThreadMessageFromPerson(message);
+        if (message.kind === "report" && !isFromPerson) {
+          return (
+            <StudioThreadReport
+              key={message.id}
+              report={message}
+              onOpenLink={onOpenLink}
+              resolveLocalLink={resolveLocalLink}
+            />
+          );
+        }
         return (
           <li
             key={message.id}
@@ -83,26 +108,23 @@ export function StudioThreadMail({
               "flex flex-col gap-1.5 px-4 py-3 text-reading text-foreground",
             )}
           >
-            <p className="flex min-w-0 items-baseline gap-1.5 text-detail text-muted-foreground">
-              <span className="flex min-w-0 font-medium text-foreground">
+            <p className="text-detail wrap-anywhere text-muted-foreground">
+              <span className="font-medium text-foreground">
                 {isFromPerson ? (
                   "You"
                 ) : (
                   <>
-                    <span className="shrink-0 whitespace-pre">From thread “</span>
-                    <StudioThreadLink
+                    From thread “
+                    <StudioOtherThread
                       chatId={message.fromChatId}
                       label={message.fromLabel}
-                      isOneLine
+                      isWhole
                     />
                     ”
                   </>
                 )}
               </span>
-              <span className="shrink-0">
-                · {kindLabels[message.kind]}
-                {isFromPerson ? "" : " by another agent"}
-              </span>
+              {` · ${kindLabels[message.kind]}${isFromPerson ? "" : " by another agent"}`}
             </p>
             <div className="max-h-80 overflow-y-auto">
               <MarkdownContent

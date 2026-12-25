@@ -19,6 +19,8 @@ import {
   selectShownDiffChatId,
   useStudioThreadsPaneShows,
 } from "../../lib/studioThreadsPane.ts";
+import { canStopStudioThread } from "../../lib/studioThreadStop.ts";
+import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { studioThreadLine } from "../../lib/studioThreadTree.ts";
 import { cn } from "../../lib/utils.ts";
 import { Button } from "../ui/button.tsx";
@@ -31,6 +33,7 @@ import {
 import { StudioExpandToggle, StudioFocusBanner } from "./studio-focus-controls.tsx";
 import type { StudioPreviewFocus } from "./studio-preview-pane.tsx";
 import { isStudioPageCompact, StudioSidePane } from "./studio-side-pane.tsx";
+import { StudioStopButton } from "./studio-stop-button.tsx";
 import { studioLineToneClass } from "./studio-thread-row.tsx";
 import { StudioThreadTree, type StudioTreePlace } from "./studio-thread-tree.tsx";
 
@@ -126,6 +129,31 @@ function WorkTabs() {
   );
 }
 
+/** The tree's own tab stop, the open thread: pressed again, it stays open. */
+const openRowOf = (button: HTMLElement) =>
+  button
+    .closest("[data-studio-work-pane]")
+    ?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
+
+/** Stops every thread of the open thread's tree, while any has work to stop. */
+function StopAll() {
+  const main = useStudioStore(openStudioTree);
+  if (main === null || !canStopStudioThread(main)) return null;
+  const { chat } = main.summary;
+  return (
+    <StudioStopButton
+      size="sm"
+      chatId={chat.chatId}
+      isForAll
+      next={openRowOf}
+      aria-label={`Stop all threads in ${studioThreadTitle(chat)}`}
+      className="text-muted-foreground"
+    >
+      Stop all
+    </StudioStopButton>
+  );
+}
+
 /** Too narrow for both, the pane closes when another thread opens (`makeRoomForStudioThread`). */
 const useRoomForThread = (pageRef: RefObject<HTMLElement | null>): void => {
   const openChatId = useStudioStore((s) => s.selectedChatId);
@@ -189,8 +217,8 @@ export const StudioWorkPane = memo(function StudioWorkPane({
   const header = (name: ReactNode, closeLabel: string) => (
     <div className="flex h-12 shrink-0 items-center gap-2.5 border-b border-pane-border pr-3 pl-5.5">
       {name}
-      {/* "Stop all" goes here once Main can stop a whole tree; until then each row stops its own. */}
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        {showsDiff ? null : <StopAll />}
         {expandToggle}
         <Button
           type="button"

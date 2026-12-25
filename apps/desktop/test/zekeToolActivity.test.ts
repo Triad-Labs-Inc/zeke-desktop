@@ -267,6 +267,27 @@ describe("a call to a Zeke tool in the conversation", () => {
     expect(missing.at(-1)).toMatchObject({ title: "Read a thread", status: "failed" });
   });
 
+  it.each(harnesses)("names the thread it started, from %s", (_name, harness) => {
+    const args = { title: "Landing page", brief: "Build it." };
+    const started = stepsOf(harness, "zeke_start_thread", args, {
+      ok: true,
+      data: { threadId: id, title: "Landing page", link: null },
+    });
+    expect(started[0]?.startedThread).toBeUndefined();
+    expect(started.at(-1)).toMatchObject({
+      status: "completed",
+      startedThread: { chatId: id, title: "Landing page" },
+    });
+    const refused = stepsOf(harness, "zeke_start_thread", args, {
+      ok: false,
+      error: "limit_exceeded",
+      message: "Too many",
+    });
+    // Refused, it stays a step like any other.
+    expect(refused.at(-1)).toMatchObject({ title: "Tried to start a thread", status: "failed" });
+    expect(refused.at(-1)?.startedThread).toBeUndefined();
+  });
+
   it("says what is searched for from the start, where the harness shows it", () => {
     const answer: ZekeToolResponse = { ok: true, data: { threads: [] } };
     for (const harness of [claude, openCode, pi]) {

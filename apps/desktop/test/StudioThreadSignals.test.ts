@@ -149,6 +149,56 @@ describe("a thread's mailbox, for its row", () => {
   );
 });
 
+const instantOf = (time: string) => `2026-01-05T${time}Z`;
+
+describe("how long a thread worked", () => {
+  it.effect(
+    "adds up its ended runs, the same alone and in the list, without one a quit cut off",
+    () =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* store.createChat(scopeA, { chatId: "main" });
+          yield* child(store, "main", "none");
+          const run = (
+            runId: string,
+            ...steps: ReadonlyArray<readonly [StudioRunStatus, string]>
+          ) =>
+            Effect.gen(function* () {
+              yield* startTestRun(store, scopeA, "main", `req-${runId}`, "Go", { runId });
+              for (const [to, at] of steps) yield* store.transitionRun(scopeA, { runId, to, at });
+            });
+          yield* run(
+            "a",
+            ["running", instantOf("09:00:00.000")],
+            ["completed", instantOf("09:12:00.250")],
+          );
+          yield* run(
+            "b",
+            ["running", instantOf("10:00:00.000")],
+            ["cancelled", instantOf("10:02:00.007")],
+          );
+          yield* run(
+            "c",
+            ["running", instantOf("11:00:00.000")],
+            ["interrupted", instantOf("23:00:00.000")],
+          );
+          yield* run("d", ["running", instantOf("23:30:00.000")]);
+          const { chats } = yield* buildStudioScopeData(store, scopeA);
+          assert.deepStrictEqual(
+            Object.fromEntries(chats.map(({ chat, workedMs }) => [chat.chatId, workedMs])),
+            { main: 14 * 60_000 + 257, none: undefined },
+          );
+          for (const summary of chats) {
+            assert.deepStrictEqual(
+              yield* buildSingleChatSummary(store, scopeA, summary.chat.chatId),
+              summary,
+            );
+          }
+        }),
+      ),
+  );
+});
+
 describe("the window's counts and the store's", () => {
   it.effect("agree on every thread, in every state", () =>
     withStudioStore(makeTempRoot(), (store) =>

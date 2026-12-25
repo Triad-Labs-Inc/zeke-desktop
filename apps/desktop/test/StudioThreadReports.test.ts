@@ -375,6 +375,10 @@ describe("work that ends without a run of its own ending", () => {
         assert.deepStrictEqual(yield* reportsTo(store, "a"), [
           ["a1", "settled", "This thread ended without writing a report.", "pending"],
         ]);
+        const told = (yield* store.listThreadMessages(scopeA, "a")).find(
+          ({ kind }) => kind === "report",
+        );
+        assert.isTrue(told !== undefined && readStudioReport(told).wroteNothing);
 
         // `a` waits for `a1x`, which goes on inside a settled thread.
         yield* start(store, "a1x", "goes-on");
@@ -810,6 +814,32 @@ describe("stopping a thread with everything inside it", () => {
           );
         }
       }),
+  );
+
+  it.effect.each([true, false])(
+    "takes back what the person queued in the thread itself only when it is for all: $0",
+    (isForAll) =>
+      withStudioStore(makeTempRoot(), (store) =>
+        Effect.gen(function* () {
+          yield* makeChain(store);
+          yield* start(store, "main", "run-main");
+          yield* start(store, "a", "run-a");
+          yield* mine(store, "main");
+          yield* mine(store, "a");
+          const { runs } = yield* store.stopThreads(scopeA, {
+            chatId: "main",
+            by: "person",
+            isForAll,
+          });
+          assert.sameMembers(
+            runs.map(({ runId }) => runId),
+            ["run-main", "run-a", "mine-a", ...(isForAll ? ["mine-main"] : [])],
+          );
+          for (const { runId } of runs) yield* end(store, runId, "cancelled");
+          yield* isStatusOf(store, "mine-main", isForAll ? "cancelled" : "queued");
+          assert.deepStrictEqual(yield* store.listChatsWithPendingThreadMessages(scopeA), []);
+        }),
+      ),
   );
 
   it.effect("again changes nothing, and nor does stopping one that is done", () =>

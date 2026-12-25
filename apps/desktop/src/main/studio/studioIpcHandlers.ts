@@ -464,6 +464,7 @@ const decodeStopThread = Schema.decodeUnknownOption(
   Schema.Struct({
     chatId: SafeStudioChatId,
     seen: Schema.optionalKey(Schema.Struct({ runId: StudioRunId, withInside: Schema.Boolean })),
+    isForAll: Schema.optionalKey(Schema.Boolean),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -906,6 +907,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.archiveStudioProject]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioProject>>;
+  readonly [StudioIpcChannel.findStudioChat]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioChat | null>>;
   readonly [StudioIpcChannel.renameStudioChat]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioChat>>;
@@ -1337,6 +1341,10 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeProjectIdRequest,
       "archive project request",
       (req) => studio.archiveProject(req.projectId, req.expectedScope),
+    ),
+
+    [StudioIpcChannel.findStudioChat]: onValid(decodeChatIdRequest, "find chat request", (req) =>
+      studio.findChat(req.chatId, req.expectedScope),
     ),
 
     [StudioIpcChannel.renameStudioChat]: onValid(decodeRenameChat, "rename chat request", (req) =>

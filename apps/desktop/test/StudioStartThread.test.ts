@@ -290,6 +290,11 @@ describe("an agent starts a thread", () => {
               assert.include(prompt, "Do what the brief asks.");
               assert.include(prompt, "with zeke_read_thread and its ID");
               assert.include(prompt, "your final answer goes to that thread as your report");
+              // Its page has the task from the start, and the parent's has none.
+              const page = yield* studio.getChatPage(started.threadId);
+              assert.isTrue(page.ok && page.data.brief?.body === "Build the landing page.");
+              const above = yield* studio.getChatPage(parent);
+              assert.isTrue(above.ok && above.data.brief === undefined);
               agent.finish(started.threadId);
             }
             agent.finish(parent);

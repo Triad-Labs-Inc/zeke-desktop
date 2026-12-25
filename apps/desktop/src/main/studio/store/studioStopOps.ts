@@ -29,6 +29,8 @@ export interface StopThreadsInput {
   readonly by: StoppedBy;
   /** What the person saw as they pressed Stop; missing when it was not aimed at one task. */
   readonly seen?: SeenTask;
+  /** The person stops all there is: also what they have queued in the thread itself. */
+  readonly isForAll?: boolean;
   readonly at?: string;
 }
 
@@ -143,7 +145,7 @@ export const makeStopOps = (args: {
      * Stops a thread and everything inside it: ends their runs, cancels what was
      * on its way to them and what they asked. In the thread itself, what the
      * person has queued behind the task at work still goes next, as with any Stop;
-     * they take it back beside it.
+     * they take it back beside it, or stop all (`isForAll`).
      *
      * Aimed at a task that is not the thread's current one any more (`seen`), it leaves what
      * came after that alone: the person never saw it. The threads inside still stop if the
@@ -180,7 +182,7 @@ export const makeStopOps = (args: {
           if (isSpared) threads.delete(input.chatId);
           const toStop = unfinished.filter((run) =>
             run.chatId === input.chatId
-              ? !isSpared && (run === firstOfTop || !isUnsent(run))
+              ? !isSpared && (input.isForAll === true || run === firstOfTop || !isUnsent(run))
               : true,
           );
           const goesOn = !isSpared && unfinished.length > toStop.length;

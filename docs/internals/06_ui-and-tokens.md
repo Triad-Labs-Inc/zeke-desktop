@@ -116,6 +116,11 @@ json-render and our own components. What is easy to undo by accident:
   are lost.
 - **What a Threads pane row draws from its node must also be in `looksTheSame`**, or it goes stale: a
   change deep inside a thread remakes the node of every thread above it.
+- **A card of started threads comes from the threads (`spawnedByRunId`), not from the steps,** so it is
+  right after a restart and whatever the harness reported. Its rows say what `studioThreadTree.ts`
+  says, as the sidebar's and the pane's do, so the three never disagree.
+- **The window lists only the newest settled threads and files.** What is missing from those lists is
+  not gone: ask Main for the one thread (`studioLookups.ts`).
 
 - **A box the person decides something in goes away, and the next one slides under the pointer:**
   give each `usePressInPlace` (`lib/pressInPlace.ts`), or a double-click decides for two.

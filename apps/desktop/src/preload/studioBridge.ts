@@ -154,6 +154,11 @@ export const createStudioPreloadApi = (
       projectId,
       ...(expectedScope !== undefined ? { expectedScope } : {}),
     }),
+  findStudioChat: (chatId, expectedScope) =>
+    ipcRenderer.invoke(StudioIpcChannel.findStudioChat, {
+      chatId,
+      ...(expectedScope !== undefined ? { expectedScope } : {}),
+    }),
   renameStudioChat: (request) => ipcRenderer.invoke(StudioIpcChannel.renameStudioChat, request),
   reopenStudioChat: (chatId, expectedScope) =>
     ipcRenderer.invoke(StudioIpcChannel.reopenStudioChat, {
