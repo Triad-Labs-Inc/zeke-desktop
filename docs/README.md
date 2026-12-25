@@ -21,6 +21,7 @@ internal doc update; follow [AGENTS.md](../AGENTS.md#documentation) before addin
 - [Dev tunnel](./operations/dev-tunnel.md)
 - [Two-computer testing](./operations/two-computer-test.md)
 - [Live delivery check](./operations/live-check.md)
+- [Remote checks (optional)](./operations/remote-checks.md)
 - [Email invites (PostHog)](./operations/email-invites.md)
 - [Product analytics and error tracking (PostHog)](./operations/posthog-analytics.md)
 - [Message files and storage](./operations/message-files.md)

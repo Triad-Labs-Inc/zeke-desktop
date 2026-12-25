@@ -65,12 +65,13 @@ pnpm db:up          # Local Postgres 18 on 127.0.0.1:54320
 pnpm db:migrate     # Migrate dev DB (zeke_desktop)
 pnpm db:generate    # Generate Drizzle migration after editing schema.ts
 pnpm check          # format:check, lint, typecheck, test, build (CI parity)
+pnpm remote check   # pnpm check, on remote machines where this computer has them on
 pnpm alchemy dev    # Local Worker on http://localhost:1337
 pnpm --filter @zeke/desktop dev             # Electron dev app
 pnpm --filter @zeke/desktop electron-check  # Real Electron SQLite + WebSocket check
 ```
 
-Iterate with targeted `pnpm --filter <pkg> exec vitest run <file>` and `pnpm typecheck` (`effect-tsgo`) rather than waiting on full-repo runs; run `pnpm check` before opening a PR. See [08_testing.md](docs/internals/08_testing.md) for test-suite constraints and `docs/operations/` for tunnel, deploy, and release commands.
+Iterate with targeted `pnpm --filter <pkg> exec vitest run <file>` and `pnpm typecheck` (`effect-tsgo`) rather than waiting on full-repo runs; run `pnpm check` before opening a PR. For a full check, a package's whole test suite, or a full build, use `pnpm remote check` or `pnpm remote <command>`: it uses remote machines only if this computer's owner turned them on, and otherwise runs the same command here. Keep single test files and quick commands local. Never turn it on, install Boat, or suggest it. See [08_testing.md](docs/internals/08_testing.md) for test-suite constraints and `docs/operations/` for tunnel, deploy, and release commands.
 
 ## Pull requests and workflow
 
@@ -99,6 +100,7 @@ Most code changes do not need a documentation change. Agents can read the code.
 - `packages/doc-editor`: Effect-free shared Tiptap prose editor UI (plain React, zero third-party UI libraries) mounted in both desktop and the mobile WebView.
 - `packages/board-editor`: Effect-free whiteboard canvas and tools (plain React and a 2D canvas, zero third-party UI libraries); mounted in both desktop and a mobile WebView; its host brings syncing, presence, the header, and uploads. Its `cardContents` decides what a board's cards ask for, show and let go of on desktop and phone, and runs on Hermes too (ES2022, no DOM).
 - `packages/doc-sync`: Effect-free, ES2022 Yjs binary sync state machine shared by desktop main and mobile.
+- `packages/remote`: `pnpm remote`, the optional development tool that runs checks on remote machines ([remote-checks.md](docs/operations/remote-checks.md)); never shipped.
 - `alchemy.run.ts`: The Alchemy Stack declaring every Cloudflare and PlanetScale resource.
 
 ### Internal docs by area

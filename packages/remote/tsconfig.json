@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    // Node runs these files as they are, without a build.
+    "erasableSyntaxOnly": true,
+    "types": ["node"],
+    "allowJs": true
+  },
+  "include": ["src", "machine/speed.mjs", "test", "vitest.config.ts"]
+}
