@@ -178,7 +178,7 @@ describe("zeke_stop_thread in the conversation", () => {
     expect(activities.describe(step("running"), { name: "zeke_stop_thread", input }).title).toBe(
       "Stopped a thread",
     );
-    activities.answered("zeke_stop_thread", input, { ok: true, data: { title: "Footer" } });
+    activities.answered("zeke_stop_thread", input, { ok: true, data: { title: "Footer" } }, 0);
     expect(activities.describe(step("completed")).title).toBe("Stopped “Footer”");
     expect(makeZekeToolActivities("own").describe(step("failed")).title).toBe(
       "Tried to stop a thread",

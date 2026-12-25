@@ -9,8 +9,9 @@ import type {
   ZekeToolResponse,
 } from "@zeke/shared";
 import { studioDocumentToolNames, zekeSearchPageSize, zekeThreadPageSize } from "@zeke/shared";
+import { studioMarkdownLink } from "@zeke/shared/studioMentions";
 import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
-import { readStudioReference, studioLinkOf } from "@zeke/shared/studioLinks";
+import { readStudioReference } from "@zeke/shared/studioLinks";
 import type { StudioChatPullRequest } from "@zeke/shared/studioPrLoop";
 import { Effect } from "effect";
 import { answeredQuestionLength } from "./store/studioThreadReadOps.ts";
@@ -181,7 +182,7 @@ const decodeCursor = (cursor: string): ActivityCursor | undefined => {
 
 const projectRow = (project: ProjectOverview) => ({
   id: project.projectId,
-  link: studioLinkOf({ kind: "project", id: project.projectId }),
+  markdownLink: studioMarkdownLink({ kind: "project", id: project.projectId }, project.name),
   name: cleanThreadLabel(project.name, "Untitled project"),
   threads: project.threadCount,
   lastActivityAt: project.lastActivityAt,
@@ -202,7 +203,7 @@ const threadTitle = (title: string): string => cleanThreadLabel(title, "Untitled
 
 const threadRow = (thread: ThreadOverview, situation: StudioThreadSituation | undefined) => ({
   id: thread.chatId,
-  link: studioLinkOf({ kind: "thread", id: thread.chatId }),
+  markdownLink: studioMarkdownLink({ kind: "thread", id: thread.chatId }, thread.title),
   title: threadTitle(thread.title),
   project: thread.project === null ? null : projectLabel(thread.project),
   ...(thread.parentChatId === null
@@ -494,7 +495,7 @@ export const makeStudioThreadReading = ({
         const row = threadRow(thread, situations.get(hit.chatId));
         threads.push({
           id: row.id,
-          link: row.link,
+          markdownLink: row.markdownLink,
           title: row.title,
           project: row.project,
           status: situations.get(hit.chatId)?.status,

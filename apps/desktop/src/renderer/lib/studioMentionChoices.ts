@@ -136,32 +136,51 @@ const matchOf = (searched: string, query: string): 0 | 1 | null => {
 };
 
 /**
- * The few to offer for what was typed after `@`. Titles with a word that starts
- * so go before ones that only hold it; then the open thread's tree, threads that
- * are not settled, and what changed last. Projects follow the threads.
+ * `choices` in the order they are offered in, whatever is typed, which is how the
+ * menu keeps them: the open thread's tree, the other threads, settled ones, then
+ * projects, each by what changed last. Settled threads can be read later than the
+ * rest, so they must not take a place somebody is about to press Enter on.
  */
-export const offeredStudioMentions = (
+export const orderedStudioMentions = (
   choices: ReadonlyArray<StudioMentionChoice>,
-  typed: string,
   open: Pick<StudioChat, "chatId" | "rootChatId"> | null,
 ): ReadonlyArray<StudioMentionChoice> => {
-  const query = searchable(typed);
   const rootId = open === null ? null : studioChatRootId(open);
-  // One pass into places by rank keeps the order of `choices` within each.
-  const threads: Array<Array<StudioMentionChoice>> = [];
-  const projects: [Array<StudioMentionChoice>, Array<StudioMentionChoice>] = [[], []];
+  const places: [
+    Array<StudioMentionChoice>,
+    Array<StudioMentionChoice>,
+    Array<StudioMentionChoice>,
+    Array<StudioMentionChoice>,
+  ] = [[], [], [], []];
   for (const choice of choices) {
-    const match = matchOf(choice.searched, query);
-    if (match === null || choice.target.id === open?.chatId) continue;
-    if (choice.target.kind === "project") {
-      projects[match].push(choice);
-      continue;
-    }
-    // Nobody asks for a settled one without a word of its title.
-    if (choice.isSettled && query === "") continue;
+    if (choice.target.id === open?.chatId) continue;
     const isInTree = rootId !== null && choice.rootId === rootId;
-    const rank = match * 3 + (isInTree ? 0 : choice.isSettled ? 2 : 1);
-    (threads[rank] ??= []).push(choice);
+    places[choice.target.kind === "project" ? 3 : choice.isSettled ? 2 : isInTree ? 0 : 1].push(
+      choice,
+    );
   }
-  return [...threads.flat().slice(0, maxThreads), ...projects.flat().slice(0, maxProjects)];
+  return places.flat();
+};
+
+/**
+ * The few of `ordered` to offer for what was typed after `@`: titles with a word
+ * that starts so, or else those that hold it. Settled threads only for some of
+ * their title.
+ */
+export const offeredStudioMentions = (
+  ordered: ReadonlyArray<StudioMentionChoice>,
+  typed: string,
+): ReadonlyArray<StudioMentionChoice> => {
+  const query = searchable(typed);
+  const fewOf = (kind: StudioLinkTarget["kind"], most: number) => {
+    const found: [Array<StudioMentionChoice>, Array<StudioMentionChoice>] = [[], []];
+    for (const choice of ordered) {
+      if (choice.target.kind !== kind || (choice.isSettled && query === "")) continue;
+      const match = matchOf(choice.searched, query);
+      if (match !== null) found[match].push(choice);
+      if (found[0].length === most) break;
+    }
+    return (found[0].length > 0 ? found[0] : found[1]).slice(0, most);
+  };
+  return [...fewOf("thread", maxThreads), ...fewOf("project", maxProjects)];
 };

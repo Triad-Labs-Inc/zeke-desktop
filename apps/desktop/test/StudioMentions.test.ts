@@ -271,11 +271,98 @@ describe("a thread or project the person names with @", () => {
         ]) {
           assert.strictEqual(yield* tryIt(quote), "ok", quote);
         }
+        // Two of them and an "and", or the end of a word that starts with one, are no request.
+        const [a, b] = ["Delete the old site", "Ship the new one"];
+        const [siteA, siteB] = [yield* makeThread(a), yield* makeThread(b)];
+        const both = `Compare ${naming(thread(siteA), a)} and ${naming(thread(siteB), b)}`;
+        yield* say(plan, `${both}. ${naming(thread(siteB), b)}'s plan`);
+        for (const quote of [`${a} and ${b}`, `${b}'s`, b]) {
+          assert.include(yield* tryIt(quote), "does not match", quote);
+        }
         const [first] = yield* (yield* StudioStore).listSentThreadMessages(scopeA, plan);
         assert.strictEqual(
           readStudioAskedFor(first!)?.askedFor,
           `ask @${title} about the old page`,
         );
+      }),
+    );
+  });
+});
+
+describe("naming a thread in an answer", () => {
+  it.live("is a ready link, with a title that can't break it", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const plan = yield* makeThread("Launch plan");
+        const fix = yield* makeThread("Fix [WIP] build](https://example.com)");
+        yield* say(plan, "Go");
+        yield* waitForPrompts(agent, 1);
+        const answer = yield* agent.call(0, "zeke_list_threads", {});
+        const ready = `[Fix (WIP) build)(https://example.com)](zeke-desktop://studio/threads/${fix})`;
+        assert.include(JSON.stringify(answer), JSON.stringify(ready));
+        // Given back as it is, it names the thread to the tools too.
+        const read = yield* agent.call(0, "zeke_read_thread", { thread: ready });
+        assert.isTrue(read.ok);
+      }),
+    );
+  });
+
+  it.live("is only its words in the preview of a switch to another model", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const plan = yield* makeThread("Launch plan");
+        const site = yield* makeThread("Website");
+        yield* say(plan, `Ask ${naming(thread(site), "Website")}`);
+        yield* waitForPrompts(agent, 1);
+        agent.inputs[0]!.emitter.emitTextDelta(`See [Website](${studioLinkOf(thread(site))}). `);
+        yield* agent.end(0);
+        yield* waitForEffect(() =>
+          Effect.gen(function* () {
+            const runs = yield* (yield* StudioStore).listRuns(scopeA, plan);
+            return runs[0]?.status === "completed";
+          }),
+        );
+        const preview = yield* (yield* Studio).previewHandoff({
+          chatId: plan,
+          target: makeBaseTarget(undefined, "codex"),
+        });
+        const shown = JSON.stringify(preview);
+        assert.include(shown, "Ask @Website");
+        assert.include(shown, "See Website.");
+        assert.notInclude(shown, "zeke-desktop://");
+      }),
+    );
+  });
+});
+
+describe("a read that no step told of", () => {
+  it.live("leaves a sub-thread's report its final answer", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const plan = yield* makeThread("Launch plan");
+        yield* say(plan, "Start a thread for it");
+        yield* waitForPrompts(agent, 1);
+        const started = yield* agent.call(0, "zeke_start_thread", { title: "Check", brief: "Go" });
+        assert.isTrue(started.ok, JSON.stringify(started));
+        yield* waitForPrompts(agent, 2);
+        const { emitter } = agent.inputs[1]!;
+        emitter.emitTextDelta("Still looking. ".repeat(600));
+        yield* agent.call(1, "zeke_read_thread", { thread: plan });
+        // Long enough to be an answer by itself (`studioFinalAnswerOf`).
+        emitter.emitTextDelta(`The final answer is twelve. ${"Because of this. ".repeat(40)}`);
+        emitter.emitTerminal({ status: "completed" });
+        yield* agent.end(0);
+        yield* waitForPrompts(agent, 3);
+        const { prompt, chatId } = agent.inputs[2]!;
+        assert.strictEqual(chatId, plan);
+        assert.include(prompt, "The final answer is twelve.");
+        assert.notInclude(prompt, "Still looking.");
       }),
     );
   });

@@ -440,7 +440,9 @@ export const commitRunPayload = (
           return { outcome: offset.outcome };
         }
         // Stamped on every event; `upsertStudioActivity` keeps the first one per step.
-        const item: StudioActivityItem = { ...payload.item, contentOffset: offset.value };
+        // One the runner tells of late says itself where it was.
+        const contentOffset = Math.min(payload.item.contentOffset ?? offset.value, offset.value);
+        const item: StudioActivityItem = { ...payload.item, contentOffset };
         const outcome = yield* runChecked(
           "activity_event",
           store.appendRunEvent(target.scope, {

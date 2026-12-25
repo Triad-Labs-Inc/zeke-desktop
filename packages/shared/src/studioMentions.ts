@@ -6,6 +6,8 @@ import { uuidPattern } from "./uuids.ts";
  * A Studio thread or project the person named with `@`, as their message holds
  * it: `[@Website refresh](zeke-desktop://studio/threads/<id>)`.
  *
+ * An agent names one the same way without the `@`, and a person can paste that.
+ *
  * It is ordinary text, so drafts, queued messages, retries and every agent carry
  * it without knowing about it. The link says which one it is. The name in it is
  * only what it was called then: whoever shows a mention looks the ID up and
@@ -17,6 +19,8 @@ export interface StudioMention {
   readonly target: StudioLinkTarget;
   /** What it was called when it was named, without the `@`. */
   readonly name: string;
+  /** The words of its link: the name, with its `@` when the person picked it from the list. */
+  readonly label: string;
   /** Where it is in the text. */
   readonly start: number;
   readonly end: number;
@@ -54,17 +58,27 @@ export const studioMentionName = (title: string): string => {
         .toWellFormed()}…`;
 };
 
-/** The text of a mention, or `undefined` for an ID no link can hold. */
-export const studioMentionText = (target: StudioLinkTarget, title: string): string | undefined => {
+/** The Markdown link that names `target` in a conversation, or `undefined` for an ID no link can hold. */
+export const studioMarkdownLink = (
+  target: StudioLinkTarget,
+  title: string,
+  mark: "@" | "" = "",
+): string | undefined => {
   const link = studioLinkOf(target);
-  const name = studioMentionName(title);
-  return link === undefined ? undefined : `[@${name === "" ? "Untitled" : name}](${link})`;
+  return link === undefined
+    ? undefined
+    : `[${mark}${studioMentionName(title) || "Untitled"}](${link})`;
 };
+
+/** The text of a mention, or `undefined` for an ID no link can hold. */
+export const studioMentionText = (target: StudioLinkTarget, title: string): string | undefined =>
+  studioMarkdownLink(target, title, "@");
 
 const schemes = Object.values(desktopLinkScheme).join("|");
 const uuid = uuidPattern.source.slice(1, -1);
+/** An agent may write a title with brackets of its own, one inside the other at most. */
 const mentionPattern = new RegExp(
-  `\\[@([^\\[\\]\\n]{1,200})\\]\\(((?:${schemes})://studio/(?:threads|projects)/${uuid})\\)`,
+  `\\[((?:[^\\[\\]\\n]|\\[[^\\[\\]\\n]{0,200}\\]){1,200})\\]\\(((?:${schemes})://studio/(?:threads|projects)/${uuid})\\)`,
   "giu",
 );
 
@@ -73,11 +87,19 @@ export const studioMentionsIn = (text: string): ReadonlyArray<StudioMention> => 
   // Most texts hold none, and this runs for each message a thread's search reads.
   if (!text.includes("](zeke-desktop")) return [];
   return [...text.matchAll(mentionPattern)].flatMap((match) => {
-    const [whole, name, link] = match;
+    const [whole, label, link] = match;
     const target = link === undefined ? undefined : readStudioLink(link);
-    return target === undefined || name === undefined
+    return target === undefined || label === undefined
       ? []
-      : [{ target, name, start: match.index, end: match.index + whole.length }];
+      : [
+          {
+            target,
+            label,
+            name: label.replace(/^@/u, ""),
+            start: match.index,
+            end: match.index + whole.length,
+          },
+        ];
   });
 };
 
@@ -95,6 +117,6 @@ export const replaceStudioMentions = (
   return result + text.slice(from);
 };
 
-/** `text` as a person reads it, `@Website refresh` for each mention: for titles, previews and search. */
+/** `text` as a person reads it, each link by its words: wherever links are not drawn. */
 export const withPlainStudioMentions = (text: string): string =>
-  replaceStudioMentions(text, ({ name }) => `@${name}`);
+  replaceStudioMentions(text, ({ label }) => label);

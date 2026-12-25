@@ -292,6 +292,23 @@ const renderStudioLink = (
 const bareStudioLink =
   /zeke-desktop(?:-dev)?:\/\/studio\/(?:threads|projects)\/[0-9a-f-]{36}(?![0-9a-z/?#-])/iy;
 
+/** How far back a link's label is looked for, so that no text takes long. */
+const maxLabelLength = 400;
+
+/**
+ * Where the label starts that ends at `end`, just before the `](`, when it has
+ * brackets of its own, as a title can; -1 when there is none after `from`.
+ */
+const labelStart = (text: string, from: number, end: number): number => {
+  let depth = 1;
+  for (let at = end - 1; at >= Math.max(from, end - maxLabelLength); at -= 1) {
+    if (text[at] === "]") depth += 1;
+    else if (text[at] === "[") depth -= 1;
+    if (depth === 0) return at;
+  }
+  return -1;
+};
+
 const isWordCharAt = (text: string, index: number): boolean => {
   if (index < 0 || index >= text.length) {
     return false;
@@ -684,13 +701,24 @@ const renderInlineTokens = (
     if (allowLinks && (ch === "z" || ch === "Z") && !isWordCharAt(text, i - 1)) {
       bareStudioLink.lastIndex = i;
       const link = bareStudioLink.exec(text)?.[0];
+      const isLabelled =
+        link !== undefined && text.startsWith("](", i - 2) && text[i + link.length] === ")";
+      const start = isLabelled ? labelStart(text, plainStart, i - 2) : -1;
       const studioLink =
-        link === undefined ? undefined : renderStudioLink(key + 1, link, "state", link, options);
+        link === undefined
+          ? undefined
+          : renderStudioLink(
+              key + 1,
+              link,
+              "state",
+              start === -1 ? link : text.slice(start + 1, i - 2),
+              options,
+            );
       if (link !== undefined && studioLink !== undefined) {
-        flushPlain(i);
+        flushPlain(start === -1 ? i : start);
         key += 1;
         nodes.push(studioLink);
-        i += link.length;
+        i += link.length + (start === -1 ? 0 : 1);
         plainStart = i;
         continue;
       }

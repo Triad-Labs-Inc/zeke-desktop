@@ -133,6 +133,11 @@ json-render and our own components. What is easy to undo by accident:
   draw again between the input event's own listeners, and React then puts the old text back before
   `onChange` runs. jsdom doesn't show this; a browser loses every letter.
 
+- **A trigger menu gets its choices as data, never from a function:** UI SDK waits 150 ms before it
+  asks one, and until then shows, and takes Enter for, the choices of the text before. It keeps the
+  data's order and doesn't rank it
+  ([useStudioMentions.ts](../../apps/desktop/src/renderer/lib/useStudioMentions.ts)).
+
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state
   survive. Any layout measurement in those columns must tolerate a measured size of `0`

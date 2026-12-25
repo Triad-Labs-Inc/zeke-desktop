@@ -5,6 +5,7 @@ import {
   type SavedGeneratedUi,
   saveGeneratedUi,
 } from "./generatedUi.ts";
+import { withPlainStudioMentions } from "./studioMentions.ts";
 
 /**
  * What an agent asked, and what came back: the `payload` of a `question` and
@@ -33,9 +34,18 @@ const fieldOf = (value: unknown, key: string): unknown =>
     ? Reflect.get(value, key)
     : undefined;
 
-/** The layout as it was saved, to give to `readSavedGeneratedUi` or `<GeneratedQuestion saved>`. */
-export const savedStudioQuestion = (question: Pick<StudioThreadMessage, "payload">): unknown =>
-  fieldOf(question.payload, "ui");
+/**
+ * The layout as it was saved, to give to `readSavedGeneratedUi` or `<GeneratedQuestion saved>`.
+ * Its texts are drawn as text, so a link to a thread is only its words, and the same for
+ * whoever checks an answer against its options.
+ */
+export const savedStudioQuestion = (question: Pick<StudioThreadMessage, "payload">): unknown => {
+  const saved = fieldOf(question.payload, "ui");
+  if (saved === undefined) return undefined;
+  return JSON.parse(JSON.stringify(saved), (_key, value: unknown) =>
+    typeof value === "string" ? withPlainStudioMentions(value) : value,
+  ) as unknown;
+};
 
 /** Whether a question is Zeke's own for a repository, which the app draws itself (`savedStudioQuestion` has nothing for it). */
 export const isStudioRepositoryQuestion = (

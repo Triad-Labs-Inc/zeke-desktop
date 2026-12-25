@@ -212,7 +212,7 @@ const stepsOf = (
   });
   const call = harness(emitter, tool, args);
   call.start();
-  activities.answered(tool, args, response);
+  activities.answered(tool, args, response, 0);
   call.end(!response.ok);
   return steps;
 };
@@ -329,9 +329,9 @@ describe("a call to a Zeke tool in the conversation", () => {
 
   it("tells at the end of what no step told, once", () => {
     const activities = makeZekeToolActivities("own");
-    activities.answered("zeke_read_thread", { thread: id }, pricing);
-    activities.answered("zeke_read_thread", { thread: "b" }, pricing);
-    activities.answered("zeke_current_thread", {}, { ok: true, data: {} });
+    activities.answered("zeke_read_thread", { thread: id }, pricing, 3);
+    activities.answered("zeke_read_thread", { thread: "b" }, pricing, 7);
+    activities.answered("zeke_current_thread", {}, { ok: true, data: {} }, 9);
     activities.answered(
       "zeke_read_thread",
       { thread: "c" },
@@ -340,13 +340,33 @@ describe("a call to a Zeke tool in the conversation", () => {
         error: "not_found",
         message: "No thread",
       },
+      9,
     );
     activities.describe(readStep("a", "running"), readCall(id));
     activities.describe(readStep("a", "completed"));
     expect(activities.unreported()).toMatchObject([
-      { title: "Read Pricing ideas", status: "completed", otherThreads: { how: "read" } },
+      {
+        title: "Read Pricing ideas",
+        status: "completed",
+        contentOffset: 7,
+        otherThreads: { how: "read" },
+      },
     ]);
     expect(activities.unreported()).toEqual([]);
+  });
+
+  it("forgets no thread however many calls no step told", () => {
+    const activities = makeZekeToolActivities("own");
+    for (let call = 0; call < 200; call += 1) {
+      const thread = { id: `t${call % 100}`, title: `Thread ${call % 100}` };
+      activities.answered("zeke_read_thread", { call }, { ok: true, data: { thread } }, call);
+    }
+    const told = activities.unreported();
+    const threads = told.flatMap(({ otherThreads }) => otherThreads?.threads ?? []);
+    expect(new Set(threads.map(({ chatId }) => chatId)).size).toBe(100);
+    expect(told.length).toBeLessThan(40);
+    expect(told[0]).toMatchObject({ title: "Read 100 threads", contentOffset: 167 });
+    expect(new Set(told.map(({ id: step }) => step)).size).toBe(told.length);
   });
 
   it("says what is searched for from the start, where the harness shows it", () => {
@@ -366,7 +386,7 @@ describe("a call to a Zeke tool in the conversation", () => {
       ["one", "First"],
     ] as const) {
       const data = { thread: { id: thread, title } };
-      activities.answered("zeke_read_thread", { thread }, { ok: true, data });
+      activities.answered("zeke_read_thread", { thread }, { ok: true, data }, 0);
     }
     expect(activities.describe(readStep("a", "completed")).title).toBe("Read First");
     expect(activities.describe(readStep("b", "completed")).title).toBe("Read Second");

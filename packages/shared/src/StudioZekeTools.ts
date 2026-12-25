@@ -84,7 +84,7 @@ export const zekeListProjectsTool = defineZekeTool({
 export const zekeListThreadsTool = defineZekeTool({
   name: "zeke_list_threads",
   description:
-    "List Studio threads, the most recently active first, in every project or in one, or those directly inside one thread. Gives each one's ID, title, project, status and model, but nothing said in it. To take in a whole project, list its threads, then call zeke_read_thread for the result of each one that matters; open messages only where a result leaves a question.",
+    "List Studio threads, the most recently active first, in every project or in one, or those directly inside one thread. Gives each one's ID, title, project, status and model, but nothing said in it. To name one to the person, paste its `markdownLink` as it is. To take in a whole project, list its threads, then call zeke_read_thread for the result of each one that matters; open messages only where a result leaves a question.",
   args: Schema.Struct({
     project: Schema.optionalKey(reference("Only this project: its ID or link.")),
     parent: Schema.optionalKey(
@@ -101,7 +101,7 @@ export const zekeListThreadsTool = defineZekeTool({
 export const zekeSearchThreadsTool = defineZekeTool({
   name: "zeke_search_threads",
   description:
-    "Find Studio threads by their title or by words the person or an agent wrote in them, best match first. One title or message must hold every word, so give a few telling ones. Gives a snippet and the message's position, to read from with zeke_read_thread.",
+    "Find Studio threads by their title or by words the person or an agent wrote in them, best match first. One title or message must hold every word, so give a few telling ones. Gives a snippet and the message's position, to read from with zeke_read_thread. To name one to the person, paste its `markdownLink` as it is.",
   args: Schema.Struct({
     query: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)).annotate({
       description: "Plain words. Search operators mean nothing here.",

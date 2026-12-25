@@ -204,6 +204,8 @@ const startAdapterRun = (args: {
   });
 
   const zekeToolActivities = makeZekeToolActivities(command.chatId);
+  /** Of the text so far, as Main counts it (`contentOffset`). */
+  let textLength = 0;
 
   const emitTerminalInternal = (
     info: Parameters<AdapterRunEmitter["emitTerminal"]>[0],
@@ -377,7 +379,7 @@ const startAdapterRun = (args: {
         },
         refusal: (error, message) => ({ ok: false, error, message }),
       }).then((response) => {
-        zekeToolActivities.answered(tool, toolArgs, response);
+        zekeToolActivities.answered(tool, toolArgs, response, textLength);
         return response;
       }),
   };
@@ -450,6 +452,7 @@ const startAdapterRun = (args: {
         return;
       }
       markPromptHandedOver();
+      textLength += delta.length;
       coalescer.push(command.runId, delta);
     },
     emitActivity: (item, call) => {

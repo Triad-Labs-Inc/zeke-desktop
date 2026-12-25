@@ -25,7 +25,7 @@ const titlesOf = (
     return described.title;
   };
   const first = step("running");
-  activities.answered(tool, args, response);
+  activities.answered(tool, args, response, 0);
   return [first, step(response.ok ? "completed" : "failed")];
 };
 const done = (data: unknown): ZekeToolResponse => ({ ok: true, data });

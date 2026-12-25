@@ -16,6 +16,8 @@ import {
 } from "./studioMentionBox.ts";
 import {
   offeredStudioMentions,
+  orderedStudioMentions,
+  type StudioMentionChoice,
   studioMentionChoiceOf,
   studioMentionChoicesOf,
 } from "./studioMentionChoices.ts";
@@ -34,6 +36,8 @@ export interface StudioMentions {
   readonly controls: ComposerChipsControls;
   readonly menu: TriggerMenuController;
   readonly triggers: Array<TriggerDefinition<unknown>>;
+  /** For the box's focus: reads what the list can offer and the window doesn't hold yet. */
+  readonly readSettled: () => void;
   /** For the menu's `onSelect`, which comes before the name is written over the `@`. */
   readonly onSelect: (
     value: unknown,
@@ -41,38 +45,107 @@ export interface StudioMentions {
   ) => void;
 }
 
-/** The list for what was typed after `@`, read from the store when it is asked for. */
-const offer = (query: string) => {
+type MentionItem = { readonly value: string; readonly label: string };
+
+const itemOf = ({ key, name }: StudioMentionChoice): MentionItem => ({ value: key, label: name });
+
+/** Everything `@` can name now, in its order: the same while nothing changed. */
+let latest: {
+  readonly choices: ReadonlyArray<StudioMentionChoice>;
+  readonly openId: string | null;
+  readonly ordered: ReadonlyArray<StudioMentionChoice>;
+  readonly items: Array<MentionItem>;
+} | null = null;
+const mentionsNow = () => {
   const state = studioStore.getState();
-  const open =
-    state.activeView === "chats" && state.selectedChatId !== null
-      ? (state.chats.find(({ chat }) => chat.chatId === state.selectedChatId)?.chat ??
-        state.chatPages[state.selectedChatId]?.chat ??
-        null)
-      : null;
-  return offeredStudioMentions(studioMentionChoicesOf(state), query, open).map(({ key, name }) => ({
-    value: key,
-    label: name,
-  }));
+  const choices = studioMentionChoicesOf(state);
+  const openId = state.activeView === "chats" ? state.selectedChatId : null;
+  if (latest?.choices !== choices || latest.openId !== openId) {
+    const open =
+      openId === null
+        ? undefined
+        : (state.chats.find(({ chat }) => chat.chatId === openId)?.chat ??
+          state.chatPages[openId]?.chat);
+    const ordered = orderedStudioMentions(choices, open ?? null);
+    latest = { choices, openId, ordered, items: ordered.map(itemOf) };
+  }
+  return latest;
 };
 
-const triggers: Array<TriggerDefinition<unknown>> = [
-  {
-    char: "@",
-    spaces: 5,
-    maxLength: 64,
-    pattern: /[^\s@]/u,
-    items: (query) => {
-      const { settledChats, archivedChatCount, actions } = studioStore.getState();
-      const hasSettled = (settledChats?.length ?? 0) === archivedChatCount;
-      const reading = hasSettled ? undefined : actions.refreshSettled();
-      // Settled ones are offered only for a word of their title.
-      return reading === undefined || query === ""
-        ? offer(query)
-        : reading.then(() => offer(query));
+/**
+ * The menu's triggers. It gets its choices as data, never from a function: it
+ * waits for one, and meanwhile takes Enter for a choice of the text before.
+ *
+ * The menu keeps the data's order, and offers it whole while nothing is typed, so a bare `@` is a trigger of
+ * its own, with only what it offers. The items are getters, read when the menu
+ * opens and not each time a thread changes. `isInChip` says whether the `@` at a
+ * place starts a mention that is there already, which is no query.
+ */
+const makeTriggers = (
+  matchStart: () => number | undefined,
+  isInChip: (at: number) => boolean,
+): Array<TriggerDefinition<unknown>> => {
+  let bare: Array<MentionItem> = [];
+  let lastQuery: string | undefined;
+  let lastStart: number | undefined;
+  let lastOrdered: ReadonlyArray<StudioMentionChoice> | undefined;
+  let offered: ReadonlySet<unknown> = new Set();
+  return [
+    {
+      char: "@",
+      maxLength: 0,
+      get items() {
+        const items = offeredStudioMentions(mentionsNow().ordered, "").map(itemOf);
+        const isSame =
+          bare.length === items.length &&
+          bare.every(({ value }, index) => value === items[index]?.value);
+        if (!isSame) bare = items;
+        return bare;
+      },
     },
-  },
-];
+    {
+      char: "@",
+      spaces: 5,
+      maxLength: 64,
+      pattern: /[^\s@]/u,
+      get items() {
+        return mentionsNow().items;
+      },
+      // Asked for every item at each key: the search runs once for them all.
+      filter: ({ value }, query) => {
+        const start = matchStart();
+        const { ordered } = mentionsNow();
+        if (query !== lastQuery || start !== lastStart || ordered !== lastOrdered) {
+          lastQuery = query;
+          lastStart = start;
+          lastOrdered = ordered;
+          const found =
+            start === undefined || isInChip(start) ? [] : offeredStudioMentions(ordered, query);
+          offered = new Set(found.map(({ key }) => key));
+        }
+        return offered.has(value);
+      },
+    },
+  ];
+};
+
+const useMentionTriggers = (
+  menu: TriggerMenuController,
+  textarea: RefObject<HTMLTextAreaElement | null>,
+  box: RefObject<StudioMentionBox>,
+): Array<TriggerDefinition<unknown>> =>
+  useMemo(
+    () =>
+      makeTriggers(
+        () => menu.getMatch()?.start,
+        (at) =>
+          // The menu asks before the box has the new text, so by the text area's own.
+          studioBoxChips(textarea.current?.value ?? "", box.current.picked).some(
+            ({ start }) => start === at,
+          ),
+      ),
+    [menu, textarea, box],
+  );
 
 /**
  * `@` in Studio's message box: which threads and projects it offers, and the
@@ -104,18 +177,18 @@ export function useStudioMentions({
   }
   const { text, picked } = box;
   // Picking and writing the name come one right after the other, before the next render.
-  const latest = useRef(box);
+  const boxNow = useRef(box);
   useLayoutEffect(() => {
-    latest.current = box;
+    boxNow.current = box;
   }, [box]);
   const keep = (next: Partial<StudioMentionBox>) => {
-    latest.current = { ...latest.current, ...next };
-    setKept({ draftKey, box: latest.current });
+    boxNow.current = { ...boxNow.current, ...next };
+    setKept({ draftKey, box: boxNow.current });
   };
 
   const drafts: DraftStore = {
-    draftOf: () => latest.current.text,
-    pickedOf: () => latest.current.picked,
+    draftOf: () => boxNow.current.text,
+    pickedOf: () => boxNow.current.picked,
     setDraft: (_key, next) => keep({ text: next }),
     setPicked: (_key, next) => keep({ picked: next }),
   };
@@ -127,7 +200,7 @@ export function useStudioMentions({
     setDraft(next);
   };
   const changeText = (next: string) => {
-    const { text: before, picked: pickedBefore } = latest.current;
+    const { text: before, picked: pickedBefore } = boxNow.current;
     const picks = history.picksFor(before, next, () =>
       picksAfterChange(
         before,
@@ -152,11 +225,33 @@ export function useStudioMentions({
         name,
       }));
     },
-    pickedOf: () => latest.current.picked,
-    setPicked: (picks) => save(latest.current.text, picks),
+    pickedOf: () => boxNow.current.picked,
+    setPicked: (picks) => save(boxNow.current.text, picks),
     isComposing,
     isPickerOpen: () => menu.isOpen(),
   });
+
+  const triggers = useMentionTriggers(menu, textarea, boxNow);
+
+  /** Settled threads come later than the rest, and join a list that is open by then. */
+  const readSettled = () => {
+    const { settledChats, archivedChatCount, snapshotLoaded, actions } = studioStore.getState();
+    if (!snapshotLoaded || (settledChats?.length ?? 0) === archivedChatCount) return;
+    void actions.refreshSettled().then(() => {
+      const query = menu.getMatch()?.query ?? "";
+      // Whoever moves through the list keeps the one they are at.
+      const isMoving = textarea.current?.hasAttribute("aria-activedescendant") === true;
+      if (
+        query !== "" &&
+        !isMoving &&
+        offeredStudioMentions(mentionsNow().ordered, query).some(({ isSettled }) => isSettled)
+      ) {
+        // It takes its items only when it opens.
+        menu.close();
+        menu.setOpen(true);
+      }
+    });
+  };
 
   return {
     text,
@@ -165,10 +260,11 @@ export function useStudioMentions({
     controls,
     menu,
     triggers,
+    readSettled,
     onSelect: (value, { match }) => {
       const choice = studioMentionChoiceOf(studioStore.getState(), value);
       if (choice === undefined) return;
-      const { text: before, picked: pickedBefore } = latest.current;
+      const { text: before, picked: pickedBefore } = boxNow.current;
       const person = { userId: choice.key, name: choice.name };
       keep({ picked: withPickAt(before, match.start, pickedBefore, person) });
     },

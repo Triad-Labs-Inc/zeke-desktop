@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import {
   offeredStudioMentions,
+  orderedStudioMentions,
   studioMentionChoicesOf,
 } from "../src/renderer/lib/studioMentionChoices.ts";
 import { resetStudioStartedThreadsForTests } from "../src/renderer/lib/studioStartedThreads.ts";
@@ -214,6 +215,16 @@ const type = async (text: string) => {
   await act(() => typer.type(text));
   typer.unmount();
 };
+/** Types and presses Enter with no time between, as quick fingers do. */
+const typeAndEnter = async (text: string) => {
+  const typer = mount(buttonPrimitive, {}, "<root></root>");
+  box().focus();
+  await act(async () => {
+    await typer.type(text);
+    await typer.keys("Enter");
+  });
+  typer.unmount();
+};
 const press = async (...keys: Array<string>) => {
   const typer = mount(buttonPrimitive, {}, "<root></root>");
   box().focus();
@@ -256,6 +267,34 @@ describe("@ in Studio's message box", () => {
     expect(box().value).toBe("@Pricing ideas and @Pricing ideas ");
     expect(draft()).toBe(`${mention(pricing)} and ${mention(otherPricing)} `);
   });
+
+  it("takes Enter only for what is typed by then", async () => {
+    await open();
+    await type("Ask @p");
+    expect(await options()).not.toHaveLength(0);
+    await typeAndEnter("ricing");
+    expect(box().value).toBe("Ask @Pricing ideas ");
+    expect(draft()).toBe(`Ask ${mention(otherPricing)} `);
+  });
+
+  it.each(["fix the @media queries", "@Landing page is ready", "write to me@example.com"])(
+    "leaves Enter to the message when nothing is offered: %s",
+    async (words) => {
+      const zeke = await open({
+        page: pageOf({ ...plan, draftText: "" }),
+      });
+      const named = words.startsWith("@Landing page");
+      if (named) {
+        act(() => studioStore.getState().actions.setDraft(plan.chatId, mention(inside)));
+        box().setSelectionRange(box().value.length, box().value.length);
+      }
+      await typeAndEnter(named ? words.slice("@Landing page".length) : words);
+      await waitFor(() => expect(callsOf(zeke, "startStudioRun")).toHaveLength(1));
+      const sent = named ? `${mention(inside)} is ready` : words;
+      expect(JSON.stringify(callsOf(zeke, "startStudioRun"))).toContain(JSON.stringify(sent));
+      expect(screen.queryByRole("listbox")).toBeNull();
+    },
+  );
 
   it("is a chip that goes whole, and Escape closes the list without stopping the task", async () => {
     const zeke = await open({
@@ -320,8 +359,9 @@ describe("what @ offers", () => {
       chatOf(13, "Big paint job"),
     ]);
     const titles = (query: string) =>
-      offeredStudioMentions(choices, query, null).map(({ title }) => title);
-    expect(titles("pai")).toEqual(["Big paint job", "Campaign"]);
+      offeredStudioMentions(orderedStudioMentions(choices, null), query).map(({ title }) => title);
+    expect(titles("pai")).toEqual(["Big paint job"]);
+    expect(titles("aign")).toEqual(["Campaign"]);
     expect(titles("ubersicht fur")).toEqual(["Übersicht für März"]);
     expect(titles("تصميم")).toEqual(["إعادة تصميم الموقع"]);
     expect(titles("nothing like it")).toEqual([]);
@@ -333,7 +373,9 @@ describe("what @ offers", () => {
     );
     const started = performance.now();
     for (const query of ["", "t", "th", "number 49", "zzz"]) {
-      expect(offeredStudioMentions(choices, query, plan).length).toBeLessThanOrEqual(7);
+      expect(
+        offeredStudioMentions(orderedStudioMentions(choices, plan), query).length,
+      ).toBeLessThanOrEqual(7);
     }
     expect(performance.now() - started).toBeLessThan(250);
   });
@@ -373,6 +415,7 @@ describe("a thread named in a message", () => {
         person: `Not ${mention(madeUp, "Deleted one")}`,
         agent: [
           `[Gone](${linkTo(madeUp)}), [Old](${linkTo(settled)})`,
+          `See [Fix [WIP] build](${linkTo(inside)}), and [Fix [WIP] that](${linkTo(madeUp)}).`,
           `[a](zeke-desktop://studio/files/${pricing.chatId})`,
           `[b](${linkTo(pricing)}?x=1)`,
           "[c](zeke-desktop://invite#code=1)",
@@ -381,7 +424,8 @@ describe("a thread named in a message", () => {
       }),
     });
     expect(await link("Old pricing")).toBeTruthy();
-    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(screen.getAllByRole("link")).toHaveLength(2);
+    expect(conversation().textContent).toContain("See Landing page, and Fix [WIP] that.");
     expect(conversation().textContent).toContain("Not @Deleted one");
     expect(conversation().textContent).toContain("Gone, Old pricing (settled)");
     // It may be older than the settled ones the window reads.
@@ -461,6 +505,17 @@ describe("what an agent did in other threads", () => {
     });
     expect(await screen.findByText("Looked for other threads and found none")).toBeTruthy();
     expect(document.querySelectorAll("[data-studio-read-threads]")).toHaveLength(1);
+  });
+
+  it("sits where it was read, also when it is told of last", async () => {
+    await open({
+      page: pageOf(plan, { person: "Go", agent: "First. Second." }, [
+        { ...step("a", undefined), contentOffset: 14 },
+        { ...step("b", { how: "read", threads: [seen(pricing)] }), contentOffset: 6 },
+      ]),
+    });
+    await screen.findByText("First.");
+    expect(conversation().textContent).toMatch(/First\..*Read Pricing ideas.*Second\./su);
   });
 });
 

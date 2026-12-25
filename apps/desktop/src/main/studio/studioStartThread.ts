@@ -11,6 +11,7 @@ import {
   type zekeStartThreadTool,
 } from "@zeke/shared";
 import { readStudioReference, studioLinkOf } from "@zeke/shared/studioLinks";
+import { studioMarkdownLink } from "@zeke/shared/studioMentions";
 import { Effect } from "effect";
 import { whyCantOnlyRead, whyItMightNotAsk } from "../../studio/readOnlyAgents.ts";
 import {
@@ -140,6 +141,7 @@ const answerFor = (
   data: {
     threadId: chat.chatId,
     link: studioLinkOf({ kind: "thread", id: chat.chatId }) ?? null,
+    markdownLink: studioMarkdownLink({ kind: "thread", id: chat.chatId }, chat.title),
     title: chat.title,
     provider: target?.provider ?? null,
     model: target?.model ?? null,

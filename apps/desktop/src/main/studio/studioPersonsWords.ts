@@ -99,13 +99,16 @@ const wordsWithPlaces = (
 /** Where the names of threads and projects are in `own` once each link is only its words. */
 const namesIn = (own: string): ReadonlyArray<Range> => {
   let shorter = 0;
-  return studioMentionsIn(own).map(({ name, start, end }) => {
-    const label = `@${name}`;
+  return studioMentionsIn(own).map(({ label, start, end }) => {
     const at = start - shorter;
     shorter += end - start - label.length;
     return { start: at, end: at + label.length };
   });
 };
+
+/** A letter that belongs to the word beside it: with no spaces between words, none does. */
+const joinedLetter = (letter: string | undefined): boolean =>
+  letter !== undefined && letter !== " " && !unspaced.test(letter);
 
 /** A name's part of the plain words, or `undefined` when it has no letters. */
 const wordsOfName = (
@@ -118,30 +121,36 @@ const wordsOfName = (
   if (start === -1) return undefined;
   while (words[start] === " ") start += 1;
   while (words[end - 1] === " ") end -= 1;
-  return start < end ? { start, end } : undefined;
+  if (start >= end) return undefined;
+  // "@Plan's" is no word "s" of theirs.
+  while (joinedLetter(words[end])) end += 1;
+  while (joinedLetter(words[start - 1])) start -= 1;
+  return { start, end };
 };
 
-/** A named thread counts as this many words, however long its title is. */
-const wordsPerName = 2;
+/** What naming threads adds to a quote's words, however many there are and however long their titles. */
+const wordsForNames = 2;
 
 /**
  * How many of the person's own words the quote at `quote` has. A thread they named
  * with `@` is theirs to quote by its title, but the title is not their wording, an
- * agent may have written it: naming one is no more than two words, and nothing at
- * all without a word of theirs beside it.
+ * agent may have written it. So names count for two words at most, and only beside
+ * a word of theirs that is not merely between two names, such as the "and" of
+ * "@A and @B".
  */
 const countOwnWords = (words: string, names: ReadonlyArray<Range>, quote: Range): number => {
-  let typed = "";
-  let named = 0;
+  const quoted = names.filter((name) => name.end > quote.start && name.start < quote.end);
+  const typed: Array<number> = [];
   let next = quote.start;
-  for (const name of names) {
-    if (name.end <= quote.start || name.start >= quote.end) continue;
-    typed += ` ${words.slice(next, Math.max(next, name.start))}`;
+  for (const name of quoted) {
+    typed.push(countWords(words.slice(next, Math.max(next, name.start))));
     next = Math.min(quote.end, name.end);
-    if (name.start >= quote.start && name.end <= quote.end) named += 1;
   }
-  const count = countWords(`${typed} ${words.slice(next, quote.end)}`);
-  return count === 0 ? 0 : count + named * wordsPerName;
+  typed.push(countWords(words.slice(next, quote.end)));
+  const beside = (typed[0] ?? 0) + (typed.at(-1) ?? 0);
+  const isNamed = quoted.some((name) => name.start >= quote.start && name.end <= quote.end);
+  const count = typed.reduce((sum, each) => sum + each, 0);
+  return count + (isNamed && beside > 0 ? wordsForNames : 0);
 };
 
 /** The part of the person's own text that a quote is, and how much it proves. */
@@ -169,12 +178,13 @@ const quotedIn = (text: string, quote: string): Quoted | undefined => {
     if (first === undefined || last === undefined) continue;
     const count = countOwnWords(words, names, { start: at, end: at + quote.length });
     if (best !== undefined && best.ownWords >= count) continue;
-    const before = signsBefore.exec(readable.slice(Math.max(0, first.start - 20), first.start));
-    const after = signsAfter.exec(readable.slice(last.end, last.end + 20));
-    best = {
-      piece: `${before?.[1] ?? ""}${readable.slice(first.start, last.end)}${after?.[0] ?? ""}`,
-      ownWords: count,
-    };
+    const signs = signsBefore.exec(readable.slice(Math.max(0, first.start - 20), first.start))?.[1];
+    // With its "@", a title at the start still reads as one and not as their wording.
+    const isNameFirst =
+      readable[first.start - 1] === "@" && names.some(({ start }) => start === at);
+    const before = signs ?? (isNameFirst ? "@" : "");
+    const after = signsAfter.exec(readable.slice(last.end, last.end + 20))?.[0] ?? "";
+    best = { piece: before + readable.slice(first.start, last.end) + after, ownWords: count };
   }
   return best;
 };
@@ -210,7 +220,7 @@ const quoted = (
 ): Said => ({
   askedFor: excerpt(withPlainStudioMentions(answer.body)),
   saidAt: answer.createdAt,
-  question: excerpt(question.body),
+  question: excerpt(withPlainStudioMentions(question.body)),
 });
 
 /**

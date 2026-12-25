@@ -47,10 +47,27 @@ const hasWords = (text: string) => text.trim().length > 0;
 const trimBeforeBurst = (text: string) => text.replace(/(?:\r?\n[ \t]*)+$/, "");
 const trimAfterBurst = (text: string) => text.replace(/^(?:[ \t]*\r?\n)+/, "");
 
+/** The steps in the order of their places: what was done with other threads can be told late. */
+const inOrder = (
+  activities: ReadonlyArray<StudioActivityItem>,
+): ReadonlyArray<StudioActivityItem> => {
+  const ordered: Array<StudioActivityItem> = [];
+  for (const item of activities) {
+    const { contentOffset, otherThreads } = item;
+    const next =
+      contentOffset === undefined || otherThreads === undefined
+        ? -1
+        : ordered.findIndex((other) => (other.contentOffset ?? 0) > contentOffset);
+    ordered.splice(next === -1 ? ordered.length : next, 0, item);
+  }
+  return ordered;
+};
+
 export const splitStudioTurn = (
   content: string,
-  activities: ReadonlyArray<StudioActivityItem>,
+  told: ReadonlyArray<StudioActivityItem>,
 ): ReadonlyArray<StudioTurnSegment> => {
+  const activities = inOrder(told);
   if (activities.length === 0) {
     return hasWords(content) ? [{ kind: "prose", key: "prose-0", text: content }] : [];
   }

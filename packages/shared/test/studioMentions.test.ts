@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   replaceStudioMentions,
+  studioMarkdownLink,
   studioMentionName,
   studioMentionsIn,
   studioMentionText,
@@ -38,6 +39,25 @@ describe("a Studio thread or project named in a message", () => {
     expect(withPlainStudioMentions("Mail me@example.com")).toBe("Mail me@example.com");
   });
 
+  it("is found as an agent writes it too, also with brackets in the title", () => {
+    expect(studioMarkdownLink({ kind: "thread", id }, "Fix [WIP] build")).toBe(
+      `[Fix (WIP) build](${link})`,
+    );
+    const text = `See [Fix [WIP] build](${link}), [a](b) and [Plan](${link}).`;
+    expect(studioMentionsIn(text).map(({ name, label }) => [name, label])).toEqual([
+      ["Fix [WIP] build", "Fix [WIP] build"],
+      ["Plan", "Plan"],
+    ]);
+    expect(withPlainStudioMentions(text)).toBe("See Fix [WIP] build, [a](b) and Plan.");
+  });
+
+  it("does not take long over text that only looks like links", () => {
+    const text = `${"[a[".repeat(20_000)}](zeke-desktop://`;
+    const started = performance.now();
+    expect(studioMentionsIn(text)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it("is written by the same name each time", () => {
     for (const title of ["Fix <a> [b]", "x".repeat(500), "a @ b"]) {
       const name = studioMentionName(title);
@@ -46,7 +66,6 @@ describe("a Studio thread or project named in a message", () => {
   });
 
   it.each([
-    `[Website refresh](${link})`,
     `[@Website refresh](${link}?account=1)`,
     `[@Website refresh](https://studio/threads/${id})`,
     "[@Website refresh](zeke-desktop://studio/threads/chat-1)",
