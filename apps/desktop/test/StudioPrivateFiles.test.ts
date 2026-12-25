@@ -1188,6 +1188,35 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
       }),
     45_000,
   );
+
+  it.effect(
+    "knows a moved copy though the repo has its words with other line endings",
+    () =>
+      Effect.gen(function* () {
+        const unix = "FIRST=0123456789\nSECOND=2\n";
+        const { repo, harness } = yield* threadWith((workDir) => {
+          rmSync(path.join(workDir, ".env"));
+          write(workDir, "settings.txt", unix);
+          write(workDir, "a.txt", "a\n");
+        });
+        write(repo, ".env", unix);
+        write(repo, "sample.txt", unix.replaceAll("\n", "\r\n"));
+        git(repo, "add", "sample.txt");
+        git(repo, "commit", "--quiet", "-m", "Sample");
+        git(repo, "push", "--quiet", "origin", "main");
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const codebaseId = yield* attachRepo({ repo, privateFiles: choose([".env"]) });
+          const { chatId, worktree } = yield* newChat(codebaseId);
+          yield* runTurn(chatId, "req-1", "completed");
+          const committed = yield* studio.commitChatChanges({ chatId, message: "Add a" });
+          assert.isTrue(committed.ok, committed.ok ? "" : committed.message);
+          assert.deepStrictEqual(committed.ok ? committed.data.leftOut : [], ["settings.txt"]);
+          assert.strictEqual(git(worktree, "show", "--name-only", "--format=", "HEAD"), "a.txt");
+        }).pipe(Effect.provide(harness.layer));
+      }),
+    45_000,
+  );
 });
 
 describe("private file names", () => {

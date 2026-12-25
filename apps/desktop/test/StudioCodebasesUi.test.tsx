@@ -172,6 +172,45 @@ describe("Project Home: codebases and folders", () => {
     );
   });
 
+  it("keeps the drawer when a project's first folder is attached but Always isn't saved", async () => {
+    const { zeke, user } = await mountStudio(snapshotWith({ codebases: [] }), {
+      pickStudioCodebaseFolder: () =>
+        Promise.resolve({
+          ok: true,
+          data: {
+            name: repo.name,
+            rootPath: repo.rootPath,
+            isGitRepo: true,
+            defaultBranch: "main",
+            gitCommonDir: repo.gitCommonDir,
+          },
+        }),
+      findStudioPrivateFiles: () =>
+        Promise.resolve({
+          ok: true,
+          data: { source: "env_files", files: [".env"], refused: [], isComplete: true },
+        }),
+      attachStudioProjectCodebase: () =>
+        Promise.resolve({ ok: true, data: { ...repo, projectId: payments.projectId } }),
+      updateStudioSettings: () =>
+        Promise.resolve({ ok: false, error: "storage_error", message: "The disk is full." }),
+    });
+    act(() => studioStore.getState().actions.openProjectHome(payments.projectId));
+    await user.click(await screen.findByRole("button", { name: "Add folder" }));
+    const drawer = await screen.findByRole("dialog", { name: "Attach codebase" });
+    await user.click(
+      await within(drawer).findByRole("checkbox", { name: "Always do this for repos I link" }),
+    );
+    await user.click(within(drawer).getByRole("button", { name: "Trust & attach" }));
+    expect(await within(drawer).findByText(/is attached, but Zeke couldn't save/)).toBeTruthy();
+    // The page behind it lists the folder by now.
+    expect(studioStore.getState().codebases).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      zeke.studioCalls.filter((call) => call.name === "attachStudioProjectCodebase"),
+    ).toHaveLength(1);
+  });
+
   it("picks a folder, shows what Git found, and attaches it after Trust & attach", async () => {
     const { zeke, user } = await mountStudio(snapshotWith({ codebases: [] }), {
       pickStudioCodebaseFolder: () =>

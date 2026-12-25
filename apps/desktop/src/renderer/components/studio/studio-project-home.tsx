@@ -134,71 +134,76 @@ function StudioProjectCodebases({ project }: { readonly project: StudioProject }
       </p>
     );
 
+  // One place for the drawer in both: linking the first folder must not close and forget it.
   if (codebases.length === 0) {
     return (
-      <div className="flex flex-col gap-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          disabled={picking}
-          onClick={() => {
-            void addFolder();
-          }}
-          className="gap-1 self-start px-1.5 text-muted-foreground hover:text-foreground"
-        >
-          <PlusIcon aria-hidden="true" className="size-3.5" />
-          Add folder
-        </Button>
-        {errorView}
+      <>
+        <div className="flex flex-col gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={picking}
+            onClick={() => {
+              void addFolder();
+            }}
+            className="gap-1 self-start px-1.5 text-muted-foreground hover:text-foreground"
+          >
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            Add folder
+          </Button>
+          {errorView}
+        </div>
         {drawerView}
-      </div>
+      </>
     );
   }
 
   return (
-    <section aria-label="Codebases and folders" className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-xs font-medium text-muted-foreground">
-          Codebases & folders · {codebases.length}
-        </h3>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={picking}
-          onClick={() => {
-            void addFolder();
-          }}
-          className="gap-1"
-        >
-          <PlusIcon aria-hidden="true" className="size-3.5" />
-          Add codebase
-        </Button>
-      </div>
-      {errorView}
-      <ul className="flex flex-col gap-1.5">
-        {codebases.map((codebase) => (
-          <StudioCodebaseRow
-            key={codebase.codebaseId}
-            codebase={codebase}
-            projects={projects}
-            onConfigure={() => setDrawer({ kind: "configure", codebase })}
-            onRemove={() => {
-              setRemoving(codebase);
-              setRemoveOpen(true);
+    <>
+      <section aria-label="Codebases and folders" className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-medium text-muted-foreground">
+            Codebases & folders · {codebases.length}
+          </h3>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={picking}
+            onClick={() => {
+              void addFolder();
             }}
-            onMoveError={setError}
-          />
-        ))}
-      </ul>
+            className="gap-1"
+          >
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            Add codebase
+          </Button>
+        </div>
+        {errorView}
+        <ul className="flex flex-col gap-1.5">
+          {codebases.map((codebase) => (
+            <StudioCodebaseRow
+              key={codebase.codebaseId}
+              codebase={codebase}
+              projects={projects}
+              onConfigure={() => setDrawer({ kind: "configure", codebase })}
+              onRemove={() => {
+                setRemoving(codebase);
+                setRemoveOpen(true);
+              }}
+              onMoveError={setError}
+            />
+          ))}
+        </ul>
+        <StudioRemoveCodebaseDialog
+          open={removeOpen}
+          onOpenChange={setRemoveOpen}
+          codebase={removing}
+        />
+      </section>
       {drawerView}
-      <StudioRemoveCodebaseDialog
-        open={removeOpen}
-        onOpenChange={setRemoveOpen}
-        codebase={removing}
-      />
-    </section>
+    </>
   );
 }
 

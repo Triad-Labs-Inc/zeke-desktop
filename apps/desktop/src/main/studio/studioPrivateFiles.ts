@@ -475,12 +475,20 @@ const noteCopies = (args: {
       }
       for (const from of found) {
         const content = yield* readBytes(from);
-        const variants =
+        const isPublic = (variant: { readonly blobId: string }) =>
+          publicBlobIds.has(variant.blobId);
+        const [asItIs, ...rewritten] =
           content.toString("latin1").trim().length < minTellingBytes
             ? []
             : blobVariantsOf(content, startCommit);
-        const isPublic = variants.some((variant) => publicBlobIds.has(variant.blobId));
-        files.push({ path: file, variants: isPublic ? [] : variants });
+        files.push({
+          path: file,
+          // The repo may have the same words with other line endings: the copy is still known as it is.
+          variants:
+            asItIs === undefined || isPublic(asItIs)
+              ? []
+              : [asItIs, ...rewritten.filter((variant) => !isPublic(variant))],
+        });
       }
     }
     return { startCommit, files };
