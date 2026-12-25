@@ -576,8 +576,10 @@ const readRemoteHeads = (
   git: string,
   folder: string,
   url: string,
+  /** One branch, to spare a long list. */
+  only: ReadonlyArray<string> = [],
 ): Effect.Effect<ReadonlyArray<RemoteHead> | null> =>
-  runStudioGitCommand(git, ["ls-remote", "--heads", "--", url], {
+  runStudioGitCommand(git, ["ls-remote", "--heads", "--", url, ...only], {
     cwd: folder,
     timeoutMillis: gitWriteTimeoutMillis,
     maxStdoutBytes: 64 * 1024 * 1024,
@@ -677,23 +679,54 @@ const remotesOfRepository = (
     return named.length > 0 ? { remotes: named, isCertain: true } : { remotes, isCertain: false };
   });
 
-/** Fetches `ref` from the first of `remotes` that has it, until `isEnough`. */
-const fetchFromFirst = (args: {
+const hasCommit = (git: string, folder: string, commit: string): Effect.Effect<boolean> =>
+  resolveCommits(git, folder, [commit]).pipe(
+    Effect.map((found) => found !== null && found.length === 1),
+  );
+
+/** Fetches `ref` from `remotes`, one after the other, until `commit` is here; says whether it is. */
+const fetchCommit = (args: {
   readonly git: string;
   readonly folder: string;
   readonly remotes: ReadonlyArray<string>;
   readonly ref: string;
-  readonly isEnough: Effect.Effect<boolean>;
-}): Effect.Effect<string | null> =>
+  readonly commit: string;
+}): Effect.Effect<boolean> =>
   Effect.gen(function* () {
+    const { git, folder, commit } = args;
     for (const remote of args.remotes) {
-      const fetched = yield* runStudioGitCommand(
-        args.git,
+      if (yield* hasCommit(git, folder, commit)) {
+        return true;
+      }
+      yield* runStudioGitCommand(
+        git,
         ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, args.ref],
-        { cwd: args.folder, timeoutMillis: ghReadTimeoutMillis },
+        { cwd: folder, timeoutMillis: ghReadTimeoutMillis },
       );
-      if (fetched.ok && (yield* args.isEnough)) {
-        return remote;
+    }
+    return yield* hasCommit(git, folder, commit);
+  });
+
+/**
+ * The commit `branch` has now at the first of `remotes` that has it, fetched. Asked for by its ID:
+ * a repo that tracks a single branch, or none, has no `refs/remotes` to read it from afterwards.
+ */
+const fetchBranchTip = (
+  git: string,
+  folder: string,
+  remotes: ReadonlyArray<string>,
+  branch: string,
+): Effect.Effect<string | null> =>
+  Effect.gen(function* () {
+    const ref = `refs/heads/${branch}`;
+    for (const remote of remotes) {
+      const heads = yield* readRemoteHeads(git, folder, remote, [ref]);
+      const commit = heads?.find((head) => head.branch === branch)?.commit;
+      if (
+        commit !== undefined &&
+        (yield* fetchCommit({ git, folder, remotes: [remote], ref, commit }))
+      ) {
+        return commit;
       }
     }
     return null;
@@ -720,12 +753,9 @@ const refusePrivateCopiesInPr = (args: {
     const { git, folder, copies, branch, baseBranch } = args;
     const { remotes, isCertain } = yield* remotesOfRepository(git, folder, args.repository);
     for (const { commit, ref } of args.heads) {
-      const isHere = resolveCommits(git, folder, [commit]).pipe(
-        Effect.map((found) => found !== null && found.length === 1),
-      );
-      // A teammate's commit, or one GitHub made itself ("Update branch").
-      if (ref !== null && !(yield* isHere)) {
-        yield* fetchFromFirst({ git, folder, remotes, ref, isEnough: isHere });
+      // A teammate's commit, or one GitHub made itself ("Update branch"), may not be here yet.
+      if (ref !== null) {
+        yield* fetchCommit({ git, folder, remotes, ref, commit });
       }
     }
     // A teammate's branch merged in may hold a file with a copy's name; the thread's own can't
@@ -747,7 +777,7 @@ const refusePrivateCopiesInPr = (args: {
         ? refs.stdout.split("\n").filter((ref) => ref !== "" && !own.has(ref))
         : [];
     });
-    const findHeld = (atBase: ReadonlyArray<string>) =>
+    const findHeld = (atBase: ReadonlyArray<string>, baseNow: ReadonlyArray<string>) =>
       Effect.gen(function* () {
         return yield* privateCopiesInCommits({
           git,
@@ -755,26 +785,17 @@ const refusePrivateCopiesInPr = (args: {
           copies,
           tips: args.heads.map((head) => head.commit),
           atDestination: atBase,
-          published: yield* remoteRefsOf(git, folder, baseBranch),
+          published: [...(yield* remoteRefsOf(git, folder, baseBranch)), ...baseNow],
           othersBranches: yield* others,
         });
       });
     const knownBase = args.baseCommit !== null ? [args.baseCommit] : [];
-    let held = yield* findHeld(knownBase);
+    let held = yield* findHeld(knownBase, []);
     if (held !== null && held.length > 0) {
-      const from = yield* fetchFromFirst({
-        git,
-        folder,
-        remotes,
-        ref: `refs/heads/${baseBranch}`,
-        isEnough: Effect.succeed(true),
-      });
-      if (from !== null) {
+      const baseNow = yield* fetchBranchTip(git, folder, remotes, baseBranch);
+      if (baseNow !== null) {
         // A mirror's base can say which files are the repo's, but not that a copy is there already.
-        held = yield* findHeld([
-          ...knownBase,
-          ...(isCertain ? [`refs/remotes/${from}/${baseBranch}`] : []),
-        ]);
+        held = yield* findHeld([...knownBase, ...(isCertain ? [baseNow] : [])], [baseNow]);
       }
     }
     return yield* refuseHeld({ held, code: "pr_failed", outcome: args.outcome });

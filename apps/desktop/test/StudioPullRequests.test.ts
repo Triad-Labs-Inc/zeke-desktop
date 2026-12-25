@@ -872,6 +872,17 @@ exec '${gitBinary!}' "$@"
       symlinkSync(path.join(path.dirname(repo), "origin.git"), github);
       git(repo, "remote", "set-url", "origin", github);
       assert.isTrue((yield* merge(updated)).merged);
+      // A clone of a single branch keeps no `refs/remotes` of the base, however often it is
+      // fetched. The base has another commit by now, too.
+      commitAsTeammate({ "c.txt": "c\n" }, "Go on");
+      git(teammate, "push", "--quiet", "origin", "HEAD:main");
+      git(teammate, "reset", "--quiet", "--hard", updated);
+      const everyBranch = git(repo, "config", "remote.origin.fetch");
+      const onlyThis = "+refs/heads/feat/pr:refs/remotes/origin/feat/pr";
+      git(repo, "config", "remote.origin.fetch", onlyThis);
+      git(repo, "update-ref", "-d", "refs/remotes/origin/main");
+      assert.isTrue((yield* merge(updated)).merged);
+      git(repo, "config", "remote.origin.fetch", everyBranch);
       git(repo, "remote", "set-url", "origin", path.join(path.dirname(repo), "origin.git"));
       const unsure = failureOf(yield* Effect.exit(merge(updated)));
       assert.include(unsure?.message ?? "", "hold sample.txt, a private file");
