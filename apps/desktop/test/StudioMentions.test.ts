@@ -320,13 +320,11 @@ describe("a thread or project the person names with @", () => {
           ],
         );
         // What is shown is found in their text again, said at the same time.
-        for (const { askedFor, saidAt } of shown) {
+        for (const said of shown) {
+          assert.include(said.around, said.askedFor);
           assert.deepStrictEqual(
-            yield* findPersonsWords(store, scopeA, plan, { quote: askedFor }),
-            {
-              askedFor,
-              saidAt: saidAt!,
-            },
+            yield* findPersonsWords(store, scopeA, plan, { quote: said.askedFor }),
+            said,
           );
         }
       }),

@@ -15,6 +15,8 @@ export const studioTalkLimits = {
   messageLength: 8_000,
   /** What the sender quotes of the person. */
   askedForLength: 500,
+  /** What is shown of the message a quote is from, around the quote. */
+  aroundQuoteLength: 1_000,
   /** The fewest words of a quote that stands alone; "yes" could agree to anything. */
   quotedWords: 3,
   /** Sent by one run, to any thread. */
@@ -57,6 +59,8 @@ export interface StudioSentPayload {
   readonly saidAt?: string;
   /** The question it answered, which an agent wrote; missing for what they typed. */
   readonly question?: string;
+  /** For what they typed, the message it is from: "Do not…" can stand right before a quote. */
+  readonly around?: string;
 }
 
 const textIn = (payload: unknown, key: keyof StudioSentPayload): string | undefined => {
@@ -73,12 +77,14 @@ export const readStudioAskedFor = ({
   const askedFor = textIn(payload, "askedFor");
   const saidAt = textIn(payload, "saidAt");
   const question = textIn(payload, "question");
+  const around = textIn(payload, "around");
   return askedFor === undefined
     ? null
     : {
         askedFor,
         ...(saidAt === undefined ? {} : { saidAt }),
         ...(question === undefined ? {} : { question }),
+        ...(around === undefined ? {} : { around }),
       };
 };
 

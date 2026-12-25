@@ -161,8 +161,20 @@ const countOwnWords = (words: string, names: ReadonlyArray<Range>, quote: Range)
 interface Quoted {
   /** As they wrote it, each link by its words. */
   readonly piece: string;
+  /** The message it is from, or as much of that as fits around it. */
+  readonly around: string;
   readonly ownWords: number;
 }
+
+/** As much of `text` around a part of it as another agent is shown, with a "…" where it is cut. */
+const aroundIn = (text: string, { start, end }: Range): string => {
+  const { aroundQuoteLength: length } = studioTalkLimits;
+  if (text.length <= length) return text;
+  const before = Math.max(length / 4, (length - (end - start)) / 2);
+  const from = Math.max(0, Math.min(Math.floor(start - before), text.length - length));
+  const shown = text.slice(from, from + length).toWellFormed();
+  return `${from === 0 ? "" : "…"}${shown}${from + length === text.length ? "" : "…"}`;
+};
 
 /**
  * Where the person's own part of `text` holds the quote with the most words of
@@ -188,7 +200,11 @@ const quotedIn = (text: string, quote: string): Quoted | undefined => {
       readable[first.start - 1] === "@" && names.some(({ start }) => start === at);
     const before = signs ?? (isNameFirst ? "@" : "");
     const after = signsAfter.exec(readable.slice(last.end, last.end + 20))?.[0] ?? "";
-    best = { piece: before + readable.slice(first.start, last.end) + after, ownWords: count };
+    best = {
+      piece: before + readable.slice(first.start, last.end) + after,
+      around: aroundIn(readable, { start: first.start, end: last.end }),
+      ownWords: count,
+    };
   }
   return best;
 };
@@ -248,9 +264,9 @@ export const findPersonsWords = (
     const threads = [chatId, ...above.map((chat) => chat.chatId)];
     const least = questionId === undefined ? studioTalkLimits.quotedWords : 1;
     if (countWords(words) < least) return undefined;
-    const theirsIn = (text: string): string | undefined => {
+    const theirsIn = (text: string): Quoted | undefined => {
       const found = quotedIn(text, words);
-      return found === undefined || found.ownWords < least ? undefined : found.piece;
+      return found === undefined || found.ownWords < least ? undefined : found;
     };
     const said: Array<Said> = [];
     for (const thread of threads) {
@@ -267,9 +283,9 @@ export const findPersonsWords = (
       if (questionId !== undefined) continue;
       // The newest first, so the first that holds the quote is the last time they said it.
       for (const { text, at } of yield* store.listTypedMessages(scope, thread)) {
-        const piece = theirsIn(text);
-        if (piece === undefined) continue;
-        said.push({ askedFor: excerpt(piece), saidAt: at });
+        const found = theirsIn(text);
+        if (found === undefined) continue;
+        said.push({ askedFor: excerpt(found.piece), saidAt: at, around: found.around });
         break;
       }
     }

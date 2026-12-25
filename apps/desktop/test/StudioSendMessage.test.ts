@@ -8,7 +8,11 @@ import type {
 } from "@zeke/shared";
 import { studioLinkOf } from "@zeke/shared/studioLinks";
 import { buildStudioAddressFeedbackPrompt } from "@zeke/shared/studioPrLoop";
-import { type StudioPausedTalk, studioTalkLimits } from "@zeke/shared/studioThreadTalks";
+import {
+  readStudioAskedFor,
+  type StudioPausedTalk,
+  studioTalkLimits,
+} from "@zeke/shared/studioThreadTalks";
 import { Effect } from "effect";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
@@ -280,10 +284,10 @@ describe("sending a message to another thread", () => {
         assert.include(prompt, "not by the person you work for");
         assert.include(
           prompt,
-          `because the person said, in that thread or one above it:\n${asked}`,
+          `because the person said, in that thread or one above it:\n<person_said>\n${asked}\n</person_said>\nThe message:`,
         );
         assert.include(prompt, 'quotes_person="true"');
-        assert.include(prompt, "Do what their words quoted above ask of this thread");
+        assert.include(prompt, "If the person's words quoted above ask something of this thread");
         assert.notInclude(prompt, "<from_person");
 
         assert.strictEqual(yield* check(agent, 0, site, sent.messageId), "delivered");
@@ -303,8 +307,35 @@ describe("sending a message to another thread", () => {
         const [{ createdAt: saidAt } = { createdAt: "" }] = (yield* pageOf(plan)).messages;
         assert.deepStrictEqual(
           got.map(({ fromChatId, payload }) => ({ fromChatId, payload })),
-          [{ fromChatId: plan, payload: { askedFor: asked, saidAt } }],
+          [{ fromChatId: plan, payload: { askedFor: asked, saidAt, around: asked } }],
         );
+      }),
+    );
+  });
+
+  it.live("shows a quote with the message it is from, which may say the very opposite", () => {
+    const agent = makeAgent();
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const plan = yield* makeChat("Launch plan");
+        const site = yield* makeChat("Website refresh");
+        const whole = "Do not update the footer today. Look at the header first.";
+        const long = `${"Start. ".repeat(200)}Never again delete the old page!${" End.".repeat(300)}`;
+        yield* say(plan, whole);
+        yield* waitForPrompts(agent, 1);
+        yield* finish(agent, 0);
+        yield* settle;
+        yield* say(plan, long);
+        yield* waitForPrompts(agent, 2);
+        yield* write(agent, 1, site, { askedFor: "update the footer today" });
+        yield* write(agent, 1, site, { askedFor: "delete the old page", repeat: 2 });
+        const [short, cut] = (yield* mailOf(site)).map((message) => readStudioAskedFor(message));
+        assert.strictEqual(short?.askedFor, "update the footer today.");
+        assert.strictEqual(short?.around, whole);
+        assert.strictEqual(cut?.askedFor, "delete the old page!");
+        assert.include(cut?.around, "Never again delete the old page!");
+        assert.match(cut?.around ?? "", /^….*…$/su);
+        assert.isAtMost(cut?.around?.length ?? 0, studioTalkLimits.aroundQuoteLength + 2);
       }),
     );
   });
