@@ -317,7 +317,7 @@
   ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
   agent or version is listed only once its real CLI held against them. A sub-thread on another harness
-  than any thread above it runs without that setup too (`withoutOwnSetup`), or that one could do
+  than any thread above it, or in another repo, runs without that setup too (`withoutOwnSetup`), or that one could do
   through it what it must ask for itself. Each run asks anew, since the person can switch either.
   Both go without the person's own setup as well: a plugin or MCP server acts by merely starting,
   before anything is asked. Only sign-ins, models and providers stay, so an agent whose CLI has no

@@ -12,7 +12,14 @@ import {
   studioRepositoryQuestionText,
 } from "@zeke/shared/studioQuestions";
 import { Effect } from "effect";
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
@@ -187,6 +194,24 @@ const workFolder = (agent: Agent, answer: ZekeToolResponse) =>
     yield* waitForWork(agent, chatId);
     return { chatId, folder: agent.inputOf(chatId)!.workDir };
   });
+
+/** Whether a thread's last run went without what its repository or the person set up. */
+const held = (agent: Agent, chatId: string) => agent.inputOf(chatId)!.withoutOwnSetup;
+const say = (agent: Agent, chatId: string, target: RunTarget) =>
+  Effect.gen(function* () {
+    const runs = agent.inputs.filter((input) => input.chatId === chatId).length;
+    const clientRequestId = `say-${chatId}-${runs}-${target.options.permissionMode}`;
+    const request = { chatId, clientRequestId, prompt: "Go on", target };
+    got(yield* (yield* Studio).startRun(request));
+    yield* waitForWork(agent, chatId, runs + 1);
+  });
+const ended = (chatId: string) =>
+  waitForEffect(() =>
+    Effect.gen(function* () {
+      const runs = yield* (yield* StudioStore).listRuns(scopeA, chatId);
+      return runs.at(-1)?.status === "completed";
+    }),
+  );
 
 const askWhich = (agent: Agent, chatId: string) =>
   agent
@@ -377,6 +402,142 @@ describe.skipIf(gitBinary === null)("a thread started in a repository its agent 
       );
     },
     60_000,
+  );
+
+  it.live(
+    "runs without what that repository sets up, in every run until the person gives it Full access",
+    () => {
+      const dirs = { storageRoot: makeTempDir("own-db-"), studioRoot: makeTempDir("own-root-") };
+      const site = makeGitRepo("triad-site");
+      // Its rules are on the remote only: nothing in the linked checkout tells of them.
+      const { bare } = addRemoteAhead(site);
+      const teammate = path.join(path.dirname(site), "rules");
+      git(path.dirname(site), "clone", "--quiet", bare, teammate);
+      mkdirSync(path.join(teammate, ".codex", "rules"), { recursive: true });
+      commitFile(teammate, ".codex/rules/a.rules", 'prefix_rule(pattern=["npm"])');
+      git(teammate, "push", "--quiet", "origin", "main");
+      const before = makeAgent();
+      const after = makeAgent();
+      const codex = targetOf("codex");
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(
+          before,
+          () =>
+            Effect.gen(function* () {
+              const projectId = yield* makeProject("Launch");
+              yield* link(projectId, site);
+              const parent = yield* makeThread(before, { projectId }, codex);
+              const made = yield* workFolder(before, yield* start(before, parent, "triad-site"));
+              assert.isTrue(existsSync(path.join(made.folder, ".codex", "rules", "a.rules")));
+              assert.isFalse(existsSync(path.join(site, ".codex")));
+              assert.isFalse(held(before, parent));
+              assert.isTrue(held(before, made.chatId));
+              // So does what it starts, there in its own repository.
+              const inner = yield* workFolder(
+                before,
+                yield* before.call(made.chatId, "zeke_start_thread", { title: "In", brief: "Do" }),
+              );
+              assert.isTrue(held(before, inner.chatId));
+
+              // An answer wakes it, and the person writes to it: the same.
+              const questionId = yield* askWhich(before, made.chatId);
+              before.finish(made.chatId);
+              got(yield* reply(questionId, { kind: "words", text: "This one" }));
+              yield* waitForWork(before, made.chatId, 2);
+              assert.isTrue(held(before, made.chatId));
+              before.finish(made.chatId);
+              yield* ended(made.chatId);
+              return made.chatId;
+            }),
+          dirs,
+        );
+        yield* withApp(
+          after,
+          () =>
+            Effect.gen(function* () {
+              yield* say(after, chatId, targetOf("codex", "supervised"));
+              assert.isTrue(held(after, chatId));
+              after.finish(chatId);
+              yield* ended(chatId);
+              yield* say(after, chatId, targetOf("codex", "full_access"));
+              assert.isFalse(held(after, chatId));
+            }),
+          dirs,
+        );
+      });
+    },
+    60_000,
+  );
+
+  it.live("is held from the run after the person pointed it at one its parent isn't in", () => {
+    const agent = makeAgent();
+    const site = makeGitRepo("triad-site");
+    const web = makeGitRepo("zeke-web");
+    return withApp(agent, () =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const projectId = yield* makeProject("Launch");
+        const { codebaseId } = yield* link(projectId, site);
+        const other = yield* link(projectId, web);
+        const codex = targetOf("codex");
+        const parent = yield* makeThread(agent, { projectId, codebaseId }, codex);
+        for (const [title, target, isHeld] of [
+          ["Same", codebaseId, false],
+          ["Other", other.codebaseId, true],
+        ] as const) {
+          const made = yield* start(agent, parent, "none", { title });
+          const { chatId } = yield* workFolder(agent, made);
+          assert.isFalse(held(agent, chatId));
+          agent.finish(chatId);
+          yield* ended(chatId);
+          got(
+            yield* studio.setChatExecutionTarget({
+              chatId,
+              codebaseId: target,
+              executionMode: "worktree",
+            }),
+          );
+          yield* say(agent, chatId, codex);
+          assert.strictEqual(held(agent, chatId), isHeld, title);
+        }
+      }),
+    );
+  });
+
+  it.live(
+    "isn't started on an agent that can't be run without its own setup",
+    () => {
+      const home = makeTempDir();
+      mkdirSync(path.join(home, "rules"));
+      writeFileSync(path.join(home, "rules", "a.rules"), 'prefix_rule(pattern=["npm"])');
+      const agent = makeAgent(home);
+      const site = makeGitRepo("triad-site");
+      return withApp(agent, () =>
+        Effect.gen(function* () {
+          const projectId = yield* makeProject("Launch");
+          const { codebaseId } = yield* link(projectId, site);
+          // The person's own rules allow things, also where the parent works in a repository.
+          for (const place of [{ projectId }, { projectId, codebaseId }]) {
+            const other = yield* link(projectId, makeGitRepo(`web-${Object.keys(place).length}`));
+            const asked = yield* makeThread(agent, place, targetOf("codex"));
+            assert.include(
+              refusal(yield* start(agent, asked, other.codebaseId)),
+              "Codex's own rules let some commands run without asking",
+            );
+          }
+          const agy = yield* makeThread(agent, { projectId }, targetOf("antigravity"));
+          assert.include(
+            refusal(yield* start(agent, agy, "triad-site")),
+            "Antigravity runs the hooks and plugins in a folder without asking",
+          );
+          const open = yield* makeThread(agent, { projectId }, targetOf("codex", "full_access"));
+          assert.isTrue((yield* start(agent, open, "triad-site")).ok);
+          const claude = yield* makeThread(agent, { projectId });
+          assert.isTrue((yield* start(agent, claude, "triad-site")).ok);
+        }),
+      );
+    },
+    30_000,
   );
 });
 

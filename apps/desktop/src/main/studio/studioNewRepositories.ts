@@ -1,7 +1,7 @@
 import { sameStudioScope, type StudioProjectCodebase, type StudioScope } from "@zeke/shared";
 import { isNewStudioRepositoryName } from "@zeke/shared/studioState";
 import { Data, Effect } from "effect";
-import { lstatSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { mkdir, rm, rmdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isWithinDirectoryCaseInsensitive } from "../../studio/pathContainment.ts";
@@ -11,6 +11,7 @@ import type {
   StudioCreateRepositoryResult,
   StudioExpectedScopeGuard,
   StudioNewRepositoryOptions,
+  StudioPublishProblem,
 } from "../../studioIpc.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDirectoriesService } from "./StudioDirectories.ts";
@@ -20,7 +21,12 @@ import {
   resolveGitBinary,
 } from "./studioCodebases.ts";
 import { runStudioGitCommand } from "./studioGitCommand.ts";
-import { ghAuthenticated, resolveGhBinary, shortDetail } from "./studioPullRequests.ts";
+import {
+  ghAuthenticated,
+  gitWriteTimeoutMillis,
+  resolveGhBinary,
+  shortDetail,
+} from "./studioPullRequests.ts";
 import { scopeKeyOf, studioDisabledAnswer, type StudioProjection } from "./studioProjection.ts";
 
 /**
@@ -93,15 +99,22 @@ const runHere = (
   git: string,
   folder: string,
   command: ReadonlyArray<string>,
-  input?: string,
+  options?: { readonly input: string; readonly timeoutMillis: number },
 ): Effect.Effect<void, NewRepositoryError> =>
   runStudioGitCommand(git, command, {
     cwd: folder,
     timeoutMillis: gitTimeoutMillis,
-    ...(input === undefined ? {} : { input }),
+    ...options,
   }).pipe(
     Effect.flatMap((result) => {
       if (result.ok) return Effect.void;
+      if (result.timedOut) {
+        return Effect.fail(
+          fail(
+            "Git took too long, so the repo wasn't created. If you sign your commits, check that signing works, then try again.",
+          ),
+        );
+      }
       const detail = shortDetail(result.stderr);
       return Effect.fail(
         fail(
@@ -114,9 +127,15 @@ const runHere = (
   );
 
 /** The folder, its repository on `main`, and one commit with a README; or nothing at all. */
-const makeLocalRepository = (git: string, folder: string, name: string) => {
-  const run = (command: ReadonlyArray<string>, input?: string) =>
-    runHere(git, folder, command, input);
+export const makeLocalRepository = (
+  git: string,
+  folder: string,
+  name: string,
+  /** As long as any commit of Studio's: signing one may wait for the person. */
+  commitTimeoutMillis = gitWriteTimeoutMillis,
+) => {
+  const run = (...step: [ReadonlyArray<string>, Parameters<typeof runHere>[3]?]) =>
+    runHere(git, folder, ...step);
   return Effect.gen(function* () {
     yield* Effect.tryPromise({
       try: () => mkdir(folder),
@@ -133,20 +152,24 @@ const makeLocalRepository = (git: string, folder: string, name: string) => {
         catch: () => fail("Zeke couldn't write in that folder. Choose another place."),
       });
       yield* run(["add", "--", "README.md"]);
-      yield* run(["commit", "--quiet", "--file=-"], "Initial commit\n");
+      yield* run(["commit", "--quiet", "--file=-"], {
+        input: "Initial commit\n",
+        timeoutMillis: commitTimeoutMillis,
+      });
     }).pipe(Effect.onError(() => removeUnfinished(folder)));
   });
 };
 
-/** Why the repository is not on GitHub, or `null` once it is. */
+/** What went wrong on the way to GitHub, or `null` once it is there with its files. */
 const publishPrivately = (
+  git: string,
   gh: string | null,
   folder: string,
   name: string,
-): Effect.Effect<string | null> =>
+): Effect.Effect<StudioPublishProblem | null> =>
   Effect.gen(function* () {
     if (gh === null || !(yield* ghAuthenticated(gh, folder))) {
-      return "GitHub CLI isn't signed in any more (gh auth login).";
+      return { kind: "not_there", detail: "GitHub CLI isn't signed in any more (gh auth login)." };
     }
     const made = yield* runStudioGitCommand(
       gh,
@@ -154,9 +177,17 @@ const publishPrivately = (
       { cwd: folder, timeoutMillis: publishTimeoutMillis },
     );
     if (made.ok) return null;
+    const detail = shortDetail(made.stderr) || null;
+    // `gh` adds the remote only once GitHub made the repository, and pushes after that.
+    const remote = yield* runStudioGitCommand(git, ["remote", "get-url", "origin"], {
+      cwd: folder,
+      timeoutMillis: gitTimeoutMillis,
+      readOnly: true,
+    });
+    if (remote.ok) return { kind: "not_sent", detail };
     return made.timedOut
-      ? "GitHub took too long to answer. Look there first: it may have been made."
-      : shortDetail(made.stderr) || "GitHub gave no reason.";
+      ? { kind: "unknown", detail: null }
+      : { kind: "not_there", detail: detail ?? "GitHub gave no reason." };
   });
 
 export const makeStudioNewRepositories = (deps: {
@@ -298,6 +329,14 @@ export const makeStudioNewRepositories = (deps: {
               `That is inside ${around.name}, which is linked already. Choose another place.`,
             );
           }
+          // Its folder was deleted since. A new repo must not take over the old one's setup command
+          // or private files, which the person approved for that one.
+          const before = linked.find(({ rootPath }) => rootPath === folder);
+          if (before !== undefined && !existsSync(folder)) {
+            return yield* fail(
+              `${before.name} is linked at that place already. Unlink it first, or choose another name.`,
+            );
+          }
           const git = yield* gitBinary;
           if (git === null) {
             return yield* fail("Git isn't installed on this computer, so a repo can't be made.");
@@ -314,7 +353,7 @@ export const makeStudioNewRepositories = (deps: {
           yield* makeLocalRepository(git, folder, name);
           const publishProblem =
             request.publishTo === "github_private"
-              ? yield* publishPrivately(yield* ghBinary, folder, name)
+              ? yield* publishPrivately(git, yield* ghBinary, folder, name)
               : null;
 
           const notLinked = `${name} was created in ${path.basename(parent)}, but Zeke couldn't link it. Link it with “Link an existing repo…”.`;

@@ -469,6 +469,8 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       const workplace = yield* findWorkplace(scope, parent, args);
       if (isRefusal(workplace)) return workplace.refused;
       const readOnly = workplace.start.workplace === "review";
+      const isInOtherRepository =
+        workplace.start.workplace === "other_copy" || workplace.start.workplace === "other_folder";
       const chosen = chooseThreadTarget(run.target, deps.capabilities(scope), {
         ...args,
         readOnly,
@@ -476,7 +478,9 @@ export const makeStartThread = (deps: StartThreadDeps) => {
           readOnly
             ? whyCantOnlyRead(agent)
             : // Else a thread that must ask could get round it by handing its work to an agent that doesn't.
-              agent.provider !== run.target.provider && permissionMode !== "full_access"
+              // The same goes for work in another repository, which brings a setup of its own.
+              (agent.provider !== run.target.provider || isInOtherRepository) &&
+                permissionMode !== "full_access"
               ? whyItMightNotAsk(agent)
               : null,
       });
@@ -492,7 +496,10 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       const above = yield* readThreadStart(store, scope, parent.chatId);
       const threadStart: ThreadStart = {
         ...workplace.start,
-        withoutOwnSetup: target.provider !== run.target.provider || above?.withoutOwnSetup === true,
+        withoutOwnSetup:
+          target.provider !== run.target.provider ||
+          isInOtherRepository ||
+          above?.withoutOwnSetup === true,
         byFullAccess: run.target.options.permissionMode === "full_access",
         notes: [...workplace.start.notes, ...chosen.notes],
       };

@@ -8,11 +8,13 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, vi } from "vitest";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { makeLocalRepository } from "../src/main/studio/studioNewRepositories.ts";
 import type { StudioCreateRepositoryRequest } from "../src/studioIpc.ts";
 import { git, gitBinary, makeGitRepo } from "./studioGitTestHelpers.ts";
 import { cleanupTempDirs, makeTempDir } from "./studioRunnerTestHelpers.ts";
@@ -33,7 +35,12 @@ afterEach(() => {
 });
 
 /** A `gh` that notes what it was asked, signed in or not, and makes a bare remote or refuses. */
-const makeGh = (options: { readonly signedIn: boolean; readonly refuses?: boolean }) => {
+const makeGh = (options: {
+  readonly signedIn: boolean;
+  readonly refuses?: boolean;
+  /** GitHub makes the repository, and then the push fails. */
+  readonly losesPush?: boolean;
+}) => {
   const dir = realpathSync.native(makeTempDir("zeke-gh-"));
   const log = path.join(dir, "calls.log");
   const gh = path.join(dir, "gh");
@@ -45,7 +52,11 @@ if [ "$1" = auth ]; then exit ${options.signedIn ? 0 : 1}; fi
 ${
   options.refuses === true
     ? "echo 'GraphQL: Name already exists on this account' >&2; exit 1"
-    : `'${gitBinary}' init --quiet --bare '${dir}/remote.git' && '${gitBinary}' remote add origin '${dir}/remote.git' && '${gitBinary}' push --quiet origin main`
+    : `'${gitBinary}' init --quiet --bare '${dir}/remote.git' && '${gitBinary}' remote add origin '${dir}/remote.git' && ${
+        options.losesPush === true
+          ? "{ echo 'fatal: Could not read from remote repository.' >&2; exit 1; }"
+          : `'${gitBinary}' push --quiet origin main`
+      }`
 }
 `,
   );
@@ -165,10 +176,67 @@ describe.skipIf(gitBinary === null)("creating a repository", () => {
       yield* (yield* Studio).pickNewRepositoryPlace();
       const made = yield* create({ parentPath: parent, publishTo: "github_private" });
       assert.isTrue(made.ok);
-      assert.include(made.ok ? made.data.publishProblem : "", "Name already exists");
+      const problem = made.ok ? made.data.publishProblem : null;
+      assert.strictEqual(problem?.kind, "not_there");
+      assert.include(problem?.detail ?? "", "Name already exists");
       assert.lengthOf((yield* (yield* Studio).getSnapshot).codebases, 1);
     }).pipe(Effect.provide(harness.layer));
   });
+
+  it.live("says it is on GitHub without its files when only the push failed", () => {
+    const parent = realpathSync.native(makeTempDir("code-"));
+    const { harness } = makeApp(parent, makeGh({ signedIn: true, losesPush: true }).gh);
+    return Effect.gen(function* () {
+      yield* (yield* Studio).pickNewRepositoryPlace();
+      const made = yield* create({ parentPath: parent, publishTo: "github_private" });
+      const problem = made.ok ? made.data.publishProblem : null;
+      assert.strictEqual(problem?.kind, "not_sent");
+      assert.include(problem?.detail ?? "", "Could not read from remote");
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.live("asks to unlink first where a repo is linked whose folder was deleted", () => {
+    const parent = realpathSync.native(makeTempDir("code-"));
+    const fake = makeGh({ signedIn: true });
+    const { harness } = makeApp(parent, fake.gh);
+    return Effect.gen(function* () {
+      const studio = yield* Studio;
+      yield* studio.pickNewRepositoryPlace();
+      const first = yield* create({ parentPath: parent });
+      assert.isTrue(first.ok, messageOf(first));
+      const folder = path.join(parent, "launch-site");
+      rmSync(folder, { recursive: true });
+      const refused = yield* create({ parentPath: parent, publishTo: "github_private" });
+      assert.include(messageOf(refused), "launch-site is linked at that place already");
+      assert.isFalse(existsSync(folder));
+      assert.lengthOf(fake.created(), 0);
+      assert.lengthOf((yield* studio.getSnapshot).codebases, 1);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
+  it.live(
+    "waits for a signature as long as other commits do, and says when it took too long",
+    () => {
+      const parent = realpathSync.native(makeTempDir("code-"));
+      const signer = path.join(parent, "gpg");
+      writeFileSync(signer, "#!/bin/sh\nexec sleep 30\n");
+      chmodSync(signer, 0o755);
+      for (const [index, [key, value]] of [
+        ["commit.gpgSign", "true"],
+        ["gpg.program", signer],
+      ].entries()) {
+        vi.stubEnv(`GIT_CONFIG_KEY_${index}`, key);
+        vi.stubEnv(`GIT_CONFIG_VALUE_${index}`, value);
+      }
+      vi.stubEnv("GIT_CONFIG_COUNT", "2");
+      const folder = path.join(parent, "site");
+      return Effect.gen(function* () {
+        const error = yield* makeLocalRepository(gitBinary!, folder, "site", 300).pipe(Effect.flip);
+        assert.include(error.message, "Git took too long");
+        assert.isFalse(existsSync(folder));
+      });
+    },
+  );
 
   it.live("says what GitHub needs when gh is missing or signed out", () =>
     Effect.gen(function* () {

@@ -1,10 +1,7 @@
 import type { StudioProjectCodebase } from "@zeke/shared";
 import { isNewStudioRepositoryName } from "@zeke/shared/studioState";
 import { type FormEvent, useEffect, useId, useState } from "react";
-import type {
-  StudioCreateRepositoryResult,
-  StudioNewRepositoryOptions,
-} from "../../../studioIpc.ts";
+import type { StudioNewRepositoryOptions, StudioPublishProblem } from "../../../studioIpc.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { Button } from "../ui/button.tsx";
 import {
@@ -25,6 +22,26 @@ const githubNotes: Readonly<Record<StudioNewRepositoryOptions["github"], string>
   ready: "Only you can see it there.",
   no_gh: "Needs GitHub CLI. Install it and sign in, then open this again.",
   not_authenticated: "Sign in to GitHub CLI (gh auth login), then open this again.",
+};
+
+const publishWords: Readonly<
+  Record<
+    StudioPublishProblem["kind"],
+    { readonly title: (name: string) => string; readonly next: string }
+  >
+> = {
+  not_there: {
+    title: (name) => `${name} isn’t on GitHub`,
+    next: "You can put it on GitHub later.",
+  },
+  not_sent: {
+    title: (name) => `${name} is on GitHub, but your files weren’t sent`,
+    next: "You can push them later.",
+  },
+  unknown: {
+    title: () => "GitHub took too long to answer",
+    next: "Look on GitHub before you try again: it may be there.",
+  },
 };
 
 /**
@@ -51,8 +68,11 @@ export function StudioNewRepoDialog({
   const [chosenPlace, setChosenPlace] = useState<Place | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  /** Made and linked, but not on GitHub: the person reads why before going on. */
-  const [unpublished, setUnpublished] = useState<StudioCreateRepositoryResult | null>(null);
+  /** Made and linked, but not all of it is on GitHub: the person reads why before going on. */
+  const [unpublished, setUnpublished] = useState<{
+    readonly codebase: StudioProjectCodebase;
+    readonly problem: StudioPublishProblem;
+  } | null>(null);
   const nameId = useId();
   const nameHelpId = useId();
   const whereId = useId();
@@ -108,7 +128,7 @@ export function StudioNewRepoDialog({
     } else if (result.data.publishProblem === null) {
       finish(result.data.codebase);
     } else {
-      setUnpublished(result.data);
+      setUnpublished({ codebase: result.data.codebase, problem: result.data.publishProblem });
     }
   };
 
@@ -134,12 +154,12 @@ export function StudioNewRepoDialog({
           <DialogTitle>
             {unpublished === null
               ? "Create a new repo"
-              : `${unpublished.codebase.name} isn’t on GitHub`}
+              : publishWords[unpublished.problem.kind].title(unpublished.codebase.name)}
           </DialogTitle>
           <DialogDescription>
             {unpublished === null
               ? `It is linked to ${projectName}, so agents can read it and work in their own copies.`
-              : "It was created on this computer and linked, so work can start. You can put it on GitHub later."}
+              : `It was created on this computer and linked, so work can start. ${publishWords[unpublished.problem.kind].next}`}
           </DialogDescription>
         </DialogHeader>
         {unpublished === null ? (
@@ -243,9 +263,11 @@ export function StudioNewRepoDialog({
           </form>
         ) : (
           <>
-            <p role="alert" className="text-detail wrap-anywhere text-destructive">
-              {unpublished.publishProblem}
-            </p>
+            {unpublished.problem.detail === null ? null : (
+              <p role="alert" className="text-detail wrap-anywhere text-destructive">
+                {unpublished.problem.detail}
+              </p>
+            )}
             <DialogFooter>
               <Button type="button" onClick={close}>
                 Continue

@@ -249,10 +249,10 @@ export interface AdapterRunInput {
    */
   readonly readOnly?: boolean;
   /**
-   * An agent on another harness started this thread, and may only do unasked what that one
-   * may. So nothing loads that the folder OR the person set up for this harness and that acts
-   * unasked, be it only by starting: rules, hooks, plugins, extensions, tools, MCP servers,
-   * programs to notify. Sign-ins, models and providers stay. The same goes for `readOnly`.
+   * An agent on another harness, or in another repository, started this thread, and it may
+   * only do unasked what that one may. So nothing loads that the folder OR the person set up
+   * for this harness and that acts unasked, be it only by starting: rules, hooks, plugins,
+   * extensions, tools, MCP servers, programs to notify. Sign-ins, models and providers stay. The same goes for `readOnly`.
    */
   readonly withoutOwnSetup?: boolean;
   readonly inputsDir: string | null;

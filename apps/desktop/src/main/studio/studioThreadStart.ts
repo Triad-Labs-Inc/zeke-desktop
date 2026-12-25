@@ -31,8 +31,8 @@ const ThreadStart = Schema.Struct({
   /** What its parent was told besides, so a repeated call hears the same. */
   notes: Schema.Array(Schema.String),
   /**
-   * An agent on another harness was above it, so below Full access it is run without what
-   * the folder or the person set up for its own (`whyItMightNotAsk`).
+   * An agent on another harness, or in another repository, was above it, so below Full access
+   * it is run without what the folder or the person set up for its own (`whyItMightNotAsk`).
    */
   withoutOwnSetup: Schema.optionalKey(Schema.Boolean),
   /** The run that started it had Full access, so it could run anything itself. */
@@ -63,10 +63,14 @@ export const readThreadStart = (
 
 /**
  * Whether a run goes without its harness's own setup; yes when Zeke can't tell. Asked again for
- * each one: the person may have put a thread above on another provider since this one started.
+ * each one: the person may have put it, or a thread above, on another provider or in another
+ * repository since it started.
  */
 export const runsWithoutOwnSetup = (
-  store: Pick<StudioStoreService, "getThreadMessage" | "getChat" | "listProvidersAbove">,
+  store: Pick<
+    StudioStoreService,
+    "getThreadMessage" | "getChat" | "listProvidersAbove" | "listChatAncestors"
+  >,
   scope: StudioScope,
   chatId: string,
   target: RunTarget,
@@ -79,7 +83,11 @@ export const runsWithoutOwnSetup = (
         const start = yield* readThreadStart(store, scope, chatId);
         if (start?.withoutOwnSetup === true) return true;
         const above = yield* store.listProvidersAbove(scope, chatId);
-        return [...above].some((provider) => provider !== target.provider);
+        if ([...above].some((provider) => provider !== target.provider)) return true;
+        // What another repository sets up is none that those above it work under.
+        if (chat.codebaseId === null) return false;
+        const threadsAbove = yield* store.listChatAncestors(scope, chatId);
+        return threadsAbove.some(({ codebaseId }) => codebaseId !== chat.codebaseId);
       }).pipe(Effect.orElseSucceed(() => true));
 
 /** What a thread's new worktree in `codebase` starts from, and whether Git's hooks may run for it. */

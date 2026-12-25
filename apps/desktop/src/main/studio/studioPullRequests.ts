@@ -45,7 +45,7 @@ import {
  */
 
 const gitReadTimeoutMillis = 15_000;
-const gitWriteTimeoutMillis = 120_000;
+export const gitWriteTimeoutMillis = 120_000;
 const ghReadTimeoutMillis = 30_000;
 const ghWriteTimeoutMillis = 120_000;
 const maxGhOutputBytes = 8 * 1024 * 1024;

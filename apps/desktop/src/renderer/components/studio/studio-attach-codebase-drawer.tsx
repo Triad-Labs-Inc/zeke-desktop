@@ -213,7 +213,8 @@ export function StudioAttachCodebaseDrawer({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) {
+        // Leaving now would not stop what is being saved, and the person would think it had.
+        if (!open && !pending) {
           close(savedFolder);
         }
       }}

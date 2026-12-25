@@ -9,7 +9,11 @@ import { StudioQuestionCard } from "../src/renderer/components/studio/studio-que
 import { resetQuestionAnsweringForTests } from "../src/renderer/lib/studioQuestionAnswers.ts";
 import { resetStudioQuestionFocusForTests } from "../src/renderer/lib/studioQuestionFocus.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
-import type { StudioAnswerQuestionRequest, StudioZekeApi } from "../src/studioIpc.ts";
+import type {
+  StudioAnswerQuestionRequest,
+  StudioPublishProblem,
+  StudioZekeApi,
+} from "../src/studioIpc.ts";
 import { emptyStudioSnapshot } from "./fakeStudio.ts";
 import { adaAccount, installDialogShims, stubZeke } from "./fakeZeke.tsx";
 
@@ -217,6 +221,50 @@ describe("Which repo is this for?", () => {
     expect(answers()).toEqual([]);
   });
 
+  it("keeps its place when the folder dialog is cancelled, and takes no click meanwhile", async () => {
+    let cancel: (() => void) | undefined;
+    const { user, answers, callsTo } = await setUp([site], {
+      pickStudioCodebaseFolder: () =>
+        new Promise((resolve) => {
+          cancel = () => resolve({ ok: true, data: null });
+        }),
+    });
+    await user.click(row("Link an existing repo…"));
+    expect(row("Link an existing repo…").getAttribute("aria-disabled")).toBe("true");
+    await user.click(row(/^triad-site/));
+    row("Link an existing repo…").focus();
+    await user.keyboard("{Enter}");
+    await act(async () => cancel?.());
+    expect(document.activeElement).toBe(row("Link an existing repo…"));
+    expect(answers()).toEqual([]);
+    expect(callsTo("pickStudioCodebaseFolder")).toHaveLength(1);
+    await user.click(row(/^triad-site/));
+    expect(answers()).toHaveLength(1);
+  });
+
+  it("can't be left while a repo is being linked, so nothing is answered behind it", async () => {
+    const { codebaseId: _id, ...folder } = repoOf("launch-site", null);
+    let finish: (() => void) | undefined;
+    const { user, answers } = await setUp([], {
+      pickStudioCodebaseFolder: async () => ({ ok: true, data: folder }),
+      attachStudioProjectCodebase: () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ok: true, data: repoOf("launch-site", "p-launch") });
+        }),
+    });
+    await user.click(row("Link an existing repo…"));
+    const drawer = await screen.findByRole("dialog", { name: "Link launch-site" });
+    const trust = within(drawer).getByRole<HTMLButtonElement>("button", { name: "Trust and link" });
+    await waitFor(() => expect(trust.disabled).toBe(false));
+    await user.click(trust);
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "Link launch-site" })).toBeTruthy();
+    expect(answers()).toEqual([]);
+    await act(async () => finish?.());
+    await waitFor(() => expect(answers()).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
   it("asks for trust before another project's repo is used here", async () => {
     const { codebaseId: _id, ...folder } = web;
     const { user, answers, callsTo } = await setUp([web], {
@@ -245,7 +293,10 @@ describe("Which repo is this for?", () => {
   });
 });
 
-const openNewRepo = async (github: "ready" | "no_gh", publishProblem: string | null = null) => {
+const openNewRepo = async (
+  github: "ready" | "no_gh",
+  publishProblem: StudioPublishProblem | null = null,
+) => {
   const made = repoOf("launch-site", "p-launch");
   const given = await setUp([], {
     getNewStudioRepositoryOptions: async () => ({ ok: true, data: { github } }),
@@ -291,6 +342,21 @@ describe("Create a new repo", () => {
     ]);
   });
 
+  it.each([
+    ["not_sent", "Permission denied.", /launch-site is on GitHub, but your files weren’t sent/],
+    ["unknown", null, "GitHub took too long to answer"],
+  ] as const)("tells a repo that is %s from one that isn't there", async (kind, detail, title) => {
+    const { user, dialog, answers } = await openNewRepo("ready", { kind, detail });
+    await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "launch-site");
+    await user.click(within(dialog).getByRole("button", { name: "Choose…" }));
+    await user.click(await within(dialog).findByRole("button", { name: "Create on GitHub" }));
+    const told = await screen.findByRole("dialog", { name: title });
+    expect(within(told).queryByRole("alert")?.textContent ?? null).toBe(detail);
+    expect(within(told).queryByText(/isn’t on GitHub/)).toBeNull();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(answers()).toHaveLength(1));
+  });
+
   it("offers only this computer without GitHub CLI", async () => {
     const { dialog } = await openNewRepo("no_gh");
     await within(dialog).findByText(/Needs GitHub CLI/);
@@ -301,7 +367,10 @@ describe("Create a new repo", () => {
   });
 
   it("says when GitHub refused, then goes on with the repo that was made", async () => {
-    const { user, dialog, answers } = await openNewRepo("ready", "Name already exists.");
+    const { user, dialog, answers } = await openNewRepo("ready", {
+      kind: "not_there",
+      detail: "Name already exists.",
+    });
     await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "launch-site");
     await user.click(within(dialog).getByRole("button", { name: "Choose…" }));
     await user.click(await within(dialog).findByRole("button", { name: "Create on GitHub" }));

@@ -658,8 +658,15 @@ export interface StudioCreateRepositoryRequest extends StudioExpectedScopeGuard 
 
 export interface StudioCreateRepositoryResult {
   readonly codebase: StudioProjectCodebase;
-  /** Why it is not on GitHub although that was asked for; the repo itself is there and linked. */
-  readonly publishProblem: string | null;
+  /** What went wrong on the way to GitHub, when that was asked for; the repo itself is here and linked. */
+  readonly publishProblem: StudioPublishProblem | null;
+}
+
+export interface StudioPublishProblem {
+  /** It isn't on GitHub, it is there without the files, or Zeke can't tell. */
+  readonly kind: "not_there" | "not_sent" | "unknown";
+  /** What GitHub or Git said, if anything. */
+  readonly detail: string | null;
 }
 
 export interface StudioAttachProjectCodebaseRequest extends StudioExpectedScopeGuard {
