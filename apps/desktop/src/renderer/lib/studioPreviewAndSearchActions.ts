@@ -179,7 +179,14 @@ export const createStudioPreviewAndSearchActions = (
     readonly startedVersionId: string | null;
   } | null = null;
 
-  const openFilePreviewInternal = async (
+  // The read begun last, which is the one that fills the pane: an earlier one drops its answer.
+  let lastPreviewRead: Promise<void> = Promise.resolve();
+  const openFilePreviewInternal = (...args: Parameters<typeof readFilePreview>): Promise<void> => {
+    lastPreviewRead = readFilePreview(...args);
+    return lastPreviewRead;
+  };
+
+  const readFilePreview = async (
     fileId: string,
     versionNumber: number | null,
     retriedForVersionId: string | null,
@@ -708,7 +715,13 @@ export const createStudioPreviewAndSearchActions = (
         if (target?.fileId !== fileId || target.versionNumber !== null) {
           return;
         }
-        await openFilePreviewInternal(fileId, null, null, true);
+        let read = openFilePreviewInternal(fileId, null, null, true);
+        await read;
+        // A save arriving meanwhile starts a read of its own, which replaces this one.
+        while (read !== lastPreviewRead) {
+          read = lastPreviewRead;
+          await read;
+        }
       },
 
       closeFilePreview: () => {

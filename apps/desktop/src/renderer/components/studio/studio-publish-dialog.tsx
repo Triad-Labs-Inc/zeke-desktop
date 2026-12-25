@@ -9,6 +9,7 @@ import {
   canTryAgain,
   type StudioPublishApi,
   type StudioPublishTarget,
+  type StudioShownContent,
   useStudioPublish,
 } from "../../lib/studioPublish.ts";
 import { cn } from "../../lib/utils.ts";
@@ -44,7 +45,7 @@ export interface StudioPublishDialogProps {
   /** The workspace's Spaces, editable first (`publishSpacesFor`); `undefined` while they load. */
   readonly spaces: ReadonlyArray<StudioPublishTarget> | undefined;
   readonly api: StudioPublishApi;
-  readonly contentSha256?: string | undefined;
+  readonly content?: StudioShownContent | undefined;
   readonly onPublished?: (copy: StudioPublishedCopy) => void;
   /** Opens the published copy; left out where documents cannot be opened. */
   readonly onOpenDoc?: ((docId: string) => void) | undefined;
@@ -78,7 +79,7 @@ function PublishForm({
   scope,
   spaces,
   api,
-  contentSha256,
+  content,
   onPublished,
   onOpenDoc,
 }: StudioPublishDialogProps) {
@@ -89,7 +90,7 @@ function PublishForm({
     title: defaultTitle,
     spaceId: editable?.length === 1 ? (editable[0]?.id ?? null) : null,
     expectedScope: scope,
-    contentSha256,
+    content,
     ...(onPublished === undefined ? {} : { onPublished }),
   });
   const { state } = controller;
@@ -174,7 +175,10 @@ function PublishForm({
             {step.message}
           </DialogDescription>
         </DialogHeader>
-        <DialogFooter className="px-6 pt-4 pb-5">
+        <DialogFooter className="items-center px-6 pt-4 pb-5">
+          <p role="status" className="mr-auto text-detail text-muted-foreground empty:hidden">
+            {controller.refreshing ? "Loading the new version…" : null}
+          </p>
           <Button variant="outline" type="button" onClick={onClose}>
             Close
           </Button>
@@ -184,7 +188,7 @@ function PublishForm({
             </Button>
           ) : (
             // Needs a change first (another Space, a smaller file): back to choosing.
-            <Button type="button" onClick={controller.back}>
+            <Button type="button" disabled={controller.refreshing} onClick={controller.back}>
               Back
             </Button>
           )}

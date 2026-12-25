@@ -22,11 +22,14 @@ export const StudioMarkdownDoc = memo(function StudioMarkdownDoc({
   payload,
   name,
   scope,
+  onRefresh,
 }: {
   readonly payload: StudioLibraryFilePreviewPayload;
   /** The file's name without its extension: the title of a file that opens with none. */
   readonly name: string;
   readonly scope: StudioScope | null;
+  /** Reads the file again, in place. */
+  readonly onRefresh: () => Promise<void>;
 }) {
   // Keyed by the words, not the bytes: a refresh that changed nothing keeps the place.
   const text = useMemo(() => new TextDecoder().decode(payload.bytes), [payload.bytes]);
@@ -40,6 +43,11 @@ export const StudioMarkdownDoc = memo(function StudioMarkdownDoc({
     return { ydoc, title: doc.title, notes: studioMarkdownNotes(doc.leftOut) };
   }, [text]);
   const title = shown?.title ?? name;
+  const sha256 = "contentSha256" in payload ? payload.contentSha256 : undefined;
+  const content = useMemo(
+    () => (sha256 === undefined ? undefined : { sha256, refresh: onRefresh }),
+    [sha256, onRefresh],
+  );
 
   return (
     <div data-testid="studio-markdown-doc" className="flex min-h-0 flex-1 flex-col">
@@ -51,7 +59,7 @@ export const StudioMarkdownDoc = memo(function StudioMarkdownDoc({
           title={title}
           scope={scope}
           notes={shown?.notes ?? []}
-          contentSha256={"contentSha256" in payload ? payload.contentSha256 : undefined}
+          content={content}
         />
       ) : null}
       {shown === null ? (

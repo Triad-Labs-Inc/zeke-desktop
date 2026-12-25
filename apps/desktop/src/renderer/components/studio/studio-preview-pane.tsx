@@ -315,6 +315,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         payload={readyPayload}
         name={source.displayName.replace(/\.(?:md|markdown)$/i, "")}
         scope={scope}
+        onRefresh={handleRefreshLatest}
       />
     ) : undefined;
 

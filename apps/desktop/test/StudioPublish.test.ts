@@ -23,6 +23,7 @@ import { makeServerApiTransport } from "../src/main/serverApi/transport.ts";
 import { StudioStore, studioDbPath } from "../src/main/studio/store/StudioStore.ts";
 import { studioMigrations } from "../src/main/studio/store/studioMigrations.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import {
   makeStudioPublisher,
   makeStudioSourceDeps,
@@ -1189,17 +1190,25 @@ describe("Publishing a Markdown file to a Space", () => {
           Effect.provideService(StudioPublish, { ...publisher, listCopies: deps.listCopies }),
         );
         const publish = handlers[StudioPublishIpcChannel.publishStudioDocument];
-        const shown = yield* studio.readLibraryFilePreview({ fileId, expectedScope: scopeA });
-        const contentSha256 =
-          (shown.ok && "contentSha256" in shown.data ? shown.data.contentSha256 : undefined) ??
-          (yield* Effect.die(new Error("The preview has no hash.")));
+        const show = Effect.gen(function* () {
+          const shown = yield* studio.readLibraryFilePreview({ fileId, expectedScope: scopeA });
+          return (
+            (shown.ok && "contentSha256" in shown.data ? shown.data.contentSha256 : undefined) ??
+            (yield* Effect.die(new Error("The preview has no hash.")))
+          );
+        });
+        const before = yield* show;
+        // Edited on disk: no new version, so only the bytes tell.
+        const file = yield* (yield* StudioStore).getLibraryFile(scopeA, fileId);
+        const directories = yield* StudioDirectories;
+        fs.appendFileSync(path.join(directories.scopeDir(scopeA), file!.storagePath), "\n\nMore.");
 
         const other = yield* publish(
-          request(fileId, { contentSha256: "0".repeat(64), requestId: crypto.randomUUID() }),
+          request(fileId, { contentSha256: before, requestId: crypto.randomUUID() }),
         );
         assert.deepInclude(other, { status: "failed", reason: "changed" });
         assert.strictEqual(server.sent.length, 0);
-        const same = yield* publish(request(fileId, { contentSha256 }));
+        const same = yield* publish(request(fileId, { contentSha256: yield* show }));
         assert.strictEqual(same.status, "published");
       }).pipe(Effect.scoped, Effect.provide(harness.layer));
     }),

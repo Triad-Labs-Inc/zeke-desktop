@@ -50,6 +50,10 @@ const file: StudioLibraryFile = {
 const open = async (first: string, isLatest = true) => {
   let text = first;
   let version = 1;
+  /** Moves with every edit, also one on disk that makes no new version. */
+  let content = 1;
+  /** Holds or breaks the next reads of the file. */
+  let beforeRead: (() => Promise<void>) | null = null;
   const latest = () => ({ ...file, latestVersionId: `v${version}` });
   const published: Array<StudioPublishRequest> = [];
   stubZeke({
@@ -57,6 +61,7 @@ const open = async (first: string, isLatest = true) => {
     studioHandlers: {
       listStudioLibraryFiles: async () => ({ ok: true, data: [latest()] }),
       readStudioLibraryFilePreview: async () => {
+        await beforeRead?.();
         const bytes = new TextEncoder().encode(text);
         return {
           ok: true,
@@ -70,7 +75,7 @@ const open = async (first: string, isLatest = true) => {
             mimeType: file.mimeType,
             sizeBytes: bytes.byteLength,
             bytes,
-            contentSha256: `sha-${version}`,
+            contentSha256: `sha-${content}`,
           },
         };
       },
@@ -79,7 +84,7 @@ const open = async (first: string, isLatest = true) => {
       publishStudioDocument: (request) => {
         published.push(request);
         // As Main: any content but the latest is refused, and the rest never answers here.
-        return request.contentSha256 === `sha-${version}`
+        return request.contentSha256 === `sha-${content}`
           ? new Promise(() => {})
           : Promise.resolve({ status: "failed", reason: "changed", message: "It changed." });
       },
@@ -92,20 +97,41 @@ const open = async (first: string, isLatest = true) => {
   await act(async () => {
     await studioStore.getState().actions.openFilePreview(file.fileId, null);
   });
+  /** The file changes on disk, and nothing tells the window. */
+  const editOnDisk = (next: string) => {
+    text = next;
+    content += 1;
+  };
+  const onRead = (wait: () => Promise<void>) => {
+    beforeRead = wait;
+  };
   /** The agent saves the file: its new version arrives with the library's list. */
   const change = async (next: string) => {
-    text = next;
+    editOnDisk(next);
     version += 1;
     await act(async () => {
       await studioStore.getState().actions.refreshLibraryFiles();
     });
   };
   const pane = await screen.findByTestId("studio-markdown-doc");
-  return { pane, change, published, user: userEvent.setup() };
+  return { pane, change, editOnDisk, onRead, published, user: userEvent.setup() };
 };
 
 const report =
   "# Content plan\n\n## Week 1\n\nFix the **claims**.\n\n| A | B |\n|---|---|\n| 1 | 2 |";
+
+/** Publishes from a dialog whose file has changed on disk since it opened. */
+const publishAfterEdit = async (
+  { pane, editOnDisk, user }: Awaited<ReturnType<typeof open>>,
+  next: string,
+) => {
+  await user.click(within(pane).getByRole("button", { name: "Publish to a Space" }));
+  await screen.findByRole("dialog");
+  editOnDisk(next);
+  await user.click(screen.getByRole("button", { name: "Publish to Operations" }));
+  await screen.findByRole("alert");
+};
+const backButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Back" });
 
 describe("A Markdown file in Studio", () => {
   it("reads as a Zeke doc that nobody can type in", async () => {
@@ -172,6 +198,93 @@ describe("A Markdown file in Studio", () => {
       { title: "Content plan", contentSha256: "sha-1" },
       { title: "New plan", contentSha256: "sha-2" },
     ]);
+  });
+
+  it("shows an edit on disk that made no new version, and publishes it the second time", async () => {
+    const opened = await open(report);
+    await publishAfterEdit(opened, "# New plan");
+    await waitFor(() => expect(backButton().disabled).toBe(false));
+    await opened.user.click(backButton());
+    expect(screen.getByRole("textbox", { name: "Name in the Space" })).toHaveProperty(
+      "value",
+      "New plan",
+    );
+    await opened.user.click(screen.getByRole("button", { name: "Publish to Operations" }));
+    expect(screen.getByRole("dialog").textContent).toContain("Publishing to Operations");
+    expect(opened.published).toMatchObject([
+      { contentSha256: "sha-1" },
+      { title: "New plan", contentSha256: "sha-2" },
+    ]);
+  });
+
+  it("holds Back until the newest content is shown, also when a save replaces the read", async () => {
+    const opened = await open(report);
+    const reads: Array<() => void> = [];
+    opened.onRead(() => new Promise((resolve) => reads.push(resolve)));
+    await publishAfterEdit(opened, "# New plan");
+    expect(screen.getByRole("status").textContent).toBe("Loading the new version…");
+    expect(backButton().disabled).toBe(true);
+    // The agent's save arrives: its own read replaces the one the dialog asked for.
+    await opened.change("# Newest plan");
+    expect(reads).toHaveLength(2);
+    await act(async () => reads[0]!());
+    expect(backButton().disabled).toBe(true);
+    await act(async () => reads[1]!());
+    await waitFor(() => expect(backButton().disabled).toBe(false));
+    expect(screen.getByRole("status").textContent).toBe("");
+    await opened.user.click(backButton());
+    await opened.user.click(screen.getByRole("button", { name: "Publish to Operations" }));
+    expect(opened.published.at(-1)).toMatchObject({
+      title: "Newest plan",
+      contentSha256: "sha-3",
+    });
+  });
+
+  it("lets the person go back when the new content can't be read, still sending nothing unseen", async () => {
+    const opened = await open(report);
+    let reads = 0;
+    opened.onRead(() => {
+      reads += 1;
+      return Promise.reject(new Error("Unreadable."));
+    });
+    await publishAfterEdit(opened, "# New plan");
+    await waitFor(() => expect(backButton().disabled).toBe(false));
+    expect(reads).toBe(1);
+    await opened.user.click(backButton());
+    const name = screen.getByRole("textbox", { name: "Name in the Space" });
+    expect(name).toHaveProperty("value", "Content plan");
+    await opened.user.type(name, " v2");
+    // Readable again: refused once more, then the new content is taken, and the typed name stays.
+    opened.onRead(() => Promise.resolve());
+    await opened.user.click(screen.getByRole("button", { name: "Publish to Operations" }));
+    await screen.findByRole("alert");
+    expect(opened.published.map((request) => request.contentSha256)).toEqual(["sha-1", "sha-1"]);
+    await waitFor(() => expect(backButton().disabled).toBe(false));
+    await opened.user.click(backButton());
+    await opened.user.click(screen.getByRole("button", { name: "Publish to Operations" }));
+    expect(opened.published.at(-1)).toMatchObject({
+      title: "Content plan v2",
+      contentSha256: "sha-2",
+    });
+  });
+
+  it("does nothing more when closed while the new content loads", async () => {
+    const opened = await open(report);
+    const errors = vi.spyOn(console, "error");
+    const reads: Array<() => void> = [];
+    opened.onRead(() => new Promise((resolve) => reads.push(resolve)));
+    await publishAfterEdit(opened, "# New plan");
+    // The dialog has its own close button too: the footer's comes first.
+    await opened.user.click(screen.getAllByRole("button", { name: "Close" })[0]!);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(async () => reads[0]!());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(opened.published).toHaveLength(1);
+    expect(errors).not.toHaveBeenCalled();
+    // Opened again, it starts from the new content.
+    await opened.user.click(screen.getByRole("button", { name: "Publish to a Space" }));
+    await opened.user.click(await screen.findByRole("button", { name: "Publish to Operations" }));
+    expect(opened.published.at(-1)).toMatchObject({ title: "New plan", contentSha256: "sha-2" });
   });
 
   it("names a file without a title after itself, and offers no Publish for an older version", async () => {

@@ -3,7 +3,11 @@ import { LockIcon } from "lucide-react";
 import { memo, type ReactNode, use, useCallback, useEffect, useMemo, useState } from "react";
 import type { StudioPublishedCopy, StudioPublishZekeApi } from "../../../studioPublishIpc.ts";
 import { type StudioPublishKind, studioPublishKindOf } from "../../../studioPublishKinds.ts";
-import { publishedDay, publishSpacesFor } from "../../lib/studioPublish.ts";
+import {
+  publishedDay,
+  publishSpacesFor,
+  type StudioShownContent,
+} from "../../lib/studioPublish.ts";
 import { useMainProcessView } from "../../lib/useMainProcessView.ts";
 import { OpenDocContext } from "../doc-message-card.tsx";
 import { Button } from "../ui/button.tsx";
@@ -40,8 +44,7 @@ export interface StudioPublishState {
   /** The newest copy this computer published, if any. */
   readonly latest: StudioPublishedCopy | undefined;
   readonly onPublished: (copy: StudioPublishedCopy) => void;
-  /** Of the content shown, where publishing sends no other (`StudioPublishRequest`). */
-  readonly contentSha256?: string | undefined;
+  readonly content?: StudioShownContent | undefined;
 }
 
 /**
@@ -186,7 +189,7 @@ export const StudioPublishButton = memo(function StudioPublishButton({
         scope={publish.scope}
         spaces={publish.spaces}
         api={publish.api}
-        contentSha256={publish.contentSha256}
+        content={publish.content}
         onPublished={publish.onPublished}
         onOpenDoc={openDoc ?? undefined}
       />
@@ -202,7 +205,7 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   status = null,
   onBeforePublish,
   notes,
-  contentSha256,
+  content,
   api = window.zeke,
 }: {
   readonly fileId: string;
@@ -219,7 +222,7 @@ export const StudioPublishBar = memo(function StudioPublishBar({
   readonly onBeforePublish?: () => Promise<boolean>;
   /** What to know before publishing this very file, a sentence each. */
   readonly notes?: ReadonlyArray<string>;
-  readonly contentSha256?: string | undefined;
+  readonly content?: StudioShownContent | undefined;
   readonly api?: StudioPublishBarApi;
 }) {
   const state = useStudioPublish({ fileId, documentKind, scope, api });
@@ -229,10 +232,10 @@ export const StudioPublishBar = memo(function StudioPublishBar({
         ? null
         : {
             ...state,
-            contentSha256,
+            content,
             kind: notes === undefined ? state.kind : { ...state.kind, notes },
           },
-    [state, notes, contentSha256],
+    [state, notes, content],
   );
   if (publish === null) {
     return null;
