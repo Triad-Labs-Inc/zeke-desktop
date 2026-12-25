@@ -269,6 +269,7 @@ describe("main's answers to the Zeke tools", () => {
       const call = makeStudioZekeTools({
         store,
         questions: noQuestionTools,
+        sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,
       });
       const here = caller(chat.chatId, run.runId);
@@ -283,6 +284,7 @@ describe("main's answers to the Zeke tools", () => {
       const closed = makeStudioZekeTools({
         store,
         questions: noQuestionTools,
+        sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => false,
       });
       assert.strictEqual(errorOf(yield* closed(here, tool, {})), "not_found");
@@ -344,6 +346,7 @@ describe("main's answers to the Zeke tools", () => {
       const call = makeStudioZekeTools({
         store,
         questions: noQuestionTools,
+        sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,
       });
       const answer = yield* call(caller("chat", "run"), tool, {});

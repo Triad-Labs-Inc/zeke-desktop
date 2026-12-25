@@ -3,6 +3,7 @@ import {
   studioDocumentToolSchemas,
   zekeAskUserTool,
   zekeCurrentThreadTool,
+  zekeSendMessageTool,
   zekeToolDefinitions,
 } from "@zeke/shared";
 import { Schema } from "effect";
@@ -88,6 +89,19 @@ const askCall: ToolCall = {
       },
     },
     onlyPerson: true,
+  },
+};
+
+/** A message as an agent sends it: words with quotes, lines and a link, which must arrive unchanged. */
+const sendCall: ToolCall = {
+  name: zekeSendMessageTool.name,
+  arguments: {
+    thread: "zeke-desktop://studio/threads/00000000-0000-4000-8000-00000000000a",
+    message: 'The page is called "Spring".\nPlease leave the old one alone — it stays.',
+    askedFor: "Tell the website thread",
+    questionId: "question-1",
+    replyTo: "message-1",
+    repeat: 2,
   },
 };
 
@@ -680,6 +694,8 @@ describe.each(harnesses)("%s", (_harness, provider, model, makeAdapter) => {
     ["resumed", plainCall],
     ["new", askCall],
     ["resumed", askCall],
+    ["new", sendCall],
+    ["resumed", sendCall],
   ])(
     "offers and answers the Zeke tools in a %s session, without an approval: $name",
     async (session, call) => {

@@ -228,6 +228,20 @@
   [studioWakeRules.ts](../../apps/desktop/src/main/studio/studioWakeRules.ts)): Google's terms rule
   out unattended runs on a personal login, so it needs a message from them in the thread's tree since
   the app started, which is kept in memory only.
+- **Words go up to more access only as a question or a report**
+  ([studioThreadTalkOps.ts](../../apps/desktop/src/main/studio/store/studioThreadTalkOps.ts)): a
+  sub-thread may ask and report to its direct parent whatever either may do, since the parent asked
+  for the work and is told not to take orders from it. Nothing else reaches a thread that may do
+  more than its sender's run: no message, and no answer, whose question goes to the person instead.
+  The person can raise a thread's access while something waits, so the run that takes it decides.
+- **Threads that keep each other going stop by themselves.** Nothing else limits it, so whatever
+  starts a run nobody typed must have origin `delegation`: those are counted, per pair, per tree and
+  per group of separate threads (`studioTalkLimits`). The counts are saved, and only the person's own
+  word takes them down, so a thread that is deleted or moved must hand its share on.
+- **A quote of the person proves their words, not their permission**
+  ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)): a message out
+  of the sender's tree needs one, but what they meant by it only they can tell, so both threads show
+  it.
 - **Agents read other threads only through the caller's own scope**
   ([studioThreadReading.ts](../../apps/desktop/src/main/studio/studioThreadReading.ts)): an ID or
   link that isn't in it answers exactly as one that never existed, and what was said there goes only

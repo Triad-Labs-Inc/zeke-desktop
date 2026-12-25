@@ -52,6 +52,7 @@ import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
 import type { GeneratedUiAnswers } from "@zeke/shared/generatedUi";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import type { StudioPausedTalk, StudioTalkDecision } from "@zeke/shared/studioThreadTalks";
 import type { RunnerSupervisorPhase } from "@zeke/shared/studioState";
 
 export type { RunnerSupervisorPhase, StudioDocumentPatchResult };
@@ -77,6 +78,7 @@ export const StudioIpcChannel = {
   recoverStudioRun: "studio:recover-run",
   continueStudioChatWithMail: "studio:continue-with-mail",
   answerStudioQuestion: "studio:answer-question",
+  decideStudioTalk: "studio:decide-talk",
   getStudioCapabilities: "studio:get-capabilities",
   triggerStudioProviderAction: "studio:trigger-provider-action",
   hasStudioAccountData: "studio:has-account-data",
@@ -165,6 +167,7 @@ export const studioChannels = [
   StudioIpcChannel.recoverStudioRun,
   StudioIpcChannel.continueStudioChatWithMail,
   StudioIpcChannel.answerStudioQuestion,
+  StudioIpcChannel.decideStudioTalk,
   StudioIpcChannel.getStudioCapabilities,
   StudioIpcChannel.triggerStudioProviderAction,
   StudioIpcChannel.hasStudioAccountData,
@@ -343,6 +346,19 @@ export type StudioRunWait = "slot" | "folder";
 /** The runs that wait, by run ID. A queued run that is not here is already getting ready. */
 export type StudioRunWaits = Readonly<Record<string, StudioRunWait>>;
 
+export interface StudioDecideTalkRequest {
+  readonly kind: StudioPausedTalk["kind"];
+  /** Both of a pair, the top of a tree, or any one of a group. */
+  readonly chatIds: ReadonlyArray<string>;
+  readonly decision: StudioTalkDecision;
+  readonly expectedScope?: StudioScope;
+}
+
+export interface StudioDecideTalkResult {
+  /** `false` when nothing waited for this word any more. */
+  readonly decided: boolean;
+}
+
 export interface StudioSnapshot {
   readonly enabled: boolean;
   readonly scope: StudioScope | null;
@@ -369,6 +385,8 @@ export interface StudioSnapshot {
    */
   readonly questionsForPerson?: ReadonlyArray<StudioThreadMessage>;
   readonly runWaits?: StudioRunWaits;
+  /** Threads that went on for long, and wait for the person to say whether to keep going. */
+  readonly pausedTalks?: ReadonlyArray<StudioPausedTalk>;
 }
 
 export interface StudioChatPage {
@@ -390,6 +408,8 @@ export interface StudioChatPage {
   readonly stoppedMessagesByRun?: Readonly<Record<string, number>>;
   /** Everything this thread asked, open or not, oldest first; `question.fromRunId` is the run that did. */
   readonly questions?: ReadonlyArray<StudioThreadQuestion>;
+  /** What its agent sent to other threads, oldest first; `fromRunId` is the run that did. */
+  readonly sentThreadMessages?: ReadonlyArray<StudioThreadMessage>;
 }
 
 export type StudioPatch =
@@ -457,6 +477,17 @@ export type StudioPatch =
       readonly kind: "thread_question_removed";
       readonly chatId: string;
       readonly questionId: string;
+    }
+  | {
+      /** What a thread's agent sent to another one was sent, read, held or refused. */
+      readonly kind: "thread_message_sent";
+      readonly chatId: string;
+      readonly message: StudioThreadMessage;
+    }
+  | {
+      /** All the threads that wait for the person's word now; it replaces what was known. */
+      readonly kind: "paused_talks_changed";
+      readonly talks: ReadonlyArray<StudioPausedTalk>;
     }
   | {
       /** How many messages wait in a thread until the person is there; `0` for none. */
@@ -1252,6 +1283,9 @@ export interface StudioZekeApi {
   readonly answerStudioQuestion: (
     request: StudioAnswerQuestionRequest,
   ) => Promise<StudioAnswer<StudioAnswerQuestionResult>>;
+  readonly decideStudioTalk: (
+    request: StudioDecideTalkRequest,
+  ) => Promise<StudioAnswer<StudioDecideTalkResult>>;
   readonly continueStudioChatWithMail: (
     request: StudioChatFolderRequest,
   ) => Promise<StudioAnswer<{ readonly continued: true }>>;

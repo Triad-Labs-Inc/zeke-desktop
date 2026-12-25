@@ -1,6 +1,7 @@
-import type { StudioThreadMessage } from "@zeke/shared";
+import type { StudioPermissionMode, StudioThreadMessage } from "@zeke/shared";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import { isTerminalRunStatus, studioUserStopErrorCode } from "@zeke/shared/studioState";
+import { mayStudioThreadReach, studioThreadReach } from "@zeke/shared/studioThreadTalks";
 import type { DatabaseSync } from "node:sqlite";
 import {
   decodeRunStatus,
@@ -16,6 +17,7 @@ import {
   isOpenQuestionSql,
   isPassedOverByRunSql,
 } from "./studioThreadMessageOps.ts";
+import type { ThreadTalkRules } from "./studioThreadTalkOps.ts";
 import { assertNonEmptyId } from "./studioValidation.ts";
 
 /**
@@ -87,13 +89,31 @@ const closedBySql = `
 const readClosedBy = (row: SqlRow): StudioThreadQuestion["closedBy"] =>
   row.closed_by === "went_on" || row.closed_by === "stopped" ? row.closed_by : null;
 
+export interface AnswerAsThreadInput extends Pick<AddThreadMessageInput, "body" | "payload"> {
+  /** The same for every try of one call: it is saved once. */
+  readonly id: string;
+  readonly questionId: string;
+  readonly fromChatId: string;
+  readonly fromRunId: string;
+  readonly toChatId: string;
+  /** What the asker's next run may do; `null` when nothing says yet. */
+  readonly readerMode: StudioPermissionMode | null;
+}
+
+export type AnswerAsThreadResult =
+  | { readonly kind: "answered"; readonly answer: StudioThreadMessage }
+  /** The thread may not answer, so the question is the person's now. */
+  | { readonly kind: "more_access" | "talk_paused" };
+
 export const makeQuestionOps = (args: {
   readonly db: DatabaseSync;
   readonly dbPath: string;
   readonly runOp: <A>(operation: string, work: () => A) => A;
   readonly addThreadMessageInTx: (input: AddThreadMessageInput) => StudioThreadMessage;
+  readonly askPersonInsteadInTx: (questionId: string) => void;
+  readonly talks: ThreadTalkRules;
 }) => {
-  const { db, dbPath, runOp, addThreadMessageInTx } = args;
+  const { db, dbPath, runOp, addThreadMessageInTx, talks } = args;
 
   const selectMessageStmt = db.prepare("SELECT * FROM thread_messages WHERE id = ?");
   const selectAskerStmt = db.prepare(
@@ -101,6 +121,7 @@ export const makeQuestionOps = (args: {
        FROM runs r JOIN chats c ON c.chat_id = r.chat_id
       WHERE r.run_id = ? AND c.deleted_at IS NULL`,
   );
+  const selectAccessStmt = db.prepare("SELECT access FROM chats WHERE chat_id = ?");
   const countAskedStmt = db.prepare(
     `SELECT count(*) FILTER (WHERE q.from_run_id = ?2) AS in_run,
             count(*) FILTER (WHERE ${isOpenQuestionSql("q")}) AS open
@@ -215,11 +236,16 @@ export const makeQuestionOps = (args: {
           if (!(input.pictures ?? []).every(isInLibrary)) {
             return { kind: "picture_gone" };
           }
+          const above = input.onlyPerson ? null : asker.parentChatId;
+          // Threads that may not go on telling each other things ask the person instead.
+          const mayAsk =
+            above !== null &&
+            talks.talkStateInTx({ from: asker.chatId, to: above }, input.fromRunId) === "open";
           const question = addThreadMessageInTx({
             id: input.id,
             fromChatId: asker.chatId,
             fromRunId: input.fromRunId,
-            toChatId: input.onlyPerson ? null : asker.parentChatId,
+            toChatId: mayAsk ? above : null,
             kind: "question",
             body: input.body,
             payload: input.payload,
@@ -231,6 +257,33 @@ export const makeQuestionOps = (args: {
     /** Whether `askQuestion` would refuse this run now, to know before its files are taken in. */
     getAskRefusal: (runId: string): AskRefusal | null =>
       runOp("get_ask_refusal", () => readAsker(runId).refusal),
+
+    /**
+     * Saves another thread's answer, unless the asker may do more than the run
+     * that answers, or the two may not go on. The person is asked then.
+     */
+    answerQuestionAsThread: (input: AnswerAsThreadInput): AnswerAsThreadResult =>
+      runOp("answer_question_as_thread", () =>
+        inStudioTransaction(db, (): AnswerAsThreadResult => {
+          const { questionId, readerMode, ...answer } = input;
+          const pair = { from: input.fromChatId, to: input.toChatId };
+          const access = selectAccessStmt.get(input.toChatId)?.access;
+          const isBeyond =
+            readerMode !== null &&
+            !mayStudioThreadReach(
+              talks.reachOfRun(input.fromRunId),
+              studioThreadReach(access === "read_only" ? "read_only" : "write", readerMode),
+            );
+          if (isBeyond || talks.talkStateInTx(pair, input.fromRunId) !== "open") {
+            args.askPersonInsteadInTx(questionId);
+            return { kind: isBeyond ? "more_access" : "talk_paused" };
+          }
+          return {
+            kind: "answered",
+            answer: addThreadMessageInTx({ ...answer, kind: "answer", inReplyTo: questionId }),
+          };
+        }),
+      ),
 
     /** One question with its answer, or `undefined` when there is no question with that id. */
     getThreadQuestion: (id: string): StudioThreadQuestion | undefined =>

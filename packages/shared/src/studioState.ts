@@ -534,6 +534,19 @@ export const isThreadMessageFromPerson = (message: {
 export const studioThreadMessageStates = ["pending", "delivered", "cancelled"] as const;
 export type StudioThreadMessageState = (typeof studioThreadMessageStates)[number];
 
+/** Why a message between threads is not on its way as usual. */
+export const studioThreadMessageStateReasons = [
+  /** `pending`: the threads went back and forth, and the person is asked whether to go on. */
+  "paused",
+  /** `cancelled`: the person said they should not go on. */
+  "talk_stopped",
+  /** `cancelled`: the thread it was for came to have more access than its sender had. */
+  "more_access",
+  /** The thread it was for was deleted; `delivered` when it had read it before that. */
+  "thread_deleted",
+] as const;
+export type StudioThreadMessageStateReason = (typeof studioThreadMessageStateReasons)[number];
+
 /**
  * The `errorCode` of a run the person, or the thread above, stopped on purpose.
  * Other cancelled runs (a settled thread, a disconnected tool) have their own.

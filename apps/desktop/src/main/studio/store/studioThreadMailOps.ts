@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { StudioThreadMail } from "../../../studioIpc.ts";
 import { readNullableTextColumn, readTextColumn, type SqlRow } from "./studioRows.ts";
-import { isOpenQuestionSql } from "./studioThreadMessageOps.ts";
+import { isOpenQuestionSql, waitsForRunSql } from "./studioThreadMessageOps.ts";
 
 /**
  * What the mailbox (`studioThreadMessageOps.ts`) says about each thread, for
@@ -91,7 +91,7 @@ const mailSql = (only: "one" | "all"): string => {
       FROM (
         SELECT to_chat_id AS chat_id, 0 AS for_person, 1 AS is_pending, 0 AS awaits_thread
           FROM thread_messages
-         WHERE state = 'pending' AND to_chat_id IS NOT NULL ${of("to_chat_id")}
+         WHERE ${waitsForRunSql} AND to_chat_id IS NOT NULL ${of("to_chat_id")}
         UNION ALL
         SELECT q.from_chat_id, q.to_chat_id IS NULL, 0, q.to_chat_id IS NOT NULL
           FROM thread_messages q

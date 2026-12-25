@@ -303,6 +303,10 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         message: "This question is no longer in Studio.",
       });
     },
+    decideStudioTalk: (request) => {
+      record("decideStudioTalk", request);
+      return Promise.resolve({ ok: true, data: { decided: true } });
+    },
     continueStudioChatWithMail: (request) => {
       record("continueStudioChatWithMail", request);
       return Promise.resolve({ ok: true, data: { continued: true } });

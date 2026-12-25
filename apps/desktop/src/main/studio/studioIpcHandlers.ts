@@ -62,6 +62,7 @@ import {
   type StudioAnswer,
   type StudioAnswerQuestionResult,
   type StudioBoardRun,
+  type StudioDecideTalkResult,
   type StudioSettleBoardRunResult,
   type StudioStopBoardRunsResult,
   type StudioChannel,
@@ -301,6 +302,15 @@ const decodeAnswerQuestion = Schema.decodeUnknownOption(
       }),
       Schema.Struct({ kind: Schema.Literal("skip") }),
     ]),
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+const decodeDecideTalk = Schema.decodeUnknownOption(
+  Schema.Struct({
+    kind: Schema.Literals(["pair", "tree", "group"]),
+    chatIds: Schema.Array(SafeStudioChatId).check(Schema.isMinLength(1), Schema.isMaxLength(2)),
+    decision: Schema.Literals(["keep_going", "stop"]),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -765,6 +775,9 @@ export type StudioIpcHandlers = {
   readonly [StudioIpcChannel.answerStudioQuestion]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<StudioAnswerQuestionResult>>;
+  readonly [StudioIpcChannel.decideStudioTalk]: (
+    input: unknown,
+  ) => Effect.Effect<StudioAnswer<StudioDecideTalkResult>>;
   readonly [StudioIpcChannel.continueStudioChatWithMail]: (
     input: unknown,
   ) => Effect.Effect<StudioAnswer<{ readonly continued: true }>>;
@@ -1066,6 +1079,12 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
       decodeAnswerQuestion,
       "answer to a question",
       (req) => studio.answerQuestion(req),
+    ),
+
+    [StudioIpcChannel.decideStudioTalk]: onValid(
+      decodeDecideTalk,
+      "decision about two threads",
+      (req) => studio.decideTalk(req),
     ),
 
     [StudioIpcChannel.continueStudioChatWithMail]: onValid(

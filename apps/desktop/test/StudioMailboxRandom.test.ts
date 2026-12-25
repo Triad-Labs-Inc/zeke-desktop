@@ -21,6 +21,7 @@ import { StudioStore, type StudioStoreService } from "../src/main/studio/store/S
 import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { makeStudioDispatcher } from "../src/main/studio/studioDispatch.ts";
 import { makeStudioMailbox } from "../src/main/studio/studioMailbox.ts";
+import { makeStudioSendMessage } from "../src/main/studio/studioSendMessage.ts";
 import { makeStudioProjection, scopeKeyOf } from "../src/main/studio/studioProjection.ts";
 import { StudioRunScheduler } from "../src/main/studio/studioScheduler.ts";
 import { cleanupTempDirs, makeBaseTarget } from "./studioRunnerTestHelpers.ts";
@@ -34,7 +35,8 @@ afterEach(cleanupTempDirs);
  * After every step: each message is delivered once, or shown as waiting or as
  * not delivered; no wake has more access than the thread's last agent; nothing
  * goes on by itself after an interruption; what was taken back is gone; and
- * no question waits on a thread that is not at work on it.
+ * no question waits on a thread that is not at work on it. What an agent wrote
+ * from another thread is never given to a run that may do more than its own.
  */
 
 const seed = 20_261_225;
@@ -57,6 +59,9 @@ const steps = [
   "mail",
   "mail",
   "mail",
+  "be written to",
+  "be written to",
+  "be written to",
   "answer",
   "be asked",
   "ask",
@@ -101,6 +106,8 @@ const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   ["fill the slots", "be asked", "quit", "free the slots"],
   // Work was cut off.
   ["mail", "crash", "retry"],
+  // What waits was written by a thread that may do less than what comes to read it.
+  ["send", "be written to", "be written to", "send", "finish", "finish"],
   // The person began to go on from that, and thought better of it.
   ["mail", "crash", "mail", "fill the slots", "send", "take back"],
   // They did go on, and the app quit before it began.
@@ -226,6 +233,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
         runEnded: (scope, ended) => mailbox.runEnded(scope, ended),
         threadStopped: (scope, chatId, runId) => mailbox.threadStopped(scope, chatId, runId),
         personSpoke: (scope, chatId) => mailbox.personSpoke(scope, chatId),
+        personWentOn: (scope, chatId) => mailbox.personWentOn(scope, chatId),
         wakeWaiting: Effect.suspend(() => mailbox.wakeWaiting),
       },
     });
@@ -236,6 +244,7 @@ const makeApp = (store: StudioStoreService, world: World) =>
       projection,
       supervisor: { state, start: Effect.void },
       questions: { changed: () => Effect.void },
+      talks: { changed: () => Effect.void },
       serviceScope,
       withScopeLock: (work) => work,
       isScopeOpen: () => true,
@@ -319,6 +328,9 @@ it.effect(
       let held = 0;
       let wentOnByReply = 0;
       let handedOver = 0;
+      let refused = 0;
+      let refusedLater = 0;
+      let writtenAndRead = 0;
 
       const restart = (isOrderly: boolean) =>
         Effect.gen(function* () {
@@ -366,6 +378,8 @@ it.effect(
         const asked: Array<string> = [];
         const log: Array<string> = [];
         const mail: Array<string> = [];
+        /** What the sending run could do, by the message it wrote. */
+        const writtenWith = new Map<string, StudioPermissionMode>();
         const givenWith = new Map<string, string>();
         world.refuse = "no";
         world.given.length = 0;
@@ -396,6 +410,40 @@ it.effect(
                   kind: "message",
                   body: markOf(id),
                 });
+                return;
+              }
+              case "be written to": {
+                const id = `m${sequence}-${mail.length}`;
+                const target = targetWith(pick(modes));
+                const { run } = yield* store.startRun(scopeA, {
+                  chatId: other,
+                  clientRequestId: randomUUID(),
+                  prompt: "Write to it",
+                  target,
+                });
+                const answer = yield* makeStudioSendMessage({
+                  store,
+                  mailbox: app.mailbox,
+                  isChatDeleting: () => false,
+                }).sendMessage(
+                  {
+                    scope: scopeA,
+                    chatId: other,
+                    runId: run.runId,
+                    callKey: id,
+                    isActive: () => true,
+                    canStillAct: () => true,
+                    deadlineAt: Number.MAX_SAFE_INTEGER,
+                  },
+                  { thread: chatId, message: markOf(id), askedFor: "Write to it" },
+                );
+                if (answer.ok) {
+                  mail.push(id);
+                  writtenWith.set(id, target.options.permissionMode);
+                } else {
+                  assert.strictEqual(answer.error, "not_allowed");
+                  refused += 1;
+                }
                 return;
               }
               case "be asked": {
@@ -535,6 +583,12 @@ it.effect(
               givenWith.set(id, run.runId);
               assert.include(given.prompt, markOf(id), `${id} was taken and not given`);
               delivered += 1;
+              const written = writtenWith.get(id);
+              if (written !== undefined) {
+                const read = given.target.options.permissionMode;
+                assert.strictEqual(capPermissionMode(read, written), read, `${id} reached too far`);
+                writtenAndRead += 1;
+              }
             }
             // What an earlier agent may have missed is told again, unless somebody answered or stopped since.
             for (const earlier of all.slice(0, at).toReversed()) {
@@ -545,7 +599,9 @@ it.effect(
                 earlier.errorCode !== "user_stop";
               if (!isUnanswered) break;
               for (const { id, deliveredRunId } of taken) {
-                if (deliveredRunId === earlier.runId) {
+                const written = writtenWith.get(id) ?? "full_access";
+                const read = given.target.options.permissionMode;
+                if (deliveredRunId === earlier.runId && capPermissionMode(read, written) === read) {
                   assert.include(given.prompt, markOf(id), `${id} was forgotten`);
                 }
               }
@@ -585,6 +641,7 @@ it.effect(
           for (const id of mail) {
             const message = (yield* store.getThreadMessage(scopeA, id))!;
             if (message.state === "cancelled") cancelled += 1;
+            if (message.stateReason === "more_access") refusedLater += 1;
             if (message.state === "delivered") {
               assert.isTrue(isBusy || givenWith.has(id), `${id} is delivered, but to nobody`);
             }
@@ -645,6 +702,9 @@ it.effect(
       assert.isAbove(held, 50);
       assert.isAbove(wentOnByReply, 5);
       assert.isAbove(handedOver, 150);
+      assert.isAbove(refused, 15);
+      assert.isAbove(refusedLater, 20);
+      assert.isAbove(writtenAndRead, 50);
     }).pipe(Effect.provide(makeStudioHarness({ enabled: false }).layer));
   },
   60_000,

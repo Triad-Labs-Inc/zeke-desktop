@@ -47,6 +47,7 @@ import {
   studioRunStartMs,
 } from "./studio-activity-and-plan.tsx";
 import { isSpentStudioWake, StudioStoppedMail, StudioThreadMail } from "./studio-thread-mail.tsx";
+import { StudioSentMail } from "./studio-sent-mail.tsx";
 import { StudioApprovalCard, StudioInterruptedBanner } from "./studio-approval-card.tsx";
 import { StudioRunArtifacts } from "./studio-artifact-cards.tsx";
 import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
@@ -355,6 +356,7 @@ function StudioMessageTimeline({
   threadMessagesByRun,
   stoppedMessagesByRun,
   questions,
+  sentThreadMessages,
   capabilities,
   composerTarget,
   busyAction,
@@ -374,6 +376,7 @@ function StudioMessageTimeline({
   readonly threadMessagesByRun: StudioChatPage["threadMessagesByRun"];
   readonly stoppedMessagesByRun: StudioChatPage["stoppedMessagesByRun"];
   readonly questions: StudioChatPage["questions"];
+  readonly sentThreadMessages: StudioChatPage["sentThreadMessages"];
   readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
   readonly composerTarget: RunTarget;
   readonly busyAction: boolean;
@@ -560,6 +563,12 @@ function StudioMessageTimeline({
                 onDecideApproval={onDecideApproval}
                 resolveLocalLink={resolveLocalLink}
               />
+              <StudioSentMail
+                runId={run.runId}
+                messages={sentThreadMessages}
+                onOpenLink={openStudioLink}
+                resolveLocalLink={resolveLocalLink}
+              />
               <StudioRunArtifacts
                 files={filesByRun?.[run.runId]}
                 onOpen={onPreviewFile}
@@ -595,6 +604,12 @@ function StudioMessageTimeline({
         />
         {run !== undefined ? (
           <>
+            <StudioSentMail
+              runId={run.runId}
+              messages={sentThreadMessages}
+              onOpenLink={openStudioLink}
+              resolveLocalLink={resolveLocalLink}
+            />
             <StudioRunArtifacts
               files={filesByRun?.[run.runId]}
               onOpen={onPreviewFile}
@@ -832,6 +847,7 @@ function StudioChatViewportInner({
               threadMessagesByRun={page.threadMessagesByRun}
               stoppedMessagesByRun={page.stoppedMessagesByRun}
               questions={page.questions}
+              sentThreadMessages={page.sentThreadMessages}
               capabilities={capabilities}
               composerTarget={composerTarget}
               busyAction={busyAction}

@@ -254,6 +254,7 @@ describe("what another thread learns of a command or a file", () => {
           const tools = makeStudioZekeTools({
             store,
             questions: noQuestionTools,
+            sendMessage: noQuestionTools.askUser,
             isScopeOpen: () => true,
           });
           const caller = {

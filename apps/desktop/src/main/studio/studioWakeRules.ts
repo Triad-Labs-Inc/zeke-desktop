@@ -1,6 +1,8 @@
 import {
   capPermissionMode,
+  isTerminalRunStatus,
   type RunTarget,
+  type StudioPermissionMode,
   type StudioProvider,
   type StudioRun,
   type StudioThreadMessage,
@@ -222,4 +224,26 @@ export const wakeTargetOf = (
       ),
     },
   };
+};
+
+/**
+ * The permission mode a message saved now would be read with: that of the run
+ * already waiting for its turn, which takes it, or else of the wake after the
+ * work under way. `null` when nothing says yet. Only a first answer: the run
+ * that takes the message is what counts (`claimThreadMessages`).
+ */
+export const nextReaderMode = (
+  targets: Parameters<typeof wakeTargetOf>[0],
+  runs: ReadonlyArray<StudioRun>,
+): StudioPermissionMode | null => {
+  const queued = runs.find(({ status }) => status === "queued");
+  if (queued !== undefined) return queued.target.options.permissionMode;
+  const working = runs.findLast(({ status }) => !isTerminalRunStatus(status));
+  // Going on from an interruption starts with the least access.
+  if (working === undefined && readWakeHistory(runs).goesOnFrom !== null) return "supervised";
+  const target =
+    working === undefined
+      ? wakeTargetOf(targets, runs)
+      : wakeTargetOf({ ...targets, madeWith: working.target }, []);
+  return target?.options.permissionMode ?? null;
 };

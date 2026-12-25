@@ -14,6 +14,7 @@ import type {
   StudioThreadMessage,
 } from "@zeke/shared";
 import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
+import type { StudioPausedTalk } from "@zeke/shared/studioThreadTalks";
 import type { StudioChatDiffSummary } from "@zeke/shared/studioDiff";
 import type { StudioChatPrStatus } from "@zeke/shared/studioPrLoop";
 import type { StudioPendingHandoff, StudioRenameAmbiguityNotice } from "./studioStoreTypes.ts";
@@ -48,6 +49,7 @@ export interface ScopePatchTarget {
   readonly archivedChatCount?: number;
   readonly heldMailByChat?: Readonly<Record<string, number>>;
   readonly questionsForPerson?: ReadonlyArray<StudioThreadMessage>;
+  readonly pausedTalks?: ReadonlyArray<StudioPausedTalk>;
   readonly studioSettings?: StudioSettings;
   readonly runWaits?: StudioRunWaits;
 }
@@ -257,6 +259,7 @@ export const applyScopePatches = (
   let archivedChatCount = current.archivedChatCount;
   let heldMailByChat = current.heldMailByChat;
   let questionsForPerson = current.questionsForPerson;
+  let pausedTalks = current.pausedTalks;
   let studioSettings = current.studioSettings;
   let runWaits = current.runWaits;
   let capabilitiesChanged = false;
@@ -368,6 +371,9 @@ export const applyScopePatches = (
       case "questions_closed":
         questionsForPerson = questionsForPerson?.filter((q) => !patch.questionIds.includes(q.id));
         break;
+      case "paused_talks_changed":
+        pausedTalks = patch.talks;
+        break;
       case "turn_snapshot_updated":
         break;
       case "settings_changed":
@@ -384,6 +390,7 @@ export const applyScopePatches = (
       case "thread_messages_stopped":
       case "thread_question_changed":
       case "thread_question_removed":
+      case "thread_message_sent":
         break;
     }
   }
@@ -404,6 +411,7 @@ export const applyScopePatches = (
       ...(archivedChatCount !== undefined ? { archivedChatCount } : {}),
       ...(heldMailByChat !== undefined ? { heldMailByChat } : {}),
       ...(questionsForPerson !== undefined ? { questionsForPerson } : {}),
+      ...(pausedTalks !== undefined ? { pausedTalks } : {}),
       ...(studioSettings !== undefined ? { studioSettings } : {}),
       ...(runWaits !== undefined ? { runWaits } : {}),
     },
@@ -460,6 +468,14 @@ export const withPatchedPageChats = (
     pages,
     patches.flatMap((patch) => (patch.kind === "chat_upserted" ? [patch.summary] : [])),
   );
+
+const upsertSentMessage = (
+  messages: ReadonlyArray<StudioThreadMessage>,
+  message: StudioThreadMessage,
+): ReadonlyArray<StudioThreadMessage> =>
+  messages.some(({ id }) => id === message.id)
+    ? messages.map((each) => (each.id === message.id ? message : each))
+    : [...messages, message];
 
 const upsertMessage = (
   messages: ReadonlyArray<StudioMessage>,
@@ -686,6 +702,7 @@ export const applyChatPatches = (
   let threadMessagesByRun = page.threadMessagesByRun;
   let stoppedMessagesByRun = page.stoppedMessagesByRun;
   let questions = page.questions;
+  let sentThreadMessages = page.sentThreadMessages;
 
   for (const patch of patches) {
     switch (patch.kind) {
@@ -728,6 +745,9 @@ export const applyChatPatches = (
       case "thread_question_removed":
         questions = questions?.filter(({ question }) => question.id !== patch.questionId);
         break;
+      case "thread_message_sent":
+        sentThreadMessages = upsertSentMessage(sentThreadMessages ?? [], patch.message);
+        break;
       case "library_file_upserted":
         if (patch.file.sourceChatId === page.chatId) {
           libraryFiles = upsertLibraryFile(libraryFiles ?? [], patch.file);
@@ -751,6 +771,7 @@ export const applyChatPatches = (
       case "thread_mail_held":
       case "questions_for_person":
       case "questions_closed":
+      case "paused_talks_changed":
       case "turn_snapshot_updated":
       case "settings_changed":
       case "run_waits_changed":
@@ -772,5 +793,6 @@ export const applyChatPatches = (
     ...(threadMessagesByRun !== undefined ? { threadMessagesByRun } : {}),
     ...(stoppedMessagesByRun !== undefined ? { stoppedMessagesByRun } : {}),
     ...(questions !== undefined ? { questions } : {}),
+    ...(sentThreadMessages !== undefined ? { sentThreadMessages } : {}),
   };
 };

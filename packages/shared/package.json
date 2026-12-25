@@ -108,6 +108,7 @@
     "./studioSlidesTables": "./src/studioSlidesTables.ts",
     "./studioSlidesThemes": "./src/studioSlidesThemes.ts",
     "./studioState": "./src/studioState.ts",
+    "./studioThreadTalks": "./src/studioThreadTalks.ts",
     "./studioTitles": "./src/studioTitles.ts",
     "./threadSummaries": "./src/threadSummaries.ts",
     "./unreadCounts": "./src/unreadCounts.ts",

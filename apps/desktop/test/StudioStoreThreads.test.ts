@@ -14,6 +14,10 @@ import {
   studioMigrations,
 } from "../src/main/studio/store/studioMigrations.ts";
 import { makeThreadMessageOps } from "../src/main/studio/store/studioThreadMessageOps.ts";
+import {
+  makeThreadTalkOps,
+  makeThreadTalkRules,
+} from "../src/main/studio/store/studioThreadTalkOps.ts";
 import { makeThreadOps, makeThreadTreeWrites } from "../src/main/studio/store/studioThreadOps.ts";
 import {
   StudioInvalidInputError,
@@ -412,6 +416,8 @@ describe("StudioStore thread tree", () => {
           [
             ["Kept report", "pending", null, "a"],
             ["Which one?", "cancelled", null, "a"],
+            // Its sender still shows what became of it.
+            ["Goes with it", "cancelled", "main", "Main"],
           ],
         );
         assert.deepStrictEqual(bodies(yield* store.listPendingThreadMessages(scopeA, "a1")), [
@@ -1978,7 +1984,9 @@ describe("StudioStore thread query plans", () => {
       return prepare(sql);
     };
     const deps = { db, dbPath: ":memory:", runOp: unused };
-    makeThreadMessageOps(deps);
+    const talks = makeThreadTalkRules(deps);
+    makeThreadMessageOps({ ...deps, talks });
+    makeThreadTalkOps({ ...deps, rules: talks, addThreadMessageInTx: unused, askAgainFor: unused });
     const { placeInTx } = makeThreadTreeWrites(deps);
     makeThreadOps({
       ...deps,
@@ -1989,6 +1997,7 @@ describe("StudioStore thread query plans", () => {
       runSummaryOf: unused,
       addThreadMessageInTx: unused,
       handQuestionsToPersonInTx: unused,
+      keepTreeCountInTx: unused,
     });
     assert.isAbove(statements.length, 20);
     for (const sql of statements) {
@@ -1996,7 +2005,7 @@ describe("StudioStore thread query plans", () => {
         .all()
         .map((row) => String(row.detail))
         // Recursive steps, subqueries and the asked ids are the query's own small tables.
-        .filter((step) => /^SCAN (?!inside|above|top|json_each|\(subquery)\S+$/.test(step));
+        .filter((step) => /^SCAN (?!inside|above|top|heard|json_each|\(subquery)\S+$/.test(step));
       assert.deepStrictEqual(scans, [], sql);
     }
     db.close();

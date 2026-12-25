@@ -48,6 +48,8 @@ const titles: Readonly<Record<ZekeToolName, ToolTitle>> = {
     `Answered ${textAt(data, "askedBy", "title") ?? "another thread"}`,
   zeke_pass_question_to_person: (_args, data) =>
     `Passed you a question from ${textAt(data, "askedBy", "title") ?? "another thread"}`,
+  zeke_send_message: (_args, data) =>
+    `Wrote to ${textAt(data, "thread", "title") ?? "another thread"}`,
 };
 
 /** What a failed step says, where the tool's own words would claim it was done. */
@@ -55,6 +57,7 @@ const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_ask_user: "Tried to ask you a question",
   zeke_answer_question: "Tried to answer another thread",
   zeke_pass_question_to_person: "Tried to pass you a question",
+  zeke_send_message: "Tried to write to another thread",
 };
 
 const names: ReadonlySet<string> = new Set(zekeTools.map(({ name }) => name));

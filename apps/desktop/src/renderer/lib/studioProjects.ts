@@ -158,6 +158,8 @@ export interface StudioNeedsYou {
   readonly failed: number;
   /** Messages from other threads that a thread at rest reads once the person is there. */
   readonly messages: number;
+  /** Threads that went back and forth with another, until the person says whether to keep going. */
+  readonly paused: number;
 }
 
 export const noStudioNeeds: StudioNeedsYou = {
@@ -166,6 +168,7 @@ export const noStudioNeeds: StudioNeedsYou = {
   interrupted: 0,
   failed: 0,
   messages: 0,
+  paused: 0,
 };
 
 export const addStudioNeeds = (one: StudioNeedsYou, other: StudioNeedsYou): StudioNeedsYou => ({
@@ -174,6 +177,7 @@ export const addStudioNeeds = (one: StudioNeedsYou, other: StudioNeedsYou): Stud
   interrupted: one.interrupted + other.interrupted,
   failed: one.failed + other.failed,
   messages: one.messages + other.messages,
+  paused: one.paused + other.paused,
 });
 
 export const studioNeedsAnything = (needs: StudioNeedsYou): boolean =>
@@ -183,7 +187,11 @@ export const studioNeedsAnything = (needs: StudioNeedsYou): boolean =>
  * What one thread needs from the person, itself. It must show wherever the
  * thread does not. `heldMail` is how many messages wait in it for the person.
  */
-export const studioNeedsYou = (summary: StudioChatSummary, heldMail = 0): StudioNeedsYou => {
+export const studioNeedsYou = (
+  summary: StudioChatSummary,
+  heldMail = 0,
+  isPaused = false,
+): StudioNeedsYou => {
   const { chat, mail } = summary;
   const isAtRest = summary.activeRunStatus === null;
   const interrupted = isAtRest && summary.hasInterruptedRun;
@@ -198,6 +206,7 @@ export const studioNeedsYou = (summary: StudioChatSummary, heldMail = 0): Studio
     interrupted: interrupted ? 1 : 0,
     failed: failed ? 1 : 0,
     messages: isAtRest && !interrupted ? heldMail : 0,
+    paused: isAtRest && isPaused ? 1 : 0,
   };
 };
 
@@ -210,6 +219,7 @@ export const studioNeedsYouWords = (needs: StudioNeedsYou): string | null => {
       [needs.interrupted, "interrupted thread", "interrupted threads"],
       [needs.failed, "failed thread", "failed threads"],
       [needs.messages, "message waiting for you", "messages waiting for you"],
+      [needs.paused, "paused thread", "paused threads"],
     ] as const
   ).flatMap(([count, one, many]) => (count > 0 ? [unreadCountWords(count, one, many)] : []));
   return parts.length > 0 ? parts.join(", ") : null;

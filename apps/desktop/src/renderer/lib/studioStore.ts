@@ -1319,6 +1319,20 @@ export const createStudioStore = (
         });
       },
 
+      decideTalk: async ({ kind, threads }, decision) => {
+        await runScopedAction({
+          busy: true,
+          fallbackError: "Could not save that. Try again.",
+          run: (api, scope) =>
+            api.decideStudioTalk({
+              kind,
+              chatIds: threads.slice(0, 2).map(({ chatId }) => chatId),
+              decision,
+              expectedScope: scope,
+            }),
+        });
+      },
+
       answerQuestion: async (questionId, reply) => {
         const api = getApi();
         const { scope, scopeGeneration } = get();
