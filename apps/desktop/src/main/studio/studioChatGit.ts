@@ -276,6 +276,7 @@ export const makeStudioChatGit = (deps: StudioChatGitDeps) => {
             expectedHeadSha: request.expectedHeadSha,
             method: request.method ?? "squash",
             confirmed: request.confirmed,
+            privateCopies: checkout.privateCopies,
           }),
         );
       }),

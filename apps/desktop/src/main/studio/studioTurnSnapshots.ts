@@ -20,7 +20,8 @@ import {
   listIndexEntries,
   pickLikelyCopies,
   pickPrivateCopies,
-  privatePathKey,
+  makeSameFileTest,
+  privateCopiesAmongFiles,
 } from "./studioPrivatePaths.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
 import { checkoutLeaseKey, type StudioCheckoutLeases } from "./studioWorktrees.ts";
@@ -203,6 +204,26 @@ const waitForCancel = (isCancelled: () => boolean): Effect.Effect<"cancelled"> =
 const removeIndexFiles = (indexFile: string): Effect.Effect<void> =>
   removeQuietly(indexFile).pipe(Effect.andThen(removeQuietly(`${indexFile}.lock`)));
 
+/** Files the store's index doesn't have yet and Git doesn't ignore; `null` when Git can't say. */
+const listNewFiles = (
+  git: string,
+  workDir: string,
+  env: Readonly<Record<string, string>>,
+): Effect.Effect<ReadonlyArray<string> | null> =>
+  runStudioGitCommand(git, ["ls-files", "--others", "--exclude-standard", "-z"], {
+    cwd: workDir,
+    timeoutMillis: captureTimeoutMillis,
+    maxStdoutBytes: 128 * 1024 * 1024,
+    readOnly: true,
+    env,
+  }).pipe(
+    Effect.map((result) =>
+      result.ok && !result.truncated
+        ? result.stdout.split("\0").filter((name) => name !== "" && !name.endsWith("/"))
+        : null,
+    ),
+  );
+
 /**
  * Writes what the folder holds now as a tree in the private store, using a
  * copy of the store's own index (kept for speed: unchanged files are not
@@ -262,18 +283,41 @@ const captureTree = (
           };
         }
       }
-      const add = yield* runStudioGitCommand(git, ["add", "--all", "--", "."], {
-        cwd: workDir,
-        timeoutMillis: captureTimeoutMillis,
-        maxStdoutBytes: 64 * 1024,
-        env,
-      });
+      // Found before `git add`, which writes the content of all it adds into the store, for good.
+      // `.gitignore` may have stopped covering a copied `.env` during the turn, or it was moved.
+      const copies = folder.privateCopies;
+      const hidden =
+        copies.files.length === 0
+          ? new Set<string>()
+          : yield* listNewFiles(git, workDir, env).pipe(
+              Effect.flatMap((names) =>
+                names === null
+                  ? Effect.succeed(null)
+                  : privateCopiesAmongFiles(git, workDir, copies, names),
+              ),
+            );
+      if (hidden === null) {
+        yield* removeIndexFiles(indexFile);
+        return { ok: false as const, message: "Could not look for private files." };
+      }
+      const add = yield* runStudioGitCommand(
+        git,
+        ["add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        {
+          cwd: workDir,
+          timeoutMillis: captureTimeoutMillis,
+          maxStdoutBytes: 64 * 1024,
+          input: [".", ...Array.from(hidden, (name) => `:(top,exclude,literal)${name}`)]
+            .map((spec) => `${spec}\0`)
+            .join(""),
+          env: { ...env, GIT_LITERAL_PATHSPECS: "0" },
+        },
+      );
       if (!add.ok) {
         yield* removeIndexFiles(indexFile);
         return { ok: false as const, message: add.stderr || "Could not read the folder." };
       }
-      // `.gitignore` may have stopped covering a copied `.env` during the turn.
-      const copies = folder.privateCopies;
+      // Once more by what was added: a file may have been moved or rewritten in the meantime.
       if (copies.files.length > 0) {
         const entries = yield* listIndexEntries(git, workDir, env);
         const names =
@@ -354,10 +398,13 @@ const prepareRestoreTree = (
         if (target === null || current === null) {
           return { ok: false as const };
         }
-        const targetKeys = new Set(target.map((entry) => privatePathKey(entry.name)));
+        const isInTarget = makeSameFileTest(
+          workDir,
+          target.map((entry) => entry.name),
+        );
         const names = pickLikelyCopies(workDir, copies, current)
           .map((entry) => entry.name)
-          .filter((name) => !targetKeys.has(privatePathKey(name)));
+          .filter((name) => !isInTarget(name));
         if (!(yield* forgetIndexPaths({ git, folder: workDir, names, env: currentEnv }))) {
           return { ok: false as const };
         }

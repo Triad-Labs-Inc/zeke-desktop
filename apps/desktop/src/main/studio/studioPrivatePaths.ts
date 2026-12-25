@@ -1,7 +1,7 @@
 import { isStudioEnvFileName, listStudioPrivateFileNames } from "@zeke/shared/studioPrivateFiles";
 import { Effect } from "effect";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { firstOutputLine, runStudioGitCommand } from "./studioGitCommand.ts";
@@ -56,6 +56,34 @@ export interface GitFileEntry {
 export const privatePathKey = (file: string): string =>
   file.normalize("NFC").toUpperCase().toLowerCase();
 
+/**
+ * Whether the disk `folder` is on takes `.git` and `.GIT` for one file. Asked of the disk: an
+ * agent can change `core.ignorecase`, and can add a `.GIT`, which then shows up beside `.git`.
+ */
+export const foldsNames = (folder: string): boolean => {
+  try {
+    return existsSync(path.join(folder, ".GIT")) && !readdirSync(folder).includes(".GIT");
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether one of `names` is the same file as the one asked about, on this disk. Unlike a copy's
+ * own path, which is matched folded to be safe, a file that vouches for another must be that file.
+ */
+export const makeSameFileTest = (
+  folder: string,
+  names: Iterable<string>,
+): ((name: string) => boolean) => {
+  if (!foldsNames(folder)) {
+    const exact = new Set(names);
+    return (name) => exact.has(name);
+  }
+  const keys = new Set(Array.from(names, privatePathKey));
+  return (name) => keys.has(privatePathKey(name));
+};
+
 const baseNameKey = (file: string): string => privatePathKey(file.slice(file.lastIndexOf("/") + 1));
 
 /**
@@ -76,6 +104,13 @@ export const blobIdsOf = (content: Buffer, likeId: string): ReadonlyArray<string
       ]
     : [idOf(content)];
 };
+
+const readGit = (git: string, folder: string, args: ReadonlyArray<string>) =>
+  runStudioGitCommand(git, args, {
+    cwd: folder,
+    timeoutMillis: gitTimeoutMillis,
+    readOnly: true,
+  });
 
 const listEntries = (
   git: string,
@@ -154,48 +189,52 @@ const copyMatcher = (folder: string, copies: PrivateCopies) => {
 
 /** Where a branch stands: its commit, and what a merge under way brings in. */
 export interface BranchPoint {
-  readonly head: string;
+  /** `null` before the first commit. */
+  readonly head: string | null;
   readonly incoming: ReadonlyArray<string>;
 }
 
-export const readBranchPoint = (git: string, folder: string): Effect.Effect<BranchPoint> =>
+/**
+ * `null` when Git can't say. Never a stand-in such as `HEAD`: after a commit that would name the
+ * new one, which holds whatever a hook added.
+ */
+export const readBranchPoint = (git: string, folder: string): Effect.Effect<BranchPoint | null> =>
   Effect.gen(function* () {
-    const read = yield* runStudioGitCommand(git, ["rev-parse", "--absolute-git-dir", "HEAD"], {
-      cwd: folder,
-      timeoutMillis: gitTimeoutMillis,
-      readOnly: true,
-    });
-    const [gitDir = "", head = ""] = read.stdout.split("\n");
+    const gitDir = firstOutputLine(
+      yield* readGit(git, folder, ["rev-parse", "--absolute-git-dir"]),
+    );
+    const head = yield* readGit(git, folder, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+    // Exit code 1 says that there is no commit yet.
+    if (gitDir === "" || (!head.ok && head.exitCode !== 1)) {
+      return null;
+    }
     const idsIn = (name: string) =>
       Effect.tryPromise(() => readFile(path.join(gitDir, name), "utf8")).pipe(
         Effect.map((text) => text.split("\n").filter((line) => /^[0-9a-f]{40,64}$/u.test(line))),
         Effect.orElseSucceed((): ReadonlyArray<string> => []),
       );
-    if (gitDir === "") {
-      return { head: "HEAD", incoming: [] };
-    }
     const brought = yield* Effect.forEach(["MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD"], idsIn);
     const reverted = yield* idsIn("REVERT_HEAD");
     return {
-      head: read.ok && head !== "" ? head : "HEAD",
+      head: head.ok ? firstOutputLine(head) : null,
       incoming: [...brought.flat(), ...reverted.map((id) => `${id}^`)],
     };
   });
 
 /**
- * The keys of every file the repo tracks at `point`. When Git can't read that
+ * Which files the repo tracks at `point`. When Git can't read that
  * is none: leaving a file out is the safe mistake. Slow in a very large repo,
  * so only for something that already looks like a copy.
  */
-const readTrackedKeys = (
+const readTracked = (
   git: string,
   folder: string,
   copies: PrivateCopies,
   point: BranchPoint,
-): Effect.Effect<ReadonlySet<string>> =>
+): Effect.Effect<(name: string) => boolean> =>
   Effect.gen(function* () {
-    const head = (yield* listTreeEntries(git, folder, point.head)) ?? [];
-    const keys = new Set(head.map((entry) => privatePathKey(entry.name)));
+    const head = point.head === null ? null : yield* listTreeEntries(git, folder, point.head);
+    const names = new Set(head?.map((entry) => entry.name));
     const blobIds = new Set(copies.files.map((file) => file.blobId).filter((id) => id !== ""));
     for (const commit of point.incoming) {
       const brought = (yield* listTreeEntries(git, folder, commit)) ?? [];
@@ -207,6 +246,7 @@ const readTrackedKeys = (
           ? []
           : yield* listCommittedEntries(git, folder, [
               commit,
+              "--ignore-missing",
               "--not",
               ...(copies.startCommit !== null ? [copies.startCommit] : []),
               "main-worktree/HEAD",
@@ -219,11 +259,11 @@ const readTrackedKeys = (
       );
       for (const entry of brought) {
         if (!added.has(entry.name)) {
-          keys.add(privatePathKey(entry.name));
+          names.add(entry.name);
         }
       }
     }
-    return keys;
+    return makeSameFileTest(folder, names);
   });
 
 /** Which of `entries` are copies the repo doesn't track, now or at an earlier `point`. */
@@ -232,7 +272,7 @@ export const pickPrivateCopies = (args: {
   readonly folder: string;
   readonly copies: PrivateCopies;
   readonly entries: ReadonlyArray<GitFileEntry>;
-  readonly point?: BranchPoint;
+  readonly point?: BranchPoint | null;
 }): Effect.Effect<ReadonlyArray<string>> =>
   Effect.gen(function* () {
     const { git, folder, copies } = args;
@@ -241,8 +281,8 @@ export const pickPrivateCopies = (args: {
       return [];
     }
     const point = args.point ?? (yield* readBranchPoint(git, folder));
-    const tracked = yield* readTrackedKeys(git, folder, copies, point);
-    return likely.map((entry) => entry.name).filter((name) => !tracked.has(privatePathKey(name)));
+    const isTracked = point === null ? () => false : yield* readTracked(git, folder, copies, point);
+    return likely.map((entry) => entry.name).filter((name) => !isTracked(name));
   });
 
 /** Which of `entries` look like copies, whether or not the repo tracks them by now. */
@@ -347,12 +387,14 @@ export const listStagedEntries = (
 
 /**
  * What the commits `range` names add or change, also in a merge's own edits. A
- * commit that takes a file out again names nothing.
+ * commit that takes a file out again names nothing. `null` when Git can't say.
  */
 export const listCommittedEntries = (
   git: string,
   folder: string,
   range: ReadonlyArray<string>,
+  /** More revisions, one a line, for more than a command line holds. */
+  input?: string,
 ): Effect.Effect<ReadonlyArray<GitFileEntry> | null> =>
   runStudioGitCommand(
     git,
@@ -362,8 +404,6 @@ export const listCommittedEntries = (
       "-c",
       "log.showRoot=true",
       "log",
-      // The commit a worktree started from may be gone, after a force push and a clean-up.
-      "--ignore-missing",
       "-z",
       "--format=",
       "--raw",
@@ -379,6 +419,7 @@ export const listCommittedEntries = (
       timeoutMillis: 2 * gitTimeoutMillis,
       maxStdoutBytes: maxPathListBytes,
       readOnly: true,
+      ...(input !== undefined ? { input } : {}),
     },
   ).pipe(
     Effect.map((result) =>
@@ -386,50 +427,119 @@ export const listCommittedEntries = (
     ),
   );
 
-/**
- * Copies that commits on HEAD hold, leaving out commits the worktree started
- * from and those `notOn` has. A file the branch shares with `publishedRefs` is
- * the repo's own. `null` when Git can't say.
- */
-export const privateCopiesInCommits = (args: {
+/** The IDs of those `revisions` that name a commit this repository has; `null` when Git can't say. */
+export const resolveCommits = (
+  git: string,
+  folder: string,
+  revisions: ReadonlyArray<string>,
+): Effect.Effect<ReadonlyArray<string> | null> =>
+  revisions.length === 0
+    ? Effect.succeed([])
+    : runStudioGitCommand(git, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
+        cwd: folder,
+        timeoutMillis: gitTimeoutMillis,
+        maxStdoutBytes: maxPathListBytes,
+        readOnly: true,
+        input: revisions.map((revision) => `${revision}^{commit}\n`).join(""),
+      }).pipe(
+        Effect.map((result) =>
+          result.ok && !result.truncated
+            ? result.stdout
+                .split("\n")
+                .flatMap((line) => (line.endsWith(" commit") ? [line.split(" ")[0]!] : []))
+            : null,
+        ),
+      );
+
+export interface PrivateCopiesInCommitsArgs {
   readonly git: string;
   readonly folder: string;
   readonly copies: PrivateCopies;
-  readonly notOn: ReadonlyArray<string>;
-  readonly publishedRefs: ReadonlyArray<string>;
-}): Effect.Effect<ReadonlyArray<string> | null> =>
+  /** The commits to send. */
+  readonly tips: ReadonlyArray<string>;
+  /** What the destination itself has, so nothing in it is sent. */
+  readonly atDestination: ReadonlyArray<string>;
+  /**
+   * The repo's own history elsewhere, such as `upstream/main` of a fork: its files are no copies
+   * for having a copy's name. It says nothing about a copy's content, which anyone may have pushed.
+   */
+  readonly published: ReadonlyArray<string>;
+  /** Other people's branches at the destination, whose files are no copies for their names either. */
+  readonly othersBranches?: ReadonlyArray<string>;
+}
+
+/**
+ * Copies held by the commits that would be sent: any file with a copy's content, and any at a
+ * copy's place or with its name that isn't the repo's own. `null` when Git can't say.
+ */
+export const privateCopiesInCommits = (
+  args: PrivateCopiesInCommitsArgs,
+): Effect.Effect<ReadonlyArray<string> | null> =>
   Effect.gen(function* () {
     const { git, folder, copies } = args;
     if (copies.files.length === 0) {
       return [];
     }
-    const left = [
-      ...(copies.startCommit !== null ? [copies.startCommit] : []),
-      ...args.publishedRefs,
-      ...args.notOn,
-    ];
-    const committed = yield* listCommittedEntries(git, folder, ["HEAD", "--not", ...left]);
-    if (committed === null) {
+    const tips = yield* resolveCommits(git, folder, args.tips);
+    // One the worktree started from may be gone, after a force push and a clean-up.
+    const start = yield* resolveCommits(
+      git,
+      folder,
+      copies.startCommit !== null ? [copies.startCommit] : [],
+    );
+    const atDestination = yield* resolveCommits(git, folder, args.atDestination);
+    const published = yield* resolveCommits(git, folder, args.published);
+    const others = yield* resolveCommits(git, folder, args.othersBranches ?? []);
+    if (
+      tips === null ||
+      tips.length < args.tips.length ||
+      start === null ||
+      atDestination === null ||
+      published === null ||
+      others === null
+    ) {
       return null;
     }
-    let held = pickLikelyCopies(folder, copies, committed);
-    const { blobIds } = copyMatcher(folder, copies);
-    for (const ref of held.length > 0 ? args.publishedRefs : []) {
-      // Only what this branch has of it: one that never merged the repo's `.env` holds a copy.
-      const shared = firstOutputLine(
-        yield* runStudioGitCommand(git, ["merge-base", "HEAD", ref], {
-          cwd: folder,
-          timeoutMillis: gitTimeoutMillis,
-          readOnly: true,
-        }),
+    const listSent = (known: ReadonlyArray<string>) =>
+      listCommittedEntries(
+        git,
+        folder,
+        ["--stdin"],
+        [...tips, ...known.map((id) => `^${id}`)].map((line) => `${line}\n`).join(""),
       );
-      const published = shared === "" ? null : yield* listTreeEntries(git, folder, shared);
-      const names = new Set(published?.map((entry) => privatePathKey(entry.name)));
-      held = held.filter(
-        (entry) => blobIds.has(entry.blobId) || !names.has(privatePathKey(entry.name)),
-      );
+    const sent = yield* listSent([...start, ...atDestination]);
+    if (sent === null) {
+      return null;
     }
-    return [...new Set(held.map((entry) => entry.name))];
+    const matcher = copyMatcher(folder, copies);
+    const held = new Set(
+      sent.filter((entry) => matcher.blobIds.has(entry.blobId)).map((entry) => entry.name),
+    );
+    if (sent.some(matcher.isCopy)) {
+      const own = yield* listSent([...start, ...atDestination, ...published, ...others]);
+      if (own === null) {
+        return null;
+      }
+      // A file of the repo that this branch went on to edit. One it never merged is no excuse.
+      const repoNames = new Set<string>();
+      const shared = yield* Effect.forEach(
+        tips.flatMap((tip) => published.map((ref) => [tip, ref] as const)),
+        ([tip, ref]) =>
+          readGit(git, folder, ["merge-base", tip, ref]).pipe(Effect.map(firstOutputLine)),
+      );
+      for (const commit of new Set([...start, ...shared.filter((id) => id !== "")])) {
+        for (const entry of (yield* listTreeEntries(git, folder, commit)) ?? []) {
+          repoNames.add(entry.name);
+        }
+      }
+      const isRepoFile = makeSameFileTest(folder, repoNames);
+      for (const entry of own) {
+        if (matcher.isCopy(entry) && !isRepoFile(entry.name)) {
+          held.add(entry.name);
+        }
+      }
+    }
+    return [...held];
   });
 
 /** `.env`, or `.env and certs/key.pem`, for a sentence. */

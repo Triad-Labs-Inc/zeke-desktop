@@ -329,6 +329,11 @@ describe("Commit & PR panel", () => {
       { leftOut: [".env"], addedByHook: [".env"] },
       /^This commit holds \.env.*Git hooks added it.*won't push/,
     ],
+    [
+      "it couldn't check for after a commit",
+      { leftOut: [], addedByHook: null },
+      /^Committed, but Zeke couldn't check/,
+    ],
   ])("says which private files %s", async (_name, files, words) => {
     const { user } = await mountStudio({
       getStudioChatPrStatus: () => Promise.resolve({ ok: true, data: prStatus() }),

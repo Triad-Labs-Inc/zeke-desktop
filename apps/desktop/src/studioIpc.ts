@@ -590,8 +590,8 @@ export interface StudioCommitResult {
   readonly branch: string | null;
   /** Private files (`.env`) Zeke had copied into the worktree, and left out of the commit. */
   readonly leftOut: ReadonlyArray<string>;
-  /** Ones the commit holds all the same, because a Git hook added them. */
-  readonly addedByHook: ReadonlyArray<string>;
+  /** Ones the commit holds all the same, because a Git hook added them; `null` when Zeke couldn't check. */
+  readonly addedByHook: ReadonlyArray<string> | null;
 }
 
 export interface StudioPushResult {

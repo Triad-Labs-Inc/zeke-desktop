@@ -466,10 +466,14 @@ const noteCopies = (args: {
     for (const file of args.files) {
       const source = resolveSource(root, file)?.path;
       const earlier = path.join(worktreePath, file);
-      for (const from of [source, statOrNull(earlier) === null ? undefined : earlier]) {
-        if (from === undefined) {
-          continue;
-        }
+      const found = [
+        ...(source === undefined ? [] : [source]),
+        ...(statOrNull(earlier) === null ? [] : [earlier]),
+      ];
+      if (found.length === 0) {
+        files.push({ path: file, blobIds: [], sizeBytes: 0 });
+      }
+      for (const from of found) {
         const content = yield* readBytes(from);
         files.push({
           path: file,
@@ -567,6 +571,13 @@ export const copyPrivateFiles = (args: {
         overLimit.push(file);
       } else if (outcome.kind === "failed") {
         failed.push(file);
+      }
+    }
+    if (copied.length > 0) {
+      // The main folder's file may have changed since it was noted: what was copied counts.
+      const note = yield* noteCopies({ git, root, worktreePath, files: copied });
+      if (note !== null) {
+        yield* args.record(note);
       }
     }
     return {

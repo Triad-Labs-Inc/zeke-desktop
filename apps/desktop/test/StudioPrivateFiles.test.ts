@@ -1084,6 +1084,17 @@ describe.skipIf(gitBinary === null)("Studio service: private files", () => {
             const names = git(snapshots, "ls-tree", "-r", "--name-only", tree);
             assert.notMatch(names, /\.env|settings\.bak/u);
           }
+          // Nor does the store hold their content outside a tree, under any name.
+          const stored = git(
+            snapshots,
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objectname)",
+          ).split("\n");
+          for (const file of copied) {
+            assert.notInclude(stored, git(repo, "hash-object", file));
+          }
+          assert.include(stored, git(worktree, "hash-object", "README.md"));
           const undone = yield* studio.undoChatTurn({ chatId, runId: moved, confirmed: true });
           assert.isTrue(undone.ok, undone.ok ? "" : undone.message);
           assert.isTrue(existsSync(path.join(worktree, "apps/web/page.ts")));

@@ -81,6 +81,9 @@ const privateFilesNotice = ({
   leftOut,
   addedByHook,
 }: Pick<StudioCommitResult, "leftOut" | "addedByHook">): string | null => {
+  if (addedByHook === null) {
+    return "Committed, but Zeke couldn't check whether one of the repo's Git hooks added a private file. Look at the commit yourself. Zeke checks it again before it pushes.";
+  }
   if (addedByHook.length > 0) {
     const it = addedByHook.length === 1 ? "it" : "them";
     return `This commit holds ${listStudioPrivateFileNames(addedByHook, 5)}, private and copied here by Zeke, because one of the repo's Git hooks added ${it}. Zeke won't push the commit until you take ${it} out.`;
