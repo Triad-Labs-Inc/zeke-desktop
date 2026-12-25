@@ -13,6 +13,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
+import { awaitWithDeadline, defaultKillGraceMillis, shareForInterrupts } from "../ProcessHost.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
 import { refuseUnheldRun, unheldCodeOf } from "../readOnlyRun.ts";
 import {
@@ -161,9 +162,15 @@ export interface OpenCodeAdapterOptions {
 interface ActiveOpenCodeRun {
   readonly canonicalConfigDir: string;
   readonly credentialGeneration: number;
+  /** Asks OpenCode to end the turn, once, and settles when it has or doesn't answer in time. */
+  readonly endTurn: () => Promise<void>;
   readonly retire: () => Promise<void>;
   readonly dispose: (graceMillis?: number) => void;
 }
+
+const allTurnsEnded = async (runs: ReadonlyArray<ActiveOpenCodeRun>): Promise<void> => {
+  await Promise.all(runs.map((run) => run.endTurn()));
+};
 
 const decodeV2AbsolutePath = Schema.decodeUnknownSync(AbsolutePath);
 const decodeV2SessionId = Schema.decodeUnknownSync(Session.ID);
@@ -213,6 +220,8 @@ const buildOpenCodeCapability = (overrides: {
     detail: overrides.detail,
   };
 };
+
+const ignoreAnswer = () => undefined;
 
 const fetchOpenCodeJson = async (options: {
   readonly baseUrl: string;
@@ -798,6 +807,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             v2Pool.retireMatching({
               canonicalConfigDir: targetCanonical,
               beforeGeneration: nextGeneration,
+              turnsEnded: allTurnsEnded(matchingRuns),
             }),
           ]);
         },
@@ -814,7 +824,13 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       for (const run of runsToStop) {
         run.dispose(graceMillis);
       }
-      void v2Pool.dispose(graceMillis);
+      // A server that doesn't answer must not hold up a quit, so it keeps part of the time to end.
+      const wholeGrace = graceMillis ?? defaultKillGraceMillis;
+      const forTurns = Math.floor(wholeGrace * shareForInterrupts);
+      void v2Pool.dispose(
+        wholeGrace - forTurns,
+        awaitWithDeadline(allTurnsEnded(runsToStop), forTurns),
+      );
     },
 
     startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
@@ -924,7 +940,8 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       let withoutOwnSetup: OpenCodeWithoutOwnSetup | undefined;
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
-      let abortRequestSent = false;
+      let abortRequest: Promise<void> | undefined;
+      let turnCompleted = false;
 
       const isUserCancelled = () => userCancelled || input.abortSignal.aborted;
 
@@ -938,6 +955,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           return;
         }
         terminalEmitted = true;
+        turnCompleted = info.status === "completed";
         if (info.status === "failed") {
           invalidateCache();
         }
@@ -962,35 +980,39 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
         );
       };
 
-      const sendBestEffortAbort = async () => {
-        if (abortRequestSent || activeSessionId === undefined) {
-          return;
+      /**
+       * Asks OpenCode once to end the turn. Whoever is about to end the server waits for that
+       * one request: a command runs in a process group of its own, which only OpenCode ends, so
+       * it would go on for good once the server is gone.
+       */
+      const sendBestEffortAbort = (): Promise<void> => {
+        if (abortRequest !== undefined || activeSessionId === undefined) {
+          return abortRequest ?? Promise.resolve();
         }
         if (runGeneration === "v2") {
           if (borrowedV2Server === undefined) {
-            return;
+            return Promise.resolve();
           }
-          abortRequestSent = true;
-          await runOpenCode2Effect(
+          abortRequest = runOpenCode2Effect(
             borrowedV2Server.client.session.interrupt({
               sessionID: decodeV2SessionId(activeSessionId),
             }),
             { timeoutMillis: 1_500 },
-          ).catch(() => undefined);
-          return;
+          ).then(ignoreAnswer, ignoreAnswer);
+          return abortRequest;
         }
         if (serverHandle === undefined) {
-          return;
+          return Promise.resolve();
         }
-        abortRequestSent = true;
-        await fetchOpenCodeJson({
+        abortRequest = fetchOpenCodeJson({
           baseUrl: serverHandle.baseUrl,
           pathname: `/session/${encodeURIComponent(activeSessionId)}/abort`,
           method: "POST",
           password: serverHandle.password,
           directory: input.workDir,
           timeoutMillis: 1_500,
-        }).catch(() => undefined);
+        }).then(ignoreAnswer, ignoreAnswer);
+        return abortRequest;
       };
 
       /**
@@ -1081,6 +1103,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
               const entry: ActiveOpenCodeRun = {
                 canonicalConfigDir,
                 credentialGeneration: gen,
+                endTurn: sendBestEffortAbort,
                 retire: async () => {
                   retiredByCredentials = true;
                   if (!cancelController.signal.aborted) {
@@ -1909,9 +1932,6 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           });
         } finally {
           input.abortSignal.removeEventListener("abort", onOuterAbort);
-          if (activeRunEntry !== undefined) {
-            activeRuns.delete(activeRunEntry);
-          }
           if (!sseController.signal.aborted) {
             sseController.abort("run_finished");
           }
@@ -1924,9 +1944,16 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             }
             await cleanupV2Resources();
           } else {
+            if (!turnCompleted) {
+              await sendBestEffortAbort();
+            }
             await docMcpServer?.close().catch(() => undefined);
             await serverHandle?.terminate(disposeGraceMillis).catch(() => undefined);
             await withoutOwnSetup?.cleanup();
+          }
+          // Until here, whoever ends the shared server has to wait for this turn.
+          if (activeRunEntry !== undefined) {
+            activeRuns.delete(activeRunEntry);
           }
           emitTerminalOnce({
             status: isUserCancelled() ? "cancelled" : "failed",

@@ -501,7 +501,7 @@ export const previewChatHandoff = (deps: {
       return {
         ok: false as const,
         error: "not_found" as const,
-        message: "Studio conversation was not found.",
+        message: "This thread was not found.",
       };
     }
 

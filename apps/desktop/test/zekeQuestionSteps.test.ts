@@ -21,7 +21,8 @@ const titlesOf = (
       finishedAt: null,
     };
     const described = activities.describe(item, { name: nameOf(tool), input: args });
-    expect(described.detail).toBe(status === "failed" ? item.detail : null);
+    // Zeke's reason, not the arguments a harness repeats there.
+    expect(described.detail).toBe(status === "failed" && !response.ok ? response.message : null);
     return described.title;
   };
   const first = step("running");

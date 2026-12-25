@@ -161,6 +161,11 @@ export const describeClaudeToolActivity = (
     }
   }
 
+  // How Claude Code loads the tools it was given; its argument is their raw names.
+  if (toolName === "ToolSearch") {
+    return { title: "Looked up its tools", detail: null };
+  }
+
   if (toolName === "Skill") {
     const skill = input !== null ? readTrimmedString(input, "skill") : "";
     const args = input !== null ? readTrimmedString(input, "args") : "";

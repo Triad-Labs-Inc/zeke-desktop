@@ -27,7 +27,7 @@ export interface StudioPublishKind {
 
 /** What never leaves this computer, in the publish dialog's words (board E29). */
 const neverIncludedFor = (noun: string) => [
-  "This chat and your prompts",
+  "This thread and your prompts",
   "Other files in your library",
   `The ${noun}'s version history`,
 ];

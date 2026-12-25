@@ -310,7 +310,7 @@ export const createStudioFileStoreActions = (
         if (get().scopeGeneration === gen) {
           set({
             busyAction: false,
-            actionError: "Could not start a new conversation with this file. Try again.",
+            actionError: "Could not start a new thread with this file. Try again.",
           });
         }
         return null;

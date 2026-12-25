@@ -101,6 +101,38 @@ describe("Studio Runner Reliability, Durability & Registry Extensibility", () =>
     }),
   );
 
+  it.effect("ends a shared server after the turns on it, and never waits for one that hangs", () =>
+    Effect.gen(function* () {
+      const log: Array<string> = [];
+      const host = makeProcessHost({
+        registerAndAwaitAck: async () => {},
+        notifyExited: () => log.push("server ended"),
+      });
+      const startServer = host.spawnTracked({
+        runId: "shared-agent-server",
+        sharedDaemon: true,
+        command: process.execPath,
+        args: ["-e", "setInterval(() => {}, 1000);"],
+        cwd: makeTempDir("zeke-studio-proc-"),
+      });
+      yield* startServer;
+      host.registerNativeInterrupt("run", async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        log.push("turn ended");
+      });
+      yield* host.terminateAll(1_000);
+      yield* Effect.promise(() => waitFor(() => log.length === 2));
+      assert.deepStrictEqual(log, ["turn ended", "server ended"]);
+
+      const { pgid } = yield* startServer;
+      host.registerNativeInterrupt("run", () => new Promise<void>(() => {}));
+      const startedAt = Date.now();
+      yield* host.terminateAll(500);
+      assert.isBelow(Date.now() - startedAt, 1_200);
+      assert.isFalse(isProcessGroupAlive(pgid));
+    }),
+  );
+
   it.effect(
     "holds contiguous Ack on StudioStoreIOError, retries idempotently, and never wedges on permanent errors",
     () =>

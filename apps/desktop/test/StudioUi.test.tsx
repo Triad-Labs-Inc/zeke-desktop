@@ -161,7 +161,7 @@ const makeApproval = (
   chatId,
   kind: "command",
   title: "Run check command",
-  plainSummary: "Run tests in this conversation's folder.",
+  plainSummary: "Run tests in this thread's folder.",
   technicalDetails: { command: "pnpm test" },
   targetPath: "package.json",
   status: "pending",
@@ -879,7 +879,7 @@ describe("Studio private chat UI", () => {
       within(accountsMain).getByRole("button", { name: "Remove grace@test.invalid" }),
     );
     const checkbox = await screen.findByRole("checkbox", {
-      name: /Also permanently remove this account's local Studio chats and move its files to Trash/i,
+      name: /Also permanently remove this account's local Studio threads and move its files to Trash/i,
     });
     await user.click(checkbox);
     const dialog = screen.getByRole("alertdialog");
@@ -963,7 +963,7 @@ describe("Studio private chat UI", () => {
 
     const chatBtn = await screen.findByRole("button", { name: "Streaming Perf" });
     await user.click(chatBtn);
-    await screen.findByText("Loading conversation…");
+    await screen.findByText("Loading thread…");
 
     act(() => {
       resolvePage?.({

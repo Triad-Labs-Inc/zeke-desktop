@@ -279,7 +279,7 @@ describe("Diff viewer", () => {
     expect(table.querySelectorAll('[data-diff-line="del"]')).toHaveLength(2);
     expect(calls(zeke, "getStudioChatFileDiff")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Showing →" })).toBeTruthy();
-    expect(within(pane).getByText("Own copy, main is unchanged")).toBeTruthy();
+    expect(within(pane).getByText("Own copy · feat/fix-sidebar-scroll-jump")).toBeTruthy();
 
     await user.click(within(pane).getByRole("radio", { name: "Split" }));
     const split = within(pane).getByRole("table", { name: "Changes in src/sidebar.tsx" });
@@ -295,7 +295,7 @@ describe("Diff viewer", () => {
 
     await user.click(within(pane).getByRole("button", { name: "Expand preview" }));
     expect(pane.getAttribute("data-preview-expanded")).toBe("true");
-    await user.click(within(pane).getByRole("button", { name: "Back to chat" }));
+    await user.click(within(pane).getByRole("button", { name: "Back to thread" }));
     expect(pane.getAttribute("data-preview-expanded")).toBeNull();
 
     await user.click(within(pane).getByRole("button", { name: "Close changed files" }));

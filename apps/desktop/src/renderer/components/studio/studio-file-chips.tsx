@@ -5,7 +5,7 @@ import { MessageSquarePlusIcon, PaperclipIcon, XIcon } from "lucide-react";
 import { memo } from "react";
 
 /**
- * Calm Studio attachment chip strips with "Start new chat with file" actions.
+ * Calm Studio attachment chip strips with "Start a new thread with this file" actions.
  * Plain React — ZERO Effect or primitive UI library imports.
  */
 
@@ -92,8 +92,8 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
             <button
               type="button"
               disabled={disabled}
-              aria-label={`Start new chat with ${studioDisplayTitle(att.name)}`}
-              title="Start new chat with file"
+              aria-label={`Start a new thread with ${studioDisplayTitle(att.name)}`}
+              title="Start a new thread with this file"
               onClick={() => {
                 if (att.fileId !== undefined) {
                   void onStartNewChatWithFile(att.fileId);
@@ -102,7 +102,7 @@ export const StudioMessageAttachmentChips = memo(function StudioMessageAttachmen
               className="inline-flex min-h-6 shrink-0 items-center gap-1 rounded-xs px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
             >
               <MessageSquarePlusIcon aria-hidden="true" className="size-3" />
-              <span>New chat</span>
+              <span>New thread</span>
             </button>
           ) : null}
         </div>

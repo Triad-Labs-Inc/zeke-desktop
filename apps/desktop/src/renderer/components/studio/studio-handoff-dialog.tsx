@@ -72,7 +72,7 @@ function HandoffDialogBody({
         <AlertDialogTitle>Switch to {toProviderLabel}?</AlertDialogTitle>
         <AlertDialogDescription>
           Switching from {fromLabel} to {toLabel} starts a separate provider session and sends
-          bounded context from this conversation.
+          bounded context from this thread.
         </AlertDialogDescription>
       </AlertDialogHeader>
 

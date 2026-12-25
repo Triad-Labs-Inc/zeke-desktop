@@ -648,7 +648,7 @@ export function StudioFilesView({
             <p className="text-detail text-muted-foreground">
               {hasFiltersActive
                 ? "Try a different search term or clear your active filter."
-                : "Files you attach or create in Studio conversations stay private to this workspace."}
+                : "Files you attach or create in Studio threads stay private to this workspace."}
             </p>
             {hasFiltersActive ? (
               <Button
@@ -725,7 +725,7 @@ export function StudioFilesView({
             <AlertDialogHeader>
               <AlertDialogTitle>Delete &ldquo;{confirmDelete.title}&rdquo;?</AlertDialogTitle>
               <AlertDialogDescription>
-                It leaves your private files and search. Chats that used it keep their messages.
+                It leaves your private files and search. Threads that used it keep their messages.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
@@ -761,8 +761,8 @@ export function StudioFilesView({
               </AlertDialogTitle>
               <AlertDialogDescription>
                 {confirmBulkDeleteIds.length === 1
-                  ? "It leaves your private files and search. Chats that used it keep their messages."
-                  : "They leave your private files and search. Chats that used them keep their messages."}
+                  ? "It leaves your private files and search. Threads that used it keep their messages."
+                  : "They leave your private files and search. Threads that used them keep their messages."}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

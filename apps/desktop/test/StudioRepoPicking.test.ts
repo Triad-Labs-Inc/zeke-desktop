@@ -260,25 +260,28 @@ describe("the repositories an agent hears of", () => {
           yield* link(other, site);
           const chatId = yield* makeThread(agent, { projectId: launch });
           const answer = yield* agent.call(chatId, "zeke_list_repositories");
-          assert.deepStrictEqual(dataOf(answer), {
-            linked: [
-              {
-                id: own.codebaseId,
-                name: "triad-site",
-                kind: "git_repository",
-                defaultBranch: "main",
-                folder: "triad-site",
-                isThisThreads: false,
-              },
-              {
-                id: folder.codebaseId,
-                name: path.basename(notes),
-                kind: "plain_folder",
-                defaultBranch: null,
-                folder: path.basename(notes),
-                isThisThreads: false,
-              },
-            ],
+          const { linked, ...rest } = dataOf(answer);
+          if (!Array.isArray(linked)) throw new Error("No list of linked repositories");
+          // Linked in the same millisecond, the two come in the order of their random IDs.
+          assert.sameDeepMembers(linked, [
+            {
+              id: own.codebaseId,
+              name: "triad-site",
+              kind: "git_repository",
+              defaultBranch: "main",
+              folder: "triad-site",
+              isThisThreads: false,
+            },
+            {
+              id: folder.codebaseId,
+              name: path.basename(notes),
+              kind: "plain_folder",
+              defaultBranch: null,
+              folder: path.basename(notes),
+              isThisThreads: false,
+            },
+          ]);
+          assert.deepStrictEqual(rest, {
             elsewhere: [
               {
                 name: "zeke-web",

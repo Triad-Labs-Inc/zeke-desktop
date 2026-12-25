@@ -7,6 +7,7 @@ import type { StudioActivityItem, StudioChat, StudioProject, StudioScope } from 
 import { studioMentionText } from "@zeke/shared/studioMentions";
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioFoldedText } from "../src/renderer/components/studio/studio-folded-text.tsx";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
 import { mentionsClipboardType } from "../src/renderer/lib/mentionChips.ts";
 import {
@@ -152,6 +153,12 @@ const pageOf = (
   activities: { "run-1": activities },
   handoffReceipts: {},
 });
+
+/** The agent's words so far, in a task that is still at work or was stopped there. */
+const brokenOff = (agent: string, status: "running" | "cancelled"): StudioChatPage => {
+  const page = pageOf(plan, { person: "Go", agent });
+  return { ...page, runs: page.runs.map((run) => ({ ...run, status })) };
+};
 
 const open = async (
   options: {
@@ -575,6 +582,46 @@ describe("a thread named in a message", () => {
     const user = userEvent.setup();
     await user.click(await link("Landing page"));
     expect(studioStore.getState().selectedChatId).toBe(inside.chatId);
+  });
+
+  it("shows a link it breaks off in by its words, while it is written and once it is stopped", async () => {
+    const whole = `I started [Landing [v2] page](${linkTo(inside)})`;
+    const starts = Array.from({ length: whole.length - whole.indexOf("](") - 2 }, (_, index) =>
+      whole.slice(0, whole.indexOf("](") + 2 + index),
+    );
+    await open({ page: brokenOff(starts[0]!, "running") });
+    for (const status of ["running", "cancelled"] as const) {
+      for (const start of starts) {
+        const page = brokenOff(start, status);
+        act(() => studioStore.setState({ chatPages: { [plan.chatId]: page } }));
+        expect(conversation().textContent).toContain("I started Landing [v2] page");
+        expect(conversation().textContent).not.toMatch(/\]\(|zeke-d/);
+        // Only how it shows: what was saved is what the agent wrote.
+        expect(studioStore.getState().chatPages[plan.chatId]?.messages[1]?.content).toBe(start);
+      }
+    }
+    act(() =>
+      studioStore.setState({ chatPages: { [plan.chatId]: brokenOff(whole, "cancelled") } }),
+    );
+    expect(await link("Landing page")).toBeTruthy();
+    // In code it is code, as a whole one is.
+    const code = `\`\`\`\n[a](${linkTo(inside).slice(0, 40)}`;
+    act(() => studioStore.setState({ chatPages: { [plan.chatId]: brokenOff(code, "running") } }));
+    expect(conversation().textContent).toContain(`[a](${linkTo(inside).slice(0, 40)}`);
+  });
+
+  it("shows a report cut off inside a link the same way", () => {
+    const text = `Done: [Landing page](${linkTo(inside).slice(0, 40)}`;
+    const { container } = render(
+      <StudioFoldedText
+        id="report"
+        text={text}
+        what="the report"
+        onOpenLink={() => {}}
+        resolveLocalLink={() => null}
+      />,
+    );
+    expect(container.textContent).toBe("Done: Landing page");
   });
 
   it("stays plain words when it is gone or made up, and finds one that is settled", async () => {

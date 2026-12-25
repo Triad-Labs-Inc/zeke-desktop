@@ -664,7 +664,7 @@ describe("Codebases view, conditional sidebar tab, safe removal, and Settings â€
         data: {
           ...fixThread,
           chatId: "chat-personal-new",
-          title: "New conversation",
+          title: "Untitled thread",
           projectId: req?.projectId ?? null,
           codebaseId: req?.codebaseId ?? null,
           executionMode: req?.executionMode ?? "project_only",

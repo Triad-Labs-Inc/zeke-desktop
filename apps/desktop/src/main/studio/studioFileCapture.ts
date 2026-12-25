@@ -304,7 +304,7 @@ export const captureChatWorkFiles = (
       return yield* Effect.fail(
         new StudioCaptureError({
           code: "io_error",
-          message: "Some generated files could not be verified before deleting this conversation.",
+          message: "Some generated files could not be verified before deleting this thread.",
         }),
       );
     }
@@ -1061,7 +1061,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
                   message:
                     error instanceof StudioCaptureError
                       ? error.message
-                      : "Could not verify generated files before deleting conversation.",
+                      : "Could not verify generated files before deleting the thread.",
                 }),
               ),
             );
@@ -1073,8 +1073,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
               return {
                 ok: false as const,
                 error: "storage_error" as const,
-                message:
-                  "Some generated files could not be verified before deleting this conversation.",
+                message: "Some generated files could not be verified before deleting this thread.",
               };
             }
             for (const rel of summary.scannedRelativePaths) {
@@ -1096,8 +1095,7 @@ export const makeStudioFileCaptureController = (deps: StudioFileCaptureControlle
             return {
               ok: false as const,
               error: "storage_error" as const,
-              message:
-                "Too many generated files remained unverified before deleting this conversation.",
+              message: "Too many generated files remained unverified before deleting this thread.",
             };
           }
           return { ok: true as const, data: { capturedCount: totalCaptured } };

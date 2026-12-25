@@ -128,80 +128,77 @@
   open reconciles unfinished runs, partial streamed text, unsettled approvals, and active sessions
   without replaying side effects ([studioReconcile.ts](../../apps/desktop/src/main/studio/store/studioReconcile.ts)).
 
-- **Attached folders are the person's, not Studio's:** a project can attach folders and Git
-  checkouts ([studioCodebaseOps.ts](../../apps/desktop/src/main/studio/store/studioCodebaseOps.ts)).
-  A thread working in one runs with that folder as its working directory, but its chat folder
-  stays the managed one: attachments stage there (passed to the run as its inputs folder), and
-  file capture and every clean-up only ever read or trash managed paths, so a codebase never
-  enters the library, but for a picture its agent shows in a question
-  ([studioNamedPictures.ts](../../apps/desktop/src/main/studio/studioNamedPictures.ts)), and detaching or removing an account never touches it. Paths are
-  canonicalized and checked again right before each run, and a folder inside, or holding,
-  Studio's own storage is refused ([studioCodebases.ts](../../apps/desktop/src/main/studio/studioCodebases.ts)).
-  A repository an agent clones into the chat folder is treated the same: capture skips any
-  repository below `work/` that has a remote (one the agent started with `git init` is its own work
-  and is captured), so deleting the thread leaves no library copy of it and the
-  delete dialog says so ([studioWorkScan.ts](../../apps/desktop/src/main/studio/studioWorkScan.ts)).
-- **Every new thread in a Git checkout gets its own worktree:** there is no main-folder choice, and
-  the store refuses `main` for a thread that isn't in it already. Threads from before this keep
-  `execution_mode = 'main'` and work as they did; a saved `default_mode` of `'main'` is read as
-  `worktree`, so neither value may be dropped from the schema
-  ([studioCodebaseOps.ts](../../apps/desktop/src/main/studio/store/studioCodebaseOps.ts)). Once its
-  worktree is saved, a thread can't be pointed at another codebase or none, or moved to another
-  project, which would leave the work there behind. Detaching or moving the codebase, and archiving
-  the project, still take the thread out of its worktree; the folder and branch stay on disk.
-- **A thread's worktree lives in Studio's storage, not beside the checkout:** it is made on the
-  thread's first run at `<scopeDir>/worktrees/<chatId>/` on a new `feat/<slug>` branch, so it
-  stays inside the scope's account and workspace
+- **Linked folders are the person's, not Studio's:** a project can link folders and Git checkouts
+  ([studioCodebaseOps.ts](../../apps/desktop/src/main/studio/store/studioCodebaseOps.ts)). A thread
+  working in one runs with that folder as its working directory, but its chat folder stays the
+  managed one: attachments stage there, and file capture and every clean-up only ever read or trash
+  managed paths. So a linked folder never enters the library, but for a picture its agent shows in a
+  question ([studioNamedPictures.ts](../../apps/desktop/src/main/studio/studioNamedPictures.ts)), and
+  unlinking it or removing an account never touches it. Paths are canonicalized and checked again
+  right before each run, and a folder inside, or holding, Studio's own storage is refused
+  ([studioCodebases.ts](../../apps/desktop/src/main/studio/studioCodebases.ts)). A repository an agent
+  clones into the chat folder is treated the same: capture skips any repository below `work/` that
+  has a remote (one the agent started with `git init` is its own work and is captured), so deleting
+  the thread leaves no library copy of it and the delete dialog says so
+  ([studioWorkScan.ts](../../apps/desktop/src/main/studio/studioWorkScan.ts)).
+- **Every new thread in a Git checkout gets its own worktree,** and the store refuses `main` for a
+  thread that isn't in it already. Threads from before this keep `execution_mode = 'main'`, and a
+  saved `default_mode` of `'main'` is read as `worktree`, so neither value may be dropped from the
+  schema. Once its worktree is saved, a thread can't be pointed at another repo or project, which
+  would leave the work there behind. Unlinking or moving the repo, and archiving the project, do take
+  the thread out of its worktree; the folder and branch stay on disk.
+- **A thread's worktree lives in Studio's storage, not beside the checkout,** at
+  `<scopeDir>/worktrees/<chatId>/` on a new `feat/<slug>` branch
   ([studioWorktrees.ts](../../apps/desktop/src/main/studio/studioWorktrees.ts)). It starts from the
-  remote's latest default branch, fetched right then, or from the best local copy when that can't be
-  fetched in time ([studioWorktreeBase.ts](../../apps/desktop/src/main/studio/studioWorktreeBase.ts)).
-  The folder is checked against the trusted root and Git common dir first, since its config decides
-  which server that reaches, and how. Only that remote-tracking ref is written, never a local
-  branch, and nothing about it is saved: count a thread's commits against every remote branch, never
-  against one it may not have started from. Zeke uses or removes a folder there only after
-  `git worktree list` proves it is this thread's worktree of the thread's own repository; a saved
-  worktree that went missing fails the run rather than falling back to the main checkout. A
-  codebase's setup command runs only once its exact text
-  was approved, and a worktree is saved on the thread only after setup finished, so a failed
-  setup runs again next time. Settling never touches a worktree; deleting removes it only when
-  the person chooses to. Removing an account trashes these folders with the rest of its Studio
-  storage, which leaves Git a stale worktree entry that `git worktree prune` clears.
+  remote's latest default branch, or from the best local copy when that can't be fetched in time
+  ([studioWorktreeBase.ts](../../apps/desktop/src/main/studio/studioWorktreeBase.ts)). The folder is
+  checked against the trusted root and Git common dir before the fetch, since its config decides which
+  server that reaches, and how. Count a thread's commits against every remote branch, never
+  against one it may not have started from. Zeke uses or removes a folder
+  there only after `git worktree list` proves it is this thread's worktree of the thread's own
+  repository; a saved worktree that went missing fails the run rather than falling back to the main
+  checkout. A setup command runs only once its exact text was approved, and a worktree is saved on the
+  thread only after setup finished, so a failed setup runs again next time. Settling never touches a
+  worktree; deleting removes it only when the person chooses to. Removing an account leaves Git a
+  stale worktree entry that `git worktree prune` clears.
 - **New worktrees get copies of private files such as `.env`, never links**
   ([studioPrivateFiles.ts](../../apps/desktop/src/main/studio/studioPrivateFiles.ts)): the main
   folder's `.worktreeinclude` decides which, else the person's choice for the repo, else the
   `copyPrivateFiles` setting, which covers env files only. `.worktreeinclude` arrives with commits,
-  so a file it adds waits until the person allows it. Copies are made before the setup command, and
-  again for a worktree adopted after a failed setup, never over a file already there. No agent tool
-  may change the setting or a repo's choice, and file names never reach logs or analytics.
+  so a file it adds waits until the person allows it. No agent tool may change the setting or a
+  repo's choice, and file names never reach logs or analytics.
 - **Git's ignore rules don't keep those copies out of a thread's work**
   ([studioPrivatePaths.ts](../../apps/desktop/src/main/studio/studioPrivatePaths.ts)): an agent can
-  rewrite `.gitignore` or move a file at any time. So each copy's path and Git blob ID, and the
-  commit the worktree started from, are saved in `chat_private_files` before the first copy is made,
-  never in the worktree or `.git`, and everything Zeke does with a worktree (Changes, commit, push, a
-  PR, turn snapshots and undo) must go by them. A file the repo itself tracks, in HEAD or in what a
-  merge brings in, is the repo's own. This can't stop an agent that commits and pushes by itself, or
-  one that copies a secret into another file, renames an edited copy, or puts it in a file the repo
-  already has.
+  rewrite `.gitignore` or move a file at any time. So each copy's path and Git blob ID are saved in
+  `chat_private_files` before the first copy is made, never in the worktree or `.git`, and everything
+  Zeke does with a worktree (Changes, commit, push, a PR, turn snapshots and undo) must go by them.
+  This can't stop an agent that commits and pushes by itself, or one that copies a secret into another
+  file or renames an edited copy.
+
+### Threads inside threads
+
 - **A sub-thread is an ordinary chat with a parent**
   ([studioThreadOps.ts](../../apps/desktop/src/main/studio/store/studioThreadOps.ts)), at any depth,
   so nothing may recurse over a tree in JavaScript. Deleting or settling a thread never takes the work
   inside it along: sub-threads of a deleted one become top-level. Only a move does.
 - **An agent starts a main thread only in the person's own words for it**
   ([studioStartThread.ts](../../apps/desktop/src/main/studio/studioStartThread.ts)), since neither
-  the Stop nor the limits of its tree reach one. It counts among the separate threads that go on
-  together from the moment it is made, for the whole tree that made it: else a tree at its limit
-  could go on in new ones.
-- **Only the person puts a thread under another one, or takes it out**
-  ([studioMoveThread.ts](../../apps/desktop/src/main/studio/studioMoveThread.ts)), with everything
-  inside it, whatever it is doing. If any of them may do more than any thread it would be inside, it is refused, not narrowed:
-  narrowing would have to reach its queued runs and all inside it, and would take access away unsaid.
-  Anything new that goes by a thread's place must be right after a move as well, and
+  the Stop nor the limits of its tree reach one. It counts among the separate threads that keep each
+  other going from the moment it is made, or a tree at its limit could go on in new ones.
+- **Only the person moves a thread under another one, or out of it**
+  ([studioMoveThread.ts](../../apps/desktop/src/main/studio/studioMoveThread.ts)). If anything in it
+  may do more than any thread it would be inside, the move is refused, not narrowed: that would take
+  access away unsaid. Anything new that goes by a thread's place must be right after a move as well;
   [StudioThreadsRandom.test.ts](../../apps/desktop/test/StudioThreadsRandom.test.ts) moves threads
   in every state.
-- **Messages between threads are delivered at most once**
-  ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)):
-  once an agent may have read one it is never sent again, even if the app can't tell that it arrived.
-  A report is shortened rather than refused, so it can never keep a run from ending.
+- **A sub-thread keeps the commit it was started for in its brief**
+  ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)), since its
+  worktree is made at its first run, maybe with the parent gone.
+- **Only the person links a repo to a project**
+  ([studioRepositories.ts](../../apps/desktop/src/main/studio/studioRepositories.ts)): an agent picks
+  among those linked, hears only the names of others, and asks "Which repo is this for?" when it
+  can't tell. That question's words are Zeke's, and linking a repo starts nothing by itself: the
+  answer goes to the agent, so a thread is never started twice.
 - **One rule says when a thread's work is over**
   ([studioThreadProgress.ts](../../packages/shared/src/studioThreadProgress.ts)), for the store's
   counts, the window's rows, "done" and reports alike: never work it out from a run's status
@@ -210,117 +207,97 @@
 - **Nobody decides to send a report**
   ([studioReportOps.ts](../../apps/desktop/src/main/studio/store/studioReportOps.ts)): whatever may
   end a thread's work saves the ones that are due in its own transaction, and a run is reported once.
-  So a new way to end or remove work must look for due reports too, or a parent waits forever.
-  Work can also be over without a run: a message is taken back or refused as it is delivered, or the
-  thread is put away. A parent once told that it waits for a thread hears of any such end, for that
-  is noted on what the thread reported (`noteAwaitedInTx`). So whatever gives an agent the status of
-  a thread, a tool's answer too, must say whom it tells (`describeThreads`), and one that was told
-  nothing is not woken for nothing.
+  So a new way to end, remove or refuse work must look for due reports too, or a parent waits forever.
+  Work can be over without a run, too: a message is taken back or refused, or the thread is put away.
+  An agent that was told a thread inside its own is at work hears of any such end once
+  (`noteAwaitedInTx`), so whatever gives an agent a thread's status, a tool's answer too, must say whom
+  it tells (`describeThreads`).
 - **Stop closes a whole tree in one transaction before it ends any run**
   ([studioStopOps.ts](../../apps/desktop/src/main/studio/store/studioStopOps.ts)). From then on its
-  runs can end only as stopped, start no thread and send nothing, so nothing slips past while they
-  end. A new kind of waiting must be closed there as well. Only Stop itself cancels what waits for a
-  thread: what comes while its runs still end is new work, often from the agent that stopped it.
-  A run at work may still complete then, and counts as done; or turn out never to have had its agent,
-  and only its end can tell. So Stop saves a run of its own only where none will say it was stopped,
-  and `finishRun` makes up for one that had begun and leaves no trace.
+  runs start no thread and send nothing, so nothing slips past while they end; a new kind of waiting
+  must be closed there as well. Only Stop itself cancels what waits for a thread: what comes while its
+  runs still end is new work, often from the agent that stopped it.
 - **Who stopped a thread, and when, decides what it may take up again**
   ([studioMailFormat.ts](../../apps/desktop/src/main/studio/studioMailFormat.ts)): what an agent
   stopped, that agent may ask for again; what the person stopped, only with words of theirs from after
   the Stop. So a quote is saved with the time it was said, and a run being stopped has its
   `finished_at` from the moment of the Stop.
+
+### Messages and questions between threads
+
+- **Messages are delivered at most once**
+  ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)):
+  once an agent may have read one it is never sent again, even if the app can't tell that it arrived.
+  A harness adapter must therefore call `emitPromptHandedOver` right before its prompt leaves: a run
+  that ends without it puts its messages back to be sent again.
+- **A message from another thread is never the person's words**
+  ([studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)): a run started only to
+  read messages has origin `delegation` and an empty user message. A missing sender does not mean the
+  person wrote one, so ask `isThreadMessageFromPerson`. Mail never restarts interrupted work by itself.
+- **Words go up to more access only as a question or a report,** to the direct parent
+  ([studioThreadTalkOps.ts](../../apps/desktop/src/main/studio/store/studioThreadTalkOps.ts)): it asked
+  for that work. Any other message never reaches a thread that may do more than its sender, and the
+  run that takes it decides, since access can be raised while it waits.
+- **A quote of the person proves their words, not their permission**
+  ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)). Text Zeke puts
+  in the message box counts as theirs, so it must mark anyone else's words with `>`.
+- **Only the person's own word lets threads that keep each other going start again**
+  ([limits](../../packages/shared/src/studioThreadTalks.ts)): nothing else ends such a loop, so a run
+  nobody typed must have origin `delegation` to be counted, and deleting or moving a thread keeps the
+  count. The person speaks to a thread and what is under it, so a tree's Stop holds until they write
+  in that thread or one above it; between separate threads, only in that very one. Stop goes along
+  with a thread that is moved, and with one moved or started under a stopped one. A thread the person
+  stopped keeps by the same rule: reports from inside it wait there for them.
 - **A message that waits for "Keep going?" keeps its sender open**, or that would report "finished"
   with its last words undelivered. So whatever ends that wait must look for the sender's report,
-  which may be in another tree (`tellSenders` in
-  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), and the sender must be
-  among the threads that ask.
-- **A question with no receiving thread is for the person**
-  ([studioThreadMessageOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMessageOps.ts)),
-  and no agent can answer it. An open question never waits on a thread that will not answer: it
-  becomes the person's. Only an answer, stopping or deleting the asker, cancelling it by its ID, or
-  the person going on in the asker's thread closes it.
-- **Asking never waits**
-  ([studioQuestions.ts](../../apps/desktop/src/main/studio/studioQuestions.ts)): the question is
-  saved and the answer starts the thread's next run, so a question holds no run slot and survives a
-  restart. Main checks an answer against the layout it saved, never against what the window drew, and
-  an answer is data: it widens no permission. A picture in a question is saved as one version of a
-  library file, and that version stays until the question is closed for good, although only a file's
-  latest is kept otherwise. An answer, or the person going on, closes it for good only once the run
-  that got it has ended: one that never reached its agent opens the question again.
-- **A question that shows pictures goes straight to the person,** also from a sub-thread: another
-  agent gets a question in words only, so it would choose between things it can't see.
+  which may be in another tree (`tellSenders` in `studioMailbox.ts`).
+- **Mail wakes an Antigravity thread only while the person is there** (`mayWake` in
+  [studioWakeRules.ts](../../apps/desktop/src/main/studio/studioWakeRules.ts)): Google's terms rule
+  out unattended runs on a personal login, so it needs a message from them in the thread's tree, or
+  in the one it was started or moved from, since the app started, which is kept in memory only.
+- **Asking never waits** ([studioQuestions.ts](../../apps/desktop/src/main/studio/studioQuestions.ts)):
+  the question is saved and the answer starts the thread's next run, so a question holds no run slot
+  and survives a restart. Main checks an answer against the layout it saved, never against what the
+  window drew, and an answer is data: it widens no permission. An answer closes a question for good
+  only once the run that got it has ended: one that never reached its agent opens it again, so the
+  library versions its pictures show are kept until then.
+- **A question with no receiving thread is for the person,** and no agent can answer it. One that shows
+  pictures always is: another agent gets a question in words only, so it would choose between things it
+  can't see. An open question never waits on a thread that will not answer: it becomes the person's.
 - **Whoever may have opened or closed a question calls the feed**
   ([studioQuestionFeed.ts](../../apps/desktop/src/main/studio/studioQuestionFeed.ts)): most questions
   move or close inside the transaction that ends a run, so it compares the store with what the window
-  was last sent, rather than have each place report its own. The card in the thread that asked goes by
-  the database's own notes instead, since an answer can also be dropped after its question closed, and
-  so do the library versions kept for a question's pictures, which are let go of here too.
-  A snapshot tells the feed what it holds (`onSnapshot`), since runs that end with the runner tell
-  nobody.
+  was last sent, rather than have each place report its own.
 - **One change to the mailbox reaches the rows of other threads,** so nothing keeps a list of whose:
   triggers of the store's own connection note every thread whose mail changed
   ([studioThreadMailOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMailOps.ts)), and
   the next scope patch, whatever it is about, carries their rows. A change that no scope patch
   follows must go through `mailbox.saved` or call `emitChangedThreadMail`.
-- **A message from another thread is never the person's words**
-  ([studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)): a run started only to
-  read messages has origin `delegation` and an empty user message, and their text is joined in from
-  `thread_messages`. A missing sender does not mean the person wrote one, so ask
-  `isThreadMessageFromPerson`. Mail never restarts interrupted work by itself.
-- **A harness adapter must call `emitPromptHandedOver` right before its prompt leaves:** a run that
-  ends without it puts its messages back to be sent again.
-- **Mail wakes an Antigravity thread only while the person is there** (`mayWake` in
-  [studioWakeRules.ts](../../apps/desktop/src/main/studio/studioWakeRules.ts)): Google's terms rule
-  out unattended runs on a personal login, so it needs a message from them in the thread's tree,
-  or in the one it was started or moved from, since the app started, which is kept in memory only.
-- **Words go up to more access only as a question or a report**, to the direct parent
-  ([studioThreadTalkOps.ts](../../apps/desktop/src/main/studio/store/studioThreadTalkOps.ts)): it asked
-  for that work. Any other message, and an answer, never reaches a thread that may do more than its
-  sender, and the run that takes it decides, since access can be raised while it waits.
-- **Only the person's own word lets threads that keep each other going start again**
-  ([limits](../../packages/shared/src/studioThreadTalks.ts)): nothing else ends such a loop, so a run
-  nobody typed must have origin `delegation` to be counted, and deleting or moving a thread keeps the
-  count. Stop is kept on every thread it was for and goes along with it; what is moved under a stopped
-  thread takes its Stop over. The person speaks to a
-  thread and what is under it, so a tree's Stop holds until they write in that thread or one above
-  it; between separate threads, only in that very one (or in either of a stopped pair). Letting
-  others go on never lifts it.
-  A thread whose work the person stopped keeps by the same rule: reports from inside it wait there
-  for them, while more work may still start it, and one its parent's agent stopped wakes as usual.
-  A thread started under a stopped one is as stopped as that, so its brief waits for them too.
-- **A quote of the person proves their words, not their permission**
-  ([studioPersonsWords.ts](../../apps/desktop/src/main/studio/studioPersonsWords.ts)). Text Zeke puts
-  in the message box counts as theirs, so it must mark anyone else's words with `>`.
-- **A thread or project named with `@` is a link inside the message's own text**
-  ([studioMentions.ts](../../packages/shared/src/studioMentions.ts)), so drafts, queued messages and
-  retries carry it with no code of their own. The ID in it is a claim and the name beside it is old:
-  main looks the ID up when the run begins and tells the agent today's title in its own words
-  ([studioMentionNote.ts](../../apps/desktop/src/main/studio/studioMentionNote.ts)), and whatever shows
-  or searches the text as words must take the link out (`withPlainStudioMentions`). Naming a thread is
-  no permission to write to it: an agent may have written its title, so the quote check never counts
-  a title as the person's wording.
+
+### What agents may read of other threads, and who may review
+
 - **Agents read other threads only through the caller's own scope**
   ([studioThreadReading.ts](../../apps/desktop/src/main/studio/studioThreadReading.ts)): an ID or
   link that isn't in it answers exactly as one that never existed, and what was said there goes only
   into fields beside a `from` that main sets, never into a sentence of ours. An approval's title and
   summary, and a step's title, hold the command or path itself, secrets included, so other threads
   get words made from their kind instead.
+- **A thread or project named with `@` is a link inside the message's own text**
+  ([studioMentions.ts](../../packages/shared/src/studioMentions.ts)), so drafts, queued messages and
+  retries carry it with no code of their own. The ID in it is a claim and the name beside it is old:
+  main looks the ID up when the run begins
+  ([studioMentionNote.ts](../../apps/desktop/src/main/studio/studioMentionNote.ts)), and whatever shows
+  or searches the text as words must take the link out (`withPlainStudioMentions`). Naming a thread is
+  no permission to write to it: an agent may have written its title, so the quote check never counts
+  a title as the person's wording.
 - **The search over threads is a disposable file of its own**, `<database>.search.sqlite`
   ([studioThreadSearchIndex.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchIndex.ts)):
   the database only logs what changed, so a damaged or missing index never stops anyone from opening
-  Studio or sending a message, and opening checks the database whole without reading the index. SQL
-  triggers write that log, not the code that saves messages, so a migration that rebuilds `chats` or
+  Studio or sending a message. SQL triggers write that log, so a migration that rebuilds `chats` or
   `messages` must make them again
   ([studioMigrations.ts](../../apps/desktop/src/main/studio/store/studioMigrations.ts)). Deleting a
   row leaves its words in an FTS5 file, so after deletions the index is merged without them, over
-  blanked pages, and its log emptied: neither step alone is enough. The limits
-  on one search keep it from holding up main, and it says when it reached one
-  ([studioThreadSearchOps.ts](../../apps/desktop/src/main/studio/store/studioThreadSearchOps.ts)).
-- **A Zeke tool's handler never takes Studio's scope lock:** closing a scope holds it while it waits
-  for such calls to end.
-- **A sub-thread keeps the commit it was started for in its brief**
-  ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)), since its
-  worktree is made at its first run, maybe with the parent gone.
+  blanked pages, and its log emptied: neither step alone is enough.
 - **An approved setup command is approved words, not approved scripts**
   ([studioThreadStart.ts](../../apps/desktop/src/main/studio/studioThreadStart.ts)): what it runs
   comes with the commit, and an agent that must ask could commit its own and start a sub-thread. So
@@ -330,25 +307,23 @@
   there or moved it, and neither does a worktree that a failed setup left behind.
   Otherwise the sub-thread's agent is told the command and runs it within its own access. `git worktree add` runs hooks too, also committed ones
   (`core.hooksPath`), so they are off for a sub-thread below Full access.
-- **Only the person links a repo to a project**
-  ([studioRepositories.ts](../../apps/desktop/src/main/studio/studioRepositories.ts)): an agent picks
-  among those linked, hears only the names of others, and asks for "Which repo is this for?" when it
-  can't tell. The words and choices are Zeke's, never an agent's, and linking or creating a repo
-  starts nothing: the answer goes to the agent, so a thread is never started twice.
 - **An agent that can't be kept to reading may not review**
   ([readOnlyAgents.ts](../../apps/desktop/src/studio/readOnlyAgents.ts)): none asks about its own allow
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
-  agent or version is listed only once its real CLI held against them. A sub-thread on another harness
-  than any thread above it, or in another repo, runs without that setup too (`withoutOwnSetup`), or that one could do
-  through it what it must ask for itself. Each run asks anew, since the person can switch or move any
-  of them. For a main thread, the agent that started it counts as above it.
-  Both go without the person's own setup as well: a plugin or MCP server acts by merely starting,
-  before anything is asked. Only sign-ins, models and providers stay, so an agent whose CLI has no
-  switch for the rest is shown a config folder made for the run
-  ([opencodeOwnSetup.ts](../../apps/desktop/src/runner/adapters/opencodeOwnSetup.ts)). A new minor
-  version can load things in a new way that no old switch stops, as OpenCode's did.
+  agent or version is listed only once its real CLI held against them, since a new minor version can
+  load things in a new way that no old switch stops, as OpenCode's did.
+- **A sub-thread on another harness than any thread above it, or in another repo, runs without its own
+  harness's setup below Full access** (`withoutOwnSetup`), or that one could do through it what it must
+  ask for itself. Each run asks anew, since the person can switch or move any of them, and for a main
+  thread the agent that started it counts as above it. It goes without the person's setup too, as a
+  reviewer does: a plugin or MCP server acts by merely starting. Only sign-ins, models and providers
+  stay, so an agent whose CLI has no switch for the rest is shown a config folder made for the run
+  ([opencodeOwnSetup.ts](../../apps/desktop/src/runner/adapters/opencodeOwnSetup.ts)).
+
+### What a run may write
+
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
-  the repository's Git common dir (so commits work), but never the project's other codebases or
+  the repository's Git common dir (so commits work), but never the project's other linked folders or
   a worktree thread's main checkout, in any permission mode
   ([fileWritePolicy.ts](../../apps/desktop/src/studio/fileWritePolicy.ts),
   [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts),
@@ -389,6 +364,9 @@
 - **An adapter reports a `limit` only for what waiting ends**
   ([agentLimits.ts](../../apps/desktop/src/runner/adapters/agentLimits.ts)), never for missing credit,
   a lost sign-in or an overload, though some agents give those the same error code.
+- **Only the agent can end the command it runs:** some, OpenCode among them, start it in a process
+  group of its own, which outlives theirs. So an adapter asks for the turn to end, and waits for the
+  answer, before it ends the agent's process.
 - **Self-describing harnesses & sticky permissions (`HarnessAdapter.ts`, `studioState.ts`):**
   Five local harnesses plug into the same `HarnessAdapter` registry (`claude-code`, `codex`,
   `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to
@@ -419,7 +397,10 @@
   which takes the caller from its own record of the run, never from the arguments. They pass in every
   permission mode, so a Zeke tool's handler
   ([studioZekeTools.ts](../../apps/desktop/src/main/studio/studioZekeTools.ts)) must enforce its own
-  rules, and one that changes something must be safe to call twice.
+  rules, and one that changes something must be safe to call twice. It never takes Studio's scope
+  lock: closing a scope holds that while it waits for such calls to end. A harness may report a
+  refused call as done, so its step goes by Zeke's answer
+  ([zekeToolActivity.ts](../../apps/desktop/src/runner/zekeToolActivity.ts)).
 - **A resumed Codex thread keeps one address for these tools** while Codex runs, because Codex reads
   it only when it loads the thread. Its sub-agents get that address too and can outlive the run that
   started them, so a call counts only when it names the turn at work
@@ -451,6 +432,10 @@
 - **Auto-updates (`src/main/updates`):** Checks `latest-mac.yml` at `/download` hourly (and on
   demand in Settings › Updates), refuses downgraded versions, redirected feeds, or withdrawn
   releases (`updateRules.ts`), and installs only when the user restarts.
+- **Third-party notices:** the build writes the licence text of every package it bundled
+  ([third-party-notices.ts](../../apps/desktop/scripts/third-party-notices.ts)) and fails for one
+  without any, since some licences, json-render's among them, ask for it to ship. Help opens the file,
+  so it lies in Resources, outside the archive.
 - **Releases:** Always bump PATCH versions (`0.1.15` → `0.1.16`), add
   `release-notes/<version>.md` (validated by `apps/desktop/scripts/release-notes.ts check <version>`),
   and push tag `v<version>`. Never reuse a version number. See

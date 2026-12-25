@@ -344,7 +344,7 @@ export function StudioSidebar({
     </button>
   );
 
-  const looseThreadsLabel = "Recent Studio conversations";
+  const looseThreadsLabel = "Recent threads";
   const allProjectsTree = (
     <div className="flex flex-col gap-1">
       {projects.map((project) => {

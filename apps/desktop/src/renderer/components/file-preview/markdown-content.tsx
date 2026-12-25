@@ -1,6 +1,7 @@
 import { safeLinkUrl } from "@zeke/shared/messageLinks";
 import { isWordCharacter } from "@zeke/shared/messageMarkdown";
 import { readStudioLink } from "@zeke/shared/studioLinks";
+import { withoutCutOffStudioLink } from "@zeke/shared/studioMentions";
 import { Fragment, memo, type ReactNode, useMemo } from "react";
 import { useCopyFeedback } from "../../lib/useCopyFeedback.ts";
 import { cn } from "../../lib/utils.ts";
@@ -1091,6 +1092,14 @@ export const parseMarkdownBlocks = (text: string): ReadonlyArray<MarkdownBlock> 
   return blocks;
 };
 
+/** The same for what an agent says, which may break off inside a Studio link: that shows by its words. */
+const parseConversationBlocks = (text: string): ReadonlyArray<MarkdownBlock> => {
+  const blocks = parseMarkdownBlocks(text);
+  const whole = withoutCutOffStudioLink(text);
+  // In a code block it is code, as a whole link is.
+  return whole === text || blocks.at(-1)?.kind === "code" ? blocks : parseMarkdownBlocks(whole);
+};
+
 const renderParagraphLines = (
   lines: ReadonlyArray<string>,
   inlineOptions?: InlineMarkdownOptions,
@@ -1275,7 +1284,11 @@ export const MarkdownContent = memo(function MarkdownContent({
     | ((filePath: string, label: string, rawTarget: string) => MarkdownLocalLinkResolution | null)
     | undefined;
 }) {
-  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
+  const drawsStudioLinks = onOpenLink !== undefined;
+  const blocks = useMemo(
+    () => (drawsStudioLinks ? parseConversationBlocks(text) : parseMarkdownBlocks(text)),
+    [text, drawsStudioLinks],
+  );
   const inlineOptions = useMemo<InlineMarkdownOptions | undefined>(
     () =>
       onOpenLink !== undefined || resolveLocalLink !== undefined || surface !== "default"

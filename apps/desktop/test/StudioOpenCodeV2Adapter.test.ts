@@ -975,6 +975,88 @@ describe("makeOpenCodeAdapter OpenCode 2.x SDK & shared server lifecycle", () =>
     }
   });
 
+  it.each([
+    { by: "a quit", answers: true },
+    { by: "retired sign-ins", answers: true },
+    { by: "a quit", answers: false },
+  ])(
+    "lets OpenCode end its command before $by ends the shared server (it answers: $answers)",
+    async ({ by, answers }) => {
+      const log: Array<string> = [];
+      const server = createServer((req, res) => {
+        void (async () => {
+          const { pathname } = new URL(req.url ?? "/", "http://127.0.0.1");
+          const answer = (data: unknown) =>
+            res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(data));
+          await readHttpBody(req);
+          if (pathname === "/api/info") return answer(makeV2ServerInfo(baseUrl));
+          if (pathname === "/api/session") {
+            return answer({ data: makeV2SessionInfo("ses_end_1", "/tmp") });
+          }
+          if (pathname === "/api/event") {
+            return res
+              .writeHead(200, { "Content-Type": "text/event-stream" })
+              .write(": heartbeat\n\n");
+          }
+          if (pathname === "/api/session/ses_end_1/prompt") {
+            log.push("at work");
+            return answer({ data: makeV2InboxUser("ses_end_1", "Long task") });
+          }
+          if (pathname === "/api/session/ses_end_1/interrupt") {
+            if (!answers) return undefined;
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            log.push("command ended");
+            return answer({ interrupted: true });
+          }
+          return res.writeHead(404).end();
+        })();
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+      const addr = server.address();
+      const baseUrl = `http://127.0.0.1:${addr !== null && typeof addr !== "string" ? addr.port : 0}`;
+      const adapter = makeOpenCodeAdapter({
+        v2IdleCloseMillis: 60_000,
+        discoveryDeps: {
+          findBinary: () => "/usr/local/bin/opencode",
+          resolvedPath: () => "/usr/local/bin",
+          execProbe: async () => ({ exitCode: 0, stdout: "2.2.6\n", stderr: "", timedOut: false }),
+        },
+        probeV2Inventory: async () =>
+          parseOpenCode2Catalog({
+            data: [{ providerID: "anthropic", id: "claude-opus-4-6", name: "Opus", variants: [] }],
+          }),
+        spawnServer: async ({ password }) => ({
+          baseUrl,
+          password,
+          terminate: async () => {
+            if (!log.includes("server ended")) log.push("server ended");
+          },
+        }),
+      });
+      try {
+        const abort = new AbortController();
+        const { input } = makeRunInput({ prompt: "Long task", abortSignal: abort.signal });
+        await adapter.startRun(input);
+        await vi.waitFor(() => expect(log).toContain("at work"));
+        const startedAt = Date.now();
+        if (by === "a quit") {
+          // As the runner does at a quit, both at the same moment.
+          abort.abort("runner_shutting_down");
+          adapter.dispose?.(500);
+        } else {
+          await adapter.retireSessions({ configDir: null, credentialGeneration: 2 });
+        }
+        await vi.waitFor(() => expect(log).toContain("server ended"));
+        expect(log).toEqual(["at work", ...(answers ? ["command ended"] : []), "server ended"]);
+        expect(Date.now() - startedAt).toBeLessThan(500);
+      } finally {
+        adapter.dispose?.();
+        server.closeAllConnections?.();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+  );
+
   it("isolates concurrent same-directory runs when one uses Document MCP and interrupts on silent stream timeout", async () => {
     const workDir = makeTempDir("zeke-oc2-iso-");
     let spawnCount = 0;

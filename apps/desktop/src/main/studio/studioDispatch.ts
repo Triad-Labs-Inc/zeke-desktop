@@ -13,6 +13,7 @@ import {
 } from "@zeke/shared";
 import { withPlainStudioMentions } from "@zeke/shared/studioMentions";
 import { studioProviderLimitErrorCode, studioUserStopErrorCode } from "@zeke/shared/studioState";
+import { isUntitledStudioChat } from "@zeke/shared/studioTitles";
 import { Effect, Schedule, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
 import type {
@@ -1158,7 +1159,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         .pipe(Effect.orElseSucceed(() => undefined));
       const execution =
         chat === undefined
-          ? { ok: false as const, message: "Studio conversation was not found." }
+          ? { ok: false as const, message: "This thread was not found." }
           : yield* findExecution(scope, chat);
       const folder = yield* directories.ensureChatWorkDir(scope, run.chatId).pipe(
         Effect.map(({ workDir }) => ({ ok: true as const, workDir })),
@@ -1199,7 +1200,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
         return {
           ok: false as const,
           error: "not_found" as const,
-          message: "Studio conversation is being deleted.",
+          message: "This thread is being deleted.",
         };
       }
 
@@ -1225,7 +1226,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
           message:
             chat?.deletedAt === null
               ? "This thread is settled. Reopen it to go on."
-              : "Studio conversation was not found.",
+              : "This thread was not found.",
         };
       }
 
@@ -1280,9 +1281,7 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
       const workDir = dirResult.paths.workDir;
       const origin = extra?.origin ?? "studio";
       const shouldSetTitle =
-        origin !== "delegation" &&
-        chat.titleSource !== "user" &&
-        (chat.title.trim().length === 0 || chat.title.trim() === "New conversation");
+        origin !== "delegation" && chat.titleSource !== "user" && isUntitledStudioChat(chat.title);
       const effectiveChatTitle = shouldSetTitle
         ? deriveChatTitle(withPlainStudioMentions(request.prompt))
         : chat.title;

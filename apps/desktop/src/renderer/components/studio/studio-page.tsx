@@ -386,7 +386,7 @@ function StudioBoardAskLine({
       <button
         type="button"
         onClick={() => onPreviewFile(fileId)}
-        className="rounded-sm text-left outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+        className="rounded-sm text-left hover:underline focus-visible:outline-2 focus-visible:outline-ring"
       >
         {title}
       </button>
@@ -936,7 +936,7 @@ function StudioChatViewportInner({
         ) : selectedChatId !== null && chatLoading && page === undefined ? (
           <div className="flex flex-1 items-center justify-center text-detail text-muted-foreground">
             <Loader2Icon aria-hidden="true" className="mr-2 size-4 animate-spin" />
-            Loading conversation…
+            Loading thread…
           </div>
         ) : !showsTimeline ? (
           <StudioEmptyConversation chatId={selectedChatId} coveredBySettings={coveredBySettings} />
@@ -1264,7 +1264,7 @@ export function StudioPage({
             ? "Back to repos"
             : homeProjectId !== null
               ? "Back to project"
-              : "Back to chat",
+              : "Back to thread",
       onAskStudio: hasComposer ? askStudio : undefined,
     }),
     [expanded, toggleExpanded, activeView, homeProjectId, hasComposer, askStudio],

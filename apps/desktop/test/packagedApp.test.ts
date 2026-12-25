@@ -111,6 +111,13 @@ describe("The packager settings", () => {
     expect(macOf(packagerConfig).extendInfo).toEqual({ ElectronSquirrelPreventDowngrades: true });
   });
 
+  it("ship the third-party notices once, where another app can open them", () => {
+    expect(packagerConfig.extraResources).toEqual([
+      { from: "out/third-party-notices.txt", to: "third-party-notices.txt" },
+    ]);
+    expect(packagerConfig.files).toContain("!out/third-party-notices.txt");
+  });
+
   // See `electronFuses` in `electron-builder.ts`.
   it("keep every Electron fuse as it is", () => {
     expect(packagerConfig.electronFuses).toEqual({
@@ -241,6 +248,8 @@ const checkForUpdates = () => {};
 /** What the menu's Settings… runs, here nothing. */
 const openSettings = () => {};
 
+const openNotices = () => {};
+
 /** The theme items' part, recording each theme a click chooses. */
 const themeMenu = (chosen: ThemeChoice) => {
   const chosenThemes: Array<ThemeChoice> = [];
@@ -268,7 +277,13 @@ const appMenuItems = (menu: ReadonlyArray<MenuItemConstructorOptions>) => {
 };
 
 describe("The installed app's menu", () => {
-  const menu = installedAppMenu(checkForUpdates, themeMenu("system"), openSettings, editMenu());
+  const menu = installedAppMenu(
+    checkForUpdates,
+    themeMenu("system"),
+    openSettings,
+    editMenu(),
+    openNotices,
+  );
   const roles = rolesIn(menu);
 
   it("has no reload or developer tools", () => {
@@ -302,6 +317,11 @@ describe("The installed app's menu", () => {
     expect(items[1]?.click).toBe(checkForUpdates);
   });
 
+  it("holds the licences of the software in the app in Help, and nothing else", () => {
+    const help = menu.find((item) => item.role === "help")?.submenu;
+    expect(help).toEqual([{ label: "Third-Party Notices", click: openNotices }]);
+  });
+
   it("offers Settings… with ⌘, after Check for Updates…, as macOS apps do", () => {
     const items = appMenuItems(menu);
     expect(items[3]?.label).toBe("Settings…");
@@ -311,7 +331,9 @@ describe("The installed app's menu", () => {
 
   it("starts View with the three themes, the chosen one checked", () => {
     const theme = themeMenu("dark");
-    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme, openSettings, editMenu()));
+    const items = viewMenuItems(
+      installedAppMenu(checkForUpdates, theme, openSettings, editMenu(), openNotices),
+    );
     expect(
       items.slice(0, 4).map(({ id, label, type, checked }) => ({ id, label, type, checked })),
     ).toEqual([
@@ -331,7 +353,9 @@ describe("The installed app's menu", () => {
 
   it("chooses the theme of the item clicked", () => {
     const theme = themeMenu("system");
-    const items = viewMenuItems(installedAppMenu(checkForUpdates, theme, openSettings, editMenu()));
+    const items = viewMenuItems(
+      installedAppMenu(checkForUpdates, theme, openSettings, editMenu(), openNotices),
+    );
     const click = items[1]?.click;
     expect(click).toBeTypeOf("function");
     // Electron passes the item, the window and the event; the click needs none of them.
@@ -346,7 +370,7 @@ describe("The installed app's menu", () => {
   it("sends the window only the Edit commands it takes, under their usual keys", () => {
     const edit = editMenu("undo", "redo");
     const items = menuNamed(
-      installedAppMenu(checkForUpdates, themeMenu("system"), openSettings, edit),
+      installedAppMenu(checkForUpdates, themeMenu("system"), openSettings, edit, openNotices),
       "Edit",
     );
     expect(
@@ -371,7 +395,7 @@ describe("The installed app's menu", () => {
   // A build signed ad hoc never updates itself: the item would do nothing.
   it("has no Check for Updates… in a build that does not update itself", () => {
     const items = appMenuItems(
-      installedAppMenu(undefined, themeMenu("system"), openSettings, editMenu()),
+      installedAppMenu(undefined, themeMenu("system"), openSettings, editMenu(), openNotices),
     );
     expect(items.map((item) => item.role ?? item.label ?? item.type)).toEqual([
       "about",

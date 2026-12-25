@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import type { Plugin } from "vite";
+import { thirdPartyNotices } from "./scripts/third-party-notices.ts";
 import { telemetryBuildSettingsFrom } from "./src/telemetryBuild.ts";
 import { contentSecurityPolicyFor } from "./src/windowContentSecurityPolicy.ts";
 
@@ -66,13 +67,15 @@ const telemetryDefine = {
 // out of the app all the same. Other builds skip them, which keeps them fast.
 const sourcemap = telemetry.token !== "";
 
+const notices = thirdPartyNotices(import.meta.dirname);
+
 // The main process, the runner and the preload bundle every dependency
 // (`externalizeDeps: false`); only Node's built-ins and `electron` stay
 // imports. So the packaged app holds `out/` and no `node_modules`, and
 // workspace packages, which ship TypeScript source, are compiled in.
 export default defineConfig({
   main: {
-    plugins: [copyIronCalcWasmForMain()],
+    plugins: [copyIronCalcWasmForMain(), notices.collect("main")],
     define: telemetryDefine,
     build: {
       externalizeDeps: false,
@@ -88,6 +91,7 @@ export default defineConfig({
     },
   },
   preload: {
+    plugins: [notices.collect("preload")],
     build: {
       externalizeDeps: false,
       sourcemap,
@@ -110,7 +114,11 @@ export default defineConfig({
       react(),
       tailwindcss(),
       contentSecurityPolicyForBuild(contentSecurityPolicyFor(telemetry)),
+      notices.collect("renderer"),
+      notices.write(),
     ],
+    // The PDF reader's worker is a build of its own.
+    worker: { plugins: () => [notices.collect("worker")] },
     define: telemetryDefine,
     optimizeDeps: {
       // pdf.js is imported only when the first PDF opens (`lib/pdf.ts`, and

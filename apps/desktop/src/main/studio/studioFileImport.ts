@@ -7,6 +7,7 @@ import {
   studioMimeTypeForPath,
   type StudioScope,
 } from "@zeke/shared";
+import { studioUntitledChatTitle } from "@zeke/shared/studioTitles";
 import { Data, Effect } from "effect";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -293,14 +294,14 @@ export const importAttachmentsToLibrary = (args: {
         return {
           ok: false as const,
           error: "not_found" as const,
-          message: "Studio conversation was not found.",
+          message: "This thread was not found.",
         };
       }
       if (chatAnswer.data.status !== "active") {
         return {
           ok: false as const,
           error: "invalid_state" as const,
-          message: "Archived conversations cannot accept new attachments.",
+          message: "A settled thread takes no new files. Reopen it first.",
         };
       }
     }
@@ -772,7 +773,7 @@ export const startNewChatWithLibraryFile = (args: {
 
     const created = yield* runStoreAnswer(
       store.createChat(scope, {
-        title: args.title ?? "New conversation",
+        title: args.title ?? studioUntitledChatTitle,
         ...(args.lastTarget !== undefined ? { lastTarget: args.lastTarget } : {}),
       }),
       (err) => args.onStoreError?.(scope, err),

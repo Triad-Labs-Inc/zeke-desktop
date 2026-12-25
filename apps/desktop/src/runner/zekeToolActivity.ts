@@ -108,7 +108,7 @@ const otherThreadsIn = (
   return { how: "looked", threads, ...(inside === undefined ? {} : { inside }) };
 };
 
-/** What a failed step says, where the tool's own words would claim it was done. */
+/** What a step says that failed, or may have: the tool's own words would claim it was done. */
 const failedTitles: Partial<Readonly<Record<ZekeToolName, string>>> = {
   zeke_ask_user: "Tried to ask you a question",
   zeke_answer_question: "Tried to answer another thread",
@@ -177,11 +177,26 @@ export interface ZekeToolActivities {
 /** What a step is told by Zeke's answer to its call. */
 interface ToolAnswer {
   readonly title: string;
+  /** Why Zeke refused the call. Some harnesses report such a step as done all the same. */
+  readonly refusal: string | undefined;
   readonly startedThread: StartedThread | undefined;
   readonly otherThreads: OtherThreads | undefined;
   readonly at: string;
   readonly contentOffset: number;
 }
+
+/** All that an answer tells a step, to see whether two say the same. */
+const wordsOf = ({ title, refusal, startedThread, otherThreads }: ToolAnswer): string =>
+  JSON.stringify([title, refusal, startedThread, otherThreads]);
+
+/** What a call and its step are matched by; `undefined` for arguments that are no JSON, which Zeke refuses. */
+const keyOf = (args: unknown): string | undefined => {
+  try {
+    return canonicalJsonStringify(args);
+  } catch {
+    return undefined;
+  }
+};
 
 /** One for each run, by the thread it is in. */
 export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities => {
@@ -189,6 +204,10 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
     string,
     {
       readonly tool: ZekeToolName;
+      /** How many calls were answered when the step was first told of. */
+      readonly since: number;
+      /** And when it was first told of as done: its own answer is before that. */
+      until: number | undefined;
       args: Readonly<Record<string, unknown>> | undefined;
       answer: ToolAnswer | undefined;
     }
@@ -197,8 +216,11 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
     ToolAnswer & {
       readonly tool: ZekeToolName;
       readonly args: string;
+      /** Which one of the run it is, from 0. */
+      readonly nth: number;
     }
   > = [];
+  let answeredCalls = 0;
 
   /** The threads of answers no longer kept, by what was done with them and where they are. */
   const older = new Map<
@@ -234,26 +256,49 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
       };
     });
 
-  const takeAnswer = (tool: ZekeToolName, args: unknown): ToolAnswer | undefined => {
-    const key = args === undefined ? undefined : canonicalJsonStringify(args);
-    const index = answers.findIndex(
-      (each) => each.tool === tool && (key === undefined || each.args === key),
+  /**
+   * The answer to a step's call. No harness tells which of two like calls was answered, and a
+   * sub-agent's may have no step at all. So it is the first since the step began. A step told of
+   * only once it was answered has no such order to go by: it takes an answer only if every one that
+   * could be its own says the same. The threads of an answer no step took are shown all the same.
+   */
+  const takeAnswer = (
+    step: { tool: ZekeToolName; args: unknown; since: number; until: number },
+    onlyRefused: boolean,
+  ): ToolAnswer | undefined => {
+    const key = step.args === undefined ? undefined : canonicalJsonStringify(step.args);
+    const like = answers.filter(
+      ({ tool, args, nth, refusal }) =>
+        tool === step.tool &&
+        nth < step.until &&
+        (key === undefined || args === key) &&
+        (!onlyRefused || refusal !== undefined),
     );
-    return index === -1 ? undefined : answers.splice(index, 1)[0];
+    const inOrder = like.find(({ nth }) => nth >= step.since);
+    const isClear = inOrder !== undefined || new Set(like.map(wordsOf)).size === 1;
+    const answer = isClear ? (inOrder ?? like[0]) : undefined;
+    if (answer !== undefined) answers.splice(answers.indexOf(answer), 1);
+    return answer;
   };
 
   return {
     answered: (tool, args, response, contentOffset) => {
-      if (!isZekeToolName(tool) || !response.ok) return;
+      if (!isZekeToolName(tool)) return;
+      const key = keyOf(args);
+      if (key === undefined) return;
+      const data = response.ok ? response.data : undefined;
       answers.push({
         tool,
-        args: canonicalJsonStringify(args),
-        title: titles[tool](args, response.data),
-        startedThread: startedThreadIn(tool, response.data),
-        otherThreads: otherThreadsIn(tool, response.data, ownChatId),
+        args: key,
+        nth: answeredCalls,
+        title: (response.ok ? undefined : failedTitles[tool]) ?? titles[tool](args, data),
+        refusal: response.ok ? undefined : response.message,
+        startedThread: startedThreadIn(tool, data),
+        otherThreads: otherThreadsIn(tool, data, ownChatId),
         at: new Date().toISOString(),
         contentOffset,
       });
+      answeredCalls += 1;
       const dropped = answers.length > maxAnswersKept ? answers.shift() : undefined;
       if (dropped !== undefined) keepThreads(dropped);
     },
@@ -262,30 +307,39 @@ export const makeZekeToolActivities = (ownChatId: string): ZekeToolActivities =>
       const tool = toolNamed(call?.name ?? item.title, call?.input);
       const step =
         steps.get(item.id) ??
-        (tool === undefined ? undefined : { tool, args: undefined, answer: undefined });
+        (tool === undefined
+          ? undefined
+          : { tool, since: answeredCalls, until: undefined, args: undefined, answer: undefined });
       if (step === undefined) return item;
       steps.set(item.id, step);
       step.args = argumentsOf(call?.input) ?? step.args;
-      if (item.status === "completed") {
-        step.answer ??= takeAnswer(step.tool, step.args);
+      const isDone = item.status === "completed" || item.status === "failed";
+      if (isDone) {
+        const until = (step.until ??= answeredCalls);
+        step.answer ??= takeAnswer({ ...step, until }, item.status === "failed");
       }
+      const { answer } = step;
+      const refusal = answer?.refusal;
+      const status = refusal === undefined ? item.status : "failed";
       return {
         ...item,
+        status,
         kind: "tool",
         title: clampStudioTitle(
-          step.answer?.title ??
-            (item.status === "failed" ? failedTitles[step.tool] : undefined) ??
+          answer?.title ??
+            (isDone ? failedTitles[step.tool] : undefined) ??
             titles[step.tool](step.args, undefined),
           "Used Zeke",
         ),
         // A harness repeats the arguments here; only what went wrong adds to the title.
-        detail: item.status === "failed" ? item.detail : null,
-        ...(step.answer?.startedThread === undefined
-          ? {}
-          : { startedThread: step.answer.startedThread }),
-        ...(step.answer?.otherThreads === undefined
-          ? {}
-          : { otherThreads: step.answer.otherThreads }),
+        detail:
+          status !== "failed"
+            ? null
+            : refusal === undefined
+              ? item.detail
+              : firstSingleLine(refusal, 300),
+        ...(answer?.startedThread === undefined ? {} : { startedThread: answer.startedThread }),
+        ...(answer?.otherThreads === undefined ? {} : { otherThreads: answer.otherThreads }),
       };
     },
 

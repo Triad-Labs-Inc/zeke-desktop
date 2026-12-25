@@ -100,25 +100,22 @@ json-render and our own components. What is easy to undo by accident:
   its breadcrumb shrinks; the actions keep their width. An action added there must drop its words to
   an icon (or go into a menu) at a width where the smallest window (`windowMinimumSize`, with the
   widest sidebar) still leaves the thread's title room.
-- **Anything new between Studio's conversation and the window's edge goes inside the part that scrolls
+- **Anything new between a Studio thread and the window's edge goes inside the part that scrolls
   in a low window** (`short:`, the smallest window at 200% zoom), or it pushes Send out of reach.
 - **Studio's sidebar never hides that a thread needs the person:** a new state that does must keep its
   thread out of "Show N more" and show on whatever folds threads away (`studioNeedsYou`).
 - **Studio's sidebar shows one level of threads inside threads, but trees have any depth.** Rows,
-  counts and "N done" come from `studioThreadTree.ts`, which never recurses and keeps a place for a
-  thread whose parent is settled, gone or in a circle with it: a thread must never vanish from the
-  list. Its counts repeat the store's rule (`countThreadsInside`), so that a finished run costs no
-  extra read; `StudioThreadSignals.test.ts` fails when only one of the two changes. An unchanged
-  thread keeps its node and rows are memoized on it, so what a row is given must stay the same
-  object (`StudioThreadRowContext`), or every row redraws with each change.
+  counts and cards all come from `studioThreadTree.ts`, so they never disagree. It never recurses, and
+  keeps a place for a thread whose parent is settled, gone or in a circle with it: a thread must never
+  vanish from the list. Its counts repeat the store's rule (`countThreadsInside`), which saves a read
+  for each finished run; `StudioThreadSignals.test.ts` fails when only one of the two changes. Rows are
+  memoized on a thread's node, so what a row is given must stay the same object
+  (`StudioThreadRowContext`), and what a Threads pane row draws must be in `looksTheSame`.
 - **Studio's Changes and Threads share one frame** (`StudioWorkPane`): the Threads pane belongs to a
   tree, so going to another of its threads must not remount it, or the keyboard's place and the scroll
   are lost.
-- **What a Threads pane row draws from its node must also be in `looksTheSame`**, or it goes stale: a
-  change deep inside a thread remakes the node of every thread above it.
 - **A card of started threads comes from the threads (`spawnedByRunId`), not from the steps,** so it is
-  right after a restart and whatever the harness reported. Its rows say what `studioThreadTree.ts`
-  says, as the sidebar's and the pane's do, so the three never disagree.
+  right after a restart and whatever the harness reported.
 - **A settled thread's page is there to read, and does nothing else.** What on it would make the
   thread go on asks `isStudioThreadSettled`, the one rule, and hides: the message box, answers to
   questions and approvals, picking up a task, Undo turn, commits and PRs. Settling the open thread

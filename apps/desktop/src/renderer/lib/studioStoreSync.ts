@@ -489,7 +489,7 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           chatLoading: { ...prev.chatLoading, [chatId]: false },
           chatErrors: {
             ...prev.chatErrors,
-            [chatId]: "Could not load this conversation. Try again.",
+            [chatId]: "Could not load this thread. Try again.",
           },
         }));
       }

@@ -38,7 +38,7 @@ import { checkoutLeaseKey, type StudioCheckoutLeases } from "./studioWorktrees.t
 const notFound = {
   ok: false as const,
   error: "not_found" as const,
-  message: "Studio conversation was not found.",
+  message: "This thread was not found.",
 };
 
 const noCheckout = {

@@ -89,7 +89,7 @@ const update = (id: string, change: Partial<FakeThread>, threads: ReadonlyArray<
     }));
   });
 
-const mainList = (name = "Recent Studio conversations") => screen.getByRole("list", { name });
+const mainList = (name = "Recent threads") => screen.getByRole("list", { name });
 const inside = (title: string) => screen.queryByRole("list", { name: `Threads inside ${title}` });
 /** The rows inside a main thread, by their button's name. */
 const rowsInside = (title: string) => {
@@ -328,7 +328,7 @@ describe("lists and limits", () => {
     expect(screen.getByRole("heading", { name: "Recent · 14" })).toBeTruthy();
     expect(row(/^Thread 13/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Thread 11" })).toBeNull();
-    await user.click(row("Show 3 more, Recent Studio conversations"));
+    await user.click(row("Show 3 more, Recent threads"));
     expect(row("Thread 11")).toBeTruthy();
   });
 

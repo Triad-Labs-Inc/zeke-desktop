@@ -5,6 +5,7 @@ import {
   studioMentionName,
   studioMentionsIn,
   studioMentionText,
+  withoutCutOffStudioLink,
   withPlainStudioMentions,
 } from "../src/studioMentions.ts";
 
@@ -77,5 +78,42 @@ describe("a Studio thread or project named in a message", () => {
 
   it("has a link only for an ID a link can hold", () => {
     expect(studioMentionText({ kind: "thread", id: "chat-1" }, "Plan")).toBeUndefined();
+  });
+});
+
+describe("a text that breaks off inside a link", () => {
+  it.each(["", "z", "zeke-desktop:", "zeke-desktop-dev://studio/pro", link.slice(0, -5), link])(
+    "shows the link's words, broken off after %j",
+    (start) => {
+      const text = `See [Launch [v2] plan](${start}`;
+      expect(withoutCutOffStudioLink(text)).toBe("See Launch [v2] plan");
+      expect(withoutCutOffStudioLink(`${text}\n`)).toBe("See Launch [v2] plan");
+      expect(withPlainStudioMentions(`[Site](${link}): ${text}`)).toBe(
+        "Site: See Launch [v2] plan",
+      );
+    },
+  );
+
+  it.each([
+    `See [Launch plan](${link})`,
+    `See [Launch plan](${link}) and more`,
+    "See [the docs](https://exa",
+    "See [the docs](zebra",
+    `See [Launch plan](${link}0`,
+    "See [Launch plan](zeke-desktop://studio/threads/not-an-id",
+    "See [Launch plan](zeke-desktop://studio/threads/0b9f and more",
+    "const first = list[0](",
+    "![a picture](",
+    "Nothing [](zeke-desktop",
+    "two\nlines](zeke-desktop",
+  ])("leaves anything else as it is: %j", (text) => {
+    expect(withoutCutOffStudioLink(text)).toBe(text);
+  });
+
+  it("takes no long for brackets without end", () => {
+    const text = `${"[".repeat(200_000)}](zeke-desktop`;
+    const before = performance.now();
+    withoutCutOffStudioLink(`${"]".repeat(200_000)}${text}`);
+    expect(performance.now() - before).toBeLessThan(200);
   });
 });

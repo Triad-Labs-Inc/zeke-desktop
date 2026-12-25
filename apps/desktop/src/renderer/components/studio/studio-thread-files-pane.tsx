@@ -335,13 +335,13 @@ function ThreadFileList({
               variant="ghost"
               size="sm"
               disabled={busyAction}
-              aria-label={`Start new chat with ${title}`}
-              title="Start new chat with file"
+              aria-label={`Start a new thread with ${title}`}
+              title="Start a new thread with this file"
               onClick={() => onStartNewChatWithFile(file.fileId)}
               className="shrink-0 gap-1 text-muted-foreground opacity-0 transition-opacity group-focus-within/item:opacity-100 group-hover/item:opacity-100 hover:text-foreground focus-visible:opacity-100"
             >
               <MessageSquarePlusIcon aria-hidden="true" className="size-3.5" />
-              <span>New chat</span>
+              <span>New thread</span>
             </Button>
           </li>
         );
