@@ -1,5 +1,6 @@
 import type { ProviderSetupResult } from "@zeke/shared";
 import { isRecord, studioClientVersion } from "./adapterUtils.ts";
+import { parseCodexAccount } from "./codexAccount.ts";
 import {
   type JsonRpcNotification,
   type JsonRpcTransport,
@@ -160,24 +161,16 @@ export const signInToCodex = async (
     : setupFailed("ChatGPT sign-in finished, but Codex still reports signed out. Try again.");
 };
 
-/** Signs Codex out on this Mac, and says so when something else still gives it access. */
-export const signOutOfCodex = async (
+/** One request to a fresh `codex app-server`; `null` when it broke, with its reason if it gave one. */
+const askCodex = async <T>(
   deps: ProviderSignInDeps,
   signal: AbortSignal,
-): Promise<ProviderSetupResult> => {
-  const before = await deps.probe(signal);
-  if (signal.aborted) {
-    return setupCancelled;
-  }
-  if (before.status === "signed_out") {
-    return setupDone;
-  }
-  if (before.binaryPath === null) {
-    return setupFailed("Studio can't find the Codex CLI.");
-  }
+  binaryPath: string,
+  ask: (transport: JsonRpcTransport, remainingMillis: number) => Promise<T>,
+): Promise<{ readonly answer: T | null; readonly reason: string | null }> => {
   let reason: string | null = null;
-  const signedOut = await runJsonRpcProbe<true>({
-    binaryPath: before.binaryPath,
+  const answer = await runJsonRpcProbe<T>({
+    binaryPath,
     args: ["app-server", "--stdio"],
     env: await resolveSignInEnv(deps, "codex", "CODEX_HOME"),
     timeoutMillis: requestTimeoutMillis,
@@ -186,25 +179,53 @@ export const signOutOfCodex = async (
     run: async (transport, remainingMillis) => {
       try {
         await initialize(transport, remainingMillis);
-        await transport.request("account/logout", undefined, remainingMillis());
-        return true;
+        return await ask(transport, remainingMillis());
       } catch (error) {
         reason = refusalReason(error);
         return null;
       }
     },
   });
+  return { answer, reason };
+};
+
+/**
+ * Signs Codex out on this Mac. The status Studio shows also says "signed out"
+ * when Codex did not answer, so this never goes by it: it always asks Codex to
+ * sign out, and is done only once a fresh Codex itself says nobody is signed in.
+ */
+export const signOutOfCodex = async (
+  deps: ProviderSignInDeps,
+  signal: AbortSignal,
+): Promise<ProviderSetupResult> => {
+  const { binaryPath } = await deps.probe(signal);
   if (signal.aborted) {
     return setupCancelled;
   }
-  if (signedOut === null) {
-    return setupFailed(reason ?? "Codex did not sign out. Try again.");
+  if (binaryPath === null) {
+    return setupFailed("Studio can't find the Codex CLI.");
   }
-  const after = await deps.probe(signal);
+  const signedOut = await askCodex(deps, signal, binaryPath, async (transport, timeoutMillis) => {
+    await transport.request("account/logout", undefined, timeoutMillis);
+    return true;
+  });
   if (signal.aborted) {
     return setupCancelled;
   }
-  return after.status === "ready"
+  if (signedOut.answer === null) {
+    return setupFailed(signedOut.reason ?? "Codex did not sign out. Try again.");
+  }
+  const left = await askCodex(deps, signal, binaryPath, async (transport, timeoutMillis) => {
+    const account = await transport.request("account/read", { refreshToken: false }, timeoutMillis);
+    return isRecord(account) && account.account !== undefined ? parseCodexAccount(account) : null;
+  });
+  if (signal.aborted) {
+    return setupCancelled;
+  }
+  if (left.answer === null) {
+    return setupFailed("Studio couldn't check that Codex signed out. Try again.");
+  }
+  return left.answer.signedIn
     ? setupFailed(
         "Codex signed out, but it still has access through its own config or an API key set on this Mac.",
       )

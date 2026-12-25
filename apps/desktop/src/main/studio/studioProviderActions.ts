@@ -389,8 +389,11 @@ export const runScopedStudioProviderAction = (deps: {
   readonly browser: typeof SystemBrowser.Service;
   readonly clipboard: typeof Clipboard.Service;
   readonly signInPages: OpenSignInPages;
-}): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
-  Effect.gen(function* () {
+  /** The tools being signed out; the dispatcher starts no run for one of them. */
+  readonly signingOut: Set<StudioProvider>;
+}): Effect.Effect<StudioAnswer<StudioProviderActionResult>> => {
+  let holdsSignOut = false;
+  return Effect.gen(function* () {
     const {
       request,
       enabled,
@@ -405,6 +408,7 @@ export const runScopedStudioProviderAction = (deps: {
       browser,
       clipboard,
       signInPages,
+      signingOut,
     } = deps;
 
     type ActionPhase =
@@ -523,6 +527,21 @@ export const runScopedStudioProviderAction = (deps: {
               },
             };
           }
+          if (request.action === "sign_out") {
+            if (signingOut.has(request.provider)) {
+              return {
+                kind: "answer" as const,
+                answer: {
+                  ok: false as const,
+                  error: "invalid_state" as const,
+                  message: "Studio is already signing this tool out.",
+                },
+              };
+            }
+            // Closed before its runs are listed, so none can start in between and be missed.
+            signingOut.add(request.provider);
+            holdsSignOut = true;
+          }
           return {
             kind: "setup" as const,
             step: request.action,
@@ -614,4 +633,13 @@ export const runScopedStudioProviderAction = (deps: {
       connectProvider: () => Effect.succeed(phase.cachedCapabilities),
       recheckProvider: () => Effect.succeed(phase.cachedCapabilities),
     });
-  });
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        if (holdsSignOut) {
+          deps.signingOut.delete(deps.request.provider);
+        }
+      }),
+    ),
+  );
+};

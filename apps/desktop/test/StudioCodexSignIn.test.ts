@@ -158,28 +158,42 @@ describe("Codex sign-in", () => {
   });
 });
 
+/** What the fake Codex says when asked who is signed in. */
+const account = (value: string) =>
+  `if (msg.method === "account/read") send({ id: msg.id, ${value} });`;
+
 describe("Codex sign-out", () => {
-  it("signs out through Codex and says when something else still gives access", async () => {
-    const answer = "if (logout) send({ id: msg.id, result: {} });";
-    const [out, stillIn, already, refused] = await Promise.all([
-      run("sign_out", answer, { statuses: ["ready", "signed_out"] }),
-      run("sign_out", answer, { statuses: ["ready", "ready"] }),
-      run("sign_out", answer, { statuses: ["signed_out"] }),
+  const nobody = account("result: { account: null, requiresOpenaiAuth: true }");
+  const logsOut = "if (logout) send({ id: msg.id, result: {} });";
+
+  it("is done only once Codex itself says nobody is signed in", async () => {
+    const [out, unanswered, otherAccess, unchecked, refused, missing] = await Promise.all([
+      run("sign_out", logsOut + nobody, { statuses: ["ready"] }),
+      // Studio's status says "signed out" for a Codex that didn't answer: it still signs out.
+      run("sign_out", logsOut + nobody, { statuses: ["signed_out"] }),
+      run("sign_out", logsOut + account('result: { account: { type: "apiKey" } }'), {
+        statuses: ["ready"],
+      }),
+      run("sign_out", logsOut + account('error: { code: 1, message: "busy" }'), {
+        statuses: ["ready"],
+      }),
       run(
         "sign_out",
         'if (logout) send({ id: msg.id, error: { code: 1, message: "Could not delete the login." } });',
         { statuses: ["ready"] },
       ),
+      run("sign_out", logsOut, { statuses: ["not_installed"] }),
     ]);
     assert.deepStrictEqual(out.result, { outcome: "done", message: null });
-    assert.include(out.methods, "account/logout");
-    assert.include(stillIn.result.message ?? "", "still has access");
-    assert.strictEqual(already.result.outcome, "done");
-    assert.deepStrictEqual(already.methods, []);
+    assert.deepStrictEqual(unanswered.result, { outcome: "done", message: null });
+    assert.include(unanswered.methods, "account/logout");
+    assert.include(otherAccess.result.message ?? "", "still has access");
+    assert.include(unchecked.result.message ?? "", "couldn't check");
     assert.deepStrictEqual(refused.result, {
       outcome: "failed",
       message: "Could not delete the login.",
     });
+    assert.strictEqual(missing.result.outcome, "failed");
   });
 });
 

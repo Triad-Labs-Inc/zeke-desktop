@@ -14,7 +14,7 @@ const done: ProviderSetupResult = { outcome: "done", message: null };
 
 /** Codex whose sign-in hands over `url`, then waits to be finished or aborted. */
 const makeCodex = (url: string, startStatus: RunnerProviderCapability["status"]) => {
-  const seen = { retired: 0, aborted: false, finish: () => {} };
+  const seen = { retired: 0, aborted: false, finish: () => {}, signOut: () => {} };
   let status = startStatus;
   const base = makeFakeAdapter({ provider: "codex" });
   const adapter: HarnessAdapter = {
@@ -36,8 +36,12 @@ const makeCodex = (url: string, startStatus: RunnerProviderCapability["status"])
     },
     runSetupStep: (step, signal, onSignInUrl) => {
       if (step === "sign_out") {
-        status = "signed_out";
-        return Promise.resolve(done);
+        return new Promise((resolve) => {
+          seen.signOut = () => {
+            status = "signed_out";
+            resolve(done);
+          };
+        });
       }
       return new Promise((resolve) => {
         seen.finish = () => {
@@ -109,44 +113,71 @@ describe("Signing in to a provider from Studio", () => {
     }),
   );
 
-  it.effect("signing out ends the provider's runs first and lets no session resume", () =>
-    Effect.gen(function* () {
-      const { adapter, seen } = makeCodex(page, "ready");
-      const harness = makeStudioHarness({ adapters: () => [adapter] });
-      yield* Effect.gen(function* () {
-        const studio = yield* Studio;
-        const store = yield* StudioStore;
-        yield* studio.getCapabilities(false);
-        const chat = yield* studio.createChat({ title: "Sign out" });
-        assert.isTrue(chat.ok);
-        if (!chat.ok) return;
-        const started = yield* studio.startRun({
-          chatId: chat.data.chatId,
-          clientRequestId: "req-sign-out",
-          prompt: "Work",
-          target: {
-            providerInstanceId: "codex:default",
-            provider: "codex",
-            model: "codex-model",
-            options: { permissionMode: "supervised" },
-          },
-          expectedScope: scopeA,
+  it.effect(
+    "signing out ends the provider's runs, starts no other, and lets no session resume",
+    () =>
+      Effect.gen(function* () {
+        const { adapter, seen } = makeCodex(page, "ready");
+        const signOutAsked = { value: false };
+        const harness = makeStudioHarness({
+          adapters: () => [
+            {
+              ...adapter,
+              runSetupStep: (step, signal, onSignInUrl) => {
+                signOutAsked.value ||= step === "sign_out";
+                return adapter.runSetupStep!(step, signal, onSignInUrl);
+              },
+            },
+          ],
         });
-        assert.isTrue(started.ok);
-        if (!started.ok) return;
-        const answer = yield* studio.triggerProviderAction({
-          provider: "codex",
-          action: "sign_out",
-        });
-        assert.isTrue(answer.ok);
-        if (answer.ok) {
-          assert.deepStrictEqual(answer.data.setup, done);
-          assert.strictEqual(answer.data.capabilities?.[0]?.status, "signed_out");
-        }
-        const run = yield* store.getRun(scopeA, started.data.run.runId);
-        assert.strictEqual(run?.status, "cancelled");
-        yield* waitForEffect(() => Effect.sync(() => seen.retired > 0));
-      }).pipe(Effect.provide(harness.layer));
-    }),
+        yield* Effect.gen(function* () {
+          const studio = yield* Studio;
+          const store = yield* StudioStore;
+          yield* studio.getCapabilities(false);
+          const chat = yield* studio.createChat({ title: "Sign out" });
+          assert.isTrue(chat.ok);
+          if (!chat.ok) return;
+          const start = (clientRequestId: string) =>
+            studio.startRun({
+              chatId: chat.data.chatId,
+              clientRequestId,
+              prompt: "Work",
+              target: {
+                providerInstanceId: "codex:default",
+                provider: "codex",
+                model: "codex-model",
+                options: { permissionMode: "supervised" },
+              },
+              expectedScope: scopeA,
+            });
+          const signOut = studio.triggerProviderAction({ provider: "codex", action: "sign_out" });
+
+          const running = yield* start("req-before");
+          assert.isTrue(running.ok);
+          if (!running.ok) return;
+          const signingOut = yield* Effect.forkChild(signOut);
+          yield* waitForEffect(() => Effect.sync(() => signOutAsked.value));
+
+          const run = yield* store.getRun(scopeA, running.data.run.runId);
+          assert.strictEqual(run?.status, "cancelled");
+          // Codex still has the old login here, so nothing may start with it.
+          const during = yield* start("req-during");
+          assert.isFalse(during.ok);
+          if (!during.ok) assert.include(during.message, "being signed out");
+          assert.isFalse((yield* signOut).ok);
+
+          seen.signOut();
+          const answer = yield* Fiber.join(signingOut);
+          assert.isTrue(answer.ok);
+          if (answer.ok) {
+            assert.deepStrictEqual(answer.data.setup, done);
+            assert.strictEqual(answer.data.capabilities?.[0]?.status, "signed_out");
+          }
+          yield* waitForEffect(() => Effect.sync(() => seen.retired > 0));
+          // The gate opens again: a later start is refused, if at all, for another reason.
+          const later = yield* start("req-after");
+          if (!later.ok) assert.notInclude(later.message, "being signed out");
+        }).pipe(Effect.provide(harness.layer));
+      }),
   );
 });
