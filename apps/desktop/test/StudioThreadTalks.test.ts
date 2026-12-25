@@ -886,6 +886,7 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
             checked: 0,
             startedStopped: 0,
             liftedFromAbove: 0,
+            movedTogether: 0,
           };
           for (let round = 0; round < 8; round += 1) {
             const live: Array<string> = [];
@@ -911,6 +912,8 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
               tree: new Set<string>(),
               group: new Set<string>(),
             };
+            /** Of the group's, those they said it to, and not to one they were moved from or to. */
+            const toldThemselves = new Set<string>();
             const treeOf = (chatId: string) =>
               store
                 .listChatTree(scopeA, chatId)
@@ -927,6 +930,7 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
                 "speak",
                 "start",
                 "start",
+                "move",
               ]);
               if (what === "talk" && one !== other) {
                 yield* talk.untilPaused(one, other);
@@ -961,6 +965,7 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
                   if (chatId !== spokenIn) seen.liftedFromAbove += 1;
                 }
                 stopped.group.delete(spokenIn);
+                toldThemselves.delete(spokenIn);
                 for (const pair of stopped.pair) {
                   if (pair.split(" ").includes(spokenIn)) stopped.pair.delete(pair);
                 }
@@ -972,6 +977,31 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
                   stopped.tree.add(started);
                   seen.startedStopped += 1;
                 }
+              } else if (what === "move") {
+                // Often two that were stopped apart, which the one tree must not let go on.
+                const apart = [...toldThemselves];
+                const moving = apart.length > 0 ? pick(apart) : one;
+                const under = pick([undefined, other, ...apart]);
+                if (moving === under || isUnder(under, moving)) continue;
+                if (parentOf.get(moving) === under) continue;
+                const before = yield* treeOf(moving);
+                const there = under === undefined ? [] : yield* treeOf(under);
+                yield* store.reparentChat(scopeA, moving, under ?? null);
+                if (under === undefined) parentOf.delete(moving);
+                else parentOf.set(moving, under);
+                const came = before.filter((chatId) => isUnder(chatId, moving));
+                if (under !== undefined && stopped.tree.has(under)) {
+                  for (const chatId of came) stopped.tree.add(chatId);
+                }
+                if (there.includes(moving)) continue;
+                for (const mine of came.filter((chatId) => toldThemselves.has(chatId))) {
+                  for (const theirs of there.filter((chatId) => toldThemselves.has(chatId))) {
+                    stopped.pair.add(pairOf(mine, theirs));
+                    seen.movedTogether += 1;
+                  }
+                }
+                // The main thread there goes on in the group of the one it had before.
+                if (stopped.group.has(before[0]!)) stopped.group.add(there[0] ?? moving);
               }
               const asking = yield* store.listPausedTalks(scopeA);
               if (asking.length > 0 && pick([true, false])) {
@@ -986,6 +1016,7 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
                   seen[kind] += 1;
                   if (kind === "pair") stopped.pair.add(pairOf(...ids));
                   else for (const chatId of members) stopped[kind].add(chatId);
+                  if (kind === "group") for (const chatId of ids) toldThemselves.add(chatId);
                 } else if (stopped.pair.size + stopped.tree.size + stopped.group.size > 0) {
                   seen.goneOnBeside += 1;
                 }
@@ -1301,6 +1332,101 @@ describe("the person's word on threads that wait", () => {
         yield* decide("keep_going", "pair", "d", "e");
         assert.deepStrictEqual(yield* talk.talks, []);
         yield* areStopped;
+      }),
+    ),
+  );
+
+  it.effect.each([
+    ["b", "a"],
+    ["a", "b"],
+  ] as const)("holds between separate threads also once %s is moved under %s", ([moved, under]) =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        for (const chatId of ["a", "b", "c", "free"]) yield* talk.chat(chatId);
+        yield* fill(talk, ["a", "b"], ["b", "c"], ["c", "a"], ["b", "a"]);
+        yield* talk.send("a", "c");
+        yield* deciding(store)("stop", "group", "a", "b", "c");
+        const areStopped = (...pairs: ReadonlyArray<readonly [string, string]>) =>
+          Effect.forEach(
+            pairs.flatMap(([one, other]) => [[one, other] as const, [other, one] as const]),
+            ([from, to]) =>
+              talk.send(from, to).pipe(
+                Effect.map((sent) => {
+                  assert.strictEqual(stateOf(sent), "talk_stopped", `${from} to ${to}`);
+                }),
+              ),
+            { discard: true },
+          );
+        const all = [
+          ["a", "b"],
+          ["b", "c"],
+          ["c", "a"],
+        ] as const;
+        yield* store.reparentChat(scopeA, moved, under);
+        yield* areStopped(...all);
+        // Out again, back, and with the third one there as well.
+        yield* store.reparentChat(scopeA, moved, null);
+        yield* areStopped(...all);
+        yield* store.reparentChat(scopeA, moved, under);
+        yield* store.reparentChat(scopeA, "c", moved);
+        yield* areStopped(...all);
+        // Nor does the person's word elsewhere lift it, or the whole tree going somewhere else.
+        yield* talk.personIn("free");
+        yield* store.reparentChat(scopeA, under, "free");
+        yield* areStopped(...all);
+
+        yield* talk.personIn("a");
+        assert.strictEqual(stateOf(yield* talk.send("a", "b")), "pending");
+        assert.strictEqual(stateOf(yield* talk.send("b", "a")), "pending");
+        yield* areStopped(["b", "c"]);
+      }),
+    ),
+  );
+
+  it.effect("holds in a joined tree for the threads it was for, wherever in it, and no other", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        for (const chatId of ["top", "a", "b", "c"]) yield* talk.chat(chatId);
+        yield* talk.chat("beside", "top");
+        yield* talk.chat("in b", "b");
+        yield* talk.chat("deep", "in b");
+        // `deep` is of the group by itself, and "in b" between the two is not.
+        yield* fill(talk, ["a", "deep"], ["deep", "c"], ["c", "a"], ["b", "a"]);
+        yield* talk.send("a", "c");
+        yield* deciding(store)("stop", "group", "a", "b", "c", "deep");
+        const check = (state: string, ...pairs: ReadonlyArray<readonly [string, string]>) =>
+          Effect.forEach(
+            pairs,
+            ([from, to]) =>
+              talk.send(from, to).pipe(
+                Effect.map((sent) => {
+                  assert.strictEqual(stateOf(sent), state, `${from} to ${to}`);
+                }),
+              ),
+            { discard: true },
+          );
+        yield* store.reparentChat(scopeA, "a", "beside");
+        yield* store.reparentChat(scopeA, "b", "top");
+        yield* check("talk_stopped", ["a", "b"], ["b", "a"], ["a", "deep"], ["deep", "a"]);
+        // Outside it is each one's own, whoever writes.
+        yield* check("talk_stopped", ["c", "b"], ["b", "c"], ["c", "deep"], ["deep", "c"]);
+        // Nobody said Stop between these: they were in one tree, or only one of them had it.
+        yield* check("pending", ["b", "deep"], ["deep", "b"], ["in b", "a"], ["a", "in b"]);
+        yield* check("pending", ["beside", "a"], ["a", "top"], ["top", "b"], ["b", "beside"]);
+
+        // Nor does it come to be between two by a way out and back.
+        for (const chatId of ["in b", "b"]) {
+          const { parentChatId } = (yield* store.getChat(scopeA, chatId))!;
+          yield* store.reparentChat(scopeA, chatId, null);
+          yield* store.reparentChat(scopeA, chatId, parentChatId);
+        }
+        yield* check("pending", ["b", "in b"], ["in b", "b"], ["top", "b"], ["b", "top"]);
+        yield* check("talk_stopped", ["a", "b"], ["b", "a"], ["a", "deep"], ["deep", "a"]);
+
+        // The person's word in one of two is enough there, and for no two others.
+        yield* talk.personIn("deep");
+        yield* check("pending", ["a", "deep"], ["deep", "a"]);
+        yield* check("talk_stopped", ["a", "b"], ["b", "a"], ["b", "c"]);
       }),
     ),
   );

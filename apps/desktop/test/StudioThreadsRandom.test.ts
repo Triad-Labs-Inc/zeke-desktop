@@ -58,6 +58,7 @@ afterEach(cleanupTempDirs);
 /** Several, for one alone may never come to a rare order. */
 const seeds = [
   20_261_226, 1, 77, 4_242, 1_029_547_745, 735_790_730, 1_228_840_886, 1_849_819_359, 1_555_513_740,
+  51, 52,
 ];
 const sequences = 20;
 const stepsEach = 14;
@@ -108,6 +109,7 @@ const steps = [
   "subtree with a wider thread",
   "under a wider one in a narrower tree",
   "delete the one it told",
+  "join two stopped apart",
   "make separate",
   "stop",
   "stop all",
@@ -212,6 +214,12 @@ const meetings: ReadonlyArray<ReadonlyArray<Step>> = [
   ...(["finish", "look around"] as const).map((next): ReadonlyArray<Step> => [
     ...(["send to main", "start a thread", "finish inside", "fill the slots"] as const),
     ...(["send inside", "look around", "take back", next] as const),
+  ]),
+  // Separate threads the person stopped together come to be in one tree, and write again.
+  ...(["write inside", "send inside"] as const).map((next): ReadonlyArray<Step> => [
+    ...(["send to main", "send to the other tree", "start on its own", "write across"] as const),
+    ...(["past the limit", "write across", "no more", "join two stopped apart"] as const),
+    ...([next, "write inside", "write inside"] as const),
   ]),
   // The person writes in one inside, and it is stopped as that goes on.
   ...(["stop all", "stop all", "stop", "agent stops"] as const).map(
@@ -459,8 +467,11 @@ const seen = {
   tooWide: 0,
   tooWideAbove: 0,
   oldParentGone: 0,
+  joinedStopped: 0,
+  keptApart: 0,
 };
 
+const pairOf = (one: string, other: string) => [one, other].toSorted().join(" ");
 const namesIn = (line: string | undefined): ReadonlyArray<string> =>
   [...(line ?? "").matchAll(/"([^"]+)"/gu)].map(([, name = ""]) => name);
 
@@ -506,9 +517,14 @@ it.effect.each(seeds)(
       const stoppedByPerson = new Set<string>();
       /** Of those, the ones no other thread may write to: Stop on "Keep going?" for their tree. */
       const closedByPerson = new Set<string>();
+      /** Two each that the person said Stop to, in separate trees then, and wrote in neither since. */
+      const stoppedApart = new Map<string, readonly [string, string]>();
       const personGoesOn = (chatId: string) =>
         store.listChatDescendants(scopeA, chatId).pipe(
           Effect.map((inside) => {
+            for (const [key, pair] of stoppedApart) {
+              if (pair.includes(chatId)) stoppedApart.delete(key);
+            }
             for (const each of [chatId, ...inside.map((chat) => chat.chatId)]) {
               stoppedByPerson.delete(each);
               closedByPerson.delete(each);
@@ -747,6 +763,9 @@ it.effect.each(seeds)(
               },
               { thread, message: "Look at this", askedFor: words },
             );
+            const isApart = stoppedApart.has(pairOf(run[1], thread));
+            assert.isFalse(answer.ok && isApart, `${run[1]} wrote to ${thread} in spite of Stop`);
+            if (isApart) seen.keptApart += 1;
             if (!answer.ok) seen.refused += 1;
             else if (mode !== undefined) {
               writtenWith.set(id, mode);
@@ -787,7 +806,15 @@ it.effect.each(seeds)(
                   stoppedByPerson.add(each.chatId);
                   closedByPerson.add(each.chatId);
                 }
-                if (kind === "group") for (const chatId of chatIds) stoppedByPerson.add(chatId);
+                if (kind === "group") {
+                  for (const one of chatIds) {
+                    stoppedByPerson.add(one);
+                    const own = (yield* store.listChatTree(scopeA, one)).map((each) => each.chatId);
+                    for (const other of chatIds) {
+                      if (!own.includes(other)) stoppedApart.set(pairOf(one, other), [one, other]);
+                    }
+                  }
+                }
               }
               yield* app.mailbox.decideTalk(scopeA, { kind, chatIds, decision });
             }
@@ -1221,6 +1248,22 @@ it.effect.each(seeds)(
                 }
                 return;
               }
+              case "join two stopped apart": {
+                const isThere = (chatId: string): boolean =>
+                  threads.some((each) => each.chatId === chatId);
+                const pair = [...stoppedApart.values()].find(
+                  (two) => two.every(isThere) && !two.every(isTop),
+                );
+                if (pair === undefined) return;
+                const [one, other] = pair;
+                yield* isTop(one) ? move(other, one) : move(one, other);
+                if (
+                  (yield* store.listChatTree(scopeA, one)).some((each) => each.chatId === other)
+                ) {
+                  seen.joinedStopped += 1;
+                }
+                return;
+              }
               case "make separate":
                 if (leaving !== undefined) yield* move(leaving.chatId, null);
                 return;
@@ -1337,7 +1380,8 @@ it.effect.each(seeds)(
                 assert.strictEqual(chatId, isFor, `${fromChatId} told another thread`);
                 reportFor.set(message.id, chatId);
               }
-              if (message.fromRunId === null) continue;
+              // What only says that another thread was told is no report to this one.
+              if (message.fromRunId === null || isRecord) continue;
               // Again only to one that was told to wait since, or gave it more: once for each time.
               const { id, fromLabel, fromRunId, createdAt } = message;
               const theirs = yield* store.listThreadMessages(scopeA, message.fromChatId ?? "");
@@ -1369,7 +1413,7 @@ it.effect.each(seeds)(
               const work = earlier === undefined ? fromRunId : `${fromRunId} ${id}`;
               assert.isFalse(reported.has(work), `${work} reported twice`);
               reported.add(work);
-              if (message.state === "cancelled" && !isRecord) {
+              if (message.state === "cancelled") {
                 assert.property(message.payload, "heldBackFor", "Stop threw a report away");
               }
               (message.state === "cancelled" ? seen.heldBack : seen.reports).add(message.id);
@@ -1558,4 +1602,6 @@ it("came to what it is about", () => {
   assert.isAbove(seen.tooWide, 3);
   assert.isAbove(seen.tooWideAbove, 1);
   assert.isAbove(seen.oldParentGone, 1);
+  assert.isAbove(seen.joinedStopped, 1);
+  assert.isAbove(seen.keptApart, 1);
 });

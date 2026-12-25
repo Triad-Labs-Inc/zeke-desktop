@@ -51,7 +51,8 @@ import { assertNonEmptyId } from "./studioValidation.ts";
  * every thread it was for. A tree's holds until the person writes in that thread or one
  * above it, since they speak to a thread and what is under it; that of separate threads
  * until they write in that very one, and a pair's in either. Letting others go on never
- * lifts it.
+ * lifts it. In one tree a Stop of separate threads says nothing, so two it was for that come
+ * to be in one are noted as a stopped pair (`keepTreeCountInTx`).
  *
  * `is_tree_stopped` holds two bits, which lift by a tree's rule. `talkStop` is the one above,
  * of a tree, and ends messages. `workStop` says the person stopped the thread itself, in
@@ -60,6 +61,11 @@ import { assertNonEmptyId } from "./studioValidation.ts";
  */
 const talkStop = 1;
 const workStop = 2;
+
+/** `is_group_stopped`, the larger one kept: what a main thread took over from one it had, or gave up. */
+const takenGroupStop = 1;
+/** The person said Stop to this very thread. */
+const ownGroupStop = 2;
 
 export interface SendThreadMessageInput extends Pick<AddThreadMessageInput, "body" | "payload"> {
   /** The same for every try of one call: it is saved once. */
@@ -192,6 +198,10 @@ export const makeThreadTalkRules = (args: {
   );
   const setTalkStateStmt = db.prepare(
     "UPDATE thread_talks SET state = ?3 WHERE low_chat_id = ?1 AND high_chat_id = ?2",
+  );
+  const stopPairStmt = db.prepare(
+    `INSERT INTO thread_talks (low_chat_id, high_chat_id, state) VALUES (?, ?, 'stopped')
+     ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET state = 'stopped'`,
   );
   const freshSql =
     "low_runs = 0, high_runs = 0, low_run_id = NULL, high_run_id = NULL, state = 'open'";
@@ -329,6 +339,17 @@ export const makeThreadTalkRules = (args: {
   const treeOf = (root: string): ReadonlyArray<string> =>
     listTreeStmt.all(root).map((row) => idIn(row));
 
+  const isToldItself = (chatId: string): boolean => groupStopOf(chatId) === ownGroupStop;
+  /** After threads came into a tree: Stop still holds between each two that it was for. */
+  const keepStoppedApartInTx = (root: string, came: ReadonlyArray<string>): void => {
+    const stopped = came.filter(isToldItself);
+    if (stopped.length === 0) return;
+    const others = treeOf(root).filter((each) => !came.includes(each) && isToldItself(each));
+    for (const one of stopped) {
+      for (const other of others) stopPairStmt.run(...sorted(one, other));
+    }
+  };
+
   /** The separate threads these wrote to or heard from since the person took part, themselves included. */
   const groupOf = (...chatIds: ReadonlyArray<string>): ReadonlyArray<string> => {
     const group = new Set(chatIds);
@@ -349,8 +370,12 @@ export const makeThreadTalkRules = (args: {
       .filter((row) => row.is_from_outside === 1 && group.includes(idIn(row))).length;
   const isGroupFull = (group: ReadonlyArray<string>): boolean =>
     runsInGroup(group) >= studioTalkLimits.runsInGroup;
+  const groupStopOf = (chatId: string): number =>
+    Number(selectWakesStmt.get(chatId)?.is_group_stopped ?? 0);
   const isStopped = (chatId: string, what: "tree" | "group"): boolean =>
-    (Number(selectWakesStmt.get(chatId)?.[`is_${what}_stopped`] ?? 0) & talkStop) !== 0;
+    what === "group"
+      ? groupStopOf(chatId) !== 0
+      : (Number(selectWakesStmt.get(chatId)?.is_tree_stopped ?? 0) & talkStop) !== 0;
   const isHeldByStop = (chatId: string): boolean => selectHeldByStopStmt.get(chatId)?.is_held === 1;
   /** Whether the person's Stop still holds for every thread of a tree. */
   const isTreeStopped = (root: string): boolean =>
@@ -432,7 +457,7 @@ export const makeThreadTalkRules = (args: {
         stopStmt.run(
           chatId,
           what === "tree" ? talkStop | workStop : workStop,
-          what === "group" ? 1 : 0,
+          what === "group" ? ownGroupStop : 0,
         );
       }
     },
@@ -540,8 +565,8 @@ export const makeThreadTalkRules = (args: {
      * when that is more. Not the sum: moving out and back would count the same
      * runs twice, and only the person can move a thread. The main thread over a
      * moved one goes on in the group of the one it had before. A Stop on a tree
-     * goes along with each thread. Deleting or moving a thread is not the person
-     * taking part.
+     * goes along with each thread, and one of separate threads holds between those
+     * in one tree now. Deleting or moving a thread is not the person taking part.
      */
     keepTreeCountInTx: (chatId: string): (() => void) => {
       const root = rootOf(chatId);
@@ -562,8 +587,9 @@ export const makeThreadTalkRules = (args: {
         }
         const now = findRoot(chatId);
         if (now === undefined || now === root) return;
+        keepStoppedApartInTx(now, membersIn.get(now) ?? []);
         linkStmt.run(...sorted(root, now));
-        if (wasGroupStopped) stopStmt.run(now, 0, 1);
+        if (wasGroupStopped) stopStmt.run(now, 0, takenGroupStop);
       };
     },
 
@@ -576,7 +602,7 @@ export const makeThreadTalkRules = (args: {
       if (rootOf(chatId) === chatId && (wasStopped || listLinkedStmt.get(chatId) !== undefined)) {
         for (const row of listChildrenStmt.all(chatId)) {
           linkStmt.run(...sorted(chatId, idIn(row)));
-          if (wasStopped) stopStmt.run(idIn(row), 0, 1);
+          if (wasStopped) stopStmt.run(idIn(row), 0, takenGroupStop);
         }
       }
       const [heir, ...others] = listLinkedStmt.all(chatId).map((row) => idIn(row));
