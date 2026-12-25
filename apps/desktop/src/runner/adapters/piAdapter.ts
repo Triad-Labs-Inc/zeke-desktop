@@ -86,15 +86,25 @@ import {
  */
 
 /**
- * What keeps a Pi run that may only read to it, beside Zeke's gate. Checked against
- * Pi 0.87.1 (`readOnlyAgents.ts`). An extension runs as it loads, and one can put a tool
- * of its own in the place of `read`, which the gate lets through by that name.
+ * A Pi run without its own setup (`AdapterRunInput.withoutOwnSetup`), beside Zeke's gate.
+ * Checked against Pi 1.0.4 and 1.11.0 (`readOnlyAgents.ts`); an older one doesn't know
+ * `--no-mcp`. An extension runs as it loads, and one can put a tool of its own in the place
+ * of `read`, which the gate lets through by that name. Pi starts the servers in `mcp.json` by
+ * itself, and installs the packages in its settings that are missing unless it is `--offline`.
+ * Its providers, models and sign-ins are in other files, which stay.
  */
-export const readOnlyPiArgs = (input: AdapterRunInput): ReadonlyArray<string> => [
+const piArgsWithoutOwnSetup: ReadonlyArray<string> = [
   "--no-approve",
   "--no-extensions",
+  "--no-mcp",
   "--no-skills",
   "--no-prompt-templates",
+  "--offline",
+];
+
+/** What keeps a Pi run that may only read to it. */
+const readOnlyPiArgs = (input: AdapterRunInput): ReadonlyArray<string> => [
+  ...piArgsWithoutOwnSetup,
   "--tools",
   ["read", "grep", "find", "ls", ...listStudioTools(input).map(({ name }) => name)].join(","),
 ];
@@ -705,9 +715,8 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
               materializedExt!.extensionPath,
               ...(input.readOnly === true
                 ? readOnlyPiArgs(input)
-                : // The person's own extensions stay: what they add is asked about at the gate.
-                  input.withoutOwnSetup === true
-                  ? ["--no-approve"]
+                : input.withoutOwnSetup === true
+                  ? piArgsWithoutOwnSetup
                   : []),
             ];
             const spawnPromise = spawnPi({

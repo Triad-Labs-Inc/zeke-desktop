@@ -129,22 +129,16 @@ export interface OpenCodePermissionRule {
 
 /**
  * What keeps an OpenCode run that may only read to it. Checked against OpenCode
- * 1.16.2 (`readOnlyAgents.ts`). `*` is denied first, which takes every other
- * tool from the model: its own, a plugin's, an MCP server's. A denied tool can
- * still run code as it loads, so nothing in the reviewed folder is loaded, and no
- * language server or formatter is started from there.
+ * 1.16.2 and 1.17.0 (`readOnlyAgents.ts`). `*` is denied first, which takes every
+ * other tool from the model: its own, a plugin's, an MCP server's. A denied tool can
+ * still run code as it loads, so nothing of the reviewed folder's or the person's is
+ * loaded (`opencodeOwnSetup.ts`), and no language server or formatter is started.
  */
 const openCodeConfigWithoutOwnSetup = { lsp: false, formatter: false };
 const readOnlyOpenCodeConfig = {
   ...openCodeConfigWithoutOwnSetup,
   snapshot: false,
   share: "disabled",
-};
-
-/** Also what a thread `withoutOwnSetup` gets: a plugin or tool of the folder's asks nobody. */
-export const openCodeEnvWithoutOwnSetup: Readonly<Record<string, string>> = {
-  OPENCODE_DISABLE_PROJECT_CONFIG: "1",
-  OPENCODE_PURE: "1",
 };
 
 const readOnlyOpenCodeRules = (

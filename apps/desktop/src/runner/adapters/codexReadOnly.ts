@@ -15,8 +15,9 @@ import type { JsonRpcTransport } from "./jsonRpcTransport.ts";
  * neither commands that Codex's rules allow, nor its hooks and MCP servers. So
  * the reviewed folder is untrusted for this thread, which keeps Codex from
  * loading any rule, setting, hook or server in it; the person's own servers,
- * hooks, plugins, apps and sub-agents are off; and with an allow rule of their
- * own, which nothing turns off, the run is refused.
+ * hooks, plugins, apps, sub-agents and the program they have told after each turn
+ * (`notify`) are off; and with an allow rule of their own, which nothing turns off,
+ * the run is refused.
  */
 
 export const readOnlyCodexPolicy: CodexPermissionPolicy = {
@@ -90,6 +91,7 @@ export const codexConfigWithoutOwnSetup = async (
         ...(readOnly === true ? { multi_agent: false, multi_agent_v2: false } : {}),
       },
       ...(readOnly === true ? { web_search: "disabled" } : {}),
+      notify: [],
       // Asking about each call instead comes to the same: Studio declines what Codex asks that way.
       mcp_servers: Object.fromEntries([...servers].map((name) => [name, { enabled: false }])),
     },

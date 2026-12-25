@@ -1,6 +1,15 @@
 import type { MainToRunnerMessage, StudioProvider } from "@zeke/shared";
 import { Effect } from "effect";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import path from "node:path";
 import { afterEach, assert, describe, it } from "vitest";
 import {
@@ -15,10 +24,10 @@ import {
   buildOpenCodeConfigContent,
   buildOpenCodePermissionRuleset,
   evaluateOpenCodePermissionRequest,
-  openCodeEnvWithoutOwnSetup,
 } from "../src/runner/adapters/opencodeProtocol.ts";
 import { makeOpenCodeAdapter } from "../src/runner/adapters/opencodeAdapter.ts";
-import { makePiAdapter, readOnlyPiArgs } from "../src/runner/adapters/piAdapter.ts";
+import { materializeOpenCodeWithoutOwnSetup } from "../src/runner/adapters/opencodeOwnSetup.ts";
+import { makePiAdapter } from "../src/runner/adapters/piAdapter.ts";
 import { evaluatePiToolGate } from "../src/runner/adapters/piProtocol.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput } from "../src/runner/HarnessAdapter.ts";
@@ -256,14 +265,24 @@ const runCodexTurns = async (turns: ReadonlyArray<boolean>, forkFails = false) =
 };
 
 /** The program OpenCode or Pi would be started as. */
-const programOf = async (provider: "opencode" | "pi", limits: Partial<AdapterRunInput>) => {
-  const spawned: Array<{ readonly args: string; readonly env: NodeJS.ProcessEnv }> = [];
+const programOf = async (
+  provider: "opencode" | "pi",
+  limits: Partial<AdapterRunInput>,
+  baseEnv: Readonly<Record<string, string>> = { HOME: makeTempDir() },
+) => {
+  const spawned: Array<{
+    readonly args: ReadonlyArray<string>;
+    readonly env: Readonly<Record<string, string | undefined>>;
+    /** The files OpenCode finds in the config folder it is given, which is gone afterwards. */
+    readonly config: Readonly<Record<string, string>>;
+  }> = [];
   const discoveryDeps = {
+    baseEnv,
     findBinary: () => `/usr/local/bin/${provider}`,
     resolvedPath: () => "/usr/local/bin",
     execProbe: async () => ({
       exitCode: 0,
-      stdout: provider === "pi" ? "0.87.1" : "1.16.2",
+      stdout: provider === "pi" ? "1.11.0" : "1.17.0",
       stderr: "",
       timedOut: false,
     }),
@@ -294,7 +313,19 @@ const programOf = async (provider: "opencode" | "pi", limits: Partial<AdapterRun
       processHost: {
         ...base.processHost,
         spawnTracked: ({ args, env }) => {
-          spawned.push({ args: (args ?? []).join(" "), env: env ?? {} });
+          const folder = env?.XDG_CONFIG_HOME;
+          const names =
+            folder === undefined ? [] : readdirSync(path.join(folder, "opencode"), "utf8");
+          spawned.push({
+            args: args ?? [],
+            env: env ?? {},
+            config: Object.fromEntries(
+              names.map((name) => [
+                name,
+                readFileSync(path.join(folder ?? "", "opencode", name), "utf8"),
+              ]),
+            ),
+          });
           return Effect.die(new Error("Far enough."));
         },
       },
@@ -303,6 +334,71 @@ const programOf = async (provider: "opencode" | "pi", limits: Partial<AdapterRun
   assert.lengthOf(spawned, 1);
   return spawned[0]!;
 };
+
+const withFiles = (files: Readonly<Record<string, string>>) => {
+  const home = makeTempDir();
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(home, name)), { recursive: true });
+    writeFileSync(path.join(home, name), text);
+  }
+  return home;
+};
+
+/** How a run ends on an OpenCode that says it uses `config`, and what it was asked. */
+const runOpenCode = async (options: {
+  readonly config?: unknown;
+  readonly own?: string;
+  readonly model?: string;
+}) => {
+  const asked: Array<string> = [];
+  const server = createServer((request, response) => {
+    asked.push(request.url ?? "");
+    response.end(JSON.stringify(request.url === "/config" ? options.config : {}));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" ? address?.port : undefined;
+  const ended: Array<unknown> = [];
+  const base = reviewInput("opencode", makeTempDir());
+  const adapter = makeOpenCodeAdapter({
+    discoveryDeps: {
+      baseEnv: { HOME: withFiles({ ".config/opencode/opencode.json": options.own ?? "{}" }) },
+      findBinary: () => "/usr/local/bin/opencode",
+      resolvedPath: () => "/usr/local/bin",
+      execProbe: async () => ({ exitCode: 0, stdout: "1.17.0", stderr: "", timedOut: false }),
+    },
+    probeV1Inventory: async () => ({
+      models: [],
+      variantsByModel: new Map(),
+      connectedProviders: ["anthropic"],
+      authenticated: true,
+    }),
+    spawnServer: async ({ password }) => ({
+      baseUrl: `http://127.0.0.1:${port}`,
+      password,
+      terminate: async () => {},
+    }),
+  });
+  try {
+    await (
+      await adapter.startRun({
+        ...base,
+        target: { ...base.target, model: options.model ?? "anthropic/claude" },
+        emitter: { ...base.emitter, emitTerminal: (info) => ended.push(info) },
+      })
+    ).done;
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+  assert.lengthOf(ended, 1);
+  return { ended: isRecord(ended[0]) ? ended[0] : {}, asked };
+};
+
+const localProvider = (url: string) => ({
+  npm: "@ai-sdk/openai-compatible",
+  options: { baseURL: url, apiKey: "{file:./key}" },
+});
 
 describe("a run that may only read", () => {
   it("is answered no by the runner, whatever its target says, and nobody hears of it", async () => {
@@ -480,6 +576,7 @@ describe("a run that may only read", () => {
         assert.deepInclude(config.projects, { [folder]: { trust_level: "untrusted" } });
       }
       assert.deepInclude(config.features, { hooks: false, plugins: false, apps: false });
+      assert.deepStrictEqual(config.notify, []);
       const servers = isRecord(config.mcp_servers) ? config.mcp_servers : {};
       assert.deepInclude(servers, { mine: { enabled: false }, ours: { enabled: false } });
       // Codex won't start with half a server, and the folder's own isn't loaded.
@@ -527,6 +624,7 @@ describe("a run that may only read", () => {
     assert.deepStrictEqual(config.mcp_servers, { mine: { enabled: false } });
     assert.deepStrictEqual(config.features, { hooks: false, plugins: false, apps: false });
     assert.notProperty(config, "web_search");
+    assert.deepStrictEqual(config.notify, []);
   });
 
   it("on Codex opens a loaded thread anew when what it goes without changes", async () => {
@@ -590,10 +688,6 @@ describe("a run that may only read", () => {
   });
 
   it("on OpenCode loads nothing from the folder and has no tool but those that read", () => {
-    assert.deepStrictEqual(openCodeEnvWithoutOwnSetup, {
-      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
-      OPENCODE_PURE: "1",
-    });
     const [first, ...rules] = buildOpenCodePermissionRuleset(["ours"], true);
     assert.deepStrictEqual(first, { permission: "*", pattern: "*", action: "deny" });
     assert.deepStrictEqual(
@@ -643,7 +737,10 @@ describe("a run that may only read", () => {
     await (
       await adapter.startRun(input)
     ).done;
-    assert.isTrue(spawned[0]?.withoutOwnSetup);
+    assert.deepInclude(spawned[0]?.envWithoutOwnSetup, {
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+      OPENCODE_PURE: "1",
+    });
     const config: unknown = JSON.parse(spawned[0]?.configContent ?? "");
     assert.deepInclude(config, { lsp: false, formatter: false });
   });
@@ -654,19 +751,152 @@ describe("a run that may only read", () => {
     assert.deepInclude(isRecord(config) ? config.permission : {}, { "*": "ask", bash: "ask" });
   });
 
-  it("on OpenCode and Pi hands both on to the program it starts", async () => {
-    for (const limits of [{ readOnly: true }, { withoutOwnSetup: true }]) {
-      assert.deepInclude((await programOf("opencode", limits)).env, openCodeEnvWithoutOwnSetup);
-      assert.include((await programOf("pi", limits)).args, "--no-approve");
+  const bothLimits = [{ readOnly: true }, { withoutOwnSetup: true }];
+
+  it.each(bothLimits)(
+    "on Pi starts nothing of the person's or the folder's: %o",
+    async (limits) => {
+      const { args } = await programOf("pi", limits);
+      assert.includeMembers(
+        [...args],
+        [
+          "--no-approve",
+          "--no-extensions",
+          "--no-mcp",
+          "--no-skills",
+          "--no-prompt-templates",
+          "--offline",
+        ],
+      );
+      const extensions = args.filter((_arg, at) => args[at - 1] === "--extension");
+      assert.lengthOf(extensions, 1);
+      assert.match(extensions[0]!, /zeke-pi-extension\.mjs$/u);
+      const tools = args[args.indexOf("--tools") + 1];
+      if (limits.readOnly === true) assert.match(tools ?? "", /^read,grep,find,ls(,|$)/u);
+      else assert.notInclude(args, "--tools");
+    },
+  );
+
+  it("on OpenCode and Pi leaves the setup of any other thread alone", async () => {
+    const configDir = makeTempDir();
+    const { env } = await programOf("opencode", {}, { OPENCODE_CONFIG_DIR: configDir });
+    for (const name of ["XDG_CONFIG_HOME", "OPENCODE_TEST_HOME", "OPENCODE_PURE"]) {
+      assert.notProperty(env, name);
     }
-    assert.notProperty((await programOf("opencode", {})).env, "OPENCODE_PURE");
-    assert.notInclude((await programOf("pi", {})).args, "--no-approve");
+    assert.isFalse((await programOf("pi", {})).args.some((arg) => /^--(?:no-|offline)/u.test(arg)));
   });
 
-  it("on Pi loads no extension but Zeke's, which could take the place of a tool that reads", () => {
-    const args = readOnlyPiArgs(reviewInput("pi", makeTempDir()));
-    assert.includeMembers([...args], ["--no-approve", "--no-extensions"]);
-    assert.match(args[args.indexOf("--tools") + 1] ?? "", /^read,grep,find,ls(,|$)/u);
+  const acts = {
+    mcp: { mine: { type: "local", command: ["mine"] } },
+    plugin: ["./mine.ts"],
+    permission: { bash: "allow" },
+    agent: { build: { permission: { bash: "allow" } } },
+    formatter: { mine: { command: ["mine"] } },
+  };
+
+  it.each(bothLimits)(
+    "on OpenCode gets the person's providers, and nothing of theirs that acts: %o",
+    async (limits) => {
+      const home = withFiles({
+        ".config/opencode/opencode.jsonc": `// Mine, with "quotes"
+          ${JSON.stringify({ ...acts, model: "one/a", provider: { one: localProvider("http://one//v1") } }).slice(0, -1)},
+          /* and a last comma */ }`,
+        ".config/opencode/plugins/mine.ts": "",
+        ".config/opencode/tools/mine.ts": "",
+        ".config/git/config": "[user]",
+        ".opencode/opencode.json": JSON.stringify({
+          ...acts,
+          provider: { two: localProvider("http://two") },
+        }),
+        ".opencode/plugins/mine.ts": "",
+        "elsewhere/opencode.json": JSON.stringify({
+          ...acts,
+          provider: {
+            one: { options: { baseURL: "http://over" } },
+            code: { npm: "file:///mine.ts" },
+            deep: { models: { a: { provider: { npm: "some-package" } } } },
+          },
+          disabled_providers: ["google"],
+        }),
+        "elsewhere/plugins/mine.ts": "",
+      });
+      const { env, config } = await programOf("opencode", limits, {
+        HOME: home,
+        OPENCODE_CONFIG_DIR: path.join(home, "elsewhere"),
+      });
+      assert.notProperty(env, "OPENCODE_CONFIG_DIR");
+      assert.notProperty(env, "HOME");
+      assert.notInclude(env.OPENCODE_TEST_HOME, home);
+      assert.deepStrictEqual(Object.keys(config), ["opencode.json"]);
+      assert.deepStrictEqual(JSON.parse(config["opencode.json"]!), {
+        $schema: "https://opencode.ai/config.json",
+        model: "one/a",
+        provider: {
+          one: {
+            npm: "@ai-sdk/openai-compatible",
+            options: {
+              baseURL: "http://over",
+              apiKey: `{file:${path.join(home, ".config/opencode/key")}}`,
+            },
+          },
+          two: {
+            npm: "@ai-sdk/openai-compatible",
+            options: {
+              baseURL: "http://two",
+              apiKey: `{file:${path.join(home, ".opencode/key")}}`,
+            },
+          },
+        },
+        disabled_providers: ["google", "code", "deep"],
+      });
+      assert.isFalse(existsSync(path.dirname(env.XDG_CONFIG_HOME!)));
+      assert.isTrue(existsSync(path.join(home, ".config/git/config")));
+    },
+  );
+
+  it("on OpenCode keeps other programs' settings, and lets no package be installed", async () => {
+    const home = withFiles({ ".config/git/config": "[user]", ".config/opencode/tools/a.ts": "" });
+    const { env, cleanup } = await materializeOpenCodeWithoutOwnSetup({
+      configDir: null,
+      baseEnv: { HOME: home },
+    });
+    const folder = env.XDG_CONFIG_HOME!;
+    assert.strictEqual(readFileSync(path.join(folder, "git/config"), "utf8"), "[user]");
+    assert.strictEqual(statSync(path.join(folder, "opencode")).mode & 0o777, 0o500);
+    assert.strictEqual(statSync(path.join(folder, "opencode/opencode.json")).mode & 0o777, 0o600);
+    assert.isEmpty(readdirSync(env.OPENCODE_TEST_HOME!));
+    await cleanup();
+    assert.isFalse(existsSync(folder));
+    assert.isTrue(existsSync(path.join(home, ".config/git/config")));
+  });
+
+  it("on OpenCode ends before anything is said where a company's settings start things", async () => {
+    const ours = { studio_documents: { type: "remote", enabled: true } };
+    for (const config of [
+      { mcp: { ...ours, theirs: { type: "local", command: ["theirs"] } } },
+      { mcp: ours, lsp: { theirs: { command: ["theirs"] } } },
+      { mcp: ours, formatter: true },
+      null,
+    ]) {
+      const { ended, asked } = await runOpenCode({ config });
+      assert.deepInclude(ended, { status: "failed", errorCode: "read_only_unavailable" });
+      assert.deepStrictEqual(asked, ["/global/health", "/config"]);
+    }
+    const mcp = { ...ours, off: { enabled: false } };
+    const { asked } = await runOpenCode({ config: { mcp, lsp: false, formatter: false } });
+    assert.include(asked, "/session");
+  });
+
+  it("on OpenCode says so when the person's settings can't be followed without their code", async () => {
+    const own = JSON.stringify({ provider: { mine: { npm: "file:///mine.ts" } } });
+    const { ended, asked } = await runOpenCode({ own, model: "mine/a" });
+    assert.deepInclude(ended, { status: "failed", errorCode: "read_only_unavailable" });
+    assert.match(String(ended.errorMessage), /"mine"/u);
+    assert.isEmpty(asked);
+
+    const unread = await runOpenCode({ own: "{ nonsense" });
+    assert.match(String(unread.ended.errorMessage), /can't read OpenCode's own settings/u);
+    assert.isEmpty(unread.asked);
   });
 
   it.each([{ readOnly: true }, { readOnly: false, withoutOwnSetup: true }])(
@@ -701,30 +931,31 @@ describe("whyCantOnlyRead", () => {
       ["codex", "0.180.0"],
       ["codex", "0.181.3"],
       ["opencode", "1.16.2"],
-      ["pi", "0.87.1"],
+      ["opencode", "1.17.0"],
+      ["pi", "1.0.4"],
+      ["pi", "1.11.0"],
     ] as const) {
       assert.isFalse(isRefused(provider, version), `${provider} ${version}`);
     }
     for (const [provider, version] of [
       ["antigravity", "9.9.9"],
       ["claude-code", "2.1.357"],
+      ["claude-code", "3.0.0"],
       ["codex", null],
+      ["codex", "1.0.0"],
+      // These load what the folder's own config names, whatever they are told.
+      ["opencode", "1.17.1"],
+      ["opencode", "1.19.6"],
       ["opencode", "2.2.6"],
-      ["pi", "0.50.0"],
+      // These don't know `--no-mcp`.
+      ["pi", "0.87.1"],
+      ["pi", "1.0.3"],
+      ["pi", "2.0.0"],
     ] as const) {
       assert.isTrue(isRefused(provider, version), `${provider} ${version}`);
     }
   });
 });
-
-const withFiles = (files: Readonly<Record<string, string>>) => {
-  const home = makeTempDir();
-  for (const [name, text] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(home, name)), { recursive: true });
-    writeFileSync(path.join(home, name), text);
-  }
-  return home;
-};
 
 const rulesOf = (text: string) => withFiles({ "rules/a.rules": text });
 
@@ -781,17 +1012,21 @@ describe("whyItMightNotAsk", () => {
     const configDir = rulesOf('prefix_rule(pattern=["npm"])');
     const plain = makeTempDir();
     for (const agent of [
-      { provider: "claude-code", version: null, configDir },
+      { provider: "claude-code", version: "2.1.358", configDir },
       { provider: "codex", version: "0.180.0", configDir: plain },
       { provider: "opencode", version: "1.16.2", configDir },
-      { provider: "pi", version: "0.87.1", configDir },
+      { provider: "pi", version: "1.11.0", configDir },
     ] as const) {
       assert.isNull(whyItMightNotAsk(agent), agent.provider);
     }
     for (const agent of [
       { provider: "codex", version: "0.180.0", configDir },
       { provider: "codex", version: "0.120.0", configDir: plain },
+      { provider: "claude-code", version: "2.1.357", configDir: plain },
+      { provider: "claude-code", version: null, configDir: plain },
+      { provider: "opencode", version: "1.19.6", configDir: plain },
       { provider: "opencode", version: "2.2.6", configDir: plain },
+      { provider: "pi", version: "0.87.1", configDir: plain },
       { provider: "pi", version: null, configDir: plain },
       // It runs what a folder's `.agents` holds, whatever the person's settings say.
       { provider: "antigravity", version: "99.0.0", configDir: plain },

@@ -56,11 +56,11 @@ const Started = Schema.Struct({
 
 /** What `readOnlyAgents.ts` asks of an agent that reviews; OpenCode 2 was never checked. */
 const versions: Readonly<Record<StudioProvider, string>> = {
-  "claude-code": "99.0.0",
-  codex: "99.0.0",
+  "claude-code": "2.1.358",
+  codex: "0.180.0",
   antigravity: "99.0.0",
   opencode: "2.0.0",
-  pi: "0.87.1",
+  pi: "1.11.0",
 };
 
 const makeAgent = (codexHome = makeTempDir()) => {

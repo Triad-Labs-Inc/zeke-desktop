@@ -271,7 +271,11 @@
   rules, or about the hooks, plugins and MCP servers in the folder, which the builder can write. An
   agent or version is listed only once its real CLI held against them. A sub-thread on another harness
   than its parent's runs without that setup too (`withoutOwnSetup`), or its parent could do through it
-  what it must ask for itself.
+  what it must ask for itself. Both go without the person's own setup as well: a plugin or MCP server
+  acts by merely starting, before anything is asked. Only sign-ins, models and providers stay, so an
+  agent whose CLI has no switch for the rest is shown a config folder made for the run
+  ([opencodeOwnSetup.ts](../../apps/desktop/src/runner/adapters/opencodeOwnSetup.ts)). A new minor
+  version can load things in a new way that no old switch stops, as OpenCode's did.
 - **Read-only roots beat Full access:** a run may write its working folder and, for a worktree,
   the repository's Git common dir (so commits work), but never the project's other codebases or
   a worktree thread's main checkout, in any permission mode

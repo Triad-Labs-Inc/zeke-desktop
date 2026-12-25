@@ -250,8 +250,9 @@ export interface AdapterRunInput {
   readonly readOnly?: boolean;
   /**
    * An agent on another harness started this thread, and may only do unasked what that one
-   * may. So nothing loads that the folder or the person set up for this harness and it
-   * would use without asking: rules, hooks, plugins, tools, MCP servers.
+   * may. So nothing loads that the folder OR the person set up for this harness and that acts
+   * unasked, be it only by starting: rules, hooks, plugins, extensions, tools, MCP servers,
+   * programs to notify. Sign-ins, models and providers stay. The same goes for `readOnly`.
    */
   readonly withoutOwnSetup?: boolean;
   readonly inputsDir: string | null;

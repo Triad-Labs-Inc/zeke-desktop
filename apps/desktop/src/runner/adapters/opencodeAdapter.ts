@@ -14,7 +14,7 @@ import type {
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
-import { refuseUnheldRun } from "../readOnlyRun.ts";
+import { refuseUnheldRun, unheldCodeOf } from "../readOnlyRun.ts";
 import {
   buildProviderChildEnv,
   isRecord,
@@ -34,7 +34,6 @@ import {
   buildOpenCodeBasicAuth,
   buildOpenCodeConfigContent,
   buildOpenCodePermissionRuleset,
-  openCodeEnvWithoutOwnSetup,
   classifyOpenCodeCliVersion,
   consumeOpenCodeSseStream,
   createOpenCodeStreamState,
@@ -49,6 +48,11 @@ import {
   parseOpenCodeProvidersResponse,
   resolveOpenCodeTurnVariant,
 } from "./opencodeProtocol.ts";
+import {
+  materializeOpenCodeWithoutOwnSetup,
+  type OpenCodeWithoutOwnSetup,
+  startedByOpenCode,
+} from "./opencodeOwnSetup.ts";
 import {
   attachOpenCode2DocumentMcp,
   buildOpenCode2Env,
@@ -138,7 +142,8 @@ export interface OpenCodeAdapterOptions {
     readonly configDir: string | null;
     readonly password: string;
     readonly configContent: string;
-    readonly withoutOwnSetup?: boolean;
+    /** Set for a run without the person's own setup, whose `configDir` must not be used then. */
+    readonly envWithoutOwnSetup?: Readonly<Record<string, string>>;
     readonly processHost: AdapterRunInput["processHost"];
     readonly signal: AbortSignal;
   }) => Promise<SpawnedOpenCodeServer>;
@@ -381,7 +386,7 @@ const defaultSpawnOpenCodeServer = async (options: {
   readonly configDir: string | null;
   readonly password: string;
   readonly configContent: string;
-  readonly withoutOwnSetup?: boolean;
+  readonly envWithoutOwnSetup?: Readonly<Record<string, string>>;
   readonly processHost: AdapterRunInput["processHost"];
   readonly signal: AbortSignal;
 }): Promise<SpawnedOpenCodeServer> => {
@@ -399,12 +404,12 @@ const defaultSpawnOpenCodeServer = async (options: {
             OPENCODE_SERVER_PASSWORD: options.password,
             OPENCODE_CONFIG_CONTENT: options.configContent,
           };
+          if (options.envWithoutOwnSetup !== undefined) {
+            return { ...env, ...options.envWithoutOwnSetup };
+          }
           const dir = resolveConfigDir(options.configDir, process.env[opencodeConfigDirEnvKey]);
           if (dir !== null) {
             env[opencodeConfigDirEnvKey] = dir;
-          }
-          if (options.withoutOwnSetup === true) {
-            Object.assign(env, openCodeEnvWithoutOwnSetup);
           }
           return env;
         })();
@@ -915,6 +920,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
       let v2TurnReachedTerminalEvent = false;
       let activeSessionId: string | undefined;
       let docMcpServer: StudioDocumentMcpHttpServerHandle | undefined;
+      let withoutOwnSetup: OpenCodeWithoutOwnSetup | undefined;
       let cancelPromise: Promise<void> | undefined;
       let terminalEmitted = false;
       let abortRequestSent = false;
@@ -1512,6 +1518,22 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             withoutOwnSetup: input.withoutOwnSetup === true,
           });
 
+          if (input.readOnly === true || input.withoutOwnSetup === true) {
+            withoutOwnSetup = await materializeOpenCodeWithoutOwnSetup({
+              configDir: opencodeConfigDir,
+              baseEnv,
+            });
+            const provider = parsedModel?.providerID;
+            if (provider !== undefined && withoutOwnSetup.providersLeftOut.includes(provider)) {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: unheldCodeOf(input),
+                errorMessage: `The provider "${provider}" in OpenCode's settings runs code of its own, which this thread may not do.`,
+              });
+              return;
+            }
+          }
+
           serverHandle = await spawnServer({
             runId: input.runId,
             binaryPath,
@@ -1520,7 +1542,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             configDir: opencodeConfigDir,
             password,
             configContent,
-            withoutOwnSetup: input.readOnly === true || input.withoutOwnSetup === true,
+            ...(withoutOwnSetup !== undefined ? { envWithoutOwnSetup: withoutOwnSetup.env } : {}),
             processHost: input.processHost,
             signal: cancelController.signal,
           });
@@ -1544,6 +1566,29 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           });
           if (!health.ok) {
             throw new Error(`OpenCode server health check failed (${health.status}).`);
+          }
+
+          if (withoutOwnSetup !== undefined) {
+            const loaded = await fetchOpenCodeJson({
+              baseUrl: serverHandle.baseUrl,
+              pathname: "/config",
+              password: serverHandle.password,
+              directory: input.workDir,
+              signal: cancelController.signal,
+              timeoutMillis: requestTimeoutMillis,
+            });
+            const started = loaded.ok ? startedByOpenCode(loaded.data) : null;
+            if (started === null || started.length > 0) {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: unheldCodeOf(input),
+                errorMessage:
+                  started === null
+                    ? "OpenCode didn't say which settings it uses, so Zeke can't keep it to what this thread may do."
+                    : `OpenCode's settings from your company start things by themselves (${started.join(", ")}), which this thread may not do.`,
+              });
+              return;
+            }
           }
 
           // Open or resume OpenCode 1.x session.
@@ -1863,6 +1908,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           } else {
             await docMcpServer?.close().catch(() => undefined);
             await serverHandle?.terminate(disposeGraceMillis).catch(() => undefined);
+            await withoutOwnSetup?.cleanup();
           }
           emitTerminalOnce({
             status: isUserCancelled() ? "cancelled" : "failed",
