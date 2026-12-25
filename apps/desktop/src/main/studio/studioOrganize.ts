@@ -102,6 +102,8 @@ export const makeStudioOrganizeOps = (deps: {
   readonly hasActiveRunForChat?: (scope: StudioScope, chatId: string) => boolean;
   /** A settled chat came back, so what waited for it may be delivered. */
   readonly onChatReopened?: (scope: StudioScope, chatId: string) => Effect.Effect<void>;
+  /** Puts settings that were just saved to work, before the caller hears they were. */
+  readonly onSettingsSaved?: (scope: StudioScope, settings: StudioSettings) => Effect.Effect<void>;
   readonly validatePickedStorageFolder?: (
     scope: StudioScope,
     rawPath: string,
@@ -351,12 +353,16 @@ export const makeStudioOrganizeOps = (deps: {
               ...(request.copyPrivateFiles !== undefined
                 ? { copyPrivateFiles: request.copyPrivateFiles }
                 : {}),
+              ...(request.maxRunningThreads !== undefined
+                ? { maxRunningThreads: request.maxRunningThreads }
+                : {}),
             }),
           );
           if (updated.ok) {
             yield* projection.emitScopePatches(scope, [
               { kind: "settings_changed", settings: updated.data },
             ]);
+            yield* deps.onSettingsSaved?.(scope, updated.data) ?? Effect.void;
           }
           return updated;
         }),

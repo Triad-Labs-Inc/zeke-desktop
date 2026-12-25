@@ -320,6 +320,15 @@ export interface StudioAnswerQuestionResult {
   readonly question: StudioThreadQuestion;
 }
 
+/**
+ * Why a thread's next run has not begun: every slot is taken, or another
+ * thread works in the same shared folder.
+ */
+export type StudioRunWait = "slot" | "folder";
+
+/** The runs that wait, by run ID. A queued run that is not here is already getting ready. */
+export type StudioRunWaits = Readonly<Record<string, StudioRunWait>>;
+
 export interface StudioSnapshot {
   readonly enabled: boolean;
   readonly scope: StudioScope | null;
@@ -345,6 +354,7 @@ export interface StudioSnapshot {
    * oldest first. `fromChatId` is the thread that needs the answer.
    */
   readonly questionsForPerson?: ReadonlyArray<StudioThreadMessage>;
+  readonly runWaits?: StudioRunWaits;
 }
 
 export interface StudioChatPage {
@@ -494,6 +504,11 @@ export type StudioPatch =
   | {
       readonly kind: "settings_changed";
       readonly settings: StudioSettings;
+    }
+  | {
+      /** Every run that waits now; it replaces what was known. */
+      readonly kind: "run_waits_changed";
+      readonly runWaits: StudioRunWaits;
     }
   | {
       readonly kind: "library_file_rename_ambiguous";
@@ -782,6 +797,7 @@ export interface StudioUpdateSettingsRequest extends StudioExpectedScopeGuard {
   readonly autoManageClonedRepos?: boolean | undefined;
   readonly autoManageCreatedProjects?: boolean | undefined;
   readonly copyPrivateFiles?: boolean | undefined;
+  readonly maxRunningThreads?: number | undefined;
 }
 
 export interface StudioUpdateDraftRequest extends StudioExpectedScopeGuard {

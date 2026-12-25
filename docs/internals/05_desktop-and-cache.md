@@ -258,6 +258,16 @@
   `(epoch, runId)` to reap survivors on crash/shutdown/sleep-stall, and `runner.js` runs an
   `.unref()`'d parent-PID liveness watchdog (`ZEKE_MAIN_PID`) because Electron `utilityProcess`
   uses Mojo `parentPort` rather than Node IPC `"disconnect"`.
+- **Threads running at once (`maxRunningThreads`, `studioScheduler.ts`):** each workspace saves its
+  own number, but only one applies at a time, to the working runs of all of them together, because
+  they share one computer: that of the workspace open in the window, or the last one open when none
+  is. A run waiting for an approval is not counted, so threads the person has not answered
+  never block the rest; once answered it goes on at once, even over the limit. It still keeps its
+  thread and its shared checkout. Lowering the number stops nothing. The person's runs, retries of
+  agent-started ones included, go before the other agent-started ones (`delegation`), but after three of them the first agent run in line goes next,
+  so none waits forever ([studioRunOrder.ts](../../apps/desktop/src/main/studio/studioRunOrder.ts)).
+  A thread's own turns never swap places. `queued` also covers a run that has its slot and is still
+  getting its worktree ready, so what a thread waits for is told by `runWaits`, not by its status.
 - **Self-describing harnesses & sticky permissions (`HarnessAdapter.ts`, `studioState.ts`):**
   Five local harnesses plug into the same `HarnessAdapter` registry (`claude-code`, `codex`,
   `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to

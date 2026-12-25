@@ -982,6 +982,8 @@ describe("a question left open", () => {
       const chatId = yield* afterCutOff(
         (agent, asked) =>
           Effect.gen(function* () {
+            const limited = yield* (yield* Studio).updateSettings({ maxRunningThreads: 3 });
+            assert.isTrue(limited.ok);
             for (const name of ["a", "b", "c"]) {
               yield* say(yield* makeChat(name), `Fill ${name}`);
             }

@@ -1401,6 +1401,7 @@ export {
   StudioCodebaseOrigin,
   StudioCodebaseSetupCommand,
   StudioCodebaseStorageSetting,
+  StudioMaxRunningThreads,
   StudioExecutionMode,
   StudioPickedCodebaseFolder,
   StudioPrivateFilesChoice,

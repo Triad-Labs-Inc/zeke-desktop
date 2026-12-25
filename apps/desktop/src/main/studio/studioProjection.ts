@@ -30,6 +30,7 @@ import {
   type StudioInvalidatedEvent,
   type StudioInvalidationReason,
   type StudioPatch,
+  type StudioRunWaits,
   type StudioSnapshot,
   type StudioStream,
 } from "../../studioIpc.ts";
@@ -679,6 +680,8 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
     readonly capabilities: ReadonlyArray<RunnerProviderCapability>;
     readonly runnerPhase: RunnerSupervisorPhase;
     readonly notice: string | null;
+    /** Read with the snapshot's revision, so a later patch is never older than it. */
+    readonly runWaits: () => StudioRunWaits;
   }): Effect.Effect<StudioSnapshot, StudioStoreError> =>
     emitMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -700,6 +703,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           settings: data.settings,
           heldMailByChat: deps.heldMail?.(args.scope) ?? {},
           questionsForPerson: yield* deps.store.listOpenQuestionsForPerson(args.scope),
+          runWaits: args.runWaits(),
         };
       }),
     );

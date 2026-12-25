@@ -25,7 +25,9 @@ import { splitStudioTurn, studioBurstEndMs } from "../../lib/studioActivityBurst
 import { buildRunTarget } from "../../lib/studioModels.ts";
 import { computeStudioTimelineSwitches } from "../../lib/studioModelSwitch.ts";
 import { isStudioOnboardingActive } from "../../lib/studioOnboarding.ts";
+import { studioRunWaitWords, useStudioRunWaitWords } from "../../lib/studioRunWaits.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
+import type { StudioStoreState } from "../../lib/studioStoreTypes.ts";
 import { cn } from "../../lib/utils.ts";
 import { Notice } from "../notice.tsx";
 import { PageHeader } from "../page-header.tsx";
@@ -93,6 +95,7 @@ const emptyActivities: ReadonlyArray<StudioActivityItem> = [];
 const unusualStatusMeta = (
   activeRunStatus: StudioRunStatus | null,
   runnerPhase: RunnerSupervisorPhase,
+  waitWords: string | null,
 ): string | undefined => {
   if (runnerPhase === "restarting") {
     return "Restarting…";
@@ -109,7 +112,7 @@ const unusualStatusMeta = (
     case "cancelling":
       return "Stopping…";
     case "queued":
-      return "Queued";
+      return waitWords ?? "Queued";
     case "starting":
     case "running":
       return "Working…";
@@ -117,6 +120,12 @@ const unusualStatusMeta = (
       return undefined;
   }
 };
+
+/** The open chat's run at work or next in line. */
+const activeRunOf = (s: StudioStoreState): StudioRun | undefined =>
+  s.activeView !== "chats" || s.selectedChatId === null
+    ? undefined
+    : s.chatPages[s.selectedChatId]?.runs.find((run) => !isTerminalRunStatus(run.status));
 
 const hasBoard = (files: ReadonlyArray<StudioLibraryFile> | undefined): boolean =>
   files?.some(({ relativePath }) => isStudioBoardPath(relativePath)) === true;
@@ -651,6 +660,7 @@ function StudioChatViewportInner({
   }, [scrollTrigger]);
 
   const liveRun = page?.runs.find((run) => !isTerminalRunStatus(run.status));
+  const liveRunWaitWords = useStudioRunWaitWords(liveRun);
   const liveRunActivities =
     liveRun !== undefined ? (page?.activities[liveRun.runId] ?? emptyActivities) : emptyActivities;
 
@@ -783,11 +793,12 @@ function StudioChatViewportInner({
           >
             <StudioLiveMark status={liveRun.status} />
             <span className={cn("min-w-0 truncate", studioLiveTextClass(liveRun.status))}>
-              {studioLiveHeadline(
-                liveRun.status,
-                liveRunActivities,
-                hasBoard(page?.filesByRun?.[liveRun.runId]) ? liveRun.plan : undefined,
-              )}
+              {liveRunWaitWords ??
+                studioLiveHeadline(
+                  liveRun.status,
+                  liveRunActivities,
+                  hasBoard(page?.filesByRun?.[liveRun.runId]) ? liveRun.plan : undefined,
+                )}
             </span>
             <span aria-hidden="true" className="shrink-0 text-muted-foreground">
               ·
@@ -996,13 +1007,8 @@ export function StudioPage({
     const summaryTitle = s.chats.find((c) => c.chat.chatId === s.selectedChatId)?.chat.title;
     return summaryTitle || "Studio";
   });
-  const activeRunStatus = useStudioStore((s) => {
-    if (s.activeView !== "chats" || s.selectedChatId === null) {
-      return null;
-    }
-    const page = s.chatPages[s.selectedChatId];
-    return page?.runs.find((run) => !isTerminalRunStatus(run.status))?.status ?? null;
-  });
+  const activeRunStatus = useStudioStore((s) => activeRunOf(s)?.status ?? null);
+  const activeRunWaitWords = useStudioStore((s) => studioRunWaitWords(s, activeRunOf(s)));
   const chatError = useStudioStore((s) =>
     s.selectedChatId !== null ? (s.chatErrors[s.selectedChatId] ?? null) : null,
   );
@@ -1012,7 +1018,7 @@ export function StudioPage({
   const runnerPhase = useStudioStore((s) => s.runnerPhase);
   const actions = useStudioStore((s) => s.actions);
 
-  const meta = unusualStatusMeta(activeRunStatus, runnerPhase);
+  const meta = unusualStatusMeta(activeRunStatus, runnerPhase, activeRunWaitWords);
   const errorText = actionError ?? chatError ?? snapshotError ?? notice;
 
   useStudioDiffAutoRefresh();

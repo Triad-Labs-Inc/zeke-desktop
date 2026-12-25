@@ -34,6 +34,7 @@ import {
   studioTitleSources,
   topLevelStudioChatPlace,
 } from "./studioState.ts";
+import { studioMaxRunningThreadsRange } from "./studioTitles.ts";
 
 /**
  * Wire and storage contracts for Agentic Studio.
@@ -622,6 +623,10 @@ export const StudioCodebaseStorageSetting = Schema.Union([
 ]);
 export type StudioCodebaseStorageSetting = typeof StudioCodebaseStorageSetting.Type;
 
+export const StudioMaxRunningThreads = Schema.Int.check(
+  Schema.isBetween(studioMaxRunningThreadsRange),
+);
+
 /** Studio preferences kept in the scope's own database, on this computer only. */
 export const StudioSettings = Schema.Struct({
   titleModel: StudioTitleModelSetting,
@@ -629,5 +634,6 @@ export const StudioSettings = Schema.Struct({
   autoManageClonedRepos: Schema.optional(Schema.Boolean),
   autoManageCreatedProjects: Schema.optional(Schema.Boolean),
   copyPrivateFiles: Schema.optional(Schema.Boolean),
+  maxRunningThreads: Schema.optional(StudioMaxRunningThreads),
 });
 export type StudioSettings = typeof StudioSettings.Type;

@@ -9,6 +9,7 @@ import {
   StudioChatStatus,
   StudioCodebaseOrigin,
   StudioCodebaseStorageSetting,
+  StudioMaxRunningThreads,
   StudioLibraryFileFilter,
   StudioLibraryFileOrigin,
   StudioPlan,
@@ -101,6 +102,7 @@ export const isStudioProjectInstructions = Schema.is(StudioProjectInstructions);
 export const isStudioProjectTintIndex = Schema.is(StudioProjectTintIndex);
 export const isStudioTitleModelSetting = Schema.is(StudioTitleModelSetting);
 export const isStudioCodebaseOrigin = Schema.is(StudioCodebaseOrigin);
+export const isStudioMaxRunningThreads = Schema.is(StudioMaxRunningThreads);
 export const isStudioCodebaseStorageSetting = Schema.is(StudioCodebaseStorageSetting);
 
 export const assertNonEmptyId = (

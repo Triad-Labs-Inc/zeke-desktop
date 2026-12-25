@@ -144,6 +144,13 @@ const say = (chatId: string, prompt: string) =>
     return started.data.run.runId;
   });
 
+const setMaxRunning = (maxRunningThreads: number) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const saved = yield* studio.updateSettings({ maxRunningThreads });
+    assert.isTrue(saved.ok);
+  });
+
 const runsOf = (chatId: string, scope: StudioScope = scopeA) =>
   Effect.gen(function* () {
     const store = yield* StudioStore;
@@ -289,6 +296,7 @@ const makeFamily = Effect.gen(function* () {
 /** Three other threads at work, so whatever comes next stays queued. */
 const fillSlots = (agent: ReturnType<typeof makeAgent>) =>
   Effect.gen(function* () {
+    yield* setMaxRunning(3);
     const count = agent.inputs.length;
     for (const name of ["a", "b", "c"]) {
       yield* say(yield* makeChat(name), `Fill ${name}`);
@@ -434,6 +442,7 @@ describe("StudioMailbox", () => {
     return withApp(agent, () =>
       Effect.gen(function* () {
         const other = yield* makeChat("Other");
+        yield* setMaxRunning(3);
         for (const name of ["a", "b", "c"]) {
           yield* say(yield* makeChat(name), `Fill ${name}`);
         }
@@ -1241,6 +1250,7 @@ describe("StudioMailbox", () => {
       () =>
         Effect.gen(function* () {
           const studio = yield* Studio;
+          yield* setMaxRunning(3);
           for (const name of ["a", "b", "c"]) {
             yield* say(yield* makeChat(name), `Fill ${name}`);
           }

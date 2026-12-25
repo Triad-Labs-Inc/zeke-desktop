@@ -18,6 +18,7 @@ import {
   studioStepDurationMs,
   studioTimeMs,
 } from "../../lib/studioActivityBursts.ts";
+import { useStudioRunWaitWords } from "../../lib/studioRunWaits.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   studioCardClass,
@@ -234,7 +235,9 @@ export function StudioActiveBurstCard({
 }) {
   const [open, setOpen] = useState(false);
   const listId = useId();
-  const headline = studioLiveHeadline(run.status, items, isOnBoard ? run.plan : undefined);
+  const waitWords = useStudioRunWaitWords(run);
+  const headline =
+    waitWords ?? studioLiveHeadline(run.status, items, isOnBoard ? run.plan : undefined);
   const running = items.findLast((item) => item.status === "running");
   const liveDetail = isStudioRunWaiting(run.status) ? null : compactLiveDetail(running?.detail);
   return (

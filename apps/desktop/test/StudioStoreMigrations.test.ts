@@ -688,6 +688,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               autoManageClonedRepos: false,
               autoManageCreatedProjects: false,
               copyPrivateFiles: true,
+              maxRunningThreads: 9,
             });
             assert.deepStrictEqual(chosen, {
               titleModel: { provider: "claude-code", model: "claude-haiku-4-5" },
@@ -695,6 +696,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               autoManageClonedRepos: false,
               autoManageCreatedProjects: false,
               copyPrivateFiles: true,
+              maxRunningThreads: 9,
             });
             assert.deepStrictEqual(
               (yield* studio.updateSettings(scopeA, { titleModel: "off" })).titleModel,
@@ -724,6 +726,7 @@ describe("StudioStore schema v3: projects, title sources, and settings", () => {
               autoManageClonedRepos: false,
               autoManageCreatedProjects: false,
               copyPrivateFiles: true,
+              maxRunningThreads: 9,
             });
           }),
         );

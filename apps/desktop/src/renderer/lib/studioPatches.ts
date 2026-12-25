@@ -23,6 +23,7 @@ import type {
   StudioChatPage,
   StudioChatSummary,
   StudioPatch,
+  StudioRunWaits,
   StudioTurnSnapshotSummary,
 } from "../../studioIpc.ts";
 
@@ -48,6 +49,7 @@ export interface ScopePatchTarget {
   readonly heldMailByChat?: Readonly<Record<string, number>>;
   readonly questionsForPerson?: ReadonlyArray<StudioThreadMessage>;
   readonly studioSettings?: StudioSettings;
+  readonly runWaits?: StudioRunWaits;
 }
 
 /** Active projects in the order the sidebar lists them: by name, then age. */
@@ -256,6 +258,7 @@ export const applyScopePatches = (
   let heldMailByChat = current.heldMailByChat;
   let questionsForPerson = current.questionsForPerson;
   let studioSettings = current.studioSettings;
+  let runWaits = current.runWaits;
   let capabilitiesChanged = false;
   const deletedChatIds: Array<string> = [];
 
@@ -366,6 +369,9 @@ export const applyScopePatches = (
       case "settings_changed":
         studioSettings = patch.settings;
         break;
+      case "run_waits_changed":
+        runWaits = patch.runWaits;
+        break;
       case "text_delta":
       case "message_upserted":
       case "activity_appended":
@@ -394,6 +400,7 @@ export const applyScopePatches = (
       ...(heldMailByChat !== undefined ? { heldMailByChat } : {}),
       ...(questionsForPerson !== undefined ? { questionsForPerson } : {}),
       ...(studioSettings !== undefined ? { studioSettings } : {}),
+      ...(runWaits !== undefined ? { runWaits } : {}),
     },
     deletedChatIds,
     capabilitiesChanged,
@@ -710,6 +717,7 @@ export const applyChatPatches = (
       case "questions_closed":
       case "turn_snapshot_updated":
       case "settings_changed":
+      case "run_waits_changed":
         break;
     }
   }

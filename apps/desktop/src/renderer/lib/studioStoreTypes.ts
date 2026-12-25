@@ -61,6 +61,7 @@ import type {
   StudioRecoverMode,
   StudioRemoveManagedCodebaseResult,
   StudioRestoreLibraryFileVersionResult,
+  StudioRunWaits,
   StudioSavedExport,
   StudioSettledChatsView,
   StudioSlidesImageImport,
@@ -214,6 +215,8 @@ export interface StudioStoreState {
   /** What threads asked the person and still wait to hear, oldest first; `fromChatId` asks. */
   readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
   readonly studioSettings: StudioSettings;
+  /** Why queued runs have not begun yet, by run. */
+  readonly runWaits: StudioRunWaits;
   /** The project the sidebar is narrowed to, or `null` for All projects. */
   readonly selectedProjectId: string | null;
   readonly sidebarPane: StudioSidebarPane;
@@ -637,6 +640,7 @@ export const initialScopedFields = (): Omit<
   heldMailByChat: {},
   questionsForPerson: [],
   studioSettings: defaultStudioSettings,
+  runWaits: {},
   selectedProjectId: null,
   sidebarPane: "threads",
   sidebarMode: "active",
