@@ -674,6 +674,9 @@ describe.skipIf(gitBinary === null)("asking the person which repository", () => 
           renameSync(makeGitRepo("zeke-web"), web);
           renameSync(path.join(web, ".git"), path.join(web, "git"));
           assert.isFalse((yield* start(agent, chatId, moved.codebaseId)).ok);
+          const third = yield* choose(questionId, moved.codebaseId);
+          assert.include(third.ok ? "" : third.message, "isn't where it was linked");
+          assert.lengthOf(yield* openQuestions, 1);
           assert.lengthOf((yield* studio.getSnapshot).chats, 1);
         }),
       );

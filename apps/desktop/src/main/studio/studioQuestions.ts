@@ -35,7 +35,11 @@ import {
   type StudioStoreError,
   type StudioStoreService,
 } from "./store/StudioStore.ts";
-import { requireTrustedRoot, type StudioCodebaseRootGuard } from "./studioCodebases.ts";
+import {
+  requireTrustedRepository,
+  requireTrustedRoot,
+  type StudioCodebaseRootGuard,
+} from "./studioCodebases.ts";
 import type { StudioMailboxService } from "./studioMailbox.ts";
 import { fitsInMail } from "./studioMailFormat.ts";
 import {
@@ -65,6 +69,7 @@ export interface StudioQuestionsDeps {
   readonly feed: Pick<StudioQuestionFeed, "changed">;
   readonly pictures: StudioNamedPictures;
   readonly directories: StudioCodebaseRootGuard;
+  readonly gitBinary: Effect.Effect<string | null>;
   readonly isChatDeleting: (scope: StudioScope, chatId: string) => boolean;
 }
 
@@ -494,16 +499,35 @@ export const makeStudioQuestions = (deps: StudioQuestionsDeps) => {
         };
       }
       const name = repositoryName(codebase);
-      const isThere = yield* requireTrustedRoot(codebase, deps.directories, scope).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
-      return isThere
-        ? { ok: true, body: name, payload: { outcome: "repository", codebaseId } }
-        : {
+      const guard = deps.directories;
+      const git = codebase.isGitRepo ? yield* deps.gitBinary : null;
+      if (codebase.isGitRepo && git === null) {
+        return {
+          ok: false,
+          message: `Git isn't installed on this computer, so no thread can work in ${name}.`,
+        };
+      }
+      // As when a thread starts there, or its agent would be given one that is refused.
+      return yield* (
+        git === null
+          ? requireTrustedRoot(codebase, guard, scope)
+          : requireTrustedRepository({ git, codebase, guard, scope })
+      ).pipe(
+        Effect.as<ReadReply>({
+          ok: true,
+          body: name,
+          payload: { outcome: "repository", codebaseId },
+        }),
+        Effect.catch((error) =>
+          Effect.succeed<ReadReply>({
             ok: false,
-            message: `${name} isn't where it was linked any more. Link it again, or choose another one.`,
-          };
+            message:
+              error.code === "changed"
+                ? `${name} isn't where it was linked any more. Link it again, or choose another one.`
+                : `Zeke could not read ${name}. Try again, or choose another one.`,
+          }),
+        ),
+      );
     });
 
   /** The person's answer, or Skip. The caller holds the scope lock; the store lets one answer in. */

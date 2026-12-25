@@ -574,6 +574,7 @@ const makeStudio = Effect.gen(function* () {
       workDirOf: dispatcher.workDirOf,
     }),
     directories,
+    gitBinary: resolveGitBinary(),
     isChatDeleting: (scope, chatId) =>
       deletingChatKeys.has(chatDeleteKey(scopeKeyOf(scope), chatId)),
   });

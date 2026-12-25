@@ -40,6 +40,7 @@ import {
 } from "./studioRepositories.ts";
 import { chooseThreadTarget } from "./studioThreadTarget.ts";
 import { readThreadStart, threadBriefId, type ThreadStart } from "./studioThreadStart.ts";
+import { hasWorktreeBase } from "./studioWorktreeBase.ts";
 import type { ZekeToolCall } from "./studioZekeTools.ts";
 
 /**
@@ -325,15 +326,17 @@ export const makeStartThread = (deps: StartThreadDeps) => {
       const git = yield* deps.gitBinary;
       if (git === null) return refuse("not_found", noGit);
       yield* requireTrustedRepository({ git, codebase, guard, scope });
-      const refs = yield* runStudioGitCommand(
+      const hasBase = yield* hasWorktreeBase({
         git,
-        ["for-each-ref", "--count=1", "refs/heads", "refs/remotes"],
-        { cwd: codebase.rootPath, timeoutMillis: gitTimeoutMillis, readOnly: true },
-      );
-      if (refs.ok && refs.stdout.trim() === "") {
+        repoRoot: codebase.rootPath,
+        defaultBranch: codebase.defaultBranch,
+      });
+      if (hasBase !== true) {
         return refuse(
           "not_found",
-          `${name} has no commit to start from yet. The person has to make the first one.`,
+          hasBase === "unknown"
+            ? `${name} has no commit on this computer, and Zeke could not reach its remote to get one. Try again later.`
+            : `${name} has no commit to start from yet. The person has to make the first one.`,
         );
       }
       return {

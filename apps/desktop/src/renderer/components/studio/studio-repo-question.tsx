@@ -7,6 +7,7 @@ import { activeProjectIdOf } from "../../lib/studioProjects.ts";
 import { type StudioRepoChoice, studioRepoChoices } from "../../lib/studioRepoChoices.ts";
 import { useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
+import { Button } from "../ui/button.tsx";
 import {
   StudioAttachCodebaseDrawer,
   type StudioCodebaseDrawerTarget,
@@ -24,12 +25,15 @@ function ChoiceRow({
   icon,
   name,
   detail,
+  path,
   disabled,
   onChoose,
 }: {
   readonly icon: ReactNode;
   readonly name: string;
   readonly detail?: string;
+  /** Where it is, for when the row is too narrow to say which one it is. */
+  readonly path?: string;
   readonly disabled: boolean;
   readonly onChoose: () => void;
 }) {
@@ -38,6 +42,7 @@ function ChoiceRow({
     <button
       type="button"
       aria-label={detail === undefined ? undefined : `${name}, ${detail}`}
+      title={path}
       aria-disabled={disabled}
       onClick={() => {
         if (!disabled) onChoose();
@@ -69,6 +74,7 @@ function RepoRow({
         icon={<Icon aria-hidden="true" />}
         name={codebase.name}
         detail={detail}
+        path={codebase.rootPath}
         disabled={disabled}
         onChoose={onChoose}
       />
@@ -195,6 +201,16 @@ export function StudioRepoQuestion({
           setIsCreating(true);
         }}
       />
+      <div className="pt-1">
+        <Button
+          variant="ghost"
+          disabled={isLocked}
+          onClick={() => onReply({ kind: "skip" })}
+          className="-ml-0.75 text-muted-foreground"
+        >
+          Skip
+        </Button>
+      </div>
       {error === null ? null : (
         <p role="alert" className="px-2.5 py-2 text-detail wrap-anywhere text-destructive">
           {error}

@@ -15,8 +15,37 @@ export interface StudioRepoChoices {
   readonly elsewhere: ReadonlyArray<StudioRepoChoice>;
 }
 
-/** The last two parts of a path, "work/launch-site", for repos that share a name. */
-const shortPath = (rootPath: string): string => rootPath.split(/[\\/]/u).slice(-2).join("/");
+const pathParts = (rootPath: string): ReadonlyArray<string> => rootPath.split(/[\\/]/u);
+const endOf = (path: ReadonlyArray<string>, length: number): string =>
+  path.slice(-length).join("/");
+
+/** The end of a path, "work/launch-site", as long as it takes to be no other's. */
+const shortPath = (rootPath: string, others: ReadonlyArray<string>): string => {
+  const parts = pathParts(rootPath);
+  let length = 2;
+  while (
+    length < parts.length &&
+    others.some((other) => endOf(pathParts(other), length) === endOf(parts, length))
+  ) {
+    length += 1;
+  }
+  return endOf(parts, length);
+};
+
+/** The other choices that would look the same: by name alone, or beside the same words too. */
+const lookAlikes = (
+  choice: StudioRepoChoice,
+  choices: ReadonlyArray<StudioRepoChoice>,
+  detail?: string,
+): ReadonlyArray<string> =>
+  choices
+    .filter(
+      (other) =>
+        other !== choice &&
+        other.codebase.name.toLowerCase() === choice.codebase.name.toLowerCase() &&
+        (detail === undefined || other.detail === detail),
+    )
+    .map(({ codebase }) => codebase.rootPath);
 
 const plainDetail = ({ isGitRepo, defaultBranch }: StudioProjectCodebase): string =>
   isGitRepo ? (defaultBranch ?? "Git") : "Folder";
@@ -39,15 +68,22 @@ export const studioRepoChoices = (
     const project = projects.find((entry) => entry.projectId === codebase.projectId);
     elsewhere.push({ codebase, detail: `In ${project?.name ?? "Personal"}` });
   }
+  const here = linked.map((codebase) => ({ codebase, detail: plainDetail(codebase) }));
   return {
-    linked: linked.map((codebase) => ({
-      codebase,
-      detail: linked.some(
-        (other) => other !== codebase && other.name.toLowerCase() === codebase.name.toLowerCase(),
-      )
-        ? shortPath(codebase.rootPath)
-        : plainDetail(codebase),
-    })),
-    elsewhere,
+    linked: here.map((choice) => {
+      const others = lookAlikes(choice, here);
+      return others.length === 0
+        ? choice
+        : { ...choice, detail: shortPath(choice.codebase.rootPath, others) };
+    }),
+    elsewhere: elsewhere.map((choice) => {
+      const others = lookAlikes(choice, elsewhere, choice.detail);
+      return others.length === 0
+        ? choice
+        : {
+            ...choice,
+            detail: `${choice.detail} · ${shortPath(choice.codebase.rootPath, others)}`,
+          };
+    }),
   };
 };

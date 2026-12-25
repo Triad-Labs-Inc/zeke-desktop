@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach } from "vitest";
 import { inspectStudioPrStatus } from "../src/main/studio/studioPullRequests.ts";
 import {
+  hasWorktreeBase,
   isGitRefName,
   makeStudioWorktreeBases,
   type StudioWorktreeBases,
@@ -32,6 +33,9 @@ const resolveBase = (
   defaultBranch: string | null = "main",
   bases: StudioWorktreeBases = makeStudioWorktreeBases(),
 ) => bases.resolve({ git: gitBinary!, repoRoot: repo, repoKey: repo, defaultBranch });
+
+const has = (repoRoot: string, defaultBranch: string | null = "main") =>
+  hasWorktreeBase({ git: gitBinary!, repoRoot, defaultBranch });
 
 /** A thread's worktree made from what `resolveBase` answers, and its counts. */
 const startThread = (repo: string) =>
@@ -360,6 +364,39 @@ describe.skipIf(gitBinary === null)("studioWorktreeBase: attached more than once
       });
       assert.isTrue(existsSync(flag));
       assert.strictEqual(raced.label, "the latest origin/trunk");
+    }),
+  );
+
+  it.effect("knows whether there is a commit to start from, on this computer or the remote's", () =>
+    Effect.gen(function* () {
+      const parent = makeTempDir("zeke-worktree-empty-");
+      const bare = path.join(parent, "site.git");
+      const clone = path.join(parent, "site");
+      git(parent, "init", "--quiet", "--bare", "--initial-branch=main", bare);
+      git(parent, "clone", "--quiet", bare, clone);
+      assert.isFalse(yield* has(clone));
+      assert.isFalse(yield* has(clone, null));
+
+      // Somebody else pushes the first commit, which this clone has yet to hear of.
+      const other = makeGitRepo("other");
+      git(other, "push", "--quiet", bare, "main");
+      assert.strictEqual(git(clone, "for-each-ref"), "");
+      assert.isTrue(yield* has(clone));
+      assert.isTrue(yield* has(clone, null));
+      const { ref } = yield* resolveBase(clone, null);
+      assert.strictEqual(git(clone, "rev-parse", ref), git(other, "rev-parse", "HEAD"));
+
+      // A checkout of a single tag is on no branch and has none.
+      git(other, "tag", "v1");
+      git(other, "checkout", "--quiet", "--detach", "v1");
+      git(other, "branch", "--quiet", "-D", "main");
+      assert.isTrue(yield* has(other, null));
+
+      const alone = path.join(parent, "alone");
+      git(parent, "init", "--quiet", "--initial-branch=main", alone);
+      assert.isFalse(yield* has(alone));
+      git(alone, "remote", "add", "origin", path.join(parent, "nowhere.git"));
+      assert.strictEqual(yield* has(alone), "unknown");
     }),
   );
 });

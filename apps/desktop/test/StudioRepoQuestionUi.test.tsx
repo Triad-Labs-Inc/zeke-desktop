@@ -157,6 +157,7 @@ describe("Which repo is this for?", () => {
       "zeke-webIn Web",
       "Link an existing repo…",
       "Create a new repo…",
+      "Skip",
     ]);
     await user.dblClick(row(/^triad-site/));
     expect(answers()).toEqual([{ kind: "repository", codebaseId: "cb-triad-site" }]);
@@ -172,8 +173,34 @@ describe("Which repo is this for?", () => {
     studioStore.getState().actions.resetForTests();
     resetStudioQuestionFocusForTests();
     await setUp([]);
-    expect(rows()).toEqual(["Link an existing repo…", "Create a new repo…"]);
+    expect(rows()).toEqual(["Link an existing repo…", "Create a new repo…", "Skip"]);
     expect(screen.queryByRole("separator")).toBeNull();
+  });
+
+  it("shows as much of a path as tells repos with one name apart, here and in other projects", async () => {
+    const at = (codebaseId: string, projectId: string, rootPath: string) =>
+      repoOf("site", projectId, { codebaseId, rootPath });
+    await setUp([
+      at("a", "p-launch", "/Users/ada/client-a/work/site"),
+      at("b", "p-launch", "/Users/ada/client-b/work/site"),
+      at("c", "p-web", "/Users/ada/web/new/site"),
+      at("d", "p-web", "/Users/ada/web/old/site"),
+      repoOf("docs", "p-web"),
+    ]);
+    expect(rows().slice(0, 5)).toEqual([
+      "siteclient-a/work/site",
+      "siteclient-b/work/site",
+      "siteIn Web · new/site",
+      "docsIn Web",
+      "siteIn Web · old/site",
+    ]);
+    expect(row("site, client-b/work/site").title).toBe("/Users/ada/client-b/work/site");
+  });
+
+  it("can be skipped when no repo fits", async () => {
+    const { user, answers } = await setUp([site]);
+    await user.click(row("Skip"));
+    expect(answers()).toEqual([{ kind: "skip" }]);
   });
 
   it("links one through the drawer, and answers nothing when that is cancelled", async () => {
