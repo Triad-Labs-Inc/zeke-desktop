@@ -740,6 +740,29 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
     );
   });
 
+  it.effect("have nothing to do with what one of them started, once the person wrote there", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        const start = startsSeparate(store, talk);
+        yield* talk.chat("root");
+        for (const chatId of ["starter", "beside"]) yield* talk.chat(chatId, "root");
+        yield* start("starter");
+        yield* talk.personIn("starter");
+        // What was started goes on with others until those may no more.
+        for (let count = 0; count < runsInGroup; count += 1) {
+          const from = `outside-${Math.floor(count / (rounds - 1))}`;
+          if (count % (rounds - 1) === 0) yield* talk.chat(from);
+          assert.strictEqual(stateOf(yield* talk.send(from, "separate-1")), "pending", `${count}`);
+          yield* talk.inWake("separate-1");
+        }
+        assert.strictEqual(yield* start("separate-1"), "group_full");
+        for (const chatId of ["root", "beside", "starter"]) {
+          assert.strictEqual(yield* start(chatId), "started", chatId);
+        }
+      }),
+    ),
+  );
+
   it.effect("count only runs that began, and one about to begin while it is", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {

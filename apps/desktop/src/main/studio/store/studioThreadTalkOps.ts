@@ -453,25 +453,32 @@ export const makeThreadTalkRules = (args: {
     isStopped(pair.to, "tree") ||
     (!isOneTree(pair) && isStopped(pair.to, "group"));
 
-  /** `but` is left as it is, with those that only it links to this one. */
+  /**
+   * The start of a thread counts no more. The tree whose person spoke has nothing left to do with
+   * it unless they wrote to each other; any other it was started from stays in its group.
+   */
+  const settleStartInTx = (root: string, started: string): void => {
+    unlinkStartStmt.run(root, started);
+    settleStartStmt.run(started);
+  };
+  /** The main thread `but` is left as it is, with those that only it links to this one. */
   const resetGroupInTx = (chatId: string, withTalks: boolean, but?: string): void => {
     const members = groupBut(but, chatId);
     const group = JSON.stringify(members);
     resetGroupStmt.run(group);
     unlinkStmt.run(group);
-    if (but !== undefined) for (const member of members) settleStartStmt.run(member);
+    if (but !== undefined) for (const member of members) settleStartInTx(but, member);
     if (withTalks) resetTalksAmongStmt.run(group);
   };
   /**
-   * What the threads of a tree started outside it counts from new, wherever that is now. Not while others there wait to
-   * go on: the room it makes is theirs too, and the person said nothing to them.
+   * What the threads of a tree started outside it counts from new, wherever that is now. Not while
+   * others there wait to go on: the room it makes is theirs too, and the person said nothing to them.
    */
   const forgetStartsInTx = (root: string): void => {
     if (asksInGroupStmt.get(JSON.stringify(groupOf(root))) !== undefined) return;
     for (const row of listStartsStmt.all(root)) {
       forgetStartStmt.run(idIn(row));
-      unlinkStartStmt.run(root, idIn(row));
-      settleStartStmt.run(idIn(row));
+      settleStartInTx(root, idIn(row));
     }
   };
   const resetTreeInTx = (root: string): void => {
