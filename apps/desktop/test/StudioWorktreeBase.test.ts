@@ -377,6 +377,11 @@ describe.skipIf(gitBinary === null)("inspectWorktreeChanges: work that could be 
       });
       // Without a known default branch it counts too much rather than nothing.
       assert.strictEqual((yield* inspectDetached(repo, null)).unpushedCount, 2);
+      // Nor when that branch was renamed after the repository was attached.
+      git(repo, "branch", "--move", "main", "trunk");
+      const renamed = yield* inspectDetached(repo, "main");
+      assert.strictEqual(renamed.unpushedCount, 2);
+      assert.isFalse(renamed.couldNotCheck);
       const unreadable = yield* inspectDetached(makeTempDir("zeke-not-a-repo-"), "main");
       assert.isTrue(unreadable.couldNotCheck);
     }),

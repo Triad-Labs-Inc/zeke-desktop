@@ -252,12 +252,17 @@ export const countUnpushedCommits = (
     if (!known.ok) {
       return null;
     }
-    const hasNoRemoteBranch = firstOutputLine(known).length === 0;
-    return yield* countCommitsNotOn(
+    if (firstOutputLine(known).length > 0 || defaultBranch === null) {
+      return yield* countCommitsNotOn(git, folder, ["--remotes"]);
+    }
+    const localDefault = `refs/heads/${defaultBranch}`;
+    const found = yield* runStudioGitCommand(
       git,
-      folder,
-      hasNoRemoteBranch && defaultBranch !== null ? [`refs/heads/${defaultBranch}`] : ["--remotes"],
+      ["rev-parse", "--verify", "--quiet", `${localDefault}^{commit}`],
+      { cwd: folder, timeoutMillis: gitReadTimeoutMillis, readOnly: true },
     );
+    // Renamed or deleted since the repository was attached: then every commit is unpushed.
+    return yield* countCommitsNotOn(git, folder, found.ok ? [localDefault] : ["--remotes"]);
   });
 
 /** Whether this Git checkout currently has at least one configured remote (`git remote`). */
