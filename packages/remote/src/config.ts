@@ -9,7 +9,7 @@ import { at } from "./unknown.ts";
  */
 export type Config = {
   readonly on: boolean;
-  /** No machine is woken once the day's estimated cost reaches this. */
+  /** Nothing new goes to a machine once the day's estimated cost reaches this. */
   readonly dailyDollars: number;
   readonly maxMachines: number;
   /** The Boat command: a name on the PATH, or a full path. */

@@ -14,10 +14,9 @@ test("the patch turns the public commit into the worktree as it is", () => {
   git(root, "config", "diff.noprefix", "true");
   const before = git(root, "status", "--porcelain");
 
-  const packed = pack(path.join(root, "inner"));
+  const packed = pack(root);
 
   expect(git(root, "status", "--porcelain")).toBe(before);
-  expect(packed.folder).toBe("inner/");
   expect(packed.repository).toBe("https://github.com/example/zeke");
   expect(packed.base).toBe(git(root, "rev-parse", "origin/main"));
   expect(packed.title).toContain("uncommitted");
@@ -30,14 +29,27 @@ test("the patch turns the public commit into the worktree as it is", () => {
   expect(git(copy, "write-tree")).toBe(git(root, "write-tree"));
 });
 
-test("a new file that looks like a secret stops everything", () => {
+test("a new file that looks like a secret stops everything, committed or not", () => {
   const root = makeCheckout();
   writeFileSync(path.join(root, "signing.p12"), "x");
   expect(() => pack(root)).toThrow(Refused);
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "oops");
   expect(() => pack(root)).toThrow("signing.p12");
-  expect(
-    secretFiles(["a/.env", ".env.local", ".env.example", "src/key.ts", "google-credentials.json"]),
-  ).toEqual(["a/.env", ".env.local", "google-credentials.json"]);
+  // Once it is on GitHub, it is no secret any more.
+  git(root, "update-ref", "refs/remotes/origin/work", "HEAD");
+  git(root, "config", "branch.main.remote", "origin");
+  git(root, "config", "branch.main.merge", "refs/heads/work");
+  expect(pack(root).title).not.toContain("uncommitted");
+});
+
+test("names that say secret, and names that only look like it", () => {
+  const secret =
+    "a/.env .env.local prod.env .envrc .dev.vars.production secrets.json .git-credentials .aws/credentials google-credentials.json AuthKey_1.p8".split(
+      " ",
+    );
+  const fine = [".env.example", "src/key.ts", "src/credentials.ts", "test/secrets.test.ts"];
+  expect(secretFiles([...secret, ...fine])).toEqual(secret);
 });
 
 test("a checkout without a public commit cannot be sent", () => {

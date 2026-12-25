@@ -1,9 +1,9 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { checkLanes } from "../src/lanes.ts";
-import { makeWorld } from "./world.ts";
+import { makeCheckout, makeWorld } from "./world.ts";
 
 const names = (calls: ReadonlyArray<string>) => calls.map((call) => call.split(" ")[0]);
 
@@ -12,9 +12,11 @@ test.concurrent(
   async () => {
     const world = makeWorld({ on: false });
     expect(await world.run(["check"])).toEqual({ code: 0, stdout: "pnpm check\n", stderr: "" });
-    const own = await world.run(["bash", "-c", "pwd; echo oops >&2; exit 7"], "inner");
-    expect(own.stdout.trim().endsWith("/inner")).toBe(true);
-    expect(own).toMatchObject({ code: 7, stderr: "oops\n" });
+    expect(await world.run(["bash", "-c", "cat kept.txt; echo oops >&2; exit 7"])).toEqual({
+      code: 7,
+      stdout: "two\n",
+      stderr: "oops\n",
+    });
     expect(world.calls()).toEqual([]);
   },
 );
@@ -25,13 +27,20 @@ test.concurrent(
     const world = makeWorld({ on: true });
     const command = ["bash", "-c", `printf "it's %s" "$1"; echo oops >&2; exit 7`, "x", "a  b"];
     expect(await world.run(command)).toEqual({ code: 7, stdout: "it's a  b", stderr: "oops\n" });
-    expect(names(world.calls())).toEqual(["limits", "new", "push", "exec", "extend"]);
+    expect(names(world.calls())).toEqual(["limits", "new", "push", "exec", "extend", "extend"]);
     expect(world.calls()[1]).toContain("--no-env");
     expect(world.calls().at(-1)).toContain("--ttl 60 ");
 
     // The next one finds it awake.
     await world.run(["true"]);
-    expect(names(world.calls()).slice(5)).toEqual(["limits", "extend", "push", "exec", "extend"]);
+    expect(names(world.calls()).slice(6)).toEqual([
+      "limits",
+      "extend",
+      "push",
+      "exec",
+      "extend",
+      "extend",
+    ]);
   },
 );
 
@@ -42,7 +51,7 @@ test.concurrent("a lost machine is deleted and the command starts over on anothe
   expect(ran).toMatchObject({ code: 0, stdout: "done\n" });
   expect(ran.stderr).toContain("starting over");
   expect(names(world.calls())).toEqual(
-    "limits new push exec delete new push exec extend".split(" "),
+    "limits new push exec delete new push exec extend extend".split(" "),
   );
 });
 
@@ -130,19 +139,75 @@ test.concurrent("stopping it stops the command and lets the machine go", async (
   while (!running.stdout().includes("started")) {
     await sleep(20);
   }
-  running.child.kill("SIGTERM");
+  // pnpm repeats a signal that the terminal already gave to everyone.
+  running.child.kill("SIGINT");
+  running.child.kill("SIGINT");
   expect((await running.ended).code).toBe(130);
   expect(world.calls().at(-1)).toMatch(/^extend bx_\w+ --ttl 60 /);
 });
 
-test.concurrent("off deletes its own machines", async () => {
+test.concurrent("stopping it while a machine is being made lets that one go too", async () => {
+  const world = makeWorld({ on: true });
+  world.tellBoat("wait-new", "");
+  const running = world.start(["true"]);
+  while (!names(world.calls()).includes("new")) {
+    await sleep(20);
+  }
+  running.child.kill("SIGTERM");
+  expect((await running.ended).code).toBe(130);
+  expect(names(world.calls())).toEqual(["limits", "new", "extend"]);
+});
+
+test.concurrent("with remote machines off, stopping it stops the command here", async () => {
+  const world = makeWorld({ on: false });
+  const running = world.start(["bash", "-c", "echo $$; exec sleep 30"]);
+  while (running.stdout() === "") {
+    await sleep(20);
+  }
+  running.child.kill("SIGTERM");
+  expect((await running.ended).code).toBe(143);
+  expect(() => process.kill(Number(running.stdout()), 0)).toThrow("ESRCH");
+});
+
+test.concurrent("the worktree that pnpm was pointed at is sent, not the caller's", async () => {
+  const world = makeWorld({ on: true });
+  await world.run(["true"], { INIT_CWD: makeCheckout() });
+  writeFileSync(path.join(world.root, "only-here.txt"), "");
+  world.tellBoat("next.json", '["ok"]');
+  const ran = await world.run(["bash", "-c", 'grep -rl only-here.txt "$FAKE_BOAT/machines"'], {
+    INIT_CWD: makeCheckout(),
+  });
+  expect(ran.stdout).toContain("change.patch");
+});
+
+test.concurrent("off deletes its machines, also those it lost track of", async () => {
   const world = makeWorld({ on: true });
   await world.run(["true"]);
   expect((await world.run(["status"])).stdout).toContain("1 on (0 busy)");
+  mkdirSync(path.join(world.fake, "machines", "bx_orphan"));
+  world.tellBoat("break-delete", "");
+  expect((await world.run(["off"])).stdout).toContain("2 could not be deleted yet");
+  rmSync(path.join(world.fake, "break-delete"));
   expect((await world.run(["off"])).stdout).toContain("No machines are left");
-  expect(world.calls().at(-1)).toMatch(/^delete bx_\w+ --yes/);
+  expect(readdirSync(path.join(world.fake, "machines"))).toEqual([]);
   expect(await world.run(["true"])).toMatchObject({ code: 0, stderr: "" });
   expect(names(world.calls()).at(-1)).toBe("delete");
+});
+
+test.concurrent("a machine that could not be deleted is deleted later", async () => {
+  const world = makeWorld({ on: true });
+  world.tellBoat("break-delete", "");
+  world.tellBoat("next.json", '["lost","ok"]');
+  expect((await world.run(["true"])).code).toBe(0);
+  expect(readdirSync(path.join(world.fake, "machines"))).toHaveLength(2);
+  rmSync(path.join(world.fake, "break-delete"));
+  await world.run(["true"]);
+  expect(readdirSync(path.join(world.fake, "machines"))).toHaveLength(1);
+});
+
+test.concurrent("words after `check` are refused, not ignored", async () => {
+  const world = makeWorld({ on: false });
+  expect(await world.run(["check", "--affected"])).toMatchObject({ code: 2, stdout: "" });
 });
 
 test.concurrent("settings that cannot be read never reach Boat", async () => {

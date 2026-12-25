@@ -13,9 +13,6 @@ const tail = (text: string) => {
     : [`(the last ${shownLines} of ${lines.length} lines)`, ...lines.slice(-shownLines)].join("\n");
 };
 
-const ranOutOfMemory = (code: number, text: string) =>
-  code === 137 || (code !== 0 && /SIGKILL|heap out of memory|Cannot allocate memory/i.test(text));
-
 /**
  * Runs every lane, as many at once as there are machines, and says how each
  * went as soon as it ends. All of them run even when one fails, so one check
@@ -27,9 +24,8 @@ export const runCheck = async (options: {
   readonly runHere: (job: Job) => Promise<number>;
   readonly stopped: () => boolean;
   readonly say: (line: string) => void;
-  readonly ran: (job: Job, result: { place: string; seconds: number; code: number }) => void;
 }): Promise<number> => {
-  const logs = mkdtempSync(path.join(tmpdir(), "zeke-remote-check-"));
+  let logs: string | null = null;
   let failed = 0;
 
   const runLane = async (job: Job, claimed: () => void) => {
@@ -45,7 +41,7 @@ export const runCheck = async (options: {
       );
     };
     let result = await attempt();
-    if (result.kind === "done" && ranOutOfMemory(result.code, text)) {
+    if (result.kind === "done" && result.code !== 0 && result.outOfMemory) {
       options.say(`${job.name}: ran out of memory, once more`);
       result = await attempt();
     }
@@ -57,7 +53,6 @@ export const runCheck = async (options: {
       const from = performance.now();
       const code = await options.runHere(job);
       const seconds = (performance.now() - from) / 1000;
-      options.ran(job, { place: "here", seconds, code });
       failed += code === 0 ? 0 : 1;
       options.say(
         `${job.name}: ${code === 0 ? "passed" : "FAILED"} here, ${Math.round(seconds)} s`,
@@ -65,12 +60,12 @@ export const runCheck = async (options: {
       return;
     }
     const { code, seconds } = result;
-    options.ran(job, { place: "machine", seconds, code });
     if (code === 0) {
       options.say(`${job.name}: passed, ${Math.round(seconds)} s`);
       return;
     }
     failed += 1;
+    logs ??= mkdtempSync(path.join(tmpdir(), "zeke-remote-check-"));
     const log = path.join(logs, `${job.name.replaceAll(" ", "-")}.log`);
     writeFileSync(log, text);
     options.say(

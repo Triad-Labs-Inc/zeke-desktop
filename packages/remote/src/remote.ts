@@ -11,7 +11,8 @@ import { jobSeconds, Pool } from "./pool.ts";
 import { State } from "./state.ts";
 
 const usage = `pnpm remote check             the full check (pnpm check), split over remote machines
-pnpm remote <command...>      one long command on a remote machine
+pnpm remote <command...>      one long command on a remote machine,
+                              such as: pnpm remote pnpm --filter @zeke/server test
 pnpm remote status            what is on, and today's estimated cost
 pnpm remote on [dollars]      turn remote machines on, with a daily limit (default: ${defaults.dailyDollars})
 pnpm remote off               turn them off and delete them
@@ -53,7 +54,7 @@ const turnOn = async (home: string, env: NodeJS.ProcessEnv, limit: string | unde
     tell("this needs the Boat command line tool (boat.dev) and an account of your own");
     return 1;
   }
-  const limits = await makeBoat(boat).limits();
+  const limits = await makeBoat(boat, "").limits();
   if (limits.blocked !== null) {
     tell(limits.blocked);
     return 1;
@@ -72,19 +73,40 @@ const turnOn = async (home: string, env: NodeJS.ProcessEnv, limit: string | unde
 };
 
 const turnOff = async (home: string, config: Config, state: State, boat: Boat) => {
+  // First, so running checks take no more machines.
   writeConfig(home, { ...config, on: false });
+  const tried = new Set<string>();
   let left = 0;
-  for (const machine of state.machines()) {
-    if (machine.busy || !(await boat.delete(machine.id))) {
-      left += 1;
+  const remove = async (id: string): Promise<boolean> => {
+    tried.add(id);
+    const deleted = await boat.delete(id);
+    left += deleted ? 0 : 1;
+    return deleted;
+  };
+  for (;;) {
+    const claim = state.claimToDelete({ all: true, holdMs: 60_000 }, tried);
+    if (claim === null) {
+      break;
+    }
+    if (await remove(claim.id)) {
+      state.forget(claim.key);
     } else {
-      state.forget(machine.id);
+      state.reject(claim.key);
     }
   }
+  const busy = new Set(state.machines().flatMap((machine) => (machine.busy ? machine.id : [])));
+  // Boat can have made one whose id never arrived here.
+  const listed = busy.size === 0 ? await boat.list() : [];
+  for (const id of listed ?? []) {
+    if (!tried.has(id)) {
+      await remove(id);
+    }
+  }
+  left += busy.size;
   print(
-    left === 0
+    left === 0 && listed !== null
       ? "Off. No machines are left."
-      : `Off. ${left} could not be deleted yet; they stop by themselves. Run this again later to delete them.`,
+      : `Off. ${left === 0 ? "Boat did not say whether machines are left" : `${left} could not be deleted yet`}; they stop by themselves. Run this again later to delete them.`,
   );
   return 0;
 };
@@ -123,13 +145,35 @@ export const main = async (
     process.stdout.write(usage);
     return first === undefined ? 2 : 0;
   }
-  // pnpm runs scripts in the root; this is where the person was.
-  const cwd = env["INIT_CWD"] ?? process.cwd();
-  const root = path.resolve(import.meta.dirname, "../../..");
+  const isCheck = first === "check";
+  if (isCheck && command.length > 1) {
+    process.stderr.write(usage);
+    return 2;
+  }
+  // The root of the chosen worktree. Not INIT_CWD: with `pnpm --dir` that is
+  // another folder, and another worktree's code would be checked.
+  const root = process.cwd();
   const home = remoteHome(env);
-  const isCheck = first === "check" && command.length === 1;
   const here = isCheck ? ["pnpm", "check"] : command;
-  const hereFolder = isCheck ? root : cwd;
+
+  const stopping: { pool: Pool | null; since: number | null; done: Promise<void> } = {
+    pool: null,
+    since: null,
+    done: Promise.resolve(),
+  };
+  const stopped = () => stopping.since !== null;
+  const onSignal = (signal: NodeJS.Signals) => {
+    if (stopping.since === null) {
+      stopping.since = performance.now();
+      stopHere(signal);
+      stopping.done = stopping.pool?.stop() ?? Promise.resolve();
+    } else if (performance.now() - stopping.since > 1_000) {
+      // Asked again. pnpm repeats the terminal's own Ctrl-C at once; that is not it.
+      process.exit(130);
+    }
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
 
   if (first === "on") {
     return turnOn(home, env, command[1]);
@@ -145,23 +189,11 @@ export const main = async (
   }
   const isSetting = command.length === 1 && (first === "off" || first === "status");
   if (!config.on && !isSetting) {
-    return runHere(here, hereFolder);
+    return runHere(here, root);
   }
 
   const state = new State(home);
-  const boat = makeBoat(config.boat);
-  let pool: Pool | null = null;
-  const stops: Array<Promise<void>> = [];
-  const onSignal = (signal: NodeJS.Signals) => {
-    if (stops.length > 0) {
-      process.exit(130);
-    }
-    stopHere(signal);
-    stops.push(pool?.stop() ?? Promise.resolve());
-  };
-  const stopped = () => stops.length > 0;
-  process.on("SIGINT", onSignal);
-  process.on("SIGTERM", onSignal);
+  const boat = makeBoat(config.boat, `zeke-remote=${state.computer()}`);
   try {
     if (isSetting) {
       return await (first === "off"
@@ -173,7 +205,7 @@ export const main = async (
     let packed: Pack | null = null;
     if (why === null) {
       try {
-        packed = pack(cwd);
+        packed = pack(root);
       } catch (error) {
         if (error instanceof Refused) {
           tell(error.message);
@@ -190,11 +222,17 @@ export const main = async (
     }
     if (packed === null) {
       tell(`${why}; running here, one at a time`);
-      return await runHereInTurn(state, here, hereFolder, stopped);
+      return await runHereInTurn(state, here, root, stopped, tell);
     }
-    pool = new Pool({ boat, state, config, limits, pack: packed, say: tell });
-    const ran = (job: Job, run: { place: string; seconds: number; code: number }) =>
-      state.ran(job.name, run.place, run.seconds, run.code);
+    const isOn = () => {
+      try {
+        return readConfig(home).on;
+      } catch {
+        return false;
+      }
+    };
+    const pool = new Pool({ boat, state, config, limits, pack: packed, say: tell, isOn });
+    stopping.pool = pool;
 
     if (isCheck) {
       const from = performance.now();
@@ -202,46 +240,39 @@ export const main = async (
       const failed = await runCheck({
         pool,
         lanes: checkLanes,
-        runHere: (job) => runHereInTurn(state, job.command, packed.root, stopped),
+        runHere: (job) => runHereInTurn(state, job.command, packed.root, stopped, tell),
         stopped,
         say: print,
-        ran,
       });
       if (stopped()) {
         return 130;
       }
-      const seconds = (performance.now() - from) / 1000;
-      ran({ ...checkLanes[0]!, name: "check" }, { place: "all", seconds, code: failed });
+      await pool.tidy();
+      const seconds = Math.round((performance.now() - from) / 1000);
       print(
         failed === 0
-          ? `check: passed in ${Math.round(seconds)} s`
-          : `check: ${failed} of ${checkLanes.length} parts FAILED, ${Math.round(seconds)} s`,
+          ? `check: passed in ${seconds} s`
+          : `check: ${failed} of ${checkLanes.length} parts FAILED, ${seconds} s`,
       );
       return failed === 0 ? 0 : 1;
     }
 
-    const job: Job = {
-      name: command.join(" ").slice(0, 200),
-      command,
-      folder: packed.folder,
-      database: true,
-      memoryFiles: true,
-    };
+    const job: Job = { name: command.join(" "), command, database: true, memoryFiles: true };
     const result = await pool.run(job, (type, text) => process[type].write(text));
     if (stopped()) {
       return 130;
     }
+    await pool.tidy();
     if (result.kind === "nowhere") {
       tell(`${result.why}; running here, one at a time`);
-      return await runHereInTurn(state, here, hereFolder, stopped);
+      return await runHereInTurn(state, here, root, stopped, tell);
     }
-    ran(job, { ...result, place: "machine" });
     if (result.code === 124 && result.seconds >= jobSeconds) {
       tell(`stopped after ${jobSeconds / 60} minutes, the most a command may take`);
     }
     return result.code;
   } finally {
-    await Promise.all(stops);
+    await stopping.done;
     state.close();
   }
 };

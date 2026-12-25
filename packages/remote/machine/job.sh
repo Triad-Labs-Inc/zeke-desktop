@@ -2,27 +2,35 @@
 # Runs on a remote machine: puts the sent code in place, then runs the sent
 # command. `job.sh <token>`; the rest is in settings.sh (src/pack.ts). It
 # reports on its own lines, "<<token word>>", which src/output.ts takes out
-# again: slow, failed <why>, start, exit <code>.
-sent=$(cd "$(dirname "$0")" && pwd)
+# again: slow, failed <why>, start, out-of-memory, exit <code>.
 token=$1
+# A session of its own, so the next job can end all of this one.
+if [ "$2" != leads ]; then exec setsid --wait bash "$0" "$token" leads; fi
+
+sent=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=/dev/null
 . "$sent/settings.sh"
 report() { printf '\n<<%s %s>>\n' "$token" "$1"; }
 fail() { [ -z "$2" ] || tail -30 "$2"; report "failed $1"; exit 0; }
 
 # In /tmp because Boat keeps it only while the same machine keeps running:
-# after a move to another host both files are gone, as they should be.
+# after a move to another host these are gone, as they should be.
 state=${ZEKE_REMOTE_TMP:-/tmp}
-pid_file=$state/zeke-remote.pid
+session_file=$state/zeke-remote.session
 speed_file=$state/zeke-remote-speed
 log=$state/zeke-remote.log
 
-# A job whose sender went away may still be running.
-if [ -f "$pid_file" ]; then
-  kill -9 -- "-$(cat "$pid_file")" 2>/dev/null
-  rm -f "$pid_file"
-fi
+# One job at a time in the one checkout. A job whose sender went away may
+# still be running, or still putting its code in place.
+exec 9>"$state/zeke-remote.lock"
+if [ -s "$session_file" ]; then pkill -KILL -s "$(cat "$session_file")"; fi
+flock -w 20 9 || fail "is still busy with another job"
+echo $$ >"$session_file"
+trap 'rm -f "$session_file"' EXIT
+find "$(dirname "$sent")" -mindepth 1 -maxdepth 1 -type d ! -name "$(basename "$sent")" -exec rm -rf {} +
 
+# Hosts are shared: 15 of the first 64 machines measured lost more than 30% of
+# their time to others, and did a quarter of the work of the rest.
 if [ ! -f "$speed_file" ]; then
   stolen=$(node "$sent/speed.mjs" 2>/dev/null)
   if [ "${stolen:-0}" -gt 30 ] && [ "$any_speed" != yes ]; then report slow; exit 0; fi
@@ -50,6 +58,10 @@ if [ "$database" = yes ]; then
 fi
 
 mkdir -p "$HOME/zeke" && cd "$HOME/zeke" && git init -q 2>"$log" || fail "could not make the checkout" "$log"
+# Its background cleaning would hold the lock.
+git config gc.auto 0
+# Left by a git command that was killed; the lock above says none is running.
+rm -f .git/index.lock .git/HEAD.lock .git/shallow.lock
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
   git fetch -q --depth 1 "$repository" "$base" 2>"$log" ||
     { sleep 2; git fetch -q --depth 1 "$repository" "$base" 2>"$log"; } ||
@@ -60,35 +72,43 @@ fi
     { [ ! -s "$sent/change.patch" ] || git apply --index --whitespace=nowarn "$sent/change.patch"; }
 } 2>"$log" || fail "could not put the code in place" "$log"
 
+installed=node_modules/.zeke-remote
 wanted=$(git ls-files -s -- pnpm-lock.yaml pnpm-workspace.yaml '*package.json' patches | sha1sum)
-if [ "$wanted" != "$(cat node_modules/.zeke-remote 2>/dev/null)" ]; then
+if [ "$wanted" != "$(cat "$installed" 2>/dev/null)" ]; then
+  # First: an install that stops halfway fits no lockfile.
+  rm -f "$installed"
   if ! pnpm install --frozen-lockfile --prefer-offline >"$log" 2>&1; then
-    # The sent code can be at fault, so this is the command's result, not the machine's.
+    if grep -qE 'ERR_PNPM_FETCH|ERR_PNPM_META_FETCH|ENOTFOUND|EAI_AGAIN|ECONNRE|ETIMEDOUT|ERR_SOCKET|ENOSPC' "$log"; then
+      fail "could not download the dependencies" "$log"
+    fi
+    # The sent code is at fault, so this is the command's result, not the machine's.
     report start
     tail -30 "$log"
     report "exit 1"
     exit 0
   fi
-  mkdir -p node_modules && echo "$wanted" >node_modules/.zeke-remote
+  mkdir -p node_modules && echo "$wanted" >"$installed"
 fi
 
 if [ "$database" = yes ]; then
-  wait "$database_pid" || fail "Postgres did not start" "$log.database"
+  wait "$database_pid" || fail "could not start Postgres" "$log.database"
 fi
 if [ "$memory_files" = yes ]; then export TMPDIR=/dev/shm; fi
+# As pnpm does for a script here.
+export PATH="$PWD/node_modules/.bin:$PATH"
 
-cd "$HOME/zeke/$folder" || fail "the folder $folder is missing"
+memory_kills() { awk '$1 == "oom_kill" { print $2 }' /proc/vmstat; }
+kills=$(memory_kills)
 report start
-setsid timeout -k 10 "$limit" bash "$sent/command.sh" </dev/null &
-command_pid=$!
-echo "$command_pid" >"$pid_file"
 started=$SECONDS
+timeout -k 10 "$limit" bash "$sent/command.sh" </dev/null 9>&- &
+command_pid=$!
 wait "$command_pid"
 code=$?
 # `timeout` reports 137, as running out of memory does, when it had to kill.
 [ $((SECONDS - started)) -lt "$limit" ] || code=124
 kill -9 -- "-$command_pid" 2>/dev/null
-rm -f "$pid_file"
 # Boat downloads a container's image again at every wake, but keeps an unused one.
 [ "$database" != yes ] || docker rm -f zeke-postgres >/dev/null 2>&1
+[ "$(memory_kills)" = "$kills" ] || report out-of-memory
 report "exit $code"

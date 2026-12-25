@@ -6,9 +6,6 @@ import { at, numberAt } from "./unknown.ts";
 
 export type Answer = { readonly ok: boolean; readonly text: string };
 
-/** Ours only: every machine made here carries it, so they are easy to find at Boat. */
-const label = "zeke-remote=1";
-
 const environment = () => ({ ...process.env, BOAT_NO_UPDATE: "1" });
 
 const ask = (boat: string, args: ReadonlyArray<string>, seconds: number): Promise<Answer> =>
@@ -74,7 +71,8 @@ export type Running = {
   readonly stop: () => void;
 };
 
-export const makeBoat = (boat: string) => ({
+/** `label` marks the machines made here, and only those. */
+export const makeBoat = (boat: string, label: string) => ({
   limits: async (): Promise<Limits> => {
     const answer = await ask(boat, ["limits", "--json"], 20);
     return answer.ok
@@ -95,6 +93,12 @@ export const makeBoat = (boat: string) => ({
       return null;
     }
     return id;
+  },
+
+  /** Every machine with our label, or null without an answer. */
+  list: async (): Promise<ReadonlyArray<string> | null> => {
+    const answer = await ask(boat, ["list", "--label", label, "--json"], 30);
+    return answer.ok ? [...new Set(answer.text.match(/\bbx_[a-z0-9]+/g))] : null;
   },
 
   /** Sets when the machine switches itself off, counted from now. */

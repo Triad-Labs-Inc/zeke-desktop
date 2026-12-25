@@ -2,8 +2,6 @@
 export type Job = {
   readonly name: string;
   readonly command: ReadonlyArray<string>;
-  /** Folder to run in, relative to the repository's root. */
-  readonly folder: string;
   /** Needs the tests' local Postgres. */
   readonly database: boolean;
   /**
@@ -21,7 +19,6 @@ const lane = (
 ): Job => ({
   name,
   command: command.split(" "),
-  folder: "",
   database: false,
   memoryFiles: false,
   ...needs,
@@ -34,10 +31,6 @@ const prettier = (name: string, files: string) =>
   );
 
 const desktopShards = 6;
-
-/** The root `check` script these lanes stand for; a test compares the two. */
-export const checkScript =
-  "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build";
 
 /**
  * `pnpm check` split into parts that run at once. Lint and types start first

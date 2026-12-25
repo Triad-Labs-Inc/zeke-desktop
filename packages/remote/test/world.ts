@@ -78,7 +78,7 @@ export const makeWorld = (options: { readonly on: boolean }) => {
     FAKE_BOAT: fake,
     NODE_OPTIONS: "",
   };
-  const start = (args: ReadonlyArray<string>, folder = "") => {
+  const start = (args: ReadonlyArray<string>, more: NodeJS.ProcessEnv = {}) => {
     const child = spawn(
       process.execPath,
       [
@@ -86,7 +86,7 @@ export const makeWorld = (options: { readonly on: boolean }) => {
         path.resolve(import.meta.dirname, "../src/main.ts"),
         ...args,
       ],
-      { env: { ...env, INIT_CWD: path.join(root, folder) }, stdio: ["ignore", "pipe", "pipe"] },
+      { cwd: root, env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] },
     );
     let stdout = "";
     let stderr = "";
@@ -103,7 +103,7 @@ export const makeWorld = (options: { readonly on: boolean }) => {
     fake,
     boat,
     start,
-    run: (args: ReadonlyArray<string>, folder?: string) => start(args, folder).ended,
+    run: (args: ReadonlyArray<string>, more?: NodeJS.ProcessEnv) => start(args, more).ended,
     tellBoat: (file: string, content: string) => writeFileSync(path.join(fake, file), content),
     calls: (): ReadonlyArray<string> =>
       existsSync(path.join(fake, "calls.log"))

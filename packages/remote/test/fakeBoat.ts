@@ -1,12 +1,23 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 /**
  * Stands in for the `boat` command: the same arguments and output shapes, no
  * machines. `FAKE_BOAT` is its folder: `calls.log` gets every call, and
- * `next.json` can hold how the next `exec`s go: "ok", "slow", "lost", "failed".
+ * `next.json` can hold how the next `exec`s go: "ok", "slow", "lost", "failed". A file
+ * `break-<name>` makes that command fail, and `wait-new` makes `new` take a while.
  */
 const folder = process.env["FAKE_BOAT"] ?? "";
 const args = process.argv.slice(2);
@@ -40,7 +51,7 @@ const exec = async () => {
     return;
   }
   report("start");
-  const child = spawn("bash", [path.join(folder, id, "command.sh")], {
+  const child = spawn("bash", [path.join(folder, "machines", id, token, "command.sh")], {
     cwd: folder,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -61,10 +72,22 @@ if (broken) {
   process.stdout.write(readFileSync(path.join(folder, "limits.json"), "utf8"));
 } else if (name === "new") {
   const made = `bx_${process.pid.toString(36)}${Date.now().toString(36)}`;
+  if (existsSync(path.join(folder, "wait-new"))) {
+    await sleep(700);
+  }
+  mkdirSync(path.join(folder, "machines", made), { recursive: true });
   print({ event: "created", id: made });
   print({ event: "ready", id: made });
 } else if (name === "push") {
-  cpSync(args[2] ?? "", path.join(folder, id), { recursive: true });
+  const to = path.basename(args[args.indexOf("--to") + 1] ?? "");
+  cpSync(args[2] ?? "", path.join(folder, "machines", id, to), { recursive: true });
+} else if (name === "list") {
+  const machines = path.join(folder, "machines");
+  for (const machine of existsSync(machines) ? readdirSync(machines) : []) {
+    print({ id: machine });
+  }
+} else if (name === "delete") {
+  rmSync(path.join(folder, "machines", id), { recursive: true });
 } else if (name === "exec") {
   await exec();
 }

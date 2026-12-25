@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,12 +12,16 @@ const almostOffMs = 5_000;
 
 type MachineRow = {
   id: string;
-  holder: number | null;
+  /** The claim that holds it, and the process behind that claim. */
+  claim: string | null;
+  pid: number;
   held_until: number;
   off_at: number;
   /** Names of the jobs it ran last, newest first. */
   jobs: ReadonlyArray<string>;
   failures: number;
+  /** To be deleted at Boat; never used again. */
+  unwanted: boolean;
 };
 
 const names = (json: unknown): ReadonlyArray<string> => {
@@ -26,6 +30,8 @@ const names = (json: unknown): ReadonlyArray<string> => {
 };
 
 export type Claim = {
+  /** Proves the machine is still held: a claim that expired can no longer change it. */
+  readonly key: string;
   readonly id: string;
   /** `new` has no machine at Boat yet; `awake` should still be on. */
   readonly kind: "new" | "awake" | "stopped";
@@ -57,30 +63,43 @@ const dayOf = (now: number): string => {
  */
 export class State {
   readonly #db: DatabaseSync;
+  readonly #here: DatabaseSync;
   readonly #now: () => number;
 
   constructor(home: string, now: () => number = Date.now) {
     mkdirSync(home, { recursive: true });
     this.#now = now;
     this.#db = new DatabaseSync(path.join(home, "state.db"), { timeout: 10_000 });
+    this.#here = new DatabaseSync(path.join(home, "here.db"), { timeout: 0 });
     this.#db.exec(`
       PRAGMA journal_mode = WAL;
       CREATE TABLE IF NOT EXISTS machines (
-        id TEXT PRIMARY KEY, holder INTEGER, held_until INTEGER NOT NULL DEFAULT 0,
-        off_at INTEGER NOT NULL DEFAULT 0, jobs TEXT NOT NULL DEFAULT '[]',
-        failures INTEGER NOT NULL DEFAULT 0
+        id TEXT PRIMARY KEY, claim TEXT, pid INTEGER NOT NULL DEFAULT 0,
+        held_until INTEGER NOT NULL DEFAULT 0, off_at INTEGER NOT NULL DEFAULT 0,
+        jobs TEXT NOT NULL DEFAULT '[]', failures INTEGER NOT NULL DEFAULT 0,
+        unwanted INTEGER NOT NULL DEFAULT 0
       ) STRICT;
       CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, seconds REAL NOT NULL) STRICT;
-      CREATE TABLE IF NOT EXISTS runs (
-        at INTEGER NOT NULL, name TEXT NOT NULL, place TEXT NOT NULL,
-        seconds REAL NOT NULL, code INTEGER NOT NULL
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS here (one INTEGER PRIMARY KEY CHECK (one = 1), pid INTEGER NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS computer (id TEXT NOT NULL) STRICT;
     `);
   }
 
   close(): void {
+    this.#here.close();
     this.#db.close();
+  }
+
+  /** Marks this computer's machines at Boat, apart from others on the same account. */
+  computer(): string {
+    return this.#atomically(() => {
+      const row = this.#db.prepare("SELECT id FROM computer").get();
+      if (row !== undefined) {
+        return String(row["id"]);
+      }
+      const id = randomBytes(6).toString("hex");
+      this.#db.prepare("INSERT INTO computer VALUES (?)").run(id);
+      return id;
+    });
   }
 
   #atomically<A>(work: () => A): A {
@@ -101,12 +120,18 @@ export class State {
       .all()
       .map((row) => ({
         id: String(row["id"]),
-        holder: row["holder"] === null ? null : Number(row["holder"]),
+        claim: row["claim"] === null ? null : String(row["claim"]),
+        pid: Number(row["pid"]),
         held_until: Number(row["held_until"]),
         off_at: Number(row["off_at"]),
         jobs: names(row["jobs"]),
         failures: Number(row["failures"]),
+        unwanted: row["unwanted"] === 1,
       }));
+  }
+
+  #isHeld(row: MachineRow): boolean {
+    return row.claim !== null && row.held_until > this.#now() && isRunning(row.pid);
   }
 
   /** Counts the change in how long the machine will have been on, then stores it. */
@@ -121,32 +146,58 @@ export class State {
     this.#db.prepare("UPDATE machines SET off_at = ? WHERE id = ?").run(offAt, row.id);
   }
 
+  #take(row: Pick<MachineRow, "id">, holdMs: number): string {
+    const key = randomUUID();
+    this.#db
+      .prepare("UPDATE machines SET claim = ?, pid = ?, held_until = ? WHERE id = ?")
+      .run(key, process.pid, this.#now() + holdMs, row.id);
+    return key;
+  }
+
+  /** Runs `change` only while the claim still holds its machine. */
+  #whileHeld(key: string, change: (row: MachineRow) => void): boolean {
+    return this.#atomically(() => {
+      const row = this.#rows().find((each) => each.claim === key);
+      if (row === undefined) {
+        return false;
+      }
+      change(row);
+      return true;
+    });
+  }
+
   /**
-   * Takes a machine for `name`, for at most `holdMs`: an awake one first, then
-   * one Boat still keeps, then one that needs a start, then a new one. Among
-   * equals, one that ran `name` before has its caches. `width` caps how many
-   * are on at once. `wait` means others hold them all; `none` means nothing
-   * will come free.
+   * Takes a machine for `name`: an awake one first, then one Boat still keeps,
+   * then one that needs a start, then a new one. Among equals, one that ran
+   * `name` before has its caches. `width` caps how many are on at once.
+   * `wait` means others hold them all; `none` means nothing will come free.
    */
   claim(
     name: string,
-    options: { holdMs: number; maxMachines: number; width: number; mayUseStart: boolean },
+    options: {
+      holdMs: number;
+      onMs: number;
+      maxMachines: number;
+      width: number;
+      mayUseStart: boolean;
+    },
   ): Claim | "wait" | "none" {
     return this.#atomically(() => {
       const now = this.#now();
       const rows = this.#rows();
-      const held = (row: MachineRow) =>
-        row.holder !== null && row.held_until > now && isRunning(row.holder);
       // A holder that died before Boat gave it a machine leaves only the row.
-      for (const row of rows.filter((each) => each.id.startsWith("new-") && !held(each))) {
+      const [gone, known] = [
+        rows.filter((row) => row.id.startsWith("new-") && !this.#isHeld(row)),
+        rows.filter((row) => !row.id.startsWith("new-") || this.#isHeld(row)),
+      ];
+      for (const row of gone) {
         this.#db.prepare("DELETE FROM machines WHERE id = ?").run(row.id);
       }
-      const known = rows.filter((row) => !row.id.startsWith("new-") || held(row));
       const awake = (row: MachineRow) => row.off_at > now + almostOffMs;
       const rank = (row: MachineRow) => (awake(row) ? 0 : row.off_at > now - warmMs ? 1 : 2);
-      const onCount = known.filter((row) => held(row) || awake(row)).length;
+      const onCount = known.filter((row) => this.#isHeld(row) || awake(row)).length;
       const best = known
-        .filter((row) => !held(row))
+        .filter((row) => !this.#isHeld(row) && !row.unwanted)
         .filter(
           (row) =>
             awake(row) || (onCount < options.width && (rank(row) === 1 || options.mayUseStart)),
@@ -158,15 +209,11 @@ export class State {
             Number(b.jobs.includes(name)) - Number(a.jobs.includes(name)) ||
             b.off_at - a.off_at,
         )[0];
-      const take = (row: Pick<MachineRow, "id" | "off_at">) => {
-        this.#db
-          .prepare("UPDATE machines SET holder = ?, held_until = ? WHERE id = ?")
-          .run(process.pid, now + options.holdMs, row.id);
-        this.#setOffAt(row, now + options.holdMs);
-      };
       if (best !== undefined) {
-        take(best);
+        const key = this.#take(best, options.holdMs);
+        this.#setOffAt(best, now + options.onMs);
         return {
+          key,
           id: best.id,
           kind: awake(best) ? "awake" : "stopped",
           usesStart: rank(best) === 2,
@@ -175,25 +222,38 @@ export class State {
       if (options.mayUseStart && onCount < options.width && known.length < options.maxMachines) {
         const id = `new-${randomUUID()}`;
         this.#db.prepare("INSERT INTO machines (id) VALUES (?)").run(id);
-        take({ id, off_at: 0 });
-        return { id, kind: "new", usesStart: true };
+        const key = this.#take({ id }, options.holdMs);
+        this.#setOffAt({ id, off_at: 0 }, now + options.onMs);
+        return { key, id, kind: "new", usesStart: true };
       }
-      return known.some(held) ? "wait" : "none";
+      return known.some((row) => this.#isHeld(row)) ? "wait" : "none";
     });
   }
 
   /** Boat gave the new machine its real id. */
-  named(placeholder: string, id: string): void {
-    this.#db.prepare("UPDATE machines SET id = ? WHERE id = ?").run(id, placeholder);
+  named(key: string, id: string): void {
+    this.#whileHeld(key, (row) => {
+      this.#db.prepare("UPDATE machines SET id = ? WHERE id = ?").run(id, row.id);
+    });
+  }
+
+  /**
+   * Keeps the machine for `holdMs` more. False when the claim ran out and
+   * someone else may have it, for example after this computer slept.
+   */
+  keep(key: string, holdMs: number, onMs?: number): boolean {
+    return this.#whileHeld(key, (row) => {
+      const now = this.#now();
+      this.#db.prepare("UPDATE machines SET held_until = ? WHERE id = ?").run(now + holdMs, row.id);
+      if (onMs !== undefined) {
+        this.#setOffAt(row, now + onMs);
+      }
+    });
   }
 
   /** The job is over: the machine is free, and switches itself off at `offAt`. */
-  release(id: string, offAt: number, how: { ran: string } | "stopped" | "failed"): void {
-    this.#atomically(() => {
-      const row = this.#rows().find((each) => each.id === id);
-      if (row === undefined) {
-        return;
-      }
+  release(key: string, offAt: number, how: { ran: string } | "stopped" | "failed"): void {
+    this.#whileHeld(key, (row) => {
       this.#setOffAt(row, offAt);
       const jobs =
         typeof how === "string"
@@ -201,33 +261,52 @@ export class State {
           : [how.ran, ...row.jobs.filter((job) => job !== how.ran)].slice(0, 6);
       const failures = typeof how === "string" ? row.failures + Number(how === "failed") : 0;
       this.#db
-        .prepare("UPDATE machines SET holder = NULL, jobs = ?, failures = ? WHERE id = ?")
-        .run(JSON.stringify(jobs), failures, id);
+        .prepare("UPDATE machines SET claim = NULL, jobs = ?, failures = ? WHERE id = ?")
+        .run(JSON.stringify(jobs), failures, row.id);
     });
   }
 
-  /** The machine is gone, or about to be deleted. */
-  forget(id: string): void {
-    this.#atomically(() => {
-      const row = this.#rows().find((each) => each.id === id);
-      if (row !== undefined) {
-        this.#setOffAt(row, this.#now());
-        this.#db.prepare("DELETE FROM machines WHERE id = ?").run(id);
-      }
+  /** Boat deleted the machine, or never made it. */
+  forget(key: string): void {
+    this.#whileHeld(key, (row) => {
+      this.#setOffAt(row, this.#now());
+      this.#db.prepare("DELETE FROM machines WHERE id = ?").run(row.id);
     });
   }
 
-  failures(id: string): number {
-    return this.#rows().find((row) => row.id === id)?.failures ?? 0;
+  /** Boat could not delete it now; `claimToDelete` finds it again. */
+  reject(key: string): void {
+    this.#whileHeld(key, (row) => {
+      this.#db.prepare("UPDATE machines SET claim = NULL, unwanted = 1 WHERE id = ?").run(row.id);
+    });
+  }
+
+  /** Takes a free machine to delete it: one that is unwanted, or with `all` any. */
+  claimToDelete(
+    options: { all: boolean; holdMs: number },
+    except: ReadonlySet<string>,
+  ): Pick<Claim, "key" | "id"> | null {
+    return this.#atomically(() => {
+      const row = this.#rows().find(
+        (each) =>
+          (options.all || each.unwanted) &&
+          !this.#isHeld(each) &&
+          !each.id.startsWith("new-") &&
+          !except.has(each.id),
+      );
+      return row === undefined ? null : { id: row.id, key: this.#take(row, options.holdMs) };
+    });
+  }
+
+  failures(key: string): number {
+    return this.#rows().find((row) => row.claim === key)?.failures ?? 0;
   }
 
   machines(): Array<{ id: string; busy: boolean; on: boolean }> {
     const now = this.#now();
-    return this.#rows().map((row) => ({
-      id: row.id,
-      busy: row.holder !== null && row.held_until > now && isRunning(row.holder),
-      on: row.off_at > now,
-    }));
+    return this.#rows()
+      .filter((row) => !row.id.startsWith("new-") || this.#isHeld(row))
+      .map((row) => ({ id: row.id, busy: this.#isHeld(row), on: row.off_at > now }));
   }
 
   hoursToday(): number {
@@ -235,26 +314,26 @@ export class State {
     return Math.max(0, Number(row?.["seconds"] ?? 0) / 3600);
   }
 
-  /** Kept to compare speed and cost over time. */
-  ran(name: string, place: string, seconds: number, code: number): void {
-    this.#db
-      .prepare("INSERT INTO runs VALUES (?, ?, ?, ?, ?)")
-      .run(this.#now(), name, place, seconds, code);
-  }
-
-  /** One heavy command at a time on this computer. */
+  /**
+   * One heavy command at a time on this computer. A lock of the database file,
+   * so the system frees it when its process ends in any way.
+   */
   tryTakeHere(): boolean {
-    return this.#atomically(() => {
-      const row = this.#db.prepare("SELECT pid FROM here").get();
-      if (row !== undefined && isRunning(Number(row["pid"]))) {
+    if (this.#here.isTransaction) {
+      return false;
+    }
+    try {
+      this.#here.exec("BEGIN EXCLUSIVE");
+      return true;
+    } catch (error) {
+      if (error instanceof Error && /locked|busy/i.test(error.message)) {
         return false;
       }
-      this.#db.prepare("INSERT OR REPLACE INTO here VALUES (1, ?)").run(process.pid);
-      return true;
-    });
+      throw error;
+    }
   }
 
   leaveHere(): void {
-    this.#db.prepare("DELETE FROM here WHERE pid = ?").run(process.pid);
+    this.#here.exec("ROLLBACK");
   }
 }

@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,7 +10,13 @@ import { type Claim, State } from "../src/state.ts";
 import { limits } from "./world.ts";
 
 const minute = 60_000;
-const options = { holdMs: 11 * minute, maxMachines: 3, width: 3, mayUseStart: true };
+const options = {
+  holdMs: 12 * minute,
+  onMs: 8 * minute,
+  maxMachines: 3,
+  width: 3,
+  mayUseStart: true,
+};
 
 const makeState = () => {
   const home = mkdtempSync(path.join(tmpdir(), "zeke-remote-state-"));
@@ -26,8 +33,9 @@ const makeState = () => {
   };
   /** A machine that ran `name` and switches itself off a minute from now. */
   const make = (id: string, name: string) => {
-    state.named(claimed(name).id, id);
-    return () => state.release(id, clock.now + minute, { ran: name });
+    const { key } = claimed(name);
+    state.named(key, id);
+    return () => state.release(key, clock.now + minute, { ran: name });
   };
   return { home, clock, state, claim, claimed, make };
 };
@@ -36,13 +44,13 @@ test("an awake machine goes first, then one Boat still keeps, then one that need
   const { clock, state, claimed, make } = makeState();
   const releases = [make("bx_a", "a"), make("bx_b", "b"), make("bx_c", "c")];
   releases[0]?.();
-  clock.now += 20 * minute;
+  clock.now += 6 * minute;
   releases[1]?.();
   clock.now += 5 * minute;
   releases[2]?.();
-  expect(claimed("x")).toEqual({ id: "bx_c", kind: "awake", usesStart: false });
-  expect(claimed("x")).toEqual({ id: "bx_b", kind: "stopped", usesStart: false });
-  expect(claimed("x")).toEqual({ id: "bx_a", kind: "stopped", usesStart: true });
+  expect(claimed("x")).toMatchObject({ id: "bx_c", kind: "awake", usesStart: false });
+  expect(claimed("x")).toMatchObject({ id: "bx_b", kind: "stopped", usesStart: false });
+  expect(claimed("x")).toMatchObject({ id: "bx_a", kind: "stopped", usesStart: true });
   expect(state.claim("x", options)).toBe("wait");
 });
 
@@ -73,7 +81,7 @@ test("a holder that died frees its machine", () => {
   claimed("b");
   const dead = spawnSync(process.execPath, ["-e", ""]).pid;
   const db = new DatabaseSync(path.join(home, "state.db"));
-  db.prepare("UPDATE machines SET holder = ?").run(dead);
+  db.prepare("UPDATE machines SET pid = ?").run(dead);
   db.close();
   expect(claim("x")).toMatchObject({ id: "bx_a" });
   // The other never became a machine, so its place is free again.
@@ -82,28 +90,67 @@ test("a holder that died frees its machine", () => {
   expect(claim("x")).toBe("wait");
 });
 
+test("a claim that ran out can no longer touch the machine", () => {
+  const { clock, state, claimed } = makeState();
+  const slept = claimed("a");
+  state.named(slept.key, "bx_a");
+  clock.now += 15 * minute;
+  const current = claimed("b");
+  expect(current.id).toBe("bx_a");
+  expect(state.keep(slept.key, minute)).toBe(false);
+  state.release(slept.key, clock.now, "stopped");
+  state.forget(slept.key);
+  expect(state.machines()).toEqual([{ id: "bx_a", busy: true, on: true }]);
+  expect(state.keep(current.key, minute)).toBe(true);
+});
+
+test("an unwanted machine is only ever deleted", () => {
+  const { state, claimed } = makeState();
+  const claim = claimed("a");
+  state.named(claim.key, "bx_a");
+  state.reject(claim.key);
+  expect(claimed("a").kind).toBe("new");
+  const found = state.claimToDelete({ all: false, holdMs: minute }, new Set());
+  expect(found?.id).toBe("bx_a");
+  expect(state.claimToDelete({ all: true, holdMs: minute }, new Set())).toBeNull();
+});
+
 test("the day's hours are the time machines were really on", () => {
   const { clock, state, claimed, make } = makeState();
   const release = make("bx_a", "a");
-  expect(state.hoursToday() * 60).toBeCloseTo(11);
+  expect(state.hoursToday() * 60).toBeCloseTo(8);
   clock.now += 2 * minute;
   release();
   expect(state.hoursToday() * 60).toBeCloseTo(3);
   // Taken again while still on: only the extra time counts.
   clock.now += minute / 2;
-  claimed("a");
+  const { key } = claimed("a");
   clock.now += minute;
-  release();
+  state.release(key, clock.now + minute, "stopped");
   expect(state.hoursToday() * 60).toBeCloseTo(4.5);
   clock.now += 24 * 60 * minute;
   expect(state.hoursToday()).toBe(0);
 });
 
-test("one heavy command here at a time", () => {
-  const { state } = makeState();
+test("one heavy command here at a time, also after its process was killed", async () => {
+  const { home, state } = makeState();
   expect(state.tryTakeHere()).toBe(true);
   expect(state.tryTakeHere()).toBe(false);
+  expect(new State(home).tryTakeHere()).toBe(false);
   state.leaveHere();
+
+  const file = path.resolve(import.meta.dirname, "../src/state.ts");
+  const other = spawn(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `import { State } from ${JSON.stringify(file)};
+     new State(${JSON.stringify(home)}).tryTakeHere();
+     console.log("taken"); setInterval(() => {}, 1000);`,
+  ]);
+  await once(other.stdout, "data");
+  expect(state.tryTakeHere()).toBe(false);
+  other.kill("SIGKILL");
+  await once(other, "close");
   expect(state.tryTakeHere()).toBe(true);
 });
 

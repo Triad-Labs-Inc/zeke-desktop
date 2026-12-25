@@ -43,10 +43,16 @@ export const runHereInTurn = async (
   command: ReadonlyArray<string>,
   cwd: string,
   stopped: () => boolean,
+  say: (line: string) => void,
 ): Promise<number> => {
+  let told = false;
   while (!state.tryTakeHere()) {
     if (stopped()) {
       return 130;
+    }
+    if (!told) {
+      told = true;
+      say("waiting for another command on this computer to end");
     }
     await sleep(500);
   }

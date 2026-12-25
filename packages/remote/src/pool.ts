@@ -14,19 +14,31 @@ import { type Claim, lingerMs, type State } from "./state.ts";
 export const jobSeconds = 6 * 60;
 /** For a new machine: the checkout and every dependency. */
 const prepareSeconds = 4 * 60;
-/** Also how long a machine can stay on when this computer vanishes. */
-const holdSeconds = prepareSeconds + jobSeconds + 60;
-const jobFolder = "/home/user/zeke-remote";
+/**
+ * How long a machine stays on by itself: from waking it until its command
+ * starts (the upload, once more after a failure, and preparing), and from
+ * there. This is also the longest it can stay on when this computer vanishes.
+ */
+const onToStartSeconds = 3 * 60 + prepareSeconds + 60;
+const onToEndSeconds = jobSeconds + 90;
+/** Others leave a claimed machine alone this much longer: Boat can take minutes to make one. */
+const holdExtraSeconds = 4 * 60;
+const jobsFolder = "/home/user/zeke-remote";
 
 export type Output = (type: "stdout" | "stderr", text: string) => void;
 
 type Outcome =
-  | { readonly kind: "done"; readonly code: number }
+  | { readonly kind: "done"; readonly code: number; readonly outOfMemory: boolean }
   | { readonly kind: "slow" }
   | { readonly kind: "lost"; readonly why: string; readonly stuck: boolean };
 
 export type Result =
-  | { readonly kind: "done"; readonly code: number; readonly seconds: number }
+  | {
+      readonly kind: "done";
+      readonly code: number;
+      readonly seconds: number;
+      readonly outOfMemory: boolean;
+    }
   | { readonly kind: "nowhere"; readonly why: string };
 
 /** Runs jobs of one command line on the machines all worktrees share. */
@@ -38,7 +50,9 @@ export class Pool {
   readonly #say: (line: string) => void;
   readonly #width: number;
   #startsLeft: number;
-  readonly #held = new Map<string, Running | null>();
+  readonly #isOn: () => boolean;
+  readonly #running = new Set<Running>();
+  readonly #active = new Set<Promise<unknown>>();
   #stopping = false;
 
   constructor(options: {
@@ -48,12 +62,15 @@ export class Pool {
     limits: Limits;
     pack: Pack;
     say: (line: string) => void;
+    /** Whether remote machines are still turned on. */
+    isOn: () => boolean;
   }) {
     this.#boat = options.boat;
     this.#state = options.state;
     this.#config = options.config;
     this.#pack = options.pack;
     this.#say = options.say;
+    this.#isOn = options.isOn;
     this.#startsLeft = options.limits.startsLeft;
     // Fewer, busier machines when the plan's free starts run low.
     this.#width =
@@ -78,7 +95,9 @@ export class Pool {
         break;
       }
       const from = performance.now();
-      const outcome = await this.#onMachine(claim, job, anySpeed, output);
+      const active = this.#onMachine(claim, job, anySpeed, output);
+      this.#active.add(active);
+      const outcome = await active.finally(() => this.#active.delete(active));
       if (outcome.kind === "done") {
         return { ...outcome, seconds: (performance.now() - from) / 1000 };
       }
@@ -96,22 +115,26 @@ export class Pool {
     return { kind: "nowhere", why };
   }
 
-  /** Ctrl-C: stops the commands and lets every machine switch itself off. */
+  /**
+   * Ctrl-C: stops the commands. Each job then lets its machine go by itself,
+   * once the Boat call it is in has ended: one that is still running could
+   * reach the machine after someone else has it.
+   */
   async stop(): Promise<void> {
     this.#stopping = true;
-    const held = [...this.#held];
-    for (const [, running] of held) {
-      running?.stop();
+    for (const running of this.#running) {
+      running.stop();
     }
-    await Promise.all(held.map(([id]) => this.#letGo(id, "stopped")));
+    await Promise.allSettled(this.#active);
   }
 
   async #claim(name: string): Promise<Claim | null> {
     let told = false;
     const from = performance.now();
-    while (!this.#stopping) {
+    while (!this.#stopping && this.#isOn()) {
       const claim = this.#state.claim(name, {
-        holdMs: holdSeconds * 1000,
+        holdMs: (onToStartSeconds + holdExtraSeconds) * 1000,
+        onMs: onToStartSeconds * 1000,
         maxMachines: this.#config.maxMachines,
         width: this.#width,
         mayUseStart: this.#startsLeft > 0,
@@ -123,7 +146,7 @@ export class Pool {
         this.#startsLeft -= claim.usesStart ? 1 : 0;
         return claim;
       }
-      if (!told && performance.now() - from > 15_000 && this.#held.size === 0) {
+      if (!told && performance.now() - from > 15_000 && this.#active.size === 0) {
         told = true;
         this.#say("waiting for a free machine");
       }
@@ -132,156 +155,181 @@ export class Pool {
     return null;
   }
 
-  async #letGo(id: string, how: { ran: string } | "stopped" | "failed"): Promise<void> {
-    if (!this.#held.delete(id)) {
+  /** Lets the machine go, unless the claim ran out and it may be someone else's. */
+  async #letGo(
+    claim: Claim,
+    how: { ran: string } | "stopped" | "failed",
+    onSeconds: number,
+  ): Promise<void> {
+    if (!this.#state.keep(claim.key, 60_000)) {
       return;
     }
     // Shortened while still held: after the release it could cut off someone else's job.
     const from = Date.now();
-    const answer = await this.#boat.offAfter(id, lingerMs / 1000);
-    // Without an answer, count it as on until the time set when the job began,
-    // unless it never came on.
-    const offAt = answer.ok ? lingerMs : how === "failed" ? 0 : holdSeconds * 1000;
-    this.#state.release(id, from + offAt, how);
+    const answer = await this.#boat.offAfter(claim.id, lingerMs / 1000);
+    // Without an answer, count it as on until its off-timer ends.
+    this.#state.release(claim.key, from + (answer.ok ? lingerMs : onSeconds * 1000), how);
   }
 
-  async #drop(id: string): Promise<void> {
-    if (this.#held.delete(id)) {
-      await this.#boat.delete(id);
-      this.#state.forget(id);
+  async #drop(claim: Pick<Claim, "key" | "id">): Promise<void> {
+    if (!this.#state.keep(claim.key, 60_000)) {
+      return;
+    }
+    if (await this.#boat.delete(claim.id)) {
+      this.#state.forget(claim.key);
+    } else {
+      this.#state.reject(claim.key);
     }
   }
 
-  async #onMachine(claim: Claim, job: Job, anySpeed: boolean, output: Output): Promise<Outcome> {
-    let id = claim.id;
+  /** Deletes what could not be deleted before. */
+  async tidy(): Promise<void> {
+    const tried = new Set<string>();
+    while (!this.#stopping) {
+      const claim = this.#state.claimToDelete({ all: false, holdMs: 60_000 }, tried);
+      if (claim === null) {
+        return;
+      }
+      tried.add(claim.id);
+      await this.#drop(claim);
+    }
+  }
+
+  async #onMachine(claimed: Claim, job: Job, anySpeed: boolean, output: Output): Promise<Outcome> {
+    let claim = claimed;
     if (claim.kind === "new") {
-      const created = await this.#boat.create(holdSeconds);
-      if (created === null) {
-        this.#state.forget(claim.id);
+      const id = await this.#boat.create(onToStartSeconds);
+      if (id === null) {
+        this.#state.forget(claim.key);
         return { kind: "lost", why: "Boat could not start a new machine", stuck: false };
       }
-      this.#state.named(claim.id, created);
-      id = created;
+      this.#state.named(claim.key, id);
+      claim = { ...claim, id };
     }
-    this.#held.set(id, null);
+    // A folder of its own at both ends, so an upload that lands late mixes with no other job.
+    const token = randomBytes(8).toString("hex");
     const folder = mkdtempSync(path.join(tmpdir(), "zeke-remote-job-"));
+    let outcome: Outcome;
     try {
-      const token = randomBytes(8).toString("hex");
       writeUpload(folder, {
         pack: this.#pack,
         command: job.command,
         settings: {
-          folder: job.folder,
           limit: String(jobSeconds),
           database: job.database ? "yes" : "no",
           memory_files: job.memoryFiles ? "yes" : "no",
           any_speed: anySpeed ? "yes" : "no",
         },
       });
-      const sent = (await this.#reach(id, claim.kind)) && (await this.#send(id, folder));
-      if (this.#stopping) {
-        return { kind: "lost", why: "stopped", stuck: false };
-      }
-      const outcome: Outcome = sent
-        ? await this.#follow(id, token, output)
-        : { kind: "lost", why: "a machine did not come back", stuck: false };
-      if (outcome.kind === "done") {
-        await this.#letGo(id, { ran: job.name });
-      } else if (
-        outcome.kind === "slow" ||
-        outcome.stuck ||
-        claim.kind === "new" ||
-        this.#state.failures(id) > 0
-      ) {
-        await this.#drop(id);
-      } else {
-        await this.#letGo(id, "failed");
-      }
-      return outcome;
+      outcome =
+        (await this.#reach(claim)) && (await this.#send(claim.id, folder, token))
+          ? await this.#follow(claim, token, output)
+          : { kind: "lost", why: "a machine did not come back", stuck: false };
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
+    if (outcome.kind === "done") {
+      await this.#letGo(claim, { ran: job.name }, onToEndSeconds);
+    } else if (this.#stopping) {
+      await this.#letGo(claim, "stopped", onToEndSeconds);
+    } else if (
+      outcome.kind === "slow" ||
+      outcome.stuck ||
+      claim.kind === "new" ||
+      this.#state.failures(claim.key) > 0
+    ) {
+      await this.#drop(claim);
+    } else {
+      await this.#letGo(claim, "failed", onToStartSeconds);
+    }
+    return outcome;
   }
 
-  /** Makes sure the machine is on, and stays on for the whole job. */
-  async #reach(id: string, kind: Claim["kind"]): Promise<boolean> {
-    if (kind === "new") {
+  /** Makes sure the machine is on, and stays on until the command starts. */
+  async #reach(claim: Claim): Promise<boolean> {
+    if (claim.kind === "new") {
       return true;
     }
-    if (kind === "awake" && (await this.#boat.offAfter(id, holdSeconds)).ok) {
+    if (claim.kind === "awake" && (await this.#boat.offAfter(claim.id, onToStartSeconds)).ok) {
       return true;
     }
-    return (await this.#boat.wake(id, holdSeconds)).ok;
+    return !this.#stopping && (await this.#boat.wake(claim.id, onToStartSeconds)).ok;
   }
 
-  async #send(id: string, folder: string): Promise<boolean> {
-    if (this.#stopping) {
-      return false;
-    }
-    if ((await this.#boat.send(id, folder, jobFolder)).ok) {
-      return true;
-    }
+  async #send(id: string, folder: string, token: string): Promise<boolean> {
+    const send = async () =>
+      !this.#stopping && (await this.#boat.send(id, folder, `${jobsFolder}/${token}`)).ok;
     // It may have switched off just before; once more after waking it.
     return (
-      !this.#stopping &&
-      (await this.#boat.wake(id, holdSeconds)).ok &&
-      (await this.#boat.send(id, folder, jobFolder)).ok
+      (await send()) ||
+      (!this.#stopping && (await this.#boat.wake(id, onToStartSeconds)).ok && (await send()))
     );
   }
 
-  async #follow(id: string, token: string, output: Output): Promise<Outcome> {
-    let last = "";
+  async #follow(claim: Claim, token: string, output: Output): Promise<Outcome> {
+    if (this.#stopping) {
+      return { kind: "lost", why: "stopped", stuck: false };
+    }
+    let started = false;
+    let outOfMemory = false;
+    let failure: string | null = null;
     let outcome: Outcome | null = null;
+    let extended: Promise<unknown> = Promise.resolve();
     let timer: NodeJS.Timeout | undefined;
     let tooLong = false;
-    const reports = readReports(token, {
-      output: (text) => output("stdout", text),
-      report: (report) => {
-        last = report;
-        if (report === "start") {
-          startTimer(jobSeconds + 30);
-        } else if (report === "slow") {
-          outcome = { kind: "slow" };
-        } else if (report.startsWith("exit ")) {
-          outcome = { kind: "done", code: Number(report.slice("exit ".length)) };
-        }
-      },
-    });
-    const running = this.#boat.run(
-      id,
-      ["bash", `${jobFolder}/job.sh`, token],
-      holdSeconds,
-      (type, text) => {
-        if (type === "stdout") {
-          reports.push(text);
-        } else if (last === "start") {
-          output("stderr", text);
-        }
-      },
-    );
-    const startTimer = (seconds: number) => {
+    const stopAfter = (seconds: number) => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         tooLong = true;
         running.stop();
       }, seconds * 1000);
     };
-    startTimer(prepareSeconds);
-    if (this.#held.has(id)) {
-      this.#held.set(id, running);
-    } else {
-      running.stop();
-    }
+    const reports = readReports(token, {
+      output: (text) => output("stdout", text),
+      report: (report) => {
+        if (report === "start") {
+          started = true;
+          stopAfter(jobSeconds + 30);
+          if (this.#state.keep(claim.key, (onToEndSeconds + 60) * 1000, onToEndSeconds * 1000)) {
+            extended = this.#boat.offAfter(claim.id, onToEndSeconds);
+          }
+        } else if (report === "slow") {
+          outcome = { kind: "slow" };
+        } else if (report === "out-of-memory") {
+          outOfMemory = true;
+        } else if (report.startsWith("failed ")) {
+          failure = report.slice("failed ".length);
+        } else if (report.startsWith("exit ")) {
+          outcome = { kind: "done", code: Number(report.slice("exit ".length)), outOfMemory };
+        }
+      },
+    });
+    const running = this.#boat.run(
+      claim.id,
+      ["bash", `${jobsFolder}/${token}/job.sh`, token],
+      prepareSeconds + jobSeconds + 60,
+      (type, text) => {
+        if (type === "stdout") {
+          reports.push(text);
+        } else if (started) {
+          output("stderr", text);
+        }
+      },
+    );
+    this.#running.add(running);
+    stopAfter(prepareSeconds);
     await running.ended;
     clearTimeout(timer);
+    this.#running.delete(running);
     reports.end();
+    // It must not arrive after the machine was let go.
+    await extended;
     if (outcome !== null) {
       return outcome;
     }
-    if (last.startsWith("failed ")) {
-      const details = reports.preparing();
-      const why = `a machine ${last.slice("failed ".length)}`;
-      return { kind: "lost", why: details === "" ? why : `${why}\n${details}`, stuck: false };
+    if (failure !== null) {
+      const why = [`a machine ${String(failure)}`, reports.preparing()].join("\n").trimEnd();
+      return { kind: "lost", why, stuck: false };
     }
     return {
       kind: "lost",
