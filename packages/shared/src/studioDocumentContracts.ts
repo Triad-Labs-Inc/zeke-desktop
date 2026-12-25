@@ -418,6 +418,14 @@ export const studioDocumentToolNames = {
   historyRestore: "document_history_restore",
 } as const;
 
+/** The operations that save something, and their tools: a thread that may only read has neither. */
+export const studioDocumentWriteTools = {
+  create: studioDocumentToolNames.create,
+  patch: studioDocumentToolNames.patch,
+  export: studioDocumentToolNames.export,
+  history_restore: studioDocumentToolNames.historyRestore,
+} as const;
+
 export type StudioDocumentToolName =
   (typeof studioDocumentToolNames)[keyof typeof studioDocumentToolNames];
 

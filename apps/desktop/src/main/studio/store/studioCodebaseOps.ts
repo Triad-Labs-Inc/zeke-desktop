@@ -309,8 +309,21 @@ export const makeCodebaseOps = (args: {
     return codebase;
   };
 
+  const inheritPrivateFilesStmt = db.prepare(
+    `INSERT OR IGNORE INTO chat_private_files
+       (chat_id, codebase_id, path, blob_id, size_bytes, start_commit)
+     SELECT ?, codebase_id, path, blob_id, size_bytes, start_commit
+       FROM chat_private_files WHERE chat_id = ? AND codebase_id = ?`,
+  );
+
   return {
-    helpers: { getCodebase: getCodebaseSync },
+    helpers: {
+      getCodebase: getCodebaseSync,
+      /** Notes for one thread what was copied into another's worktree, whose commits it starts from. */
+      inheritPrivateFilesInTx: (toChatId: string, fromChatId: string, codebaseId: string): void => {
+        inheritPrivateFilesStmt.run(toChatId, fromChatId, codebaseId);
+      },
+    },
 
     ops: {
       attachCodebase: (input: AttachCodebaseInput): StudioProjectCodebase =>

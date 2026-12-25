@@ -28,6 +28,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnlessReadOnly } from "../readOnlyRun.ts";
 import {
   clampStudioId,
   clampStudioTitle,
@@ -42,6 +43,7 @@ import {
 import {
   buildClaudeChildEnv,
   buildClaudeSandboxSettings,
+  readOnlyClaudeOptions,
   createTrackedSdkProcessProxy,
   evaluateClaudeToolPermission,
 } from "./claudePermissionMediator.ts";
@@ -576,6 +578,9 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
+      if (refuseUnlessReadOnly(input, capability)) {
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
 
       if (
         canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
@@ -745,7 +750,8 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     finishedAt: now,
                   });
                 }
-                const sandbox = buildClaudeSandboxSettings(
+                const readOnly = input.readOnly === true ? readOnlyClaudeOptions(input) : undefined;
+                const usualSandbox = buildClaudeSandboxSettings(
                   input.target.options.permissionMode,
                   input.workDir,
                   input.protectedRoots,
@@ -754,6 +760,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                     readOnlyRoots: input.readOnlyRoots ?? [],
                   },
                 );
+                const sandbox = readOnly?.sandbox ?? usualSandbox;
                 const settings = resolvedOptions.fastMode ? { fastMode: true } : undefined;
                 const settingsDelivery: "initialize" | "argv" | undefined =
                   sandbox !== undefined || settings !== undefined
@@ -781,6 +788,7 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
                   spawnClaudeCodeProcess: (spawnOpts) =>
                     createTrackedSdkProcessProxy(input, spawnOpts, configDir),
                   ...(mcpServers !== undefined ? { mcpServers } : {}),
+                  ...(readOnly !== undefined ? { tools: readOnly.tools } : {}),
                   ...(sandbox !== undefined ? { sandbox } : {}),
                   ...(settings !== undefined ? { settings } : {}),
                   ...(settingsDelivery !== undefined ? { settingsDelivery } : {}),

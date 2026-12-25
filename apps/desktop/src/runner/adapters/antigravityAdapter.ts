@@ -9,6 +9,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { antigravityInstallCommand } from "../../studio/providerSetup.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnlessReadOnly } from "../readOnlyRun.ts";
 import {
   isRecord,
   raceWithAbort,
@@ -431,6 +432,11 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
     startRun: async (input: AdapterRunInput): Promise<AdapterRunHandle> => {
       if (input.abortSignal.aborted) {
         input.emitter.emitTerminal({ status: "cancelled" });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      if (
+        refuseUnlessReadOnly(input, { provider: "antigravity", version: null, configDir: null })
+      ) {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
 

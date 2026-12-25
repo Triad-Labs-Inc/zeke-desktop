@@ -128,6 +128,35 @@ export interface OpenCodePermissionRule {
 }
 
 /**
+ * What keeps an OpenCode run that may only read to it. Checked against OpenCode
+ * 1.16.2 (`readOnlyAgents.ts`). `*` is denied first, which takes every other
+ * tool from the model: its own, a plugin's, an MCP server's. A denied tool can
+ * still run code as it loads, so nothing in the reviewed folder is loaded, and no
+ * language server or formatter is started from there.
+ */
+export const readOnlyOpenCodeEnv: Readonly<Record<string, string>> = {
+  OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+  OPENCODE_PURE: "1",
+};
+const readOnlyOpenCodeConfig = { lsp: false, formatter: false, snapshot: false, share: "disabled" };
+
+const readOnlyOpenCodeRules = (
+  studioToolNames: ReadonlyArray<string>,
+): ReadonlyArray<OpenCodePermissionRule> => [
+  { permission: "*", pattern: "*", action: "deny" },
+  ...["read", "glob", "grep", "list", ...studioToolNames].map((permission) => ({
+    permission,
+    pattern: "*",
+    action: "allow" as const,
+  })),
+  { permission: "read", pattern: "*.env", action: "deny" },
+  { permission: "read", pattern: "*.env.*", action: "deny" },
+  { permission: "read", pattern: "*.env.example", action: "allow" },
+  // Its attachments are outside the folder; anything else out there is denied when asked about.
+  { permission: "external_directory", pattern: "*", action: "ask" },
+];
+
+/**
  * Builds OpenCode's session permission ruleset.
  *
  * OpenCode has no OS-level filesystem sandbox, so mutating tools (`edit`,
@@ -139,7 +168,11 @@ export interface OpenCodePermissionRule {
 export const buildOpenCodePermissionRuleset = (
   /** This run's own tools (`openCodeStudioToolNames`), by exact name, never a prefix. */
   studioToolNames: ReadonlyArray<string>,
+  readOnly = false,
 ): ReadonlyArray<OpenCodePermissionRule> => {
+  if (readOnly) {
+    return readOnlyOpenCodeRules(studioToolNames);
+  }
   const rules: Array<OpenCodePermissionRule> = [
     { permission: "*", pattern: "*", action: "ask" },
     { permission: "read", pattern: "*", action: "allow" },
@@ -166,22 +199,31 @@ export const buildOpenCodePermissionRuleset = (
 export const buildOpenCodeConfigContent = (options: {
   readonly docMcpServer?: StudioDocumentMcpHttpServerHandle;
   readonly studioToolNames?: ReadonlyArray<string>;
+  readonly readOnly?: boolean;
 }): string => {
   const config: Record<string, unknown> = {
-    permission: {
-      "*": "ask",
-      read: "allow",
-      glob: "allow",
-      grep: "allow",
-      list: "allow",
-      todowrite: "allow",
-      todoread: "allow",
-      edit: "ask",
-      write: "ask",
-      bash: "ask",
-      external_directory: "ask",
-      ...Object.fromEntries((options.studioToolNames ?? []).map((name) => [name, "allow"])),
-    },
+    ...(options.readOnly === true ? readOnlyOpenCodeConfig : {}),
+    permission:
+      options.readOnly === true
+        ? Object.fromEntries(
+            ["*", "read", "glob", "grep", "list", ...(options.studioToolNames ?? [])].map(
+              (name) => [name, name === "*" ? "deny" : "allow"],
+            ),
+          )
+        : {
+            "*": "ask",
+            read: "allow",
+            glob: "allow",
+            grep: "allow",
+            list: "allow",
+            todowrite: "allow",
+            todoread: "allow",
+            edit: "ask",
+            write: "ask",
+            bash: "ask",
+            external_directory: "ask",
+            ...Object.fromEntries((options.studioToolNames ?? []).map((name) => [name, "allow"])),
+          },
   };
   if (options.docMcpServer !== undefined) {
     config.mcp = {

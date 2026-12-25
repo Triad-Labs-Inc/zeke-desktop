@@ -53,6 +53,7 @@ import {
   hasStudioTools,
   studioDocumentMcpServerName,
 } from "./documentOpsTools.ts";
+import { withCodexConfig } from "./codexReadOnly.ts";
 import { isJsonRpcTransportFailure, type JsonRpcTransport } from "./jsonRpcTransport.ts";
 import { maxEffortWireAliases } from "./modelDiscovery.ts";
 
@@ -1130,8 +1131,14 @@ export const openOrResumeCodexThread = async (params: {
   readonly abortSignal: AbortSignal;
   readonly rpcTimeoutMillis: number;
   readonly resumeConfig?: Readonly<Record<string, unknown>>;
+  /** What this thread's Codex config must say however the thread opens. */
+  readonly threadConfig?: Readonly<Record<string, unknown>>;
 }): Promise<{ readonly threadId: string; readonly fellBackToFreshSession: boolean } | null> => {
-  const { transport, input, policy, abortSignal, rpcTimeoutMillis, resumeConfig } = params;
+  const { transport, input, policy, abortSignal, rpcTimeoutMillis, threadConfig } = params;
+  const resumeConfig =
+    threadConfig === undefined
+      ? params.resumeConfig
+      : withCodexConfig(threadConfig, params.resumeConfig ?? {});
   let threadId: string | undefined;
   let fellBackToFreshSession = false;
 
@@ -1169,11 +1176,10 @@ export const openOrResumeCodexThread = async (params: {
     const racedStart = await raceWithAbort(
       transport.request(
         "thread/start",
-        buildCodexThreadParams(
-          input,
-          policy,
-          dynamicTools !== undefined ? { dynamicTools } : undefined,
-        ),
+        buildCodexThreadParams(input, policy, {
+          ...(dynamicTools !== undefined ? { dynamicTools } : {}),
+          ...(threadConfig !== undefined ? { config: threadConfig } : {}),
+        }),
         rpcTimeoutMillis,
       ),
       abortSignal,

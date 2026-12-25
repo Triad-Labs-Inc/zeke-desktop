@@ -1999,6 +1999,7 @@ describe("StudioStore thread query plans", () => {
       handQuestionsToPersonInTx: unused,
       keepTreeCountInTx: unused,
       takeOverStopInTx: unused,
+      inheritPrivateFilesInTx: unused,
     });
     assert.isAbove(statements.length, 20);
     for (const sql of statements) {

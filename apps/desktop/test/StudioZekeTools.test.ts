@@ -50,6 +50,7 @@ import { makeStudioHarness } from "./studioServiceTestHelpers.ts";
 afterEach(cleanupTempDirs);
 
 const tool = zekeCurrentThreadTool.name;
+const startThread = () => Effect.die(new Error("unused"));
 const scope: StudioScope = { accountId: "account", workspaceId: "workspace" };
 
 /** A harness whose whole turn is `work`. */
@@ -268,6 +269,7 @@ describe("main's answers to the Zeke tools", () => {
       });
       const call = makeStudioZekeTools({
         store,
+        startThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,
@@ -283,6 +285,7 @@ describe("main's answers to the Zeke tools", () => {
       assert.strictEqual(errorOf(yield* call(elsewhere, tool, {})), "not_found");
       const closed = makeStudioZekeTools({
         store,
+        startThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => false,
@@ -345,6 +348,7 @@ describe("main's answers to the Zeke tools", () => {
       const store = yield* StudioStore;
       const call = makeStudioZekeTools({
         store,
+        startThread,
         questions: noQuestionTools,
         sendMessage: noQuestionTools.askUser,
         isScopeOpen: () => true,

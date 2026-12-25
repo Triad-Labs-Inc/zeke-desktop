@@ -1,5 +1,10 @@
 import { Schema } from "effect";
-import { studioThreadStatuses } from "./studioState.ts";
+import {
+  studioPermissionModes,
+  studioProviders,
+  studioThreadBriefMaxLength,
+  studioThreadStatuses,
+} from "./studioState.ts";
 
 /**
  * Zeke tools: calls any Studio agent can make that Zeke's main process answers
@@ -256,6 +261,56 @@ export const zekeSendMessageTool = defineZekeTool({
   }),
 });
 
+const text = (maxLength: number, description: string) =>
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxLength)).annotate({
+    description,
+  });
+
+export const zekeStartThreadTool = defineZekeTool({
+  name: "zeke_start_thread",
+  description:
+    "Start a sub-thread: another agent that works by itself in a thread inside this one. Do the work yourself. Start a sub-thread only if your task asks for one, or to get an independent check of something you built. It returns at once with the new thread's ID and link; go on, or end your turn, and its final answer comes to this thread as a report. The sub-thread is told only your brief, nothing of this conversation. In a Git repository it gets its own copy and branch, starting from your last commit, so commit what it needs first. For a check, use `reviewOf`. If a call fails without an answer, send the very same call again; it never starts two.",
+  args: Schema.Struct({
+    title: text(200, "What the thread is for, in a few words. The person sees it."),
+    brief: text(
+      studioThreadBriefMaxLength,
+      "The whole task: what to do, what it needs to know, and what to report back. Name files rather than pasting them.",
+    ),
+    reviewOf: Schema.optionalKey(
+      text(
+        200,
+        "Makes it a reviewer that only reads, in the folder of this thread: your own thread or one inside it, by ID or link. It can change nothing. On Codex and Claude Code it can also run commands that only read, such as `git diff`; on OpenCode and Pi put the diff, or the names of the changed files, in the brief. An agent Zeke can't keep to reading is refused, with the ones that can be used.",
+      ),
+    ),
+    repository: Schema.optionalKey(
+      text(
+        200,
+        'Leave it out to work in the repository this thread works in. "none" gives the thread an empty folder of its own and no repository.',
+      ),
+    ),
+    provider: Schema.optionalKey(
+      Schema.Literals(studioProviders).annotate({
+        description:
+          "Only when the person or your task names another one. Otherwise it runs on what this thread runs on.",
+      }),
+    ),
+    model: Schema.optionalKey(
+      text(200, "Only when the person or your task names another one: the model's ID or name."),
+    ),
+    permissionMode: Schema.optionalKey(
+      Schema.Literals(studioPermissionModes).annotate({
+        description: "To give it less than this thread has. It never gets more.",
+      }),
+    ),
+    repeat: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 2, maximum: 99 })).annotate({
+        description:
+          "Only to start another thread with the very same arguments in one turn on purpose: 2, then 3.",
+      }),
+    ),
+  }),
+});
+
 /** Every Zeke tool, in the order agents see them. */
 export const zekeTools = [
   zekeCurrentThreadTool,
@@ -268,6 +323,7 @@ export const zekeTools = [
   zekeAnswerQuestionTool,
   zekePassQuestionTool,
   zekeSendMessageTool,
+  zekeStartThreadTool,
 ] as const;
 
 export type ZekeToolName = (typeof zekeTools)[number]["name"];

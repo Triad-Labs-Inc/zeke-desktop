@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { AdapterRunHandle, AdapterRunInput, HarnessAdapter } from "../HarnessAdapter.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { readOnlyUnavailableCode, refuseUnlessReadOnly } from "../readOnlyRun.ts";
 import {
   clampStudioId,
   clampStudioTitle,
@@ -49,6 +50,7 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
+import { readOnlyCodexConfig, readOnlyCodexPolicy } from "./codexReadOnly.ts";
 import { hasStudioTools, studioDocumentMcpServerName } from "./documentOpsTools.ts";
 import {
   startStudioDocumentMcpHttpServer,
@@ -746,6 +748,9 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
+      if (refuseUnlessReadOnly(input, capability)) {
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
 
       if (
         retiredWhileProbing ||
@@ -874,15 +879,18 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
 
       const done = (async () => {
         try {
-          const policy = mapCodexPermissionPolicy(
-            input.target.options.permissionMode,
-            input.workDir,
-            input.protectedRoots,
-            {
-              extraWritableRoots: input.extraWritableRoots ?? [],
-              readOnlyRoots: input.readOnlyRoots ?? [],
-            },
-          );
+          const policy =
+            input.readOnly === true
+              ? readOnlyCodexPolicy
+              : mapCodexPermissionPolicy(
+                  input.target.options.permissionMode,
+                  input.workDir,
+                  input.protectedRoots,
+                  {
+                    extraWritableRoots: input.extraWritableRoots ?? [],
+                    readOnlyRoots: input.readOnlyRoots ?? [],
+                  },
+                );
 
           const setup = await credentialLock.withReadLock(
             { provider: "codex", configDir: codexHome },
@@ -944,6 +952,27 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
           const server = racedServer.value;
           activeServer = server;
 
+          let threadConfig: Readonly<Record<string, unknown>> | undefined;
+          if (input.readOnly === true) {
+            const readOnly = await raceWithAbort(
+              readOnlyCodexConfig(server.transport, input.workDir, rpcTimeoutMillis),
+              cancelController.signal,
+            );
+            if (readOnly.aborted || isCancelled()) {
+              emitTerminalOnce({ status: "cancelled" });
+              return;
+            }
+            if (!readOnly.value.ok) {
+              emitTerminalOnce({
+                status: "failed",
+                errorCode: readOnlyUnavailableCode,
+                errorMessage: readOnly.value.message,
+              });
+              return;
+            }
+            threadConfig = readOnly.value.config;
+          }
+
           if (hasStudioTools(input) && input.nativeSessionRef !== null) {
             const threadId = input.nativeSessionRef;
             docMcpServer = await serveThreadTools(
@@ -973,6 +1002,7 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
             abortSignal: cancelController.signal,
             rpcTimeoutMillis,
             ...(resumeConfig !== undefined ? { resumeConfig } : {}),
+            ...(threadConfig !== undefined ? { threadConfig } : {}),
           });
           if (opened === null || isCancelled()) {
             if (server.retirePromise !== undefined) await server.retirePromise;

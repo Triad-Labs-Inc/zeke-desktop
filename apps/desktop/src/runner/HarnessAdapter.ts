@@ -243,6 +243,11 @@ export interface AdapterRunInput {
    * (including `full_access`): a project's other attached codebases.
    */
   readonly readOnlyRoots?: ReadonlyArray<string>;
+  /**
+   * The run may change nothing. The runner denies every approval it asks for, so an
+   * adapter only has to see that its harness asks before anything that isn't a read.
+   */
+  readonly readOnly?: boolean;
   readonly inputsDir: string | null;
   readonly attachments: ReadonlyArray<StudioAttachmentRef>;
   readonly target: RunTarget;

@@ -555,6 +555,11 @@ export const studioUserStopErrorCode = "user_stop";
 
 /** The longest message one thread may send another; a longer report is shortened. */
 export const studioThreadMessageBodyMaxLength = 50_000;
+/**
+ * The longest brief an agent may start a thread with. A run is given at most 16,000
+ * characters of any one message, and a brief cut short would be a task cut short.
+ */
+export const studioThreadBriefMaxLength = 15_000;
 /** The most a message's payload may take, as JSON text. */
 export const studioThreadMessagePayloadMaxLength = 256 * 1024;
 

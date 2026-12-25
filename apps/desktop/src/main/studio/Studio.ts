@@ -63,7 +63,11 @@ import {
 } from "./studioAccountCleanup.ts";
 import { makeStudioAutoCodebases } from "./studioAutoCodebases.ts";
 import { makeStudioCapabilities } from "./studioCapabilities.ts";
-import { makeStudioCodebaseService, type StudioCodebaseService } from "./studioCodebases.ts";
+import {
+  makeStudioCodebaseService,
+  resolveGitBinary,
+  type StudioCodebaseService,
+} from "./studioCodebases.ts";
 import type { StudioModelCacheStore } from "./studioCapabilityCache.ts";
 import { makeStudioChatGit } from "./studioChatGit.ts";
 import { makeStudioTurnSnapshots } from "./studioTurnSnapshots.ts";
@@ -81,6 +85,8 @@ import { makeStudioSendMessage } from "./studioSendMessage.ts";
 import { makeStudioTalkFeed } from "./studioThreadTalks.ts";
 import { makeCheckoutLeases } from "./studioWorktrees.ts";
 import { keepThreadSearchUpToDate } from "./studioThreadSearchBackfill.ts";
+import { refuseWritesOfReaders } from "./studioReaderDocuments.ts";
+import { makeStartThread } from "./studioStartThread.ts";
 import { makeStudioZekeTools } from "./studioZekeTools.ts";
 import { makeStudioFileCaptureController } from "./studioFileCapture.ts";
 import { StudioStagedAttachmentTracker } from "./studioFileImport.ts";
@@ -100,6 +106,7 @@ import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
 import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
+  buildSingleChatSummary,
   formatStudioStoreError,
   isRecoveryStoreError,
   makeStudioProjection,
@@ -429,6 +436,14 @@ const makeStudio = Effect.gen(function* () {
 
   const dispatcher = makeStudioDispatcher({
     checkoutLeases,
+    workingFolderOf: (scope, chatId) =>
+      chatWorktree
+        .readContext(scope, chatId)
+        .pipe(
+          Effect.flatMap((ctx) =>
+            ctx === null ? Effect.succeed(null) : chatWorktree.workingFolderOfContext(ctx),
+          ),
+        ),
     autoCodebases,
     onCheckoutReady: (entry, workDir, isCancelled) =>
       turnSnapshots.captureTurnStart(entry.scope, entry.chatId, entry.runId, workDir, isCancelled),
@@ -934,7 +949,9 @@ const makeStudio = Effect.gen(function* () {
     withActiveScope,
     recordScopeError,
   });
-  supervisor.setDocumentOpHandler?.((args) => fileOps.executeDocumentOpForRun(args));
+  supervisor.setDocumentOpHandler?.((args) =>
+    refuseWritesOfReaders(store, args, fileOps.executeDocumentOpForRun(args)),
+  );
   supervisor.setZekeToolHandler?.(
     makeStudioZekeTools({
       store,
@@ -958,6 +975,23 @@ const makeStudio = Effect.gen(function* () {
             orElse: () => Effect.succeed(undefined),
           }),
         ),
+      startThread: makeStartThread({
+        store,
+        chatWorktree,
+        gitBinary: resolveGitBinary(),
+        capabilities: (scope) => capabilities.cached(scope),
+        mayStart: mailbox.mayStart,
+        mailSaved: mailbox.saved,
+        showThread: (scope, chatId) =>
+          buildSingleChatSummary(store, scope, chatId).pipe(
+            Effect.orElseSucceed(() => null),
+            Effect.flatMap((summary) =>
+              summary === null
+                ? Effect.void
+                : projection.emitScopePatches(scope, [{ kind: "chat_upserted", summary }]),
+            ),
+          ),
+      }),
     }),
   );
 

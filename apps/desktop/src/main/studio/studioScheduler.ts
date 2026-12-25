@@ -59,6 +59,8 @@ export interface QueuedRunEntry {
    * dispatch; `workDir` is then only the managed chat folder until then.
    */
   readonly worktreeCodebaseId?: string;
+  /** The run reads another thread's folder; `workDir` is only the managed chat folder until then. */
+  readonly isReview?: boolean;
   /**
    * A shared checkout (an attached folder or a Git main folder) the run works
    * in. Two runs never work in the same shared checkout at once.

@@ -518,6 +518,7 @@ export const makeStudioChatWorktree = (deps: {
   return {
     readContext,
     gitFolderOfContext,
+    workingFolderOfContext,
     inspect,
     inspectWithContext,
     removeForDelete,

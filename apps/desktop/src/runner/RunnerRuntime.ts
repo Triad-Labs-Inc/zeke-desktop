@@ -25,6 +25,7 @@ import {
   type ProviderSessionsService,
 } from "./HarnessAdapter.ts";
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
+import { readOnlyDenial, readOnlyDocumentTools, readOnlyTarget } from "./readOnlyRun.ts";
 import { makeRunnerOutboundQueue, type RunnerOutboundQueue } from "./runnerQueue.ts";
 import { makeZekeToolActivities } from "./zekeToolActivity.ts";
 import { createTextCoalescer, type TextCoalescer } from "./textCoalescer.ts";
@@ -468,8 +469,12 @@ const startAdapterRun = (args: {
       coalescer.flush(command.runId);
       queue.emit({ _tag: "PlanUpdated", runId: command.runId, plan });
     },
-    requestApproval: (request) =>
-      new Promise<AdapterApprovalOutcome>((resolve, reject) => {
+    requestApproval: (request) => {
+      if (command.readOnly === true) {
+        markPromptHandedOver();
+        return Promise.resolve(readOnlyDenial);
+      }
+      return new Promise<AdapterApprovalOutcome>((resolve, reject) => {
         if (runEntry.terminalEmitted || abortController.signal.aborted) {
           reject(new Error("run_already_ended"));
           return;
@@ -532,9 +537,11 @@ const startAdapterRun = (args: {
             "Task output exceeded limits; approval request could not be delivered.",
           );
         }
-      }),
+      });
+    },
     emitApprovalSettled: (approvalId) => {
-      if (runEntry.terminalEmitted) {
+      // Main was never told of an approval that was denied here.
+      if (runEntry.terminalEmitted || command.readOnly === true) {
         return;
       }
       queue.emit({
@@ -576,8 +583,10 @@ const startAdapterRun = (args: {
   };
 
   void Promise.resolve()
-    .then(() =>
-      adapter.startRun({
+    .then(() => {
+      const isReadOnly = command.readOnly === true;
+      const target = isReadOnly ? readOnlyTarget(command.target) : command.target;
+      return adapter.startRun({
         runId: command.runId,
         chatId: command.chatId,
         prompt: command.prompt,
@@ -586,9 +595,10 @@ const startAdapterRun = (args: {
         protectedRoots: command.protectedRoots,
         extraWritableRoots: command.extraWritableRoots ?? [],
         readOnlyRoots: command.readOnlyRoots ?? [],
+        readOnly: isReadOnly,
         inputsDir: command.inputsDir ?? null,
         attachments: command.attachments,
-        target: clampRunTargetToDescriptor(command.target, adapter.descriptor),
+        target: clampRunTargetToDescriptor(target, adapter.descriptor),
         providerSessionId: command.providerSessionId,
         nativeSessionRef: command.nativeSessionRef,
         sessionCredentialGeneration: command.sessionCredentialGeneration ?? null,
@@ -597,11 +607,13 @@ const startAdapterRun = (args: {
         processHost,
         emitter,
         documentOps,
-        documentToolSchemas: studioDocumentToolSchemas,
+        documentToolSchemas: isReadOnly
+          ? readOnlyDocumentTools(studioDocumentToolSchemas)
+          : studioDocumentToolSchemas,
         zekeTools,
         abortSignal: abortController.signal,
-      }),
-    )
+      });
+    })
     .then((handle) => {
       if (abortController.signal.aborted) {
         void handle.cancel("cancelled").catch(() => undefined);

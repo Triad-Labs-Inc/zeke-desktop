@@ -14,6 +14,7 @@ import type {
 import { vendorInstallCommands } from "../../studio/providerSetup.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { pickProviderEnv, resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnlessReadOnly } from "../readOnlyRun.ts";
 import {
   buildProviderChildEnv,
   isRecord,
@@ -33,6 +34,7 @@ import {
   buildOpenCodeBasicAuth,
   buildOpenCodeConfigContent,
   buildOpenCodePermissionRuleset,
+  readOnlyOpenCodeEnv,
   classifyOpenCodeCliVersion,
   consumeOpenCodeSseStream,
   createOpenCodeStreamState,
@@ -136,6 +138,7 @@ export interface OpenCodeAdapterOptions {
     readonly configDir: string | null;
     readonly password: string;
     readonly configContent: string;
+    readonly readOnly?: boolean;
     readonly processHost: AdapterRunInput["processHost"];
     readonly signal: AbortSignal;
   }) => Promise<SpawnedOpenCodeServer>;
@@ -378,6 +381,7 @@ const defaultSpawnOpenCodeServer = async (options: {
   readonly configDir: string | null;
   readonly password: string;
   readonly configContent: string;
+  readonly readOnly?: boolean;
   readonly processHost: AdapterRunInput["processHost"];
   readonly signal: AbortSignal;
 }): Promise<SpawnedOpenCodeServer> => {
@@ -398,6 +402,9 @@ const defaultSpawnOpenCodeServer = async (options: {
           const dir = resolveConfigDir(options.configDir, process.env[opencodeConfigDirEnvKey]);
           if (dir !== null) {
             env[opencodeConfigDirEnvKey] = dir;
+          }
+          if (options.readOnly === true) {
+            Object.assign(env, readOnlyOpenCodeEnv);
           }
           return env;
         })();
@@ -845,6 +852,9 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             capability.detail ??
             "OpenCode CLI is not ready. Check that `opencode` is installed and configured.",
         });
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
+      if (refuseUnlessReadOnly(input, capability)) {
         return { cancel: async () => {}, done: Promise.resolve() };
       }
       if (
@@ -1494,11 +1504,12 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
           }
 
           const password = randomBytes(32).toString("hex");
-          const configContent = buildOpenCodeConfigContent(
-            docMcpServer !== undefined
+          const configContent = buildOpenCodeConfigContent({
+            ...(docMcpServer !== undefined
               ? { docMcpServer, studioToolNames: openCodeStudioToolNames(input) }
-              : {},
-          );
+              : {}),
+            readOnly: input.readOnly === true,
+          });
 
           serverHandle = await spawnServer({
             runId: input.runId,
@@ -1508,6 +1519,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
             configDir: opencodeConfigDir,
             password,
             configContent,
+            readOnly: input.readOnly === true,
             processHost: input.processHost,
             signal: cancelController.signal,
           });
@@ -1519,6 +1531,7 @@ export const makeOpenCodeAdapter = (options: OpenCodeAdapterOptions = {}): Harne
 
           const permissionRules = buildOpenCodePermissionRuleset(
             docMcpServer !== undefined ? openCodeStudioToolNames(input) : [],
+            input.readOnly === true,
           );
 
           const health = await fetchOpenCodeJson({

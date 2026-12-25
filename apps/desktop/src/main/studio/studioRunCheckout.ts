@@ -18,7 +18,9 @@ import {
 } from "./studioCodebases.ts";
 import { copyPrivateFiles, describePrivateFilesCopy } from "./studioPrivateFiles.ts";
 import { buildSingleChatSummary, type StudioProjection } from "./studioProjection.ts";
+import { findReviewFolder } from "./studioReviewFolder.ts";
 import type { QueuedRunEntry } from "./studioScheduler.ts";
+import { threadStartBase } from "./studioThreadStart.ts";
 import { makeStudioWorktreeBases } from "./studioWorktreeBase.ts";
 import {
   checkoutLeaseKey,
@@ -36,7 +38,8 @@ import {
  * other codebases it may only read, and a note telling the agent about them.
  *
  * A thread in `worktree` mode gets its worktree here on its first run: made on
- * a new `feat/<slug>` branch from the remote's latest default branch, given
+ * a new `feat/<slug>` branch from the remote's latest default branch, or from
+ * the commit an agent started it for (`studioThreadStart.ts`), given
  * the private files the person chose, set up with the codebase's approved
  * command (if any), then saved on the thread. A
  * saved worktree that went missing fails the run with a plain message; the run
@@ -46,6 +49,8 @@ import {
 export type PreparedRunCheckout =
   | {
       readonly ok: true;
+      /** The run may change nothing: it reviews another thread's folder. */
+      readonly readOnly?: boolean;
       readonly workDir: string;
       readonly extraWritableRoots: ReadonlyArray<string>;
       readonly readOnlyRoots: ReadonlyArray<string>;
@@ -66,6 +71,8 @@ export interface StudioRunCheckoutDeps {
   readonly leases: StudioCheckoutLeases;
   /** Auto-managed codebases helper for upfront storage guidance and Turn-2 continuity. */
   readonly autoCodebases?: StudioAutoCodebases;
+  /** The folder a thread works in now, for one that reviews it (`findReviewFolder`). */
+  readonly workingFolderOf?: (scope: StudioScope, chatId: string) => Effect.Effect<string | null>;
   /** Tests pass a fixed `git` (or `null` for none); the app looks one up. */
   readonly gitBinary?: string | null;
 }
@@ -354,12 +361,22 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         // A queued run may start long after its folder was last checked.
         yield* requireTrustedRepository({ git, codebase, guard: directories, scope: entry.scope });
         // Before the lease, so a remote that hangs never holds up a commit or undo.
-        const base = yield* worktreeBases.resolve({
-          git,
-          repoRoot: codebase.rootPath,
-          repoKey: checkoutLeaseKey(codebase),
-          defaultBranch: codebase.defaultBranch,
-        });
+        const base =
+          (yield* threadStartBase(store, entry.scope, chat, codebase).pipe(
+            Effect.mapError(
+              () =>
+                new StudioWorktreeError({
+                  code: "io_error",
+                  message: "Could not read which commit this thread starts from. Try again.",
+                }),
+            ),
+          )) ??
+          (yield* worktreeBases.resolve({
+            git,
+            repoRoot: codebase.rootPath,
+            repoKey: checkoutLeaseKey(codebase),
+            defaultBranch: codebase.defaultBranch,
+          }));
         const worktree = yield* leases.withCheckoutLease(
           checkoutLeaseKey(codebase),
           provisionChatWorktree({
@@ -482,6 +499,24 @@ export const makeStudioRunCheckout = (deps: StudioRunCheckoutDeps) => {
         return failed("chat_missing", "This conversation was not found.");
       }
       const codebases = yield* projectCodebases(entry.scope, chat);
+      if (chat.access === "read_only") {
+        const review = yield* findReviewFolder({
+          store,
+          workingFolderOf: deps.workingFolderOf ?? (() => Effect.succeed(null)),
+          scope: entry.scope,
+          reviewer: chat,
+        });
+        return review.ok
+          ? {
+              ok: true as const,
+              readOnly: true,
+              workDir: review.folder,
+              extraWritableRoots: [],
+              readOnlyRoots: codebases.map((codebase) => codebase.rootPath),
+              contextNote: review.note,
+            }
+          : failed("review_unavailable", review.message);
+      }
       const worksInCodebase = entry.inputsDir !== undefined && entry.inputsDir !== null;
       const activeId = entry.worktreeCodebaseId ?? (worksInCodebase ? chat.codebaseId : null);
       const readable = codebases.filter((codebase) => codebase.codebaseId !== activeId);

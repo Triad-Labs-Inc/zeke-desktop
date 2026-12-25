@@ -13,6 +13,7 @@ import type {
 } from "../HarnessAdapter.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
+import { refuseUnlessReadOnly } from "../readOnlyRun.ts";
 import {
   buildProviderChildEnv,
   clampStudioTitle,
@@ -35,7 +36,7 @@ import {
   makeAccountSessionTracker,
   makeCredentialLock,
 } from "./credentialLock.ts";
-import { hasStudioTools } from "./documentOpsTools.ts";
+import { hasStudioTools, listStudioTools } from "./documentOpsTools.ts";
 import { createProbeTracker, type ProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
 import {
@@ -83,6 +84,20 @@ import {
  * - Sends best-effort `clear_queue` + `abort` over RPC on cancellation before
  *   OS process-group teardown through `ProcessHost`.
  */
+
+/**
+ * What keeps a Pi run that may only read to it, beside Zeke's gate. Checked against
+ * Pi 0.87.1 (`readOnlyAgents.ts`). An extension runs as it loads, and one can put a tool
+ * of its own in the place of `read`, which the gate lets through by that name.
+ */
+export const readOnlyPiArgs = (input: AdapterRunInput): ReadonlyArray<string> => [
+  "--no-approve",
+  "--no-extensions",
+  "--no-skills",
+  "--no-prompt-templates",
+  "--tools",
+  ["read", "grep", "find", "ls", ...listStudioTools(input).map(({ name }) => name)].join(","),
+];
 
 export const piDescriptor: HarnessAdapterDescriptor = {
   provider: "pi",
@@ -488,6 +503,9 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
         });
         return { cancel: async () => {}, done: Promise.resolve() };
       }
+      if (refuseUnlessReadOnly(input, capability)) {
+        return { cancel: async () => {}, done: Promise.resolve() };
+      }
       if (
         canonicalizeConfigDir(capability.configDir) !== initialCanonicalConfigDir ||
         credentialLock.generationOf({ provider: "pi", configDir: capability.configDir }) !==
@@ -685,6 +703,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
               ...(sessionFile !== null ? ["--session", sessionFile] : []),
               "--extension",
               materializedExt!.extensionPath,
+              ...(input.readOnly === true ? readOnlyPiArgs(input) : []),
             ];
             const spawnPromise = spawnPi({
               runId: input.runId,
