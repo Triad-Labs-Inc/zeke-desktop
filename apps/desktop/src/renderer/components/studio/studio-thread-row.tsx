@@ -54,7 +54,7 @@ export interface StudioThreadRowContext {
  * `activeRuns` itself, so a run starting re-renders this row only, and the
  * once-a-second tick stays inside `StudioElapsedTimer`.
  */
-function StudioThreadRunTimer({ chatId }: { readonly chatId: string }) {
+export function StudioThreadRunTimer({ chatId }: { readonly chatId: string }) {
   const startedAt = useStudioStore((s) => {
     const run = s.activeRuns.find((item) => item.chatId === chatId);
     return run === undefined ? null : (run.startedAt ?? run.createdAt);
@@ -63,7 +63,7 @@ function StudioThreadRunTimer({ chatId }: { readonly chatId: string }) {
   return sinceMs === null ? null : <StudioElapsedTimer sinceMs={sinceMs} />;
 }
 
-const toneClasses: Readonly<Record<StudioThreadLine["tone"], string>> = {
+export const studioLineToneClass: Readonly<Record<StudioThreadLine["tone"], string>> = {
   working: "text-working",
   approval: "text-mention",
   answer: "text-needs-answer",
@@ -73,6 +73,17 @@ const toneClasses: Readonly<Record<StudioThreadLine["tone"], string>> = {
   quiet: "",
 };
 
+/** An agent at work in a thread. */
+export function StudioWorkingRing() {
+  return (
+    <LoaderCircleIcon
+      aria-hidden="true"
+      data-studio-thread-working=""
+      className="size-3.5 animate-spin text-working motion-reduce:animate-none"
+    />
+  );
+}
+
 /** The slot before the title: what it needs from the person, else that it is at work. */
 function StudioThreadStatus({ node }: { readonly node: StudioThreadNode }) {
   return (
@@ -80,10 +91,7 @@ function StudioThreadStatus({ node }: { readonly node: StudioThreadNode }) {
       {studioNeedsAnything(node.needs) ? (
         <StudioNeedsYouMark needs={node.needs} />
       ) : node.isWorking ? (
-        <LoaderCircleIcon
-          data-studio-thread-working=""
-          className="size-3.5 animate-spin text-working motion-reduce:animate-none"
-        />
+        <StudioWorkingRing />
       ) : null}
     </span>
   );
@@ -328,7 +336,7 @@ export const StudioThreadRow = memo(function StudioThreadRow({
   const lineClass =
     line === null || (line.tone === "interrupted" && fold === undefined)
       ? ""
-      : toneClasses[line.tone];
+      : studioLineToneClass[line.tone];
   const lineTitle =
     line === null
       ? undefined
@@ -351,7 +359,7 @@ export const StudioThreadRow = memo(function StudioThreadRow({
         {line?.more == null ? null : (
           <>
             <span className="shrink-0 whitespace-pre"> · </span>
-            <span title={lineTitle} className={cn("truncate", toneClasses[line.more.tone])}>
+            <span title={lineTitle} className={cn("truncate", studioLineToneClass[line.more.tone])}>
               {line.more.words}
             </span>
           </>

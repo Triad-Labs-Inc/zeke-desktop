@@ -464,6 +464,26 @@ const needsPart = (needs: StudioNeedsYou, suffix: string): StudioLinePart => {
   return { words: `${count} ${words}${suffix}`, tone: first.tone };
 };
 
+/** What a thread that needs nothing from the person is at, or waits for. */
+const restingLine = (node: StudioThreadNode): StudioThreadLine | null => {
+  if (node.inside.open > 0 && node.state !== "running" && node.state !== "queued") {
+    const words = `Waiting for ${studioThreadCountWords(node.inside.open)}`;
+    return { words, tone: "quiet", title: null, more: null, isOwn: false };
+  }
+  const state = ownStatePart(node);
+  const title = node.wait === null ? null : studioRunWaitText[node.wait];
+  return state === null ? null : { ...state, title, more: null, isOwn: true };
+};
+
+/**
+ * A thread's state in a few words, for a row that has the ones inside it in
+ * sight under it: they say themselves what they need and are at.
+ */
+export const studioThreadOwnLine = (node: StudioThreadNode): StudioThreadLine | null => {
+  const need = ownNeedPart(node);
+  return need === null ? restingLine(node) : { ...need, title: null, more: null, isOwn: true };
+};
+
 /**
  * A thread's state in a few words, from it and everything inside it: what
  * needs the person first, then what is at work, then what it waits for;
@@ -500,13 +520,7 @@ export const studioThreadLine = (
       isOwn: first === own && more === undefined,
     };
   }
-  if (inside.open > 0 && node.state !== "running" && node.state !== "queued") {
-    const words = `Waiting for ${studioThreadCountWords(inside.open)}`;
-    return { words, tone: "quiet", title: null, more: null, isOwn: false };
-  }
-  const state = ownStatePart(node);
-  const title = node.wait === null ? null : studioRunWaitText[node.wait];
-  return state === null ? null : { ...state, title, more: null, isOwn: true };
+  return restingLine(node);
 };
 
 /**

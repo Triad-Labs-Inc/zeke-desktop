@@ -66,7 +66,7 @@ import { StudioThreadCheckoutActions } from "./studio-thread-checkout-actions.ts
 import { StudioThreadFilesButton, StudioThreadFilesPane } from "./studio-thread-files-pane.tsx";
 import { type StudioPreviewFocus, StudioPreviewPane } from "./studio-preview-pane.tsx";
 import { StudioChangesSummaryBar, StudioUndoTurn } from "./studio-changes-chrome.tsx";
-import { StudioDiffPane } from "./studio-diff-pane.tsx";
+import { StudioThreadsButton, StudioWorkPane } from "./studio-work-pane.tsx";
 import { StudioPrPanel } from "./studio-pr-panel.tsx";
 import { useStudioDiffAutoRefresh } from "../../lib/studioGitReview.ts";
 import { StudioProjectHome } from "./studio-project-home.tsx";
@@ -1163,6 +1163,7 @@ export function StudioPage({
         roomy
         action={
           <div className="-mr-2.5 ml-auto flex shrink-0 items-center gap-0.5">
+            <StudioThreadsButton />
             <StudioThreadFilesButton />
             <StudioThreadCheckoutActions />
           </div>
@@ -1241,7 +1242,7 @@ export function StudioPage({
         </div>
 
         <StudioPreviewPane focus={focus} />
-        <StudioDiffPane focus={focus} />
+        <StudioWorkPane focus={focus} />
         <StudioPrPanel />
         <StudioThreadFilesPane />
       </div>
