@@ -330,13 +330,12 @@ const makeStudio = Effect.gen(function* () {
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
     // Made below, before anything can be shown.
     heldMail: (scope) => mailbox.heldMail(scope),
+    onPicturesFreed: (scope, fileIds) => fileCapture.freeOldVersions(scope, fileIds),
   });
 
   const questionFeed = makeStudioQuestionFeed({
     store,
     projection,
-    // Made below, before any question can close.
-    onPicturesFreed: (scope, fileIds) => fileCapture.freeOldVersions(scope, fileIds),
     isScopeOpen: (sKey) => knownOpenScopes.has(sKey),
   });
 
@@ -631,6 +630,7 @@ const makeStudio = Effect.gen(function* () {
         yield* projection.emitScopeInvalidated(scope, "reconciled");
       }
       yield* fileOps.enqueueIndexBackfill(scope);
+      yield* projection.scopeOpened(scope);
       yield* questionFeed.scopeOpened(scope);
       yield* followRunningLimit(scope);
       yield* mailbox.scopeOpened(scope);

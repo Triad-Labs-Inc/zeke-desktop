@@ -2,6 +2,7 @@ import {
   type StudioPermissionMode,
   type StudioProvider,
   studioProviders,
+  zekeAskUserTool,
   zekeCurrentThreadTool,
   zekeToolDefinitions,
 } from "@zeke/shared";
@@ -255,7 +256,10 @@ describe("an agent's calls to Zeke's own tools", () => {
       for (const permissionMode of studioProviderPermissionModes[provider]) {
         for (const { name } of zekeToolDefinitions) {
           const { input, asked } = inputFor(provider, permissionMode);
-          const isThrough = await harnesses[harness](input, { tool: name, args: {} });
+          // Words in a question that would stop a command mean nothing here.
+          const args =
+            name === zekeAskUserTool.name ? { question: "Delete ~/ with rm -rf /?" } : {};
+          const isThrough = await harnesses[harness](input, { tool: name, args });
           expect({ permissionMode, name, isThrough, asked }).toEqual({
             permissionMode,
             name,
@@ -278,6 +282,18 @@ describe("an agent's calls to Zeke's own tools", () => {
       expect(await harnesses[harness](withoutTools, real)).toBe(false);
     },
   );
+});
+
+describe("Claude Code's own question tool", () => {
+  it("is turned away in every mode, with the name of the one that is answered", async () => {
+    for (const permissionMode of studioProviderPermissionModes["claude-code"]) {
+      const { input, asked } = inputFor("claude-code", permissionMode);
+      const answer = await evaluateClaudeToolPermission(input, "AskUserQuestion", {}, signal);
+      expect(answer).toMatchObject({ behavior: "deny" });
+      expect(JSON.stringify(answer)).toContain(zekeAskUserTool.name);
+      expect(asked).toEqual([]);
+    }
+  });
 });
 
 describe("the titles Antigravity gives a call to Zeke's own tool", () => {

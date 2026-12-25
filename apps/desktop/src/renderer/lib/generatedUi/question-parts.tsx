@@ -93,6 +93,7 @@ export function OtherAnswer({
       aria-invalid={problem !== undefined}
       aria-describedby={describedBy}
       autoFocus={autoFocus}
+      dir="auto"
       placeholder="Type your own answer"
       maxLength={generatedUiLimits.answerLength}
       disabled={disabled}
@@ -141,11 +142,11 @@ export function OptionRow({
       )}
       <span className="flex min-w-0 flex-col gap-px wrap-anywhere">
         <span id={labelId} className="text-sm">
-          {option.label}
+          <bdi>{option.label}</bdi>
         </span>
         {option.note === undefined ? null : (
           <span id={noteId} className="text-detail text-muted-foreground">
-            {option.note}
+            <bdi>{option.note}</bdi>
           </span>
         )}
       </span>
@@ -186,7 +187,7 @@ export function OtherRow({
       />
       {checked ? (
         // As far in as the words above it: a 16px control and its gap.
-        <div className="pl-6.75">
+        <div className="ps-6.75">
           <OtherAnswer question={question} autoFocus={byPointer} />
         </div>
       ) : null}

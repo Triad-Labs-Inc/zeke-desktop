@@ -1,4 +1,8 @@
-import type { GeneratedUiAnswer, GeneratedUiQuestion } from "@zeke/shared/generatedUi";
+import {
+  type GeneratedUiAnswer,
+  generatedUiLimits,
+  type GeneratedUiQuestion,
+} from "@zeke/shared/generatedUi";
 
 /**
  * What a person has put into one question so far. `picked` holds the
@@ -22,6 +26,57 @@ export const firstDraft = (question: GeneratedUiQuestion): QuestionDraft =>
   question.type === "OrderedList"
     ? { picked: question.props.options.map((_, index) => String(index)), text: "" }
     : nothing;
+
+/** What a person has filled in and not sent, by question id. */
+export type QuestionDrafts = Readonly<Record<string, QuestionDraft>>;
+
+const partOf = (value: unknown, key: string): unknown =>
+  typeof value === "object" && value !== null && Object.hasOwn(value, key)
+    ? Reflect.get(value, key)
+    : undefined;
+
+/** The text kept under a question's id, whatever else was kept in its place. */
+export const keptText = (kept: unknown, questionId: string): string => {
+  const text = partOf(partOf(kept, questionId), "text");
+  return typeof text === "string" ? text.slice(0, generatedUiLimits.answerLength) : "";
+};
+
+const keptPicks = (kept: unknown, questionId: string): ReadonlyArray<string> => {
+  const picked = partOf(partOf(kept, questionId), "picked");
+  return Array.isArray(picked)
+    ? [...new Set(picked.filter((pick): pick is string => typeof pick === "string"))]
+    : [];
+};
+
+/** A question as it was left, from drafts that were stored: a pick it doesn't offer is dropped. */
+export const keptDraft = (question: GeneratedUiQuestion, kept: unknown): QuestionDraft => {
+  const { type, props } = question;
+  const picked = keptPicks(kept, props.id);
+  const text = keptText(kept, props.id);
+  switch (type) {
+    case "TextField":
+    case "LongText":
+    case "Number":
+      return { picked: [], text };
+    case "Date":
+      return { picked: [], text: /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : "" };
+    default: {
+      const first = firstDraft(question);
+      const places = "options" in props ? props.options.map((_, index) => String(index)) : [];
+      if (type === "OrderedList") {
+        const isWhole =
+          picked.length === places.length && picked.every((pick) => places.includes(pick));
+        return isWhole ? { picked, text: "" } : first;
+      }
+      const offered = new Set([
+        ...(type === "YesNo" ? ["yes", "no"] : places),
+        ...(props.other ? [otherPick] : []),
+      ]);
+      const known = picked.filter((pick) => offered.has(pick));
+      return { picked: type === "MultiChoice" ? known : known.slice(0, 1), text };
+    }
+  }
+};
 
 export type AnswerReading =
   | { readonly ok: true; readonly answer: GeneratedUiAnswer }

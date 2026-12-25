@@ -8,6 +8,7 @@ import { type FormEvent, useState } from "react";
 import { Button } from "../../components/ui/button.tsx";
 import { Textarea } from "../../components/ui/textarea.tsx";
 import { useFormId } from "./formIds.ts";
+import { keptText, type QuestionDrafts } from "./questionAnswers.ts";
 
 /**
  * A question that cannot be drawn: its words, and a box to answer in, so
@@ -18,6 +19,8 @@ export function PlainQuestion({
   words: { lines, complete },
   newer,
   disabled,
+  keptDrafts,
+  onDraftsChange,
   onSend,
   onSkip,
 }: {
@@ -25,12 +28,18 @@ export function PlainQuestion({
   /** Another version of the app saved it. */
   newer: boolean;
   disabled: boolean;
+  keptDrafts?: unknown;
+  onDraftsChange?: ((drafts: QuestionDrafts) => void) | undefined;
   onSend: (answers: GeneratedUiAnswers) => void;
   onSkip: () => void;
 }) {
   const reasonId = `${useFormId()}-reason`;
   const answerable = complete && lines.length > 0;
-  const [answer, setAnswer] = useState("");
+  const [answer, setAnswer] = useState(() => keptText(keptDrafts, generatedUiShortcutAnswerId));
+  const change = (text: string) => {
+    setAnswer(text);
+    onDraftsChange?.({ [generatedUiShortcutAnswerId]: { picked: [], text } });
+  };
   const typed = answer.trim();
   const send = (event: FormEvent) => {
     event.preventDefault();
@@ -52,7 +61,9 @@ export function PlainQuestion({
         <div className="flex flex-col gap-1 text-sm wrap-anywhere whitespace-pre-line">
           {lines.map((line, index) => (
             // The same words can come twice, and the lines never reorder: the place is the key.
-            <p key={index}>{line}</p>
+            <p key={index} dir="auto">
+              {line}
+            </p>
           ))}
         </div>
       )}
@@ -64,7 +75,8 @@ export function PlainQuestion({
           maxLength={generatedUiLimits.answerLength}
           disabled={disabled}
           value={answer}
-          onValueChange={setAnswer}
+          onValueChange={change}
+          dir="auto"
           autoResize
           className="max-h-75 min-h-20 rounded-md p-2.75"
         />

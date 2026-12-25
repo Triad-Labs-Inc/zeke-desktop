@@ -117,7 +117,7 @@ export function OrderedListQuestion({ props }: { props: GeneratedUiProps<"Ordere
             key={place}
             data-place={place}
             className={cn(
-              "flex min-h-9.5 touch-none items-center gap-2.75 rounded-md border bg-background py-1.5 pr-1.5 pl-2.75",
+              "flex min-h-9.5 touch-none items-center gap-2.75 rounded-md border bg-background py-1.5 ps-2.75 pe-1.5",
               disabled ? "opacity-50" : dragged === place ? "cursor-grabbing" : "cursor-grab",
               dragged === place && "border-border-strong shadow-md",
             )}

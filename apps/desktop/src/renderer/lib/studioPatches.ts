@@ -383,6 +383,7 @@ export const applyScopePatches = (
       case "thread_messages_taken":
       case "thread_messages_stopped":
       case "thread_question_changed":
+      case "thread_question_removed":
         break;
     }
   }
@@ -723,6 +724,9 @@ export const applyChatPatches = (
         break;
       case "thread_question_changed":
         questions = upsertThreadQuestion(questions ?? [], patch.question);
+        break;
+      case "thread_question_removed":
+        questions = questions?.filter(({ question }) => question.id !== patch.questionId);
         break;
       case "library_file_upserted":
         if (patch.file.sourceChatId === page.chatId) {

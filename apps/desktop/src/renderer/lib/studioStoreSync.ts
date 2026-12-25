@@ -263,10 +263,11 @@ export const createStudioStoreSync = (deps: StudioStoreSyncDeps) => {
           projects: sortStudioProjects(snapshot.projects),
           codebases: sortStudioCodebases(snapshot.codebases),
           archivedChatCount: snapshot.archivedChatCount,
-          heldMailByChat: snapshot.heldMailByChat ?? {},
-          questionsForPerson: snapshot.questionsForPerson ?? [],
+          // Missing when main could not read them, which is not the same as none.
+          heldMailByChat: snapshot.heldMailByChat ?? prev.heldMailByChat,
+          questionsForPerson: snapshot.questionsForPerson ?? prev.questionsForPerson,
           studioSettings: snapshot.settings,
-          runWaits: snapshot.runWaits ?? {},
+          runWaits: snapshot.runWaits ?? prev.runWaits,
           ...withoutVanishedProjects({ ...prev, ...removed.patch }, snapshot.projects),
           ...withoutVanishedCodebase(prev, snapshot.codebases),
           ...(snapshot.libraryFiles !== undefined && prunedFileCaches !== null

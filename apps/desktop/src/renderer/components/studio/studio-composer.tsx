@@ -20,6 +20,11 @@ import { studioColumnClass, studioGutterClass } from "./studio-chat-layout.ts";
 import { StudioThreadPlace } from "./studio-codebase-picker.tsx";
 import { StudioPendingAttachmentChips } from "./studio-file-chips.tsx";
 import { StudioHeldMailNotice } from "./studio-thread-mail.tsx";
+import {
+  StudioQuestionNote,
+  studioQuestionNoteId,
+  StudioQuestionsInsideNotice,
+} from "./studio-question-notices.tsx";
 import { StudioModelPicker } from "./studio-model-picker.tsx";
 import { StudioPermissionControl } from "./studio-permission-control.tsx";
 
@@ -82,6 +87,11 @@ export const StudioComposer = memo(function StudioComposer() {
   const queuedRuns = useMemo(() => chatRuns.slice(1), [chatRuns]);
   const heldMailCount = useStudioStore((s) =>
     selectedChatId === null ? 0 : (s.heldMailByChat[selectedChatId] ?? 0),
+  );
+  const openQuestionId = useStudioStore((s) =>
+    selectedChatId === null
+      ? undefined
+      : s.questionsForPerson.find(({ fromChatId }) => fromChatId === selectedChatId)?.id,
   );
   const stickyModelOptions = useStudioStore((s) => s.stickyModelOptions);
   const stickyEfforts = useStudioStore((s) => s.stickyEfforts);
@@ -231,7 +241,8 @@ export const StudioComposer = memo(function StudioComposer() {
       !event.nativeEvent.isComposing
     ) {
       event.preventDefault();
-      void submit();
+      // A held Enter may have been meant for a question answered just before.
+      if (!event.repeat) void submit();
     }
   };
 
@@ -288,6 +299,7 @@ export const StudioComposer = memo(function StudioComposer() {
   return (
     <div className="@container shrink-0 bg-background">
       <div className={cn("overflow-hidden pb-4.5 short:pb-2", studioGutterClass)}>
+        {selectedChatId !== null ? <StudioQuestionsInsideNotice chatId={selectedChatId} /> : null}
         {selectedChatId !== null && heldMailCount > 0 ? (
           <StudioHeldMailNotice
             count={heldMailCount}
@@ -305,6 +317,7 @@ export const StudioComposer = memo(function StudioComposer() {
             }}
           />
         ) : null}
+        {openQuestionId !== undefined ? <StudioQuestionNote questionId={openQuestionId} /> : null}
         <div
           onMouseDown={focusTextFromEmptySpace}
           onDragOver={handleDragOver}
@@ -329,6 +342,7 @@ export const StudioComposer = memo(function StudioComposer() {
           <textarea
             ref={textareaRef}
             aria-label="Message Studio"
+            aria-describedby={openQuestionId === undefined ? undefined : studioQuestionNoteId}
             rows={1}
             value={draft}
             onChange={(event) => {

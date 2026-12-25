@@ -299,6 +299,13 @@ export type StudioDownloadsExportAnswer =
   | { readonly ok: true; readonly saved: StudioSavedExport }
   | { readonly ok: false; readonly message: string };
 
+export type StudioQuestionOutcome =
+  | { readonly kind: "saved" }
+  /** It may be tried again. */
+  | { readonly kind: "failed"; readonly reason: string }
+  /** The window went to another workspace first, so a refusal says nothing about the answer. */
+  | { readonly kind: "left" };
+
 export interface StudioStoreActions {
   readonly setScope: (nextScope: StudioScope | null) => void;
   readonly setVisible: (visible: boolean) => void;
@@ -350,10 +357,13 @@ export interface StudioStoreActions {
   /** Lets a thread read the messages that wait for the person. */
   readonly continueWithMail: (chatId: string) => Promise<void>;
   /**
-   * Sends the person's answer to a question, or Skip. Answers whether it counted;
-   * if not, `actionError` says why, and the question may be tried again.
+   * Sends the person's answer to a question, or Skip. Whoever asks shows the
+   * outcome; the page's own error line does not.
    */
-  readonly answerQuestion: (questionId: string, reply: StudioQuestionReply) => Promise<boolean>;
+  readonly answerQuestion: (
+    questionId: string,
+    reply: StudioQuestionReply,
+  ) => Promise<StudioQuestionOutcome>;
   readonly recoverRun: (chatId: string, runId: string, mode: StudioRecoverMode) => Promise<void>;
   readonly archiveChat: (chatId: string) => Promise<void>;
   readonly deleteChat: (chatId: string, options?: StudioDeleteChatOptions) => Promise<void>;

@@ -209,7 +209,9 @@
 - **Whoever may have opened or closed a question calls the feed**
   ([studioQuestionFeed.ts](../../apps/desktop/src/main/studio/studioQuestionFeed.ts)): most questions
   move or close inside the transaction that ends a run, so it compares the store with what the window
-  was last sent, rather than have each place report its own.
+  was last sent, rather than have each place report its own. The card in the thread that asked goes by
+  the database's own notes instead, since an answer can also be dropped after its question closed, and
+  so do the library versions kept for a question's pictures, which are let go of here too.
 - **One change to the mailbox reaches the rows of other threads,** so nothing keeps a list of whose:
   triggers of the store's own connection note every thread whose mail changed
   ([studioThreadMailOps.ts](../../apps/desktop/src/main/studio/store/studioThreadMailOps.ts)), and

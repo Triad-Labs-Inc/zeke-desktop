@@ -18,6 +18,7 @@ import {
 } from "@zeke/shared";
 import { studioWorktreeBoundMessage } from "@zeke/shared/studioState";
 import { defaultStudioSettings, deriveStudioChatTitle } from "@zeke/shared/studioTitles";
+import type { StudioThreadQuestion } from "@zeke/shared/studioQuestions";
 import { Effect, Option, Schema, Semaphore } from "effect";
 import {
   type RunnerSupervisorPhase,
@@ -48,6 +49,7 @@ import {
   StudioStoreVersionError,
   studioScopeHash,
 } from "./store/StudioStore.ts";
+import type { ChangedQuestion } from "./store/studioThreadMailOps.ts";
 import { isTakenBack } from "./studioWakeRules.ts";
 
 /**
@@ -464,6 +466,11 @@ export interface StudioProjectionDeps {
   readonly isScopeOpen: (scopeKey: string) => boolean;
   /** How many messages wait for the person, by thread. */
   readonly heldMail?: (scope: StudioScope) => Readonly<Record<string, number>>;
+  /** No question needs a version of these files any more that one did, so it may go. */
+  readonly onPicturesFreed?: (
+    scope: StudioScope,
+    fileIds: ReadonlyArray<string>,
+  ) => Effect.Effect<void>;
 }
 
 const streamKey = (scope: StudioScope, stream: StudioStream): string =>
@@ -479,6 +486,10 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   // Tracks hidden chats that already received a coarse `background_chat_changed`
   // invalidation so streaming tokens in hidden chats emit at most ONCE.
   const dirtyHiddenChats = new Set<string>();
+  /** Questions that changed and that no thread was told of yet, by scope and ID. */
+  const untoldQuestions = new Map<string, ReadonlyMap<string, ChangedQuestion>>();
+  /** The versions kept for questions when last looked at, with their files, by scope. */
+  const keptVersions = new Map<string, ReadonlyMap<string, string>>();
 
   const currentRevision = (scope: StudioScope, stream: StudioStream): number =>
     revisions.get(streamKey(scope, stream)) ?? 0;
@@ -495,6 +506,8 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   };
 
   const resetScope = (scope: StudioScope): void => {
+    untoldQuestions.delete(scopeKeyOf(scope));
+    keptVersions.delete(scopeKeyOf(scope));
     const prefix = `${scopeKeyOf(scope)}::`;
     for (const key of Array.from(revisions.keys())) {
       if (key.startsWith(prefix)) {
@@ -515,7 +528,10 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   const isActiveAndOpen = (scope: StudioScope): boolean =>
     sameStudioScope(deps.getCurrentScope(), scope) && deps.isScopeOpen(scopeKeyOf(scope));
 
-  /** Sends `patches`, with the row of every thread whose mail changed since the last time. */
+  /**
+   * Sends `patches`, with the row of every thread whose mail changed since the last time, and
+   * then the questions that did to the threads that asked them.
+   */
   const emitScope = (
     scope: StudioScope,
     patches: ReadonlyArray<StudioPatch>,
@@ -523,6 +539,7 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
     emitMutex.withPermits(1)(
       Effect.gen(function* () {
         if (!isActiveAndOpen(scope)) {
+          if (deps.isScopeOpen(scopeKeyOf(scope))) yield* sendChangedQuestions(scope);
           return;
         }
         const changedMail = yield* deps.store
@@ -532,18 +549,18 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
           ...patches,
           ...(yield* buildChatSummaryPatches(deps.store, scope, changedMail)),
         ];
-        if (all.length === 0) {
-          return;
+        if (all.length > 0) {
+          const { baseRevision, nextRevision } = advanceRevision(scope, "scope");
+          yield* deps.listener.changed({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            stream: "scope",
+            baseRevision,
+            nextRevision,
+            patches: all,
+          });
         }
-        const { baseRevision, nextRevision } = advanceRevision(scope, "scope");
-        yield* deps.listener.changed({
-          accountId: scope.accountId,
-          workspaceId: scope.workspaceId,
-          stream: "scope",
-          baseRevision,
-          nextRevision,
-          patches: all,
-        });
+        yield* sendChangedQuestions(scope);
       }),
     );
 
@@ -553,57 +570,129 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
   ): Effect.Effect<void> => (patches.length === 0 ? Effect.void : emitScope(scope, patches));
 
   /**
-   * Brings the rows of threads whose mail changed up to date. Any other scope
+   * Brings the rows and questions of threads whose mail changed up to date. Any other scope
    * patch does it too, so only a change that none follows needs this.
    */
   const emitChangedThreadMail = (scope: StudioScope): Effect.Effect<void> => emitScope(scope, []);
 
-  const emitChatPatchesOrInvalidate = (
+  /** The caller holds `emitMutex`. */
+  const sendChatPatches = (
     scope: StudioScope,
     chatId: string,
     patches: ReadonlyArray<StudioPatch>,
-  ): Effect.Effect<void> => {
-    if (patches.length === 0) {
-      return Effect.void;
-    }
-    return emitMutex.withPermits(1)(
-      Effect.gen(function* () {
-        if (!isActiveAndOpen(scope)) {
-          return;
-        }
-        const stream = studioChatStream(chatId);
-        if (deps.getVisibleChatId() === chatId) {
-          dirtyHiddenChats.delete(hiddenChatKey(scope, chatId));
-          const { baseRevision, nextRevision } = advanceRevision(scope, stream);
-          yield* deps.listener.changed({
-            accountId: scope.accountId,
-            workspaceId: scope.workspaceId,
-            stream,
-            baseRevision,
-            nextRevision,
-            patches,
-          });
-          return;
-        }
-        // Hidden chat: coalesce to ONE coarse invalidation until the user opens it.
-        const key = hiddenChatKey(scope, chatId);
-        if (dirtyHiddenChats.has(key)) {
-          return;
-        }
-        dirtyHiddenChats.add(key);
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (patches.length === 0 || !isActiveAndOpen(scope)) {
+        return;
+      }
+      const stream = studioChatStream(chatId);
+      if (deps.getVisibleChatId() === chatId) {
+        dirtyHiddenChats.delete(hiddenChatKey(scope, chatId));
         const { baseRevision, nextRevision } = advanceRevision(scope, stream);
-        yield* deps.listener.invalidated({
+        yield* deps.listener.changed({
           accountId: scope.accountId,
           workspaceId: scope.workspaceId,
           stream,
           baseRevision,
           nextRevision,
-          reason: "background_chat_changed",
-          chatId,
+          patches,
         });
-      }),
+        return;
+      }
+      // Hidden chat: coalesce to ONE coarse invalidation until the user opens it.
+      const key = hiddenChatKey(scope, chatId);
+      if (dirtyHiddenChats.has(key)) {
+        return;
+      }
+      dirtyHiddenChats.add(key);
+      const { baseRevision, nextRevision } = advanceRevision(scope, stream);
+      yield* deps.listener.invalidated({
+        accountId: scope.accountId,
+        workspaceId: scope.workspaceId,
+        stream,
+        baseRevision,
+        nextRevision,
+        reason: "background_chat_changed",
+        chatId,
+      });
+    });
+
+  const emitChatPatchesOrInvalidate = (
+    scope: StudioScope,
+    chatId: string,
+    patches: ReadonlyArray<StudioPatch>,
+  ): Effect.Effect<void> =>
+    patches.length === 0
+      ? Effect.void
+      : emitMutex.withPermits(1)(sendChatPatches(scope, chatId, patches));
+
+  /**
+   * Lets go of pictures no question needs any more. One outlives its question's closing until the
+   * run that closed it has ended, which changes no question, so any that is kept is looked at again.
+   */
+  const freePictures = (scope: StudioScope, hasChanges: boolean) =>
+    Effect.gen(function* () {
+      const scopeKey = scopeKeyOf(scope);
+      const before = keptVersions.get(scopeKey);
+      if (!hasChanges && before?.size === 0) return;
+      const now = yield* deps.store.listVersionsKeptForQuestions(scope);
+      keptVersions.set(scopeKey, now);
+      const freed = [...(before ?? [])].flatMap(([versionId, fileId]) =>
+        now.has(versionId) ? [] : [fileId],
+      );
+      if (freed.length > 0) {
+        yield* deps.onPicturesFreed?.(scope, [...new Set(freed)]) ?? Effect.void;
+      }
+    });
+
+  /**
+   * Tells the threads that asked what changed about their questions, whatever changed it, and
+   * lets go of the pictures none needs now, in a workspace that is not on show too.
+   * Read and sent under `emitMutex`, so an older reading never comes last.
+   */
+  const sendChangedQuestions = (scope: StudioScope): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const changed: Array<StudioThreadQuestion> = [];
+      const scopeKey = scopeKeyOf(scope);
+      const untold = new Map(untoldQuestions.get(scopeKey));
+      for (const each of yield* deps.store.takeChangedQuestions(scope)) {
+        untold.set(each.questionId, each);
+      }
+      // The store tells each once, so they are kept here until all of them could be read.
+      untoldQuestions.set(scopeKey, untold);
+      for (const { questionId, askedBy } of untold.values()) {
+        const question = yield* deps.store.getThreadQuestion(scope, questionId);
+        if (question !== undefined) {
+          changed.push(question);
+        } else if (askedBy !== null) {
+          const asker = yield* deps.store.getChat(scope, askedBy);
+          if (asker !== undefined && asker.deletedAt === null) {
+            // It went with the thread that was asked.
+            yield* sendChatPatches(scope, asker.chatId, [
+              { kind: "thread_question_removed", chatId: asker.chatId, questionId },
+            ]);
+          }
+        }
+      }
+      yield* freePictures(scope, untold.size > 0);
+      untoldQuestions.delete(scopeKey);
+      // The window adds new ones in the order they come.
+      for (const question of changed.toSorted((a, b) =>
+        a.question.createdAt.localeCompare(b.question.createdAt),
+      )) {
+        const chatId = question.question.fromChatId;
+        // Its thread is gone.
+        if (chatId === null) continue;
+        yield* sendChatPatches(scope, chatId, [
+          { kind: "thread_question_changed", chatId, question },
+        ]);
+      }
+    }).pipe(
+      // The next change sends them, and the thread's next page has them.
+      Effect.catch((error) =>
+        Effect.logError(`Studio could not read changed questions: ${error["_tag"]}`),
+      ),
     );
-  };
 
   const emitScopeInvalidated = (
     scope: StudioScope | null,
@@ -787,8 +876,20 @@ export const makeStudioProjection = (deps: StudioProjectionDeps) => {
       }),
     );
 
+  /** Notes the pictures a scope just opened keeps for questions, to know which it needs no more. */
+  const scopeOpened = (scope: StudioScope): Effect.Effect<void> =>
+    emitMutex.withPermits(1)(
+      freePictures(scope, true).pipe(
+        // The next change reads them.
+        Effect.catch((error) =>
+          Effect.logError(`Studio could not read the pictures of questions: ${error["_tag"]}`),
+        ),
+      ),
+    );
+
   return {
     currentRevision,
+    scopeOpened,
     resetScope,
     clearHiddenDirty,
     emitScopePatches,

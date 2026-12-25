@@ -60,7 +60,7 @@ describe("the window's open questions", () => {
   });
 
   it("say whether an answer counted, and why not", async () => {
-    const taken = { question: question("b", 2), answer: null };
+    const taken = { question: question("b", 2), answer: null, closedBy: null };
     let isOpen = true;
     const { store, fake } = await openStore({
       answerStudioQuestion: async () => {
@@ -72,9 +72,16 @@ describe("the window's open questions", () => {
       },
     });
     const { answerQuestion } = store.getState().actions;
-    expect(await answerQuestion("b", { kind: "skip" })).toBe(true);
-    expect(await answerQuestion("b", { kind: "skip" })).toBe(false);
-    expect(store.getState().actionError).toBe("Already answered.");
+    expect(await answerQuestion("b", { kind: "skip" })).toEqual({ kind: "saved" });
+    expect(await answerQuestion("b", { kind: "skip" })).toEqual({
+      kind: "failed",
+      reason: "Already answered.",
+    });
+    expect(store.getState().actionError).toBeNull();
+    // Refused once the window is elsewhere: that is no word on the answer.
+    const leaving = answerQuestion("b", { kind: "skip" });
+    store.getState().actions.setScope({ ...scope, workspaceId: "w-other" });
+    expect(await leaving).toEqual({ kind: "left" });
     const [call] = fake.studioCalls.filter(({ name }) => name === "answerStudioQuestion");
     expect(call?.args).toEqual([
       { questionId: "b", reply: { kind: "skip" }, expectedScope: scope },
@@ -119,7 +126,7 @@ describe("the window's open questions", () => {
           {
             kind: "thread_question_changed",
             chatId: "chat",
-            question: { question: question(id, 1), answer },
+            question: { question: question(id, 1), answer, closedBy: null },
           },
         ],
         from.chatRevision + 1,
@@ -131,5 +138,11 @@ describe("the window's open questions", () => {
       ["a", "a1"],
       ["b", undefined],
     ]);
+    const removed = applyChatPatches(
+      answered,
+      [{ kind: "thread_question_removed", chatId: "chat", questionId: "a" }],
+      answered.chatRevision + 1,
+    );
+    expect(removed.questions?.map((each) => each.question.id)).toEqual(["b"]);
   });
 });

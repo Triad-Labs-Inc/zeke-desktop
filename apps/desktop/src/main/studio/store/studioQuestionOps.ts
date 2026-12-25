@@ -58,6 +58,35 @@ export type AskQuestionResult =
   /** A picture was deleted, or its version let go of for a newer one, since it was looked up. */
   | { readonly kind: "picture_gone" };
 
+/**
+ * Why a cancelled question closed: the person went on, or else a Stop did it,
+ * which is told before its run has ended. Not read off `passed_by_run_id` alone: a
+ * later Stop empties that, so its run can't open the question again. The
+ * person's run went past it only if it started, and only if no Stop had
+ * closed the question before.
+ */
+const closedBySql = `
+  CASE
+    WHEN q.state <> 'cancelled' THEN NULL
+    WHEN q.passed_by_run_id IS NOT NULL OR EXISTS (
+      SELECT 1 FROM runs passing
+       WHERE passing.chat_id = q.from_chat_id AND passing.started_at IS NOT NULL
+         AND ${isPassedOverByRunSql("q", "passing.run_id")}
+         AND NOT EXISTS (
+           SELECT 1 FROM runs asking
+             JOIN runs stopped ON stopped.chat_id = asking.chat_id AND stopped.rowid >= asking.rowid
+            WHERE asking.run_id = q.from_run_id AND stopped.rowid < passing.rowid
+              AND stopped.error_code = '${studioUserStopErrorCode}'
+              -- A message of the person's that never started closed nothing.
+              AND (stopped.started_at IS NOT NULL OR stopped.origin = 'delegation')
+         )
+    ) THEN 'went_on'
+    ELSE 'stopped'
+  END AS closed_by`;
+
+const readClosedBy = (row: SqlRow): StudioThreadQuestion["closedBy"] =>
+  row.closed_by === "went_on" || row.closed_by === "stopped" ? row.closed_by : null;
+
 export const makeQuestionOps = (args: {
   readonly db: DatabaseSync;
   readonly dbPath: string;
@@ -82,23 +111,19 @@ export const makeQuestionOps = (args: {
     `SELECT * FROM thread_messages
       WHERE in_reply_to = ? AND kind = 'answer' AND state <> 'cancelled'`,
   );
+  const selectQuestionStmt = db.prepare(
+    `SELECT q.*, ${closedBySql} FROM thread_messages q WHERE q.id = ? AND q.kind = 'question'`,
+  );
   const listAskedStmt = db.prepare(
-    `SELECT * FROM thread_messages
-      WHERE from_chat_id = ? AND kind = 'question'
-      ORDER BY created_at ASC, rowid ASC`,
+    `SELECT q.*, ${closedBySql} FROM thread_messages q
+      WHERE q.from_chat_id = ? AND q.kind = 'question'
+      ORDER BY q.created_at ASC, q.rowid ASC`,
   );
   const listAnswersStmt = db.prepare(
     `SELECT a.* FROM thread_messages q
        JOIN thread_messages a ON a.in_reply_to = q.id
       WHERE q.from_chat_id = ? AND q.kind = 'question'
         AND a.kind = 'answer' AND a.state <> 'cancelled'`,
-  );
-  const listOpenStmt = db.prepare(
-    `SELECT q.* FROM thread_messages q
-       JOIN chats c ON c.chat_id = q.from_chat_id
-      WHERE q.kind = 'question' AND q.state <> 'cancelled'
-        AND c.status = 'active' AND c.deleted_at IS NULL AND ${isOpenQuestionSql("q")}
-      ORDER BY q.created_at ASC, q.rowid ASC`,
   );
   // One cancelled by Stop is told of by the first run after it. Of older ones no more can
   // have been open at once than the limit, so the newest are enough.
@@ -210,12 +235,16 @@ export const makeQuestionOps = (args: {
     /** One question with its answer, or `undefined` when there is no question with that id. */
     getThreadQuestion: (id: string): StudioThreadQuestion | undefined =>
       runOp("get_thread_question", () => {
-        const row = selectMessageStmt.get(id);
-        if (row === undefined || row.kind !== "question") {
+        const row = selectQuestionStmt.get(id);
+        if (row === undefined) {
           return undefined;
         }
         const answer = selectAnswerStmt.get(id);
-        return { question: decode(row), answer: answer === undefined ? null : decode(answer) };
+        return {
+          question: decode(row),
+          answer: answer === undefined ? null : decode(answer),
+          closedBy: readClosedBy(row),
+        };
       }),
 
     /** Everything a thread asked, whoever answers, oldest first. */
@@ -229,13 +258,13 @@ export const makeQuestionOps = (args: {
         );
         return listAskedStmt.all(chatId).map((row) => {
           const question = decode(row);
-          return { question, answer: answers.get(question.id) ?? null };
+          return {
+            question,
+            answer: answers.get(question.id) ?? null,
+            closedBy: readClosedBy(row),
+          };
         });
       }),
-
-    /** Every question of a thread that is not settled which waits for an answer, from anyone. */
-    listOpenQuestions: (): ReadonlyArray<StudioThreadMessage> =>
-      runOp("list_open_questions", () => listOpenStmt.all().map(decode)),
 
     /**
      * What this run's thread asked before and will get no answer to: the person's

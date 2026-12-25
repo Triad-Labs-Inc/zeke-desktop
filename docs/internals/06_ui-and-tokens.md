@@ -83,6 +83,17 @@ json-render and our own components. What is easy to undo by accident:
   the app that wrote them. An older app shows a newer question's words, with a box to answer in only
   when it had to leave nothing out.
 
+- **The line that says who asks is the app's** (`studio-question-card.tsx`): it stays outside the part
+  an agent laid out, which is cut off at its edges and set in its own direction, and `--needs-answer`
+  is for the app's words alone, so no question can pass itself off as Zeke. A thread's title in that
+  line is agent text too: keep it in a `<bdi>`.
+- **A half-filled answer lives in `sessionStorage`** (`studioQuestionDrafts.ts`), by account,
+  workspace and question: a reload keeps it, and it never reaches the Studio database, main or
+  another window. Only an answer, Skip or signing out forgets it, never a question that merely left
+  `questionsForPerson`: it can open again.
+- **Never throw what main said about an answer:** errors from Send and Skip are reported to
+  analytics, and main's reason may quote the question.
+
 ## Layout and composer traps
 
 - **Studio's header folds, it never overlaps:** the bar is a container (`@…/page-header:`), and only
@@ -100,6 +111,9 @@ json-render and our own components. What is easy to undo by accident:
   extra read; `StudioThreadSignals.test.ts` fails when only one of the two changes. An unchanged
   thread keeps its node and rows are memoized on it, so what a row is given must stay the same
   object (`StudioThreadRowContext`), or every row redraws with each change.
+
+- **A box the person decides something in goes away, and the next one slides under the pointer:**
+  give each `usePressInPlace` (`lib/pressInPlace.ts`), or a double-click decides for two.
 
 - **Hidden workspace columns under Settings:** Settings renders as a full-window page while the
   workspace sidebar and main column stay mounted with `hidden` underneath so scroll and draft state

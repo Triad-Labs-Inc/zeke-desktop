@@ -266,7 +266,7 @@ describe("messages from other threads in a handoff", () => {
         runs: [run("run-1")],
         messages: [message("run-1", "user", ""), message("run-1", "assistant", "Fine")],
         threadMessages: [answer],
-        questions: [{ question, answer }],
+        questions: [{ question, answer, closedBy: null }],
       }).promptBlock!;
     };
     const person = { fromChatId: null, fromLabel: "" };
