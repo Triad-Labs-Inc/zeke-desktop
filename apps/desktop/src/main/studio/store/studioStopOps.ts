@@ -133,7 +133,8 @@ export const makeStopOps = (args: {
      * button said so, since that is as true as it was. While the thread goes on with something
      * else, they stop as if each was stopped by itself, so that it hears of it; otherwise as by
      * any Stop for the threads inside alone, or their reports would start the thread again. One
-     * that waits for it already is still of the work being stopped, and nothing else to go on with.
+     * that waits for it already is still of the work being stopped, and nothing else to go on with,
+     * as is a question that task ended with; one of a task since is not.
      */
     stopThreads: (input: StopThreadsInput): StopThreadsResult =>
       runOp("stop_threads", () => {
@@ -156,10 +157,13 @@ export const makeStopOps = (args: {
           const { seen } = input;
           const isPast = seen !== undefined && seen.runId !== firstOfTop?.runId;
           if (isPast && !seen.withInside) return stoppedNothing;
-          /** The thread goes on with something the person did not see. */
+          /** The thread goes on with something the person did not see, or waits with it. */
           const isSpared =
             isPast &&
-            (firstOfTop !== undefined || hasMoreThanReportsStmt.get(input.chatId) !== undefined);
+            wasOpen &&
+            (firstOfTop !== undefined ||
+              top.lastRunId !== seen.runId ||
+              hasMoreThanReportsStmt.get(input.chatId) !== undefined);
           if (isSpared) threads.delete(input.chatId);
           const toStop = unfinished.filter((run) =>
             run.chatId === input.chatId

@@ -984,6 +984,26 @@ describe("stopping a thread with everything inside it", () => {
     ),
   );
 
+  it.effect("keeps what a task that came and went since asked the person", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* passTask(store);
+        yield* setups["a question"]!(store, "a");
+        const stopped = yield* stopSeen(store, true);
+        assert.isFalse(stopped.wasOpen);
+        assert.sameMembers(
+          stopped.runs.map(({ runId }) => runId),
+          ["run-a1", "run-a1x"],
+        );
+        assert.deepStrictEqual(
+          (yield* store.listOpenQuestionsForPerson(scopeA)).map(({ id }) => id),
+          ["run-a"],
+        );
+        assert.isFalse(yield* store.isHeldByStop(scopeA, "a"));
+      }),
+    ),
+  );
+
   it.effect("stops the task it was aimed at with everything inside, seen or not", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {
