@@ -17,6 +17,18 @@ export const vendorInstallCommands = {
 
 export type GuidedInstallProvider = keyof typeof vendorInstallCommands;
 
+/**
+ * Pi's own npm command, for the person to copy: Studio doesn't run it, because it
+ * needs their Node. `--ignore-scripts` is part of Pi's instructions.
+ */
+export const piInstallCommand = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
+
+/**
+ * Pi used to be another npm package, and npm refuses to put the new one's `pi`
+ * over the old one's. Removing one that isn't there does nothing.
+ */
+export const piUpdateCommand = `npm uninstall -g @mariozechner/pi-coding-agent && ${piInstallCommand}`;
+
 export const antigravityInstallCommand = vendorInstallCommands.antigravity;
 
 /** Providers Studio can install and update with one click (curl-installable CLIs). */

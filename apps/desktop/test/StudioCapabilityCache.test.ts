@@ -25,6 +25,7 @@ import {
   fallbackAuthCommands,
   fallbackInstallCommands,
   fallbackLogoutCommands,
+  executeStudioProviderAction,
   mergeProviderCapabilities,
 } from "../src/main/studio/studioProviderActions.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
@@ -1088,6 +1089,33 @@ describe("Studio capability cache, provider states, and consent-guided actions",
       codexEffortOption(["ultra"]),
     ]);
   });
+
+  it.effect(
+    "shows and copies a command that replaces Pi's old npm package only when it is outdated",
+    () =>
+      Effect.gen(function* () {
+        const fresh = "npm install -g --ignore-scripts @earendil-works/pi-coding-agent";
+        for (const [status, command] of [
+          ["not_installed", fresh],
+          ["unsupported_version", `npm uninstall -g @mariozechner/pi-coding-agent && ${fresh}`],
+        ] as const) {
+          const shown = mergeProviderCapabilities([], [makeCap("pi", { status })]);
+          assert.strictEqual(shown[0]?.installCommand, command);
+          const copied: Array<string> = [];
+          const unused = () => Effect.succeed(shown);
+          yield* executeStudioProviderAction({
+            request: { provider: "pi", action: "copy_install" },
+            browser: { open: () => Effect.void },
+            clipboard: { writeText: (text) => Effect.sync(() => void copied.push(text)) },
+            status,
+            disconnectProvider: unused,
+            connectProvider: unused,
+            recheckProvider: unused,
+          });
+          assert.deepStrictEqual(copied, [command]);
+        }
+      }),
+  );
 
   it("bounds runner-reported option descriptors and identity fields when merging capabilities", () => {
     const hugeValues = Array.from({ length: 40 }, (_, index) => ({
