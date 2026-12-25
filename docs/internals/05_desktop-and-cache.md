@@ -193,7 +193,7 @@
   could go on in new ones.
 - **Only the person puts a thread under another one, or takes it out**
   ([studioMoveThread.ts](../../apps/desktop/src/main/studio/studioMoveThread.ts)), with everything
-  inside it, whatever it is doing. One that may do more than its new parent is refused, not narrowed:
+  inside it, whatever it is doing. If any of them may do more than the new parent, it is refused, not narrowed:
   narrowing would have to reach its queued runs and all inside it, and would take access away unsaid.
   Anything new that goes by a thread's place must be right after a move as well, and
   [StudioThreadsRandom.test.ts](../../apps/desktop/test/StudioThreadsRandom.test.ts) moves threads
@@ -279,7 +279,8 @@
 - **Only the person's own word lets threads that keep each other going start again**
   ([limits](../../packages/shared/src/studioThreadTalks.ts)): nothing else ends such a loop, so a run
   nobody typed must have origin `delegation` to be counted, and deleting or moving a thread keeps the
-  count. Stop is kept on every thread it was for and goes along with it. The person speaks to a
+  count. Stop is kept on every thread it was for and goes along with it; what is moved under a stopped
+  thread takes its Stop over. The person speaks to a
   thread and what is under it, so a tree's Stop holds until they write in that thread or one above
   it; between separate threads, only in that very one (or in either of a stopped pair). Letting
   others go on never lifts it.

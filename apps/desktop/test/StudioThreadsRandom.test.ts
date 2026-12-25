@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import {
   capPermissionMode,
   isTerminalRunStatus,
+  permissionModeRank,
   type StudioPermissionMode,
   type StudioRun,
 } from "@zeke/shared";
@@ -55,8 +56,10 @@ afterEach(cleanupTempDirs);
  */
 
 /** Several, for one alone may never come to a rare order. */
-const seeds = [20_261_226, 1, 77, 4_242, 1_029_547_745, 735_790_730, 1_228_840_886, 1_849_819_359];
-const sequences = 16;
+const seeds = [
+  20_261_226, 1, 77, 4_242, 1_029_547_745, 735_790_730, 1_228_840_886, 1_849_819_359, 1_555_513_740,
+];
+const sequences = 20;
 const stepsEach = 14;
 
 /** Mulberry32, as in `StudioMailboxRandom.test.ts`. */
@@ -101,6 +104,8 @@ const steps = [
   "start on its own",
   "move under",
   "move under",
+  "move under a stopped tree",
+  "subtree with a wider thread",
   "make separate",
   "stop",
   "stop all",
@@ -153,11 +158,23 @@ const openings: ReadonlyArray<ReadonlyArray<Step>> = [
   // The main thread reads the question once its own turn is over.
   ["send", "start a thread", "ask", "ask", "answer as a thread", "settle", "finish"],
   ["send", "start a thread", "ask", "agent stops and goes on", "ask", "answer as a thread"],
+  ...(["finish", "make separate", "stop"] as const).map((next): ReadonlyArray<Step> => [
+    ...(["send", "start a thread", "ask", "ask", "answer as a thread"] as const),
+    next,
+  ]),
   // Threads on their own that come and go, while they or the ones around them are at work.
   ["send", "start on its own", "finish", "move under", "start a thread", "stop all"],
   ["send", "start a thread", "start a thread", "finish", "make separate", "finish", "move under"],
   ["send", "start a thread", "ask", "make separate", "reply", "move under", "finish"],
   ["send", "start a thread", "crash", "make separate", "send to main", "move under", "go on"],
+  // Moved to where the person said Stop, by itself or on "Keep going?", with work and mail of its own.
+  ["send", "start on its own", "stop all", "move under a stopped tree", "finish", "send to main"],
+  [
+    ...(["send", "start on its own", "start a thread", "near the limit", "write"] as const),
+    ...(["no more", "move under a stopped tree", "write", "finish"] as const),
+  ],
+  // It may go there itself, but what is inside it may not.
+  ["send", "start on its own", "start a thread", "start a thread", "subtree with a wider thread"],
   // What one reported waits unread as its parent is stopped.
   ["send", "start a thread", "start a thread", "finish", "finish", "stop all", "send to main"],
 ];
@@ -424,6 +441,8 @@ const seen = {
   started: 0,
   movedUnder: 0,
   movedOut: 0,
+  movedUnderStop: 0,
+  tooWide: 0,
 };
 
 const namesIn = (line: string | undefined): ReadonlyArray<string> =>
@@ -469,11 +488,14 @@ it.effect.each(seeds)(
       };
       /** Threads the person stopped, and has not gone on in, or above, since. */
       const stoppedByPerson = new Set<string>();
+      /** Of those, the ones no other thread may write to: Stop on "Keep going?" for their tree. */
+      const closedByPerson = new Set<string>();
       const personGoesOn = (chatId: string) =>
         store.listChatDescendants(scopeA, chatId).pipe(
           Effect.map((inside) => {
             for (const each of [chatId, ...inside.map((chat) => chat.chatId)]) {
               stoppedByPerson.delete(each);
+              closedByPerson.delete(each);
             }
           }),
         );
@@ -531,7 +553,11 @@ it.effect.each(seeds)(
             seen.toldOfStop[said.stoppedBy] += 1;
             // Who it was went with the thread above.
             const who = said.stoppedBy === "nobody" ? undefined : said.stoppedBy;
-            if (who === undefined ? chat?.parentChatId !== null : stoppedBy.get(chatId) !== who) {
+            const isGiverGone = sent.some(
+              (each) => each.kind === "brief" && each.fromChatId === null,
+            );
+            const mayNotKnow = chat?.parentChatId === null || isGiverGone;
+            if (who === undefined ? !mayNotKnow : stoppedBy.get(chatId) !== who) {
               complain("Somebody else stopped it");
             }
           }
@@ -656,6 +682,7 @@ it.effect.each(seeds)(
             if (parentChatId === undefined) seen.started += 1;
             else if (stoppedByPerson.has(parentChatId)) {
               stoppedByPerson.add(id);
+              if (closedByPerson.has(parentChatId)) closedByPerson.add(id);
               seen.startedUnderStop += 1;
             }
             yield* app.mailbox.saved(scopeA, [brief]);
@@ -738,7 +765,10 @@ it.effect.each(seeds)(
               if (decision === "stop" && kind !== "pair") {
                 const inside =
                   kind === "tree" ? yield* store.listChatTree(scopeA, chatIds[0]!) : [];
-                for (const each of inside) stoppedByPerson.add(each.chatId);
+                for (const each of inside) {
+                  stoppedByPerson.add(each.chatId);
+                  closedByPerson.add(each.chatId);
+                }
                 if (kind === "group") for (const chatId of chatIds) stoppedByPerson.add(chatId);
               }
               yield* app.mailbox.decideTalk(scopeA, { kind, chatIds, decision });
@@ -848,9 +878,37 @@ it.effect.each(seeds)(
             }
           });
 
+        /** What a thread may do now or next, at most and at least. */
+        const ranksOf = (chatId: string) =>
+          Effect.gen(function* () {
+            const chat = yield* store.getChat(scopeA, chatId);
+            const runs = yield* store.listRuns(scopeA, chatId);
+            return [
+              chat?.lastTarget,
+              ...runs.filter((run) => !isTerminalRunStatus(run.status)).map((run) => run.target),
+            ].map((each) => permissionModeRank[each?.options.permissionMode ?? "supervised"]);
+          });
         /** Refused when it would close a circle, or go under a thread that may do less. */
         const move = (chatId: string, parentChatId: string | null) =>
           app.move(scopeA, chatId, parentChatId).pipe(
+            Effect.tap((answer) =>
+              Effect.gen(function* () {
+                if (!answer.ok && answer.message.includes("has more access")) seen.tooWide += 1;
+                if (!answer.ok || !answer.data.moved || parentChatId === null) return;
+                const inside = yield* store.listChatDescendants(scopeA, chatId);
+                const moved = [chatId, ...inside.map((each) => each.chatId)];
+                const most = Math.min(...(yield* ranksOf(parentChatId)));
+                for (const each of moved) {
+                  assert.isAtMost(Math.max(...(yield* ranksOf(each))), most, `${each} is too wide`);
+                }
+                if (!stoppedByPerson.has(parentChatId)) return;
+                seen.movedUnderStop += 1;
+                for (const each of moved) {
+                  stoppedByPerson.add(each);
+                  if (closedByPerson.has(parentChatId)) closedByPerson.add(each);
+                }
+              }),
+            ),
             Effect.map((answer) => {
               if (!answer.ok || !answer.data.moved) return;
               // Whom it reports to now is not who was told to wait for it.
@@ -864,6 +922,8 @@ it.effect.each(seeds)(
             ),
           );
 
+        /** The steps count on these being there, and at the top. */
+        const isTop = (chatId: string): boolean => chatId === main || chatId === outside;
         const act = (step: Step) =>
           Effect.gen(function* () {
             const run = pickRun();
@@ -1044,9 +1104,38 @@ it.effect.each(seeds)(
                 return;
               case "move under": {
                 const under = threads.length === 0 ? undefined : pick(threads);
-                // The steps count on the main thread being there.
-                if (thread === undefined || under === undefined || thread.chatId === main) return;
+                if (thread === undefined || under === undefined || isTop(thread.chatId)) return;
                 yield* move(thread.chatId, under.chatId);
+                return;
+              }
+              case "move under a stopped tree": {
+                const isStopped = threads.filter(({ chatId }) => stoppedByPerson.has(chatId));
+                if (isStopped.length === 0) yield* stop(main, "person");
+                const under = isStopped.length === 0 ? main : pick(isStopped).chatId;
+                const free = threads.filter(
+                  ({ chatId, rootChatId }) =>
+                    !isTop(chatId) && chatId !== under && (rootChatId ?? chatId) !== main,
+                );
+                if (free.length > 0) yield* move(pick(free).chatId, under);
+                return;
+              }
+              case "subtree with a wider thread": {
+                const outer = leaving?.parentChatId ?? null;
+                if (leaving === undefined || outer === null) return;
+                yield* store.updateChat(scopeA, { chatId: outer, lastTarget: target });
+                yield* store.updateChat(scopeA, {
+                  chatId: leaving.chatId,
+                  lastTarget: {
+                    ...target,
+                    options: { ...target.options, permissionMode: "full_access" },
+                  },
+                });
+                const beside = threads.filter(
+                  ({ chatId, lastTarget }) =>
+                    chatId !== outer && lastTarget?.options.permissionMode !== "full_access",
+                );
+                if (isTop(outer)) yield* move(leaving.chatId, null);
+                else if (beside.length > 0) yield* move(outer, pick(beside).chatId);
                 return;
               }
               case "make separate":
@@ -1221,7 +1310,12 @@ it.effect.each(seeds)(
             const pending = yield* store.listPendingThreadMessages(scopeA, chatId);
             const isPersons = runs.at(-1)?.status === "interrupted" || status === "archived";
             const isHeld = app.mailbox.heldMail(scopeA)[chatId] !== undefined;
-            if (isHeld && stoppedByPerson.has(chatId)) {
+            // What keeps the others is how much their tree did, which their status doesn't say.
+            if (
+              isHeld &&
+              stoppedByPerson.has(chatId) &&
+              (yield* store.isHeldByStop(scopeA, chatId))
+            ) {
               const now = (yield* store.describeThreads(scopeA, [chatId])).get(chatId)?.status;
               // One that was cut off before says that, which waits for them as well.
               assert.include(["waiting_for_person", "interrupted"], now, `${chatId} waits`);
@@ -1233,6 +1327,10 @@ it.effect.each(seeds)(
           let paused = 0;
           for (const [id, mode] of writtenWith) {
             const message = yield* store.getThreadMessage(scopeA, id);
+            // One whose sender is gone stays there, and starts nothing.
+            const isClosed =
+              message?.fromChatId !== null && closedByPerson.has(message?.toChatId ?? "");
+            assert.isFalse(message?.state === "pending" && isClosed, "It waits in a stopped tree");
             if (message?.state === "pending" && message.stateReason === "paused") paused += 1;
             if (message?.state !== "delivered" || message.deliveredRunId === null) continue;
             seen.written += 1;
@@ -1376,4 +1474,6 @@ it("came to what it is about", () => {
   assert.isAbove(seen.started, 5);
   assert.isAbove(seen.movedUnder, 5);
   assert.isAbove(seen.movedOut, 5);
+  assert.isAbove(seen.movedUnderStop, 5);
+  assert.isAbove(seen.tooWide, 3);
 });

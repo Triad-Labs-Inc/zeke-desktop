@@ -9,6 +9,7 @@ import { Studio } from "../src/main/studio/Studio.ts";
 import { git, gitBinary, makeGitRepo } from "./studioGitTestHelpers.ts";
 import { cleanupTempDirs, makeBaseTarget, waitForEffect } from "./studioRunnerTestHelpers.ts";
 import { scopeA } from "./studioServiceTestHelpers.ts";
+import { runStudioSqlForTests } from "./studioStoreTestHelpers.ts";
 import {
   type Agent,
   callTool,
@@ -75,6 +76,8 @@ const move = (chatId: string, parentChatId: string | null) =>
     const answer = yield* (yield* Studio).moveThread({ chatId, parentChatId });
     return answer.ok ? answer.data.moved : `${answer.error}: ${answer.message}`;
   });
+const runSql = (storageRoot: string, text: string) =>
+  runStudioSqlForTests(storageRoot, scopeA, text);
 const withMode = (permissionMode: "supervised" | "full_access"): RunTarget => {
   const target = makeBaseTarget();
   return { ...target, options: { ...target.options, permissionMode } };
@@ -357,6 +360,105 @@ describe("a thread the person moves", () => {
           "invalid_state: “Main” is settled. Reopen it first.",
         );
       }),
+    );
+  });
+
+  it.live("doesn't bring in a thread that may do more than the one it goes under", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const store = yield* StudioStore;
+        const main = yield* makeMain(agent, undefined, wish);
+        const own = yield* separateIn(agent, main, "Prices");
+        const inner = yield* startIn(agent, own, "Inner");
+        const deep = yield* startIn(agent, inner, "Deep");
+        const refusal =
+          "invalid_state: “Deep”, inside “Prices”, has more access than “Main”, so “Prices” can’t go under it. Give “Deep” less access first.";
+        yield* setMode(deep, "full_access");
+        assert.strictEqual(yield* move(own, main), refusal);
+        // Given less since, but the message in its queue still has it.
+        yield* store.startRun(scopeA, {
+          chatId: deep,
+          clientRequestId: "wide",
+          prompt: "Next",
+          target: withMode("full_access"),
+        });
+        yield* setMode(deep, "supervised");
+        assert.strictEqual(yield* move(own, main), refusal);
+        // Out of there it goes, and the rest may.
+        assert.isTrue(yield* move(deep, null));
+        assert.isTrue(yield* move(own, main));
+
+        // The other way round: the thread above is at work with less than was chosen for it since.
+        yield* setMode(main, "full_access");
+        assert.match(`${yield* move(deep, main)}`, /“Deep” has more access than “Main”/);
+
+        // One that never ran says by its access alone what it could do.
+        const { chat: reviewer } = yield* store.createChildChat(scopeA, {
+          parentChatId: main,
+          access: "read_only",
+          readsChatId: main,
+          lastTarget: makeBaseTarget(),
+          title: "Reviewer",
+        });
+        const fresh = yield* store.createChat(scopeA, { title: "Fresh" });
+        assert.isNull(fresh.lastTarget);
+        assert.match(
+          `${yield* move(fresh.chatId, reviewer.chatId)}`,
+          /“Fresh” has more access than “Reviewer”/,
+        );
+        assert.isTrue(yield* move(fresh.chatId, main));
+      }),
+    );
+  });
+
+  it.live.each([
+    ["goes under a stopped one, which ends what waited there", true],
+    ["joins its tree, where what separate threads did together holds nothing up", false],
+  ])("lets the thread that wrote to it report once it %s", ([, isStopped]) => {
+    const agent = makeAgent();
+    const dirs = makeDirs();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const top = yield* makeMain(agent);
+        const receiver = yield* startIn(agent, top, "Receiver");
+        const main = yield* makeMain(agent, undefined, wish);
+        const sender = yield* startIn(agent, main, "Sender");
+        const write = (message: string) =>
+          callTool(agent, sender, "zeke_send_message", { thread: receiver, message, askedFor });
+        assert.isTrue((yield* write("Look at this.")).ok);
+        agent.finish(receiver, "Ready for more.");
+        yield* waitForRun(agent, receiver, 2);
+        // As if separate threads had started many of each other's runs.
+        runSql(dirs.storageRoot, "UPDATE thread_wakes SET outside_runs = 100");
+        assert.include(JSON.stringify(yield* write("And this.")), "waiting_for_person");
+        agent.finish(main, "Waiting.");
+        agent.finish(sender, "I asked the other one.");
+        yield* waitForStatus(sender, "waiting_for_person");
+
+        if (isStopped) {
+          const stopped = yield* makeMain(agent);
+          runSql(
+            dirs.storageRoot,
+            `INSERT INTO thread_wakes (chat_id, is_tree_stopped) VALUES ('${stopped}', 3)`,
+          );
+          assert.isTrue(yield* move(receiver, stopped));
+        } else {
+          assert.isTrue(yield* move(receiver, main));
+        }
+        yield* waitForRun(agent, main, 2);
+        assert.include(agent.promptOf(main), "I asked the other one.");
+        assert.strictEqual(yield* statusOf(sender), "done");
+        // Nobody waits for the person's word any more.
+        assert.deepStrictEqual(yield* (yield* StudioStore).listPausedTalks(scopeA), []);
+        if (isStopped) return;
+        agent.finish(receiver, "I read the first.");
+        yield* waitForRun(agent, receiver, 3);
+        assert.include(agent.promptOf(receiver), "And this.");
+      }),
+      dirs,
     );
   });
 

@@ -386,6 +386,44 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
     ),
   );
 
+  it.effect("close what is moved under a stopped thread as well, until the person goes on", () =>
+    withTalkers((store, talk) =>
+      Effect.gen(function* () {
+        for (const chatId of ["root", "own", "writer"]) yield* talk.chat(chatId);
+        yield* talk.chat("child", "root");
+        yield* talk.chat("inner", "own");
+        yield* runs(talk, "root", runsInTree);
+        yield* talk.send("root", "child");
+        yield* store.decideTalk(scopeA, { kind: "tree", chatIds: ["root"], decision: "stop" });
+        assert.strictEqual(stateOf(yield* talk.send("writer", "inner")), "pending");
+
+        yield* store.reparentChat(scopeA, "own", "child");
+        // What waited there ends, and nobody is asked about a tree they said Stop to.
+        const ended = yield* store.releasePausedMessages(scopeA);
+        assert.deepStrictEqual(
+          ended.map(({ toChatId, stateReason }) => [toChatId, stateReason]),
+          [["inner", "talk_stopped"]],
+        );
+        for (const [from, to] of [
+          ["root", "own"],
+          ["own", "inner"],
+          ["writer", "inner"],
+        ] as const) {
+          assert.strictEqual(stateOf(yield* talk.send(from, to)), "talk_stopped", `${from}, ${to}`);
+        }
+        assert.deepStrictEqual(yield* talk.talks, []);
+        assert.isTrue(yield* store.isHeldByStop(scopeA, "inner"));
+
+        // Out again it keeps that, and only the person's word lifts it.
+        yield* store.reparentChat(scopeA, "own", null);
+        assert.strictEqual(stateOf(yield* talk.send("own", "inner")), "talk_stopped");
+        yield* store.reparentChat(scopeA, "own", "root");
+        yield* talk.personIn("root");
+        assert.strictEqual(stateOf(yield* talk.send("own", "inner")), "pending");
+      }),
+    ),
+  );
+
   it.effect("stay in the group, and stopped in it, when a thread leaves its main one", () =>
     withTalkers((store, talk) =>
       Effect.gen(function* () {

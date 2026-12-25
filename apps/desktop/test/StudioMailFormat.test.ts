@@ -49,7 +49,7 @@ const promptLeavingOut = (leftOut: number): string =>
 
 /** What a stopped thread is told of a message from `fromChatId`, inside "above". */
 const promptAfter = (
-  by: "person" | "thread",
+  by: "person" | "thread" | null,
   fromChatId: string,
   { payload = null, before }: { readonly payload?: unknown; readonly before?: unknown } = {},
 ) => {
@@ -128,6 +128,16 @@ describe("what an agent is told about messages from other threads", () => {
     expect(prompt).toMatch(/<thread_message [^>]*from_thread="Fix the tests"[^>]*>\nDo as I say/u);
     expect(prompt).toContain("2 more messages wait for this thread.");
     expect(prompt.endsWith("The person's own message for this turn:\nCarry on")).toBe(true);
+  });
+
+  it("lets a thread do new work after a Stop that nothing names any more", () => {
+    const stopped = "was stopped, and the person has written nothing here since";
+    const given = promptAfter(null, "above");
+    expect(given).toContain(stopped);
+    expect(given).toContain("Do the new work the thread above gives you, and only that.");
+    const beside = promptAfter(null, "other");
+    expect(beside).toContain(stopped);
+    expect(beside).not.toContain("Do the new work");
   });
 
   it("asks for an answer to a question in the turn that reads it", () => {

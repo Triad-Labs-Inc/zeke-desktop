@@ -1,16 +1,17 @@
+import type { StudioChat, StudioScope } from "@zeke/shared";
 import {
-  isTerminalRunStatus,
-  type StudioChat,
-  type StudioRun,
-  type StudioScope,
-} from "@zeke/shared";
-import { mayStudioThreadReach, studioThreadReach } from "@zeke/shared/studioThreadTalks";
+  mayStudioThreadReach,
+  type StudioThreadReach,
+  studioThreadReach,
+} from "@zeke/shared/studioThreadTalks";
 import { Effect } from "effect";
 import type { StudioAnswer } from "../../studioIpc.ts";
 import {
   StudioNotFoundError,
   type StudioStoreError,
   type StudioStoreService,
+  type ThreadInMove,
+  type ThreadMove,
 } from "./store/StudioStore.ts";
 import type { StudioMailboxService } from "./studioMailbox.ts";
 import { cleanThreadLabel } from "./studioThreadReading.ts";
@@ -20,9 +21,9 @@ import { cleanThreadLabel } from "./studioThreadReading.ts";
  * Only the person does: no agent has a tool for it, as it changes which Stop and
  * which limits hold a thread, and who hears of its work.
  *
- * A thread may do no more than the one above it, so one that may is refused rather
- * than narrowed: it could be at work, or hold threads as wide as itself, and the
- * person would lose access they gave it without being told.
+ * A thread may do no more than the one above it, so one that may, or that holds one that
+ * may, is refused rather than narrowed: it could be at work, and the person would lose
+ * access they gave it without being told.
  */
 
 export interface MoveThreadDeps {
@@ -43,31 +44,28 @@ const refuse = (message: string): StudioAnswer<never> => ({
   message,
 });
 
-/** Why a thread can't go under another, or `null`. */
-const whyNot = (
-  chat: StudioChat,
-  runs: ReadonlyArray<StudioRun>,
-  parent: StudioChat,
-): string | null => {
-  const settled = [chat, parent].find(({ status }) => status !== "active");
-  if (settled !== undefined) return `“${titleOf(settled)}” is settled. Reopen it first.`;
+/** What each run of a thread now or next may do. One that never ran does what the person picks. */
+const reachesOf = ({ chat, unfinished }: ThreadInMove): ReadonlyArray<StudioThreadReach> => [
+  studioThreadReach(chat.access, chat.lastTarget?.options.permissionMode ?? "supervised"),
   // A run at work or in the queue keeps its own access, whatever was chosen since.
-  const targets = [
-    chat.lastTarget,
-    ...runs.filter(({ status }) => !isTerminalRunStatus(status)).map(({ target }) => target),
-  ];
-  const reach = studioThreadReach(
-    parent.access,
-    parent.lastTarget?.options.permissionMode ?? "supervised",
+  ...unfinished.map((target) => studioThreadReach(chat.access, target.options.permissionMode)),
+];
+
+/** Why a thread can't go under another, or `null`. */
+const whyNot = ({ threads, parent }: ThreadMove): string | null => {
+  const [moved] = threads;
+  if (moved === undefined) return null;
+  const settled = [moved.chat, parent.chat].find(({ status }) => status !== "active");
+  if (settled !== undefined) return `“${titleOf(settled)}” is settled. Reopen it first.`;
+  const above = reachesOf(parent);
+  const wide = threads.find((thread) =>
+    reachesOf(thread).some((reach) => !above.every((each) => mayStudioThreadReach(each, reach))),
   );
-  // One that never ran has no target, and does what the person picks for it.
-  return targets.every(
-    (target) =>
-      target === null ||
-      mayStudioThreadReach(reach, studioThreadReach(chat.access, target.options.permissionMode)),
-  )
-    ? null
-    : `“${titleOf(chat)}” has more access than “${titleOf(parent)}”, so it can’t go under it. Give it less access first.`;
+  if (wide === undefined) return null;
+  const [title, target] = [titleOf(moved.chat), titleOf(parent.chat)];
+  return wide === moved
+    ? `“${title}” has more access than “${target}”, so it can’t go under it. Give it less access first.`
+    : `“${titleOf(wide.chat)}”, inside “${title}”, has more access than “${target}”, so “${title}” can’t go under it. Give “${titleOf(wide.chat)}” less access first.`;
 };
 
 export const makeMoveThread = ({ store, mailbox, isChatDeleting, showMoved }: MoveThreadDeps) => {
@@ -86,13 +84,10 @@ export const makeMoveThread = ({ store, mailbox, isChatDeleting, showMoved }: Mo
   ): Effect.Effect<StudioAnswer<{ readonly moved: boolean }>, StudioStoreError> =>
     Effect.gen(function* () {
       const chat = yield* findThread(scope, chatId);
-      if (parentChatId !== null) {
-        const parent = yield* findThread(scope, parentChatId);
-        const reason = whyNot(chat, yield* store.listRuns(scope, chatId), parent);
-        if (reason !== null) return refuse(reason);
-      }
+      if (parentChatId !== null) yield* findThread(scope, parentChatId);
       if (chat.parentChatId === parentChatId) return { ok: true, data: { moved: false } } as const;
-      const moved = yield* store.reparentChat(scope, chatId, parentChatId);
+      const moved = yield* store.reparentChat(scope, chatId, parentChatId, whyNot);
+      if (moved.refused !== undefined) return refuse(moved.refused);
       yield* showMoved(
         scope,
         [moved.chat, ...moved.descendants].map((each) => each.chatId),

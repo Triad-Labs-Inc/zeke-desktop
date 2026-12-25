@@ -733,6 +733,21 @@ describe("the card of the threads a turn started", () => {
     expect(stoppedIn(zeke)).toEqual(["Landing page"]);
   });
 
+  it("offers no move under a thread that is settled", async () => {
+    const { parent: _, ...own } = { ...landing, startedInChatId: "Launch plan" };
+    await show("Launch plan", { threads: [plan[0]!, own] });
+    expect(rowTexts().join()).toContain("Move under this thread");
+    act(() => {
+      studioStore.setState((state) => ({
+        chats: state.chats.filter(({ chat }) => chat.chatId !== "Launch plan"),
+      }));
+    });
+    expect(rowTexts()).toEqual([
+      "Landing pageOpus High · On its own · Own copy of example-siteWorking, 2 minOpen",
+      "AudienceDeleted",
+    ]);
+  });
+
   it("opens a thread with the Threads pane as it was: open or closed", async () => {
     const { user } = await show("Launch plan");
     await user.click(screen.getByRole("button", { name: "Open Landing page" }));

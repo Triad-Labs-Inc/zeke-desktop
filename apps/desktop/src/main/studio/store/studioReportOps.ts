@@ -189,12 +189,25 @@ export const makeReportOps = (args: {
         SET to_chat_id = ?2, payload_json = json_patch(payload_json, '{"stoppedAlong":false}')
       WHERE id = ?1`,
   );
+  const keepMovedReportsStmt = db.prepare(
+    `UPDATE thread_messages AS told
+        SET state_reason = NULL,
+            to_chat_id = (SELECT parent_chat_id FROM chats WHERE chat_id = told.from_chat_id)
+      WHERE told.to_chat_id = ?1 AND told.kind = 'report'
+        AND EXISTS (
+          SELECT 1 FROM chats c WHERE c.chat_id = told.from_chat_id AND c.parent_chat_id <> ?1
+        )`,
+  );
   const forgetOldStopsStmt = db.prepare(
     `UPDATE thread_messages SET payload_json = json_patch(payload_json, '{"stoppedAlong":false}')
       WHERE from_chat_id = ? AND from_run_id IS NOT ? AND ${isHeldBackSql}`,
   );
   const selectStopStmt = db.prepare(
-    `SELECT r.finished_at, c.created_by = 'agent' AND c.parent_chat_id IS NULL AS lost_parent
+    `SELECT r.finished_at,
+            c.created_by = 'agent' AND (c.parent_chat_id IS NULL OR EXISTS (
+              SELECT 1 FROM thread_messages b
+               WHERE b.to_chat_id = c.chat_id AND b.kind = 'brief' AND b.from_chat_id IS NULL
+            )) AS lost_parent
        FROM runs r JOIN chats c ON c.chat_id = r.chat_id
       WHERE r.run_id = ?`,
   );
@@ -364,8 +377,13 @@ export const makeReportOps = (args: {
         return parents.length === 0 ? [] : saveDueIn(parents, at);
       },
 
-      /** Before a thread is deleted: its parent must not wait for work that is gone. */
+      /**
+       * Before a thread is deleted: its parent must not wait for work that is gone. What threads
+       * told it that are under another one by now goes to that one. Else nothing would say that
+       * they had told of their work, and they would again.
+       */
       reportDeletedInTx: (chatId: string): StudioThreadMessage | null => {
+        keepMovedReportsStmt.run(chatId);
         const thread = readThreads([chatId]).get(chatId);
         if (thread === undefined || thread.parentId === null || !hasWork(thread)) return null;
         const isTold = isReported(thread);
@@ -436,7 +454,8 @@ export const makeReportOps = (args: {
 
       /**
        * Who stopped a run on purpose, by the report held back for it, and when. `null` when that
-       * went with the thread it was for: an agent there may have done it, or the person.
+       * went with the thread it was for, wherever this one was moved since: an agent there may have
+       * done it, or the person.
        */
       whoStopped: (runId: string): { readonly by: StoppedBy | null; readonly at: string } =>
         runOp("who_stopped", () => {

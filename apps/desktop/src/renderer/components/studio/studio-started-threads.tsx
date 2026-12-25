@@ -161,6 +161,10 @@ const LiveRow = memo(function LiveRow({
         : `${studioProviderLabels[lastTarget.provider]}, ${model}`;
   /** The thread of this card, for one that is on its own. */
   const cardChatId = chat.parentChatId === null ? summary.startedInChatId : undefined;
+  // Nothing goes under a settled thread.
+  const mayMoveHere = useStudioStore(
+    (s) => cardChatId !== undefined && studioThreadForestOf(s).byId.has(cardChatId),
+  );
   const detail = [agent, cardChatId === undefined ? null : "On its own", place]
     .filter((part) => part !== null)
     .join(" · ");
@@ -181,19 +185,21 @@ const LiveRow = memo(function LiveRow({
       buttons={
         <>
           {cardChatId !== undefined ? (
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={busyAction}
-              aria-label={`Move ${title} under this thread`}
-              onClick={(event) => {
-                rowOf(event.currentTarget)?.focus();
-                void moveStudioThread(chat.chatId, cardChatId);
-              }}
-              className={cn(buttonTextClass, "px-2 text-muted-foreground")}
-            >
-              Move under this thread
-            </Button>
+            mayMoveHere && (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busyAction}
+                aria-label={`Move ${title} under this thread`}
+                onClick={(event) => {
+                  rowOf(event.currentTarget)?.focus();
+                  void moveStudioThread(chat.chatId, cardChatId);
+                }}
+                className={cn(buttonTextClass, "px-2 text-muted-foreground")}
+              >
+                Move under this thread
+              </Button>
+            )
           ) : canStopStudioThread(node) ? (
             <StudioStopButton
               chatId={chat.chatId}

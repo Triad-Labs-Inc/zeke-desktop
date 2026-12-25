@@ -1549,6 +1549,85 @@ describe("stopping a thread with everything inside it", () => {
     ),
   );
 
+  it.effect("is told once by a thread that was moved, also when its old parent is deleted", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* store.createChat(scopeA, { chatId: "other", title: "Other" });
+        for (const chatId of ["a1", "a1x"]) yield* start(store, chatId, `run-${chatId}`);
+        yield* store.reparentChat(scopeA, "a1x", "a");
+        yield* end(store, "run-a1x");
+        // Its parent reads of the one, and is gone before it reads of the other.
+        yield* start(store, "a", "run-a");
+        yield* end(store, "run-a1");
+        for (const chatId of ["a1", "a1x"]) yield* store.reparentChat(scopeA, chatId, "other");
+        yield* store.deleteChat(scopeA, "a");
+        assert.deepStrictEqual(yield* store.saveDueReports(scopeA, "other"), []);
+        const told = yield* reportsTo(store, "other");
+        assert.deepStrictEqual(
+          told.map(([from, outcome, , state]) => [from, outcome, state]),
+          [
+            ["a1x", "finished", "delivered"],
+            ["a1", "finished", "pending"],
+          ],
+        );
+      }),
+    ),
+  );
+
+  it.effect("doesn't name who stopped a thread once nothing says so, wherever it is moved", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "a", "run-a");
+        yield* store.createChildChat(scopeA, {
+          parentChatId: "a",
+          chatId: "child",
+          title: "child",
+          lastTarget: defaultTarget,
+          spawnedByRunId: "run-a",
+          brief: { body: "Work" },
+        });
+        yield* start(store, "child", "run-child");
+        yield* stop(store, "child", "thread");
+        yield* end(store, "run-child", "cancelled");
+        const by = store.whoStopped(scopeA, "run-child").pipe(Effect.map((stopped) => stopped.by));
+        assert.strictEqual(yield* by, "thread");
+        yield* end(store, "run-a");
+        yield* store.deleteChat(scopeA, "a");
+        assert.isNull(yield* by);
+        yield* store.reparentChat(scopeA, "child", "main");
+        assert.isNull(yield* by);
+      }),
+    ),
+  );
+
+  it.effect("holds what is moved under a thread the person stopped, as it holds that one", () =>
+    withStudioStore(makeTempRoot(), (store) =>
+      Effect.gen(function* () {
+        yield* makeChain(store);
+        yield* start(store, "main", "run-main");
+        yield* stop(store, "main", "person");
+        yield* end(store, "run-main", "cancelled");
+        for (const [chatId, parentChatId] of [
+          ["own", undefined],
+          ["inner", "own"],
+        ] as const) {
+          const chat = { chatId, title: chatId, lastTarget: defaultTarget };
+          yield* parentChatId === undefined
+            ? store.createChat(scopeA, chat)
+            : store.createChildChat(scopeA, { ...chat, parentChatId });
+        }
+        yield* store.reparentChat(scopeA, "own", "main");
+        for (const chatId of ["own", "inner"]) {
+          assert.isTrue(yield* store.isHeldByStop(scopeA, chatId), chatId);
+        }
+        yield* store.notePersonSpoke(scopeA, "own");
+        assert.isFalse(yield* store.isHeldByStop(scopeA, "inner"));
+      }),
+    ),
+  );
+
   it.effect("tells a thread its parent stopped what was stopped along with it, and no other", () =>
     withStudioStore(makeTempRoot(), (store) =>
       Effect.gen(function* () {

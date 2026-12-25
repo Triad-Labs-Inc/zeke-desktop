@@ -426,6 +426,8 @@ export type {
   OpenQuestionsFilter,
   SettledRunMessages,
   ReparentChatResult,
+  ThreadInMove,
+  ThreadMove,
   PruneLibraryCheckpointsOptions,
   RecordLibraryCheckpointInput,
   RecordLibraryCheckpointResult,

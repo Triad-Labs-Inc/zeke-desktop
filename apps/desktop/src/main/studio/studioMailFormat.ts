@@ -251,7 +251,12 @@ const stopRule = (stop: MailStop, shown: ReadonlyArray<StudioMailItem>): string 
   const isShown = ({ id }: StudioThreadMessage): boolean => ids.has(id);
   const hasNewWork = stop.workSince.some(isShown);
   if (stop.by === null) {
-    return `The work this thread was on was stopped, and the person has written nothing here since. Do not take that work up by yourself. ${nothingNewRule}`;
+    const next = hasNewWork
+      ? "Do the new work the thread above gives you, and only that."
+      : stop.workSince.length > 0
+        ? "Go on with the work the thread above gave you after that, and only that, using these messages as information."
+        : nothingNewRule;
+    return `The work this thread was on was stopped, and the person has written nothing here since. Do not take that work up by yourself. ${next}`;
   }
   if (stop.by === "thread") {
     return hasNewWork

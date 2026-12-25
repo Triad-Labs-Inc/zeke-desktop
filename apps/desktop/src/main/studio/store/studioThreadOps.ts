@@ -1,4 +1,5 @@
 import type {
+  RunTarget,
   StudioChat,
   StudioChatAccess,
   StudioChatPlace,
@@ -17,6 +18,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { CreateChatInput } from "./studioChatOps.ts";
 import {
   decodeChatRow,
+  decodeRunRow,
   inStudioTransaction,
   nonTerminalRunSql,
   readTextColumn,
@@ -87,7 +89,21 @@ interface PlacedChat {
   readonly descendants: ReadonlyArray<StudioChat>;
 }
 
+/** A thread as a move finds it, with what its runs at work or in the queue run on. */
+export interface ThreadInMove {
+  readonly chat: StudioChat;
+  readonly unfinished: ReadonlyArray<RunTarget>;
+}
+
+export interface ThreadMove {
+  /** The thread to move first, then every one inside it, settled ones too. */
+  readonly threads: ReadonlyArray<ThreadInMove>;
+  readonly parent: ThreadInMove;
+}
+
 export interface ReparentChatResult extends PlacedChat {
+  /** Why nothing moved, in the words `whyNot` gave. */
+  readonly refused?: string;
   /** What it had asked its old parent and still waits to hear, now for the person to answer. */
   readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
   /** What is due now: from a thread above that waited only for this one, and in its new place. */
@@ -225,6 +241,10 @@ export const makeThreadOps = (args: {
       WHERE r.status IN (${nonTerminalRunSql})
          OR r.rowid = (SELECT max(newest.rowid) FROM runs newest WHERE newest.chat_id = r.chat_id)`,
   );
+  const listUnfinishedRunsStmt = db.prepare(
+    `SELECT * FROM runs
+      WHERE status IN (${nonTerminalRunSql}) AND chat_id IN (SELECT value FROM json_each(?))`,
+  );
   // `CROSS JOIN` keeps SQLite starting from the tree, not from every chat there is.
   const listDescendantsStmt = db.prepare(
     `${insideSql}
@@ -279,6 +299,20 @@ export const makeThreadOps = (args: {
       next = above.parentChatId;
     }
     return ancestors;
+  };
+
+  const readMove = (chat: StudioChat, parent: StudioChat): ThreadMove => {
+    const threads = [chat, ...decodeChats(listDescendantsStmt.all(chat.chatId))];
+    const ids = JSON.stringify([...threads, parent].map((each) => each.chatId));
+    const byChat = Map.groupBy(
+      listUnfinishedRunsStmt.all(ids).map((row) => decodeRunRow(dbPath, row)),
+      (run) => run.chatId,
+    );
+    const inMove = (each: StudioChat): ThreadInMove => ({
+      chat: each,
+      unfinished: (byChat.get(each.chatId) ?? []).map(({ target }) => target),
+    });
+    return { threads: threads.map(inMove), parent: inMove(parent) };
   };
 
   /** The thread this very run made under that ID before; refuses a run that may start no more. */
@@ -403,8 +437,16 @@ export const makeThreadOps = (args: {
         });
       }),
 
-    /** Moves a thread, with everything inside it, under another one or to the top (`null`). */
-    reparentChat: (chatId: string, parentChatId: string | null): ReparentChatResult =>
+    /**
+     * Moves a thread, with everything inside it, under another one or to the top (`null`).
+     * `whyNot` is asked before one goes under another, in the same transaction: a run started or
+     * an access raised in between would slip past an earlier look.
+     */
+    reparentChat: (
+      chatId: string,
+      parentChatId: string | null,
+      whyNot: (move: ThreadMove) => string | null = () => null,
+    ): ReparentChatResult =>
       runOp("reparent_chat", () => {
         assertNonEmptyId("chat", "chatId", chatId);
         assertNullableId("chat", "parentChatId", parentChatId);
@@ -425,6 +467,9 @@ export const makeThreadOps = (args: {
             keepTreeCount();
             if (place.parentChatId !== null) {
               args.takeHeldBackAlongInTx(chatId, place.parentChatId);
+              for (const each of [placed.chat, ...placed.descendants]) {
+                args.takeOverStopInTx(place.parentChatId, each.chatId);
+              }
             }
             const trees = [...new Set([studioChatRootId(chat), studioChatRootId(placed.chat)])];
             const reports = trees.flatMap((treeOf) => args.saveDueReportsInTx({ treeOf }));
@@ -440,7 +485,10 @@ export const makeThreadOps = (args: {
           ) {
             refuseCycle();
           }
-          return move({ parentChatId, rootChatId: studioChatRootId(parent) });
+          const refused = whyNot(readMove(chat, parent));
+          return refused === null
+            ? move({ parentChatId, rootChatId: studioChatRootId(parent) })
+            : { chat, descendants: [], questionsForPerson: [], reports: [], refused };
         });
       }),
 

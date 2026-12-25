@@ -528,7 +528,7 @@ export const makeThreadTalkRules = (args: {
       for (const each of new Set([chatId, root])) resetGroupInTx(each, false);
     },
 
-    /** A thread just started inside another is part of whatever the person stopped there. */
+    /** A thread just started or moved inside another is part of whatever the person stopped there. */
     takeOverStopInTx: (parentChatId: string, chatId: string): void => {
       const stopped = Number(selectWakesStmt.get(parentChatId)?.is_tree_stopped ?? 0);
       if (stopped !== 0) stopStmt.run(chatId, stopped, 0);
@@ -780,7 +780,8 @@ export const makeThreadTalkOps = (args: {
    */
   const releaseInTx = (): ReadonlyArray<StudioThreadMessage> => {
     const paused = listPausedStmt.all();
-    if (paused.length === 0) return [];
+    // Under a stopped thread, a move leaves messages that wait for a run and may not start one.
+    if (paused.length === 0) return endStoppedInTx();
     const forSettled = paused.filter((row) => row.is_settled === 1);
     const ended = [
       ...(forSettled.length === 0

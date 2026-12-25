@@ -115,6 +115,8 @@ import {
   makeThreadOps,
   makeThreadTreeWrites,
   type ReparentChatResult,
+  type ThreadInMove,
+  type ThreadMove,
 } from "./studioThreadOps.ts";
 import {
   makeStopOps,
@@ -185,6 +187,8 @@ export type {
   OpenQuestionsFilter,
   SettledRunMessages,
   ReparentChatResult,
+  ThreadInMove,
+  ThreadMove,
   PruneLibraryCheckpointsOptions,
   RecordLibraryCheckpointInput,
   RecordLibraryCheckpointResult,
