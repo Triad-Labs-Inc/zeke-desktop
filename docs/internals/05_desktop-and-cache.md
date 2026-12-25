@@ -184,8 +184,8 @@
   already has.
 - **A sub-thread is an ordinary chat with a parent**
   ([studioThreadOps.ts](../../apps/desktop/src/main/studio/store/studioThreadOps.ts)), at any depth,
-  so nothing may recurse over a tree in JavaScript. Deleting, settling or moving a thread never takes
-  the work inside it along: sub-threads of a deleted one become top-level.
+  so nothing may recurse over a tree in JavaScript. Deleting or settling a thread never takes the work
+  inside it along: sub-threads of a deleted one become top-level. Only a move does.
 - **An agent starts a main thread only in the person's own words for it**
   ([studioStartThread.ts](../../apps/desktop/src/main/studio/studioStartThread.ts)), since neither
   the Stop nor the limits of its tree reach one. It counts among the separate threads that go on

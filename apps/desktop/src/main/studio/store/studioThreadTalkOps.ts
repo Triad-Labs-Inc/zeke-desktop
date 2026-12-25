@@ -62,6 +62,11 @@ import { assertNonEmptyId } from "./studioValidation.ts";
 const talkStop = 1;
 const workStop = 2;
 
+/** `thread_talks.is_linked`: they wrote to each other, or go on in the place of two that did. */
+const linkedByTalk = 1;
+/** One was started from the tree of the other, and that is all so far. The start counts as a run. */
+const linkedByStart = 2;
+
 /** `is_group_stopped`, the smaller one kept: the person said Stop to this very thread. */
 const ownGroupStop = 1;
 /** A main thread took it over from one it had, or gave up. */
@@ -194,7 +199,7 @@ export const makeThreadTalkRules = (args: {
        high_runs = t.high_runs + (NOT ?3 AND t.high_run_id IS NOT ?4),
        low_run_id = iif(?3, ?4, t.low_run_id),
        high_run_id = iif(?3, t.high_run_id, ?4),
-       is_linked = max(t.is_linked, ?5)`,
+       is_linked = iif(?5, ${linkedByTalk}, t.is_linked)`,
   );
   const setTalkStateStmt = db.prepare(
     "UPDATE thread_talks SET state = ?3 WHERE low_chat_id = ?1 AND high_chat_id = ?2",
@@ -223,18 +228,31 @@ export const makeThreadTalkRules = (args: {
   );
   const unlinkStmt = db.prepare(
     `UPDATE thread_talks SET is_linked = 0
-      WHERE low_chat_id IN ${idsSql} AND high_chat_id IN ${idsSql} AND is_linked = 1`,
+      WHERE low_chat_id IN ${idsSql} AND high_chat_id IN ${idsSql} AND is_linked <> 0`,
   );
   const linkStmt = db.prepare(
-    `INSERT INTO thread_talks (low_chat_id, high_chat_id, is_linked) VALUES (?, ?, 1)
-     ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET is_linked = 1`,
+    `INSERT INTO thread_talks (low_chat_id, high_chat_id, is_linked) VALUES (?, ?, ${linkedByTalk})
+     ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET is_linked = ${linkedByTalk}`,
   );
-  // Two that also wrote to each other are a group of their own, whoever started one of them.
+  const linkStartStmt = db.prepare(
+    `INSERT INTO thread_talks AS t (low_chat_id, high_chat_id, is_linked)
+     VALUES (?, ?, ${linkedByStart})
+     ON CONFLICT (low_chat_id, high_chat_id) DO UPDATE SET
+       is_linked = iif(t.is_linked = 0, ${linkedByStart}, t.is_linked)`,
+  );
+  // The one that was started is the newer of the two.
+  const startsSql = (from: "low" | "high", started: "low" | "high"): string =>
+    `SELECT s.chat_id FROM chats f CROSS JOIN thread_talks t ON t.${from}_chat_id = f.chat_id
+       CROSS JOIN chats s ON s.chat_id = t.${started}_chat_id
+      WHERE f.chat_id IN ${treeSql} AND t.is_linked = ${linkedByStart} AND s.rowid > f.rowid`;
   const listStartsStmt = db.prepare(
-    `SELECT s.chat_id FROM runs r JOIN chats s ON s.spawned_by_run_id = r.run_id
-       JOIN thread_talks t ON t.low_chat_id = min(?1, s.chat_id) AND t.high_chat_id = max(?1, s.chat_id)
-      WHERE r.chat_id IN ${treeSql} AND COALESCE(s.root_chat_id, s.chat_id) <> ?1
-        AND t.is_linked = 1 AND t.low_runs = 0 AND t.high_runs = 0 AND t.state = 'open'`,
+    `${startsSql("low", "high")} UNION ${startsSql("high", "low")}`,
+  );
+  const unlinkStartStmt = db.prepare(
+    `UPDATE thread_talks SET is_linked = 0
+      WHERE is_linked = ${linkedByStart}
+        AND ((low_chat_id = ?2 AND high_chat_id IN ${treeSql})
+          OR (high_chat_id = ?2 AND low_chat_id IN ${treeSql}))`,
   );
   const asksInGroupStmt = db.prepare(
     `SELECT 1 FROM thread_messages
@@ -246,9 +264,9 @@ export const makeThreadTalkRules = (args: {
     "UPDATE thread_wakes SET outside_runs = max(0, outside_runs - 1) WHERE chat_id = ?",
   );
   const listLinkedStmt = db.prepare(
-    `SELECT high_chat_id AS chat_id FROM thread_talks WHERE low_chat_id = ?1 AND is_linked = 1
+    `SELECT high_chat_id AS chat_id FROM thread_talks WHERE low_chat_id = ?1 AND is_linked <> 0
      UNION
-     SELECT low_chat_id FROM thread_talks WHERE high_chat_id = ?1 AND is_linked = 1`,
+     SELECT low_chat_id FROM thread_talks WHERE high_chat_id = ?1 AND is_linked <> 0`,
   );
 
   const selectWakesStmt = db.prepare("SELECT * FROM thread_wakes WHERE chat_id = ?");
@@ -428,14 +446,14 @@ export const makeThreadTalkRules = (args: {
     if (withTalks) resetTalksAmongStmt.run(group);
   };
   /**
-   * What the threads of a tree started outside it counts from new. Not while others there wait to
+   * What the threads of a tree started outside it counts from new, wherever that is now. Not while others there wait to
    * go on: the room it makes is theirs too, and the person said nothing to them.
    */
   const forgetStartsInTx = (root: string): void => {
     if (asksInGroupStmt.get(JSON.stringify(groupOf(root))) !== undefined) return;
     for (const row of listStartsStmt.all(root)) {
       forgetStartStmt.run(idIn(row));
-      unlinkStmt.run(JSON.stringify([root, idIn(row)]));
+      unlinkStartStmt.run(root, idIn(row));
     }
   };
   const resetTreeInTx = (root: string): void => {
@@ -532,7 +550,9 @@ export const makeThreadTalkRules = (args: {
     },
     /** Counts the thread at once, though its first run may only come later, and joins it to those. */
     noteSeparateStartInTx: (from: string, started: string): void => {
-      for (const chatId of new Set([from, rootOf(from)])) linkStmt.run(...sorted(chatId, started));
+      for (const chatId of new Set([from, rootOf(from)])) {
+        linkStartStmt.run(...sorted(chatId, started));
+      }
       addWakesStmt.run(started, 0, 1);
     },
 

@@ -492,6 +492,22 @@ describe("a tree, or separate threads, whose runs were counted together", () => 
         yield* talk.personIn("three");
         assert.strictEqual(yield* start("three"), "started");
 
+        // Wherever the person put what was started, or the one that started it.
+        yield* talk.personIn("root");
+        yield* Effect.forEach(Array.from({ length: runsInGroup }), () => start("one"));
+        const started = (yield* store.listThreadMessages(scopeA, "one"))
+          .flatMap(({ kind, toChatId }) =>
+            kind === "brief" && toChatId !== null ? [toChatId] : [],
+          )
+          .slice(-runsInGroup);
+        for (const chatId of started) yield* store.reparentChat(scopeA, chatId, "root");
+        yield* store.reparentChat(scopeA, "one", "three");
+        assert.strictEqual(yield* start("three"), "group_full");
+        yield* talk.personIn("two");
+        for (const chatId of ["two", "three", "one", started[0]!]) {
+          assert.strictEqual(yield* start(chatId), "started", chatId);
+        }
+
         // A tree that did all it may can't go on in new ones, nor one the person stopped.
         yield* talk.chat("other");
         yield* runs(talk, "other", runsInTree);
