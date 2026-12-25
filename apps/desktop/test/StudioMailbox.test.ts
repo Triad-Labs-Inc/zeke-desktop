@@ -3,7 +3,12 @@ import type { StudioProvider, StudioRun, StudioScope, StudioThreadMessageKind } 
 import { Effect, Fiber } from "effect";
 import { afterEach } from "vitest";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
-import { StudioStore, StudioStoreIOError } from "../src/main/studio/store/StudioStore.ts";
+import {
+  StudioStore,
+  type StudioStoreError,
+  StudioStoreIOError,
+  type StudioStoreService,
+} from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import {
   isLastWordStop,
@@ -175,6 +180,38 @@ const withApp = <A, E>(
     yield* supervisor.waitUntilReady();
     return yield* work(harness);
   }).pipe(Effect.provide(harness.layer));
+};
+
+/** A store whose reads fail as often as `left` says, by name. */
+const makeFailingReads = () => {
+  const failing = {
+    left: {} as Record<string, number>,
+  };
+  const flaky = <Args extends ReadonlyArray<unknown>, A>(
+    name: string,
+    read: (...args: Args) => Effect.Effect<A, StudioStoreError>,
+  ) => {
+    return (...args: Args): Effect.Effect<A, StudioStoreError> =>
+      Effect.suspend(() => {
+        const left = failing.left[name] ?? 0;
+        if (left === 0) return read(...args);
+        failing.left[name] = left - 1;
+        return Effect.fail(new StudioStoreIOError({ dbPath: "/x", operation: name }));
+      });
+  };
+  const wrapStore = (real: StudioStoreService): Partial<StudioStoreService> => {
+    return {
+      getChat: flaky("getChat", real.getChat),
+      listRuns: flaky("listRuns", real.listRuns),
+      getMadeWithTarget: flaky("getMadeWithTarget", real.getMadeWithTarget),
+      listPendingThreadMessages: flaky("listPendingThreadMessages", real.listPendingThreadMessages),
+      listChatsWithPendingThreadMessages: flaky(
+        "listChatsWithPendingThreadMessages",
+        real.listChatsWithPendingThreadMessages,
+      ),
+    };
+  };
+  return Object.assign(failing, { wrapStore });
 };
 
 const makeDirs = () => ({
@@ -561,6 +598,61 @@ describe("StudioMailbox", () => {
             }),
         }),
       },
+    );
+  });
+
+  for (const read of [
+    "getChat",
+    "listPendingThreadMessages",
+    "listRuns",
+    "getMadeWithTarget",
+  ] as const) {
+    it.live(`wakes a thread after ${read} failed once`, () => {
+      const agent = makeAgent();
+      const failing = makeFailingReads();
+      return withApp(
+        agent,
+        () =>
+          Effect.gen(function* () {
+            const other = yield* makeChat("Other");
+            const chatId = yield* makeChat("Unread");
+            failing.left = { [read]: 1 };
+            yield* send(chatId, "Keep me", { from: other });
+            yield* waitForPrompts(agent, 1);
+            assert.include(agent.prompts()[0], "Keep me");
+            assert.deepStrictEqual(failing.left, { [read]: 0 });
+          }),
+        { wrapStore: failing.wrapStore },
+      );
+    });
+  }
+
+  it.live("rests between failed reads, gives up after a few, and looks at the next chance", () => {
+    const agent = makeAgent();
+    const failing = makeFailingReads();
+    return withApp(
+      agent,
+      () =>
+        Effect.gen(function* () {
+          const other = yield* makeChat("Other");
+          const chatId = yield* makeChat("Unread");
+          failing.left = { getMadeWithTarget: 1_000 };
+          yield* send(chatId, "Keep me", { from: other });
+          const tries = () => 1_000 - failing.left["getMadeWithTarget"]!;
+          yield* waitForEffect(() => Effect.sync(() => tries() === maxFailedWakes + 1));
+          yield* settle;
+          yield* settle;
+          assert.strictEqual(tries(), maxFailedWakes + 1);
+          assert.deepStrictEqual(yield* runsOf(chatId), []);
+          failing.left = {};
+          // Any run that ends lets the threads that wait be looked at.
+          yield* say(other, "Something else");
+          yield* waitForPrompts(agent, 1);
+          agent.finish(0);
+          yield* waitForPrompts(agent, 2);
+          assert.include(agent.prompts()[1], "Keep me");
+        }),
+      { wrapStore: failing.wrapStore },
     );
   });
 
@@ -1030,8 +1122,9 @@ describe("StudioMailbox", () => {
     );
   });
 
-  it.live("goes on with a thread whose deletion failed", () => {
+  it.live("goes on with a thread whose deletion failed, though its runs are hard to read", () => {
     const agent = makeAgent();
+    const failing = makeFailingReads();
     return withApp(
       agent,
       () =>
@@ -1053,9 +1146,15 @@ describe("StudioMailbox", () => {
           assert.include(agent.prompts()[3], "Still wanted");
         }),
       {
-        wrapStore: () => ({
+        wrapStore: (real) => ({
+          ...failing.wrapStore(real),
           deleteChat: () =>
-            Effect.fail(new StudioStoreIOError({ dbPath: "/x", operation: "delete_chat" })),
+            Effect.suspend(() => {
+              failing.left = { listRuns: 1 };
+              return Effect.fail(
+                new StudioStoreIOError({ dbPath: "/x", operation: "delete_chat" }),
+              );
+            }),
         }),
       },
     );
@@ -1302,6 +1401,39 @@ describe("StudioMailbox", () => {
               assert.lengthOf(yield* runsOf(taken), 2);
             }),
           dirs,
+        );
+      });
+    });
+
+    it.live("delivers what was saved when the first looks for it failed", () => {
+      const agent = makeAgent();
+      const dirs = makeDirs();
+      const failing = makeFailingReads();
+      return Effect.gen(function* () {
+        yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              const store = yield* StudioStore;
+              yield* store.addThreadMessage(scopeA, {
+                fromChatId: null,
+                toChatId: yield* makeChat("Saved, not woken"),
+                kind: "message",
+                body: "Saved before the crash",
+              });
+            }),
+          dirs,
+        );
+        failing.left = { listChatsWithPendingThreadMessages: maxFailedWakes };
+        yield* withApp(
+          agent,
+          () =>
+            Effect.gen(function* () {
+              yield* waitForPrompts(agent, 1);
+              assert.include(agent.prompts()[0], "Saved before the crash");
+              assert.strictEqual(failing.left["listChatsWithPendingThreadMessages"], 0);
+            }),
+          { ...dirs, wrapStore: failing.wrapStore },
         );
       });
     });

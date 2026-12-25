@@ -11,7 +11,7 @@ import {
   type StudioScope,
 } from "@zeke/shared";
 import { studioUserStopErrorCode } from "@zeke/shared/studioState";
-import { Effect, type Scope } from "effect";
+import { Effect, Schedule, type Scope } from "effect";
 import { randomUUID } from "node:crypto";
 import type {
   StudioAnswer,
@@ -989,7 +989,14 @@ export const makeStudioDispatcher = (deps: StudioDispatchDeps) => {
    */
   const endDroppedRuns = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const runs = yield* store.listRuns(scope, chatId).pipe(Effect.orElseSucceed(() => []));
+      const runs = yield* store.listRuns(scope, chatId).pipe(
+        Effect.retry({ schedule: Schedule.exponential(25), times: 5 }),
+        Effect.catch((error) =>
+          Effect.logError(`Studio could not end a kept thread's runs: ${error["_tag"]}`).pipe(
+            Effect.as([]),
+          ),
+        ),
+      );
       for (const { runId, status } of runs) {
         const isInScheduler =
           scheduler.getActive(runId) !== undefined ||

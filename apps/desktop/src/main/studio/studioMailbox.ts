@@ -140,7 +140,7 @@ interface WaitingChat {
   readonly scope: StudioScope;
   readonly scopeKey: string;
   readonly chatId: string;
-  /** Wakes that failed since one last reached the agent, for how long to rest. */
+  /** Wakes that failed since one last reached the agent, unread ones too, for how long to rest. */
   failures: number;
   isScheduled: boolean;
   /** The person pressed Continue, so an interruption no longer holds it back. */
@@ -153,14 +153,19 @@ interface Claim {
   readonly chatId: string;
 }
 
-/** A failed store call here never loses a message: it stays saved, and is looked for again later. */
+/**
+ * Answers `undefined` when the store failed, which never means that nothing
+ * is there: whoever reads what waits looks again (`ifFailed`).
+ */
 const logged = <A>(
   operation: string,
   work: Effect.Effect<A, StudioStoreError>,
+  ifFailed: Effect.Effect<unknown> = Effect.void,
 ): Effect.Effect<A | undefined> =>
   work.pipe(
     Effect.catch((error) =>
       Effect.logError(`Studio mailbox could not ${operation}: ${error["_tag"]}`).pipe(
+        Effect.andThen(ifFailed),
         Effect.as(undefined),
       ),
     ),
@@ -320,13 +325,20 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       );
       chat.isAsked = false;
       if (started.ok) return;
-      if (started.error === "storage_error" && chat.failures < maxFailedWakes) {
-        chat.failures += 1;
-        yield* schedule(chat);
-        return;
-      }
+      if (started.error === "storage_error" && (yield* tryLater(chat))) return;
       yield* askForPerson(chat, target, started.message);
     });
+
+  /** Rests a thread the store failed for, then looks at it again; `false` once that was enough. */
+  const tryLater = (chat: WaitingChat): Effect.Effect<boolean> =>
+    Effect.suspend(() => {
+      if (chat.failures >= maxFailedWakes) return Effect.succeed(false);
+      chat.failures += 1;
+      return schedule(chat).pipe(Effect.as(true));
+    });
+
+  const restMillis = (failures: number): number =>
+    delays.retryMillis[failures - 1] ?? delays.wakeMillis;
 
   const canWakeNow = (chat: WaitingChat): boolean => {
     const { phase, suspended } = supervisor.state();
@@ -337,12 +349,13 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
     Effect.suspend(() => {
       if (chat.isScheduled) return Effect.void;
       chat.isScheduled = true;
-      return Effect.sleep(delays.retryMillis[chat.failures - 1] ?? delays.wakeMillis).pipe(
+      return Effect.sleep(restMillis(chat.failures)).pipe(
         Effect.andThen(
           deps.withScopeLock(
             Effect.suspend(() => {
               chat.isScheduled = false;
-              return logged("wake a thread", wake(chat));
+              // Past the last try it stays in `waiting`, for whatever wakes threads next.
+              return logged("wake a thread", wake(chat), tryLater(chat));
             }),
           ),
         ),
@@ -373,6 +386,27 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       for (const chatId of chatIds) waitFor(scope, chatId);
       return startRunnerIfWaiting.pipe(Effect.andThen(wakeWaiting));
     });
+
+  /** Finds what waits in a scope that was opened; a failed look is tried again like a wake. */
+  const lookEverywhere = (scope: StudioScope, failures = 0): Effect.Effect<void> => {
+    const lookLater = Effect.sleep(restMillis(failures + 1)).pipe(
+      Effect.andThen(
+        deps.withScopeLock(
+          Effect.suspend(() =>
+            deps.isScopeOpen(scopeKeyOf(scope)) ? lookEverywhere(scope, failures + 1) : Effect.void,
+          ),
+        ),
+      ),
+      Effect.forkIn(deps.serviceScope),
+    );
+    return logged(
+      "look for messages",
+      store
+        .listChatsWithPendingThreadMessages(scope)
+        .pipe(Effect.flatMap((chatIds) => lookAt(scope, chatIds))),
+      failures < maxFailedWakes ? lookLater : undefined,
+    ).pipe(Effect.asVoid);
+  };
 
   const personSpoke = (scope: StudioScope, chatId: string): Effect.Effect<void> =>
     Effect.suspend(() => {
@@ -583,10 +617,7 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       Object.fromEntries(heldByScope.get(scopeKeyOf(scope)) ?? []),
 
     /** Finds what waited while the scope was closed. */
-    scopeOpened: (scope: StudioScope): Effect.Effect<void> =>
-      logged("look for messages", store.listChatsWithPendingThreadMessages(scope)).pipe(
-        Effect.flatMap((chatIds) => lookAt(scope, chatIds ?? [])),
-      ),
+    scopeOpened: (scope: StudioScope): Effect.Effect<void> => lookEverywhere(scope),
 
     /** Looks again at a thread that could not be woken for a while: it was settled, or being deleted. */
     lookAgain: (scope: StudioScope, chatId: string): Effect.Effect<void> => lookAt(scope, [chatId]),

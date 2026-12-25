@@ -17,12 +17,6 @@ export const studioMailLimit: ClaimThreadMessagesLimit = {
 };
 
 const maxQuestionExcerptChars = 600;
-/**
- * How an agent can read a message in full, added wherever one was cut or left
- * out. No tool does yet, so nothing is promised here; name it in this one
- * place once there is one.
- */
-const readInFull = (_messageIds: ReadonlyArray<string>): string => "";
 
 /** The tags Studio writes around parts of a prompt; no message may open or close one. */
 const studioTagNames = [
@@ -84,7 +78,7 @@ const formatItem = ({ message, question }: StudioMailItem): string => {
   const body = cut(
     sanitizeMailBody(message.body),
     studioMailLimit.maxCharsEach,
-    (left) => `[${left} more characters are not shown.${readInFull([message.id])}]`,
+    (left) => `[${left} more characters are not shown.]`,
   );
   return [
     `<${tag}${attributes({
@@ -123,10 +117,10 @@ export interface StudioMailPromptInput {
 const sizeOf = (body: string): number =>
   Math.min(Array.from(body).length, studioMailLimit.maxCharsEach);
 
-/** The newest that fit in what one run may take, and which are left out. */
+/** The newest that fit in what one run may take, and how many are left out. */
 const withinReminder = (
   items: ReadonlyArray<StudioMailItem>,
-): { readonly shown: ReadonlyArray<StudioMailItem>; readonly leftOut: ReadonlyArray<string> } => {
+): { readonly shown: ReadonlyArray<StudioMailItem>; readonly leftOut: number } => {
   let start = items.length;
   let chars = 0;
   while (start > 0) {
@@ -137,10 +131,7 @@ const withinReminder = (
     chars += size;
     start -= 1;
   }
-  return {
-    shown: items.slice(start),
-    leftOut: items.slice(0, start).map(({ message }) => message.id),
-  };
+  return { shown: items.slice(start), leftOut: start };
 };
 
 const agentRules =
@@ -162,9 +153,7 @@ export const formatMailPrompt = (input: StudioMailPromptInput): string => {
       ? []
       : [
           "An earlier run of this thread ended early with these, so you may have read them already:",
-          ...(leftOut.length === 0
-            ? []
-            : [`[${leftOut.length} older ones are not shown.${readInFull(leftOut)}]`]),
+          ...(leftOut === 0 ? [] : [`[${leftOut} older ones are not shown.]`]),
           ...givenBefore.map(formatItem),
           ...(input.items.length === 0 ? [] : ["These are new:"]),
         ]),
