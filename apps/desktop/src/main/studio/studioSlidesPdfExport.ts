@@ -17,7 +17,7 @@ import { Data, Effect } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { open, rename, rm } from "node:fs/promises";
-import { downloadNameOf } from "../../downloadFormats.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { isSafeIdSegment, lstatIfExists, studioMaxFileBytes } from "../../studio/fsHelpers.ts";
 import { assertContainedPath } from "../../studio/pathContainment.ts";
 import { readFileBytesNoFollowAsync } from "./studioContainedFile.ts";

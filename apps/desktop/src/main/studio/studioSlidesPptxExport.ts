@@ -20,7 +20,7 @@ import {
 } from "@zeke/shared";
 import { Data, Effect } from "effect";
 import PptxGenJS from "pptxgenjs";
-import { downloadNameOf } from "../../downloadFormats.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { studioMaxFileBytes } from "../../studio/fsHelpers.ts";
 import {
   finiteOr,

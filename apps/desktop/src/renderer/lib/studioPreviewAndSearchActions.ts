@@ -15,7 +15,7 @@ import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../s
 import { dataUrlOf } from "./studioDocEditing.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
 import { upsertRunFile } from "./studioPatches.ts";
-import { pendingDocSaveInFlight, saveStudioEditors } from "./studioWorkspaceSwitch.ts";
+import { pendingDocSaveInFlight, saveStudioFile } from "./studioWorkspaceSwitch.ts";
 import {
   sameStudioScope,
   type StudioApiProvider,
@@ -810,12 +810,15 @@ export const createStudioPreviewAndSearchActions = (
         set({ busyAction: true, actionError: null });
         try {
           // Main writes the saved version: an open editor's last edits go into it first.
-          const isSaved = await saveStudioEditors();
+          const isSaved = await saveStudioFile(state.scope, fileId);
           if (get().scopeGeneration !== gen) {
             return false;
           }
-          if (!isSaved && get().previewTarget?.fileId === fileId) {
-            set({ busyAction: false, actionError: "Save your changes before downloading." });
+          if (!isSaved) {
+            set({
+              busyAction: false,
+              actionError: "Your last changes to this file aren't saved, so it wasn't downloaded.",
+            });
             return false;
           }
           const answer = await api.saveStudioDocumentExport({

@@ -83,11 +83,12 @@ export const makeSpaceDeckOutput = (options: {
         })
         .catch(() => ({ status: "error", message: deckNotExported }) as const);
       if (answer.status === "error") return { ok: false, message: answer.message };
-      const { exportId, fileName, folderName } = answer;
+      const { exportId, fileName, folderName, warnings } = answer;
       return {
         ok: true,
         fileName,
         folderName,
+        ...(warnings.length === 0 ? {} : { leftOut: warnings.join(" ") }),
         show: () => {
           void zeke.showDeckExport(exportId).catch(() => false);
         },

@@ -29,7 +29,7 @@ import {
   type StudioSheetsWorkbook,
   validateStudioSheetsWorkbook,
 } from "@zeke/shared";
-import { downloadNameOf } from "../../downloadFormats.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { isFormulaInput } from "@zeke/shared/studioSheetsPatch";
 import { Effect } from "effect";
 import {

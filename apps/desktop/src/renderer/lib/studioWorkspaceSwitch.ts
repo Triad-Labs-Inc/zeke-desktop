@@ -7,18 +7,18 @@ import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../s
  * workspace: Main saves only into the active workspace's library, so a
  * save sent after the move is refused and the edit would be lost.
  */
-const savers = new Set<() => Promise<unknown>>();
-/** The last saves of editors that have closed, until each has answered. */
-const closingSaves = new Set<Promise<unknown>>();
+const savers = new Map<() => Promise<unknown>, string>();
+/** The last saves of editors that have closed, until each has answered; and whose file each is. */
+const closingSaves = new Map<Promise<unknown>, string>();
 
 /** Held saves on their way, by doc (`flushPendingDocSavesForScope`). */
 const replaying = new Map<string, Promise<void>>();
 
 const saveEveryStudioEditor = () =>
   Promise.allSettled([
-    ...closingSaves,
+    ...closingSaves.keys(),
     ...replaying.values(),
-    ...[...savers].map((save) => save()),
+    ...[...savers.keys()].map((save) => save()),
   ]);
 let stopSavingOnClose: (() => void) | null = null;
 
@@ -32,9 +32,16 @@ const followWhatIsLeft = () => {
   }
 };
 
-/** Runs `save` before every workspace switch and before the window closes, until the answer is called. */
-export const saveBeforeWorkspaceSwitch = (save: () => Promise<unknown>): (() => void) => {
-  savers.add(save);
+/**
+ * Runs `save`, which saves the file `fileId`, before every workspace switch,
+ * before that file is downloaded and before the window closes, until the
+ * answer is called.
+ */
+export const saveBeforeWorkspaceSwitch = (
+  fileId: string,
+  save: () => Promise<unknown>,
+): (() => void) => {
+  savers.set(save, fileId);
   followWhatIsLeft();
   return () => {
     savers.delete(save);
@@ -42,9 +49,9 @@ export const saveBeforeWorkspaceSwitch = (save: () => Promise<unknown>): (() => 
   };
 };
 
-/** Has a workspace switch and a closing window wait for `saved`, the last save of an editor that closes. */
-export const waitForClosingSave = (saved: Promise<unknown>): void => {
-  closingSaves.add(saved);
+/** Has the same wait for `saved`, the last save of `fileId`'s editor as it closes. */
+export const waitForClosingSave = (fileId: string, saved: Promise<unknown>): void => {
+  closingSaves.set(saved, fileId);
   followWhatIsLeft();
   const done = () => {
     if (closingSaves.delete(saved)) followWhatIsLeft();
@@ -61,12 +68,6 @@ export const afterStudioSaves = async <T>(action: () => Promise<T>): Promise<T> 
   await saveEveryStudioEditor();
   return action();
 };
-
-/** Saves what every open Studio editor holds; answers whether all of it is saved. */
-export const saveStudioEditors = async (): Promise<boolean> =>
-  (await saveEveryStudioEditor()).every(
-    (saved) => saved.status === "fulfilled" && saved.value !== false,
-  );
 
 /** Selects a workspace once every open Studio editor has saved, or failed to. */
 export const selectWorkspaceAfterStudioSaves = (accountId: string, workspaceId: string) =>
@@ -242,6 +243,27 @@ export const pendingDocSaveInFlight = (
   scope: StudioScope,
   fileId: string,
 ): Promise<void> | undefined => replaying.get(pendingKeyOf(scope, fileId));
+
+/**
+ * Saves every edit of `fileId` this window holds: in its open editor, on its
+ * way from one that closed, now or while this waits, or held for `scope`.
+ * Answers whether the library's file has them all, whatever other files do.
+ */
+export const saveStudioFile = async (scope: StudioScope, fileId: string): Promise<boolean> => {
+  const of = <Key>(saves: ReadonlyMap<Key, string>) =>
+    [...saves].filter(([, savedId]) => savedId === fileId).map(([key]) => key);
+  const waited = new Set<Promise<unknown>>();
+  let isSaved = true;
+  let next = [...of(closingSaves), ...of(savers).map((save) => save())];
+  while (next.length > 0) {
+    for (const save of next) waited.add(save);
+    const answers = await Promise.allSettled(next);
+    isSaved &&= answers.every((answer) => answer.status === "fulfilled" && answer.value !== false);
+    next = of(closingSaves).filter((save) => !waited.has(save));
+  }
+  await replaying.get(pendingKeyOf(scope, fileId));
+  return isSaved && !pendingDocSaves.has(pendingKeyOf(scope, fileId));
+};
 
 /** Drops every save held for `accountId`, so a signed-out account keeps nothing. */
 export const clearPendingDocSavesForAccount = (accountId: string) => {

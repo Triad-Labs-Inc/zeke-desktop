@@ -5,7 +5,7 @@ import {
   type BoardPictureSave,
   type BoardPictureSaved,
 } from "../../whiteboardIpc.ts";
-import { downloadNameOf } from "../../downloadFormats.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { printPicturePdf } from "../docFiles/picturePdf.ts";
 import {
   createElectronSlidesPdfPrinter,

@@ -22,8 +22,9 @@ import {
   type BoardPreviewDrawing,
   type BoardPreviewRequest,
 } from "../../studioBoardPreviewPage.ts";
-import { downloadNameOf } from "../../downloadFormats.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { filePathOf } from "../appPage.ts";
+import { picturesLeftOut } from "../docFiles/downloadPictures.ts";
 import { printPicturePdf } from "../docFiles/picturePdf.ts";
 import type { StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 import { resolveDeclaredLibraryImages } from "./studioLibraryImages.ts";
@@ -175,6 +176,11 @@ export const makeBoardDownload =
         document,
         referencedAssetIds,
       });
+      const missing = [...referencedAssetIds].filter((id) => !Object.hasOwn(pictures, id)).length;
+      // An open whiteboard reads its pictures one by one, so its own download may hold them all.
+      const warnings = picturesLeftOut(missing).map(
+        (words) => `${words} Try downloading it from the open whiteboard.`,
+      );
       return () =>
         Effect.tryPromise(async (): Promise<StudioDocumentOpResult<StudioDocumentExportResult>> => {
           const request = { body, pictures, frameId: null, longestSide: exportLongestSide };
@@ -204,6 +210,7 @@ export const makeBoardDownload =
               encoding: "base64",
               contentBase64: Buffer.from(bytes).toString("base64"),
               byteLength: bytes.byteLength,
+              ...(warnings.length > 0 ? { warnings } : {}),
             },
           };
         }).pipe(

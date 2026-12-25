@@ -7,8 +7,9 @@ import { inspectYjsUpdateFormat } from "@zeke/doc-format";
 import { Effect } from "effect";
 import type { StudioDocumentFailureCode, StudioDocumentOpFailureWire } from "@zeke/shared";
 import { docNotDownloaded } from "../../docFileIpc.ts";
-import { downloadNameOf } from "../../downloadFormats.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { docMimeTypes, writeDocFile } from "../docFiles/docFile.ts";
+import { downloadPicturesMaxBytes } from "../docFiles/downloadPictures.ts";
 import { checkDocImage } from "./studioDocImages.ts";
 import { resolveDeclaredLibraryImages } from "./studioLibraryImages.ts";
 import type { HtmlPdfPrinter } from "./studioSlidesPdfExport.ts";
@@ -82,9 +83,6 @@ const normalizeDocEnvelope = (document: StudioDocumentEnvelope): StudioDocumentE
   };
 };
 
-/** The most bytes of pictures one file is made with; the ones past it are said to be missing. */
-const exportImagesMaxBytes = 128 * 1024 * 1024;
-
 export const makeStudioDocHandler = (
   options: { readonly pdfPrinter?: HtmlPdfPrinter } = {},
 ): StudioDocumentKindHandler => {
@@ -121,7 +119,7 @@ export const makeStudioDocHandler = (
           include: "used",
           budget: {
             perAssetBytes: docImageMaxBytes,
-            totalBytes: exportImagesMaxBytes,
+            totalBytes: downloadPicturesMaxBytes,
             unusedBytes: 0,
           },
           mimeTypeOf: (bytes) => checkDocImage(bytes)?.mimeType ?? null,

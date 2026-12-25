@@ -148,6 +148,15 @@ describe("A Markdown file in Studio", () => {
     await waitFor(() => expect(pane.querySelector("h2")?.textContent).toBe("Week 2"));
   });
 
+  it("keeps the actions of a file, and is offered as nothing else", async () => {
+    await open(report);
+    const preview = screen.getByRole("complementary", { name: /^Preview of/ });
+    for (const name of ["Open in app", "Show in Finder", "Save copy", "Publish to a Space"]) {
+      expect(within(preview).getByRole("button", { name })).toBeTruthy();
+    }
+    expect(within(preview).queryByRole("button", { name: "Download" })).toBeNull();
+  });
+
   it("publishes under its title, and says what the copy will not hold", async () => {
     const { pane, published, user } = await open(`${report}\n\n![Chart](./chart.png)`);
     await user.click(within(pane).getByRole("button", { name: "Publish to a Space" }));

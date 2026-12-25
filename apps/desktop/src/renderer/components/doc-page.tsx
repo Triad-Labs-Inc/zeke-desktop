@@ -6,6 +6,7 @@ import {
   type DocImageAdapter,
   type DocLinkPreviewAdapter,
 } from "@zeke/doc-editor";
+import { docYjsFragmentName } from "@zeke/doc-format";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
 import { PlusIcon } from "lucide-react";
@@ -19,12 +20,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import * as Y from "yjs";
 import { docNotDownloaded } from "../../docFileIpc.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import type { DownloadFormatOf } from "../../downloadFormats.ts";
-import { docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
+import { canDownloadDoc, docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
 import { type CommentFilter, openBlockCommentsOf, openCommentIdsOf } from "../lib/docComments.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
@@ -435,9 +437,32 @@ function useDocPrivateCopy(
 }
 
 /**
+ * Whether the doc can be downloaded now (`canDownloadDoc`). Renders only when
+ * that changes, never for what is typed.
+ */
+function useCanDownload(store: DocSessionStore, ydoc: Y.Doc | null) {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const stop = store.subscribe(onChange);
+      ydoc?.on("update", onChange);
+      return () => {
+        stop();
+        ydoc?.off("update", onChange);
+      };
+    },
+    [store, ydoc],
+  );
+  return useSyncExternalStore(subscribe, () => {
+    const { state, error } = store.get();
+    const hasContent = ydoc !== null && ydoc.getXmlFragment(docYjsFragmentName).length > 0;
+    return canDownloadDoc({ state, error, hasContent });
+  });
+}
+
+/**
  * Download of this doc: the window's Yjs copy as it is then, edits not yet
  * sent among them, goes to main, which writes the file and asks where to
- * save it. `run` is `null` while the doc is not here yet or one is under way.
+ * save it. `run` is `null` until the doc is here (`canDownloadDoc`) and while one is under way.
  */
 function useDocDownload(
   entry: AccountWorkspace,
@@ -447,12 +472,13 @@ function useDocDownload(
   readTitle: () => string,
 ) {
   const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
+  const isReady = useCanDownload(store, ydoc);
   const [said, setSaid] = useState<{
     readonly kind: "working" | "left-out" | "problem";
     readonly text: string;
   } | null>(null);
   const run =
-    ydoc === null || said?.kind === "working"
+    ydoc === null || !isReady || said?.kind === "working"
       ? null
       : (format: DownloadFormatOf<"doc">) => {
           setSaid({ kind: "working", text: "Preparing the download…" });

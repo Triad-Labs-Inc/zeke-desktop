@@ -1,5 +1,7 @@
+import { buildDocSchema, renderPublicDocHtml } from "@zeke/doc-format";
 import { describe, expect, it } from "vitest";
-import { downloadChoicesOf, downloadNameOf } from "../src/downloadFormats.ts";
+import { downloadChoicesOf } from "../src/downloadFormats.ts";
+import { downloadNameOf } from "../src/main/docFiles/downloadName.ts";
 import { docPrintHtml, printDocPdf } from "../src/main/docFiles/docPdf.ts";
 import { barsPng, pictureId, wholeDoc } from "./docFileFixtures.ts";
 
@@ -21,6 +23,18 @@ describe("a download's name", () => {
     expect(downloadNameOf(title, "pdf")).toBe(name);
   });
 
+  it("fits in 255 bytes for every kind, with its ending", () => {
+    for (const title of ["計".repeat(100), "🎉".repeat(200), "a".repeat(1_000)]) {
+      for (const { format } of Object.values(downloadChoicesOf).flat()) {
+        const name = downloadNameOf(title, format);
+        expect(Buffer.byteLength(name)).toBeLessThanOrEqual(200);
+        expect(name.endsWith(`.${format}`)).toBe(true);
+      }
+    }
+    expect(downloadNameOf("con", "pdf")).toBe("_con.pdf");
+    expect(downloadNameOf("photo\u202Egpj", "pdf")).toBe("photogpj.pdf");
+  });
+
   it("is never Zeke's own JSON, for any kind", () => {
     const formats = Object.values(downloadChoicesOf).flatMap((choices) =>
       choices.map(({ format }) => format),
@@ -28,6 +42,12 @@ describe("a download's name", () => {
     expect(formats).toEqual(["pdf", "md", "pptx", "pdf", "xlsx", "csv", "png", "pdf"]);
   });
 });
+
+const docWithPicture = (imageId: string) =>
+  buildDocSchema().nodeFromJSON({
+    type: "doc",
+    content: [{ type: "docImage", attrs: { imageId } }],
+  });
 
 const images = new Map([[pictureId, barsPng()]]);
 
@@ -48,6 +68,12 @@ describe("a doc as a PDF", () => {
     for (const part of ["loading=", "secret-comment", "<script", "http://", "javascript:"]) {
       expect(html).not.toContain(part);
     }
+  });
+
+  it("prints a private doc's picture whatever its id, which a public page would not ask for", () => {
+    const doc = docWithPicture("cover-image");
+    expect(docPrintHtml(doc, "", (id) => `x:${id}`)).toContain('<img src="x:cover-image"');
+    expect(renderPublicDocHtml(doc, { imageUrl: (id) => `x:${id}` })).not.toContain("<img");
   });
 
   it("prints a picture that is not here as its caption, and refuses what is not a PDF", async () => {

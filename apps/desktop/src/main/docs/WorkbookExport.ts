@@ -1,6 +1,6 @@
 import { serializeStudioSheetToCsv } from "@zeke/shared";
 import { Context, Data, Effect, Layer, Schema } from "effect";
-import { downloadNameOf, downloadStemOf } from "../../downloadFormats.ts";
+import { downloadNameOf, downloadStemOf } from "../docFiles/downloadName.ts";
 import { type WorkbookExportAnswer, workbookNotExported } from "../../workbookIpc.ts";
 import { validateWorkbookCalcInput, WorkbookCalc } from "./WorkbookCalc.ts";
 

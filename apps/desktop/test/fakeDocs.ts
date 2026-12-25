@@ -593,6 +593,7 @@ export function fakeDocsApi(options: FakeDocsOptions = {}) {
           exportId: `export-${request.format}`,
           fileName: `${request.title}.${request.format}`,
           folderName: "Downloads",
+          warnings: [],
         },
       );
     },

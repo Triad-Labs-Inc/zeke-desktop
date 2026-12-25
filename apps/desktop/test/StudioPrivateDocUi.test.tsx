@@ -18,6 +18,8 @@ import { StudioPreviewPane } from "../src/renderer/components/studio/studio-prev
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import {
   afterStudioSaves,
+  saveBeforeWorkspaceSwitch,
+  waitForClosingSave,
   pendingDocSaveCountForTests,
   resetPendingDocSavesForTests,
   selectWorkspaceAfterStudioSaves,
@@ -434,6 +436,47 @@ describe("A private doc in Studio", () => {
         .filter((call) => call.name === "saveStudioDocumentExport")
         .map((call) => call.args[0]),
     ).toEqual(["pdf", "md"].map((format) => ({ fileId: "doc-1", format, expectedScope: scope })));
+  }, 20_000);
+
+  it("never downloads an older version when the last save fails, even once the doc is closed", async () => {
+    const { library, zeke, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const pending: Array<() => void> = [];
+    const failSave = () => pending.splice(0).forEach((fail) => fail());
+    const { patchStudioDocument } = library.handlers;
+    Object.assign(library.handlers, {
+      patchStudioDocument: () =>
+        new Promise((resolve) => {
+          pending.push(() =>
+            resolve({ ok: false, error: "storage_error", message: "The disk is full." }),
+          );
+        }),
+    });
+    const downloads = () =>
+      zeke.studioCalls.filter((call) => call.name === "saveStudioDocumentExport");
+    await user.click(body);
+    await user.keyboard("Not saved. ");
+    await user.click(screen.getByRole("button", { name: "Actions for Launch plan" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^PDF/ }));
+    await user.click(screen.getByRole("button", { name: "Close preview" }));
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
+    // The one it waits for fails, then the closing one, which starts after it.
+    await act(async () => failSave());
+    await act(async () => failSave());
+    await waitFor(() =>
+      expect(studioStore.getState().actionError).toBe(
+        "Your last changes to this file aren't saved, so it wasn't downloaded.",
+      ),
+    );
+    expect(downloads()).toEqual([]);
+
+    // Another file's save that fails is no reason to keep this one back.
+    Object.assign(library.handlers, { patchStudioDocument });
+    const stop = saveBeforeWorkspaceSwitch("another-file", () => Promise.resolve(false));
+    waitForClosingSave("another-file", Promise.resolve(false));
+    await studioStore.getState().actions.saveDocumentExport("doc-1", "pdf");
+    stop();
+    expect(downloads()).toHaveLength(1);
   }, 20_000);
 
   it("opens again as it was saved, with its image", async () => {

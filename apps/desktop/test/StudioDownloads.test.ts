@@ -7,12 +7,20 @@ import {
   studioBoardToYDoc,
 } from "@zeke/doc-format/whiteboardFile";
 import type { StudioDocumentKind } from "@zeke/shared";
+import {
+  defaultStudioSlideTheme,
+  studioSlideHeight,
+  studioSlidesSchemaVersion,
+  studioSlideWidth,
+} from "@zeke/shared/studioSlides";
+import { newStudioSlideImage } from "@zeke/shared/studioSlidesObjects";
 import { Effect } from "effect";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
 import { downloadChoicesOf } from "../src/downloadFormats.ts";
+import { picturesLeftOut } from "../src/main/docFiles/downloadPictures.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioBoardHandler } from "../src/main/studio/studioBoardHandler.ts";
 import { makeStudioDocHandler } from "../src/main/studio/studioDocHandler.ts";
@@ -189,9 +197,62 @@ describe("Downloading a Studio file", () => {
         assert.isTrue(existsSync(path.join(folder, "With a picture.pdf")));
         yield* studio.deleteLibraryFile({ expectedScope: scopeA, fileId: libraryFileId });
         const without = yield* studio.saveDocumentExport(request);
-        assert.deepStrictEqual(without.ok && without.data.warnings, [
-          "1 picture couldn’t be loaded and isn’t in the file.",
+        assert.deepStrictEqual(without.ok && without.data.warnings, [...picturesLeftOut(1)]);
+      }),
+    ),
+  );
+
+  it.effect("says when a whiteboard's or a deck's picture is not in the file", () =>
+    inStudio(() =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const imported = yield* studio.importDocImage({
+          expectedScope: scopeA,
+          name: "bars.png",
+          bytes: barsPng(),
+        });
+        assert.isTrue(imported.ok);
+        if (!imported.ok) return;
+        const { libraryFileId } = imported.data;
+        const initialAssets = [{ assetId: "bars", libraryFileId }];
+        const ydoc = studioBoardToYDoc(emptyStudioBoardBody);
+        addWhiteboardItems(ydoc, [
+          { id: "p", type: "picture", box: [0, 0, 40, 30], assetId: "bars" },
         ]);
+        const board = yield* create("whiteboard", "Plan", {
+          initialBody: studioBoardFromYDoc(ydoc),
+          initialAssets,
+        });
+        const deck = yield* create("slides", "Deck", {
+          initialBody: {
+            deck: {
+              schemaVersion: studioSlidesSchemaVersion,
+              width: studioSlideWidth,
+              height: studioSlideHeight,
+              theme: { ...defaultStudioSlideTheme },
+              slides: [
+                {
+                  id: "one",
+                  title: "One",
+                  elements: [newStudioSlideImage("el", "bars", { width: 3, height: 2 })],
+                },
+              ],
+            },
+          },
+          initialAssets,
+        });
+        const warningsOf = (fileId: string, format: "png" | "pptx" | "pdf") =>
+          studio
+            .saveDocumentExport({ expectedScope: scopeA, fileId, format })
+            .pipe(Effect.map((saved) => (saved.ok ? (saved.data.warnings ?? []) : saved.message)));
+        assert.deepStrictEqual(yield* warningsOf(board, "png"), []);
+        assert.deepStrictEqual(yield* warningsOf(deck, "pptx"), []);
+        yield* studio.deleteLibraryFile({ expectedScope: scopeA, fileId: libraryFileId });
+        assert.deepStrictEqual(yield* warningsOf(board, "png"), [
+          `${picturesLeftOut(1)[0]} Try downloading it from the open whiteboard.`,
+        ]);
+        assert.deepStrictEqual(yield* warningsOf(deck, "pptx"), picturesLeftOut(1));
+        assert.deepStrictEqual(yield* warningsOf(deck, "pdf"), picturesLeftOut(1));
       }),
     ),
   );

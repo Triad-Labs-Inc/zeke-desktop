@@ -1,13 +1,18 @@
 import { assert, describe, it } from "@effect/vitest";
 import { docYjsFragmentName } from "@zeke/doc-format";
-import type { DocImagePlace } from "@zeke/shared/docImageRules";
+import { docImageMaxBytes, type DocImagePlace } from "@zeke/shared/docImageRules";
 import { Effect, Layer } from "effect";
 import * as Y from "yjs";
 import { docNotDownloaded } from "../src/docFileIpc.ts";
+import {
+  downloadPicturesMaxBytes,
+  picturesLeftOut,
+} from "../src/main/docFiles/downloadPictures.ts";
 import { DocExport } from "../src/main/docs/DocExport.ts";
 import { WorkbookCopyNotSaved, type WorkbookSaveCopy } from "../src/main/docs/WorkbookExport.ts";
 import { DocMediaPictures } from "../src/main/docMediaPictures/DocMediaPictures.ts";
 import type { PictureAnswer } from "../src/main/pictureMemory/pictureMemory.ts";
+import type { HtmlPdfPrinter } from "../src/main/studio/studioSlidesPdfExport.ts";
 import { barsPng, pictureId } from "./docFileFixtures.ts";
 
 /** Download of a Space doc in main: the window's copy, its pictures read by id, saved where asked. */
@@ -32,7 +37,7 @@ const updateOf = (words: string, imageIds: ReadonlyArray<string> = []) => {
   return Y.encodeStateAsUpdate(ydoc);
 };
 
-const setUp = (save?: WorkbookSaveCopy) => {
+const setUp = (save?: WorkbookSaveCopy, picture: Uint8Array = barsPng()) => {
   const read: Array<DocImagePlace> = [];
   const saved: Array<{ readonly name: string; readonly text: string }> = [];
   const pictures = Layer.succeed(
@@ -41,8 +46,8 @@ const setUp = (save?: WorkbookSaveCopy) => {
       serveImage: (asked) =>
         Effect.sync((): PictureAnswer => {
           read.push(asked);
-          return asked.imageId === pictureId
-            ? { status: "ok", kind: "png", bytes: barsPng() }
+          return asked.imageId !== goneId
+            ? { status: "ok", kind: "png", bytes: picture }
             : { status: "not-found" };
         }),
       serveLinkPreviewPicture: () => Effect.succeed({ status: "not-found" }),
@@ -56,15 +61,18 @@ const setUp = (save?: WorkbookSaveCopy) => {
         saved.push({ name, text: Buffer.from(bytes).toString("latin1") });
         return true;
       }));
-  const layer = DocExport.layer(saveCopy, async () => new TextEncoder().encode("%PDF-1.7\n")).pipe(
-    Layer.provide(pictures),
-  );
+  const printed: Array<number> = [];
+  const printer = async ({ assetsByUrl }: Parameters<HtmlPdfPrinter>[0]) => {
+    printed.push(assetsByUrl?.size ?? 0);
+    return new TextEncoder().encode("%PDF-1.7\n");
+  };
+  const layer = DocExport.layer(saveCopy, printer).pipe(Layer.provide(pictures));
   const download = (request: object) =>
     Effect.gen(function* () {
       const exporting = yield* DocExport;
       return yield* exporting.download({ ...place, title: "Q3 / plan", ...request });
     }).pipe(Effect.provide(layer));
-  return { read, saved, download };
+  return { read, saved, printed, download };
 };
 
 describe("Downloading a Space doc", () => {
@@ -75,7 +83,7 @@ describe("Downloading a Space doc", () => {
       assert.deepStrictEqual(yield* download({ update, format: "pdf" }), {
         status: "saved",
         fileName: "Q3-plan.pdf",
-        warnings: ["1 picture couldn’t be loaded and isn’t in the file."],
+        warnings: picturesLeftOut(1),
       });
       assert.deepStrictEqual(read, [
         { ...place, imageId: pictureId },
@@ -89,6 +97,37 @@ describe("Downloading a Space doc", () => {
           ["Q3-plan.md", "# Q3"],
         ],
       );
+    }),
+  );
+
+  it.effect(
+    "holds no more than so many bytes of pictures, and says which are not in the file",
+    () =>
+      Effect.gen(function* () {
+        // The largest a doc takes. All of them are these same bytes, so the test holds them once.
+        const largest = new Uint8Array(docImageMaxBytes);
+        largest.set(barsPng());
+        const { read, printed, download } = setUp(undefined, largest);
+        const imageIds = Array.from(
+          { length: 20 },
+          (_, at) => `70000000-0000-4000-8000-0000000001${String(at).padStart(2, "0")}`,
+        );
+        const fits = Math.floor(downloadPicturesMaxBytes / docImageMaxBytes);
+        const answer = yield* download({ update: updateOf("Hello", imageIds), format: "pdf" });
+        assert.deepInclude(answer, { status: "saved", warnings: picturesLeftOut(20 - fits) });
+        assert.deepStrictEqual(printed, [fits]);
+        // Nor does it go on reading what it would only throw away.
+        assert.isAtMost(read.length, fits + 4);
+      }),
+  );
+
+  it.effect("suggests a name any disk takes, however long the title", () =>
+    Effect.gen(function* () {
+      const { saved, download } = setUp();
+      yield* download({ update: updateOf("Hello"), format: "md", title: "計".repeat(300) });
+      const name = saved[0]!.name;
+      assert.match(name, /^計+\.md$/);
+      assert.isAtMost(Buffer.byteLength(name), 200);
     }),
   );
 

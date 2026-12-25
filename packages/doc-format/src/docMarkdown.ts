@@ -59,11 +59,21 @@ const escapePlainText = (text: string): string =>
     .map((part, index) => (index % 2 === 1 ? `<${part}>` : escapeText(part)))
     .join("");
 
+/** How many backticks stand in a row in `text` at most. */
+const longestFence = (text: string): number => {
+  let longest = 0;
+  let run = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    run = text[at] === "`" ? run + 1 : 0;
+    if (run > longest) longest = run;
+  }
+  return longest;
+};
+
 /** `text` as a code span, fenced by more backticks than it holds in a row. */
 const codeSpan = (raw: string): string => {
   const text = raw.replace(/\s*\n\s*/g, " ");
-  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = "`".repeat(longest + 1);
+  const fence = "`".repeat(longestFence(text) + 1);
   const needsRoom = /^`|`$/.test(text) || (/^ .* $/.test(text) && text.trim() !== "");
   return needsRoom ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
 };
@@ -141,6 +151,13 @@ const joinPieces = (
   after: string | undefined,
 ): string => {
   let out = "";
+  // Kept apart: reading the end of a text that still grows copies all of it each time.
+  let last = before;
+  const add = (text: string) => {
+    if (text === "") return;
+    out += text;
+    last = text.at(-1);
+  };
   let at = 0;
   while (at < pieces.length) {
     const piece = pieces[at]!;
@@ -152,7 +169,7 @@ const joinPieces = (
       if (longest === null || end > longest.end) longest = { mark, end };
     }
     if (longest === null) {
-      out += piece.text;
+      add(piece.text);
       at += 1;
       continue;
     }
@@ -160,7 +177,7 @@ const joinPieces = (
     const inside = pieces.slice(at, end);
     const next = pieces[end];
     const following = next === undefined ? after : firstCharacterOf(next, open);
-    const previous = out.at(-1) ?? before;
+    const previous = last;
     const isLink = !Object.hasOwn(emphases, mark);
     const text = isLink
       ? joinPieces(inside, new Set([...open, mark]), "[", "]")
@@ -180,7 +197,7 @@ const joinPieces = (
               isAtStart ? previous : " ",
               isAtEnd ? following : " ",
             );
-    out += `${start}${wrapped}${rest}`;
+    add(`${start}${wrapped}${rest}`);
     at = end;
   }
   return out;
@@ -228,8 +245,7 @@ const pictureOf = (node: ProseMirrorNode): string => {
 
 const codeBlockOf = (node: ProseMirrorNode): string => {
   const text = node.textContent;
-  const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-  const fence = "`".repeat(longest + 1);
+  const fence = "`".repeat(Math.max(3, longestFence(text) + 1));
   const language = stringOf(node.attrs["language"]).replace(/[`\s].*$/, "");
   return `${fence}${language}\n${text === "" ? "" : `${text}\n`}${fence}`;
 };
@@ -242,6 +258,8 @@ const signOfAlignment: Readonly<Record<DocTableAlignment, string>> = {
   center: ":---:",
   right: "---:",
 };
+
+const rowOf = (cells: ReadonlyArray<string>) => `| ${cells.join(" | ")} |`;
 
 const tableOf = (table: ProseMirrorNode): string => {
   const rows: Array<Array<string>> = [];
@@ -285,15 +303,17 @@ const tableOf = (table: ProseMirrorNode): string => {
     if (index === 0) hasHeading = isHeading;
     rows.push(cells);
   });
-  const width = Math.max(...rows.map((cells) => cells.length));
-  const line = (cells: ReadonlyArray<string>) =>
-    `| ${Array.from({ length: width }, (_, column) => cells[column] ?? "").join(" | ")} |`;
+  const width = rows.reduce((widest, cells) => Math.max(widest, cells.length), 0);
+  // A row may be shorter than the heading: one very wide row then does not widen them all.
   const rule = Array.from({ length: width }, (_, column) => {
     const alignment = alignments[column] ?? null;
     return alignment === null ? "---" : signOfAlignment[alignment];
   });
-  const [heading, body] = hasHeading ? [rows[0]!, rows.slice(1)] : [[], rows];
-  return [line(heading), line(rule), ...body.map(line)].join("\n");
+  const heading = Array.from({ length: width }, (_, column) =>
+    hasHeading ? (rows[0]![column] ?? "") : "",
+  );
+  const body = hasHeading ? rows.slice(1) : rows;
+  return [heading, rule, ...body].map(rowOf).join("\n");
 };
 
 const listNames: ReadonlySet<string> = new Set(["bulletList", "orderedList", "taskList"]);

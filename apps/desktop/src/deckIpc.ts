@@ -48,6 +48,8 @@ export type DeckExportAnswer =
       readonly exportId: string;
       readonly fileName: string;
       readonly folderName: string;
+      /** What the file leaves out, such as a picture that did not load. */
+      readonly warnings: ReadonlyArray<string>;
     }
   | { readonly status: "error"; readonly message: string };
 

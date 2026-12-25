@@ -75,7 +75,10 @@ export const docPrintHtml = (
   imageUrl: (imageId: string) => string | null,
 ): string => {
   // Printed at once: a picture further down must not wait to be scrolled to.
-  const body = renderPublicDocHtml(doc, { imageUrl }).replaceAll(' loading="lazy"', "");
+  const body = renderPublicDocHtml(doc, { imageUrl, isImageId: () => true }).replaceAll(
+    ' loading="lazy"',
+    "",
+  );
   const name = escapeSvgText(title);
   const heading = name === "" ? "" : `<h1 class="doc-title">${name}</h1>`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${name}</title><style>${styles}</style></head><body>${heading}${body}</body></html>`;

@@ -222,6 +222,57 @@ describe("An open doc", () => {
   });
 });
 
+const launchDoc = (openState: Partial<DocSessionState>, snapshot?: Uint8Array) =>
+  stubZeke({
+    view: oneAccount,
+    workspaces: workspacesAs(),
+    channels: channelsView(),
+    docs: engineDocs([boardNotes]),
+    openState: (base) => ({ ...base, ...openState }),
+    openDocSnapshot: () => snapshot,
+  });
+
+const openDownloads = async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  const { page } = await openDoc(user, "Board notes");
+  await user.click(within(page).getByRole("button", { name: "Doc options" }));
+  return { user, pdf: await screen.findByRole("menuitem", { name: /^PDF/ }) };
+};
+
+describe("Downloading a doc", () => {
+  it.each([
+    ["still connecting", { status: "connecting", synced: false }],
+    ["connected, its text not here yet", { status: "live", synced: false }],
+    ["offline with no copy here", { status: "offline", synced: false }],
+  ] as const)("waits for the doc while it is %s", async (_name, state) => {
+    const zeke = launchDoc(state);
+    const { user, pdf } = await openDownloads();
+    expect(pdf.getAttribute("aria-disabled")).toBe("true");
+    await user.click(pdf);
+    expect(zeke.docCalls.filter((call) => call.name === "downloadDoc")).toEqual([]);
+
+    // Its text arrives: now there is something to download.
+    act(() =>
+      zeke.pushDocSessionEvent({
+        kind: "update",
+        sessionId: "s-1",
+        update: remoteParagraph("Here"),
+      }),
+    );
+    await waitFor(() => expect(pdf.getAttribute("aria-disabled")).not.toBe("true"));
+  });
+
+  it("downloads the copy kept on this computer while offline, or still connecting", async () => {
+    const zeke = launchDoc({ status: "connecting", synced: false }, remoteParagraph("Kept here"));
+    const { user, pdf } = await openDownloads();
+    await user.click(pdf);
+    await waitFor(() =>
+      expect(zeke.docCalls.filter((call) => call.name === "downloadDoc")).toHaveLength(1),
+    );
+  });
+});
+
 describe("A doc the person may only view", () => {
   it("says so in the bar, and takes no edits", async () => {
     const zeke = stubZeke({

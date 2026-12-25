@@ -46,6 +46,11 @@ export interface PublicDocLinkPreview {
 export interface PublicDocMedia {
   /** The page's address of the doc's image `imageId`, or `null` when it is not one to show. */
   readonly imageUrl?: (imageId: string) => string | null;
+  /**
+   * Whether an id may be asked of {@link imageUrl}. Left out, only a UUID, as
+   * the server's are; a private doc's file knows its pictures by other ids too.
+   */
+  readonly isImageId?: (imageId: string) => boolean;
   /** The cached read of the page a preview block names by `url`, if there is one. */
   readonly linkPreviewOf?: (url: string) => PublicDocLinkPreview | undefined;
 }
@@ -147,7 +152,8 @@ const figcaption = (caption: string) =>
  */
 const renderImage = (node: ProseMirrorNode, media: PublicDocMedia): string => {
   const imageId = stringOf(node.attrs["imageId"]);
-  const src = uuidPattern.test(imageId) ? (media.imageUrl?.(imageId) ?? null) : null;
+  const isImageId = media.isImageId?.(imageId) ?? uuidPattern.test(imageId);
+  const src = isImageId ? (media.imageUrl?.(imageId) ?? null) : null;
   const caption = stringOf(node.attrs["caption"]);
   if (src === null && caption === "") {
     return "";
