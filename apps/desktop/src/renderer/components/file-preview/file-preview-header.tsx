@@ -12,6 +12,7 @@ import {
   XIcon,
 } from "lucide-react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { DownloadButton } from "../download-menu.tsx";
 import { Button } from "../ui/button.tsx";
 import type { FilePreviewActions, FilePreviewSource } from "./file-preview-types.ts";
 
@@ -150,6 +151,14 @@ export function FilePreviewHeader({
             <DownloadIcon aria-hidden="true" />
             Save copy
           </Button>
+        ) : null}
+
+        {actions.download !== undefined ? (
+          <DownloadButton
+            kind={actions.download.kind}
+            disabled={busy}
+            onDownload={actions.download.run}
+          />
         ) : null}
 
         {actions.onEditAsSheet !== undefined ? (

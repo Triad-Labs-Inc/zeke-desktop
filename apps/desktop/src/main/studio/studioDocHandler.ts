@@ -2,9 +2,17 @@ import { docStartFormatVersion, newestDocFormatVersionOf } from "@zeke/shared/do
 import { docMaxEncodedBytes } from "@zeke/shared/docSyncProtocol";
 import type { StudioDocumentEnvelope } from "@zeke/shared/studioDocumentContracts";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
+import { docImageMaxBytes } from "@zeke/shared/docImageRules";
 import { inspectYjsUpdateFormat } from "@zeke/doc-format";
 import { Effect } from "effect";
 import type { StudioDocumentFailureCode, StudioDocumentOpFailureWire } from "@zeke/shared";
+import { docNotDownloaded } from "../../docFileIpc.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
+import { docMimeTypes, writeDocFile } from "../docFiles/docFile.ts";
+import { downloadPicturesMaxBytes } from "../docFiles/downloadPictures.ts";
+import { checkDocImage } from "./studioDocImages.ts";
+import { resolveDeclaredLibraryImages } from "./studioLibraryImages.ts";
+import type { HtmlPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 import {
   emptyPrivateDocUpdate,
@@ -75,7 +83,9 @@ const normalizeDocEnvelope = (document: StudioDocumentEnvelope): StudioDocumentE
   };
 };
 
-export const makeStudioDocHandler = (): StudioDocumentKindHandler => {
+export const makeStudioDocHandler = (
+  options: { readonly pdfPrinter?: HtmlPdfPrinter } = {},
+): StudioDocumentKindHandler => {
   // A save reads the same state for its shown images and then to validate
   // it; validating is its last read, so the reading (a whole decoded state)
   // is let go there rather than held until the next save.
@@ -93,6 +103,68 @@ export const makeStudioDocHandler = (): StudioDocumentKindHandler => {
 
     prepareEnvelope: ({ document }) =>
       Effect.sync(() => ({ ok: true as const, document: normalizeDocEnvelope(document) })),
+
+    prepareExport: ({ scope, document, file, version, format, store, directories }) => {
+      const body = studioDocBodyOf(document.body);
+      if (body === null || (format !== "pdf" && format !== "md")) {
+        return Effect.undefined;
+      }
+      const readImages = (imageIds: ReadonlySet<string>) =>
+        resolveDeclaredLibraryImages({
+          store,
+          directories,
+          scope,
+          envelope: document,
+          referencedAssetIds: imageIds,
+          include: "used",
+          budget: {
+            perAssetBytes: docImageMaxBytes,
+            totalBytes: downloadPicturesMaxBytes,
+            unusedBytes: 0,
+          },
+          mimeTypeOf: (bytes) => checkDocImage(bytes)?.mimeType ?? null,
+        }).pipe(
+          Effect.map(
+            (images) =>
+              new Map(
+                Object.entries(images).map(([imageId, { dataUrl }]) => [
+                  imageId,
+                  new Uint8Array(Buffer.from(dataUrl.slice(dataUrl.indexOf(",") + 1), "base64")),
+                ]),
+              ),
+          ),
+        );
+      return Effect.succeed(() =>
+        writeDocFile({
+          update: new Uint8Array(Buffer.from(body.snapshot, "base64")),
+          title: document.title,
+          format,
+          readImages,
+          printer: options.pdfPrinter,
+        }).pipe(
+          Effect.map(({ bytes, warnings }) => ({
+            ok: true as const,
+            data: {
+              fileId: file.fileId,
+              versionId: version.versionId,
+              versionNumber: version.versionNumber,
+              format,
+              mimeType: docMimeTypes[format],
+              fileName: downloadNameOf(document.title, format),
+              encoding: "base64" as const,
+              contentBase64: toBase64(bytes),
+              byteLength: bytes.byteLength,
+              ...(warnings.length > 0 ? { warnings } : {}),
+            },
+          })),
+          Effect.catch(({ why }) =>
+            Effect.logWarning(`A private doc was not downloaded: ${why}`).pipe(
+              Effect.as(failDocOp("storage_error", docNotDownloaded)),
+            ),
+          ),
+        ),
+      );
+    },
 
     applyKindPatch: ({ next }) =>
       Effect.sync(() => ({ ok: true as const, document: normalizeDocEnvelope(next) })),

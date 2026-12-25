@@ -58,6 +58,7 @@ import { generatedUiLimits } from "@zeke/shared/generatedUi";
 import { isNewStudioRepositoryName } from "@zeke/shared/studioState";
 import { studioBoardJobIds } from "@zeke/shared/studioBoardJobs";
 import { whiteboardMaxItems } from "@zeke/shared/whiteboard";
+import { downloadFormats } from "../../downloadFormats.ts";
 import { Effect, Option, Schema } from "effect";
 import {
   type StudioAnswer,
@@ -652,6 +653,16 @@ const decodeExportDocumentIpc = Schema.decodeUnknownOption(
   Schema.Struct({
     ...StudioDocumentExportRequestSchema.fields,
     fileId: SafeStudioFileId,
+    expectedScope: Schema.optionalKey(ExpectedScope),
+  }),
+);
+
+/** A person's download: never Zeke's own JSON, nor a chart's SVG, which only agents ask for. */
+const decodeDownloadIpc = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ...StudioDocumentExportRequestSchema.fields,
+    fileId: SafeStudioFileId,
+    format: Schema.Literals(downloadFormats),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );
@@ -1324,7 +1335,7 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
     },
 
     [StudioIpcChannel.saveStudioDocumentExport]: onValid(
-      decodeExportDocumentIpc,
+      decodeDownloadIpc,
       "save document export request",
       (req) => studio.saveDocumentExport(req),
     ),
@@ -1336,7 +1347,7 @@ export const makeStudioIpcHandlers = Effect.gen(function* () {
     ),
 
     [StudioIpcChannel.saveStudioDocumentExportToDownloads]: (input) => {
-      const parsed = decodeExportDocumentIpc(input);
+      const parsed = decodeDownloadIpc(input);
       return Option.isSome(parsed)
         ? studio.saveDocumentExportToDownloads(parsed.value)
         : invalidRequest("save document export request");

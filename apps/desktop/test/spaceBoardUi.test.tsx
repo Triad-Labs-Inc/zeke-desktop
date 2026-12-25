@@ -309,8 +309,9 @@ describe("A whiteboard's header", () => {
     await user.click(within(header).getByRole("button", { name: "Whiteboard options" }));
     const items = await screen.findAllByRole("menuitem");
     expect(items.map((item) => item.textContent)).toEqual([
+      "Picture.png",
+      "PDF.pdf",
       "Duplicate",
-      "Export…",
       "Take a private copy to Studio",
       "Make private",
       "Delete whiteboard",

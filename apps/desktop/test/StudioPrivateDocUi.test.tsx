@@ -18,6 +18,8 @@ import { StudioPreviewPane } from "../src/renderer/components/studio/studio-prev
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import {
   afterStudioSaves,
+  saveBeforeWorkspaceSwitch,
+  waitForClosingSave,
   pendingDocSaveCountForTests,
   resetPendingDocSavesForTests,
   selectWorkspaceAfterStudioSaves,
@@ -400,6 +402,81 @@ describe("A private doc in Studio", () => {
       patch.ops.some((op) => op.op === "upsert_asset"),
     )!;
     expect(declaring.ops.map((op) => op.op)).toEqual(["upsert_asset", "replace_body"]);
+  }, 20_000);
+
+  it("saves what was just typed, then downloads that, from the preview or the file's row", async () => {
+    const { library, zeke, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const textAtDownload: Array<string> = [];
+    Object.assign(library.handlers, {
+      saveStudioDocumentExport: async () => {
+        textAtDownload.push(library.latestText("doc-1"));
+        return { ok: true, data: { saved: true, fileName: "Launch plan.pdf" } };
+      },
+    });
+    const preview = screen.getByRole("complementary", { name: /^Preview of/ });
+    for (const name of ["Open in app", "Show in Finder", "Save copy"]) {
+      expect(within(preview).queryByRole("button", { name })).toBeNull();
+    }
+    await user.click(body);
+    await user.keyboard("One more. ");
+    await user.click(within(preview).getByRole("button", { name: "Download" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^PDF/ }));
+    await waitFor(() => expect(textAtDownload).toHaveLength(1));
+    expect(textAtDownload[0]).toContain("One more.");
+
+    await user.click(body);
+    await user.keyboard("And another. ");
+    await user.click(screen.getByRole("button", { name: "Actions for Launch plan" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Markdown/ }));
+    await waitFor(() => expect(textAtDownload).toHaveLength(2));
+    expect(textAtDownload[1]).toContain("And another.");
+    expect(
+      zeke.studioCalls
+        .filter((call) => call.name === "saveStudioDocumentExport")
+        .map((call) => call.args[0]),
+    ).toEqual(["pdf", "md"].map((format) => ({ fileId: "doc-1", format, expectedScope: scope })));
+  }, 20_000);
+
+  it("never downloads an older version when the last save fails, even once the doc is closed", async () => {
+    const { library, zeke, user } = launch();
+    const body = await writeNewDoc(user, library);
+    const pending: Array<() => void> = [];
+    const failSave = () => pending.splice(0).forEach((fail) => fail());
+    const { patchStudioDocument } = library.handlers;
+    Object.assign(library.handlers, {
+      patchStudioDocument: () =>
+        new Promise((resolve) => {
+          pending.push(() =>
+            resolve({ ok: false, error: "storage_error", message: "The disk is full." }),
+          );
+        }),
+    });
+    const downloads = () =>
+      zeke.studioCalls.filter((call) => call.name === "saveStudioDocumentExport");
+    await user.click(body);
+    await user.keyboard("Not saved. ");
+    await user.click(screen.getByRole("button", { name: "Actions for Launch plan" }));
+    await user.click(await screen.findByRole("menuitem", { name: /^PDF/ }));
+    await user.click(screen.getByRole("button", { name: "Close preview" }));
+    await waitFor(() => expect(screen.queryByTestId("studio-doc-editor")).toBeNull());
+    // The one it waits for fails, then the closing one, which starts after it.
+    await act(async () => failSave());
+    await act(async () => failSave());
+    await waitFor(() =>
+      expect(studioStore.getState().actionError).toBe(
+        "Your last changes to this file aren't saved, so it wasn't downloaded.",
+      ),
+    );
+    expect(downloads()).toEqual([]);
+
+    // Another file's save that fails is no reason to keep this one back.
+    Object.assign(library.handlers, { patchStudioDocument });
+    const stop = saveBeforeWorkspaceSwitch("another-file", () => Promise.resolve(false));
+    waitForClosingSave("another-file", Promise.resolve(false));
+    await studioStore.getState().actions.saveDocumentExport("doc-1", "pdf");
+    stop();
+    expect(downloads()).toHaveLength(1);
   }, 20_000);
 
   it("opens again as it was saved, with its image", async () => {

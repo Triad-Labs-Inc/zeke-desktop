@@ -270,11 +270,11 @@ export const StudioDocEditor = memo(function StudioDocEditor({
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("blur", onBlur);
-      waitForClosingSave(save());
+      waitForClosingSave(fileId, save());
     };
-  }, [save]);
+  }, [fileId, save]);
 
-  useEffect(() => saveBeforeWorkspaceSwitch(save), [save]);
+  useEffect(() => saveBeforeWorkspaceSwitch(fileId, save), [fileId, save]);
 
   // A Y.Doc replaced by an outside version, or the closed doc's, is done
   // with once the last save of it (queued by the effect above) has read it.

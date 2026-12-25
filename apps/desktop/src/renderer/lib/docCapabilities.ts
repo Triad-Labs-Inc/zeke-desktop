@@ -1,6 +1,7 @@
 import type { DocEditorMode } from "@zeke/doc-editor";
 import { canCommentWithDocRole } from "@zeke/shared/docRules";
 import type { DocEncoded, DocSessionState } from "../../docsIpc.ts";
+import { documentPageViewOf } from "./documentPageView.ts";
 
 /**
  * Why edits written here can't reach the doc any more, and are kept to
@@ -88,3 +89,22 @@ export function docCapabilitiesOf(
     gone,
   };
 }
+
+/**
+ * Whether the window's copy is the doc, for a file of it: the server's copy
+ * has come, or one kept on this computer is there to read offline. A copy
+ * still empty may only not have come yet, and would make a file of nothing.
+ */
+export const canDownloadDoc = ({
+  error,
+  state,
+  hasContent,
+}: {
+  readonly error: string | null;
+  readonly state: DocSessionState | null;
+  readonly hasContent: boolean;
+}): boolean =>
+  state !== null &&
+  !isEnded(state) &&
+  !state.unsupportedFormat &&
+  documentPageViewOf({ error, state, hasContent, everReady: false }) === "ready";

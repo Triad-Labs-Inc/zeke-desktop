@@ -71,6 +71,13 @@
   but the window never shows them; agents bring earlier states back with `document_history_*`,
   through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
   first. Reading or exporting an older revision number answers not found once a newer save exists.
+- **No person is ever shown or given a Zeke file's own JSON:** every kind downloads in the formats
+  people know, the same words and order in every menu
+  ([downloadFormats.ts](../../apps/desktop/src/downloadFormats.ts)). Main refuses to open, reveal or
+  copy a native file, to download one as `json`, and to preview one it cannot read as its source. Only
+  an agent's export tool offers `json` and `svg`. A doc's writers
+  ([docFile.ts](../../apps/desktop/src/main/docFiles/docFile.ts)) are the same in Studio and in
+  Spaces, never write its comments, and say which pictures they had to leave out.
 - **A Markdown file is shown as a doc but never becomes one:** the preview pane and Publish to a Space
   both make a doc from the same bytes
   ([markdownDoc.ts](../../packages/doc-format/src/markdownDoc.ts)), so what a person reads is what

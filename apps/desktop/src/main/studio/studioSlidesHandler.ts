@@ -15,6 +15,7 @@ import {
 } from "@zeke/shared";
 import { Effect } from "effect";
 import { lstatIfExists } from "../../studio/fsHelpers.ts";
+import { picturesLeftOut } from "../docFiles/downloadPictures.ts";
 import {
   failDocOp,
   formatValidationFailure,
@@ -302,6 +303,11 @@ export const makeStudioSlidesHandler = (
         include: "used",
       });
 
+      const missing = [...collectReferencedSlideAssetIds(deck)].filter(
+        (assetId) => !Object.hasOwn(resolvedAssets, assetId),
+      ).length;
+      const warnings = missing === 0 ? {} : { warnings: picturesLeftOut(missing) };
+
       if (format === "pptx") {
         return () =>
           exportSlidesToPptxEffect({
@@ -325,6 +331,7 @@ export const makeStudioSlidesHandler = (
                   encoding: "base64" as const,
                   contentBase64,
                   byteLength: data.bytes.byteLength,
+                  ...warnings,
                 },
               };
             }),
@@ -387,6 +394,7 @@ export const makeStudioSlidesHandler = (
                   encoding: "base64" as const,
                   contentBase64,
                   byteLength: data.bytes.byteLength,
+                  ...warnings,
                 },
               };
             }),

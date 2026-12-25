@@ -769,7 +769,7 @@ describe("A Space deck's output", () => {
     launch({
       exportDeckCopy: () => ({
         status: "error",
-        message: "Zeke couldn't export a copy of this deck. Try again.",
+        message: "Zeke couldn't download this deck. Try again.",
       }),
     });
     const user = userEvent.setup();
@@ -777,7 +777,7 @@ describe("A Space deck's output", () => {
     await user.click(within(main).getByRole("button", { name: "More" }));
     await user.click(await screen.findByRole("menuitem", { name: /PDF/ }));
     expect(
-      await within(main).findByText("Zeke couldn't export a copy of this deck. Try again."),
+      await within(main).findByText("Zeke couldn't download this deck. Try again."),
     ).toBeTruthy();
   }, 20_000);
 

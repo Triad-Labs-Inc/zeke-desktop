@@ -6,6 +6,7 @@ import {
   type DocImageAdapter,
   type DocLinkPreviewAdapter,
 } from "@zeke/doc-editor";
+import { docYjsFragmentName } from "@zeke/doc-format";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
 import { PlusIcon } from "lucide-react";
@@ -19,10 +20,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import * as Y from "yjs";
+import { docNotDownloaded } from "../../docFileIpc.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
-import { docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
+import type { DownloadFormatOf } from "../../downloadFormats.ts";
+import { canDownloadDoc, docCapabilitiesOf, isEnded, rescueWhyOf } from "../lib/docCapabilities.ts";
 import { type CommentFilter, openBlockCommentsOf, openCommentIdsOf } from "../lib/docComments.ts";
 import { docTitleOf } from "../lib/docsSidebar.ts";
 import { relativeTime } from "../lib/relativeTime.ts";
@@ -229,6 +233,8 @@ function OpenDocPage({
 
   const privateCopy = useDocPrivateCopy(entry, store, docId, doc, title, space?.name ?? null);
 
+  const download = useDocDownload(entry, store, docId, () => titleRef.current?.value ?? title);
+
   const canDropImages = canEditBody && preview === null;
   return (
     <main
@@ -259,6 +265,7 @@ function OpenDocPage({
           }
           readOnly={readOnly}
           onPrivateCopy={privateCopy.ask}
+          onDownload={gone === null && preview === null ? download.run : null}
         />
         {preview === null ? null : (
           <DocVersionPreviewView
@@ -288,6 +295,22 @@ function OpenDocPage({
           {canDropImages ? <FileDropFrame /> : null}
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
             {notices === null ? null : <div className="px-6 pt-2">{notices}</div>}
+            {download.said === null ? null : (
+              <div className="flex items-center gap-3 px-6 pt-2 text-detail">
+                {download.said.kind === "problem" ? (
+                  <Notice text={download.said.text} />
+                ) : (
+                  <p role="status" className="text-muted-foreground">
+                    {download.said.text}
+                  </p>
+                )}
+                {download.said.kind === "working" ? null : (
+                  <Button variant="ghost" size="sm" onClick={download.dismiss}>
+                    Dismiss
+                  </Button>
+                )}
+              </div>
+            )}
             {media.notice === null ? null : (
               <div className="flex items-center gap-3 px-6 pt-2 text-detail">
                 <Notice text={media.notice} />
@@ -411,6 +434,76 @@ function useDocPrivateCopy(
   );
   const can = canTakePrivateCopyOf("doc", state, ydoc !== null);
   return { copy, ask: can && copy.status.step !== "saving" ? copy.ask : null };
+}
+
+/**
+ * Whether the doc can be downloaded now (`canDownloadDoc`). Renders only when
+ * that changes, never for what is typed.
+ */
+function useCanDownload(store: DocSessionStore, ydoc: Y.Doc | null) {
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      const stop = store.subscribe(onChange);
+      ydoc?.on("update", onChange);
+      return () => {
+        stop();
+        ydoc?.off("update", onChange);
+      };
+    },
+    [store, ydoc],
+  );
+  return useSyncExternalStore(subscribe, () => {
+    const { state, error } = store.get();
+    const hasContent = ydoc !== null && ydoc.getXmlFragment(docYjsFragmentName).length > 0;
+    return canDownloadDoc({ state, error, hasContent });
+  });
+}
+
+/**
+ * Download of this doc: the window's Yjs copy as it is then, edits not yet
+ * sent among them, goes to main, which writes the file and asks where to
+ * save it. `run` is `null` until the doc is here (`canDownloadDoc`) and while one is under way.
+ */
+function useDocDownload(
+  entry: AccountWorkspace,
+  store: DocSessionStore,
+  docId: string,
+  /** The title as the page shows it, one just typed among them. */
+  readTitle: () => string,
+) {
+  const ydoc = useDocSessionValue(store, (snapshot) => snapshot.ydoc);
+  const isReady = useCanDownload(store, ydoc);
+  const [said, setSaid] = useState<{
+    readonly kind: "working" | "left-out" | "problem";
+    readonly text: string;
+  } | null>(null);
+  const run =
+    ydoc === null || !isReady || said?.kind === "working"
+      ? null
+      : (format: DownloadFormatOf<"doc">) => {
+          setSaid({ kind: "working", text: "Preparing the download…" });
+          window.zeke
+            .downloadDoc({
+              accountId: entry.accountId,
+              workspaceId: entry.workspace.id,
+              docId,
+              title: readTitle(),
+              format,
+              update: Y.encodeStateAsUpdate(ydoc),
+            })
+            .then(
+              (answer) =>
+                setSaid(
+                  answer.status === "error"
+                    ? { kind: "problem", text: answer.message }
+                    : answer.status === "saved" && answer.warnings.length > 0
+                      ? { kind: "left-out", text: answer.warnings.join(" ") }
+                      : null,
+                ),
+              () => setSaid({ kind: "problem", text: docNotDownloaded }),
+            );
+        };
+  return { run, said, dismiss: () => setSaid(null) };
 }
 
 const noCommentIds: ReadonlySet<string> = new Set();

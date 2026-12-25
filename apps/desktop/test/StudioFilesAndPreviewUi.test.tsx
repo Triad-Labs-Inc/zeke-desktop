@@ -1178,7 +1178,77 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     ).toBeTruthy();
   });
 
-  it("offers open, show, save, move and delete in a row's ··· menu, and no version history", async () => {
+  it.each([
+    ["q3.slides.json", ["PowerPoint.pptx", "PDF.pdf"]],
+    ["q3.sheets.json", ["Excel.xlsx", "CSV.csvOne sheet, values only"]],
+    ["q3.doc.json", ["PDF.pdf", "Markdown.mdPictures become their descriptions"]],
+    ["q3.board.json", ["Picture.png", "PDF.pdf"]],
+  ])(
+    "offers %s in its own formats only, in its row and where it cannot be shown",
+    async (name, formats) => {
+      const { zeke, user } = await mountStudio(snapshotWithFiles([nativeFile("file-own", name)]), {
+        readStudioLibraryFilePreview: async () => ({
+          ok: false,
+          error: "invalid_state",
+          message: "This file could not be read.",
+        }),
+        saveStudioDocumentExport: async () => ({
+          ok: true,
+          data: { saved: true, fileName: "Q3.pdf", warnings: ["1 picture is missing."] },
+        }),
+      });
+      await user.click(screen.getByRole("button", { name: /^All files/i }));
+      await user.click(await screen.findByRole("button", { name: "Actions for Q3" }));
+      expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+        ...formats,
+        "Move to project",
+        "Delete",
+      ]);
+      await user.click(
+        screen.getByRole("menuitem", { name: new RegExp(`^${formats[0]!.split(".")[0]}`) }),
+      );
+      await waitFor(() =>
+        expect(
+          zeke.studioCalls.find((call) => call.name === "saveStudioDocumentExport")?.args[0],
+        ).toEqual({
+          fileId: "file-own",
+          format: formats[0]!.split(".")[1],
+          expectedScope: scopeA,
+        }),
+      );
+      expect(await screen.findByText(/1 picture is missing\./)).toBeTruthy();
+
+      await user.click(screen.getByRole("button", { name: "Q3" }));
+      const preview = await screen.findByRole("complementary", { name: "Preview of Q3" });
+      await within(preview).findByText("This file could not be read.");
+      expect(
+        within(preview).queryByRole("button", { name: /Open in app|Show in Finder|Save/ }),
+      ).toBeNull();
+      for (const button of within(preview).getAllByRole("button", { name: "Download" })) {
+        await user.click(button);
+        expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(
+          formats,
+        );
+        await user.keyboard("{Escape}");
+      }
+      expectNoNativeSuffix(document.body.textContent);
+    },
+  );
+
+  it("offers open, show and save for a file that is not Zeke's own", async () => {
+    const { user } = await mountStudio(snapshotWithFiles([reportPdf]));
+    await user.click(screen.getByRole("button", { name: /^All files/i }));
+    await user.click(await screen.findByRole("button", { name: "Actions for q3-report.pdf" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual([
+      "Open in app",
+      "Show in Finder",
+      "Save a copy",
+      "Move to project",
+      "Delete",
+    ]);
+  });
+
+  it("offers download, move and delete in a row's ··· menu, and no version history", async () => {
     const { zeke, user } = await mountStudio(snapshotWithFiles([deckFile, modelFile]), {
       listStudioLibraryFileVersions: async (req) => ({
         ok: true,
@@ -1213,7 +1283,7 @@ describe("Studio PR 4 · native names, All files rows, inline artifacts and focu
     await user.click(
       await screen.findByRole("button", { name: "Actions for Enterprise Variance Model" }),
     );
-    for (const name of ["Open in app", "Show in Finder", "Save a copy", "Delete"]) {
+    for (const name of [/^Excel/, /^CSV/, "Delete"]) {
       expect(await screen.findByRole("menuitem", { name })).toBeTruthy();
     }
     // No version history: earlier states are silent checkpoints an agent brings back.

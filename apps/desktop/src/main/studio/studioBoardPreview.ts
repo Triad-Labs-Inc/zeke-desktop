@@ -1,5 +1,10 @@
 import { readBoardItems } from "@zeke/doc-format/studioBoardAgents";
-import type { StudioDocumentOpResult, StudioDocumentPreviewResult } from "@zeke/shared";
+import type {
+  StudioDocumentExportResult,
+  StudioDocumentOpResult,
+  StudioDocumentPreviewResult,
+} from "@zeke/shared";
+import { imageSizeOf } from "@zeke/shared/imageSizes";
 import { extractStudioBoardBodyFromEnvelope, studioBoardAssetIds } from "@zeke/shared/studioBoards";
 import {
   docImageContentTypeOf,
@@ -17,9 +22,13 @@ import {
   type BoardPreviewDrawing,
   type BoardPreviewRequest,
 } from "../../studioBoardPreviewPage.ts";
+import { downloadNameOf } from "../docFiles/downloadName.ts";
 import { filePathOf } from "../appPage.ts";
+import { picturesLeftOut } from "../docFiles/downloadPictures.ts";
+import { printPicturePdf } from "../docFiles/picturePdf.ts";
 import type { StudioDocumentKindHandler } from "./studioDocumentValidation.ts";
 import { resolveDeclaredLibraryImages } from "./studioLibraryImages.ts";
+import type { HtmlPdfPrinter } from "./studioSlidesPdfExport.ts";
 
 /**
  * A private whiteboard drawn for an agent, by the code that draws the open
@@ -42,6 +51,31 @@ export type StudioBoardPreviewRenderer = (
 
 type PreparePreview = NonNullable<StudioDocumentKindHandler["preparePreview"]>;
 
+/** The board's pictures for the page that draws it, by asset id. */
+const picturesOf = ({
+  document,
+  ...args
+}: Pick<
+  Parameters<typeof resolveDeclaredLibraryImages>[0],
+  "store" | "directories" | "scope" | "referencedAssetIds"
+> & { readonly document: Parameters<PreparePreview>[0]["document"] }) =>
+  resolveDeclaredLibraryImages({
+    ...args,
+    envelope: document,
+    include: "used",
+    budget: pictureBudget,
+    mimeTypeOf: (bytes) => {
+      const kind = docImageKindOf(bytes);
+      return kind === null ? null : docImageContentTypeOf(kind);
+    },
+  }).pipe(
+    Effect.map((pictures) =>
+      Object.fromEntries(
+        Object.entries(pictures).map(([assetId, { dataUrl }]) => [assetId, dataUrl]),
+      ),
+    ),
+  );
+
 export const makeBoardPreview =
   (render: StudioBoardPreviewRenderer | undefined): PreparePreview =>
   ({ scope, document, file, version, request, store, directories }) =>
@@ -59,18 +93,13 @@ export const makeBoardPreview =
             message: `There is no frame "${frameId}" on this whiteboard. studio_document_read lists its frames.`,
           });
       }
-      const pictures = yield* resolveDeclaredLibraryImages({
+      const referencedAssetIds = studioBoardAssetIds(body);
+      const pictures = yield* picturesOf({
         store,
         directories,
         scope,
-        envelope: document,
-        referencedAssetIds: studioBoardAssetIds(body),
-        include: "used",
-        budget: pictureBudget,
-        mimeTypeOf: (bytes) => {
-          const kind = docImageKindOf(bytes);
-          return kind === null ? null : docImageContentTypeOf(kind);
-        },
+        document,
+        referencedAssetIds,
       });
       const result = {
         kind: "whiteboard" as const,
@@ -96,9 +125,7 @@ export const makeBoardPreview =
           for (let drawings = 0; drawings < mostDrawings; drawings += 1) {
             const drawn = await render({
               body,
-              pictures: Object.fromEntries(
-                Object.entries(pictures).map(([assetId, { dataUrl }]) => [assetId, dataUrl]),
-              ),
+              pictures,
               frameId: frameId ?? null,
               longestSide,
             });
@@ -119,6 +146,82 @@ export const makeBoardPreview =
           ),
         );
       };
+    });
+
+/** As large as the open board's own export (`longestPictureSide` in the board editor). */
+const exportLongestSide = 8_000;
+/** The board editor draws a unit, 1/96 inch on paper, with two pixels. */
+const pixelsPerInch = 192;
+
+const inches = (pixels: number) => Math.max(0.5, pixels / pixelsPerInch);
+
+/**
+ * A board downloaded from a list of files, where no canvas is open to draw
+ * it: the whole board, as its own download makes it.
+ */
+export const makeBoardDownload =
+  (
+    render: StudioBoardPreviewRenderer | undefined,
+    printer: HtmlPdfPrinter,
+  ): NonNullable<StudioDocumentKindHandler["prepareExport"]> =>
+  ({ scope, document, file, version, format, store, directories }) =>
+    Effect.gen(function* () {
+      const body = extractStudioBoardBodyFromEnvelope(document);
+      if (body === null || (format !== "png" && format !== "pdf")) return undefined;
+      const referencedAssetIds = studioBoardAssetIds(body);
+      const pictures = yield* picturesOf({
+        store,
+        directories,
+        scope,
+        document,
+        referencedAssetIds,
+      });
+      const missing = [...referencedAssetIds].filter((id) => !Object.hasOwn(pictures, id)).length;
+      // An open whiteboard reads its pictures one by one, so its own download may hold them all.
+      const warnings = picturesLeftOut(missing).map(
+        (words) => `${words} Try downloading it from the open whiteboard.`,
+      );
+      return () =>
+        Effect.tryPromise(async (): Promise<StudioDocumentOpResult<StudioDocumentExportResult>> => {
+          const request = { body, pictures, frameId: null, longestSide: exportLongestSide };
+          const drawn = await render?.(request);
+          if (drawn === undefined) throw new Error("No page draws whiteboards here.");
+          if (drawn === null) {
+            const message = "There is nothing on this whiteboard yet.";
+            return { ok: false, error: "invalid_payload", message };
+          }
+          const png = new Uint8Array(Buffer.from(drawn.pngBase64, "base64"));
+          const size = imageSizeOf(png);
+          if (size === null) throw new Error("The page drew no picture.");
+          const page = { width: inches(size.width), height: inches(size.height) };
+          const bytes =
+            format === "png"
+              ? png
+              : await printPicturePdf(printer, { title: document.title, png, page });
+          return {
+            ok: true,
+            data: {
+              fileId: file.fileId,
+              versionId: version.versionId,
+              versionNumber: version.versionNumber,
+              format,
+              mimeType: format === "png" ? "image/png" : "application/pdf",
+              fileName: downloadNameOf(document.title, format),
+              encoding: "base64",
+              contentBase64: Buffer.from(bytes).toString("base64"),
+              byteLength: bytes.byteLength,
+              ...(warnings.length > 0 ? { warnings } : {}),
+            },
+          };
+        }).pipe(
+          Effect.catch(() =>
+            Effect.succeed({
+              ok: false as const,
+              error: "storage_error" as const,
+              message: "Zeke couldn't download this whiteboard. Try again.",
+            }),
+          ),
+        );
     });
 
 const isDrawing = (value: unknown): value is BoardPreviewDrawing => {

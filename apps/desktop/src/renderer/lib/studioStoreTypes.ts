@@ -6,7 +6,6 @@ import type {
   StudioAttachmentRef,
   StudioChat,
   StudioDocumentAssetRef,
-  StudioDocumentExportFormat,
   StudioExecutionMode,
   StudioHandoffPreview,
   StudioLibraryFile,
@@ -74,6 +73,7 @@ import type {
   StudioZekeApi,
   StudioQuestionReply,
 } from "../../studioIpc.ts";
+import type { DownloadFormat } from "../../downloadFormats.ts";
 import type { SlidesPresenterZekeApi } from "../../slidesPresenterIpc.ts";
 import type { StudioBoardAskAnswer, StudioBoardAskInput } from "./studioBoardAskActions.ts";
 import {
@@ -404,9 +404,10 @@ export interface StudioStoreActions {
   readonly openLibraryFile: (fileId: string, versionNumber?: number) => Promise<boolean>;
   readonly revealLibraryFile: (fileId: string, versionNumber?: number) => Promise<boolean>;
   readonly saveLibraryFileCopy: (fileId: string, versionNumber?: number) => Promise<boolean>;
+  /** Saves what is open, then downloads the file in a format of its kind where the person picks. */
   readonly saveDocumentExport: (
     fileId: string,
-    format: StudioDocumentExportFormat,
+    format: DownloadFormat,
     versionNumber?: number,
     sheetId?: string,
   ) => Promise<boolean>;
@@ -483,7 +484,7 @@ export interface StudioStoreActions {
   /** Exports to the Downloads folder; the answer names the file and how to show it. */
   readonly exportDocumentToDownloads: (
     fileId: string,
-    format: StudioDocumentExportFormat,
+    format: DownloadFormat,
     versionNumber?: number,
   ) => Promise<StudioDownloadsExportAnswer>;
   /** Shows an export from `exportDocumentToDownloads` in Finder. */

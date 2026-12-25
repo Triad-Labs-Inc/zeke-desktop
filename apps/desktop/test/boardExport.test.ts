@@ -40,6 +40,14 @@ describe("saving an exported whiteboard", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("suggests a name any disk takes, however long the title", () => {
+    const { saved, layer } = setUp();
+    return Effect.gen(function* () {
+      yield* saving({ title: "計".repeat(100), format: "png", png, page });
+      assert.isAtMost(Buffer.byteLength(saved[0]!.fileName), 200);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("puts it on one PDF page of the board's shape, the title only as text", () => {
     const { saved, printed, layer } = setUp();
     return Effect.gen(function* () {

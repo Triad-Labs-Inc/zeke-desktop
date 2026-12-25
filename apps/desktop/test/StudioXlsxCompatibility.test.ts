@@ -673,7 +673,7 @@ describe("Issue #390 · XLSX and CSV compatibility, immutability, and fidelity d
           assert.isTrue(xlsxExport.ok);
           if (!xlsxExport.ok) return;
           assert.strictEqual(xlsxExport.data.format, "xlsx");
-          assert.strictEqual(xlsxExport.data.fileName, "Financial-Plan.xlsx");
+          assert.strictEqual(xlsxExport.data.fileName, "Financial Plan.xlsx");
           assert.strictEqual(xlsxExport.data.encoding, "base64");
           assert.isTrue(
             (xlsxExport.data.warnings ?? []).some((w) =>
@@ -706,7 +706,7 @@ describe("Issue #390 · XLSX and CSV compatibility, immutability, and fidelity d
           );
 
           // 2. Save `.xlsx` to disk via `saveDocumentExport`, re-attach and re-import to verify full round-trip!
-          const savedXlsxPath = path.join(outDir, "Financial-Plan.xlsx");
+          const savedXlsxPath = path.join(outDir, "Financial Plan.xlsx");
           nextSaveDest = savedXlsxPath;
           const savedXlsx = yield* studio.saveDocumentExport({
             fileId: sheetFileId,
@@ -763,7 +763,7 @@ describe("Issue #390 · XLSX and CSV compatibility, immutability, and fidelity d
           });
           assert.isTrue(csvDefault.ok);
           if (!csvDefault.ok) return;
-          assert.strictEqual(csvDefault.data.fileName, "Financial-Plan-Summary.csv");
+          assert.strictEqual(csvDefault.data.fileName, "Financial Plan - Summary.csv");
           assert.strictEqual(
             csvDefault.data.contentUtf8,
             'Metric,Amount\r\nRevenue,"$2,000.00"\r\nTax Due,$500.00\r\nNet Profit,"$1,500.00"',
@@ -784,7 +784,7 @@ describe("Issue #390 · XLSX and CSV compatibility, immutability, and fidelity d
           });
           assert.isTrue(csvInputs.ok);
           if (!csvInputs.ok) return;
-          assert.strictEqual(csvInputs.data.fileName, "Financial-Plan-Inputs.csv");
+          assert.strictEqual(csvInputs.data.fileName, "Financial Plan - Inputs.csv");
           assert.strictEqual(csvInputs.data.contentUtf8, "Tax Rate,25.00%");
 
           const csvBadSheet = yield* studio.exportDocument({

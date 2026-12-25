@@ -4,6 +4,9 @@
  * Plain TypeScript — ZERO Effect imports, ZERO pdfjs-dist imports.
  */
 
+import type { StudioDocumentKind } from "@zeke/shared";
+import type { DownloadFormat } from "../../../downloadFormats.ts";
+
 export type FilePreviewLoadedState =
   | { readonly status: "idle" }
   | { readonly status: "loading" }
@@ -43,6 +46,11 @@ export interface FilePreviewActions {
   readonly onReveal?: () => Promise<void>;
   readonly onOpenExternal?: () => Promise<void>;
   readonly onSaveCopy?: () => Promise<void>;
+  /** One of Zeke's own files: the formats of its kind stand in for the three above. */
+  readonly download?: {
+    readonly kind: StudioDocumentKind;
+    readonly run: (format: DownloadFormat) => void;
+  };
   readonly onEditAsSheet?: () => Promise<void>;
   readonly onStartNewChat?: () => Promise<void>;
   readonly onOpenSourceChat?: (chatId: string) => void;

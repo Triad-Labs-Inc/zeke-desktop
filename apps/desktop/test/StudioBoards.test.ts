@@ -278,7 +278,7 @@ describe("A private whiteboard in Studio", () => {
     ),
   );
 
-  it.effect("shows a file it cannot read as its text, never as an empty board", () =>
+  it.effect("says a file cannot be read, never showing its JSON or an empty board", () =>
     inStudio(() =>
       Effect.gen(function* () {
         const studio = yield* Studio;
@@ -289,7 +289,7 @@ describe("A private whiteboard in Studio", () => {
           expectedScope: scopeA,
           fileId: file.fileId,
         });
-        assert.isTrue(preview.ok && preview.data.kind === "text");
+        assert.deepInclude(preview, { ok: false, message: "This whiteboard could not be read." });
         const patched = yield* studio.patchDocument({
           expectedScope: scopeA,
           fileId: file.fileId,

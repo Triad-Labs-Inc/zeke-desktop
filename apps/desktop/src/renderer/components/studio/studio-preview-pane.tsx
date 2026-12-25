@@ -1,4 +1,4 @@
-import { studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
+import { nativeStudioDocumentKindOf, studioDisplayTitle } from "@zeke/shared/studioDisplayNames";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import { lazy, memo, Suspense, useCallback, useMemo } from "react";
 import { useStudioStore } from "../../lib/studioStore.ts";
@@ -139,21 +139,40 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
     );
   }, [source]);
 
+  const zekeKind =
+    source === null ? null : nativeStudioDocumentKindOf(source.subtitlePath ?? source.displayName);
+  // An open sheet's toolbar downloads the sheet that is on screen.
+  const hasOwnDownload =
+    previewState.status === "ready" &&
+    previewState.payload.fileId === previewTarget?.fileId &&
+    previewState.payload.kind === "sheets";
   const previewActions = useMemo<FilePreviewActions | null>(() => {
     if (previewTarget === null) {
       return null;
     }
     const { fileId, versionNumber } = previewTarget;
     return {
-      onOpenExternal: async () => {
-        await actions.openLibraryFile(fileId, versionNumber ?? undefined);
-      },
-      onReveal: async () => {
-        await actions.revealLibraryFile(fileId, versionNumber ?? undefined);
-      },
-      onSaveCopy: async () => {
-        await actions.saveLibraryFileCopy(fileId, versionNumber ?? undefined);
-      },
+      ...(zekeKind === null
+        ? {
+            onOpenExternal: async () => {
+              await actions.openLibraryFile(fileId, versionNumber ?? undefined);
+            },
+            onReveal: async () => {
+              await actions.revealLibraryFile(fileId, versionNumber ?? undefined);
+            },
+            onSaveCopy: async () => {
+              await actions.saveLibraryFileCopy(fileId, versionNumber ?? undefined);
+            },
+          }
+        : hasOwnDownload
+          ? {}
+          : {
+              download: {
+                kind: zekeKind,
+                run: (format) =>
+                  void actions.saveDocumentExport(fileId, format, versionNumber ?? undefined),
+              },
+            }),
       ...(canImportAsSheet
         ? {
             onEditAsSheet: async () => {
@@ -169,7 +188,7 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
       },
       onClose: actions.closeFilePreview,
     };
-  }, [previewTarget, actions, canImportAsSheet]);
+  }, [previewTarget, actions, canImportAsSheet, zekeKind, hasOwnDownload]);
 
   const readyPayload =
     previewTarget !== null &&
@@ -204,9 +223,6 @@ export const StudioPreviewPane = memo(function StudioPreviewPane({
         fileItems.push({ label, disabled: busyAction, onSelect: () => void run() });
       }
     };
-    addItem("Open in app", previewActions.onOpenExternal);
-    addItem("Show in Finder", previewActions.onReveal);
-    addItem("Save a copy", previewActions.onSaveCopy);
     addItem(`New thread with this ${noun}`, previewActions.onStartNewChat);
     const sourceChat = source.sourceChat;
     if (sourceChat?.status === "active" && previewActions.onOpenSourceChat !== undefined) {

@@ -375,7 +375,7 @@ describe("Studio Native Slides Main Operations & Scoped Preview (#386)", () => {
             ),
           );
 
-          // 6. Malformed `.slides.json` degrades gracefully to `kind: "text"` with calm notice.
+          // 6. A malformed `.slides.json` is a calm sentence, never its own source.
           const brokenSlidesPath = path.join(externalDir, "corrupt.slides.json");
           writeFileSync(brokenSlidesPath, "{ not valid json", "utf8");
           const impBroken = yield* studio.importAttachments({
@@ -388,13 +388,9 @@ describe("Studio Native Slides Main Operations & Scoped Preview (#386)", () => {
             fileId: impBroken.data[0]!.fileId!,
             expectedScope: scopeA,
           });
-          assert.isTrue(brokenPreview.ok);
-          if (!brokenPreview.ok) return;
-          assert.strictEqual(brokenPreview.data.kind, "text");
-          if (brokenPreview.data.kind !== "slides") {
-            assert.isDefined(brokenPreview.data.notice);
-            assert.include(brokenPreview.data.notice, "not valid JSON");
-          }
+          assert.isFalse(brokenPreview.ok);
+          if (brokenPreview.ok) return;
+          assert.include(brokenPreview.message, "This deck could not be read.");
 
           // 7. Inline slide chart SVG export, envelope element chart + cross-slide inline chart preview,
           //    and magic-byte sniffing rejection of SVG disguised as .png.
@@ -567,12 +563,9 @@ describe("Studio Native Slides Main Operations & Scoped Preview (#386)", () => {
             fileId: impTooMany.data[0]!.fileId!,
             expectedScope: scopeA,
           });
-          assert.isTrue(tooManyPreview.ok);
-          if (!tooManyPreview.ok) return;
-          assert.strictEqual(tooManyPreview.data.kind, "text");
-          if (tooManyPreview.data.kind !== "slides") {
-            assert.include(tooManyPreview.data.notice ?? "", "chart limits");
-          }
+          assert.isFalse(tooManyPreview.ok);
+          if (tooManyPreview.ok) return;
+          assert.include(tooManyPreview.message, "too many charts");
         }).pipe(Effect.provide(harness.layer));
       }),
   );
