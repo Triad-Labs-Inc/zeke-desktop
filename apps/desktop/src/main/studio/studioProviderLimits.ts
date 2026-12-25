@@ -330,18 +330,49 @@ export class StudioProviderLimits {
     this.wait(limit, 0);
   }
 
-  /** The run ended on its account's limit. */
-  hit(run: LimitedRun, said: RunProviderLimit): void {
-    const now = this.timing.now();
+  /** What a limit a run hit is about. */
+  private aboutOf(
+    run: LimitedRun,
+    said: RunProviderLimit,
+  ): Pick<ProviderLimit, "provider" | "account" | "upstream" | "model"> {
     const { provider, model } = run.target;
     const named = said.model ?? null;
-    const target = {
+    return {
       provider,
       account: this.accountOfRun(run),
       upstream: studioUpstreamOf(run.target),
       // A name this run's own model does not go by would not hold it.
       model: named === null || isOfModel(model, named) ? named : model,
     };
+  }
+
+  /** The end the provider gave, when that can be. */
+  private resetOf({ resetsAt }: RunProviderLimit): number | null {
+    const now = this.timing.now();
+    const saidAt = resetsAt === null ? Number.NaN : Date.parse(resetsAt);
+    return saidAt > now && saidAt - now <= maxResetMillis ? saidAt : null;
+  }
+
+  /** What to save with a run as it ends on a limit, before anything else knows of that. */
+  savedForHit(run: LimitedRun, said: RunProviderLimit): SavedProviderLimit {
+    const about = this.aboutOf(run, said);
+    const now = this.timing.now();
+    const resetsAt = this.resetOf(said);
+    return {
+      ...about,
+      limitedAt: isoOf(now),
+      waitUntil: isoOf(
+        resetsAt === null ? now + this.pauseOf(1) : resetsAt + this.timing.graceMillis,
+      ),
+      resetsAt: resetsAt === null ? null : isoOf(resetsAt),
+      tries: this.limits.get(this.keyOf(about))?.tries ?? 1,
+    };
+  }
+
+  /** The run ended on its account's limit. */
+  hit(run: LimitedRun, said: RunProviderLimit): void {
+    const now = this.timing.now();
+    const target = this.aboutOf(run, said);
     const chat = chatKeyOf(run);
     this.failedTests.delete(chat);
     // Also after a message of the person's, which may have taken the place of paused work.
@@ -358,8 +389,7 @@ export class StudioProviderLimits {
       if (other !== known) this.failedToTell(other, run.runId, true);
     }
 
-    const saidAt = said.resetsAt === null ? Number.NaN : Date.parse(said.resetsAt);
-    const resetsAt = saidAt > now && saidAt - now <= maxResetMillis ? saidAt : null;
+    const resetsAt = this.resetOf(said);
     const tries =
       known === undefined
         ? isSameAgain
@@ -386,6 +416,8 @@ export class StudioProviderLimits {
       known === undefined || (wasTrying && !wasEarly) || known.isOver || resetsAt !== null;
     if (wasTrying) limit.trying = null;
     if (!isNews) return;
+    // One that finds out about the limit from before says nothing about this one.
+    limit.trying = null;
     limit.limitedAt = now;
     limit.limitedAtElapsed = this.timing.elapsed();
     limit.isOver = false;

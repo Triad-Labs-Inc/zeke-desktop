@@ -374,19 +374,18 @@
   block the rest.
 - **An AI account out of usage holds the runs agents started, never the person's**
   ([studioLimitHolds.ts](../../apps/desktop/src/main/studio/studioLimitHolds.ts)): work it cut off is
-  the only work Studio takes up again by itself, and it is never moved to another provider instead.
-  What the person says in such a thread, answers included, goes first, and takes that work's place only
-  if it comes to something. So paused work is read from a thread's saved runs each time (`pausedRunOf`)
-  and kept nowhere else, and while there is any, it says how the thread is doing, not a later message
-  that failed: the thread above would hear of a failure. What waits is the thread, on its account,
-  wherever it is moved. Its access, never more than any thread above has, is worked out as it starts,
-  and is Supervised after a restart. Work that may not go on by itself any more (Antigravity's after
-  a restart) is left to the person by a run that says so, or other agents still count on it.
-  Whatever lets the person's Stop reach more threads must take what agents queued there out of the
-  queue (`dropWakesKeptByStop` in
-  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), or it says for hours
-  that it goes on, and then does not. A run is in `held_runs` only while a limit holds it, not while
-  it waits for a slot afterwards: the threads around it, the quit and the next start all go by that.
+  the only work Studio takes up again by itself, since it ended at a known point, and it never moves to
+  another provider, which the person did not choose.
+- **Paused work is read from a thread's saved runs each time** (`pausedRunOf`) and kept nowhere else,
+  and it, not a later message that failed, says how the thread is doing: the thread above would hear of
+  a failure that is none. Whatever ends the wait for good must save a run that says so, or other agents
+  go on counting on it.
+- **A queued run is in `held_runs` only while a limit holds it,** not while it waits for a slot after:
+  the threads around it, the quit and the next start all go by that.
+- **Whatever lets the person's Stop reach more threads must take what agents queued there out of the
+  queue** (`dropWakesKeptByStop` in
+  [studioMailbox.ts](../../apps/desktop/src/main/studio/studioMailbox.ts)), or a thread that waits for
+  a limit says for hours that it goes on, and then does not.
 - **An adapter reports a `limit` only for what waiting ends**
   ([agentLimits.ts](../../apps/desktop/src/runner/adapters/agentLimits.ts)), never for missing credit,
   a lost sign-in or an overload, though some agents give those the same error code.

@@ -11,7 +11,11 @@ import {
 import { Effect, type Scope } from "effect";
 import type { RunnerSupervisorService } from "./RunnerSupervisor.ts";
 import { needsPersonForProvider } from "../../studio/providerErrors.ts";
-import type { CommittedRunEventDetail, IsPausedByLimit } from "./runnerEventCommitter.ts";
+import type {
+  CommittedRunEventDetail,
+  IsPausedByLimit,
+  LimitToSave,
+} from "./runnerEventCommitter.ts";
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDispatcher } from "./studioDispatch.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
@@ -350,6 +354,13 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
           end.errorCode?.startsWith("provider_") !== true &&
           !needsPersonForProvider(end.errorMessage ?? "")))) satisfies IsPausedByLimit,
 
+    /** {@link LimitToSave} */
+    limitToSave: ((scope, { runId, chatId, target }, limit) =>
+      limits.savedForHit(
+        { runId, scopeKey: scopeKeyOf(scope), chatId, target, isFromPerson: false },
+        limit,
+      )) satisfies LimitToSave,
+
     /** The same for a run whose start failed, so no agent had it. */
     isPausedBeforeStart: (end: {
       readonly runId: string;
@@ -480,6 +491,8 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
                 return;
               }
               yield* supervise(run);
+              const limit = yield* store.getCutOffLimit(scope, run.runId);
+              if (limit !== undefined) limits.restore(limit, { scopeKey, chatId });
               limits.rest({ scopeKey, chatId });
               lookAtPaused(scope, chatId);
             }),

@@ -672,6 +672,19 @@ describe("Antigravity", () => {
     assert.strictEqual(unconfirmed.end?.status, "completed");
   });
 
+  it("says that credit ran out, also when a time comes with it, and waits for none", () => {
+    for (const [message, details] of [
+      ["Your prepaid credits are depleted. Please retry in 34.5s.", "[]"],
+      ["You reached your monthly spending cap.", "[retryDelay:34s]"],
+    ] as const) {
+      const failure = failureOf(
+        `Error 429, Message: ${message}, Status: RESOURCE_EXHAUSTED, Details: ${details}`,
+      );
+      assert.isUndefined(failure?.limit);
+      assert.include(failure?.errorMessage ?? "", message);
+    }
+  });
+
   it("leaves a model without room, and a lost sign-in, as they are", () => {
     const busy = failureOf(
       "Error 429, Message: No capacity available for this model, Status: RESOURCE_EXHAUSTED, Details: [reason:MODEL_CAPACITY_EXHAUSTED]",

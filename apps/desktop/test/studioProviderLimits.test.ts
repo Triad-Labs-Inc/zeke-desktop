@@ -86,6 +86,25 @@ describe("Usage limits of AI accounts", () => {
     assert.isNull(limits.heldBy(b), "it is over for all");
   });
 
+  it("holds all when one that had answered hits it again, whatever a later one says of before", () => {
+    const { limits, pass, iso } = setUp();
+    limits.hit(a, noTime);
+    pass(minute);
+    limits.began(a);
+    limits.answered("a");
+    limits.began(b);
+    const until = iso(2 * hour);
+    limits.hit(a, { resetsAt: until });
+    // What it says now it asked for before the limit was back.
+    assert.isFalse(limits.isTrying("b"));
+    limits.answered("b");
+    limits.ended(b, { isCompleted: true, didReachAgent: true });
+    assert.deepStrictEqual(limits.heldBy(c), { provider: "claude-code", until });
+    pass(2 * hour + minute);
+    limits.began(c);
+    assert.isTrue(limits.isTrying("c"));
+  });
+
   it("waits longer each time without a time given, up to an hour", () => {
     const { limits, pass } = setUp();
     limits.hit(a, noTime);

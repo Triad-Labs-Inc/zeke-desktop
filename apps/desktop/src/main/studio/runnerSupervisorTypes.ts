@@ -17,6 +17,7 @@ import type { Effect } from "effect";
 import type {
   CommittedRunEventDetail,
   IsPausedByLimit,
+  LimitToSave,
   ProviderSessionBindingPolicy,
 } from "./runnerEventCommitter.ts";
 import type { StudioStoreError } from "./store/StudioStore.ts";
@@ -170,7 +171,7 @@ export interface RunnerSupervisorService {
     readonly configDir: string | null;
     readonly credentialGeneration: number;
   }) => Effect.Effect<void>;
-  readonly setIsPausedByLimit?: (isPaused: IsPausedByLimit) => void;
+  readonly setIsPausedByLimit?: (isPaused: IsPausedByLimit, limitToSave: LimitToSave) => void;
   readonly setSessionPolicyProvider?: (
     provider: ((provider: StudioProvider) => ProviderSessionBindingPolicy) | undefined,
   ) => void;

@@ -1313,6 +1313,40 @@ describe("Usage limits across a restart", () => {
     );
   });
 
+  it.live(
+    "waits for as long as the provider said, though the app quit before work was queued",
+    () => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(
+          before,
+          Effect.gen(function* () {
+            const thread = yield* wakeThread("cut off");
+            before.fail(yield* workingRun(before, thread), anHour());
+            yield* waitForStatuses(thread, ["interrupted"]);
+            return thread;
+          }),
+          { ...dirs, ...notQueued(before) },
+        );
+        yield* withApp(
+          after,
+          Effect.gen(function* () {
+            yield* waitForStatuses(chatId, ["interrupted", "queued"]);
+            assert.strictEqual(yield* waitOf(chatId), "claude-code until");
+            yield* after.pass(30);
+            yield* longEnough;
+            assert.deepStrictEqual(after.startedChats(), []);
+            yield* after.pass(31);
+            yield* workingRun(after, chatId);
+          }),
+          dirs,
+        );
+      });
+    },
+  );
+
   it.live("still waits, for the same reason, and then goes on one at a time", () => {
     const dirs = makeDirs();
     const before = makeAgents();

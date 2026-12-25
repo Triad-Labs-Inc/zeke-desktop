@@ -18,6 +18,7 @@ import { Effect } from "effect";
 import { extractActivitiesForRun } from "./studioProjection.ts";
 import { safeErrorTag } from "./runnerSupervisorControls.ts";
 import {
+  type SavedProviderLimit,
   StudioInvalidTransitionError,
   type StudioStoreError,
   StudioStoreIOError,
@@ -176,6 +177,7 @@ export const finalizeRunInStore = (
     readonly finishedAt: string;
     /** It was marked as starting, but its agent never got the prompt (`finishRun`). */
     readonly neverReachedAgent?: boolean;
+    readonly limit?: SavedProviderLimit;
   },
 ): Effect.Effect<CommitResult> =>
   Effect.gen(function* () {
@@ -201,6 +203,7 @@ export const finalizeRunInStore = (
         errorMessage: input.errorMessage,
         at: input.finishedAt,
         ...(input.neverReachedAgent === true ? { neverReachedAgent: true } : {}),
+        ...(input.limit === undefined ? {} : { limit: input.limit }),
       })
       .pipe(
         Effect.map((value): FinishAttempt => ({
@@ -403,6 +406,13 @@ export type IsPausedByLimit = (
   },
 ) => boolean;
 
+/** What is saved of the limit a run ends on, in the same transaction: the app may quit right after. */
+export type LimitToSave = (
+  scope: StudioScope,
+  run: Pick<StudioRun, "runId" | "chatId" | "target">,
+  limit: RunProviderLimit,
+) => SavedProviderLimit;
+
 /** Whether the run's agent said or did anything, by what is saved of it. */
 const hasAnswered = (
   store: StudioStoreService,
@@ -422,6 +432,7 @@ export const commitRunPayload = (
   payload: RunScopedRunnerPayload,
   getSessionPolicy?: (provider: StudioProvider) => ProviderSessionBindingPolicy,
   isPausedByLimit?: IsPausedByLimit,
+  limitToSave?: LimitToSave,
 ): Effect.Effect<CommitResult> => {
   switch (payload["_tag"]) {
     case "RunStarted":
@@ -701,8 +712,20 @@ export const commitRunPayload = (
         }
         // Only paused, so its thread is not done.
         const isPaused = mayPause && answered?.value !== true;
+        // Without it, the work only waits for less long after a restart.
+        const run =
+          isPaused && limit !== undefined
+            ? yield* store
+                .getRun(target.scope, target.runId)
+                .pipe(Effect.orElseSucceed(() => undefined))
+            : undefined;
+        const saved =
+          run === undefined || limit === undefined
+            ? undefined
+            : limitToSave?.(target.scope, run, limit);
         const result = yield* finalizeRunInStore(store, target.scope, {
           runId: target.runId,
+          ...(saved === undefined ? {} : { limit: saved }),
           status: isPaused ? "interrupted" : payload.status,
           errorCode: isPaused ? studioProviderLimitErrorCode : payload.errorCode,
           errorMessage: payload.errorMessage,

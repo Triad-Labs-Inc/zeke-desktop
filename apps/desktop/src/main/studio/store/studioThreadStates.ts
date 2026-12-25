@@ -38,7 +38,8 @@ export const isTracelessRunSql = (alias: string): string => `(
     AND COALESCE(${alias}.error_code, '') = '${studioUserStopErrorCode}')
 )`;
 
-const isCutOffSql =
+/** Whether a usage limit cut a run off. */
+export const isCutOffSql =
   `status = 'interrupted' AND error_code = '${studioProviderLimitErrorCode}'` as const;
 
 /** Reads the work a usage limit paused in a thread and that is still to do (`pausedRunOf`). */

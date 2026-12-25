@@ -143,11 +143,10 @@ const describeErrorStep = (text: string, notice: string | null): AntigravityTurn
   const message = (long?.[2] ?? short?.[2] ?? notice ?? "").trim().slice(0, maxShownMessageLength);
   // Google also answers 429 when the model has no room for anyone, which is no limit of the account.
   const isOverloaded = /MODEL_CAPACITY_EXHAUSTED/.test(text);
-  if (!isOverloaded && (status === "429" || /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED/.test(text))) {
-    const resetsAt = readResetTime(text);
-    return resetsAt === null && needsPersonForProvider(message)
-      ? quotaFailure
-      : { ...quotaFailure, limit: providerLimit(resetsAt) };
+  const isQuota = status === "429" || /QUOTA_EXHAUSTED|RESOURCE_EXHAUSTED/.test(text);
+  // Missing credit has the same code, also with a time given: that is told as it is.
+  if (isQuota && !isOverloaded && !needsPersonForProvider(message)) {
+    return { ...quotaFailure, limit: providerLimit(readResetTime(text)) };
   }
   if (status === "401" || /\bUNAUTHENTICATED\b/.test(text)) {
     return {

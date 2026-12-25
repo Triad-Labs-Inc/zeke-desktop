@@ -7,6 +7,7 @@ import {
   nowIso,
   readTextColumn,
 } from "./studioRows.ts";
+import { cutOffRunsSql } from "./studioHeldRunOps.ts";
 import type { SettledRunMessages } from "./studioThreadMessageOps.ts";
 import { assertIsoTimestamp } from "./studioValidation.ts";
 
@@ -53,6 +54,7 @@ export const makeReconcileOps = (args: {
          OR run_id NOT IN (
            SELECT r.run_id FROM runs r JOIN chats c ON c.chat_id = r.chat_id
             WHERE r.status = 'queued' AND c.status = 'active' AND c.deleted_at IS NULL
+           UNION SELECT r.run_id ${cutOffRunsSql}
          )`,
   );
   // A run that was being stopped is stopped: nobody has to go on with it.

@@ -661,7 +661,7 @@ const makeStudio = Effect.gen(function* () {
     isKeptByStop: (scope, chatId) => mailbox.isKeptByStop(scope, chatId),
     timing: limitTiming,
   });
-  supervisor.setIsPausedByLimit?.(limitHolds.isPaused);
+  supervisor.setIsPausedByLimit?.(limitHolds.isPaused, limitHolds.limitToSave);
 
   const clearStaleSignOutFences = (initialAccountsView: {
     readonly accounts: ReadonlyArray<{ readonly id: string; readonly status: string }>;
