@@ -281,6 +281,23 @@ describe("Usage limits of AI accounts", () => {
     assert.isNull(spark.limits.heldBy(makeRun("big", "codex", "gpt-5.5")));
   });
 
+  it("tells once which limit ended, of the account that was answered alone", () => {
+    const { limits, accounts, pass, iso } = setUp();
+    limits.began(a);
+    limits.hit(a, { resetsAt: iso(hour) });
+    accounts["claude-code"] = "grace";
+    limits.began(typed);
+    limits.ended(typed, { isCompleted: true, didReachAgent: true });
+    assert.deepStrictEqual(limits.takeEnded(), []);
+    accounts["claude-code"] = "ada";
+    pass(minute);
+    limits.began(typed);
+    limits.ended(typed, { isCompleted: true, didReachAgent: true });
+    const about = { provider: "claude-code", account: "ada", upstream: null, model: null } as const;
+    assert.deepStrictEqual(limits.takeEnded(), [{ ...about, at: iso(0) }]);
+    assert.deepStrictEqual(limits.takeEnded(), []);
+  });
+
   it("blames the account that was signed in when the run began", () => {
     const { accounts, limits, iso } = setUp();
     limits.began(a);

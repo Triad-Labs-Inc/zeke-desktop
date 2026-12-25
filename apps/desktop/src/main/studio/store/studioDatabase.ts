@@ -29,7 +29,12 @@ import {
   makeProjectOps,
   type UpdateProjectInput,
 } from "./studioProjectOps.ts";
-import { type HeldRun, makeHeldRunOps, type SavedProviderLimit } from "./studioHeldRunOps.ts";
+import {
+  type EndedProviderLimit,
+  type HeldRun,
+  makeHeldRunOps,
+  type SavedProviderLimit,
+} from "./studioHeldRunOps.ts";
 import { makeSettingsOps } from "./studioSettingsOps.ts";
 import {
   type CommitLibraryFileWithVersionInput,
@@ -237,6 +242,7 @@ export type {
   UpsertLibraryFileInput,
   UpsertProviderSessionInput,
   HeldRun,
+  EndedProviderLimit,
   SavedProviderLimit,
 };
 

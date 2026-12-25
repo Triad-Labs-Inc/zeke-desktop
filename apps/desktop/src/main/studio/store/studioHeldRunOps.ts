@@ -1,4 +1,4 @@
-import type { RunTarget, StudioProvider, StudioRun } from "@zeke/shared";
+import type { StudioProvider, StudioRun } from "@zeke/shared";
 import { studioProviderLimitErrorCode } from "@zeke/shared/studioState";
 import type { DatabaseSync } from "node:sqlite";
 import { decodeRunRow, inStudioTransaction, readTextColumn, type SqlRow } from "./studioRows.ts";
@@ -31,6 +31,14 @@ export interface SavedProviderLimit {
   readonly resetsAt: string | null;
   /** How often in a row the limit was still there. */
   readonly tries: number;
+}
+
+/** What a limit was about, and when somebody was answered again. */
+export interface EndedProviderLimit extends Pick<
+  SavedProviderLimit,
+  "provider" | "account" | "upstream" | "model"
+> {
+  readonly at: string;
 }
 
 export interface HeldRun {
@@ -112,11 +120,10 @@ export const makeHeldRunOps = (args: {
     `SELECT r.*, ${limitColumns} FROM held_runs h JOIN runs r ON r.run_id = h.run_id
       WHERE r.run_id = ? AND r.status = 'interrupted'`,
   );
-  const listAnsweredStmt = db.prepare(
-    `SELECT * FROM runs
-      WHERE started_at > ? AND (status = 'completed' OR assistant_message_id IS NOT NULL)
-        AND error_code IS NOT '${studioProviderLimitErrorCode}'
-      GROUP BY target_json`,
+  const forgetCutOffStmt = db.prepare(
+    `DELETE FROM held_runs
+      WHERE provider = ?1 AND account IS ?2 AND upstream IS ?3 AND model IS ?4 AND limited_at <= ?5
+        AND run_id IN (SELECT run_id FROM runs WHERE status = 'interrupted')`,
   );
   const decodeHeld = (row: SqlRow): HeldRun => {
     const run = decodeRunRow(dbPath, row);
@@ -160,11 +167,12 @@ export const makeHeldRunOps = (args: {
         return row === undefined ? undefined : decodeHeld(row).limit;
       }),
 
-    /** What runs that began after `since` ran on, of those whose agent answered. */
-    listAnsweredTargets: (since: string): ReadonlyArray<RunTarget> =>
-      runOp("list_answered_targets", () =>
-        listAnsweredStmt.all(since).map((row) => decodeRunRow(dbPath, row).target),
-      ),
+    /** This limit was over at `at`: no work it cut off before waits for it after a restart. */
+    forgetCutOffLimit: ({ provider, account, upstream, model, at }: EndedProviderLimit): void =>
+      runOp("forget_cut_off_limit", () => {
+        assertIsoTimestamp("run", "at", at);
+        forgetCutOffStmt.run(provider, account, upstream, model, at);
+      }),
 
     /** These wait for no limit any more, though they may still wait for their turn. */
     releaseHeldRuns: (runIds: ReadonlyArray<string>): void =>

@@ -19,11 +19,7 @@ import type {
 import type { StudioStoreError, StudioStoreService } from "./store/StudioStore.ts";
 import type { StudioDispatcher } from "./studioDispatch.ts";
 import { scopeKeyOf } from "./studioProjection.ts";
-import {
-  isAboutTarget,
-  type ProviderLimitTiming,
-  type StudioProviderLimits,
-} from "./studioProviderLimits.ts";
+import type { ProviderLimitTiming, StudioProviderLimits } from "./studioProviderLimits.ts";
 import { chatKeyOf } from "./studioRunOrder.ts";
 import type { QueuedRunEntry, StudioRunScheduler } from "./studioScheduler.ts";
 import {
@@ -170,6 +166,20 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
       );
       if (isSaved === true) saved.set(entry.runId, version);
     }
+  });
+
+  /** Work that is not queued yet has only what was saved as the limit cut it off. */
+  const forgetEndedLimits: Effect.Effect<void> = Effect.suspend(() => {
+    const ended = limits.takeEnded();
+    const scopes = new Map(
+      Array.from(paused.values()).map(({ scope }) => [scopeKeyOf(scope), scope]),
+    );
+    return Effect.forEach(
+      Array.from(scopes.values()).flatMap((scope) => ended.map((limit) => ({ scope, limit }))),
+      ({ scope, limit }) =>
+        logged("forget a limit that is over", store.forgetCutOffLimit(scope, limit)),
+      { discard: true },
+    );
   });
 
   const look: Effect.Effect<void> = Effect.suspend(() => {
@@ -449,7 +459,11 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
     /** The queue was looked through: saves who waits, and looks again in time. */
     pumped: Effect.suspend(() => {
       limits.forgetEnded(scheduler.queuedMatching(() => true));
-      return goOnWithDue.pipe(Effect.andThen(saveHeld), Effect.andThen(scheduleLook));
+      return forgetEndedLimits.pipe(
+        Effect.andThen(goOnWithDue),
+        Effect.andThen(saveHeld),
+        Effect.andThen(scheduleLook),
+      );
     }),
 
     /** Whether a queued run stays queued when the app closes. */
@@ -496,13 +510,7 @@ export const makeStudioLimitHolds = (deps: StudioLimitHoldsDeps) => {
               }
               yield* supervise(run);
               const limit = yield* store.getCutOffLimit(scope, run.runId);
-              // Unlike that of a queued run, it is not saved again once the limit is known to be over.
-              const isOver =
-                limit !== undefined &&
-                (yield* store.listAnsweredTargets(scope, limit.limitedAt)).some((target) =>
-                  isAboutTarget(limit, target),
-                );
-              if (limit !== undefined && !isOver) limits.restore(limit, { scopeKey, chatId });
+              if (limit !== undefined) limits.restore(limit, { scopeKey, chatId });
               limits.rest({ scopeKey, chatId });
               lookAtPaused(scope, chatId);
             }),

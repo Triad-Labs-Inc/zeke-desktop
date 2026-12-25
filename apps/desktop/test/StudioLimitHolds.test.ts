@@ -1385,6 +1385,42 @@ describe("Usage limits across a restart", () => {
     },
   );
 
+  it.live(
+    "still waits when a message of the person's began well and then hit the limit too",
+    () => {
+      const dirs = makeDirs();
+      const before = makeAgents();
+      const after = makeAgents();
+      return Effect.gen(function* () {
+        const chatId = yield* withApp(
+          before,
+          Effect.gen(function* () {
+            const thread = yield* wakeThread("cut off");
+            before.fail(yield* workingRun(before, thread), anHour());
+            yield* waitForStatuses(thread, ["interrupted"]);
+            const other = yield* makeChat("other");
+            const typed = yield* say(other, "Does it work again?");
+            yield* workingRun(before, other);
+            before.say(typed, "Let me see");
+            yield* pause(20);
+            before.fail(typed, anHour());
+            yield* waitForStatuses(other, ["failed"]);
+            return thread;
+          }),
+          { ...dirs, ...notQueued(before) },
+        );
+        yield* withApp(
+          after,
+          Effect.gen(function* () {
+            yield* waitForStatuses(chatId, ["interrupted", "queued"]);
+            assert.strictEqual(yield* waitOf(chatId), "claude-code until");
+          }),
+          dirs,
+        );
+      });
+    },
+  );
+
   it.live("still waits, for the same reason, and then goes on one at a time", () => {
     const dirs = makeDirs();
     const before = makeAgents();

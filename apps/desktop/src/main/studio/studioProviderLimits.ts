@@ -1,6 +1,6 @@
 import type { RunProviderLimit, RunTarget, StudioProvider } from "@zeke/shared";
 import { studioUpstreamOf } from "@zeke/shared/studioState";
-import type { SavedProviderLimit } from "./store/StudioStore.ts";
+import type { EndedProviderLimit, SavedProviderLimit } from "./store/StudioStore.ts";
 import { chatKeyOf } from "./studioRunOrder.ts";
 
 /**
@@ -109,15 +109,6 @@ const isOfModel = (model: string, name: string): boolean =>
     .split(/[^a-z0-9.]+/)
     .includes(name.toLowerCase());
 
-/** Whether a limit would hold a run on this target, were it on the same account. */
-export const isAboutTarget = (
-  limit: Pick<SavedProviderLimit, "provider" | "upstream" | "model">,
-  target: RunTarget,
-): boolean =>
-  limit.provider === target.provider &&
-  (limit.upstream === null || limit.upstream === studioUpstreamOf(target)) &&
-  (limit.model === null || isOfModel(target.model, limit.model));
-
 const isoOf = (millis: number): string => new Date(millis).toISOString();
 
 export class StudioProviderLimits {
@@ -134,6 +125,8 @@ export class StudioProviderLimits {
   >();
   /** Until when a thread rests, whatever limit is known. */
   private readonly rests = new Map<string, Deadline>();
+  /** Limits that ended and that `takeEnded` has yet to tell of. */
+  private justEnded: ReadonlyArray<EndedProviderLimit> = [];
   /** How often in a row a thread's run could not find out whether a limit was over. */
   private readonly failedTests = new Map<string, number>();
   private readonly accountOf: (provider: StudioProvider) => string | null;
@@ -161,10 +154,13 @@ export class StudioProviderLimits {
   private limitsOn(run: LimitedRun): ReadonlyArray<ProviderLimit> {
     const { target } = run;
     const account = this.accountOfRun(run);
+    const upstream = studioUpstreamOf(target);
     return Array.from(this.limits.values()).filter(
       (limit) =>
-        isAboutTarget(limit, target) &&
-        (limit.account === null || account === null || limit.account === account),
+        limit.provider === target.provider &&
+        (limit.account === null || account === null || limit.account === account) &&
+        (limit.upstream === null || limit.upstream === upstream) &&
+        (limit.model === null || isOfModel(target.model, limit.model)),
     );
   }
 
@@ -331,6 +327,9 @@ export class StudioProviderLimits {
   }
 
   private letNextGo(limit: ProviderLimit): void {
+    const { provider, account, upstream, model } = limit;
+    const at = isoOf(this.timing.now());
+    this.justEnded = [...this.justEnded, { provider, account, upstream, model, at }];
     limit.trying = null;
     limit.isOver = true;
     this.wait(limit, 0);
@@ -489,6 +488,13 @@ export class StudioProviderLimits {
     for (const limit of limits) limit.allowed.add(run.runId);
     const didRest = this.rests.delete(chatKeyOf(run));
     return limits.length > 0 || didRest;
+  }
+
+  /** The limits that ended since this was last asked, to forget what is saved of them. */
+  takeEnded(): ReadonlyArray<EndedProviderLimit> {
+    const ended = this.justEnded;
+    this.justEnded = [];
+    return ended;
   }
 
   /** Forgets limits that ended and that no waiting run is left to follow. */
