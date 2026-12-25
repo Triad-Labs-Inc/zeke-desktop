@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import type { StudioProvider, StudioRun, StudioScope, ZekeToolResponse } from "@zeke/shared";
+import type { StudioRun, StudioScope, ZekeToolResponse } from "@zeke/shared";
 import { generatedUiLimits } from "@zeke/shared/generatedUi";
 import { studioQuestionStatus } from "@zeke/shared/studioQuestions";
 import { studioPermissionModes } from "@zeke/shared/studioState";
@@ -18,8 +18,6 @@ import {
 import { Studio } from "../src/main/studio/Studio.ts";
 import { makeStudioIpcHandlers } from "../src/main/studio/studioIpcHandlers.ts";
 import { maxFailedWakes, messagesWaitingErrorCode } from "../src/main/studio/studioWakeRules.ts";
-import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
-import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
 import { StudioIpcChannel, type StudioQuestionReply } from "../src/studioIpc.ts";
 import {
   cleanupTempDirs,
@@ -27,6 +25,7 @@ import {
   makeTempDir,
   waitForEffect,
 } from "./studioRunnerTestHelpers.ts";
+import { type Agent, makeAgent } from "./studioQuestionTestHelpers.ts";
 import {
   makeStudioHarness,
   scopeA,
@@ -37,54 +36,7 @@ import {
 
 afterEach(cleanupTempDirs);
 
-/**
- * Asking and answering through the whole of Main, with a real store. The test
- * plays every agent: it calls their tools and says when their turn ends.
- */
-const makeAgent = () => {
-  const inputs: Array<AdapterRunInput> = [];
-  const endings = new Map<string, () => void>();
-  /** Runs that never got as far as an agent. */
-  const refused: Array<AdapterRunInput> = [];
-  const control = { refuse: false };
-  const adapterFor = (provider: StudioProvider): HarnessAdapter => ({
-    ...makeFakeAdapter({ provider, generateTitle: null }),
-    startRun: async (input) => {
-      input.emitter.emitStarted();
-      if (control.refuse) {
-        // As a harness whose sign-in fails: nobody got the prompt.
-        refused.push(input);
-        input.emitter.emitTerminal({ status: "failed", errorCode: "x", errorMessage: "Sign in." });
-        return { cancel: async () => {}, done: Promise.resolve() };
-      }
-      inputs.push(input);
-      input.emitter.emitPromptHandedOver();
-      const done = new Promise<void>((resolve) => {
-        endings.set(input.runId, () => {
-          input.emitter.emitTextDelta("Done");
-          input.emitter.emitTerminal({ status: "completed" });
-          resolve();
-        });
-      });
-      return {
-        cancel: async () => {
-          input.emitter.emitTerminal({ status: "cancelled" });
-        },
-        done,
-      };
-    },
-  });
-  return {
-    adapters: [adapterFor("claude-code"), adapterFor("antigravity")],
-    inputs,
-    refused,
-    control,
-    call: (index: number, tool: string, args: Record<string, unknown>) =>
-      Effect.promise(() => inputs[index]!.zekeTools!.execute(tool, args)),
-    finish: (index: number) => endings.get(inputs[index]!.runId)?.(),
-  };
-};
-type Agent = ReturnType<typeof makeAgent>;
+// Asking and answering through the whole of Main, with a real store and `makeAgent`'s agents.
 
 const pause = (millis: number) =>
   Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, millis)));
@@ -794,7 +746,6 @@ describe("the person's answer", () => {
     return withApp(agent, (harness) =>
       Effect.gen(function* () {
         const studio = yield* Studio;
-        const store = yield* StudioStore;
         const chatId = yield* makeChat("Launch");
         yield* say(chatId, "Go");
         yield* waitForPrompts(agent, 1);
@@ -826,7 +777,7 @@ describe("the person's answer", () => {
         assert.deepStrictEqual(openByPatches(harness), [questionId]);
         // Typed under a question the window could not draw: no option to fit.
         assert.strictEqual(yield* codeOf({ kind: "words", text: "Someone else" }), "ok");
-        assert.lengthOf(yield* store.listOpenQuestions(scopeA), 0);
+        assert.deepStrictEqual(yield* statusesOf(chatId), ["answered"]);
       }),
     );
   });
@@ -1105,6 +1056,38 @@ describe("a question left open", () => {
         yield* say(chatId, "Something else");
         yield* waitForPrompts(agent, 2);
         assert.include(agent.inputs[1]!.prompt, "do not wait for it");
+      }),
+    );
+  });
+
+  it.live("tells the thread that asked when an answer is dropped with the run that held it", () => {
+    const agent = makeAgent();
+    return withApp(agent, (harness) =>
+      Effect.gen(function* () {
+        const studio = yield* Studio;
+        const [asking, busy] = [yield* makeChat("Asking"), yield* makeChat("Busy")];
+        yield* studio.updateSettings({ maxRunningThreads: 1 });
+        yield* studio.setVisibleChat(asking);
+        yield* say(asking, "Go");
+        yield* waitForPrompts(agent, 1);
+        const questionId = yield* ask(agent, 0);
+        yield* finish(agent, 0, asking);
+        yield* say(busy, "Keep going");
+        yield* waitForPrompts(agent, 2);
+        assert.isTrue((yield* reply(questionId, picked("Banks"))).ok);
+        yield* waitForRuns(asking, (runs) => runs[1]?.status === "queued");
+        assert.deepStrictEqual(yield* statusesOf(asking), ["answered"]);
+
+        yield* studio.cancelRun({ runId: (yield* runsOf(asking))[1]!.runId });
+        yield* waitForRuns(asking, (runs) => runs[1]?.status === "cancelled");
+        yield* settle;
+        assert.deepStrictEqual(yield* statusesOf(asking), ["closed"]);
+        const told = harness.changed
+          .flatMap(({ patches }) => patches)
+          .flatMap((patch) =>
+            patch.kind === "thread_question_changed" ? [studioQuestionStatus(patch.question)] : [],
+          );
+        assert.deepStrictEqual(told, ["with_person", "answered", "closed"]);
       }),
     );
   });

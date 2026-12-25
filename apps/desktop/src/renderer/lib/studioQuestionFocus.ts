@@ -1,3 +1,4 @@
+import { isEditableTarget } from "./editableTarget.ts";
 import { modalDialogIsOpen } from "./modalDialog.ts";
 
 /**
@@ -24,13 +25,22 @@ export const isFirstHeard = (key: string): boolean => {
 };
 
 /** A question somebody asked to see whose thread is still opening. */
-let wanted: string | null = null;
+let wanted: { readonly questionId: string; readonly chatId: string } | null = null;
 
-/** Moves to a question's card, now or once its thread shows it. */
-export const goToStudioQuestion = (questionId: string): void => {
-  const card = openCards().find((each) => each.dataset["studioQuestion"] === questionId);
-  wanted = card === undefined ? questionId : null;
-  card?.focus();
+/** Moves to a question's card in the open thread. */
+export const goToStudioQuestion = (questionId: string): void =>
+  openCards()
+    .find((each) => each.dataset["studioQuestion"] === questionId)
+    ?.focus();
+
+/** Moves to a question once its thread, which is about to open, shows it. */
+export const wantStudioQuestion = (questionId: string, chatId: string): void => {
+  wanted = { questionId, chatId };
+};
+
+/** Another thread was opened instead: nobody waits for that question any more. */
+export const keepWantedStudioQuestionIn = (openChatId: string | null): void => {
+  if (wanted?.chatId !== openChatId) wanted = null;
 };
 
 /**
@@ -38,11 +48,14 @@ export const goToStudioQuestion = (questionId: string): void => {
  * to see it, or when it was nowhere; never away from what they are doing.
  */
 export const meetStudioQuestion = (questionId: string, card: HTMLElement): (() => void) => {
-  if (wanted === questionId) {
+  if (wanted?.questionId === questionId) {
     wanted = null;
+    if (isEditableTarget(document.activeElement)) return () => undefined;
     isFirstHeard(questionId);
     // After the conversation has scrolled to its end, as it does when it opens.
-    const frame = requestAnimationFrame(() => card.focus());
+    const frame = requestAnimationFrame(() => {
+      if (!isEditableTarget(document.activeElement)) card.focus();
+    });
     return () => cancelAnimationFrame(frame);
   }
   if (!heard.has(questionId) && isFocusNowhere() && !modalDialogIsOpen()) {

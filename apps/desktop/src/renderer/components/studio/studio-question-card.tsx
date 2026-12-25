@@ -18,6 +18,12 @@ import {
 import type { StudioQuestionReply } from "../../../studioIpc.ts";
 import { GeneratedQuestion } from "../../lib/generatedUi/generated-question.tsx";
 import {
+  answerStudioQuestion,
+  forgetQuestionAnswering,
+  questionAnsweringOf,
+  useQuestionAnswering,
+} from "../../lib/studioQuestionAnswers.ts";
+import {
   forgetQuestionDraft,
   keepQuestionDraft,
   readQuestionDraft,
@@ -27,7 +33,11 @@ import {
   leaveStudioQuestion,
   meetStudioQuestion,
 } from "../../lib/studioQuestionFocus.ts";
-import { studioQuestionClosedBy, studioQuestionTitle } from "../../lib/studioQuestionView.ts";
+import {
+  studioQuestionClosedBy,
+  type StudioQuestionGroup,
+  studioQuestionTitle,
+} from "../../lib/studioQuestionView.ts";
 import { studioThreadTitle } from "../../lib/studioProjects.ts";
 import { studioStore, useStudioStore } from "../../lib/studioStore.ts";
 import { cn } from "../../lib/utils.ts";
@@ -52,14 +62,6 @@ export function StudioQuestionLine({ children }: { readonly children: ReactNode 
   );
 }
 
-/** What the person did last with an open question, for when it closes or fails. */
-interface Attempt {
-  isShown: boolean;
-  isAnswered: boolean;
-  /** What had the focus when Send or Skip was pressed. */
-  pressed: HTMLElement | null;
-}
-
 function OpenQuestion({
   question,
   card,
@@ -67,29 +69,24 @@ function OpenQuestion({
 }: {
   readonly question: StudioThreadMessage;
   readonly card: { readonly current: HTMLElement | null };
-  /** Called just before this goes from the page, while the focus is still where it was. */
-  readonly onLeave: (attempt: Attempt) => void;
+  /**
+   * Called just before this goes from the page, while the focus is still
+   * where it was, with what had it when Send or Skip was pressed.
+   */
+  readonly onLeave: (pressed: HTMLElement | null) => void;
 }) {
   const [scope] = useState(() => studioStore.getState().scope);
   const [keptDrafts] = useState(() =>
     scope === null ? undefined : readQuestionDraft(scope, question.id),
   );
-  const [saving, setSaving] = useState<"send" | "skip" | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const attemptRef = useRef<Attempt>({ isShown: true, isAnswered: false, pressed: null });
+  const { saving, problem } = useQuestionAnswering(question.id);
+  const pressedRef = useRef<HTMLElement | null>(null);
 
-  useLayoutEffect(() => {
-    const attempt = attemptRef.current;
-    attempt.isShown = true;
-    return () => {
-      attempt.isShown = false;
-      onLeave(attempt);
-    };
-  }, [onLeave]);
+  useLayoutEffect(() => () => onLeave(pressedRef.current), [onLeave]);
 
   useEffect(() => {
     if (problem !== null && isFocusNowhere()) {
-      attemptRef.current.pressed?.focus();
+      pressedRef.current?.focus();
     }
   }, [problem]);
 
@@ -100,28 +97,11 @@ function OpenQuestion({
     [scope, question.id],
   );
 
-  const answer = async (reply: StudioQuestionReply) => {
-    const attempt = attemptRef.current;
+  const answer = (reply: StudioQuestionReply) => {
     const focused = document.activeElement;
-    attempt.pressed =
+    pressedRef.current =
       focused instanceof HTMLElement && card.current?.contains(focused) === true ? focused : null;
-    attempt.isAnswered = true;
-    setProblem(null);
-    setSaving(reply.kind === "skip" ? "skip" : "send");
-    const { actions } = studioStore.getState();
-    if (await actions.answerQuestion(question.id, reply)) {
-      // The card changes once main tells every window.
-      return;
-    }
-    attempt.isAnswered = false;
-    // The reason belongs in the card; with the card gone, it stays where the page shows errors.
-    if (attempt.isShown) {
-      setProblem(studioStore.getState().actionError ?? "Could not send your answer. Try again.");
-      actions.dismissError();
-    }
-    setSaving(null);
-    // Reported, so it holds none of what was asked or answered.
-    throw new Error("An answer to a Studio question was not saved.");
+    return answerStudioQuestion(question.id, reply);
   };
 
   return (
@@ -214,12 +194,16 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
   /** Where the focus belongs once an open question has gone. */
   const focusAfterRef = useRef<"next" | "here" | null>(null);
   const wasOpenRef = useRef(false);
-  const noteLeave = useCallback(({ isAnswered, pressed }: Attempt) => {
-    const isInside = cardRef.current?.contains(document.activeElement) === true;
-    // A pressed button that went off has let the focus go.
-    const isLeft = isInside || (pressed !== null && isFocusNowhere());
-    focusAfterRef.current = isAnswered && isLeft ? "next" : isInside ? "here" : null;
-  }, []);
+  const noteLeave = useCallback(
+    (pressed: HTMLElement | null) => {
+      const isAnswered = questionAnsweringOf(question.id).saving !== null;
+      const isInside = cardRef.current?.contains(document.activeElement) === true;
+      // A pressed button that went off has let the focus go.
+      const isLeft = isInside || (pressed !== null && isFocusNowhere());
+      focusAfterRef.current = isAnswered && isLeft ? "next" : isInside ? "here" : null;
+    },
+    [question.id],
+  );
 
   useEffect(() => {
     const card = cardRef.current;
@@ -231,6 +215,7 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
     }
     if (wasOpenRef.current) {
       wasOpenRef.current = false;
+      forgetQuestionAnswering(question.id);
       const { scope } = studioStore.getState();
       if (scope !== null) forgetQuestionDraft(scope, question.id);
     }
@@ -288,11 +273,14 @@ export const StudioQuestionCard = memo(function StudioQuestionCard({
   );
 });
 
-/** Everything asked at one place in the conversation, in order. */
-export function StudioQuestionCards({
-  entries,
-}: {
-  readonly entries: ReadonlyArray<StudioThreadQuestion> | undefined;
-}) {
-  return entries?.map((entry) => <StudioQuestionCard key={entry.question.id} entry={entry} />);
+/** Everything one run asked, in order. */
+export function StudioQuestionCards({ group }: { readonly group: StudioQuestionGroup }) {
+  return (
+    // As close to the reply above it as the reply's own parts are to each other.
+    <div className="-mt-2 flex min-w-0 flex-col gap-2.5">
+      {group.entries.map((entry) => (
+        <StudioQuestionCard key={entry.question.id} entry={entry} />
+      ))}
+    </div>
+  );
 }

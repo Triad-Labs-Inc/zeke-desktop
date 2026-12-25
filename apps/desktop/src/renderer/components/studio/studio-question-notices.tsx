@@ -2,7 +2,12 @@ import type { StudioThreadMessage } from "@zeke/shared";
 import { studioQuestionStatus } from "@zeke/shared/studioQuestions";
 import { memo, useEffect, useMemo, useRef } from "react";
 import { keepQuestionDraftsTo } from "../../lib/studioQuestionDrafts.ts";
-import { goToStudioQuestion, isFirstHeard } from "../../lib/studioQuestionFocus.ts";
+import {
+  goToStudioQuestion,
+  isFirstHeard,
+  keepWantedStudioQuestionIn,
+  wantStudioQuestion,
+} from "../../lib/studioQuestionFocus.ts";
 import {
   type StudioQuestionInside,
   studioQuestionsInside,
@@ -45,7 +50,8 @@ export function StudioQuestionsInsideNotice({ chatId }: { readonly chatId: strin
           <li key={thread.chatId} className="flex min-w-0 items-center gap-3 px-4 py-2">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <StudioQuestionLine>
-                {fromWords(thread.questions.length)} <bdi>{thread.title}</bdi>
+                {fromWords(thread.questions.length)}{" "}
+                <bdi className="text-foreground">{thread.title}</bdi>
               </StudioQuestionLine>
               <InsideQuestionTitle question={thread.questions[0]} />
             </div>
@@ -56,7 +62,7 @@ export function StudioQuestionsInsideNotice({ chatId }: { readonly chatId: strin
               aria-label={`Open ${thread.title} to answer`}
               onClick={() => {
                 const [first] = thread.questions;
-                if (first !== undefined) goToStudioQuestion(first.id);
+                if (first !== undefined) wantStudioQuestion(first.id, thread.chatId);
                 void actions.selectChat(thread.chatId);
               }}
             >
@@ -120,6 +126,8 @@ export const StudioQuestionWatch = memo(function StudioQuestionWatch({
   );
   const inside = useQuestionsInside(chatId);
   const voice = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => keepWantedStudioQuestionIn(chatId), [chatId]);
 
   useEffect(() => {
     if (isCovered) {

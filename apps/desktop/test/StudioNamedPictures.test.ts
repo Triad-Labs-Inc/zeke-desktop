@@ -150,7 +150,7 @@ const messageOf = (answer: ZekeToolResponse) => (answer.ok ? "" : answer.message
 
 /** The picture the newest open question was saved with. */
 const savedPicture = Effect.gen(function* () {
-  const question = (yield* (yield* StudioStore).listOpenQuestions(scopeA)).at(-1)!;
+  const question = (yield* (yield* StudioStore).listOpenQuestionsForPerson(scopeA)).at(-1)!;
   const reading = readSavedGeneratedUi(savedStudioQuestion(question));
   const look = reading.status === "ready" ? reading.spec.elements["look"] : undefined;
   const preview = look?.type === "Compare" ? look.props.options[0]?.preview : undefined;
@@ -343,7 +343,7 @@ describe("a picture the run just made", () => {
         }
         yield* waitForEffect(() => versions.pipe(Effect.map((all) => all.length === 1)));
         assert.deepStrictEqual(yield* versions, [2]);
-        assert.lengthOf(yield* store.listOpenQuestions(scopeA), 0);
+        assert.lengthOf(yield* store.listOpenQuestionsForPerson(scopeA), 0);
       }),
     ),
   );
@@ -428,7 +428,7 @@ describe("a picture the run just made", () => {
         writeFileSync(file, bluePng);
         const refused = yield* askWith(agent, next.index, picture, {}, { file: "a.png" });
         assert.include(messageOf(refused), "Call again");
-        assert.lengthOf(yield* store.listOpenQuestions(scopeA), 0);
+        assert.lengthOf(yield* store.listOpenQuestionsForPerson(scopeA), 0);
         const gone = yield* store.askQuestion(scopeA, {
           id: "gone",
           fromRunId: agent.inputs[next.index]!.runId,
@@ -495,7 +495,7 @@ describe("a picture the run just made", () => {
           const refused = yield* askWith(agent, index, preview);
           assert.strictEqual(refused.ok ? "" : refused.error, "invalid_payload");
         }
-        assert.lengthOf(yield* store.listOpenQuestions(scopeA), 0);
+        assert.lengthOf(yield* store.listOpenQuestionsForPerson(scopeA), 0);
         assert.lengthOf(yield* store.listLibraryFiles(scopeA, { sourceChatId: chatId }), 0);
       }),
     ),
@@ -538,7 +538,7 @@ describe("a picture of the library", () => {
         );
         assert.include(unclear, '2 files named "hero.png"');
         assert.include(unclear, JSON.stringify(picture));
-        assert.lengthOf(yield* store.listOpenQuestions(scopeA), 2);
+        assert.lengthOf(yield* store.listOpenQuestionsForPerson(scopeA), 2);
 
         yield* harness.selectWorkspace(scopeB.accountId, scopeB.workspaceId);
         const there = yield* makeThread("There", undefined, scopeB);

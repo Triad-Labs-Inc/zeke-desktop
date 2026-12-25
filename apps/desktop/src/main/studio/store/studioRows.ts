@@ -177,7 +177,7 @@ export const readBoolColumn = (
   return corruptRow(dbPath, reason);
 };
 
-const parseJsonColumn = (dbPath: string, value: SQLOutputValue | undefined): unknown => {
+export const parseJsonColumn = (dbPath: string, value: SQLOutputValue | undefined): unknown => {
   if (value === null || value === undefined) {
     return null;
   }

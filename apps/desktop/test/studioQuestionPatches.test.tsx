@@ -72,9 +72,16 @@ describe("the window's open questions", () => {
       },
     });
     const { answerQuestion } = store.getState().actions;
-    expect(await answerQuestion("b", { kind: "skip" })).toBe(true);
-    expect(await answerQuestion("b", { kind: "skip" })).toBe(false);
-    expect(store.getState().actionError).toBe("Already answered.");
+    expect(await answerQuestion("b", { kind: "skip" })).toEqual({ kind: "saved" });
+    expect(await answerQuestion("b", { kind: "skip" })).toEqual({
+      kind: "failed",
+      reason: "Already answered.",
+    });
+    expect(store.getState().actionError).toBeNull();
+    // Refused once the window is elsewhere: that is no word on the answer.
+    const leaving = answerQuestion("b", { kind: "skip" });
+    store.getState().actions.setScope({ ...scope, workspaceId: "w-other" });
+    expect(await leaving).toEqual({ kind: "left" });
     const [call] = fake.studioCalls.filter(({ name }) => name === "answerStudioQuestion");
     expect(call?.args).toEqual([
       { questionId: "b", reply: { kind: "skip" }, expectedScope: scope },

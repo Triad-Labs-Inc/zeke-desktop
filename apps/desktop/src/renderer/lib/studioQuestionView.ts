@@ -1,7 +1,7 @@
 import type { StudioMessage, StudioRun, StudioThreadMessage } from "@zeke/shared";
 import { generatedUiQuestions, readSavedGeneratedUi } from "@zeke/shared/generatedUi";
 import { savedStudioQuestion, type StudioThreadQuestion } from "@zeke/shared/studioQuestions";
-import { isThreadMessageFromPerson } from "@zeke/shared/studioState";
+import { isThreadMessageFromPerson, studioUserStopErrorCode } from "@zeke/shared/studioState";
 import type { StudioChatPage, StudioChatSummary } from "../../studioIpc.ts";
 import { studioThreadTitle } from "./studioProjects.ts";
 
@@ -19,9 +19,13 @@ export const studioQuestionTitle = (question: Pick<StudioThreadMessage, "payload
     : (generatedUiQuestions(reading.spec)[0]?.props.label ?? "");
 };
 
-/** Why nobody will answer a closed question: whichever came first after its thread asked. */
+/**
+ * Why nobody will answer a closed question: whichever came first after its
+ * thread asked. The rules are the store's (`isPassedOverByRunSql` and the
+ * settling of stopped runs in `studioThreadMessageOps.ts`).
+ */
 export const studioQuestionClosedBy = (
-  question: Pick<StudioThreadMessage, "fromRunId">,
+  question: Pick<StudioThreadMessage, "fromRunId" | "createdAt">,
   runs: ReadonlyArray<StudioRun>,
 ): "stopped" | "went_on" | null => {
   const asked = runs.findIndex(({ runId }) => runId === question.fromRunId);
@@ -29,10 +33,16 @@ export const studioQuestionClosedBy = (
     return null;
   }
   for (const [index, run] of runs.slice(asked).entries()) {
-    if (index > 0 && run.origin !== "delegation") {
+    const isWordOfThePerson =
+      index > 0 &&
+      run.origin === "studio" &&
+      run.recoveryOfRunId === null &&
+      // One already queued when the thread asked says nothing about the question.
+      run.createdAt >= question.createdAt;
+    if (isWordOfThePerson) {
       return "went_on";
     }
-    if (run.status === "cancelled") {
+    if (run.errorCode === studioUserStopErrorCode) {
       return "stopped";
     }
   }
@@ -73,11 +83,19 @@ export const studioQuestionsInside = (
   });
 };
 
+/** What one run asked, drawn as one keyed piece of the conversation. */
+export interface StudioQuestionGroup {
+  /** The same wherever it stands, so its cards keep what is typed in them. */
+  readonly key: string;
+  readonly entries: ReadonlyArray<StudioThreadQuestion>;
+}
+
 export interface StudioQuestionPlaces {
-  /** By the run that asked. */
-  readonly byRun: ReadonlyMap<string, ReadonlyArray<StudioThreadQuestion>>;
+  /** By the last message of the run that asked, under which it goes. */
+  readonly afterMessage: ReadonlyMap<string, StudioQuestionGroup>;
   /** Asked by a run the conversation shows nothing of. */
-  readonly unplaced: ReadonlyArray<StudioThreadQuestion>;
+  readonly unplaced: ReadonlyArray<StudioQuestionGroup>;
+  readonly askingRunIds: ReadonlySet<string>;
   /** The person's answers, which show at their questions. */
   readonly answerIds: ReadonlySet<string>;
   /** Whether an answer of the person's has not reached the agent yet. */
@@ -87,25 +105,33 @@ export interface StudioQuestionPlaces {
 /** Where a thread's questions and their answers belong in its conversation. */
 export const placeStudioQuestions = (
   questions: ReadonlyArray<StudioThreadQuestion> | undefined,
-  messages: ReadonlyArray<Pick<StudioMessage, "runId">>,
+  messages: ReadonlyArray<Pick<StudioMessage, "messageId" | "runId">>,
   threadMessagesByRun: StudioChatPage["threadMessagesByRun"],
 ): StudioQuestionPlaces => {
   const byRun = new Map<string, Array<StudioThreadQuestion>>();
-  const unplaced: Array<StudioThreadQuestion> = [];
   const answerIds = new Set<string>();
-  if (questions !== undefined && questions.length > 0) {
-    const shownRuns = new Set(messages.map(({ runId }) => runId));
-    for (const entry of questions) {
-      const { fromRunId } = entry.question;
-      if (fromRunId === null || !shownRuns.has(fromRunId)) {
-        unplaced.push(entry);
-      } else {
-        byRun.set(fromRunId, [...(byRun.get(fromRunId) ?? []), entry]);
-      }
-      if (entry.answer !== null && isThreadMessageFromPerson(entry.answer)) {
-        answerIds.add(entry.answer.id);
-      }
+  for (const entry of questions ?? []) {
+    const runId = entry.question.fromRunId ?? "";
+    const others = byRun.get(runId);
+    if (others === undefined) byRun.set(runId, [entry]);
+    else others.push(entry);
+    if (entry.answer !== null && isThreadMessageFromPerson(entry.answer)) {
+      answerIds.add(entry.answer.id);
     }
+  }
+  const lastMessages = new Map<string, string>();
+  if (byRun.size > 0) {
+    for (const { messageId, runId } of messages) {
+      if (runId !== null) lastMessages.set(runId, messageId);
+    }
+  }
+  const afterMessage = new Map<string, StudioQuestionGroup>();
+  const unplaced: Array<StudioQuestionGroup> = [];
+  for (const [runId, entries] of byRun) {
+    const group = { key: `questions ${runId}`, entries };
+    const messageId = lastMessages.get(runId);
+    if (messageId === undefined) unplaced.push(group);
+    else afterMessage.set(messageId, group);
   }
   const waiting = new Set(answerIds);
   if (waiting.size > 0) {
@@ -113,5 +139,11 @@ export const placeStudioQuestions = (
       waiting.delete(message.id);
     }
   }
-  return { byRun, unplaced, answerIds, isAnswerWaiting: waiting.size > 0 };
+  return {
+    afterMessage,
+    unplaced,
+    askingRunIds: new Set(byRun.keys()),
+    answerIds,
+    isAnswerWaiting: waiting.size > 0,
+  };
 };

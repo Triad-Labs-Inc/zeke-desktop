@@ -93,13 +93,6 @@ export const makeQuestionOps = (args: {
       WHERE q.from_chat_id = ? AND q.kind = 'question'
         AND a.kind = 'answer' AND a.state <> 'cancelled'`,
   );
-  const listOpenStmt = db.prepare(
-    `SELECT q.* FROM thread_messages q
-       JOIN chats c ON c.chat_id = q.from_chat_id
-      WHERE q.kind = 'question' AND q.state <> 'cancelled'
-        AND c.status = 'active' AND c.deleted_at IS NULL AND ${isOpenQuestionSql("q")}
-      ORDER BY q.created_at ASC, q.rowid ASC`,
-  );
   // One cancelled by Stop is told of by the first run after it. Of older ones no more can
   // have been open at once than the limit, so the newest are enough.
   const listLostStmt = db.prepare(
@@ -232,10 +225,6 @@ export const makeQuestionOps = (args: {
           return { question, answer: answers.get(question.id) ?? null };
         });
       }),
-
-    /** Every question of a thread that is not settled which waits for an answer, from anyone. */
-    listOpenQuestions: (): ReadonlyArray<StudioThreadMessage> =>
-      runOp("list_open_questions", () => listOpenStmt.all().map(decode)),
 
     /**
      * What this run's thread asked before and will get no answer to: the person's

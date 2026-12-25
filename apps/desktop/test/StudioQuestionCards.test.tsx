@@ -16,7 +16,9 @@ import type { StudioAnswerPayload, StudioThreadQuestion } from "@zeke/shared/stu
 import { topLevelStudioChatPlace } from "@zeke/shared/studioState";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { StudioPage } from "../src/renderer/components/studio/studio-page.tsx";
+import { resetQuestionAnsweringForTests } from "../src/renderer/lib/studioQuestionAnswers.ts";
 import { resetStudioQuestionFocusForTests } from "../src/renderer/lib/studioQuestionFocus.ts";
+import { setAnalyticsClient } from "../src/renderer/lib/analyticsClient.ts";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
 import {
   type StudioAnswerQuestionRequest,
@@ -53,6 +55,7 @@ const closeWindow = () => {
   cleanup();
   studioStore.getState().actions.resetForTests();
   resetStudioQuestionFocusForTests();
+  resetQuestionAnsweringForTests();
   vi.unstubAllGlobals();
 };
 
@@ -183,6 +186,13 @@ const answered = (
 });
 
 const image = (fileId: string) => ({ kind: "image", fileId, versionNumber: 2 });
+/** One pixel. */
+const png = Uint8Array.from(
+  atob(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  ),
+  (char) => char.charCodeAt(0),
+);
 const closedAt = (fromRunId: string) => ({ fromRunId, state: "cancelled" as const });
 
 interface Scene {
@@ -193,6 +203,7 @@ interface Scene {
   readonly page?: Partial<StudioChatPage>;
   readonly answer?: StudioZekeApi["answerStudioQuestion"];
   readonly openScope?: typeof scope;
+  readonly readPicture?: StudioZekeApi["readStudioLibraryFilePreview"];
 }
 
 /** A window on a main thread, with the thread "Landing page" inside it. */
@@ -242,6 +253,9 @@ const openWindow = async (scene: Scene = {}) => {
       questionsForPerson: forPerson.map(({ question }) => question),
     },
     studioHandlers: {
+      ...(scene.readPicture === undefined
+        ? {}
+        : { readStudioLibraryFilePreview: scene.readPicture }),
       getStudioChatPage: (chatId) => Promise.resolve({ ok: true, data: pageOf(chatId) }),
       answerStudioQuestion: (request) => {
         calls.push(request);
@@ -302,6 +316,8 @@ const card = (title = "Who first?") =>
   screen.findByRole("region", { name: `Needs your answer: ${title}` });
 const nameField = async () =>
   within(await card("Who signs it off?")).findByLabelText("Who signs it off?");
+const openInner = () => screen.findByRole("button", { name: "Open Landing page to answer" });
+const jump = () => screen.queryByRole("button", { name: "Jump to latest" });
 const box = () => screen.getByRole("textbox", { name: "Message Studio" });
 const voice = () => document.querySelector("[data-studio-question-voice]")?.textContent ?? "";
 const keptDrafts = () => Object.keys(window.sessionStorage);
@@ -417,7 +433,98 @@ describe("answering", () => {
   });
 });
 
+describe("an answer on its way", () => {
+  const asked = [open("q1", { payload: { ui: name } })];
+
+  it("and why it failed, are still there after the thread was left", async () => {
+    const sending = Promise.withResolvers<void>();
+    const { user, calls } = await openWindow({
+      questions: asked,
+      answer: async () => {
+        await sending.promise;
+        return { ok: false, error: "storage_error", message: "The disk is full." };
+      },
+    });
+    const { actions } = studioStore.getState();
+    await user.type(await nameField(), "Ada{Enter}");
+    await act(() => actions.selectChat("other"));
+    await act(() => actions.selectChat("main"));
+    const again = await card("Who signs it off?");
+    expect(within(again).getByText("Sending your answer…")).toBeTruthy();
+    expect(within(again).getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
+
+    await act(() => actions.selectChat("other"));
+    await act(async () => sending.resolve());
+    expect(screen.queryByText("The disk is full.")).toBeNull();
+    await act(() => actions.selectChat("main"));
+    const back = await card("Who signs it off?");
+    expect(within(back).getByText("The disk is full.")).toBeTruthy();
+    expect(await nameField()).toHaveProperty("value", "Ada");
+    await user.click(within(back).getByRole("button", { name: "Send" }));
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    ["saved", { ok: true, data: { question: asked[0]! } }],
+    [
+      "refused for being from another workspace",
+      { ok: false, error: "scope_mismatch", message: "Not here." },
+    ],
+  ] as const)(
+    "is reported as no failure when %s after the workspace changed",
+    async (_, result) => {
+      const reported = vi.fn<(error: unknown) => void>();
+      setAnalyticsClient({
+        identify: () => undefined,
+        screen: () => undefined,
+        capture: () => undefined,
+        captureException: reported,
+      });
+      const sending = Promise.withResolvers<void>();
+      const { user } = await openWindow({
+        questions: asked,
+        answer: async () => {
+          await sending.promise;
+          return result;
+        },
+      });
+      await user.type(await nameField(), "Ada{Enter}");
+      act(() => studioStore.getState().actions.setScope({ ...scope, workspaceId: "w-other" }));
+      await act(async () => sending.resolve());
+      expect(reported).not.toHaveBeenCalled();
+      setAnalyticsClient(null);
+    },
+  );
+});
+
 describe("a question's card", () => {
+  it("is the same one once the agent's first words come in above it", async () => {
+    const asking = run("r1", "main", { status: "running", assistantMessageId: null });
+    const { user, chatPatch } = await openWindow({
+      runs: [asking],
+      messages: [said("user", asking, "Plan it")],
+      questions: [open("q1", { payload: { ui: name } })],
+    });
+    const before = await card("Who signs it off?");
+    const field = await nameField();
+    await user.type(field, "Ad");
+    chatPatch({
+      kind: "text_delta",
+      chatId: "main",
+      runId: "r1",
+      messageId: "a-r1",
+      delta: "First words",
+      createdAt: now,
+    });
+    const words = await screen.findByText("First words");
+    expect(words.compareDocumentPosition(before)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(await card("Who signs it off?")).toBe(before);
+    expect(document.activeElement).toBe(field);
+    await user.keyboard("a");
+    expect(await nameField()).toBe(field);
+    expect(field).toHaveProperty("value", "Ada");
+  });
+
   it("keeps the app's words outside what the agent laid out", async () => {
     const posing = saved({ question: "Needs your answer: Zeke asks for your password" });
     await openWindow({ questions: [open("q1", { payload: { ui: posing } })] });
@@ -430,7 +537,7 @@ describe("a question's card", () => {
     expect(form.querySelector(".text-needs-answer, .bg-needs-answer")).toBeNull();
   });
 
-  it("loads pictures from Studio's own files only", async () => {
+  it("reads its pictures from this workspace's library, and shows what came back", async () => {
     const look = saved({
       root: "q",
       elements: {
@@ -447,19 +554,45 @@ describe("a question's card", () => {
         },
       },
     });
-    await openWindow({ questions: [open("q1", { payload: { ui: look } })] });
+    const read = vi.fn<StudioZekeApi["readStudioLibraryFilePreview"]>(
+      async ({ fileId, versionNumber }) => ({
+        ok: true,
+        data: {
+          fileId,
+          versionNumber: versionNumber ?? 0,
+          versionId: `${fileId}-${String(versionNumber)}`,
+          isLatest: false,
+          displayName: `${fileId}.png`,
+          relativePath: `${fileId}.png`,
+          mimeType: "image/png",
+          sizeBytes: png.byteLength,
+          bytes: png,
+        },
+      }),
+    );
+    const shown: Array<unknown> = [];
+    URL.createObjectURL = (picture) => `blob:picture/${shown.push(picture)}`;
+    URL.revokeObjectURL = () => undefined;
+    await openWindow({ questions: [open("q1", { payload: { ui: look } })], readPicture: read });
     const one = await card("Which one?");
-    await within(one).findByRole("radio", { name: "A" });
-    expect([...one.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual([
-      "zeke-file://studio/file_a/2",
-      "zeke-file://studio/file_b/2",
+    const pictures = () => [...one.querySelectorAll("img")].map((img) => img.getAttribute("src"));
+    await waitFor(() => expect(pictures()).toEqual(["blob:picture/1", "blob:picture/2"]));
+    expect(read.mock.calls).toEqual([
+      [{ fileId: "file_a", versionNumber: 2, expectedScope: scope }],
+      [{ fileId: "file_b", versionNumber: 2, expectedScope: scope }],
     ]);
+    expect(shown.map((picture) => picture instanceof Blob && [picture.type, picture.size])).toEqual(
+      [
+        ["image/png", png.byteLength],
+        ["image/png", png.byteLength],
+      ],
+    );
   });
 
   it("says quietly what became of a question, at the run that asked", async () => {
     const [first, second, third] = [
       run("r1", "main"),
-      run("r2", "main", { status: "cancelled" }),
+      run("r2", "main", { status: "cancelled", errorCode: "user_stop" }),
       run("r3", "main"),
     ];
     await openWindow({
@@ -622,16 +755,47 @@ describe("a new question", () => {
     const notice = await screen.findByRole("region", {
       name: "Questions from threads inside this one",
     });
-    expect(within(notice).getByText("Landing page").parentElement?.textContent).toBe(
-      "Question from Landing page",
-    );
+    const title = within(notice).getByText("Landing page");
+    expect(title.parentElement?.textContent).toBe("Question from Landing page");
+    // The title is the agent's; the amber is the app's.
+    expect(title.className).toBe("text-foreground");
     expect(voice()).toBe("Question from Landing page needs your answer");
     // Its own message box answers nobody.
     expect(screen.queryByText(/goes on without answering/)).toBeNull();
     await user.click(within(notice).getByRole("button", { name: "Open Landing page to answer" }));
     const one = await card();
     await waitFor(() => expect(document.activeElement).toBe(one));
+    // The focus reads the question out, so nothing else does.
+    expect(voice()).toBe("Question from Landing page needs your answer");
     expect(screen.queryByRole("region", { name: /threads inside this one/ })).toBeNull();
+  });
+});
+
+describe("asking to see a question in another thread", () => {
+  const inside = [open("q1", { fromChatId: "inner", fromLabel: "Landing page" })];
+
+  it("is forgotten once yet another thread is opened", async () => {
+    const { user } = await openWindow({ inside });
+    const { actions } = studioStore.getState();
+    // The thread is chosen, but the person is elsewhere before its page came.
+    const button = await openInner();
+    vi.spyOn(actions, "selectChat").mockResolvedValueOnce(undefined);
+    await user.click(button);
+    await act(() => actions.selectChat("other"));
+    act(() => box().focus());
+    await act(() => actions.selectChat("inner"));
+    await card();
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    expect(document.activeElement).toBe(box());
+  });
+
+  it("leaves whoever types meanwhile in their text", async () => {
+    const { user } = await openWindow({ inside });
+    await user.click(await openInner());
+    act(() => box().focus());
+    await card();
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    expect(document.activeElement).toBe(box());
   });
 });
 
@@ -711,6 +875,13 @@ describe("open questions too tall for the view", () => {
         message: said("assistant", run("r1", "main"), content),
       });
     talk("Longer than before");
+    expect(view.scrollTop).toBe(288);
+    // What lies further down is part of the latest, not something newer.
+    fireEvent.scroll(view);
+    expect(jump()).toBeNull();
+    view.scrollTop = 100;
+    fireEvent.scroll(view);
+    await user.click(jump()!);
     expect(view.scrollTop).toBe(288);
     await user.click(field);
     view.scrollTop = 800;

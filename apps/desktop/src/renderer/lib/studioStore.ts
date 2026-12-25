@@ -1320,16 +1320,23 @@ export const createStudioStore = (
       },
 
       answerQuestion: async (questionId, reply) => {
-        let isAnswered = false;
-        await runScopedAction({
-          fallbackError: "Could not send your answer. Try again.",
-          run: (api, scope) =>
-            api.answerStudioQuestion({ questionId, reply, expectedScope: scope }),
-          onSuccess: () => {
-            isAnswered = true;
-          },
-        });
-        return isAnswered;
+        const api = getApi();
+        const { scope, scopeGeneration } = get();
+        if (api === undefined || scope === null) {
+          return { kind: "left" };
+        }
+        const answer = await api
+          .answerStudioQuestion({ questionId, reply, expectedScope: scope })
+          .catch(() => ({
+            ok: false as const,
+            message: "Could not send your answer. Try again.",
+          }));
+        if (answer.ok) {
+          return { kind: "saved" };
+        }
+        return get().scopeGeneration === scopeGeneration
+          ? { kind: "failed", reason: answer.message }
+          : { kind: "left" };
       },
 
       recoverRun: async (chatId, runId, mode) => {

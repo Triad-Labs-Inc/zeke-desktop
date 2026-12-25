@@ -61,19 +61,35 @@ describe("answers kept until they are sent", () => {
 
 const run = (runId: string, more: Partial<StudioRun> = {}) =>
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- all that is read of a run here
-  ({ runId, origin: "studio", status: "completed", ...more }) as StudioRun;
+  ({
+    runId,
+    origin: "studio",
+    status: "completed",
+    errorCode: null,
+    recoveryOfRunId: null,
+    createdAt: "2026-01-01T00:02:00.000Z",
+    ...more,
+  }) as StudioRun;
 
 const closedBy = (...runs: ReadonlyArray<StudioRun>) =>
-  studioQuestionClosedBy({ fromRunId: "asked" }, runs);
+  studioQuestionClosedBy({ fromRunId: "asked", createdAt: "2026-01-01T00:01:00.000Z" }, runs);
 
 it("a question closes by what came first after its thread asked", () => {
   const asked = run("asked");
   const mail = run("mail", { origin: "delegation" });
-  expect(closedBy(run("before", { status: "cancelled" }), asked)).toBeNull();
-  expect(closedBy(run("asked", { status: "cancelled" }), run("next"))).toBe("stopped");
+  const stop = { status: "cancelled", errorCode: "user_stop" } as const;
+  expect(closedBy(run("before", stop), asked)).toBeNull();
+  expect(closedBy(run("asked", stop), run("next"))).toBe("stopped");
+  // Settled, or a tool that let go: nobody pressed Stop.
+  expect(closedBy(run("asked", { status: "cancelled", errorCode: "chat_archived" }))).toBeNull();
+  expect(closedBy(asked, run("again", { recoveryOfRunId: "asked" }))).toBeNull();
+  // Written before the thread asked, though it ran after.
+  const queued = run("queued", { createdAt: "2026-01-01T00:00:00.000Z" });
+  expect(closedBy(asked, queued)).toBeNull();
+  expect(closedBy(asked, { ...queued, ...stop })).toBe("stopped");
   expect(closedBy(asked, mail, run("next"))).toBe("went_on");
-  expect(closedBy(asked, { ...mail, status: "cancelled" }, run("next"))).toBe("stopped");
-  expect(closedBy(asked, run("next", { status: "cancelled" }))).toBe("went_on");
+  expect(closedBy(asked, { ...mail, ...stop }, run("next"))).toBe("stopped");
+  expect(closedBy(asked, run("next", stop))).toBe("went_on");
   expect(closedBy(run("next"))).toBeNull();
 });
 
