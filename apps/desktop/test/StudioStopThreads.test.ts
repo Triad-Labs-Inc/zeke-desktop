@@ -568,6 +568,83 @@ describe("Stop", () => {
   });
 });
 
+describe("after Stop", () => {
+  it.live("a thread that was cut off takes more work, but without the access it had", () => {
+    const agent = makeAgent();
+    const dirs = makeDirs();
+    return Effect.gen(function* () {
+      const { main, outer } = yield* withApp(
+        agent,
+        Effect.gen(function* () {
+          const store = yield* StudioStore;
+          const id = yield* makeMain(agent);
+          const target = makeBaseTarget();
+          const { chat, brief } = yield* store.createChildChat(scopeA, {
+            parentChatId: id,
+            title: "Outer",
+            lastTarget: {
+              ...target,
+              options: { ...target.options, permissionMode: "full_access" },
+            },
+            brief: { body: "Do it." },
+          });
+          yield* (yield* Studio).mailbox.saved(scopeA, [brief]);
+          yield* waitForRun(agent, chat.chatId);
+          assert.strictEqual(
+            agent.inputOf(chat.chatId)?.target.options.permissionMode,
+            "full_access",
+          );
+          return { main: id, outer: chat.chatId };
+        }),
+        dirs,
+      );
+      yield* withApp(
+        agent,
+        Effect.gen(function* () {
+          assert.strictEqual(yield* statusOf(outer), "interrupted");
+          assert.deepStrictEqual(yield* stop(main), { stopped: true, stoppedInside: 1 });
+          yield* settle;
+          assert.lengthOf(agent.inputs, 2);
+          yield* (yield* Studio).mailbox.send(scopeA, {
+            fromChatId: main,
+            toChatId: outer,
+            kind: "message",
+            body: "Do this instead.",
+          });
+          yield* waitForRun(agent, outer, 2);
+          const input = agent.inputOf(outer);
+          assert.include(input?.prompt, "Do this instead.");
+          assert.include(input?.prompt, "This thread's work was stopped on purpose");
+          assert.strictEqual(input?.target.options.permissionMode, "supervised");
+          agent.finish(outer, "Noted.");
+          yield* waitForStatus(outer, "done");
+        }),
+        dirs,
+      );
+    });
+  });
+
+  it.live("a report it had not read comes with the person's next message, and wakes nobody", () => {
+    const agent = makeAgent();
+    return withApp(
+      agent,
+      Effect.gen(function* () {
+        const { main, outer, inner } = yield* makeThree(agent);
+        agent.finish(inner, "Inner is ready.");
+        yield* waitForStatus(inner, "done");
+        yield* stop(main);
+        yield* waitForStatus(outer, "stopped");
+        yield* settle;
+        assert.lengthOf(agent.inputs, 3);
+        assert.strictEqual(yield* openIn(main), 0);
+        yield* say(agent, outer, "Where were you?");
+        assert.include(agent.promptOf(outer), "Inner is ready.");
+        assert.include(agent.promptOf(outer), "Where were you?");
+      }),
+    );
+  });
+});
+
 describe("across a restart", () => {
   it.live("a report saved as the app went is given once the person is back", () => {
     const agent = makeAgent();

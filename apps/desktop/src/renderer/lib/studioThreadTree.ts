@@ -2,6 +2,7 @@ import type { StudioProject, StudioThreadCounts } from "@zeke/shared";
 import {
   addStudioThreadToCounts,
   isStudioThreadDone as isThreadDone,
+  needsStudioApproval,
   noStudioThreadCounts,
   type StudioThreadState,
   studioThreadStateOf,
@@ -69,7 +70,10 @@ const stateOf = (summary: StudioChatSummary): StudioThreadState => {
   const { activeRunStatus: active, mail } = summary;
   return studioThreadStateOf({
     isSettled: false,
-    needsApproval: summary.pendingApprovalCount > 0 || active === "waiting_approval",
+    needsApproval: needsStudioApproval(
+      active === null ? [] : [active],
+      summary.pendingApprovalCount > 0,
+    ),
     isAtWork: active === "starting" || active === "running" || active === "cancelling",
     hasWorkWaiting: active === "queued" || mail?.hasPending === true,
     hasOpenQuestion: mail !== undefined && (mail.questionsForPerson > 0 || mail.awaitsThread),

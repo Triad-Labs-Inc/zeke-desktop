@@ -1928,6 +1928,7 @@ describe("StudioStore thread query plans", () => {
       ...deps,
       readThreads,
       placeInTx,
+      saveDueReportsInTx: unused,
       getChat: unused,
       isActiveProject: unused,
       insertChatInTx: unused,

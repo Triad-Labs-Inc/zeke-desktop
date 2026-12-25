@@ -4,6 +4,7 @@ import {
   addStudioThreadToCounts,
   isStudioThreadStateOpen,
   isTracelessStudioRun,
+  needsStudioApproval,
   noStudioThreadCounts,
   readStudioReport,
   studioFinalAnswerOf,
@@ -199,6 +200,21 @@ describe("how a thread is doing, and when its parent is told", () => {
     ["a run that finished", "delegation", null, "2026-01-01T00:00:00.000Z", false],
   ] as const)("looks past %s: %s", (_, origin, errorCode, startedAt, expected) => {
     expect(isTracelessStudioRun({ origin, errorCode, startedAt })).toBe(expected);
+  });
+});
+
+describe("needsStudioApproval", () => {
+  it.each([
+    [["waiting_approval"], true, true],
+    [["waiting_approval"], false, true],
+    // One of several was answered, so the agent works on.
+    [["running"], true, true],
+    [["running"], false, false],
+    [["cancelling"], true, false],
+    [["cancelling", "queued"], true, false],
+    [[], false, false],
+  ] as const)("runs %j with an open approval %s: %s", (runs, isOpen, expected) => {
+    expect(needsStudioApproval(runs, isOpen)).toBe(expected);
   });
 });
 

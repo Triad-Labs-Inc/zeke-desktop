@@ -60,6 +60,17 @@ export interface StudioThreadFacts {
   readonly lastRunStatus: StudioRunStatus | null;
 }
 
+/**
+ * Whether a thread waits for the person to approve something. An agent can ask for
+ * several at once and go on with its work, and one being stopped waits for none.
+ */
+export const needsStudioApproval = (
+  activeRuns: ReadonlyArray<StudioRunStatus>,
+  hasOpenApproval: boolean,
+): boolean =>
+  !activeRuns.includes("cancelling") &&
+  (hasOpenApproval || activeRuns.includes("waiting_approval"));
+
 export const studioThreadStateOf = (facts: StudioThreadFacts): StudioThreadState => {
   if (facts.isSettled) return "settled";
   if (facts.needsApproval) return "waiting";

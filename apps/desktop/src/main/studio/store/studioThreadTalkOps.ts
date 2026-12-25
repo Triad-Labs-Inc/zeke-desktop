@@ -564,7 +564,8 @@ export const makeThreadTalkOps = (args: {
   );
   const countWaitingInTreeStmt = db.prepare(
     `SELECT count(*) AS count FROM thread_messages
-      WHERE to_chat_id IN ${treeSql} AND state = 'pending' AND from_label <> ''`,
+      WHERE to_chat_id IN ${treeSql} AND state = 'pending' AND from_label <> ''
+        AND state_reason IS NOT 'reader_stopped'`,
   );
   const listCountedStmt = db.prepare(
     `SELECT w.chat_id, w.runs, w.outside_runs, COALESCE(c.root_chat_id, c.chat_id) AS root

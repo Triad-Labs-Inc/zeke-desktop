@@ -1872,6 +1872,24 @@ describe("waking rules", () => {
     assert.isTrue(historyOf([held, retry, quitRetry]).waitsForPerson);
   });
 
+  it("no longer waits behind interrupted work that was stopped since, with the least access", () => {
+    const cutOff = makeRun({ status: "interrupted", errorCode: "app_restarted", startedAt });
+    const stopped = makeRun({ status: "cancelled", errorCode: "user_stop" });
+    const goesOn = { interrupted: null, goesOnFrom: null, failedWakes: 0 };
+    assert.deepStrictEqual(readWakeHistory([cutOff, stopped]), {
+      ...goesOn,
+      needsLeastAccess: true,
+    });
+    const done = makeRun({ status: "completed", startedAt });
+    assert.deepStrictEqual(readWakeHistory([cutOff, done, stopped]), {
+      ...goesOn,
+      needsLeastAccess: false,
+    });
+    // Wakes that failed before the stop say nothing about the ones since.
+    assert.strictEqual(historyOf([makeRun({}), makeRun({}), stopped]).failedWakes, 0);
+    assert.isTrue(historyOf([stopped, cutOff]).waitsForPerson);
+  });
+
   it("tells the next run of what earlier ones ended with, back to the last that answered", () => {
     const ran = (fields: Partial<StudioRun>) => makeRun({ startedAt, ...fields });
     const answered = ran({ runId: "answered", status: "completed", assistantMessageId: "a" });
@@ -1884,7 +1902,6 @@ describe("waking rules", () => {
     assert.deepStrictEqual(before([failed, stopped, next]), []);
     // Runs that never had an agent hide nothing, whatever ended them.
     for (const errorCode of [
-      "user_stop",
       "joined_by_message",
       "chat_archived",
       "provider_disconnected",
@@ -1893,6 +1910,12 @@ describe("waking rules", () => {
       const passed = makeRun({ runId: errorCode, status: "cancelled", errorCode });
       assert.deepStrictEqual(before([failed, passed, next]), ["failed"], errorCode);
     }
+    // But a thread stopped at rest is stopped, and a message taken back is not that.
+    const stop = { status: "cancelled", errorCode: "user_stop" } as const;
+    assert.deepStrictEqual(before([failed, makeRun(stop), next]), []);
+    assert.deepStrictEqual(before([failed, makeRun({ ...stop, origin: "studio" }), next]), [
+      "failed",
+    ]);
     const goesOn = makeRun({ runId: "next", status: "queued", recoveryOfRunId: "cut-off" });
     const cutOff = ran({
       runId: "cut-off",
@@ -1948,6 +1971,9 @@ describe("waking rules", () => {
     assert.isTrue(isStop([mine, stopped, woken, takenBack]));
     assert.isFalse(isStop([stopped, mine]));
     assert.isFalse(isStop([mine, takenBack, settled]));
+    // Stopped while it rested, with no agent at work.
+    assert.isTrue(isStop([mine, makeRun(stop)]));
+    assert.isFalse(isStop([makeRun(stop), mine]));
     // An answer of theirs is being heard, whoever's run took it.
     assert.isFalse(isStop([stopped, woken], ["woken"]));
   });

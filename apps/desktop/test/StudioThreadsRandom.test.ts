@@ -30,13 +30,14 @@ afterEach(cleanupTempDirs);
 /**
  * Random orders of what can happen to threads inside threads, with the real
  * store, scheduler, dispatcher, mailbox and Stop, and a runner that does as it is
- * told. After every step: no run is reported twice, nobody owes a report, Stop
- * left nothing open inside, and the window counts what the store does. In the end
+ * told. After every step: no run is reported twice, nobody owes a report or lost
+ * one, Stop left nothing open inside, and the window counts what the store does. In the end
  * everybody does what is asked of them, and then nothing may wait any more.
  */
 
-const seed = 20_261_226;
-const sequences = 50;
+/** Several, for one alone may never come to a rare order. */
+const seeds = [20_261_226, 1, 77, 4_242, 999_331];
+const sequences = 20;
 const stepsEach = 14;
 
 /** Mulberry32, as in `StudioMailboxRandom.test.ts`. */
@@ -60,6 +61,7 @@ const steps = [
   "ask",
   "reply",
   "send",
+  "send inside",
   "more work",
   "start a thread",
   "start a thread",
@@ -76,8 +78,25 @@ const steps = [
   "fill the slots",
   "free the slots",
   "free the slots",
+  "send to main",
 ] as const;
 type Step = (typeof steps)[number];
+/** Where a sequence begins, so that rare situations come up often: the rest is chance. */
+const openings: ReadonlyArray<ReadonlyArray<Step>> = [
+  ["send", "start a thread", "start a thread", "start a thread"],
+  ["send", "start a thread", "finish", "start a thread", "start a thread"],
+  ["send", "start a thread", "start a thread", "ask", "start a thread", "stop all"],
+  ["send", "start a thread", "finish", "start a thread", "crash", "stop all", "go on"],
+  ["send", "start a thread", "finish", "start a thread", "crash", "settle", "settle"],
+  // The person's message waits in a thread inside when all is stopped.
+  ["send", "start a thread", "finish", "fill the slots", "send inside", "send inside", "stop all"],
+  ["send", "start a thread", "crash", "fill the slots", "send to main", "send inside", "stop all"],
+  ["send", "start a thread", "finish", "fill the slots", "send inside", "agent stops"],
+  // Cut off, then stopped, and only then given more work.
+  ["send", "start a thread", "crash", "stop all", "send to main", "more work", "finish"],
+  // What one reported waits unread as its parent is stopped.
+  ["send", "start a thread", "start a thread", "finish", "finish", "stop all", "send to main"],
+];
 
 const scopeKey = scopeKeyOf(scopeA);
 const at = () => new Date().toISOString();
@@ -203,9 +222,9 @@ const makeApp = (store: StudioStoreService, working: Working) =>
     return { dispatcher, mailbox, projection, scheduler, stop, end, rest, serviceScope };
   });
 
-it.effect(
-  "reports each piece of work once and leaves nobody waiting, whatever order things happen in",
-  () => {
+it.effect.each(seeds)(
+  "reports each piece of work once and leaves nobody waiting, whatever order things happen in: %i",
+  (seed) => {
     const pick = makePick(seed);
     return Effect.gen(function* () {
       const store = yield* StudioStore;
@@ -302,6 +321,11 @@ it.effect(
             seen.stops += (yield* app.stop(scopeA, chatId, by)).stoppedInside;
             yield* app.rest;
             assert.strictEqual(yield* openInside(chatId), 0, "Something inside went on");
+            const woken = app.scheduler.activeMatching((each) => each.chatId === chatId);
+            for (const { runId } of woken) {
+              const run = yield* store.getRun(scopeA, runId);
+              assert.strictEqual(run?.origin, "studio", "It started again by itself");
+            }
           });
 
         const act = (step: Step) =>
@@ -342,6 +366,23 @@ it.effect(
                 if (thread === undefined) return;
                 yield* app.dispatcher.startRun(scopeA, {
                   chatId: thread.chatId,
+                  clientRequestId: randomUUID(),
+                  prompt: "Go",
+                  target,
+                });
+                return;
+              case "send inside":
+                if (leaving === undefined) return;
+                yield* app.dispatcher.startRun(scopeA, {
+                  chatId: leaving.chatId,
+                  clientRequestId: randomUUID(),
+                  prompt: "Go",
+                  target,
+                });
+                return;
+              case "send to main":
+                yield* app.dispatcher.startRun(scopeA, {
+                  chatId: main,
                   clientRequestId: randomUUID(),
                   prompt: "Go",
                   target,
@@ -438,6 +479,9 @@ it.effect(
                 `${message.fromRunId} reported twice`,
               );
               reported.add(message.fromRunId);
+              if (message.state === "cancelled") {
+                assert.property(message.payload, "heldBackFor", "Stop threw a report away");
+              }
               (message.state === "cancelled" ? seen.heldBack : seen.reports).add(message.id);
             }
           }
@@ -455,7 +499,8 @@ it.effect(
             );
             const pending = yield* store.listPendingThreadMessages(scopeA, chatId);
             const isPersons = runs.at(-1)?.status === "interrupted" || status === "archived";
-            assert.isTrue(pending.length === 0 || isBusy || isPersons, `${chatId} was not woken`);
+            const isWoken = pending.length === 0 || isBusy || isPersons;
+            assert.isTrue(isWoken, `${chatId} was not woken`);
           }
           const snapshot = yield* app.projection.buildSnapshot({
             scope: scopeA,
@@ -479,13 +524,6 @@ it.effect(
               Effect.die(new Error(`Sequence ${sequence}: ${log.join(", ")}\n${String(cause)}`)),
             ),
           );
-        const openings: ReadonlyArray<ReadonlyArray<Step>> = [
-          ["send", "start a thread", "start a thread", "start a thread"],
-          ["send", "start a thread", "finish", "start a thread", "start a thread"],
-          ["send", "start a thread", "start a thread", "ask", "start a thread", "stop all"],
-          ["send", "start a thread", "finish", "start a thread", "crash", "stop all", "go on"],
-          ["send", "start a thread", "finish", "start a thread", "crash", "settle", "settle"],
-        ];
         const opening = pick(openings);
         for (let index = 0; index < stepsEach; index += 1) {
           const step = opening[index] ?? pick(steps);
@@ -528,10 +566,10 @@ it.effect(
         }
       }
       // It must have come to what it is about.
-      assert.isAbove(seen.reports.size, 40);
-      assert.isAbove(seen.heldBack.size, 40);
-      assert.isAbove(seen.stops, 40);
-      assert.isAtLeast(seen.deepest, 3);
+      assert.isAbove(seen.reports.size, 10);
+      assert.isAbove(seen.heldBack.size, 10);
+      assert.isAbove(seen.stops, 10);
+      assert.isAtLeast(seen.deepest, 2);
     }).pipe(Effect.provide(makeStudioHarness({ enabled: false }).layer));
   },
   60_000,

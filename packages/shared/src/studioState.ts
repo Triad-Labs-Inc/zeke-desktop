@@ -540,6 +540,8 @@ export const studioThreadMessageStateReasons = [
   "paused",
   /** `cancelled`: the person said they should not go on. */
   "talk_stopped",
+  /** `pending`: a report its reader was stopped before it read. It wakes nobody; the thread's next run reads it. */
+  "reader_stopped",
   /** `cancelled`: the thread it was for came to have more access than its sender had. */
   "more_access",
   /** The thread it was for was deleted; `delivered` when it had read it before that. */

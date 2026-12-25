@@ -18,6 +18,7 @@ import {
   requireRow,
   type SqlRow,
 } from "./studioRows.ts";
+import type { DueReportsScope } from "./studioReportOps.ts";
 import { StudioInvalidInputError, StudioNotFoundError } from "./studioStoreErrors.ts";
 import {
   assertGuard,
@@ -76,6 +77,8 @@ interface PlacedChat {
 export interface ReparentChatResult extends PlacedChat {
   /** What it had asked its old parent and still waits to hear, now for the person to answer. */
   readonly questionsForPerson: ReadonlyArray<StudioThreadMessage>;
+  /** What is due now: from a thread above that waited only for this one, and in its new place. */
+  readonly reports: ReadonlyArray<StudioThreadMessage>;
 }
 
 /** Every thread below `?1`, without itself. `UNION` ends even on a damaged, circular tree. */
@@ -152,6 +155,7 @@ export const makeThreadOps = (args: {
   readonly placeInTx: ReturnType<typeof makeThreadTreeWrites>["placeInTx"];
   readonly keepTreeCountInTx: (chatId: string) => () => void;
   readonly takeOverStopInTx: (parentChatId: string, chatId: string) => void;
+  readonly saveDueReportsInTx: (scope: DueReportsScope) => ReadonlyArray<StudioThreadMessage>;
   readonly inheritPrivateFilesInTx: (
     toChatId: string,
     fromChatId: string,
@@ -329,7 +333,7 @@ export const makeThreadOps = (args: {
             place: Pick<StudioChatPlace, "parentChatId" | "rootChatId">,
           ): ReparentChatResult => {
             if (chat.parentChatId === place.parentChatId) {
-              return { chat, descendants: [], questionsForPerson: [] };
+              return { chat, descendants: [], questionsForPerson: [], reports: [] };
             }
             const questionsForPerson =
               chat.parentChatId === null
@@ -338,7 +342,9 @@ export const makeThreadOps = (args: {
             const keepTreeCount = args.keepTreeCountInTx(chatId);
             const placed = placeInTx(chatId, place);
             keepTreeCount();
-            return { ...placed, questionsForPerson };
+            const trees = [...new Set([studioChatRootId(chat), studioChatRootId(placed.chat)])];
+            const reports = trees.flatMap((treeOf) => args.saveDueReportsInTx({ treeOf }));
+            return { ...placed, questionsForPerson, reports };
           };
           if (parentChatId === null) {
             return move({ parentChatId: null, rootChatId: null });

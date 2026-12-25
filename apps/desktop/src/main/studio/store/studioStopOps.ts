@@ -32,7 +32,7 @@ export interface StopThreadsResult {
   readonly openInside: number;
   /** The runs to end, `cancelling` now: whatever becomes of them, they end as stopped. */
   readonly runs: ReadonlyArray<StudioRun>;
-  /** Runs saved as stopped, for threads that rested while their work went on elsewhere. */
+  /** Runs saved as stopped, for threads whose own runs would not say so. */
   readonly recorded: ReadonlyArray<StudioRun>;
   /** Messages changed: those to the stopped threads, and what they asked. */
   readonly messages: ReadonlyArray<StudioThreadMessage>;
@@ -40,9 +40,16 @@ export interface StopThreadsResult {
   readonly reports: ReadonlyArray<StudioThreadMessage>;
 }
 
-/** A message of the person's that no agent has yet: ending it leaves no trace. */
+/** A message of the person's that waits in the queue. */
 const isUnsent = (run: StudioRun): boolean =>
   run.status === "queued" && run.origin !== "delegation";
+
+/**
+ * Whether ending a run may leave no trace of it (`isTracelessStudioRun`): the
+ * person's message, for which no agent has written a word.
+ */
+const mayLeaveNoTrace = (run: StudioRun): boolean =>
+  run.origin !== "delegation" && run.assistantMessageId === null;
 
 /**
  * Whether a thread whose runs do not say so must be saved as stopped: it waits
@@ -118,6 +125,7 @@ export const makeStopOps = (args: {
           const toStop = unfinished.filter(
             (run) => run.chatId !== input.chatId || run === firstOfTop || !isUnsent(run),
           );
+          const goesOn = unfinished.length > toStop.length;
           const runs = stopRunsStmt
             .all(JSON.stringify(toStop.map(({ runId }) => runId)))
             .map((row) => decodeRunRow(dbPath, row));
@@ -127,9 +135,11 @@ export const makeStopOps = (args: {
           for (const thread of threads.values()) {
             // A main thread owes nobody a report, and its own Continue stays of use.
             if (thread.parentId === null || thread.state === "settled") continue;
-            const ending = toStop.findLast((run) => run.chatId === thread.chatId && !isUnsent(run));
-            let endedBy = ending;
-            if (endedBy === undefined && waitsElsewhere(thread)) {
+            const ending = toStop.filter((run) => run.chatId === thread.chatId);
+            let endedBy = ending.findLast((run) => !mayLeaveNoTrace(run));
+            // The person's next message in the thread itself will say how it went on.
+            const isLast = thread.chatId !== input.chatId || !goesOn;
+            if (endedBy === undefined && isLast && (ending.length > 0 || waitsElsewhere(thread))) {
               const target = getChat(thread.chatId)?.lastTarget ?? null;
               if (target !== null) {
                 endedBy = args.recordStoppedRunInTx(thread.chatId, target, at);

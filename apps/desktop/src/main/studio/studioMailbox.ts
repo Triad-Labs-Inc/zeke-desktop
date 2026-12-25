@@ -400,11 +400,8 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       if (yield* deps.isGitBusy(scope, chatId)) return;
       const runs = yield* store.listRuns(scope, chatId);
       if (runs.some((run) => !isTerminalRunStatus(run.status))) return;
-      const { interrupted, goesOnFrom, failedWakes, usual, mayStart } = yield* standingOf(
-        scope,
-        stored,
-        runs,
-      );
+      const { interrupted, goesOnFrom, needsLeastAccess, failedWakes, usual, mayStart } =
+        yield* standingOf(scope, stored, runs);
       const { paused, ended, isHeld } = yield* store.holdAtLimit(scope, chatId);
       if (paused.length > 0 || ended.length > 0 || isHeld) {
         const taken = new Set([...paused, ...ended].map(({ id }) => id));
@@ -437,10 +434,9 @@ export const makeStudioMailbox = (deps: StudioMailboxDeps) => {
       }
       yield* setHeld(scope, chatId, 0);
       // Going on from an interruption starts with the least access, as it does from its own button.
-      const target: RunTarget =
-        goesOnFrom === null
-          ? usual
-          : { ...usual, options: { ...usual.options, permissionMode: "supervised" } };
+      const target: RunTarget = needsLeastAccess
+        ? { ...usual, options: { ...usual.options, permissionMode: "supervised" } }
+        : usual;
       const { permissionMode } = target.options;
       const refused = yield* refuseOverreach(scope, chatId, permissionMode, runs.at(-1)?.runId);
       pending = pending.filter(({ id }) => !refused.has(id));

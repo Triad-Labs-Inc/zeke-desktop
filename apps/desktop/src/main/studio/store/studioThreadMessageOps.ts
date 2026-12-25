@@ -1,4 +1,9 @@
-import type { StudioRunStatus, StudioThreadMessage, StudioThreadMessageKind } from "@zeke/shared";
+import type {
+  StudioRunStatus,
+  StudioThreadMessage,
+  StudioThreadMessageKind,
+  StudioThreadMessageStateReason,
+} from "@zeke/shared";
 import {
   shortenStudioThreadReport,
   studioThreadMessageBodyMaxLength,
@@ -45,8 +50,9 @@ import {
  *
  * - What it took and its agent never got (`runs.started_at` is empty) is
  *   `pending` again, or `cancelled` when somebody stopped the run on purpose
- *   (`user_stop`). Once it started, the agent may have read them, so they are
- *   never sent a second time.
+ *   (`user_stop`), but for reports, which wait for the thread's next run
+ *   (`keptReason`). Once it started, the agent may have read them, so they
+ *   are never sent a second time.
  * - A run stopped on purpose takes back the questions it asked.
  *
  * A question is open until it is answered, or cancelled: with the thread that
@@ -188,6 +194,12 @@ export const keepsPicturesSql = (alias: string): string => `(
 )`;
 
 /**
+ * The reason on a report whose reader was stopped before it read this. The thread's next
+ * run takes it like any other message, but it starts none, and nothing waits for it.
+ */
+const keptReason = "reader_stopped" satisfies StudioThreadMessageStateReason;
+
+/**
  * Whether question `alias` was asked before the message the person wrote for run
  * `runId`, so that run passes it over. By `seq`: what they wrote before the thread
  * asked says nothing about the question.
@@ -233,8 +245,11 @@ const settleSql = (which: "one" | "all") => {
       UPDATE thread_messages AS m
          SET state = CASE
                WHEN m.kind = 'question' AND NOT ${isOpenQuestionSql("m")} THEN 'delivered'
-               WHEN m.kind <> 'question' AND ${wasStopped} THEN 'cancelled'
+               WHEN m.kind NOT IN ('question', 'report') AND ${wasStopped} THEN 'cancelled'
                ELSE 'pending' END,
+             state_reason = CASE
+               WHEN m.kind = 'report' AND ${wasStopped} THEN '${keptReason}'
+               ELSE m.state_reason END,
              to_chat_id = CASE
                WHEN ${isOpenQuestionSql("m")} AND ${wasStopped} THEN NULL
                ELSE m.to_chat_id END,
@@ -341,6 +356,11 @@ export const makeThreadMessageOps = (args: {
     `UPDATE thread_messages
         SET state = 'delivered', delivered_run_id = ?, delivered_at = ?
       WHERE state = 'pending' AND id IN (SELECT value FROM json_each(?))`,
+  );
+  // `state` is set too, so the thread's row hears of it (`studioThreadMailOps.ts`).
+  const readKeptReportsStmt = db.prepare(
+    `UPDATE thread_messages SET state = 'pending', state_reason = NULL
+      WHERE to_chat_id = ? AND state = 'pending' AND state_reason = '${keptReason}'`,
   );
   const listPendingSizesStmt = db.prepare(
     `SELECT id, kind, length(body) AS size, sent_reach FROM thread_messages
@@ -449,7 +469,10 @@ export const makeThreadMessageOps = (args: {
         SET state = CASE
               WHEN m.kind = 'question'
                 AND m.from_chat_id NOT IN (SELECT value FROM json_each(?1)) THEN 'pending'
+              WHEN m.kind = 'report' THEN 'pending'
               ELSE 'cancelled' END,
+            state_reason = CASE
+              WHEN m.kind = 'report' THEN '${keptReason}' ELSE m.state_reason END,
             to_chat_id = CASE
               WHEN m.kind = 'question'
                 AND m.from_chat_id NOT IN (SELECT value FROM json_each(?1)) THEN NULL
@@ -459,6 +482,7 @@ export const makeThreadMessageOps = (args: {
                 AND m.from_chat_id IN (SELECT value FROM json_each(?1))
                 THEN ${closedAfterRunSql("m")} END
       WHERE m.state = 'pending' AND m.to_chat_id IN (SELECT value FROM json_each(?1))
+        AND m.state_reason IS NOT '${keptReason}'
       ${withPosition}`,
   );
   const cancelIdsStmt = db.prepare(
@@ -906,6 +930,7 @@ export const makeThreadMessageOps = (args: {
                 reason: "run_not_queued",
               });
             }
+            readKeptReportsStmt.run(run.chatId);
             const held = listTakenByRunStmt.all(runId).map(decode);
             const ids = pendingWithin(run.chatId, runId, held, limit);
             claimStmt.run(runId, storedInstant(at), JSON.stringify(ids));
@@ -915,7 +940,7 @@ export const makeThreadMessageOps = (args: {
 
       /**
        * Cancels what is still pending for threads that are stopped
-       * (`toChatIds`), with every question they asked that has no answer they
+       * (`toChatIds`), but for reports, which their next run reads, with every question they asked that has no answer they
        * read, or messages by their `ids`; other messages that were read stay.
        * By id, also a question somebody has read but nobody answered. A
        * question from a thread that is not stopped too goes to the person

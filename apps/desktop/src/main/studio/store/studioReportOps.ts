@@ -93,7 +93,7 @@ export const makeReportOps = (args: {
         AND told.kind = 'report' AND told.state = 'cancelled'
         AND json_extract(told.payload_json, '$.heldBackFor') = 'person'
         AND told.created_at >= COALESCE((
-          SELECT before.created_at FROM runs now
+          SELECT before.started_at FROM runs now
             JOIN runs before ON before.chat_id = now.chat_id AND before.rowid < now.rowid
            WHERE now.run_id = ?1 AND before.started_at IS NOT NULL
            ORDER BY before.rowid DESC LIMIT 1

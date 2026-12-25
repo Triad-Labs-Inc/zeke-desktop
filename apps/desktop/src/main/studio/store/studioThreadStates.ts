@@ -2,6 +2,7 @@ import type { StudioRunStatus } from "@zeke/shared";
 import { studioUserStopErrorCode } from "@zeke/shared/studioState";
 import {
   addStudioThreadToCounts,
+  needsStudioApproval,
   type MutableStudioThreadCounts,
   noStudioThreadCounts,
   studioSpentWakeErrorCodes,
@@ -11,6 +12,7 @@ import {
 import type { DatabaseSync } from "node:sqlite";
 import {
   decodeRunStatus,
+  nonTerminalApprovalSql,
   nonTerminalRunSql,
   readNullableTextColumn,
   readTextColumn,
@@ -83,6 +85,10 @@ export const makeReadThreads = (args: {
      SELECT t.chat_id, t.parent_chat_id, t.chat_status, t.last_run_id,
             r.status AS last_run_status, r.error_code AS last_run_error_code,
             EXISTS (
+              SELECT 1 FROM approvals a
+               WHERE a.chat_id = t.chat_id AND a.status IN (${nonTerminalApprovalSql})
+            ) AS has_open_approval,
+            EXISTS (
               SELECT 1 FROM thread_messages p
                WHERE p.to_chat_id = t.chat_id AND ${waitsForRunSql}
             ) AS has_pending,
@@ -113,7 +119,7 @@ export const makeReadThreads = (args: {
       const active = activeByChat.get(chatId) ?? noStatuses;
       const lastRunStatus =
         row.last_run_status === null ? null : decodeRunStatus(dbPath, row.last_run_status);
-      const needsApproval = active.has("waiting_approval");
+      const needsApproval = needsStudioApproval([...active], row.has_open_approval === 1);
       const hasPending = row.has_pending === 1;
       const hasOpenQuestion = row.has_open_question === 1;
       threads.set(chatId, {

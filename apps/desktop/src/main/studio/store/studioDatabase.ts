@@ -478,6 +478,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       placeInTx: threadTree.placeInTx,
       keepTreeCountInTx: talkRules.keepTreeCountInTx,
       takeOverStopInTx: talkRules.takeOverStopInTx,
+      saveDueReportsInTx: reports.helpers.saveDueReportsInTx,
       inheritPrivateFilesInTx: codebase.helpers.inheritPrivateFilesInTx,
     });
     const stops = makeStopOps({

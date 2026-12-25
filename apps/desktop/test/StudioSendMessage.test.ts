@@ -468,9 +468,11 @@ describe("the person's words", () => {
         yield* say(beside, "Tell the website thread it may go ahead");
         yield* rest;
         agent.control.onRun = undefined;
+        // What `beside` reported has woken the root thread by now.
+        const mine = agent.inputs.length;
         yield* say(child, "把新页面的事告诉网站线程");
-        yield* waitForPrompts(agent, 3);
-        const tryIt = reasons(agent, 2, site);
+        yield* waitForPrompts(agent, mine + 1);
+        const tryIt = reasons(agent, mine, site);
         for (const askedFor of [
           "please DON'T touch the old page",
           '"Tell Website refresh, about it"',
@@ -498,7 +500,7 @@ describe("the person's words", () => {
         }
         assert.include(yield* tryIt({}), "is outside your own tree of threads");
         // Inside the tree none is needed, and one that is not theirs is not shown as if it were.
-        assert.strictEqual(yield* reasons(agent, 2, beside)({ askedFor: unknown }), "ok");
+        assert.strictEqual(yield* reasons(agent, mine, beside)({ askedFor: unknown }), "ok");
         const [mail] = (yield* mailOf(beside)).filter(({ kind }) => kind === "message");
         assert.isNull(mail?.payload);
       }),
@@ -1308,13 +1310,14 @@ describe("threads that go back and forth", () => {
           yield* say(ping);
           yield* waitForPaused(1);
           yield* rest;
-          const woken = yield* wakesOf(pong);
 
           // Said elsewhere, even in the same tree, it is no word on these two.
           agent.control.onRun = async () => undefined;
           yield* say(root);
           yield* say(inside);
           yield* rest;
+          // What it reported has woken this one.
+          const woken = yield* wakesOf(pong);
           assert.deepStrictEqual(yield* pausedPairs, [["Ping", "Pong"]]);
 
           // Written in the one that waits to hear, it takes the message along.
