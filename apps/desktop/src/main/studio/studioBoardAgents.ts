@@ -244,7 +244,8 @@ export const makeStudioBoardAgents = () => {
       const board = extractStudioBoardBodyFromEnvelope(document);
       if (board === null) return asText(document, {});
       const view = viewSeen(agent, fileId) ?? emptyView();
-      view.title = document.title;
+      // The title it gave, never one the person gave since that only came along with its change.
+      if (previous === null || changes.title !== null) view.title = document.title;
       const before = new Map(
         previous === null
           ? []

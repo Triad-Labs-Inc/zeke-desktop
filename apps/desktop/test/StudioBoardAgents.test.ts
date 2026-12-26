@@ -534,6 +534,35 @@ describe("several at once on one whiteboard", () => {
     ),
   );
 
+  it.effect("does not count a name the person gave as seen when the agent changed an item", () =>
+    atDesk(start, (desk) =>
+      Effect.gen(function* () {
+        const agent = yield* desk.startRun();
+        const { fileId } = desk;
+        const rename = (title: string) =>
+          agent.ask({
+            operation: "patch",
+            expectedBaseVersionNumber: 1,
+            ops: [{ op: "set_title", title }],
+          });
+        yield* agent.read();
+        const named = yield* desk.docOps.patchDocument(
+          { scope: scopeA },
+          { fileId, expectedBaseVersionNumber: 1, ops: [{ op: "set_title", title: "Mine" }] },
+        );
+        assert.isTrue(named.ok);
+        assert.isTrue((yield* agent.patch([{ op: "set_text", item: "a", text: "x" }], 1)).ok);
+        const refused = refusalOf(yield* rename("Theirs"));
+        assert.strictEqual(refused.error, "version_conflict");
+        assert.include(refused.message, 'the title changed since you read it. Now: "Mine"');
+        yield* agent.read();
+        assert.isTrue((yield* rename("Theirs")).ok);
+        assert.isTrue((yield* agent.patch([{ op: "set_text", item: "b", text: "y" }], 1)).ok);
+        assert.isTrue((yield* rename("Theirs 2")).ok);
+      }),
+    ),
+  );
+
   it.effect("goes by the version alone when it does not know what the agent read", () =>
     atDesk(start, (desk) =>
       Effect.gen(function* () {
