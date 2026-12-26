@@ -38,7 +38,7 @@ import {
   settle,
   waitForView,
 } from "./accountsFakes.ts";
-import { makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
+import { countCachedRows, makeCacheFolder, removeCacheFolders } from "./cacheFakes.ts";
 import { installChannelRoutes, makeChannelsWorld, waitForChannels } from "./channelsFakes.ts";
 import { installDraftRoutes } from "./draftsRoutes.ts";
 import { liveLayer, makeLiveWorld, waitForLive, waitUntil } from "./liveFakes.ts";
@@ -1203,6 +1203,43 @@ describe("Drafts, when things cross", () => {
             assert.include(onDisk(setup), "A caption");
           }),
         { offline: true },
+      );
+    }),
+  );
+
+  it.effect("let go of a discarded message before the queue's file is written again", () =>
+    Effect.gen(function* () {
+      const setup = makeSetup();
+      yield* run(setup, () =>
+        Effect.gen(function* () {
+          const cache = yield* Cache;
+          const queueRows = () => countCachedRows(setup.folder, ada.id, "unsent_messages");
+          setup.world.server.mode = "down";
+          const release = holdQueueFile(setup);
+          yield* send(setup, "Message one");
+          yield* send(setup, "Message two");
+          yield* settleALot;
+          const [first] = yield* cache.unsentMessages(ada.id);
+          const write = vi.mocked(writePrivateFileSync);
+          const reallyWrite = write.getMockImplementation();
+          const seen: Array<{ readonly contents: string; readonly queueRows: number }> = [];
+          write.mockImplementationOnce((file, contents) => {
+            seen.push({ contents, queueRows: queueRows() });
+            reallyWrite?.(file, contents);
+          });
+          release();
+          assert.strictEqual(queueRows(), 0);
+          yield* cache.deleteUnsent(ada.id, [first?.clientMessageId ?? ""]);
+          // The drafts' file came first, while the queue's had nothing of it yet.
+          assert.lengthOf(seen, 1);
+          assert.strictEqual(seen[0]?.queueRows, 0);
+          assert.notInclude(seen[0]?.contents, "Message one");
+          assert.include(seen[0]?.contents, "Message two");
+          // And it is cleared once the queue's has the rest.
+          assert.strictEqual(queueRows(), 1);
+          assert.notInclude(onDisk(setup), "Message two");
+          assert.deepEqual(yield* queuedTexts, ["Message two"]);
+        }),
       );
     }),
   );
