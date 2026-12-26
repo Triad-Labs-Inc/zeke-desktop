@@ -25,6 +25,10 @@ export interface DocsState {
   readonly load: number;
   /** The latest load started when an action last changed the list: its answer, and older ones', is stale. */
   readonly changedDuring: number;
+  /** The load whose server answer the list shows, or 0. */
+  readonly listedLoad: number;
+  /** The number of the last action whose answer was applied, taken as it answered, or 0. */
+  readonly actedAt: number;
 }
 
 export const docsFor = (accountId: string, workspaceId: string): DocsState => ({
@@ -39,6 +43,8 @@ export const docsFor = (accountId: string, workspaceId: string): DocsState => ({
   unsentDocIds: [],
   load: 0,
   changedDuring: -1,
+  listedLoad: 0,
+  actedAt: 0,
 });
 
 export const isDocsOf = (
@@ -62,11 +68,24 @@ export const withLoadStarted = (state: DocsState, load: number): DocsState => ({
   reloading: state.status === "loaded",
 });
 
-/** An action of the person changed the list: loads started before now answer stale lists. */
-export const withActionApplied = (state: DocsState): DocsState => ({
+/**
+ * An action of the person changed the list: loads started before now answer
+ * stale lists. `actedAt` is its number, taken as it answered.
+ */
+export const withActionApplied = (state: DocsState, actedAt = state.actedAt): DocsState => ({
   ...state,
   changedDuring: state.load,
+  actedAt,
 });
+
+/**
+ * Whether what the list shows may be newer than an answer asked for when the
+ * load number was `started`: a load that began after it has answered, or an
+ * action has. Such an answer cannot say what is there now: its doc or folder
+ * may be gone, or elsewhere, since.
+ */
+export const isOvertaken = (state: DocsState, started: number) =>
+  state.listedLoad > started || state.actedAt > started;
 
 /** Whether load `load` started before an action changed the list (see {@link withActionApplied}). */
 export const isStaleLoad = (state: DocsState, load: number) => load <= state.changedDuring;
@@ -85,6 +104,7 @@ export const withLoaded = (state: DocsState, load: number, list: CachedDocList):
           fromCache: false,
           reloading: false,
           error: null,
+          listedLoad: load,
         };
 
 /** Load `load` failed: a list shown stays, with `error` beside it. */
@@ -136,6 +156,9 @@ export const docOfDetails = (details: DocDetails): Doc => ({
   hasPublicLink: details.hasPublicLink,
   role: details.role,
   folderId: details.folderId,
+  // Missing from a server from before the order: they stay missing.
+  ...(details.spaceFolderId === undefined ? {} : { spaceFolderId: details.spaceFolderId }),
+  ...(details.position === undefined ? {} : { position: details.position }),
   sharedChannelIds: details.sharedChannelIds,
   sharedChannels: details.sharedChannels,
   sharedPeople: details.sharedPeople,
@@ -156,7 +179,7 @@ export const withFolder = (state: DocsState, folder: DocFolder): DocsState =>
     ? { ...state, folders: state.folders.map((each) => (each.id === folder.id ? folder : each)) }
     : { ...state, folders: [...state.folders, folder] };
 
-/** The folder is gone; its docs (`movedDocIds`) are at the top level now. */
+/** The folder is gone; its docs (`movedDocIds`) are on top of the top level now, as new ones. */
 export const withoutFolder = (
   state: DocsState,
   folderId: string,
@@ -167,7 +190,9 @@ export const withoutFolder = (
     ...state,
     folders: state.folders.filter((each) => each.id !== folderId),
     docs: state.docs.map((each) =>
-      moved.has(each.id) || each.folderId === folderId ? { ...each, folderId: null } : each,
+      moved.has(each.id) || each.folderId === folderId
+        ? { ...each, folderId: null, ...(each.position === undefined ? {} : { position: null }) }
+        : each,
     ),
   };
 };

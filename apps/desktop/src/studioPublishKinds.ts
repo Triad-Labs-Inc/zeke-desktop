@@ -82,15 +82,22 @@ const markdownPublishKind: StudioPublishKind = {
   neverIncluded: neverIncludedFor("doc"),
 };
 
-/** What a Markdown file holds that its copy in a Space will not, a sentence each. */
-export const studioMarkdownNotes = (leftOut: {
-  readonly pictures: boolean;
-  readonly links: boolean;
-  readonly tables: boolean;
-}): ReadonlyArray<string> => [
-  ...(leftOut.pictures
+/** A Markdown file's name without its extension: the title of one that opens with none. */
+export const studioMarkdownNameOf = (displayName: string): string =>
+  displayName.replace(/\.(?:md|markdown)$/i, "");
+
+/** What a Markdown file holds that its copy in a Space, or the doc Edit makes, will not: a sentence each. */
+export const studioMarkdownNotes = (
+  leftOut: {
+    readonly pictures: number;
+    readonly links: boolean;
+    readonly tables: boolean;
+  },
+  made: "copy" | "doc",
+): ReadonlyArray<string> => [
+  ...(leftOut.pictures > 0
     ? [
-        "Pictures aren't copied. The copy shows each one's description, linked when it's on the web.",
+        `Pictures aren't copied. The ${made} shows each one's description, linked when it's on the web.`,
       ]
     : []),
   ...(leftOut.links
@@ -140,6 +147,8 @@ export const studioPublishNotices = {
     "This file is too long or too complex to publish as a doc. Split it into smaller files and try again.",
   changed:
     "This file changed after you opened this window, so the new version wasn't sent. Go back, check it and publish again.",
+  docChanged:
+    "This doc changed after you opened this window, so nothing was sent. Go back, check it and publish again.",
   studioUnavailable: "Studio isn't open for this workspace, so nothing was published.",
   spaceGone: "This Space is not available any more. Nothing was published.",
   copyDeleted: "The earlier copy was deleted from the Space. Publish again to create a new one.",

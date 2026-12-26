@@ -1,15 +1,26 @@
-import type { SpaceDetails as SpaceDetailsRow, SpaceSummary as SpaceSummaryRow } from "@zeke/db";
+import type {
+  SpaceDetails as SpaceDetailsRow,
+  SpaceFolder as SpaceFolderRow,
+  SpaceSummary as SpaceSummaryRow,
+  WorkspaceMember,
+} from "@zeke/db";
 import {
+  ArrangeRequest,
+  ArrangeSpaceRequest,
   CreateSpaceDocRequest,
   CreateSpaceRequest,
   Doc,
   DocDetails,
   InvalidWorkspaceRequest,
   MoveDocToSpaceRequest,
+  SetDocSpaceFolderRequest,
   SetSpaceMemberRequest,
   SpaceDeleted,
   SpaceDetails,
   SpaceDocList,
+  SpaceFolder,
+  SpaceFolderDeleted,
+  SpaceFolderNameRequest,
   SpaceLeft,
   SpaceList,
   SpaceSummary,
@@ -35,7 +46,12 @@ import { publishToSpaceRoute, routeSpacePublishRequest } from "./spacePublish.ts
 import { spaceActionNotAllowed, Spaces } from "./Spaces.ts";
 import { tellDocAccessChanged, tellDocsDeleted, tellSpaceChanged } from "./tellDocRooms.ts";
 import { tellInboxChanged } from "./tellOwnRooms.ts";
-import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "./tellRooms.ts";
+import {
+  tellArranged,
+  tellDocsChanged,
+  tellSpaceMembershipChanged,
+  tellSpacesChanged,
+} from "./tellRooms.ts";
 
 /**
  * The routes of a workspace's Spaces, under `/api/workspaces/<id>` (the
@@ -50,6 +66,9 @@ import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "
  * - `POST spaces/<spaceId>/members`, `DELETE spaces/<spaceId>/members/<userId>`:
  *   adding a member or changing their role; removing one.
  * - `POST spaces/<spaceId>/leave`: leaving it.
+ * - `POST spaces/<spaceId>/folders`, `PATCH` and `DELETE
+ *   spaces/<spaceId>/folders/<folderId>`, and `PUT …/position`: its folders.
+ * - `PUT spaces/<spaceId>/position`: the person's own order of their Spaces.
  * - `POST spaces/<spaceId>/publish`: publishing a copy of a document into
  *   it under a client's request id (`spacePublish.ts`), and
  *   `POST spaces/<spaceId>/publish/<requestId>/images/<slotId>` staging
@@ -57,6 +76,9 @@ import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "
  *   dropping an unfinished one.
  * - `PUT docs/<docId>/space` ({@link moveDocToSpace}, routed by
  *   `docRoutes.ts`): moving a doc into a Space, or between Spaces.
+ * - `PUT docs/<docId>/space-folder` ({@link setDocSpaceFolder}) and
+ *   `PUT docs/<docId>/position` ({@link arrangeDoc}, for a doc outside a
+ *   Space too), routed by `docRoutes.ts`.
  *
  * Every route checks sign-in, then membership and the Space check in one
  * query (`Spaces.accessForUser`), then the body; moving a doc starts with
@@ -71,7 +93,8 @@ import { tellDocsChanged, tellSpaceMembershipChanged, tellSpacesChanged } from "
  * members also tells `SpacesChanged` to the people in it (or just taken
  * out of it), never to a workspace owner or admin who is not; a change of
  * its documents only changes docs lists (`DocsChanged`), which the desktop
- * reads a Space's documents from.
+ * reads a Space's documents from. Arranging tells everyone in the Space
+ * whichever of the two lists changed, and no one's Inbox.
  */
 
 const encodeSpaceList = HttpServerResponse.schemaJson(SpaceList);
@@ -79,6 +102,8 @@ const encodeSpaceDetails = HttpServerResponse.schemaJson(SpaceDetails);
 const encodeSpaceDeleted = HttpServerResponse.schemaJson(SpaceDeleted);
 const encodeSpaceLeft = HttpServerResponse.schemaJson(SpaceLeft);
 const encodeSpaceDocList = HttpServerResponse.schemaJson(SpaceDocList);
+const encodeSpaceFolder = HttpServerResponse.schemaJson(SpaceFolder);
+const encodeSpaceFolderDeleted = HttpServerResponse.schemaJson(SpaceFolderDeleted);
 const encodeDoc = HttpServerResponse.schemaJson(Doc);
 const encodeDocDetails = HttpServerResponse.schemaJson(DocDetails);
 
@@ -93,7 +118,7 @@ const invalidUpdateRequest = new InvalidWorkspaceRequest({
 
 const invalidCreateDocRequest = new InvalidWorkspaceRequest({
   message:
-    'Send JSON like { "title": "…", "kind": "doc", "seed": { "snapshot": "<base64>" } }; each is optional.',
+    'Send JSON like { "title": "…", "folderId": null, "kind": "doc", "seed": { "snapshot": "<base64>" } }; each is optional.',
 });
 
 const invalidMemberRequest = new InvalidWorkspaceRequest({
@@ -102,7 +127,34 @@ const invalidMemberRequest = new InvalidWorkspaceRequest({
 });
 
 const invalidMoveRequest = new InvalidWorkspaceRequest({
-  message: 'Send JSON like { "spaceId": "…" }.',
+  message:
+    'Send JSON like { "spaceId": "…", "folderId": "…" }; the folder is optional, and null for none.',
+});
+
+const invalidSpaceFolderPlaceRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "folderId": "…" }, or { "folderId": null } for no folder.',
+});
+
+const invalidSpaceFolderRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "name": "…" }.',
+});
+
+export const invalidArrangeRequest = new InvalidWorkspaceRequest({
+  message:
+    'Send JSON like { "after": { "kind": "doc", "id": "…" } }, with a kind of "doc" or "folder", or { "after": null } for the top.',
+});
+
+const invalidArrangeSpaceRequest = new InvalidWorkspaceRequest({
+  message: 'Send JSON like { "after": "<spaceId>" }, or { "after": null } for the top.',
+});
+
+const toSpaceFolder = (folder: SpaceFolderRow): SpaceFolder => ({
+  _tag: "SpaceFolder",
+  id: folder.id,
+  name: folder.name,
+  position: folder.position,
+  createdAt: DateTime.fromDateUnsafe(folder.createdAt),
+  updatedAt: DateTime.fromDateUnsafe(folder.updatedAt),
 });
 
 const spaceFieldsOf = (space: SpaceSummaryRow) => ({
@@ -113,6 +165,8 @@ const spaceFieldsOf = (space: SpaceSummaryRow) => ({
   role: space.role,
   canDelete: space.canDelete,
   memberCount: space.memberCount,
+  position: space.position,
+  folders: space.folders.map(toSpaceFolder),
   createdAt: DateTime.fromDateUnsafe(space.createdAt),
   updatedAt: DateTime.fromDateUnsafe(space.updatedAt),
 });
@@ -135,16 +189,18 @@ const signedInMemberAndSpace = (rawWorkspaceId: string, rawSpaceId: string) =>
     return yield* (yield* Spaces).accessForUser(user, rawWorkspaceId, rawSpaceId);
   });
 
-/** `GET /api/workspaces/<id>/spaces`. */
-const listSpaces = (rawWorkspaceId: string) =>
+const answerSpaceList = (member: WorkspaceMember) =>
   Effect.gen(function* () {
-    const member = yield* signedInMember(rawWorkspaceId);
     const spaces = yield* (yield* Spaces).list(member);
     return yield* encodeSpaceList(
       { _tag: "SpaceList", spaces: spaces.map(toSpaceSummary) },
       privateResponse,
     );
   });
+
+/** `GET /api/workspaces/<id>/spaces`. */
+const listSpaces = (rawWorkspaceId: string) =>
+  Effect.flatMap(signedInMember(rawWorkspaceId), answerSpaceList);
 
 /** `POST /api/workspaces/<id>/spaces`. */
 const createSpace = (rawWorkspaceId: string) =>
@@ -274,8 +330,12 @@ export const moveDocToSpace = (rawWorkspaceId: string, rawDocId: string) =>
     const body = yield* decodeJsonBody(MoveDocToSpaceRequest, invalidMoveRequest);
     const spaces = yield* Spaces;
     const space = yield* spaces.accessOf(member, body.spaceId);
-    const moved = yield* spaces.moveDoc(access, space);
-    yield* tellDocsChanged(member.workspaceId, moved.affectedUserIds);
+    const { spaceId: _spaceId, ...place } = body;
+    const moved = yield* spaces.moveDoc(access, space, place);
+    yield* tellArranged(member.workspaceId, {
+      docsChangedFor: moved.affectedUserIds,
+      spacesChangedFor: moved.spacesChangedFor,
+    });
     // Everyone who had it or has it now: the old Space's members who are
     // not in the new one lose it, those in both take the new Space's role.
     yield* tellDocAccessChanged(access, moved.changedUserIds, { moved: true });
@@ -285,6 +345,108 @@ export const moveDocToSpace = (rawWorkspaceId: string, rawDocId: string) =>
     const docs = yield* Docs;
     return yield* encodeDocDetails(toDocDetails(moved.doc, docs.publicDocUrl), privateResponse);
   });
+
+/** `PUT /api/workspaces/<id>/docs/<docId>/space-folder`. */
+export const setDocSpaceFolder = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
+    const body = yield* decodeJsonBody(SetDocSpaceFolderRequest, invalidSpaceFolderPlaceRequest);
+    const moved = yield* (yield* Spaces).setDocFolder(access, body);
+    yield* tellArranged(member.workspaceId, moved);
+    return yield* encodeDoc(toDoc(moved.doc), privateResponse);
+  });
+
+/** `PUT /api/workspaces/<id>/docs/<docId>/position`. */
+export const arrangeDoc = (rawWorkspaceId: string, rawDocId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInMemberAndDoc(rawWorkspaceId, rawDocId);
+    const body = yield* decodeJsonBody(ArrangeRequest, invalidArrangeRequest);
+    const arranged = yield* (yield* Spaces).arrangeDoc(access, body);
+    yield* tellArranged(member.workspaceId, arranged);
+    return yield* encodeDoc(toDoc(arranged.doc), privateResponse);
+  });
+
+/** `POST /api/workspaces/<id>/spaces/<spaceId>/folders`. */
+const createSpaceFolder = (rawWorkspaceId: string, rawSpaceId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
+    const body = yield* decodeJsonBody(SpaceFolderNameRequest, invalidSpaceFolderRequest);
+    const created = yield* (yield* Spaces).createFolder(access, body.name);
+    yield* tellArranged(member.workspaceId, created);
+    return yield* encodeSpaceFolder(toSpaceFolder(created.folder), privateResponse);
+  });
+
+/** `PATCH /api/workspaces/<id>/spaces/<spaceId>/folders/<folderId>`. */
+const renameSpaceFolder = (rawWorkspaceId: string, rawSpaceId: string, rawFolderId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
+    const body = yield* decodeJsonBody(SpaceFolderNameRequest, invalidSpaceFolderRequest);
+    const renamed = yield* (yield* Spaces).renameFolder(access, rawFolderId, body.name);
+    yield* tellArranged(member.workspaceId, renamed);
+    return yield* encodeSpaceFolder(toSpaceFolder(renamed.folder), privateResponse);
+  });
+
+/** `DELETE /api/workspaces/<id>/spaces/<spaceId>/folders/<folderId>`. */
+const deleteSpaceFolder = (rawWorkspaceId: string, rawSpaceId: string, rawFolderId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
+    yield* requireJsonContentType;
+    const deleted = yield* (yield* Spaces).deleteFolder(access, rawFolderId);
+    yield* tellArranged(member.workspaceId, deleted);
+    return yield* encodeSpaceFolderDeleted(
+      { _tag: "SpaceFolderDeleted", id: deleted.id },
+      privateResponse,
+    );
+  });
+
+/** `PUT /api/workspaces/<id>/spaces/<spaceId>/folders/<folderId>/position`. */
+const arrangeSpaceFolder = (rawWorkspaceId: string, rawSpaceId: string, rawFolderId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
+    const body = yield* decodeJsonBody(ArrangeRequest, invalidArrangeRequest);
+    const arranged = yield* (yield* Spaces).arrangeFolder(access, rawFolderId, body.after);
+    yield* tellArranged(member.workspaceId, arranged);
+    return yield* encodeSpaceFolder(toSpaceFolder(arranged.folder), privateResponse);
+  });
+
+/** `PUT /api/workspaces/<id>/spaces/<spaceId>/position`: the person's own list, nobody else's. */
+const arrangeSpace = (rawWorkspaceId: string, rawSpaceId: string) =>
+  Effect.gen(function* () {
+    const { member, access } = yield* signedInMemberAndSpace(rawWorkspaceId, rawSpaceId);
+    const body = yield* decodeJsonBody(ArrangeSpaceRequest, invalidArrangeSpaceRequest);
+    if (yield* (yield* Spaces).arrange(access, body.after)) {
+      yield* tellSpacesChanged(member.workspaceId, [member.userId]);
+    }
+    return yield* answerSpaceList(member);
+  });
+
+/** The route for `segments` after `spaces/<spaceId>/folders`, as {@link routeSpaces} answers. */
+const routeSpaceFolders = (
+  method: string,
+  workspaceId: string,
+  spaceId: string,
+  segments: ReadonlyArray<string>,
+) => {
+  const [rawFolder, action, ...rest] = segments;
+  if (rest.length > 0) {
+    return undefined;
+  }
+  if (rawFolder === undefined) {
+    return method === "POST" ? answerFailures(createSpaceFolder(workspaceId, spaceId)) : undefined;
+  }
+  const folderId = decodeSegment(rawFolder);
+  if (action === "position") {
+    return method === "PUT"
+      ? answerFailures(arrangeSpaceFolder(workspaceId, spaceId, folderId))
+      : undefined;
+  }
+  if (action !== undefined) {
+    return undefined;
+  }
+  if (method === "PATCH") return answerFailures(renameSpaceFolder(workspaceId, spaceId, folderId));
+  if (method === "DELETE") return answerFailures(deleteSpaceFolder(workspaceId, spaceId, folderId));
+  return undefined;
+};
 
 /**
  * The route for `segments` under `/api/workspaces/<id>/` that start with
@@ -298,6 +460,9 @@ export const routeSpaces = (
   const [, rawSpace, action, rawItem, ...rest] = segments;
   if (action === "publish" && rawSpace !== undefined && rawItem !== undefined) {
     return routeSpacePublishRequest(method, workspaceId, decodeSegment(rawSpace), rawItem, rest);
+  }
+  if (action === "folders" && rawSpace !== undefined) {
+    return routeSpaceFolders(method, workspaceId, decodeSegment(rawSpace), segments.slice(3));
   }
   if (rest.length > 0) {
     return undefined;
@@ -326,6 +491,9 @@ export const routeSpaces = (
     return method === "DELETE"
       ? answerFailures(removeSpaceMember(workspaceId, spaceId, decodeSegment(rawItem)))
       : undefined;
+  }
+  if (action === "position" && rawItem === undefined) {
+    return method === "PUT" ? answerFailures(arrangeSpace(workspaceId, spaceId)) : undefined;
   }
   if (action === "leave" && rawItem === undefined) {
     return method === "POST" ? answerFailures(leaveSpace(workspaceId, spaceId)) : undefined;

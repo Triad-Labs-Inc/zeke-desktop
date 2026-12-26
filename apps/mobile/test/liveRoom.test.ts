@@ -159,7 +159,9 @@ describe("live room", () => {
     socket().receive({ _tag: "SomethingNew" });
     socket().receive({ _tag: "ChannelsChanged" });
     socket().receive({ _tag: "ChannelMessage", channelId, sequence: 3 });
-    expect(notices).toEqual([
+    expect(notices).toMatchObject([
+      // Its counts of who has each document open go to the Spaces.
+      { _tag: "Hello" },
       { _tag: "ChannelsChanged" },
       { _tag: "ChannelMessage", channelId, sequence: 3 },
     ]);

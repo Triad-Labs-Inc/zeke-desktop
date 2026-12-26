@@ -211,6 +211,7 @@ export const recordCheckpointFromBytes = (args: {
   readonly summary: string | null;
   readonly runId: string | null;
   readonly createdAt?: string;
+  readonly onePerRun?: boolean;
 }): Effect.Effect<StudioLibraryCheckpoint | null> =>
   Effect.gen(function* () {
     const { store, scope, fileId, bytes } = args;
@@ -224,6 +225,7 @@ export const recordCheckpointFromBytes = (args: {
       summary: args.summary === null ? null : args.summary.slice(0, 200),
       sourceRunId: args.runId,
       ...(args.createdAt !== undefined ? { createdAt: args.createdAt } : {}),
+      ...(args.onePerRun === true ? { onePerRun: true } : {}),
     });
     if (recorded.inserted) {
       yield* pruneCheckpointsOf(store, scope, fileId);
@@ -253,6 +255,7 @@ export const recordCheckpointFromFile = (args: {
   readonly summary: string | null;
   readonly runId: string | null;
   readonly createdAt?: string;
+  readonly onePerRun?: boolean;
 }): Effect.Effect<StudioLibraryCheckpoint | null> =>
   Effect.gen(function* () {
     if (!isCheckpointEligible(args.file, args.sizeBytes)) {
@@ -279,6 +282,7 @@ export const recordCheckpointFromFile = (args: {
       summary: args.summary,
       runId: args.runId,
       ...(args.createdAt !== undefined ? { createdAt: args.createdAt } : {}),
+      ...(args.onePerRun === true ? { onePerRun: true } : {}),
     });
   });
 

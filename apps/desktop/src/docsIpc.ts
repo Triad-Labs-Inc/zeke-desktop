@@ -15,6 +15,8 @@ import type {
   DocsViewEncoded,
   DocVersionDetail,
   DocVersionList,
+  ExpectedDocPlace,
+  PlacedItem,
   WorkspacePublicDocLinks,
 } from "@zeke/shared";
 import type { DocSessionState, DocSessionStatus } from "@zeke/doc-sync";
@@ -55,9 +57,12 @@ export const DocsIpcChannel = {
   createSpaceDoc: "docs:create-space-doc",
   renameDoc: "docs:rename",
   moveDoc: "docs:move",
+  setDocSpaceFolder: "docs:set-space-folder",
+  arrangeDoc: "docs:arrange",
   deleteDoc: "docs:delete",
   createDocFolder: "docs:create-folder",
   renameDocFolder: "docs:rename-folder",
+  arrangeDocFolder: "docs:arrange-folder",
   deleteDocFolder: "docs:delete-folder",
   getDocDetails: "docs:details",
   shareDoc: "docs:share",
@@ -106,9 +111,12 @@ export const docsChannels = [
   DocsIpcChannel.createSpaceDoc,
   DocsIpcChannel.renameDoc,
   DocsIpcChannel.moveDoc,
+  DocsIpcChannel.setDocSpaceFolder,
+  DocsIpcChannel.arrangeDoc,
   DocsIpcChannel.deleteDoc,
   DocsIpcChannel.createDocFolder,
   DocsIpcChannel.renameDocFolder,
+  DocsIpcChannel.arrangeDocFolder,
   DocsIpcChannel.deleteDocFolder,
   DocsIpcChannel.getDocDetails,
   DocsIpcChannel.shareDoc,
@@ -309,13 +317,18 @@ export interface DocsZekeApi {
   docs(): Promise<DocsViewEncoded>;
   /** Reads the workspace's docs again (Try again). */
   refreshDocs(accountId: string, workspaceId: string): Promise<DocsViewEncoded>;
-  /** A new Private doc, optionally titled, in a folder, and started from a Yjs seed. */
+  /**
+   * A new document in Personal, optionally titled, in a folder, and started
+   * from a Yjs seed: a prose doc, untitled, when `kind` is left out; another
+   * kind starts as `createSpaceDoc`'s does.
+   */
   createDoc(
     accountId: string,
     workspaceId: string,
     request: {
       readonly title?: string;
       readonly folderId?: string | null;
+      readonly kind?: CreatableDocKind;
       readonly seed?: DocSeedEncoded;
     },
   ): Promise<DocsAnswer<DocEncoded>>;
@@ -329,6 +342,8 @@ export interface DocsZekeApi {
     workspaceId: string,
     spaceId: string,
     kind?: CreatableDocKind,
+    /** The Space's folder it is made in; its top without one. */
+    folderId?: string | null,
     options?: { readonly title?: string; readonly seed?: DocSeedEncoded },
   ): Promise<DocsAnswer<DocEncoded>>;
   renameDoc(
@@ -343,6 +358,28 @@ export interface DocsZekeApi {
     docId: string,
     folderId: string | null,
   ): Promise<DocsAnswer<DocEncoded>>;
+  /**
+   * Puts a document of the Space `spaceId` in one of its folders, or out of
+   * any (its editors); refused once the doc is in another Space.
+   */
+  setDocSpaceFolder(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    folderId: string | null,
+    spaceId: string,
+  ): Promise<DocsAnswer<DocEncoded>>;
+  /**
+   * Puts the doc right after another item of `place`, where the window has
+   * it, or on top with `null`; refused once the doc is anywhere else.
+   */
+  arrangeDoc(
+    accountId: string,
+    workspaceId: string,
+    docId: string,
+    after: PlacedItem | null,
+    place: ExpectedDocPlace,
+  ): Promise<DocsAnswer<DocEncoded>>;
   /** Deletes the doc for everyone; closes it here if open. */
   deleteDoc(accountId: string, workspaceId: string, docId: string): Promise<DocsAnswer<null>>;
   createDocFolder(
@@ -355,6 +392,13 @@ export interface DocsZekeApi {
     workspaceId: string,
     folderId: string,
     name: string,
+  ): Promise<DocsAnswer<DocFolderEncoded>>;
+  /** Puts the folder right after another of the person's own docs and folders, or on top. */
+  arrangeDocFolder(
+    accountId: string,
+    workspaceId: string,
+    folderId: string,
+    after: PlacedItem | null,
   ): Promise<DocsAnswer<DocFolderEncoded>>;
   deleteDocFolder(
     accountId: string,
@@ -396,6 +440,8 @@ export interface DocsZekeApi {
     workspaceId: string,
     docId: string,
     spaceId: string,
+    /** The Space's folder it goes in; its top without one. */
+    folderId?: string | null,
   ): Promise<DocsAnswer<DocDetailsEncoded>>;
   /**
    * Turns the doc's public link on or off; its owner and editors only.

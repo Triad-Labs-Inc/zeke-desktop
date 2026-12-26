@@ -526,8 +526,14 @@ describe("an agent that hands work to another provider", () => {
           const other = yield* start(agent, parent, { provider: "pi", title: "Other" });
           yield* waitForWork(agent, other.threadId);
           assert.isTrue(goesWithout(other.threadId));
-          assert.include(agent.inputOf(other.threadId)!.prompt, "AGENTS.md");
-          assert.notInclude(agent.inputOf(same.threadId)!.prompt, "AGENTS.md");
+          assert.include(
+            agent.inputOf(other.threadId)!.prompt,
+            "AGENTS.md or CLAUDE.md that you were not given",
+          );
+          assert.notInclude(
+            agent.inputOf(same.threadId)!.prompt,
+            "AGENTS.md or CLAUDE.md that you were not given",
+          );
           // No switch here, and still not something the first agent could do unasked.
           const inner = yield* start(agent, other.threadId, { title: "Inner" });
           assert.strictEqual(inner.provider, "pi");
@@ -742,7 +748,7 @@ describe.skipIf(gitBinary === null)("where a started thread works", () => {
             });
             assert.strictEqual(input.target.options.permissionMode, "supervised");
             assert.include(input.prompt, "may only read");
-            assert.include(input.prompt, "AGENTS.md");
+            assert.include(input.prompt, "AGENTS.md or CLAUDE.md that you were not given");
             assert.deepStrictEqual(readdirSync(worktreesRootDir(directories.scopeDir(scopeA))), [
               parent,
             ]);

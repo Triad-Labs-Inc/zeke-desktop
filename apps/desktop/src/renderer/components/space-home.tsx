@@ -1,63 +1,60 @@
-import type { DocRole } from "@zeke/shared";
+import type { DocRole, WorkspaceRole } from "@zeke/shared";
 import {
   ArrowRightIcon,
-  ChevronDownIcon,
-  ChevronRightIcon,
   EyeIcon,
   FileUpIcon,
+  FolderPlusIcon,
   LayoutTemplateIcon,
   MessageSquareIcon,
   PencilIcon,
-  SearchIcon,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import type { CreatableDocKind } from "../../desktopDocKinds.ts";
-import type { DocEncoded } from "../../docsIpc.ts";
-import { docTitleOf } from "../lib/docsSidebar.ts";
+import { type ReactNode, useEffect, useState } from "react";
+import { type CreatableDocKind, creatableDocKinds } from "../../desktopDocKinds.ts";
+import { type DocPlace, docsTree, isArranged } from "../lib/arrangedPlaces.ts";
+import { filesNotAdded, filesOfTab, filesOnTheWayHome } from "../lib/addedFiles.ts";
 import {
   accessNote,
-  editedByName,
-  docKindOf,
+  docsListViewOf,
   docsOfSpace,
-  editedWhen,
-  kindLabel,
+  docsOfTab,
+  editedByName,
+  homeItems,
   memberCountLabel,
   roleLine,
-  spaceHomeRows,
   spaceHomeViewOf,
-  type SpaceSort,
-  spaceSorts,
   type SpaceTab,
   spaceTabs,
   tabCounts,
 } from "../lib/spaces.ts";
 import type { DocsController } from "../lib/useDocs.ts";
-import { useNarrowSidebar } from "../lib/useNarrowWindow.ts";
-import { useNow } from "../lib/useNow.ts";
 import { cn } from "../lib/utils.ts";
+import { BringFiles, FilesNotAdded } from "./added-files.tsx";
 import { KindTile, SpaceIcon } from "./doc-kind-mark.tsx";
-import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
-import { HereNowBadge } from "./here-now-badge.tsx";
-import { InitialAvatar } from "./person-avatar.tsx";
-import { Button } from "./ui/button.tsx";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "./ui/dropdown-menu.tsx";
+  type HomeColumn,
+  HomeFrame,
+  HomeHeader,
+  HomeLoadError,
+  HomeRows,
+  HomeTile,
+  HomeToolbar,
+  NewMenu,
+  NewMenuAction,
+  NewMenuItems,
+  PersonCell,
+  useHomeFilters,
+} from "./documents-home.tsx";
+import { DocsNoticeWhileFolded } from "./docs-sidebar-toggle.tsx";
+import { useHomeMenus } from "./home-menus.tsx";
 import { MoveHereDialog } from "./move-here-dialog.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
 import { SpaceMenu } from "./space-dialogs.tsx";
 import { TemplatePickerDialog } from "./doc-template-picker.tsx";
-import { SearchInput } from "./ui/search-input.tsx";
-import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
+import { Button } from "./ui/button.tsx";
 
 /**
- * A Space's home (boards A2, A3, F31b, F32a): a flat list of everything in
- * it, with a kind tile, name, kind, who made its latest edit and when.
+ * A Space's home (boards A2, A3, F31b, F32a): everything in it, its
+ * folders among its documents in the order its editors arrange, with a kind tile, name, kind, who made its latest edit and when.
  * A document whose latest editor is not recorded leaves that cell empty,
  * never its owner.
  * Tabs filter by kind with counts; Sort and the search box order and
@@ -70,21 +67,20 @@ import { Tabs, TabsList, TabsTrigger } from "./ui/tabs.tsx";
  *
  * Its details come from the Spaces the main process keeps, its documents
  * from the docs list (the sidebar's and ⌘T's too), each from this
- * computer's cache first, so it shows offline. Below 760 pixels of column,
- * and in a window under 1,100 px, where the Docs sidebar folds away and the
- * column is wider again (F31b; `data-narrow`), each row becomes
- * two lines, the faces collapse to one with the count, the access line
- * keeps only the role and Sort folds away. The arrow keys
- * move between the rows, Enter opens one.
+ * computer's cache first, so it shows offline. When narrow (see
+ * `documents-home.tsx`), the faces collapse to one with the count and the
+ * access line keeps only the role.
  */
 export function SpaceHome({
   docs,
   spaceId,
   viewerId,
+  workspaceRole,
   notices,
 }: {
   docs: DocsController;
   spaceId: string;
+  workspaceRole: WorkspaceRole;
   /** The person looking: their own rows say "You". */
   viewerId: string;
   notices: ReactNode;
@@ -94,21 +90,32 @@ export function SpaceHome({
   const space = home?.details ?? docs.spaces.summaryOf(spaceId);
   const name = space?.name ?? "";
   const spaceDocs = docsOfSpace(docs.workspace?.docs ?? [], spaceId);
-  const [tab, setTab] = useState<SpaceTab>("all");
-  const [sort, setSort] = useState<SpaceSort>("edited");
-  const [query, setQuery] = useState("");
-  const [searching, setSearching] = useState(false);
+  const listed = docs.spaces.summaryOf(spaceId);
+  const items = docsTree(docs.lists).spaces.find((each) => each.space.id === spaceId)?.items ?? [];
+  // An older server has neither an order nor folders in Spaces.
+  const arranged = listed?.folders !== undefined && isArranged(items);
+  const filters = useHomeFilters<SpaceTab>("all", spaceTabs, arranged);
   const [notice, setNotice] = useState<string | null>(null);
-  const counts = tabCounts(spaceDocs);
-  const rows = spaceHomeRows(spaceDocs, { tab, sort, query });
+  const place: DocPlace = { kind: "space", spaceId, folderId: null };
+  const { added } = docs;
+  const onTheWay = filesOnTheWayHome(added.files, place);
+  const counts = tabCounts([...spaceDocs, ...onTheWay]);
+  const rows = homeItems(items, (each) => docsOfTab(each, filters.tab), filters);
   const canCreate = space?.role === "edit";
+  const canMakeFolder = canCreate && listed?.folders !== undefined;
+  const { menus, dialogs, newFolder } = useHomeMenus({
+    docs,
+    workspaceRole,
+    space: { id: spaceId, name, canEdit: canCreate },
+    arrangeable: rows.whole,
+  });
   const view = spaceHomeViewOf(home, {
     loading:
       docs.workspace === undefined ||
       docs.workspace.status === "idle" ||
       docs.workspace.status === "loading",
-    failed: docs.workspace?.status === "error",
-    count: spaceDocs.length,
+    failed: docsListViewOf(docs.workspace).failed,
+    count: spaceDocs.length + onTheWay.length + (listed?.folders?.length ?? 0),
   });
   const loadError =
     view.kind === "loading"
@@ -148,17 +155,6 @@ export function SpaceHome({
     setNotice(null);
     setNotice(await docs.importFiles({ spaceId }, { showsOwnError: true }));
   };
-  const creation = {
-    creating: docs.creating,
-    onNewDoc: () => void create("doc"),
-    onNewFromTemplate: () => setTemplatePickerOpen(true),
-    onImportFile: () => void importToSpace(),
-    onNewSheet: () => void create("sheets"),
-    onNewSlides: () => void create("slides"),
-    onNewWhiteboard: () => void create("whiteboard"),
-    onMoveHere: () => setMovingHere(true),
-  };
-
   if (view.kind === "gone") {
     return (
       <HomeFrame name={name} docs={docs}>
@@ -177,7 +173,7 @@ export function SpaceHome({
     <HomeFrame
       name={name}
       docs={docs}
-      faces={
+      actions={
         home?.details === null || home?.details === undefined ? null : (
           <div className="flex shrink-0 items-center gap-2.5">
             <button
@@ -206,111 +202,105 @@ export function SpaceHome({
       }
     >
       {notices}
-      <header className="flex flex-col gap-2.5 pb-6 @max-[760px]:gap-1.5 group-data-[narrow]/space:gap-1.5 @max-[760px]:pb-[18px] group-data-[narrow]/space:pb-[18px]">
-        <span className="flex size-[52px] items-center justify-center rounded-lg bg-muted text-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
-          <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
-        </span>
-        <h1
-          tabIndex={-1}
-          className="font-display text-display font-bold tracking-[-0.02em] text-foreground outline-hidden @max-[760px]:text-3xl group-data-[narrow]/space:text-3xl"
-        >
-          {name}
-        </h1>
-        {space?.description === null || space?.description === undefined ? null : (
-          <p className="text-message text-muted-foreground @max-[760px]:text-sm group-data-[narrow]/space:text-sm">
-            {space.description}
-          </p>
-        )}
-        {space === undefined ? null : (
-          <p className="flex items-center gap-2 pt-0.5 text-detail text-muted-foreground">
-            <RoleIcon role={space.role} />
-            <span>
-              {roleLine(space.role)}
-              <span className="@max-[760px]:hidden group-data-[narrow]/space:hidden">
-                {" · "}
-                {accessNote(space.createdBy === viewerId)}
+      <HomeHeader
+        mark={
+          <HomeTile>
+            <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
+          </HomeTile>
+        }
+        name={name}
+        description={space?.description ?? null}
+        access={
+          space === undefined ? null : (
+            <>
+              <RoleIcon role={space.role} />
+              <span>
+                {roleLine(space.role)}
+                <span className="@max-[760px]:hidden group-data-[narrow]/space:hidden">
+                  {" · "}
+                  {accessNote(space.createdBy === viewerId)}
+                </span>
               </span>
-            </span>
-          </p>
-        )}
-      </header>
+            </>
+          )
+        }
+      />
+      <DocsNoticeWhileFolded notice={docs.notice} />
       {notice === null ? null : (
         <p role="alert" className="pb-3 text-detail text-destructive">
           {notice}
         </p>
       )}
-      {loadError === null ? null : (
-        <div className="flex flex-wrap items-center gap-x-2 pb-3 text-detail">
-          <p className="text-muted-foreground">{loadError}</p>
-          <Button variant="link" size="inline" onClick={tryAgain}>
-            Try again
-          </Button>
-        </div>
-      )}
+      <HomeLoadError error={loadError} onTryAgain={tryAgain} />
+      <FilesNotAdded files={filesNotAdded(added.files, place)} added={added} />
       {view.kind === "loading" ? (
         <p role="status" className="border-t border-border py-6 text-sm text-muted-foreground">
           Loading this Space…
         </p>
       ) : view.kind === "failed" ? null : view.kind === "empty" ? (
-        <EmptySpace canCreate={canCreate} {...creation} />
+        <EmptySpace
+          canCreate={canCreate}
+          creating={docs.creating}
+          onNew={(kind) => void create(kind)}
+          onNewFromTemplate={() => setTemplatePickerOpen(true)}
+          onImportFile={() => void importToSpace()}
+          onMoveHere={() => setMovingHere(true)}
+          onChooseFiles={() => void added.choose(place)}
+        />
       ) : (
         <>
-          <div className="flex items-end justify-between gap-3 border-b border-border">
-            <Tabs<SpaceTab>
-              value={tab}
-              onValueChange={(value) => {
-                if (value !== null) setTab(value);
-              }}
-            >
-              <TabsList aria-label="Kinds" className="-mb-px">
-                {spaceTabs.map(({ tab: each, label }) => (
-                  <TabsTrigger key={each} value={each} className="h-9">
-                    {label} {counts[each]}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
-            <div className="flex items-center gap-3.5 pb-1.5">
-              {searching ? (
-                <SearchInput
-                  label="Search this Space"
-                  autoFocus
-                  value={query}
-                  onValueChange={setQuery}
-                  onClear={() => {
-                    setQuery("");
-                    setSearching(false);
-                  }}
-                  className="w-48"
-                />
-              ) : null}
-              <span className="contents @max-[760px]:hidden group-data-[narrow]/space:hidden">
-                <SortMenu sort={sort} onSort={setSort} />
-              </span>
-              {searching ? null : (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="Search this Space"
-                  className="text-muted-foreground"
-                  onClick={() => setSearching(true)}
-                >
-                  <SearchIcon aria-hidden="true" className="size-4" />
-                </Button>
-              )}
-              {canCreate ? <NewMenu {...creation} /> : null}
-            </div>
-          </div>
-          <DocRows
-            rows={rows}
-            viewerId={viewerId}
-            hereNowOf={docs.spaces.hereNowOf}
-            onOpen={(docId) => docs.open(docId)}
-            emptyLine={
-              query.trim() === ""
-                ? "Nothing of this kind here yet."
-                : `No documents match “${query.trim()}”.`
+          <HomeToolbar
+            tabs={spaceTabs.map((each) => ({ ...each, count: counts[each.tab] }))}
+            tabsLabel="Kinds"
+            filters={filters}
+            searchLabel="Search this Space"
+            action={
+              canCreate ? (
+                <NewMenu creating={docs.creating}>
+                  <NewMenuItems
+                    onNew={(kind) => void create(kind)}
+                    onChooseFiles={() => void added.choose(place)}
+                  >
+                    <NewMenuAction
+                      icon={LayoutTemplateIcon}
+                      label="New from template…"
+                      onSelect={() => setTemplatePickerOpen(true)}
+                    />
+                    <NewMenuAction
+                      icon={FileUpIcon}
+                      label="Import file…"
+                      onSelect={() => void importToSpace()}
+                    />
+                    <NewMenuAction
+                      icon={ArrowRightIcon}
+                      label="Move a document here…"
+                      onSelect={() => setMovingHere(true)}
+                    />
+                    {canMakeFolder ? (
+                      <NewMenuAction
+                        icon={FolderPlusIcon}
+                        label="New folder"
+                        onSelect={newFolder}
+                      />
+                    ) : null}
+                  </NewMenuItems>
+                </NewMenu>
+              ) : null
             }
+          />
+          <HomeRows
+            items={rows.items}
+            place={rows.whole ? place : null}
+            added={{
+              files: added.files,
+              onTheWay: filters.query.trim() === "" ? filesOfTab(onTheWay, filters.tab) : [],
+            }}
+            menus={menus}
+            column={lastEditedByColumn(viewerId)}
+            unsentDocIds={docs.workspace?.unsentDocIds ?? []}
+            hereNowOf={docs.spaces.hereNowOf}
+            onOpen={docs.open}
+            query={filters.query}
           />
         </>
       )}
@@ -328,71 +318,8 @@ export function SpaceHome({
         onSelect={(template) => void createFromTemplate(template.id)}
         onClose={() => setTemplatePickerOpen(false)}
       />
+      {dialogs}
     </HomeFrame>
-  );
-}
-
-/** What a Space's New offers (A2) and its empty state too (A3). */
-interface Creation {
-  creating: boolean;
-  onNewDoc: () => void;
-  onNewFromTemplate: () => void;
-  onImportFile: () => void;
-  onNewSheet: () => void;
-  onNewSlides: () => void;
-  onNewWhiteboard: () => void;
-  onMoveHere: () => void;
-}
-
-/**
- * The page bar (the Docs sidebar's toggle in a narrow window, Spaces ›
- * name, the faces and count) and the 960 column under it.
- */
-function HomeFrame({
-  name,
-  docs,
-  faces = null,
-  children,
-}: {
-  name: string;
-  docs: DocsController;
-  faces?: ReactNode;
-  children: ReactNode;
-}) {
-  const narrow = useNarrowSidebar();
-  return (
-    <main
-      aria-label={name === "" ? "Space" : name}
-      // A window under 1,100 px lays the page out as a column under 760 px does.
-      data-narrow={narrow ? "" : undefined}
-      className="group/space @container flex min-w-0 flex-1 flex-col overflow-y-auto bg-background"
-    >
-      <div className="flex h-11 shrink-0 items-center justify-between gap-3 px-4 @max-[760px]:px-3.5 group-data-[narrow]/space:px-3.5">
-        <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-2 text-sm">
-          <DocsSidebarToggle />
-          <button
-            type="button"
-            onClick={() => docs.showSpaces({ kind: "overview" })}
-            className="flex shrink-0 items-center gap-2 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <SpaceIcon className="size-[15px] @max-[760px]:hidden group-data-[narrow]/space:hidden" />
-            Spaces
-          </button>
-          <ChevronRightIcon
-            aria-hidden="true"
-            strokeWidth={2.4}
-            className="size-3 shrink-0 text-muted-foreground"
-          />
-          <span aria-current="page" className="truncate font-semibold text-foreground">
-            {name}
-          </span>
-        </nav>
-        {faces}
-      </div>
-      <div className="flex justify-center px-10 pt-7 pb-10 @max-[760px]:px-7 group-data-[narrow]/space:px-7 @max-[760px]:pt-[18px] group-data-[narrow]/space:pt-[18px]">
-        <div className="flex w-full max-w-[960px] flex-col">{children}</div>
-      </div>
-    </main>
   );
 }
 
@@ -443,128 +370,28 @@ function RoleIcon({ role }: { role: DocRole }) {
   return <Icon aria-hidden="true" strokeWidth={2} className="size-3.5 shrink-0" />;
 }
 
-/** Sort: Last edited ▾, its menu the orders the list can take. */
-function SortMenu({ sort, onSort }: { sort: SpaceSort; onSort: (sort: SpaceSort) => void }) {
-  const label = spaceSorts.find((each) => each.sort === sort)?.label ?? "";
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <button
-            type="button"
-            className="rounded-sm text-sm whitespace-nowrap text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          />
-        }
-      >
-        Sort: {label}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-40">
-        <DropdownMenuRadioGroup<SpaceSort>
-          value={sort}
-          onValueChange={(value) => {
-            onSort(value);
-          }}
-        >
-          {spaceSorts.map((each) => (
-            <DropdownMenuRadioItem key={each.sort} value={each.sort} closeOnSelect>
-              {each.label}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
+/** Who made each document's latest edit; nobody where none is recorded. */
+const lastEditedByColumn = (viewerId: string): HomeColumn => ({
+  heading: "Last edited by",
+  cell: (doc) => {
+    const editor = doc.editedBy ?? null;
+    return editor === null ? null : (
+      <PersonCell userId={editor.userId} name={editor.name}>
+        {editedByName(doc, viewerId)}
+      </PersonCell>
+    );
+  },
+  words: (doc) => editedByName(doc, viewerId),
+});
 
-/** New ▾ and its menu (board A2): Doc, Slides, Sheet, Whiteboard, then Move a document here…. */
-function NewMenu({
-  creating,
-  onNewDoc,
-  onNewFromTemplate,
-  onImportFile,
-  onNewSheet,
-  onNewSlides,
-  onNewWhiteboard,
-  onMoveHere,
-}: Creation) {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger render={<Button disabled={creating} />}>
-        New
-        <ChevronDownIcon aria-hidden="true" strokeWidth={2.6} className="size-3!" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-[260px] p-1.5">
-        <DropdownMenuItem label="Doc" onSelect={onNewDoc} className="gap-2.5 p-2">
-          <KindTile kind="doc" />
-          <span className="flex flex-col">
-            <span className="text-sm font-medium text-foreground">Doc</span>
-            <span className="text-xs text-muted-foreground">Writing, notes, plans</span>
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem label="Slides" onSelect={onNewSlides} className="gap-2.5 p-2">
-          <KindTile kind="slides" />
-          <span className="flex flex-col">
-            <span className="text-sm font-medium text-foreground">Slides</span>
-            <span className="text-xs text-muted-foreground">A deck to present</span>
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem label="Sheet" onSelect={onNewSheet} className="gap-2.5 p-2">
-          <KindTile kind="sheets" />
-          <span className="flex flex-col">
-            <span className="text-sm font-medium text-foreground">Sheet</span>
-            <span className="text-xs text-muted-foreground">Numbers, tables, charts</span>
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem label="Whiteboard" onSelect={onNewWhiteboard} className="gap-2.5 p-2">
-          <KindTile kind="whiteboard" />
-          <span className="flex flex-col">
-            <span className="text-sm font-medium text-foreground">Whiteboard</span>
-            <span className="text-xs text-muted-foreground">Loose ideas, sketches</span>
-          </span>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator className="my-1" />
-        <DropdownMenuItem
-          label="New from template…"
-          onSelect={onNewFromTemplate}
-          className="gap-2.5 p-2"
-        >
-          <span className="flex w-6 shrink-0 justify-center">
-            <LayoutTemplateIcon
-              aria-hidden="true"
-              strokeWidth={2}
-              className="size-3.5 text-muted-foreground"
-            />
-          </span>
-          <span className="text-sm/5 font-medium text-foreground">New from template…</span>
-        </DropdownMenuItem>
-        <DropdownMenuItem label="Import file…" onSelect={onImportFile} className="gap-2.5 p-2">
-          <span className="flex w-6 shrink-0 justify-center">
-            <FileUpIcon
-              aria-hidden="true"
-              strokeWidth={2}
-              className="size-3.5 text-muted-foreground"
-            />
-          </span>
-          <span className="text-sm/5 font-medium text-foreground">Import file…</span>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          label="Move a document here…"
-          onSelect={onMoveHere}
-          className="gap-2.5 p-2"
-        >
-          <span className="flex w-6 shrink-0 justify-center">
-            <ArrowRightIcon
-              aria-hidden="true"
-              strokeWidth={2.2}
-              className="size-3.5 text-muted-foreground"
-            />
-          </span>
-          <span className="text-sm font-medium text-foreground">Move a document here…</span>
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
+const firstSteps: Readonly<
+  Record<CreatableDocKind, { readonly title: string; readonly line: string }>
+> = {
+  doc: { title: "New doc", line: "Write notes or a plan together." },
+  slides: { title: "New slides", line: "Build a deck to present." },
+  sheets: { title: "New sheet", line: "Track numbers and make charts." },
+  whiteboard: { title: "New whiteboard", line: "Think out loud together." },
+};
 
 /**
  * The empty Space's next step (board A3), for who may make one: New doc,
@@ -573,14 +400,20 @@ function NewMenu({
 function EmptySpace({
   canCreate,
   creating,
-  onNewDoc,
+  onNew,
   onNewFromTemplate,
   onImportFile,
-  onNewSheet,
-  onNewSlides,
-  onNewWhiteboard,
   onMoveHere,
-}: Creation & { canCreate: boolean }) {
+  onChooseFiles,
+}: {
+  canCreate: boolean;
+  creating: boolean;
+  onNew: (kind: CreatableDocKind) => void;
+  onNewFromTemplate: () => void;
+  onImportFile: () => void;
+  onMoveHere: () => void;
+  onChooseFiles: () => void;
+}) {
   return (
     <div className="flex flex-col gap-4 border-t border-border pt-8">
       <h2 className="text-message font-medium text-foreground">
@@ -588,52 +421,24 @@ function EmptySpace({
       </h2>
       {canCreate ? (
         <div className="grid grid-cols-4 gap-3 @max-[760px]:grid-cols-1">
-          <button
-            type="button"
-            disabled={creating}
-            onClick={onNewDoc}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-          >
-            <KindTile kind="doc" size="card" />
-            <span className="text-sm font-semibold text-foreground">New doc</span>
-            <span className="text-detail text-muted-foreground">
-              Write notes or a plan together.
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={creating}
-            onClick={onNewSlides}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-          >
-            <KindTile kind="slides" size="card" />
-            <span className="text-sm font-semibold text-foreground">New slides</span>
-            <span className="text-detail text-muted-foreground">Build a deck to present.</span>
-          </button>
-          <button
-            type="button"
-            disabled={creating}
-            onClick={onNewSheet}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-          >
-            <KindTile kind="sheets" size="card" />
-            <span className="text-sm font-semibold text-foreground">New sheet</span>
-            <span className="text-detail text-muted-foreground">
-              Track numbers and make charts.
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={creating}
-            onClick={onNewWhiteboard}
-            className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-          >
-            <KindTile kind="whiteboard" size="card" />
-            <span className="text-sm font-semibold text-foreground">New whiteboard</span>
-            <span className="text-detail text-muted-foreground">Think out loud together.</span>
-          </button>
+          {creatableDocKinds.map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              disabled={creating}
+              onClick={() => onNew(kind)}
+              className="flex flex-col items-start gap-2.5 rounded-lg border border-border bg-card p-4 text-left hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+            >
+              <KindTile kind={kind} size="card" />
+              <span className="text-sm font-semibold text-foreground">
+                {firstSteps[kind].title}
+              </span>
+              <span className="text-detail text-muted-foreground">{firstSteps[kind].line}</span>
+            </button>
+          ))}
         </div>
       ) : null}
+      {canCreate ? <BringFiles onChoose={onChooseFiles} /> : null}
       {canCreate ? (
         <div className="flex flex-wrap items-center gap-4">
           <button
@@ -665,156 +470,5 @@ function EmptySpace({
         </div>
       ) : null}
     </div>
-  );
-}
-
-/**
- * The list: a header row of columns (wide only), then one row per
- * document, each a button that opens it; the arrow keys move between
- * them, Home and End to the first and last.
- */
-function DocRows({
-  rows,
-  viewerId,
-  hereNowOf,
-  onOpen,
-  emptyLine,
-}: {
-  rows: ReadonlyArray<DocEncoded>;
-  viewerId: string;
-  /** How many people have a doc open now ("here now"). */
-  hereNowOf: (doc: DocEncoded) => number;
-  onOpen: (docId: string) => void;
-  emptyLine: string;
-}) {
-  const list = useRef<HTMLUListElement>(null);
-  const now = useNow(60_000);
-  const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
-    const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>("[data-row]") ?? [])];
-    const focused = document.activeElement;
-    const at = focused instanceof HTMLButtonElement ? buttons.indexOf(focused) : -1;
-    const next = nextRowOf(event.key, at, buttons.length);
-    if (next !== null && buttons.length > 0) {
-      event.preventDefault();
-      buttons[next]?.focus();
-    }
-  };
-  return (
-    <div className="flex flex-col">
-      <div
-        aria-hidden="true"
-        className="flex h-9 items-center border-b border-border text-detail text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden"
-      >
-        <span className="flex-1 pl-2">Name</span>
-        <span className="w-[110px] shrink-0">Kind</span>
-        <span className="w-[200px] shrink-0">Last edited by</span>
-        <span className="w-[110px] shrink-0">Edited</span>
-      </div>
-      {rows.length === 0 ? (
-        <p className="py-6 text-sm text-muted-foreground">{emptyLine}</p>
-      ) : (
-        <ul ref={list} aria-label="Documents" onKeyDown={onKeyDown} className="flex flex-col">
-          {rows.map((doc) => (
-            <DocListRow
-              key={doc.id}
-              doc={doc}
-              viewerId={viewerId}
-              now={now}
-              hereNow={hereNowOf(doc)}
-              onOpen={() => onOpen(doc.id)}
-            />
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-/** The row the arrow, Home and End keys move to from row `at` of `count`, or `null`. */
-function nextRowOf(key: string, at: number, count: number): number | null {
-  switch (key) {
-    case "ArrowDown":
-      return Math.min(at + 1, count - 1);
-    case "ArrowUp":
-      return Math.max(at - 1, 0);
-    case "Home":
-      return 0;
-    case "End":
-      return count - 1;
-    default:
-      return null;
-  }
-}
-
-function DocListRow({
-  doc,
-  viewerId,
-  now,
-  hereNow,
-  onOpen,
-}: {
-  doc: DocEncoded;
-  viewerId: string;
-  now: number;
-  hereNow: number;
-  onOpen: () => void;
-}) {
-  const kind = docKindOf(doc);
-  const editor = doc.editedBy ?? null;
-  const editorName = editedByName(doc, viewerId);
-  const when = editedWhen(doc.editedAt, new Date(now));
-  return (
-    <li className="border-b border-border">
-      <button
-        type="button"
-        data-row=""
-        onClick={onOpen}
-        className="flex h-11 w-full items-center text-left hover:bg-accent/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring @max-[760px]:h-14 group-data-[narrow]/space:h-14 @max-[760px]:gap-3 group-data-[narrow]/space:gap-3"
-      >
-        <span className="flex min-w-0 flex-1 items-center gap-2.5 pl-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
-          <KindTile kind={kind} />
-          <span className="truncate text-sm font-medium text-foreground">
-            {docTitleOf(doc.title)}
-          </span>
-          <HereNowBadge count={hereNow} size="home" />
-        </span>
-        <span className="w-[110px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
-          {kindLabel(kind)}
-        </span>
-        <span className="flex w-[200px] shrink-0 items-center gap-2 @max-[760px]:hidden group-data-[narrow]/space:hidden">
-          {editor === null ? null : (
-            <>
-              <span aria-hidden="true" className="contents">
-                <InitialAvatar userId={editor.userId} name={editor.name} size="xs" />
-              </span>
-              <span className="truncate text-sm text-foreground">{editorName}</span>
-            </>
-          )}
-        </span>
-        <span className="w-[110px] shrink-0 text-sm text-muted-foreground @max-[760px]:hidden group-data-[narrow]/space:hidden">
-          {when}
-        </span>
-        {/* The narrow window's two lines (F31b): the kind tile keeps its icon at full size. */}
-        <span
-          data-testid="space-row-lines"
-          className="hidden @max-[760px]:contents group-data-[narrow]/space:contents"
-        >
-          <KindTile kind={kind} size="narrow" />
-          <span className="flex min-w-0 flex-1 flex-col">
-            <span className="flex min-w-0 items-center gap-2.5">
-              <span className="truncate text-sm font-medium text-foreground">
-                {docTitleOf(doc.title)}
-              </span>
-              <HereNowBadge count={hereNow} size="home" />
-            </span>
-            <span className="truncate text-xs text-muted-foreground">
-              {[kindLabel(kind), editorName, when]
-                .filter((part) => part !== null && part !== "")
-                .join(" · ")}
-            </span>
-          </span>
-        </span>
-      </button>
-    </li>
   );
 }

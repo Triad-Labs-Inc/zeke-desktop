@@ -30,6 +30,8 @@
   --doc-comment-highlight: #fdecc8;
   /* The app's mention ink (light and dark) for commented text. */
   --doc-comment-ink: var(--mention, #9c4a2e);
+  /* The line beside what an agent changed. */
+  --doc-change-line: var(--clay, #c2603f);
   --doc-font: var(--font-sans, "Geist Variable", "Geist", system-ui, sans-serif);
   --doc-font-display: var(--font-display, "Manrope Variable", "Manrope", system-ui, sans-serif);
   --doc-font-mono: var(--font-mono, "Geist Mono Variable", "Geist Mono", ui-monospace, monospace);
@@ -309,6 +311,102 @@
 .zeke-doc-editor[data-comments] .ProseMirror .zeke-doc-comment--draft {
   border-radius: 2px;
   background-color: var(--doc-comment-highlight);
+}
+
+/*
+ * What an agent changed (changeMarks.ts), from the "Agents in docs" boards: a
+ * 2px clay line 16px left of the block, 3px short of its top and bottom, a
+ * 13/18 note where one was removed, and the earlier wording struck through
+ * 2px above the new. The line is a shadow because a table's scrolling box
+ * would clip anything else drawn outside it; the page's own colour covers
+ * the rest of that shadow.
+ */
+.zeke-doc-editor .ProseMirror :is(.zeke-doc-change, .zeke-doc-removed) {
+  box-shadow:
+    -17px 0 0 -3px var(--doc-surface),
+    -19px 0 0 -3px var(--doc-change-line);
+}
+
+.zeke-doc-editor .ProseMirror .zeke-doc-removed {
+  color: var(--doc-muted-text);
+  font-size: 13px;
+  line-height: 18px;
+  cursor: default;
+  user-select: none;
+}
+
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier {
+  position: relative;
+  cursor: auto;
+  user-select: text;
+}
+
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: -16px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--doc-change-line);
+}
+
+/* One line for both wordings: down into where the new one's begins. */
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier:has(+ .zeke-doc-change--below-earlier)::before {
+  bottom: -8px;
+}
+
+.zeke-doc-editor .ProseMirror > :is(.zeke-doc-removed, .zeke-doc-earlier) + p {
+  margin-top: 10px;
+}
+
+.zeke-doc-editor .ProseMirror > .zeke-doc-change--below-earlier:not(:first-child) {
+  margin-top: 2px;
+}
+
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier__words,
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier__words * {
+  color: var(--doc-muted-text);
+}
+
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier__words {
+  text-decoration: line-through 1px;
+}
+
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier__copy {
+  margin-top: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--doc-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier__copy:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.zeke-doc-editor .ProseMirror .zeke-doc-earlier__copy:focus-visible {
+  outline: 2px solid var(--doc-ring);
+  outline-offset: 2px;
+}
+
+.zeke-doc-editor .zeke-doc-change__hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  user-select: none;
 }
 
 .zeke-doc-editor .ProseMirror .is-empty::before {

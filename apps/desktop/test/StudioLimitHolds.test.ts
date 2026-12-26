@@ -19,11 +19,13 @@ import {
   type StudioStoreService,
 } from "../src/main/studio/store/StudioStore.ts";
 import { Studio } from "../src/main/studio/Studio.ts";
+import { StudioDirectories } from "../src/main/studio/StudioDirectories.ts";
 import { pausedWorkErrorCode } from "../src/main/studio/studioLimitHolds.ts";
 import { defaultProviderLimitTiming } from "../src/main/studio/studioProviderLimits.ts";
 import { makeClaudeCodeAdapter } from "../src/runner/adapters/claudeCodeAdapter.ts";
 import { makeFakeAdapter } from "../src/runner/FakeAdapter.ts";
 import type { AdapterRunInput, HarnessAdapter } from "../src/runner/HarnessAdapter.ts";
+import { deskAt, madeDoc, plan } from "./studioDocRunDesk.ts";
 import {
   cleanupTempDirs,
   makeBaseTarget,
@@ -120,7 +122,7 @@ const longEnough = pause(200);
 
 const withApp = <A, E>(
   agents: Agents,
-  work: Effect.Effect<A, E, Studio | StudioStore | RunnerSupervisor>,
+  work: Effect.Effect<A, E, Studio | StudioStore | StudioDirectories | RunnerSupervisor>,
   options?: Parameters<typeof makeStudioHarness>[0],
 ) => {
   const harness = makeStudioHarness({
@@ -267,6 +269,29 @@ const cutOffThread = (
   });
 
 describe("Usage limits while threads work", () => {
+  it.live("leaves the line over a doc open while the work waits, and as it goes on", () => {
+    const agents = makeAgents();
+    return withApp(
+      agents,
+      Effect.gen(function* () {
+        const desk = yield* deskAt(yield* madeDoc(plan));
+        const chatId = yield* wakeThread("the doc");
+        const runId = yield* workingRun(agents, chatId);
+        yield* desk.agentOf({ chatId, runId }).rewrite("One", "First");
+        agents.say(runId, "Half of it is done.");
+        yield* pause(20);
+        agents.fail(runId, noTime);
+        yield* waitForStatuses(chatId, ["interrupted", "queued"]);
+        const isClosed = Effect.map(desk.runs, (runs) => runs[0]?.isClosed);
+        assert.isFalse(yield* isClosed);
+        yield* agents.pass(3);
+        agents.finish(yield* workingRun(agents, chatId));
+        yield* waitForStatuses(chatId, ["interrupted", "completed"]);
+        assert.isFalse(yield* isClosed);
+      }),
+    );
+  });
+
   it.live("goes on by itself with work a limit cut off, in the agent's own session", () => {
     const agents = makeAgents();
     return withApp(

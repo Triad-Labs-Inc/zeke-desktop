@@ -59,6 +59,7 @@ import type {
   StudioImportSlidesImageRequest,
   StudioInvalidatedEvent,
   StudioLibraryFilePreviewPayload,
+  StudioCliUpdate,
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
@@ -191,8 +192,19 @@ export type StudioPreviewLoadState =
       readonly message: string;
     };
 
+/** The steps one Set up click can go through, in order. */
+export type StudioSetupStep = "install" | "sign_in";
+
 export interface StudioProviderSetupState {
-  readonly phase: "installing" | "signing_in" | null;
+  readonly steps: ReadonlyArray<StudioSetupStep>;
+  /** The step at work, or the one that failed when `error` is set. */
+  readonly step: StudioSetupStep;
+  readonly error: string | null;
+}
+
+/** What the last check for a newer version of one CLI found, and an update at work. */
+export interface StudioProviderUpdateState extends StudioCliUpdate {
+  readonly updating: boolean;
   readonly error: string | null;
 }
 
@@ -270,6 +282,8 @@ export interface StudioStoreState {
   readonly filesDrawerChatId: string | null;
   /** The doc a New doc just made: its title takes the caret when its editor opens. */
   readonly pendingTitleFocusFileId: string | null;
+  /** The doc Edit just opened: its text takes the caret when its editor opens. */
+  readonly pendingTextFocusFileId: string | null;
   readonly fileSearchQuery: string;
   readonly fileSearchFilter: StudioFilesUiFilter;
   readonly fileSearchResults: ReadonlyArray<StudioLibrarySearchMatch> | null;
@@ -299,8 +313,10 @@ export interface StudioStoreState {
   readonly loadingHandoffPreview: boolean;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly actionError: string | null;
-  /** One-click setup in progress, or why it last failed. Shared by every card for the provider. */
+  /** One-click setup at work, or why it last failed; none otherwise. Shared by every card for the provider. */
   readonly providerSetup: Readonly<Partial<Record<StudioProvider, StudioProviderSetupState>>>;
+  /** Filled only when the person asks. It is about this Mac, so it outlives a workspace switch. */
+  readonly providerUpdates: Readonly<Partial<Record<StudioProvider, StudioProviderUpdateState>>>;
 }
 
 export type StudioDownloadsExportAnswer =
@@ -346,8 +362,28 @@ export interface StudioStoreActions {
   ) => Promise<StudioProviderActionResult | null>;
   /** Installs what is missing, then signs in. Safe to call again after a failure. */
   readonly setUpProvider: (provider: StudioProvider) => Promise<void>;
+  /** Stops setup at work, or clears why it failed. */
   readonly cancelProviderSetup: (provider: StudioProvider) => void;
-  readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;
+  /** Reads every installed CLI's version again and looks up its newest one. */
+  readonly checkProviderUpdates: () => Promise<void>;
+  /** Lets the CLI update itself, once a check has found something newer. */
+  readonly updateProvider: (provider: StudioProvider) => Promise<void>;
+  readonly cancelProviderUpdate: (provider: StudioProvider) => void;
+  /** Passes on the code pasted for a running sign-in: `null` once taken, else why not. */
+  readonly submitSignInCode: (provider: StudioProvider, code: string) => Promise<string | null>;
+  /** Signs the CLI itself out: `null` once done, else the reason it did not. */
+  readonly signOutProvider: (provider: StudioProvider) => Promise<string | null>;
+  readonly sendPrompt: (
+    prompt: string,
+    targetOverride?: RunTarget,
+    options?: {
+      /**
+       * `false` for words written elsewhere (the start page of Spaces): what
+       * waits in the message box is neither sent nor cleared. `true` when left out.
+       */
+      readonly fromMessageBox?: boolean;
+    },
+  ) => Promise<boolean>;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
   readonly cancelHandoff: () => void;
@@ -411,6 +447,8 @@ export interface StudioStoreActions {
     versionNumber?: number,
     sheetId?: string,
   ) => Promise<boolean>;
+  /** Opens the Zeke doc with a Markdown file's words, made now or before, ready to type in. */
+  readonly editMarkdownFile: (fileId: string, contentSha256: string) => Promise<void>;
   readonly importSpreadsheetCopy: (
     fileId: string,
     versionNumber?: number,
@@ -443,8 +481,15 @@ export interface StudioStoreActions {
     title: string,
     contents: Pick<StudioBoardFile, "body" | "assets">,
   ) => Promise<string | null>;
-  /** Says that the last changes to the closed whiteboard `title` were not written over a newer app's file. */
-  readonly reportUnsaved: (title: string, docScope: StudioScope) => void;
+  /**
+   * Says that the last changes to the closed document `title` were not saved:
+   * a newer app's file is never written over, or saving failed.
+   */
+  readonly reportUnsaved: (
+    title: string,
+    docScope: StudioScope,
+    why: "newer-app" | "failed",
+  ) => void;
   /**
    * Copies an image for a private doc or whiteboard into `docScope`'s library,
    * or refuses; the document declares it when it next saves.
@@ -473,6 +518,8 @@ export interface StudioStoreActions {
    * for the doc New doc just made.
    */
   readonly takeTitleFocus: (fileId: string) => boolean;
+  /** The same for the text of a doc Edit just opened. */
+  readonly takeTextFocus: (fileId: string) => boolean;
   /**
    * Saves a version. `docScope` is the workspace the document was opened
    * in, when the editor knows it: a save never lands in another one.
@@ -668,7 +715,13 @@ export type StudioApiProvider = () => StudioZekeApi | undefined;
 
 export const initialScopedFields = (): Omit<
   StudioStoreState,
-  "scope" | "scopeGeneration" | "visible" | "enabled" | "capabilities" | "runnerPhase"
+  | "scope"
+  | "scopeGeneration"
+  | "visible"
+  | "enabled"
+  | "capabilities"
+  | "runnerPhase"
+  | "providerUpdates"
 > => ({
   loadingSnapshot: false,
   snapshotLoaded: false,
@@ -717,6 +770,7 @@ export const initialScopedFields = (): Omit<
   prPanelChatId: null,
   filesDrawerChatId: null,
   pendingTitleFocusFileId: null,
+  pendingTextFocusFileId: null,
   fileSearchQuery: "",
   fileSearchFilter: "all",
   fileSearchResults: null,
@@ -793,5 +847,6 @@ export const initialStudioStoreState = (): StudioStoreState => ({
   enabled: false,
   capabilities: [],
   runnerPhase: "idle",
+  providerUpdates: {},
   ...initialScopedFields(),
 });

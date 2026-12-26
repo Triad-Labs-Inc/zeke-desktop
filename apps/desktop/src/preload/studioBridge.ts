@@ -141,12 +141,17 @@ export const createStudioPreloadApi = (
     ipcRenderer.invoke(StudioIpcChannel.settleStudioBoardRun, request),
   stopStudioBoardRuns: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.stopStudioBoardRuns, request),
+  listStudioDocRuns: (request) => ipcRenderer.invoke(StudioIpcChannel.listStudioDocRuns, request),
+  undoStudioDocRun: (request) => ipcRenderer.invoke(StudioIpcChannel.undoStudioDocRun, request),
+  closeStudioDocRun: (request) => ipcRenderer.invoke(StudioIpcChannel.closeStudioDocRun, request),
   patchStudioDocument: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.patchStudioDocument, request),
   exportStudioDocument: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.exportStudioDocument, request),
   saveStudioDocumentExport: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.saveStudioDocumentExport, request),
+  editStudioMarkdownFile: (request) =>
+    ipcRenderer.invoke(StudioIpcChannel.editStudioMarkdownFile, request),
   importStudioSpreadsheetCopy: (request) =>
     ipcRenderer.invoke(StudioIpcChannel.importStudioSpreadsheetCopy, request),
   saveStudioDocumentExportToDownloads: (request) =>

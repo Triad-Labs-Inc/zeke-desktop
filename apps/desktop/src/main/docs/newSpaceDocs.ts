@@ -28,8 +28,9 @@ export const newWhiteboardTitle = "Untitled whiteboard";
 const seedOf = (update: Uint8Array) => ({ snapshot: Buffer.from(update).toString("base64") });
 
 /**
- * The create request of a new document of `kind` in a Space. A prose doc
- * starts empty, as "Untitled doc". A deck and a workbook start with one
+ * The create request of a new document of `kind` in a Space, and of every
+ * kind but a prose doc in Personal (`Docs.createDoc`). A prose doc starts
+ * empty, as "Untitled doc". A deck and a workbook start with one
  * slide or one empty sheet, sent as their seed: an empty Yjs state reads
  * as a deck with no slides or a workbook with no sheets, which their
  * editors cannot show. A deck's first slide is Studio's Title layout (an

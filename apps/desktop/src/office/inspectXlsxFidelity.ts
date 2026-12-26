@@ -56,6 +56,12 @@ export interface XlsxFidelityReport {
   readonly hasVbaMacros: boolean;
   readonly externalLinkCount: number;
   readonly mergedCellCount: number;
+  readonly pictureCount: number;
+  /** Text boxes and shapes, which a drawing has as one kind. */
+  readonly shapeCount: number;
+  readonly hyperlinkCount: number;
+  /** Whether a sheet people see hides rows or columns of its own. */
+  readonly hasHiddenRowsOrColumns: boolean;
   readonly outOfBoundsRowCount: number;
   readonly outOfBoundsColCount: number;
   readonly usesDate1904: boolean;
@@ -264,7 +270,8 @@ const buildFidelityWarnings = (
 };
 
 export interface XlsxFidelityCollector {
-  readonly inspectWorksheet: (name: string, doc: XmlNode) => void;
+  /** `isHidden`: the workbook hides the whole sheet. */
+  readonly inspectWorksheet: (name: string, doc: XmlNode, isHidden?: boolean) => void;
   readonly finalize: (options?: {
     readonly alreadyReadEntries?: ReadonlySet<string>;
     readonly verifyRemainingArchiveEntries?: boolean;
@@ -286,10 +293,22 @@ export const createXlsxFidelityCollector = (
   let dataValidationCount = 0;
   let conditionalFormattingCount = 0;
   let mergedCellCount = 0;
+  let hyperlinkCount = 0;
+  let hasHiddenRowsOrColumns = false;
   let outOfBoundsRowCount = 0;
   let outOfBoundsColCount = 0;
 
-  const inspectWorksheet = (name: string, doc: XmlNode): void => {
+  const inspectWorksheet = (name: string, doc: XmlNode, isHidden = false): void => {
+    const links = xmlChild(doc, "hyperlinks");
+    if (links !== undefined) {
+      hyperlinkCount += xmlChildren(links, "hyperlink").length;
+    }
+    if (!isHidden) {
+      hasHiddenRowsOrColumns ||= [
+        ...xmlChildren(doc, "cols").flatMap((cols) => cols.children),
+        ...(xmlChild(doc, "sheetData")?.children ?? []),
+      ].some((each) => each.attrs.hidden === "1" || each.attrs.hidden === "true");
+    }
     const dvsNode = xmlChild(doc, "dataValidations");
     if (dvsNode !== undefined) {
       dataValidationCount += xmlChildren(dvsNode, "dataValidation").length;
@@ -367,9 +386,12 @@ export const createXlsxFidelityCollector = (
     let pivotTableCount = 0;
     let hasVbaMacros = false;
     let externalLinkCount = 0;
+    let pictureCount = 0;
+    let shapeCount = 0;
 
     const commentEntries: Array<string> = [];
     const threadedCommentEntries: Array<string> = [];
+    const drawingEntries: Array<string> = [];
     const readEntries = new Set<string>(options?.alreadyReadEntries ?? []);
 
     for (const entryName of zip.entries.keys()) {
@@ -391,6 +413,8 @@ export const createXlsxFidelityCollector = (
         hasVbaMacros = true;
       } else if (/^xl\/externallinks\/[^/]+\.xml$/.test(lower)) {
         externalLinkCount += 1;
+      } else if (/^xl\/drawings\/drawing[^/]*\.xml$/.test(lower)) {
+        drawingEntries.push(entryName);
       }
     }
 
@@ -422,6 +446,20 @@ export const createXlsxFidelityCollector = (
           throw err;
         }
         threadedCommentCount += 1;
+      }
+    }
+
+    for (const entry of drawingEntries) {
+      readEntries.add(entry);
+      try {
+        const doc = parseSafeXml(await zip.readEntryText(entry), xmlOpts);
+        pictureCount += countDescendantsByLocalName(doc, "pic");
+        shapeCount += countDescendantsByLocalName(doc, "sp");
+      } catch (err) {
+        if (isSecurityOfficeParseError(err)) {
+          throw err;
+        }
+        pictureCount += 1;
       }
     }
 
@@ -464,6 +502,10 @@ export const createXlsxFidelityCollector = (
       hasVbaMacros,
       externalLinkCount,
       mergedCellCount,
+      pictureCount,
+      shapeCount,
+      hyperlinkCount,
+      hasHiddenRowsOrColumns,
       outOfBoundsRowCount,
       outOfBoundsColCount,
       usesDate1904,
@@ -568,7 +610,8 @@ export const inspectXlsxFidelity = async (
     }
     readEntries.add(resolvedTarget);
     const doc = parseSafeXml(await zip.readEntryText(resolvedTarget), { sharedNodeCounter });
-    collector.inspectWorksheet(name, doc);
+    const { state = "visible" } = sheetNode.attrs;
+    collector.inspectWorksheet(name, doc, state !== "visible");
   }
 
   return await collector.finalize({

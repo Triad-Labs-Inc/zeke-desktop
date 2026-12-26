@@ -72,6 +72,13 @@ export const pieceTimeout = "5 minutes";
  */
 export const fileStepTimeout = "60 seconds";
 
+/**
+ * How long a call that sends a whole document may take (up to
+ * `docMaxEncodedBytes`, in base64): the server starts the new document's
+ * room from it before it answers.
+ */
+export const wholeDocumentTimeout = "60 seconds";
+
 const encodeInviteCode = Schema.encodeEffect(InviteCodeRequest);
 
 export interface RequestOptions {

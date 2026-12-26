@@ -11,6 +11,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { BoardRunRows, BoardRunWrite } from "./studioBoardRunOps.ts";
+import type { DocRunWrite } from "./studioDocRunOps.ts";
 import {
   clampSqlLimit,
   decodeLibraryFileRow,
@@ -126,6 +127,8 @@ export interface CommitLibraryFileWithVersionInput {
   readonly boardRuns?: ReadonlyArray<BoardRunWrite>;
   /** Of a version that takes the place of one just committed: the rows that one changed. */
   readonly boardRunsBack?: BoardRunRows;
+  /** Of a private doc: what the version means for the runs that changed it. Left out, none of that holds. */
+  readonly docRun?: DocRunWrite;
 }
 
 export interface CommitLibraryFileWithVersionResult {
@@ -276,6 +279,7 @@ export const makeLibraryOps = (args: {
     writes: ReadonlyArray<BoardRunWrite>,
   ) => BoardRunRows;
   readonly putBoardRunsBackInTx: (rows: BoardRunRows) => void;
+  readonly writeDocRunInTx: (fileId: string, write: DocRunWrite | undefined) => void;
 }) => {
   const { db, dbPath, runOp, runSummaryOf, writeBoardRunsInTx, putBoardRunsBackInTx } = args;
 
@@ -683,6 +687,7 @@ export const makeLibraryOps = (args: {
             input.boardRuns === undefined
               ? undefined
               : writeBoardRunsInTx(upserted.fileId, input.boardRuns);
+          if (!keepExistingHead) args.writeDocRunInTx(upserted.fileId, input.docRun);
           const latestRow = selectFileByIdStmt.get(upserted.fileId);
           const file = latestRow !== undefined ? decodeLibraryFileRow(dbPath, latestRow) : upserted;
           return { file, version, ...(boardRunsBefore === undefined ? {} : { boardRunsBefore }) };
@@ -769,12 +774,18 @@ export const makeLibraryOps = (args: {
         }
         const placeholders = uniqueRunIds.map(() => "?").join(", ");
         const stmt = db.prepare(
-          `SELECT DISTINCT v.run_id AS touched_run_id, f.*
-             FROM library_file_versions AS v
-             INNER JOIN library_files AS f ON f.file_id = v.file_id
-            WHERE v.run_id IN (${placeholders})
+          // A doc's older versions go as the person types on; what each run changed there stays.
+          `SELECT t.run_id AS touched_run_id, f.*
+             FROM (
+               SELECT run_id, file_id, created_at AS touched_at FROM library_file_versions
+               UNION ALL
+               SELECT run_id, file_id, changed_at FROM doc_run_changes
+             ) AS t
+             INNER JOIN library_files AS f ON f.file_id = t.file_id
+            WHERE t.run_id IN (${placeholders})
               AND f.deleted_at IS NULL
-            ORDER BY v.created_at DESC, f.file_id ASC
+            GROUP BY t.run_id, t.file_id
+            ORDER BY max(t.touched_at) DESC, f.file_id ASC
             LIMIT ?`,
         );
         const rows = stmt.all(...uniqueRunIds, safeLimit);
@@ -949,6 +960,7 @@ export const makeLibraryOps = (args: {
             throw new StudioNotFoundError({ entity: "library_file", id: fileId });
           }
           deleteFtsStmt.run(fileId);
+          args.writeDocRunInTx(fileId, undefined);
           const row = softDeleteFileStmt.get(deletedAt, deletedAt, fileId);
           return decodeLibraryFileRow(
             dbPath,

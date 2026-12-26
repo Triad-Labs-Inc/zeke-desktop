@@ -71,6 +71,14 @@ export interface DocSummary {
   readonly role: DocAccessRole;
   /** The owner's own folder, for the owner only outside a Space; `null` otherwise. */
   readonly folderId: string | null;
+  /** Its folder in its Space; `null` at the Space's top and outside a Space. */
+  readonly spaceFolderId: string | null;
+  /**
+   * Its key in the order of its place (`placeOrder.ts`), for those who see
+   * the place: everyone in its Space, or its owner alone outside one.
+   * `null` for everyone else, and while nobody placed it.
+   */
+  readonly position: string | null;
   /**
    * The channels on its access list that the person may know of: every one
    * for its owner, else only those they are in.
@@ -550,6 +558,8 @@ const docColumns = (workspaceId: string, userId: string) => ({
   // `docs.owner_id` references `users.id`, so there is always a name.
   ownerName: sql<string>`(select ${users.name} from ${users} where ${users.id} = ${docs.ownerId})`,
   folderId: docs.folderId,
+  spaceFolderId: docs.spaceFolderId,
+  position: docs.position,
   formatVersion: docs.formatVersion,
   createdAt: docs.createdAt,
   updatedAt: docs.updatedAt,
@@ -583,6 +593,8 @@ type DocColumnsRow = {
   readonly ownerId: string;
   readonly ownerName: string;
   readonly folderId: string | null;
+  readonly spaceFolderId: string | null;
+  readonly position: string | null;
   readonly formatVersion: number;
   readonly createdAt: Date;
   readonly updatedAt: Date;
@@ -628,6 +640,8 @@ const summaryOf = (
     hasPublicLink: row.hasPublicLink,
     role,
     folderId: isOwner ? row.folderId : null,
+    spaceFolderId: row.spaceFolderId,
+    position: row.spaceId !== null || isOwner ? row.position : null,
     sharedChannelIds: shares.sharedChannels.map((channel) => channel.channelId).toSorted(),
     ...shares,
     formatVersion: row.formatVersion,

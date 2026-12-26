@@ -9,7 +9,7 @@ import {
 import { docYjsFragmentName } from "@zeke/doc-format";
 import { docImageUrl } from "@zeke/shared/docImageRules";
 import { docTitleMaxLength } from "@zeke/shared/docRules";
-import { FileUpIcon, PlusIcon, XIcon } from "lucide-react";
+import { FileUpIcon, XIcon } from "lucide-react";
 import {
   type KeyboardEvent,
   memo,
@@ -50,7 +50,6 @@ import { useDocumentAttempt, useDocumentFrame } from "./document-frame.tsx";
 import { type CommentDraft, DocCommentsPanel } from "./doc-comments-panel.tsx";
 import { DocHistoryPanel, DocVersionPreviewView } from "./doc-history-panel.tsx";
 import { DocPageBar } from "./doc-page-bar.tsx";
-import { DocsSidebarToggleBar } from "./docs-sidebar-toggle.tsx";
 import type { DocShareSources } from "../lib/docShare.ts";
 import { DocImageViewer } from "./doc-image-viewer.tsx";
 import { TemplateIcon, TemplatePickerDialog } from "./doc-template-picker.tsx";
@@ -967,7 +966,6 @@ const DocBody = memo(function DocBody({
     />
   );
 });
-
 /** Whether a prose `Y.Doc` has no written content yet (empty fragment or single empty paragraph). */
 function isYDocEmpty(ydoc: Y.Doc): boolean {
   const fragment = ydoc.getXmlFragment(docYjsFragmentName);
@@ -1121,102 +1119,3 @@ const BlankDocStarterStrip = memo(function BlankDocStarterStrip({
     </section>
   );
 });
-
-/**
- * Docs with no doc open: New doc, Import file (.md, .html, .txt), and a
- * six-card starter template grid matching the approved DocsHome onboarding view.
- */
-export function DocsHome({ docs, notices }: { docs: DocsController; notices: ReactNode }) {
-  const empty = docs.workspace !== undefined && docs.workspace.docs.length === 0;
-  const [importNotice, setImportNotice] = useState<string | null>(null);
-
-  const handleImport = async () => {
-    setImportNotice(null);
-    const error = await docs.importFiles({ folderId: null }, { showsOwnError: true });
-    if (error !== null) {
-      setImportNotice(error);
-    }
-  };
-
-  const handleTemplate = async (template: DocTemplate) => {
-    setImportNotice(null);
-    const error = await docs.createDocFromTemplate(
-      template.id,
-      { folderId: null },
-      { showsOwnError: true },
-    );
-    if (error !== null) {
-      setImportNotice(error);
-    }
-  };
-
-  return (
-    <main aria-label="Docs" className="flex min-w-0 flex-1 flex-col bg-background">
-      <DocsSidebarToggleBar />
-      <div className="flex flex-1 flex-col items-center justify-center overflow-y-auto px-8 py-8">
-        <div className="mx-auto flex w-full max-w-[760px] flex-col">
-          {notices}
-          {importNotice === null ? null : (
-            <div className="mb-4 flex items-center gap-3 text-detail">
-              <Notice text={importNotice} />
-              <Button variant="ghost" size="sm" onClick={() => setImportNotice(null)}>
-                Dismiss
-              </Button>
-            </div>
-          )}
-          <div className="flex flex-col gap-2">
-            <h1 className="font-display text-display font-bold tracking-[-0.025em] text-foreground">
-              {empty ? "No docs yet" : "Docs"}
-            </h1>
-            <p className="text-message text-muted-foreground">
-              Start from a blank page, pick a template, or import your notes.
-            </p>
-          </div>
-          <div className="mt-6 flex flex-wrap items-center gap-4">
-            <Button disabled={docs.creating} onClick={() => void docs.createDoc(null)}>
-              <PlusIcon aria-hidden="true" />
-              New doc
-            </Button>
-            <div className="flex items-center gap-2.5">
-              <Button
-                variant="outline"
-                disabled={docs.creating}
-                onClick={() => void handleImport()}
-              >
-                <FileUpIcon aria-hidden="true" className="text-muted-foreground" />
-                Import file…
-              </Button>
-              <span className="text-detail text-muted-foreground">.md, .html, .txt</span>
-            </div>
-          </div>
-          <hr className="my-8 border-t border-border" />
-          <section aria-label="Start from a template" className="flex flex-col gap-4">
-            <h2 className="text-sm font-medium text-muted-foreground">Start from a template</h2>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {docTemplates.map((template) => (
-                <button
-                  key={template.id}
-                  type="button"
-                  disabled={docs.creating}
-                  onClick={() => void handleTemplate(template)}
-                  className="group flex flex-col items-start gap-1 rounded-xl border border-border bg-background p-4 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
-                >
-                  <TemplateIcon
-                    id={template.id}
-                    className="mb-1.5 text-muted-foreground transition-colors group-hover:text-foreground"
-                  />
-                  <span className="text-message font-semibold text-foreground">
-                    {template.title}
-                  </span>
-                  <span className="w-full truncate text-detail text-muted-foreground">
-                    {template.description}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </section>
-        </div>
-      </div>
-    </main>
-  );
-}

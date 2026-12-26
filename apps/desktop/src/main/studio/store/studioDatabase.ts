@@ -68,7 +68,18 @@ import {
   type BoardRunWrite,
   makeBoardRunOps,
 } from "./studioBoardRunOps.ts";
+import {
+  type DocBlockTrace,
+  type DocCallTrace,
+  type DocRunRecord,
+  type DocRunRecords,
+  type DocRunUndone,
+  type DocRunWrite,
+  type ShownDocChanges,
+  makeDocRunOps,
+} from "./studioDocRunOps.ts";
 import { makeCopiedFromOps, type RecordCopiedFromInput } from "./studioCopiedFromOps.ts";
+import { makeEditedFileOps } from "./studioEditedFileOps.ts";
 import { makePublishOps, type RecordPublishedCopyInput } from "./studioPublishOps.ts";
 import { makeReconcileOps, type StartupReconciliationReport } from "./studioReconcile.ts";
 import { makeReportOps } from "./studioReportOps.ts";
@@ -210,6 +221,13 @@ export type {
   BoardRunRecord,
   BoardRunRows,
   BoardRunWrite,
+  DocBlockTrace,
+  DocCallTrace,
+  DocRunRecord,
+  DocRunRecords,
+  DocRunUndone,
+  DocRunWrite,
+  ShownDocChanges,
   CommitLibraryFileWithVersionInput,
   CommitLibraryFileWithVersionResult,
   CreateApprovalInput,
@@ -470,6 +488,7 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       saveAllDueReportsInTx: reports.helpers.saveAllDueReportsInTx,
     });
     const boardRuns = makeBoardRunOps({ db: database, dbPath, runOp });
+    const docRuns = makeDocRunOps({ db: database, dbPath, runOp });
     const run = makeRunOps({
       db: database,
       dbPath,
@@ -557,9 +576,11 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       runSummaryOf: run.helpers.runSummaryOf,
       writeBoardRunsInTx: boardRuns.helpers.writeBoardRunsInTx,
       putBoardRunsBackInTx: boardRuns.helpers.putBoardRunsBackInTx,
+      writeDocRunInTx: docRuns.helpers.writeDocRunInTx,
     });
     const publish = makePublishOps({ db: database, dbPath, runOp });
     const copiedFrom = makeCopiedFromOps({ db: database, dbPath, runOp });
+    const editedFiles = makeEditedFileOps({ db: database, dbPath, runOp });
     const checkpoints = makeCheckpointOps({ db: database, dbPath, runOp });
     const project = makeProjectOps({ db: database, dbPath, runOp });
     const settings = makeSettingsOps({ db: database, runOp });
@@ -599,7 +620,9 @@ export const openStudioDatabase = (storageRoot: string, scope: StudioScope) => {
       ...library,
       ...publish,
       ...boardRuns.ops,
+      ...docRuns.ops,
       ...copiedFrom,
+      ...editedFiles,
       ...checkpoints,
       ...project,
       ...codebase.ops,

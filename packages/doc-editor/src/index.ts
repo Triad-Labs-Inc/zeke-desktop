@@ -5,6 +5,7 @@ export {
   type DocEditorMode,
   type DocEditorProps,
 } from "./DocEditor.tsx";
+export type { DocChangeMark } from "./changeMarks.ts";
 export { activeBlockKind, setBlockKind, slashCommands } from "./blocks.ts";
 export {
   addTableColumnAfter,

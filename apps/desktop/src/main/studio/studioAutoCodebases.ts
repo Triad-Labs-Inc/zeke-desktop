@@ -164,7 +164,7 @@ const buildStorageGuidanceNote = (managed: ResolvedManagedRoot): string => {
     "<studio_codebase_storage>",
     `Place ${managedKinds} in their own dedicated subfolder in your working folder (for example ./<name>/).`,
     `After your turn finishes, Studio automatically moves them to ${safeRoot} and registers them in Repos so the file Library stays focused on deliverables.`,
-    "Keep documents, reports, and single throwaway helper scripts in your working folder.",
+    "Keep other files, such as single throwaway helper scripts, in your working folder.",
     "</studio_codebase_storage>",
   ].join("\n");
 };

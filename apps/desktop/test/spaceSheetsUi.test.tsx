@@ -127,7 +127,7 @@ const launch = (
 
 const spacesList = () => within(docsNav()).getByRole("list", { name: "Spaces" });
 const openSpace = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
-  await user.click(within(spacesList()).getByRole("button", { name }));
+  await user.click(within(spacesList()).getByRole("button", { name: new RegExp(`^${name}`) }));
   return screen.findByRole("main", { name });
 };
 const cell = (ref: string) => {
@@ -184,7 +184,7 @@ describe("Opening a document by its kind", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await sheetOpen("FY27 revenue model");
     expect(within(main).queryByRole("textbox", { name: "Title" })).toBeNull();
     // The header (D23): the kind tile, the name, the Space.
@@ -211,7 +211,7 @@ describe("Opening a document by its kind", () => {
     const user = userEvent.setup();
     const nav = await openDocsPlace(user);
     // The sidebar (A1): its Space's row.
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     await user.click(within(nav).getByRole("button", { name: "FY27 revenue model" }));
     await sheetOpen("FY27 revenue model");
 
@@ -232,7 +232,7 @@ describe("Opening a document by its kind", () => {
     const dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     await user.keyboard("FY27");
     const match = within(within(dialog).getByRole("group", { name: "Docs" })).getByRole("option", {
-      name: /FY27 revenue model/,
+      name: /^FY27 revenue model/,
     });
     expect(match.textContent).toContain("Sheet · Q1 planning");
     await user.keyboard("{Enter}");
@@ -262,6 +262,7 @@ describe("A Space's New and its empty state (A2, A3)", () => {
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
       "WhiteboardLoose ideas, sketches",
+      "Choose files…",
       "New from template…",
       "Import file…",
       "Move a document here…",
@@ -315,7 +316,7 @@ describe("The Docs sidebar's top rows (A1 to A3)", () => {
     const buttons = within(nav)
       .getAllByRole("button")
       .map((button) => button.textContent);
-    expect(buttons.slice(0, 2)).toEqual(["Search docs", "Recents"]);
+    expect(buttons.slice(0, 3)).toEqual(["Search docs", "Recents", "Shared with me"]);
     await user.click(within(nav).getByRole("button", { name: "Recents" }));
     const recents = await screen.findByRole("menu", { name: "Recents" });
     expect(within(recents).getByRole("menuitem").textContent).toBe("Documents you open show here.");
@@ -331,7 +332,7 @@ const typeInB1 = async ({ strict = false } = {}) => {
   const user = userEvent.setup();
   await openDocsPlace(user);
   const home = await openSpace(user, "Q1 planning");
-  await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+  await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
   const main = await sheetOpen("FY27 revenue model");
   fireEvent.pointerDown(cell("B1"), { button: 0 });
   fireEvent.keyDown(within(main).getByRole("grid", { name: "Spreadsheet Model" }), {
@@ -363,7 +364,7 @@ describe("A Space workbook's grid", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await sheetOpen("FY27 revenue model");
     await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
 
@@ -397,7 +398,7 @@ describe("A Space workbook's grid", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await sheetOpen("FY27 revenue model");
     await waitFor(() => expect(cell("B2").textContent).toBe("1482"));
 
@@ -463,7 +464,7 @@ describe("A Space workbook's grid", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await sheetOpen("FY27 revenue model");
     await waitFor(() => expect(asked).toHaveLength(1));
 
@@ -500,7 +501,7 @@ describe("A Space workbook's grid", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await screen.findByRole("main", { name: "FY27 revenue model" });
     expect(await within(main).findByText("This sheet has nothing in it.")).toBeTruthy();
 
@@ -523,7 +524,7 @@ describe("A Space workbook loading (C22, in sheet words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const main = await screen.findByRole("main", { name: "FY27 revenue model" });
     expect(within(main).getByRole("heading", { name: "FY27 revenue model" })).toBeTruthy();
     expect(within(main).getByRole("status", { name: "Opening FY27 revenue model…" })).toBeTruthy();
@@ -537,7 +538,7 @@ describe("A Space workbook loading (C22, in sheet words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     const home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     await sheetOpen("FY27 revenue model");
     expect(cell("B1").textContent).toBe("741");
     expect(screen.queryByText("This sheet couldn't be opened")).toBeNull();
@@ -551,7 +552,7 @@ describe("A Space workbook loading (C22, in sheet words)", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
     let home = await openSpace(user, "Q1 planning");
-    await user.click(within(home).getByRole("button", { name: /FY27 revenue model/ }));
+    await user.click(within(home).getByRole("button", { name: /^FY27 revenue model/ }));
     const failed = await screen.findByRole("alert");
     expect(within(failed).getByRole("heading").textContent).toBe("This sheet couldn't be opened");
     expect(failed.textContent).toContain(

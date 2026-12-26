@@ -34,7 +34,7 @@ export const studioBoardJobs: ReadonlyArray<StudioBoardJob> = [
 export const studioBoardTurnInto: ReadonlyArray<StudioBoardJob> = [
   { id: "slides", name: "Slides", hint: "A new private deck" },
   { id: "sheet", name: "A sheet", hint: "A new private spreadsheet" },
-  { id: "page", name: "A written page", hint: "A new Markdown file" },
+  { id: "page", name: "A written page", hint: "A new private doc" },
 ];
 
 /** Whether a job makes a new file and leaves the board as it is. */
@@ -103,7 +103,7 @@ export const studioBoardJobInstructions: Readonly<Record<StudioBoardJobId, strin
     leavesTheBoard,
   ].join(" "),
   page: [
-    "Turn this into a written page: write one Markdown file in your working folder, with a plain name ending in .md.",
+    "Turn this into a written page: make a new doc with studio_document_create.",
     "Write it for someone who has not seen the board: a title, the point first, then what supports it under short headings, with the source of a number or a quote where the board gives it.",
     leavesTheBoard,
   ].join(" "),

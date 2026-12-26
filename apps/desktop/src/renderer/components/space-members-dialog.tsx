@@ -11,14 +11,21 @@ import {
   membersInOrder,
   roleLines,
 } from "../lib/spaceAccess.ts";
-import { docsOfSpace, memberCountLabel, type SpacePickPerson } from "../lib/spaces.ts";
+import {
+  docsListViewOf,
+  docsOfSpace,
+  firstPeopleQuestion,
+  memberCountLabel,
+  type SpacePickPerson,
+} from "../lib/spaces.ts";
+import { firstNameOf } from "../lib/roster.ts";
 import type { DocsController } from "../lib/useDocs.ts";
 import { useSpaceMembers } from "../lib/useSpaceMembers.ts";
 import { useStillOnWorkspace } from "../lib/useStillOnWorkspace.ts";
 import { cn } from "../lib/utils.ts";
 import { type Confirmation, ConfirmDialog } from "./confirm-dialog.tsx";
 import { RoleSelect } from "./doc-share-menu.tsx";
-import { MemberPicker } from "./member-picker.tsx";
+import { MemberPicker, PeopleNotLoaded } from "./member-picker.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { Button } from "./ui/button.tsx";
@@ -52,7 +59,9 @@ type Member = SpaceDetailsEncoded["members"][number];
  * menu; commenters and viewers see the list read-only. A Space the person
  * is not in any more (removed, or it was deleted) says so, with Close
  * only. Nobody's own row has a menu: they
- * leave from the footer. Removing someone and leaving ask once. The last
+ * leave from the footer. Adding the first other people to a Space that
+ * already holds documents asks once, saying how many they will be able to
+ * open; so do removing someone and leaving. The last
  * member who can edit cannot leave (Leave is disabled, its reason the
  * tooltip), be removed or be given a lower role; the server refuses those
  * too, and its sentence shows in the dialog.
@@ -60,11 +69,14 @@ type Member = SpaceDetailsEncoded["members"][number];
 export function SpaceMembersDialog({
   docs,
   people,
+  onPeopleRetry,
   viewerId,
   workspaceName,
 }: {
   docs: DocsController;
   people: ReadonlyArray<SpacePickPerson>;
+  /** Reads the people who can be added again, when they could not be; else `null`. */
+  onPeopleRetry: (() => void) | null;
   viewerId: string;
   workspaceName: string;
 }) {
@@ -83,6 +95,7 @@ export function SpaceMembersDialog({
           docs={docs}
           spaceId={spaceId}
           people={people}
+          onPeopleRetry={onPeopleRetry}
           viewerId={viewerId}
           workspaceName={workspaceName}
         />
@@ -95,12 +108,14 @@ function MembersContent({
   docs,
   spaceId,
   people,
+  onPeopleRetry,
   viewerId,
   workspaceName,
 }: {
   docs: DocsController;
   spaceId: string;
   people: ReadonlyArray<SpacePickPerson>;
+  onPeopleRetry: (() => void) | null;
   viewerId: string;
   workspaceName: string;
 }) {
@@ -115,6 +130,7 @@ function MembersContent({
   const stillOnWorkspace = useStillOnWorkspace(docs.spaces.workspace);
 
   const documentCount = docsOfSpace(docs.workspace?.docs ?? [], spaceId).length;
+  const { known: docsKnown } = docsListViewOf(docs.workspace);
   const run = async (call: () => Promise<string | null>) => {
     setBusy(true);
     setFailure(null);
@@ -141,8 +157,12 @@ function MembersContent({
   const askRemove = (member: Member) =>
     setConfirmation({
       title: `Remove ${member.name}?`,
-      description: `${firstName(member.name)} will lose access to ${
-        documentCount === 1 ? "the 1 document" : `all ${documentCount} documents`
+      description: `${firstNameOf(member.name)} will lose access to ${
+        !docsKnown
+          ? "every document"
+          : documentCount === 1
+            ? "the 1 document"
+            : `all ${documentCount} documents`
       } in ${name}, including any open right now.`,
       confirmLabel: "Remove",
       onConfirm: () => docs.spaces.removeMember(spaceId, member.userId),
@@ -151,7 +171,7 @@ function MembersContent({
     setConfirmation({
       title: `Leave ${name}?`,
       description: `You will lose access to its ${
-        documentCount === 1 ? "1 document" : `${documentCount} documents`
+        !docsKnown ? "documents" : documentCount === 1 ? "1 document" : `${documentCount} documents`
       }. A member who can edit can add you back.`,
       confirmLabel: "Leave",
       onConfirm: async () => {
@@ -204,7 +224,24 @@ function MembersContent({
                   return null;
                 })
               }
+              askFirst={
+                details.members.length > 1 || (docsKnown && documentCount === 0)
+                  ? null
+                  : (names, add) =>
+                      setConfirmation({
+                        ...firstPeopleQuestion(names, docsKnown ? documentCount : null, name),
+                        confirmLabel: "Add",
+                        destructive: false,
+                        // A refusal shows above the list, beside whoever is still picked.
+                        onConfirm: () => add().then(() => null),
+                      })
+              }
             />
+          ) : null}
+          {canManage && onPeopleRetry !== null ? (
+            <div className="px-6 pb-3">
+              <PeopleNotLoaded onTryAgain={onPeopleRetry} />
+            </div>
           ) : null}
           <p className="px-6 py-1 text-xs font-semibold text-muted-foreground">
             {memberCountLabel(details.members.length)}
@@ -243,8 +280,6 @@ function MembersContent({
   );
 }
 
-const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
-
 /** "Add people from <workspace>", the role they get, and Add (editors only). */
 function AddRow({
   details,
@@ -252,6 +287,7 @@ function AddRow({
   workspaceName,
   busy,
   onAdd,
+  askFirst,
 }: {
   details: SpaceDetailsEncoded;
   people: ReadonlyArray<SpacePickPerson>;
@@ -263,6 +299,8 @@ function AddRow({
     role: DocRole,
     added: (userId: string) => void,
   ) => Promise<boolean>;
+  /** Asks before `add` runs for the people named, or `null` to add them at once. */
+  askFirst: ((names: ReadonlyArray<string>, add: () => Promise<void>) => void) | null;
 }) {
   const [picked, setPicked] = useState<ReadonlyArray<SpacePickPerson>>([]);
   const [query, setQuery] = useState("");
@@ -298,7 +336,19 @@ function AddRow({
         }
       />
       <RoleSelect role={role} onRole={setRole} lines={roleLines} />
-      <Button disabled={busy || picked.length === 0} onClick={() => void add()}>
+      <Button
+        disabled={busy || picked.length === 0}
+        onClick={() => {
+          if (askFirst === null) {
+            void add();
+          } else {
+            askFirst(
+              picked.map((person) => person.name),
+              add,
+            );
+          }
+        }}
+      >
         Add
       </Button>
     </div>

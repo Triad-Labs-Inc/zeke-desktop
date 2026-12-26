@@ -47,6 +47,11 @@ import type { StudioChatDiffSummary, StudioChatFileDiff } from "@zeke/shared/stu
 import type { StudioChatPrStatus, StudioPrMergeMethod } from "@zeke/shared/studioPrLoop";
 import type { StudioBoardJobId } from "@zeke/shared/studioBoardJobs";
 import type { StudioBoardRunSummary } from "@zeke/shared/studioBoardRuns";
+import type {
+  StudioDocRunLimit,
+  StudioDocRunSummary,
+  StudioDocUndoSummary,
+} from "@zeke/shared/studioDocRuns";
 import type { StudioBoardBody } from "@zeke/shared/studioBoards";
 import type { StudioDocBody } from "@zeke/shared/studioDocs";
 import type { StudioPrivateFilesFound } from "@zeke/shared/studioPrivateFiles";
@@ -103,9 +108,13 @@ export const StudioIpcChannel = {
   listStudioBoardRuns: "studio:list-board-runs",
   settleStudioBoardRun: "studio:settle-board-run",
   stopStudioBoardRuns: "studio:stop-board-runs",
+  listStudioDocRuns: "studio:list-doc-runs",
+  undoStudioDocRun: "studio:undo-doc-run",
+  closeStudioDocRun: "studio:close-doc-run",
   exportStudioDocument: "studio:export-document",
   saveStudioDocumentExport: "studio:save-document-export",
   importStudioSpreadsheetCopy: "studio:import-spreadsheet-copy",
+  editStudioMarkdownFile: "studio:edit-markdown-file",
   importStudioSlidesImage: "studio:import-slides-image",
   importStudioDocImage: "studio:import-doc-image",
   readStudioDocImage: "studio:read-doc-image",
@@ -199,9 +208,13 @@ export const studioChannels = [
   StudioIpcChannel.listStudioBoardRuns,
   StudioIpcChannel.settleStudioBoardRun,
   StudioIpcChannel.stopStudioBoardRuns,
+  StudioIpcChannel.listStudioDocRuns,
+  StudioIpcChannel.undoStudioDocRun,
+  StudioIpcChannel.closeStudioDocRun,
   StudioIpcChannel.exportStudioDocument,
   StudioIpcChannel.saveStudioDocumentExport,
   StudioIpcChannel.importStudioSpreadsheetCopy,
+  StudioIpcChannel.editStudioMarkdownFile,
   StudioIpcChannel.importStudioSlidesImage,
   StudioIpcChannel.importStudioDocImage,
   StudioIpcChannel.readStudioDocImage,
@@ -276,7 +289,14 @@ export const studioProviderActionKinds = [
   "disconnect",
   "recheck",
   "install",
+  "check_update",
+  "update",
+  "copy_update",
   "sign_in",
+  "sign_out",
+  "open_sign_in",
+  "open_sign_in_code",
+  "submit_sign_in_code",
   "cancel_setup",
 ] as const;
 
@@ -1009,14 +1029,29 @@ export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
 export interface StudioProviderActionRequest extends StudioExpectedScopeGuard {
   readonly provider: StudioProvider;
   readonly action: StudioProviderActionKind;
+  /** The one-time code a person pasted, with `submit_sign_in_code` only. */
+  readonly code?: string;
+}
+
+/** What a check for a newer version of one CLI found. */
+export interface StudioCliUpdate {
+  /** The version it was checked for; the answer says nothing about any other. */
+  readonly checkedVersion: string | null;
+  /** The newest version for this install, or `null` when it could not be found out. */
+  readonly latestVersion: string | null;
+  /** How to get it, when it is newer: Studio can `update`, or the person `copy`s a command. */
+  readonly action: "update" | "copy" | null;
 }
 
 export interface StudioProviderActionResult {
   readonly copiedText?: string;
   readonly openedUrl?: string;
   readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
-  /** How an `install` or `sign_in` step ended. */
+  readonly update?: StudioCliUpdate;
+  /** How an `install`, `update`, `sign_in` or `sign_out` step ended. */
   readonly setup?: ProviderSetupResult;
+  /** Why a pasted code can't be used, or `null` once the CLI has it. */
+  readonly codeRefusal?: string | null;
 }
 
 export interface StudioPickAttachmentsRequest extends StudioExpectedScopeGuard {
@@ -1280,6 +1315,26 @@ export interface StudioImportSpreadsheetCopyResult {
   readonly warnings: ReadonlyArray<string>;
 }
 
+/** Edit on a Markdown file: the Zeke doc with the same words, which the person then types in. */
+export interface StudioEditMarkdownFileRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  /** The SHA-256 of the content the person was shown: what the agent wrote since is refused. */
+  readonly contentSha256: string;
+  /** The thread the file is open beside, whose agent works on the doc from then on. */
+  readonly chatId?: string;
+}
+
+export interface StudioEditMarkdownFileResult {
+  readonly file: StudioLibraryFile;
+  /**
+   * `made` a doc, `opened` the one already made from this very content, or
+   * `made-again`: the file changed since the doc that was made of it, which stays.
+   */
+  readonly outcome: "made" | "opened" | "made-again";
+  /** What of the file is not in the doc, a sentence each. */
+  readonly notes: ReadonlyArray<string>;
+}
+
 export interface StudioCreateDocumentIpcRequest
   extends StudioExpectedScopeGuard, StudioDocumentCreateRequest {}
 
@@ -1328,6 +1383,59 @@ export interface StudioSettleBoardRunResult {
 export interface StudioStopBoardRunsResult {
   /** How many could not be stopped. */
   readonly left: number;
+}
+
+/** One block of a private doc that an agent's run changed. */
+export interface StudioDocMark {
+  /** The same as long as the run is listed. */
+  readonly key: string;
+  readonly kind: "added" | "changed" | "moved" | "removed";
+  /** The block's id in the doc (`docElementIds.ts`); `null` for one that is gone. */
+  readonly blockId: string | null;
+  /** The block before the run, as ProseMirror JSON; `null` for one the run added. */
+  readonly before: unknown;
+  /**
+   * Where a block that is gone was: the ids that stood above it, nearest first,
+   * and below it. Empty above means the start of the doc.
+   */
+  readonly above: ReadonlyArray<string>;
+  readonly below: ReadonlyArray<string>;
+}
+
+/** What Undo did with a run's changes of a doc. */
+export interface StudioDocUndone extends StudioDocUndoSummary {
+  /** The blocks that stay, with their wording before the run. */
+  readonly marks: ReadonlyArray<StudioDocMark>;
+}
+
+/** An agent run that changed a private doc, or that made it and still works. */
+export interface StudioDocRun {
+  readonly runId: string;
+  readonly chatId: string;
+  readonly provider: StudioProvider;
+  /** Whether it still works; what it changed can be taken back only after it ends. */
+  readonly isActive: boolean;
+  /** Whether it has stopped for the person to allow something. */
+  readonly isWaiting: boolean;
+  /** Whether it made this doc, all of which is new then: it has no line and no marks. */
+  readonly isMaker: boolean;
+  readonly summary: StudioDocRunSummary;
+  /** Why its changes cannot be taken back, when they cannot. */
+  readonly limit: StudioDocRunLimit | null;
+  readonly undone: StudioDocUndone | null;
+  /** The person closed its line over the doc, or wrote in its thread since. */
+  readonly isClosed: boolean;
+  /** Empty once its line is closed or its changes were taken back. */
+  readonly marks: ReadonlyArray<StudioDocMark>;
+}
+
+export interface StudioListDocRunsRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+}
+
+export interface StudioDocRunRequest extends StudioExpectedScopeGuard {
+  readonly fileId: string;
+  readonly runId: string;
 }
 
 export interface StudioExportDocumentIpcRequest
@@ -1485,6 +1593,16 @@ export interface StudioZekeApi {
   readonly stopStudioBoardRuns: (
     request: StudioListBoardRunsRequest,
   ) => Promise<StudioAnswer<StudioStopBoardRunsResult>>;
+  /** The agent runs that changed this private doc, the newest change first. */
+  readonly listStudioDocRuns: (
+    request: StudioListDocRunsRequest,
+  ) => Promise<StudioAnswer<ReadonlyArray<StudioDocRun>>>;
+  /** Takes back what an ended run changed on a private doc, but for what changed again since. */
+  readonly undoStudioDocRun: (
+    request: StudioDocRunRequest,
+  ) => Promise<StudioDocumentIpcAnswer<StudioDocUndone>>;
+  /** Closes a run's line over the doc; its reply in the thread still offers Undo. */
+  readonly closeStudioDocRun: (request: StudioDocRunRequest) => Promise<StudioAnswer<null>>;
   readonly exportStudioDocument: (
     request: StudioExportDocumentIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioDocumentExportResult>>;
@@ -1494,6 +1612,9 @@ export interface StudioZekeApi {
   readonly importStudioSpreadsheetCopy: (
     request: StudioImportSpreadsheetCopyRequest,
   ) => Promise<StudioAnswer<StudioImportSpreadsheetCopyResult>>;
+  readonly editStudioMarkdownFile: (
+    request: StudioEditMarkdownFileRequest,
+  ) => Promise<StudioAnswer<StudioEditMarkdownFileResult>>;
   readonly saveStudioDocumentExportToDownloads: (
     request: StudioSaveDocumentExportIpcRequest,
   ) => Promise<StudioDocumentIpcAnswer<StudioSavedExport>>;

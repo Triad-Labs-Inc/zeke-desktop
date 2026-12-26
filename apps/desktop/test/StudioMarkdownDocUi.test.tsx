@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
+import { markdownToDoc } from "@zeke/doc-format/markdown";
 import type { StudioLibraryFile } from "@zeke/shared";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OpenDocContext } from "../src/renderer/components/doc-message-card.tsx";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { studioStore } from "../src/renderer/lib/studioStore.ts";
-import type { StudioPublishRequest } from "../src/studioPublishIpc.ts";
+import type {
+  StudioAnswer,
+  StudioEditMarkdownFileRequest,
+  StudioEditMarkdownFileResult,
+} from "../src/studioIpc.ts";
+import type { StudioPublishedCopy, StudioPublishRequest } from "../src/studioPublishIpc.ts";
 import { installEditorShims } from "./docsFixtures.tsx";
 import { adaSpaces, fakeSpaceSummary } from "./fakeSpaces.ts";
 import { installDialogShims, stubZeke } from "./fakeZeke.tsx";
@@ -47,7 +54,32 @@ const file: StudioLibraryFile = {
   deletedAt: null,
 };
 
-const open = async (first: string, isLatest = true) => {
+const doc: StudioLibraryFile = {
+  ...file,
+  fileId: "file-doc",
+  relativePath: "Content-plan.doc.json",
+  displayName: "Content-plan.doc.json",
+  mimeType: "application/vnd.zeke.doc+json",
+};
+const { update } = markdownToDoc("Fix the claims.")!;
+const docBody = { snapshot: Buffer.from(update).toString("base64"), formatVersion: 3 };
+
+const openDoc = vi.fn<(docId: string) => void>();
+const publishedCopy: StudioPublishedCopy = {
+  requestId: "r",
+  spaceId: "s-ops",
+  spaceName: "Operations",
+  docId: "d-copy",
+  title: "Content plan",
+  publishedAt: now,
+};
+
+const open = async (
+  first: string,
+  isLatest = true,
+  edit: () => Promise<StudioAnswer<StudioEditMarkdownFileResult>> = () => new Promise(() => {}),
+  copies: ReadonlyArray<StudioPublishedCopy> = [],
+) => {
   let text = first;
   let version = 1;
   /** Moves with every edit, also one on disk that makes no new version. */
@@ -56,12 +88,40 @@ const open = async (first: string, isLatest = true) => {
   let beforeRead: (() => Promise<void>) | null = null;
   const latest = () => ({ ...file, latestVersionId: `v${version}` });
   const published: Array<StudioPublishRequest> = [];
+  const edits: Array<StudioEditMarkdownFileRequest> = [];
   stubZeke({
     spaces: adaSpaces([fakeSpaceSummary("s-ops", "Operations")]),
     studioHandlers: {
       listStudioLibraryFiles: async () => ({ ok: true, data: [latest()] }),
-      readStudioLibraryFilePreview: async () => {
+      editStudioMarkdownFile: (request) => {
+        edits.push(request);
+        return edit();
+      },
+      readStudioLibraryFilePreview: async ({ fileId }) => {
         await beforeRead?.();
+        if (fileId === doc.fileId) {
+          return {
+            ok: true,
+            data: {
+              fileId,
+              versionId: "v1",
+              versionNumber: 1,
+              isLatest: true,
+              displayName: doc.displayName,
+              relativePath: doc.relativePath,
+              mimeType: doc.mimeType,
+              sizeBytes: 512,
+              bytes: new Uint8Array(),
+              kind: "doc",
+              title: "Content plan",
+              body: docBody,
+              file: doc,
+              version: null,
+              assets: [],
+              resolvedAssets: {},
+            },
+          };
+        }
         const bytes = new TextEncoder().encode(text);
         return {
           ok: true,
@@ -81,6 +141,7 @@ const open = async (first: string, isLatest = true) => {
       },
     },
     studioPublishHandlers: {
+      listStudioPublishedCopies: async () => copies,
       publishStudioDocument: (request) => {
         published.push(request);
         // As Main: any content but the latest is refused, and the rest never answers here.
@@ -93,7 +154,11 @@ const open = async (first: string, isLatest = true) => {
   act(() => {
     studioStore.setState({ scope, enabled: true, snapshotLoaded: true, libraryFiles: [file] });
   });
-  render(<StudioPreviewPane />);
+  render(
+    <OpenDocContext value={openDoc}>
+      <StudioPreviewPane />
+    </OpenDocContext>,
+  );
   await act(async () => {
     await studioStore.getState().actions.openFilePreview(file.fileId, null);
   });
@@ -114,7 +179,7 @@ const open = async (first: string, isLatest = true) => {
     });
   };
   const pane = await screen.findByTestId("studio-markdown-doc");
-  return { pane, change, editOnDisk, onRead, published, user: userEvent.setup() };
+  return { pane, change, editOnDisk, onRead, published, edits, user: userEvent.setup() };
 };
 
 const report =
@@ -145,16 +210,24 @@ describe("A Markdown file in Studio", () => {
 
     // The agent changes the file: the doc follows.
     await change(report.replace("Week 1", "Week 2"));
-    await waitFor(() => expect(pane.querySelector("h2")?.textContent).toBe("Week 2"));
+    await waitFor(() => expect(pane.querySelector(".ProseMirror h2")?.textContent).toBe("Week 2"));
   });
 
   it("keeps the actions of a file, and is offered as nothing else", async () => {
     await open(report);
     const preview = screen.getByRole("complementary", { name: /^Preview of/ });
-    for (const name of ["Open in app", "Show in Finder", "Save copy", "Publish to a Space"]) {
+    for (const name of ["Edit", "Publish to a Space", "File options"]) {
       expect(within(preview).getByRole("button", { name })).toBeTruthy();
     }
     expect(within(preview).queryByRole("button", { name: "Download" })).toBeNull();
+  });
+
+  it("says where it was published, and opens the copy from there or from the menu", async () => {
+    const { user } = await open(report, true, undefined, [publishedCopy]);
+    await user.click(await screen.findByRole("button", { name: /^Published to Operations/ }));
+    await user.click(screen.getByRole("button", { name: "File options" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Open the copy in Operations" }));
+    expect(openDoc.mock.calls).toEqual([["d-copy"], ["d-copy"]]);
   });
 
   it("publishes under its title, and says what the copy will not hold", async () => {
@@ -185,7 +258,7 @@ describe("A Markdown file in Studio", () => {
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: "Publish to Operations" }));
     await change(report.replace("Week 1", "Week 2"));
-    await waitFor(() => expect(pane.querySelector("h2")?.textContent).toBe("Week 2"));
+    await waitFor(() => expect(pane.querySelector(".ProseMirror h2")?.textContent).toBe("Week 2"));
     expect(screen.getByRole("dialog").textContent).toContain("Publishing to Operations");
   });
 
@@ -306,5 +379,86 @@ describe("A Markdown file in Studio", () => {
     const { pane } = await open(`# Long\n\n${"word ".repeat(100_001)}`);
     expect(pane.querySelector(".ProseMirror")).toBeNull();
     expect(pane.textContent).toContain("Long");
+  });
+});
+
+const answering =
+  (
+    outcome: StudioEditMarkdownFileResult["outcome"],
+    notes: ReadonlyArray<string> = [],
+  ): (() => Promise<StudioAnswer<StudioEditMarkdownFileResult>>) =>
+  async () => ({ ok: true, data: { file: doc, outcome, notes } });
+const pressEdit = ({ user }: Awaited<ReturnType<typeof open>>) =>
+  user.click(screen.getByRole("button", { name: "Edit" }));
+
+describe("Edit on a Markdown file", () => {
+  it("opens a doc with the words shown, the caret in its text, and says no more", async () => {
+    const opened = await open(report, true, answering("made"));
+    await pressEdit(opened);
+    const editor = await screen.findByTestId("studio-doc-editor");
+    const body = editor.querySelector<HTMLElement>(".ProseMirror")!;
+    expect(body.textContent).toContain("Fix the claims.");
+    await waitFor(() => expect(document.activeElement).toBe(body));
+    expect(opened.edits).toEqual([
+      { fileId: "file-plan", contentSha256: "sha-1", expectedScope: scope },
+    ]);
+    expect(screen.queryByTestId("file-preview-disclosure")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  });
+
+  it.each([
+    ["made", ["Pictures aren't copied."], ["Not all of the file", "Pictures aren't copied."]],
+    ["opened", ["Pictures aren't copied."], ["the doc you made from this file before"]],
+    ["made-again", ["Pictures aren't copied."], ["this is a new doc", "still in your files"]],
+  ] as const)("says it when the doc was %s", async (outcome, notes, words) => {
+    await pressEdit(await open(report, true, answering(outcome, notes)));
+    const note = await screen.findByTestId("file-preview-disclosure");
+    for (const each of words) expect(note.textContent).toContain(each);
+    await userEvent.click(within(note).getByRole("button", { name: "Dismiss note" }));
+    expect(screen.queryByTestId("file-preview-disclosure")).toBeNull();
+  });
+
+  it("names the thread it is open beside", async () => {
+    const opened = await open(report);
+    act(() => studioStore.setState({ activeView: "chats", selectedChatId: "chat-1" }));
+    await pressEdit(opened);
+    expect(opened.edits).toMatchObject([{ chatId: "chat-1" }]);
+    // One press at a time.
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Edit" }).disabled).toBe(true);
+  });
+
+  it("stays on the file when refused, shows it as it is now, and can be pressed again", async () => {
+    const refused = { ok: false, error: "invalid_state", message: "This file changed." } as const;
+    const answer = vi.fn<() => Promise<StudioAnswer<StudioEditMarkdownFileResult>>>();
+    answer.mockResolvedValueOnce(refused).mockRejectedValueOnce(new Error("Gone"));
+    const opened = await open(report, true, answer);
+    opened.editOnDisk("# Content plan\n\n## Week 2");
+    await pressEdit(opened);
+    await waitFor(() =>
+      expect(opened.pane.querySelector(".ProseMirror h2")?.textContent).toBe("Week 2"),
+    );
+    expect(studioStore.getState().actionError).toBe("This file changed.");
+    await pressEdit(opened);
+    await waitFor(() => expect(studioStore.getState().actionError).toContain("Try again"));
+    expect(opened.edits.map(({ contentSha256 }) => contentSha256)).toEqual(["sha-1", "sha-2"]);
+    expect(screen.getByTestId("studio-markdown-doc")).toBeTruthy();
+  });
+
+  it("opens nothing over a file the person went to meanwhile", async () => {
+    const { promise, resolve } =
+      Promise.withResolvers<StudioAnswer<StudioEditMarkdownFileResult>>();
+    const opened = await open(report, true, () => promise);
+    await pressEdit(opened);
+    act(() => studioStore.getState().actions.closeFilePreview());
+    await act(async () => resolve({ ok: true, data: { file: doc, outcome: "made", notes: [] } }));
+    const state = studioStore.getState();
+    expect(state.previewTarget).toBeNull();
+    expect(state.busyAction).toBe(false);
+    expect(state.libraryFiles.map(({ fileId }) => fileId)).toContain("file-doc");
+  });
+
+  it("is not offered for an older version", async () => {
+    await open(report, false);
+    expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
   });
 });

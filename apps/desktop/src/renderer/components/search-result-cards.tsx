@@ -206,13 +206,13 @@ export function FileCard({
 }
 
 /**
- * Who a doc found is shared with, in a few words: "Private" (only its
- * owner, or people by name), the channels named ("#design, #eng"), or
+ * Who a doc found is shared with, in a few words: "Personal" (only its
+ * owner, who alone finds it), the channels named ("#design, #eng"), or
  * "Shared".
  */
 export function docAudienceWords(hit: DocHit): string {
   if (!hit.isShared) {
-    return "Private";
+    return "Personal";
   }
   return hit.sharedChannelNames.length === 0
     ? "Shared"

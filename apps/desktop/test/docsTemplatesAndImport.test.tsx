@@ -57,15 +57,15 @@ function launchDocs(options: Parameters<typeof stubZeke>[0] = {}) {
   return zeke;
 }
 
-describe("DocsHome starter templates and import", () => {
-  it("shows New doc, Import file, and all six starter template cards when empty and when docs exist", async () => {
+describe("SpacesStart starter templates and import", () => {
+  it("shows Doc, Import file, and all six starter template cards when empty and when docs exist", async () => {
     launchDocs({ docs: engineDocs([]) });
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Docs" });
-    expect(within(main).getByText("No docs yet")).toBeTruthy();
-    expect(within(main).getByRole("button", { name: "New doc" })).toBeTruthy();
+    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    expect(within(main).getByText("Welcome to Spaces")).toBeTruthy();
+    expect(within(main).getByRole("button", { name: "Doc" })).toBeTruthy();
     expect(within(main).getByRole("button", { name: "Import file…" })).toBeTruthy();
     for (const title of [
       "Meeting Notes",
@@ -83,9 +83,9 @@ describe("DocsHome starter templates and import", () => {
     launchDocs({ docs: engineDocs([fakeDoc("d-1", "Existing doc")]) });
     const user2 = userEvent.setup();
     await openDocsPlace(user2);
-    const main2 = await screen.findByRole("main", { name: "Docs" });
-    expect(within(main2).getByText("Docs")).toBeTruthy();
-    expect(within(main2).getByRole("button", { name: "New doc" })).toBeTruthy();
+    const main2 = await screen.findByRole("main", { name: "Start in Spaces" });
+    expect(within(main2).getByText("What are you working on?")).toBeTruthy();
+    expect(within(main2).getByRole("button", { name: "Doc" })).toBeTruthy();
     expect(within(main2).getByRole("button", { name: "Import file…" })).toBeTruthy();
     expect(within(main2).getByText("Meeting Notes")).toBeTruthy();
   });
@@ -95,7 +95,7 @@ describe("DocsHome starter templates and import", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Docs" });
+    const main = await screen.findByRole("main", { name: "Start in Spaces" });
     await user.click(within(main).getByRole("button", { name: /Meeting Notes/ }));
 
     await waitFor(() => expect(zeke.docCalls.some((call) => call.name === "createDoc")).toBe(true));
@@ -122,8 +122,8 @@ describe("Inline starter strip on newly created blank docs", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Docs" });
-    await user.click(within(main).getByRole("button", { name: "New doc" }));
+    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    await user.click(within(main).getByRole("button", { name: "Doc" }));
 
     const page = await screen.findByRole("main", { name: "Untitled" });
     const starter = within(page).getByRole("region", { name: "Starter options" });
@@ -154,8 +154,8 @@ describe("Inline starter strip on newly created blank docs", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Docs" });
-    await user.click(within(main).getByRole("button", { name: "New doc" }));
+    const main = await screen.findByRole("main", { name: "Start in Spaces" });
+    await user.click(within(main).getByRole("button", { name: "Doc" }));
 
     const page = await screen.findByRole("main", { name: "Untitled" });
     await user.click(within(page).getByRole("button", { name: "Project Brief" }));
@@ -173,7 +173,7 @@ describe("Inline starter strip on newly created blank docs", () => {
 });
 
 describe("Local file import flows", () => {
-  it("imports multiple .md, .html, and .txt files from DocsHome, creates seeded docs, and opens the first", async () => {
+  it("imports multiple .md, .html, and .txt files from SpacesStart, creates seeded docs, and opens the first", async () => {
     const zeke = launchDocs({
       docs: engineDocs([]),
       pickedImportFiles: {
@@ -188,7 +188,7 @@ describe("Local file import flows", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Docs" });
+    const main = await screen.findByRole("main", { name: "Start in Spaces" });
     await user.click(within(main).getByRole("button", { name: "Import file…" }));
 
     await waitFor(() => {
@@ -222,7 +222,7 @@ describe("Local file import flows", () => {
     const user = userEvent.setup();
     await openDocsPlace(user);
 
-    const main = await screen.findByRole("main", { name: "Docs" });
+    const main = await screen.findByRole("main", { name: "Start in Spaces" });
     await user.click(within(main).getByRole("button", { name: "Import file…" }));
 
     expect(
@@ -231,7 +231,7 @@ describe("Local file import flows", () => {
     expect(zeke.docCalls.filter((call) => call.name === "createDoc")).toHaveLength(0);
   });
 
-  it("supports New from template and Import file from the sidebar Private menu and Doc options", async () => {
+  it("supports New from template and Import file from the sidebar Personal menu and Doc options", async () => {
     const zeke = launchDocs({
       docs: engineDocs([fakeDoc("d-1", "Existing")]),
       pickedImportFiles: {
@@ -242,8 +242,8 @@ describe("Local file import flows", () => {
     const user = userEvent.setup();
     const nav = await openDocsPlace(user);
 
-    // Sidebar Private '+' menu has New from template… and Import file…
-    await user.click(within(nav).getByRole("button", { name: "Add to Private" }));
+    // Sidebar Personal '+' menu has New from template… and Import file…
+    await user.click(within(nav).getByRole("button", { name: "Add to Personal" }));
     const templateItem = await screen.findByRole("menuitem", { name: "New from template…" });
     expect(screen.getByRole("menuitem", { name: "Import file…" })).toBeTruthy();
 

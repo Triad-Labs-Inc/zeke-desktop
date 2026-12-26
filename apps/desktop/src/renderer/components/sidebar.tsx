@@ -154,6 +154,7 @@ export function Sidebar({
   inbox,
   savedItems,
   docs,
+  viewerName,
   notificationSettings,
 }: {
   ref: RefObject<HTMLElement | null>;
@@ -172,6 +173,8 @@ export function Sidebar({
   savedItems: SavedItemsController;
   /** The workspace's docs, listed in the Docs place. */
   docs: DocsController;
+  /** The selected account's name, for its face on Personal. */
+  viewerName: string;
   /** The account's notification settings: the Inbox says while they are paused. */
   notificationSettings: NotificationSettingsController;
 }) {
@@ -211,7 +214,7 @@ export function Sidebar({
         // Afresh for each workspace: its "N more" and dialogs start over.
         key={entryKey(entry)}
         entry={entry}
-        channels={channels}
+        viewerName={viewerName}
         docs={docs}
         pages={pages}
       />

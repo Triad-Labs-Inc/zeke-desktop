@@ -549,6 +549,27 @@ export function fakeStudioApi(options: FakeStudioOptions) {
         Promise.resolve({ ok: true, data: [] })
       );
     },
+    listStudioDocRuns: (request) => {
+      record("listStudioDocRuns", request);
+      return (
+        options.studioHandlers?.listStudioDocRuns?.(request) ??
+        Promise.resolve({ ok: true, data: [] })
+      );
+    },
+    undoStudioDocRun: (request) => {
+      record("undoStudioDocRun", request);
+      return (
+        options.studioHandlers?.undoStudioDocRun?.(request) ??
+        Promise.resolve({ ok: false, error: "not_found", message: "Undo not mocked." })
+      );
+    },
+    closeStudioDocRun: (request) => {
+      record("closeStudioDocRun", request);
+      return (
+        options.studioHandlers?.closeStudioDocRun?.(request) ??
+        Promise.resolve({ ok: true, data: null })
+      );
+    },
     settleStudioBoardRun: (request) => {
       record("settleStudioBoardRun", request);
       return (
@@ -614,6 +635,13 @@ export function fakeStudioApi(options: FakeStudioOptions) {
     showStudioDocumentExport: (request) => {
       record("showStudioDocumentExport", request);
       return Promise.resolve({ ok: true, data: { shown: true } });
+    },
+    editStudioMarkdownFile: (request) => {
+      record("editStudioMarkdownFile", request);
+      if (options.studioHandlers?.editStudioMarkdownFile !== undefined) {
+        return options.studioHandlers.editStudioMarkdownFile(request);
+      }
+      return Promise.resolve({ ok: false, error: "not_found", message: "Edit not mocked." });
     },
     importStudioSpreadsheetCopy: (request) => {
       record("importStudioSpreadsheetCopy", request);

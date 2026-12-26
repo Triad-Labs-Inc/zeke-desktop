@@ -5,6 +5,7 @@ import type { StudioSlidesDeck } from "@zeke/shared/studioSlides";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioFilesView } from "../src/renderer/components/studio/studio-files-view.tsx";
 import { StudioPreviewPane } from "../src/renderer/components/studio/studio-preview-pane.tsx";
 import { StudioSlidesDocument } from "../src/renderer/components/studio/studio-slides-document.tsx";
 import { StudioSlidesEditor } from "../src/renderer/components/studio/studio-slides-editor.tsx";
@@ -614,6 +615,34 @@ describe("<StudioSlidesEditor>", () => {
 });
 
 describe("the Slides editor in the Studio preview pane", () => {
+  it("says over the open deck what a download from its row left out", async () => {
+    stubZeke({
+      studioHandlers: {
+        saveStudioDocumentExport: async () => ({
+          ok: true,
+          data: { saved: true, fileName: "Q4.pdf", warnings: ["2 pictures were left out."] },
+        }),
+      },
+    });
+    const file = deckFile("file-deck-1", "ver-1");
+    const version = deckVersion(file.fileId, 1);
+    slideStore(deckPayload(file, version, true), [version], null);
+    act(() => studioStore.setState({ snapshotLoaded: true, activeView: "files" }));
+    render(
+      <>
+        <StudioFilesView />
+        <StudioPreviewPane />
+      </>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Actions for Q4 Review" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^PDF/ }));
+    const preview = screen.getByLabelText("Preview of Q4 Review");
+    expect(await within(preview).findByText("2 pictures were left out.")).toBeTruthy();
+    expect(within(preview).getAllByTestId("file-preview-disclosure")).toHaveLength(1);
+    fireEvent.click(within(preview).getByRole("button", { name: "Dismiss note" }));
+    expect(within(preview).queryByTestId("file-preview-disclosure")).toBeNull();
+  });
+
   it("opens a live deck in the editor, keeps it open after presenting and exports from the ⋯ menu", async () => {
     const zeke = stubZeke({});
     const file = deckFile("file-deck-1", "ver-1");

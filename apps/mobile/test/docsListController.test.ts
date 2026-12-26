@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RefusalTag } from "@zeke/shared/refusalStatuses";
 import type { ApiResult } from "../src/lib/apiClient.ts";
 import { type CacheDb, openCacheDb } from "../src/lib/cacheDb.ts";
+import { nextNumber } from "../src/lib/newestAnswers.ts";
 import type { LiveStatus } from "../src/lib/liveRoom.ts";
 import type { Doc, DocDeleted, DocFolder, DocFolderDeleted, DocList } from "../src/lib/wire.ts";
 import {
@@ -462,6 +463,69 @@ describe("docs list controller", () => {
     answer.resolve(ok(docOf(1, { title: "Plan" })));
     expect(await pending).toEqual({ ok: true, value: docOf(1, { title: "Plan" }) });
     expect(harness.controller.getSnapshot().docs[0]?.title).toBe("Plan");
+  });
+
+  it("never brings back what a newer read says is gone, from an answer that came late", async () => {
+    const plans = folderOf(1, "Plans");
+    const harness = await setup({ autoList: listOf([docOf(1), docOf(2)], [plans]) });
+    harness.bind(acme);
+    await settle();
+    const made = deferred<ApiResult<DocFolder>>();
+    const moved = deferred<ApiResult<Doc>>();
+    harness.answers.createDocFolder = () => made.promise;
+    harness.answers.moveDoc = () => moved.promise;
+    const making = harness.controller.createFolder("Drafts");
+    const moving = harness.controller.moveDoc(docIdOf(1), plans.id);
+    const sentAt = nextNumber();
+    // Since then doc 1 went to the top again, and doc 2 and both folders went, on another device.
+    harness.serve([docOf(1)], []);
+    harness.docsChanged();
+    await settle();
+    made.resolve(ok(folderOf(2, "Drafts")));
+    moved.resolve(ok(docOf(1, { folderId: plans.id })));
+    expect([(await making).ok, (await moving).ok]).toEqual([true, true]);
+    await harness.controller.keepDoc(docOf(2), sentAt);
+    const { docs, folders } = harness.controller.getSnapshot();
+    expect(docs).toEqual([docOf(1)]);
+    expect(folders).toEqual([]);
+  });
+
+  it("never brings back a doc its Space's page no longer has, from a rename that answers late", async () => {
+    const inLaunch = docOf(1, { spaceId: "s-launch", isShared: true });
+    const offline = { ok: false, error: { kind: "offline", reason: "network" } } as const;
+    const harness = await setup();
+    harness.bind(acme);
+    await harness.answerList(ok(listOf([inLaunch])));
+    harness.controller.keepSpaceDocs("s-launch", [inLaunch], nextNumber());
+    const renamed = deferred<ApiResult<Doc>>();
+    harness.answers.renameDoc = () => renamed.promise;
+    const renaming = harness.controller.renameDoc(docIdOf(1), "Plan");
+    // Someone deletes it, and the Space's page is read before the docs list, which fails.
+    harness.controller.keepSpaceDocs("s-launch", [], nextNumber());
+    await harness.answerList(offline);
+    expect(harness.controller.getSnapshot().docs).toEqual([]);
+    renamed.resolve(ok({ ...inLaunch, title: "Plan" }));
+    await settle();
+    await harness.answerList(offline);
+    expect((await renaming).ok).toBe(true);
+    expect(harness.controller.getSnapshot().docs).toEqual([]);
+  });
+
+  it("keeps the later of two moves of a doc when the earlier one answers last", async () => {
+    const [plans, drafts] = [folderOf(1, "Plans"), folderOf(2, "Drafts")];
+    const harness = await setup({ autoList: listOf([docOf(1)], [plans, drafts]) });
+    harness.bind(acme);
+    await settle();
+    const first = deferred<ApiResult<Doc>>();
+    harness.answers.moveDoc = () => first.promise;
+    const earlier = harness.controller.moveDoc(docIdOf(1), plans.id);
+    const inDrafts = docOf(1, { folderId: drafts.id });
+    harness.answers.moveDoc = now(ok(inDrafts));
+    harness.serve([inDrafts], [plans, drafts]);
+    await harness.controller.moveDoc(docIdOf(1), drafts.id);
+    first.resolve(ok(docOf(1, { folderId: plans.id })));
+    await earlier;
+    expect(harness.controller.getSnapshot().docs).toEqual([inDrafts]);
   });
 
   it("never shows a deleted doc's unsent dot again after a list read during the delete", async () => {

@@ -1,104 +1,112 @@
-import {
-  CloudOffIcon,
-  FileTextIcon,
-  FileUpIcon,
-  FolderIcon,
-  HashIcon,
-  LayoutTemplateIcon,
-  LockIcon,
-  PlusIcon,
-  UsersIcon,
-} from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { CloudOffIcon, FileTextIcon, FileUpIcon, LayoutTemplateIcon, PlusIcon } from "lucide-react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
-import { isConversation } from "../lib/conversations.ts";
 import {
-  type DocsChannel,
+  type DocPlace,
   type DocsSpaceGroup,
-  docSectionOf,
   docsTree,
+  isArranged,
+  itemsOfDocs,
+  type PlaceItem,
+  refOf,
+  sameHome,
+  samePlace,
+  shownItems,
+} from "../lib/arrangedPlaces.ts";
+import { filesOnTheWay, withFilesOnTheWay } from "../lib/addedFiles.ts";
+import type { DropRow } from "../lib/dropRules.ts";
+import {
+  docsShownBeforeMore,
   docTitleOf,
-  shownRows,
+  isSharedByYou,
   spaceDocsShownBeforeMore,
+  spaceMarkOf,
   unsentMissingDocIds,
 } from "../lib/docsSidebar.ts";
 import { useDocsSidebarOpenState } from "../lib/docsSidebarPreferences.ts";
-import { spacesListViewOf } from "../lib/spaces.ts";
-import { type ChannelsController, channelsOf } from "../lib/useChannels.ts";
+import { docsListViewOf, placeOfSpacesPage, spacesListViewOf } from "../lib/spaces.ts";
+import { useAfterMenuClose } from "../lib/useAfterMenuClose.ts";
 import type { DocsController } from "../lib/useDocs.ts";
+import type { SpacesPage } from "../lib/useSpaces.ts";
 import type { WorkspacePageController } from "../lib/useWorkspacePage.ts";
 import { cn } from "../lib/utils.ts";
 import type { AccountWorkspace } from "../lib/workspaces.ts";
+import { canStep, dropRowClass, StepMenuItems, useDropTarget } from "./arranging.tsx";
+import { useArrangingState } from "./arranging-context.ts";
 import { type DocDialogRequest, DocDialogs } from "./doc-dialogs.tsx";
+import { FilesNotAdded } from "./added-files.tsx";
 import { TemplatePickerDialog } from "./doc-template-picker.tsx";
 import {
+  AddedFileRow,
   DocMenuItems,
   DocRow,
   FolderMenu,
-  GroupRow,
+  FolderRow,
   hasDocActions,
   MoreRow,
+  type RowIndent,
   RowMenu,
+  rowMenuButtonClass,
 } from "./docs-sidebar-rows.tsx";
 import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocsSidebarTopRows } from "./docs-sidebar-top-rows.tsx";
+import { NewMenuAction, newMenuClass, PersonalNewItems } from "./documents-home.tsx";
+import { createInFolder } from "./home-menus.tsx";
 import { Notice } from "./notice.tsx";
+import { InitialAvatar } from "./person-avatar.tsx";
 import { SpaceGroupRow } from "./space-sidebar-rows.tsx";
 import { Button } from "./ui/button.tsx";
-import { DropdownMenuItem } from "./ui/dropdown-menu.tsx";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "./ui/dropdown-menu.tsx";
 
 /**
- * The Docs place's sidebar, from the boards "1 · Private: only you",
- * "3 · Shared: everything the workspace can see" and A1 "Where Spaces
- * live": Search docs and Recents (`docs-sidebar-top-rows.tsx`), Private (its docs, then the person's folders, each opening onto
- * its docs), then Spaces (one group per Space, its documents under it; a
- * Space where the person can only view or comment says so in grey), then
- * Shared in channels (the docs shared with people only, then one group
- * per channel), Not synced (only while a doc the list lost still has
- * unsent edits), and New (a doc) pinned at the foot. The Private and Shared
- * in channels headings open their section's newest doc; the Spaces
- * heading opens the Spaces overview, and + beside it Create a Space; a
- * Space opens its home and its group. Long lists end in a quiet "N more".
- * Which folders and channel groups are closed is remembered on this
- * computer (`docsSidebarPreferences.ts`).
+ * The Spaces place's sidebar (board 14): its title, which opens the Spaces
+ * overview, with + for a new Space; Search docs, Recents and Shared with me
+ * (`docs-sidebar-top-rows.tsx`); then one list of Spaces: Personal first
+ * (the person's own docs and folders), then the others in the person's own
+ * order, each opening onto its documents and folders and its home. What goes
+ * where, and in which order, is `arrangedPlaces.ts`'s to say; `arranging.tsx`
+ * drags it.
+ *
+ * Under the list, only while there are any: docs whose Space the list does
+ * not have yet, and docs the list lost that still have unsent edits, so
+ * both stay reachable. New (a document or folder in Personal, or a Space)
+ * is pinned at the foot. Long lists end in a quiet "N more". Whether
+ * Personal and its folders are closed is remembered on this computer
+ * (`docsSidebarPreferences.ts`).
  */
 export function DocsSidebar({
   entry,
-  channels,
+  viewerName,
   docs,
   pages,
 }: {
   entry: AccountWorkspace;
-  channels: ChannelsController;
+  /** The person's name, for Personal's face. */
+  viewerName: string;
   docs: DocsController;
   pages: WorkspacePageController;
 }) {
   const workspace = docs.workspace;
-  const visibleChannels: Array<DocsChannel> = (channelsOf(channels, entry)?.channels ?? [])
-    .filter((channel) => !isConversation(channel))
-    .map((channel) => ({ id: channel.id, name: channel.name, visibility: channel.visibility }));
   const spaceList = docs.spaces.workspace;
-  const tree = docsTree(
-    workspace?.docs ?? [],
-    workspace?.folders ?? [],
-    visibleChannels,
-    (spaceList?.spaces ?? []).map((space) => ({
-      id: space.id,
-      name: space.name,
-      role: space.role,
-    })),
-  );
+  const tree = docsTree(docs.lists);
+  const arranging = useArrangingState();
+  const lastMoved = arranging?.lastMoved ?? null;
   // Spaces start closed; the one shown and those the person opened show their docs.
   const [openSpaces, setOpenSpaces] = useState<ReadonlyArray<string>>([]);
   const openState = useDocsSidebarOpenState(entry.accountId, entry.workspace.id);
   const [expanded, setExpanded] = useState<ReadonlyArray<string>>([]);
   const [dialog, setDialog] = useState<DocDialogRequest | null>(null);
-  const [templateTarget, setTemplateTarget] = useState<{ readonly folderId: string | null } | null>(
-    null,
-  );
-  const privateHeading = useId();
-  const sharedHeading = useId();
-  const spacesHeading = useId();
+  const [templateTarget, setTemplateTarget] = useState<{
+    readonly folderId: string | null;
+    readonly spaceId?: string | null;
+  } | null>(null);
+  const unplacedHeading = useId();
   const unsentHeading = useId();
   const unsent = new Set(workspace?.unsentDocIds ?? []);
   const unsentMissing = unsentMissingDocIds(workspace?.docs ?? [], workspace?.unsentDocIds ?? []);
@@ -114,8 +122,30 @@ export function DocsSidebar({
       setOpenSpaces([...openSpaces, currentSpaceId]);
     }
   }
-  const current = workspace?.docs.find((doc) => doc.id === docs.openDocId);
-  const folders = workspace?.folders ?? [];
+  // Files dropped on a closed place open it, so they show up at once.
+  const [openedForFiles, setOpenedForFiles] = useState<ReadonlyArray<string>>([]);
+  const newlyAdded = docs.added.files.filter(
+    ({ id, status }) => status === "adding" && !openedForFiles.includes(id),
+  );
+  if (newlyAdded.length > 0) {
+    setOpenedForFiles([...openedForFiles, ...newlyAdded.map(({ id }) => id)]);
+    const spaceIds = newlyAdded.flatMap(({ place }) =>
+      place.kind === "space" ? place.spaceId : [],
+    );
+    setOpenSpaces([...new Set([...openSpaces, ...spaceIds])]);
+  }
+  const openPlaceOf = useRef((_fileId: string) => {});
+  useLayoutEffect(() => {
+    openPlaceOf.current = (fileId) => {
+      const place = docs.added.files.find(({ id }) => id === fileId)?.place;
+      if (place !== undefined) openState.openPlace(place);
+    };
+  });
+  // Those dropped together have one place: the last one's.
+  const lastAdded = openedForFiles.at(-1);
+  useEffect(() => {
+    if (lastAdded !== undefined) openPlaceOf.current(lastAdded);
+  }, [lastAdded]);
   // Search results cover the main column: opening or creating a doc leaves them.
   const leaveSearch = () => {
     if (pages.search !== null) {
@@ -126,23 +156,62 @@ export function DocsSidebar({
     leaveSearch();
     docs.open(docId);
   };
+  const show = (page: SpacesPage) => {
+    leaveSearch();
+    docs.showSpaces(page);
+  };
   const openSpace = (spaceId: string) => {
-    leaveSearch();
     setOpenSpaces((ids) => (ids.includes(spaceId) ? ids : [...ids, spaceId]));
-    docs.showSpaces({ kind: "space", spaceId });
+    show({ kind: "space", spaceId });
   };
-  const createDoc = (folderId: string | null) => {
+  const openPersonal = () => {
+    openState.setPersonalOpen(true);
+    show({ kind: "personal" });
+  };
+  const createDoc = (kind: CreatableDocKind) => {
     leaveSearch();
-    void docs.createDoc(folderId);
+    void docs.createDoc(null, kind);
   };
+  const createSpace = () => {
+    leaveSearch();
+    docs.setCreateSpaceOpen(true);
+  };
+  const newItems = (then: (run: () => void) => void) => (
+    <PersonalNewItems
+      // After the menu gave the focus back, which the new document's title then takes.
+      onNew={(kind) => then(() => createDoc(kind))}
+      onChooseFiles={() => then(() => void docs.added.choose(personalTop))}
+      onNewFolder={() => then(() => setDialog({ kind: "new-folder" }))}
+      onNewSpace={() => then(createSpace)}
+    >
+      <NewMenuAction
+        icon={LayoutTemplateIcon}
+        label="New from template…"
+        onSelect={() => then(() => setTemplateTarget({ folderId: null }))}
+      />
+      <NewMenuAction
+        icon={FileUpIcon}
+        label="Import file…"
+        onSelect={() =>
+          then(() => {
+            leaveSearch();
+            void docs.importFiles({ folderId: null });
+          })
+        }
+      />
+    </PersonalNewItems>
+  );
 
-  const docRow = (doc: DocEncoded) => (
+  const docRow = (doc: DocEncoded, indent: RowIndent, row: DropRow | null) => (
     <DocRow
       key={doc.id}
       doc={doc}
+      row={row}
       current={doc.id === currentId}
       unsent={unsent.has(doc.id)}
+      shared={isSharedByYou(doc)}
       hereNow={docs.spaces.hereNowOf(doc)}
+      indent={indent}
       onOpen={() => openDoc(doc.id)}
       menu={
         hasDocActions(doc, role, docs) ? (
@@ -150,7 +219,7 @@ export function DocsSidebar({
             {(then) => (
               <DocMenuItems
                 doc={doc}
-                folders={folders}
+                arrangeable
                 workspaceRole={role}
                 docs={docs}
                 then={then}
@@ -163,52 +232,236 @@ export function DocsSidebar({
       }
     />
   );
-  /** A list's rows, then "N more" until it is expanded. */
-  const rows = (
-    listKey: string,
-    docsInList: ReadonlyArray<DocEncoded>,
-    shownBeforeMore?: number,
+  const folderRow = (
+    item: Extract<PlaceItem, { readonly kind: "folder" }>,
+    row: DropRow,
+    last: boolean,
   ) => {
-    const { shown, more } = shownRows(docsInList, expanded.includes(listKey), shownBeforeMore);
+    const { folder } = item;
+    const { place } = row;
+    const inside: DocPlace = { ...place, folderId: folder.id };
+    const space = place.kind === "space" ? docs.spaces.summaryOf(place.spaceId) : undefined;
+    return (
+      <FolderRow
+        key={folder.id}
+        row={row}
+        last={last}
+        name={folder.name}
+        open={openState.isFolderOpen(folder.id)}
+        onOpenChange={(open) => openState.setFolderOpen(folder.id, open)}
+        menu={
+          space !== undefined && space.role !== "edit" ? null : (
+            <FolderMenu
+              folder={folder}
+              {...(space === undefined ? {} : { space })}
+              onCreate={(kind) => {
+                leaveSearch();
+                void createInFolder(docs, folder.id, kind, space?.id);
+              }}
+              onChooseFiles={() => void docs.added.choose(inside)}
+              onCreateFromTemplate={() =>
+                setTemplateTarget({
+                  folderId: folder.id,
+                  ...(space === undefined ? {} : { spaceId: space.id }),
+                })
+              }
+              onImportFiles={() => {
+                leaveSearch();
+                void docs.importFiles({
+                  folderId: folder.id,
+                  ...(space === undefined ? {} : { spaceId: space.id }),
+                });
+              }}
+              ask={setDialog}
+            />
+          )
+        }
+      >
+        <ul data-drop-list="" aria-label={folder.name} className="flex flex-col gap-px pt-px">
+          {rows(inside, itemsOfDocs(item.docs), {
+            indent: "folder",
+            folder: row,
+            ...(space === undefined ? {} : { docsBeforeMore: spaceDocsShownBeforeMore }),
+          })}
+        </ul>
+      </FolderRow>
+    );
+  };
+  /**
+   * A list's rows, then "N more" until it is expanded, or something was put
+   * past its first few. `place` is `null` for a list nobody arranges.
+   */
+  const rows = (
+    place: DocPlace | null,
+    items: ReadonlyArray<PlaceItem>,
+    {
+      docsBeforeMore = docsShownBeforeMore,
+      indent = "space",
+      folder,
+    }: { docsBeforeMore?: number; indent?: RowIndent; folder?: DropRow } = {},
+  ) => {
+    const listKey = JSON.stringify(place);
+    const folded = shownItems(items, false, docsBeforeMore);
+    const movedPast =
+      lastMoved !== null &&
+      place !== null &&
+      lastMoved.to !== null &&
+      samePlace(lastMoved.to, place) &&
+      items.some((item) => item.id === lastMoved.item.id) &&
+      !folded.shown.some((item) => item.id === lastMoved.item.id);
+    if (movedPast && !expanded.includes(listKey)) {
+      setExpanded([...expanded, listKey]);
+    }
+    const { shown, more } =
+      movedPast || expanded.includes(listKey) ? shownItems(items, true, docsBeforeMore) : folded;
+    const ordered = place !== null && isArranged(items);
+    const rowOf = (item: PlaceItem, at: DocPlace): DropRow => {
+      const before = items[items.indexOf(item) - 1];
+      return {
+        place: at,
+        item: refOf(item),
+        previous: before === undefined ? null : refOf(before),
+        open: item.kind === "folder" && openState.isFolderOpen(item.id),
+        ...(folder === undefined ? {} : { folder }),
+      };
+    };
+    const last = shown.at(-1);
+    const onTheWay = place === null ? [] : filesOnTheWay(docs.added.files, place);
     return (
       <>
-        {shown.map(docRow)}
-        <MoreRow count={more} onShow={() => setExpanded((keys) => [...keys, listKey])} />
+        {withFilesOnTheWay(shown, onTheWay).map((each) => {
+          if ("file" in each) {
+            return <AddedFileRow key={each.file.id} file={each.file} indent={indent} />;
+          }
+          const item = each.row;
+          return item.kind === "doc" || place === null
+            ? item.kind === "doc"
+              ? docRow(item.doc, indent, ordered ? rowOf(item, place) : null)
+              : null
+            : folderRow(item, rowOf(item, place), ordered && more === 0 && item === last);
+        })}
+        <MoreRow
+          count={more}
+          indent={indent}
+          last={ordered && last !== undefined ? rowOf(last, place) : null}
+          onShow={() => setExpanded((keys) => [...keys, listKey])}
+        />
       </>
     );
   };
 
-  const loading =
-    workspace === undefined || (workspace.status === "loading" && !workspace.fromCache);
-  const failed = workspace?.status === "error" && workspace.docs.length === 0;
-  const privateEmpty = tree.privateDocs.length === 0 && tree.folders.length === 0;
-  const sharedEmpty = tree.peopleDocs.length === 0 && tree.channelGroups.length === 0;
+  const isAddingTo = (place: DocPlace) => filesOnTheWay(docs.added.files, place).length > 0;
+  // What was not added to the home on screen is said there.
+  const shownPlace = pages.page === "docs" && docs.openDocId === null ? docs.spacesPage : undefined;
+  const shownHome =
+    shownPlace === undefined || shownPlace === null ? null : placeOfSpacesPage(shownPlace);
+  const notAdded = docs.added.files.filter(
+    (file) =>
+      file.status === "not-added" && (shownHome === null || !sameHome(file.place, shownHome)),
+  );
+
+  const { loading, failed } = docsListViewOf(workspace);
+  const nothingRead = failed && workspace?.docs.length === 0;
   const { loading: spacesLoading, failed: spacesFailed } = spacesListViewOf(spaceList);
-  const currentSection =
-    current === undefined ? undefined : docSectionOf(current, spaceList?.spaces ?? []);
-  const spaceGroup = ({ space, docs: inSpace, roleHint }: DocsSpaceGroup) => {
+  const { personal } = tree;
+  const personalShown = shownSpacesPage?.kind === "personal";
+  const personalGroup = (
+    <SpaceGroupRow
+      place={personalTop}
+      previous={null}
+      name="Personal"
+      icon={
+        // 18 across, in the 16 a Space's icon takes.
+        <span className="-mx-px flex">
+          <InitialAvatar userId={entry.accountId} name={viewerName} size="2xs" />
+        </span>
+      }
+      mark={null}
+      open={openState.personalOpen}
+      current={personalShown}
+      onOpenChange={openState.setPersonalOpen}
+      onOpenSpace={openPersonal}
+      menu={
+        <RowMenu
+          label="Add to Personal"
+          icon={<PlusIcon aria-hidden="true" strokeWidth={2.2} />}
+          align="end"
+          className={cn(rowMenuButtonClass, "[&_svg]:size-3.5")}
+          contentClassName={newMenuClass}
+        >
+          {newItems}
+        </RowMenu>
+      }
+    >
+      <ul data-drop-list="" aria-label="Personal" className="flex flex-col gap-px pt-px">
+        {rows(personalTop, personal)}
+        {personal.length === 0 && !nothingRead && !isAddingTo(personalTop) ? (
+          <QuietRow status={loading} place={personalTop}>
+            {loading ? "Loading docs…" : "Only you can see the docs here."}
+          </QuietRow>
+        ) : null}
+      </ul>
+    </SpaceGroupRow>
+  );
+  const spaceGroup = ({ space, items }: DocsSpaceGroup, index: number) => {
+    const place: DocPlace = { kind: "space", spaceId: space.id, folderId: null };
+    const canEdit = space.role === "edit" && space.folders !== undefined;
     const open = openSpaces.includes(space.id);
+    const current = space.id === currentSpaceId;
     return (
       <SpaceGroupRow
         key={space.id}
+        place={place}
+        previous={tree.spaces[index - 1]?.space.id ?? null}
         name={space.name}
-        roleHint={roleHint}
+        icon={
+          <SpaceIcon
+            className={cn(
+              "size-4",
+              current || open ? "text-sidebar-foreground" : "text-muted-foreground",
+            )}
+          />
+        }
+        mark={spaceMarkOf(space)}
         open={open}
-        current={space.id === currentSpaceId}
+        current={current}
         onOpenChange={(next) =>
           setOpenSpaces((ids) =>
             next ? [...ids, space.id] : ids.filter((each) => each !== space.id),
           )
         }
         onOpenSpace={() => openSpace(space.id)}
+        menu={
+          canEdit || canStep(arranging, { kind: "space", id: space.id }) ? (
+            <RowMenu label={`Options for ${space.name}`} align="end">
+              {(then) => (
+                <>
+                  {canEdit ? (
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        then(() =>
+                          setDialog({
+                            kind: "new-folder",
+                            space: { id: space.id, name: space.name },
+                          }),
+                        )
+                      }
+                    >
+                      New folder
+                    </DropdownMenuItem>
+                  ) : null}
+                  <StepMenuItems item={{ kind: "space", id: space.id }} then={then} />
+                </>
+              )}
+            </RowMenu>
+          ) : null
+        }
       >
-        <ul aria-label={space.name} className="flex flex-col gap-px pt-px">
-          {inSpace.length === 0 ? (
-            <li className="flex h-7 items-center pr-2 pl-[26px] text-detail text-muted-foreground">
-              No documents yet
-            </li>
+        <ul data-drop-list="" aria-label={space.name} className="flex flex-col gap-px pt-px">
+          {items.length === 0 && !isAddingTo(place) ? (
+            <QuietRow place={place}>No documents yet</QuietRow>
           ) : (
-            rows(`space ${space.id}`, inSpace, spaceDocsShownBeforeMore)
+            rows(place, items, { docsBeforeMore: spaceDocsShownBeforeMore })
           )}
         </ul>
       </SpaceGroupRow>
@@ -217,18 +470,39 @@ export function DocsSidebar({
 
   return (
     <>
-      <div className="flex items-center gap-1 px-2">
-        <h2 className="min-w-0 flex-1 truncate text-heading font-semibold text-sidebar-foreground">
-          Docs
+      <div className="flex items-center gap-1 pr-1 pl-2">
+        <h2 className="flex min-w-0 flex-1">
+          <button
+            type="button"
+            aria-current={shownSpacesPage?.kind === "overview" ? "page" : undefined}
+            onClick={() => show({ kind: "overview" })}
+            className="-mx-1 min-w-0 truncate rounded-sm px-1 text-heading font-semibold text-sidebar-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            Spaces
+          </button>
         </h2>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label="New Space"
+          className="shrink-0 text-muted-foreground [&_svg]:size-4"
+          onClick={createSpace}
+        >
+          <PlusIcon aria-hidden="true" strokeWidth={2.2} />
+        </Button>
       </div>
       {docs.notice === null ? null : (
         <div className="-mt-2 px-2 text-detail">
           <Notice text={docs.notice} />
         </div>
       )}
+      {notAdded.length === 0 ? null : (
+        <div className="-mt-2 shrink-0">
+          <FilesNotAdded files={notAdded} added={docs.added} size="sidebar" />
+        </div>
+      )}
       <nav
-        aria-label="Docs"
+        aria-label="Spaces"
         className="-mt-2 flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable]"
       >
         <DocsSidebarTopRows
@@ -236,183 +510,48 @@ export function DocsSidebar({
           workspaceId={entry.workspace.id}
           docs={workspace?.docs ?? []}
           onOpenDoc={openDoc}
+          sharedWithMeShown={shownSpacesPage?.kind === "shared-with-me"}
+          onOpenSharedWithMe={() => show({ kind: "shared-with-me" })}
         />
-        {failed ? (
-          <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-detail">
-            <p className="text-muted-foreground">
-              {workspace.error ?? "Zeke could not load your docs."}
-            </p>
-            <Button variant="link" size="inline" onClick={docs.reload}>
-              Try again
-            </Button>
-          </div>
+        {nothingRead ? (
+          <LoadFailed
+            text={workspace?.error ?? "Zeke could not load your docs."}
+            onTryAgain={docs.reload}
+          />
         ) : null}
-        <section aria-labelledby={privateHeading} className="flex flex-col">
-          <SectionHeading
-            id={privateHeading}
-            icon={<LockIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />}
-            label="Private"
-            active={currentSection === "private"}
-            onOpen={() => {
-              if (tree.newestPrivate !== undefined) {
-                openDoc(tree.newestPrivate.id);
-              }
-            }}
-            actions={
-              <RowMenu
-                label="Add to Private"
-                icon={<PlusIcon aria-hidden="true" strokeWidth={2.2} />}
-                align="end"
-                className="size-6 shrink-0 text-muted-foreground [&_svg]:size-3.5"
-              >
-                {(then) => (
-                  <>
-                    <DropdownMenuItem onSelect={() => createDoc(null)}>New doc</DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => then(() => setTemplateTarget({ folderId: null }))}
-                    >
-                      New from template…
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        then(() => {
-                          leaveSearch();
-                          void docs.importFiles({ folderId: null });
-                        })
-                      }
-                    >
-                      Import file…
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => then(() => setDialog({ kind: "new-folder" }))}
-                    >
-                      New folder
-                    </DropdownMenuItem>
-                  </>
-                )}
-              </RowMenu>
-            }
+        <ul data-drop-list="" aria-label="Spaces" className="flex flex-col gap-px">
+          {personalGroup}
+          {tree.spaces.map(spaceGroup)}
+        </ul>
+        {spacesFailed ? (
+          <LoadFailed
+            text={spaceList?.error ?? "Zeke could not load your Spaces."}
+            onTryAgain={docs.spaces.reload}
           />
-          <ul aria-labelledby={privateHeading} className="flex flex-col gap-px">
-            {rows("private", tree.privateDocs)}
-            {tree.folders.map(({ folder, docs: inFolder }) => (
-              <GroupRow
-                key={folder.id}
-                icon={<FolderIcon aria-hidden="true" className="size-[15px]" strokeWidth={1.9} />}
-                name={folder.name}
-                open={openState.isFolderOpen(folder.id)}
-                onOpenChange={(open) => openState.setFolderOpen(folder.id, open)}
-                menu={
-                  <FolderMenu
-                    folder={folder}
-                    onCreateDoc={createDoc}
-                    onCreateFromTemplate={(folderId) => setTemplateTarget({ folderId })}
-                    onImportFiles={(folderId) => {
-                      leaveSearch();
-                      void docs.importFiles({ folderId });
-                    }}
-                    ask={setDialog}
-                  />
-                }
-              >
-                <ul aria-label={folder.name} className="flex flex-col gap-px pt-px">
-                  {rows(`folder ${folder.id}`, inFolder)}
-                </ul>
-              </GroupRow>
-            ))}
-          </ul>
-          {privateEmpty && !loading ? <QuietLine>Only you can see the docs here.</QuietLine> : null}
-          {loading ? <QuietLine status>Loading docs…</QuietLine> : null}
-        </section>
-        <section aria-labelledby={spacesHeading} className="flex flex-col pt-3">
-          <SectionHeading
-            id={spacesHeading}
-            icon={<SpaceIcon className="size-3" strokeWidth={2.2} />}
-            label="Spaces"
-            active={shownSpacesPage !== null || currentSection === "space"}
-            selected={shownSpacesPage?.kind === "overview"}
-            onOpen={() => {
-              leaveSearch();
-              docs.showSpaces({ kind: "overview" });
-            }}
-            actions={
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label="Create a Space"
-                className="shrink-0 text-muted-foreground"
-                onClick={() => {
-                  leaveSearch();
-                  docs.setCreateSpaceOpen(true);
-                }}
-              >
-                <PlusIcon aria-hidden="true" strokeWidth={2.2} />
-              </Button>
-            }
-          />
-          {spacesFailed ? (
-            <div className="flex flex-wrap items-center gap-x-2 py-1.5 pr-2 pl-[26px] text-detail">
-              <p className="text-muted-foreground">{spaceList?.error}</p>
-              <Button variant="link" size="inline" onClick={docs.spaces.reload}>
-                Try again
-              </Button>
-            </div>
-          ) : null}
-          <ul aria-labelledby={spacesHeading} className="flex flex-col gap-px">
-            {tree.spaceGroups.map(spaceGroup)}
-          </ul>
-          {tree.spaceGroups.length === 0 && !spacesLoading && !spacesFailed ? (
-            <QuietLine>Spaces you are in show here.</QuietLine>
-          ) : null}
-          {spacesLoading && !loading ? <QuietLine status>Loading Spaces…</QuietLine> : null}
-        </section>
-        <section aria-labelledby={sharedHeading} className="flex flex-col pt-3">
-          <SectionHeading
-            id={sharedHeading}
-            icon={<UsersIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />}
-            label="Shared in channels"
-            active={currentSection === "shared"}
-            onOpen={() => {
-              if (tree.newestShared !== undefined) {
-                openDoc(tree.newestShared.id);
-              }
-            }}
-          />
-          <ul aria-labelledby={sharedHeading} className="flex flex-col gap-px">
-            {rows("shared", tree.peopleDocs)}
-            {tree.channelGroups.map(({ channel, docs: inChannel }) => (
-              <GroupRow
-                key={channel.id}
-                icon={
-                  channel.visibility === "private" ? (
-                    <LockIcon aria-hidden="true" className="size-[15px]" strokeWidth={2} />
-                  ) : (
-                    <HashIcon aria-hidden="true" className="size-[15px]" strokeWidth={2} />
-                  )
-                }
-                name={channel.name}
-                open={openState.isChannelOpen(channel.id)}
-                onOpenChange={(open) => openState.setChannelOpen(channel.id, open)}
-              >
-                <ul aria-label={channel.name} className="flex flex-col gap-px pt-px">
-                  {rows(`channel ${channel.id}`, inChannel)}
-                </ul>
-              </GroupRow>
-            ))}
-          </ul>
-          {sharedEmpty && !loading ? (
-            <QuietLine>Docs shared with you or your channels show here.</QuietLine>
-          ) : null}
-        </section>
+        ) : null}
+        {spacesLoading && !loading ? (
+          <p role="status" className="px-2 py-1.5 text-detail text-muted-foreground">
+            Loading Spaces…
+          </p>
+        ) : null}
+        {tree.unplaced.length === 0 ? null : (
+          <section aria-labelledby={unplacedHeading} className="flex flex-col pt-3">
+            <FootHeading id={unplacedHeading} icon={<SpaceIcon className="size-3" />}>
+              In a Space not loaded yet
+            </FootHeading>
+            <ul aria-labelledby={unplacedHeading} className="flex flex-col gap-px">
+              {rows(null, itemsOfDocs(tree.unplaced))}
+            </ul>
+          </section>
+        )}
         {unsentMissing.length === 0 ? null : (
           <section aria-labelledby={unsentHeading} className="flex flex-col pt-3">
-            <h3
+            <FootHeading
               id={unsentHeading}
-              className="flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium text-muted-foreground [&_svg]:shrink-0"
+              icon={<CloudOffIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />}
             >
-              <CloudOffIcon aria-hidden="true" className="size-3" strokeWidth={2.2} />
-              <span className="truncate">Not synced</span>
-            </h3>
+              Not synced
+            </FootHeading>
             <ul aria-labelledby={unsentHeading} className="flex flex-col gap-px">
               {unsentMissing.map((docId) => (
                 <UnsentRow
@@ -425,15 +564,7 @@ export function DocsSidebar({
           </section>
         )}
       </nav>
-      <NewDocButton
-        pending={docs.creating}
-        onCreate={() => createDoc(null)}
-        onNewFromTemplate={() => setTemplateTarget({ folderId: null })}
-        onImportFile={() => {
-          leaveSearch();
-          void docs.importFiles({ folderId: null });
-        }}
-      />
+      <NewButton pending={docs.creating}>{newItems}</NewButton>
       <DocDialogs request={dialog} docs={docs} onClose={() => setDialog(null)} />
       <TemplatePickerDialog
         open={templateTarget !== null}
@@ -442,6 +573,7 @@ export function DocsSidebar({
           leaveSearch();
           void docs.createDocFromTemplate(template.id, {
             folderId: templateTarget?.folderId ?? null,
+            ...(templateTarget?.spaceId === undefined ? {} : { spaceId: templateTarget.spaceId }),
           });
         }}
         onClose={() => setTemplateTarget(null)}
@@ -450,59 +582,36 @@ export function DocsSidebar({
   );
 }
 
-/**
- * A section's heading, 28 high: its icon and name, which open the
- * section's newest doc; darker while the open doc is in it.
- */
-function SectionHeading({
-  id,
-  icon,
-  label,
-  active,
-  selected = false,
-  onOpen,
-  actions,
-}: {
-  id: string;
-  icon: ReactNode;
-  label: string;
-  active: boolean;
-  /** The page the heading opens is on screen (the Spaces overview): it takes the selection. */
-  selected?: boolean;
-  onOpen: () => void;
-  actions?: ReactNode;
-}) {
+const personalTop: DocPlace = { kind: "personal", folderId: null };
+
+/** Why a list could not be read, with Try again. */
+function LoadFailed({ text, onTryAgain }: { text: string; onTryAgain: () => void }) {
   return (
-    <div
-      className={cn(
-        "flex h-7 shrink-0 items-center gap-1 rounded-sm pr-1",
-        selected && "bg-sidebar-accent",
-      )}
-    >
-      <h3 id={id} className="flex min-w-0 flex-1">
-        <button
-          type="button"
-          onClick={onOpen}
-          aria-current={selected ? "page" : undefined}
-          className={cn(
-            "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2.5 text-left text-xs font-medium",
-            "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-            "[&_svg]:shrink-0",
-            active ? "text-sidebar-foreground" : "text-muted-foreground",
-          )}
-        >
-          {icon}
-          <span className="truncate">{label}</span>
-        </button>
-      </h3>
-      {actions}
+    <div className="flex flex-wrap items-center gap-x-2 px-2 py-1.5 text-detail">
+      <p className="text-muted-foreground">{text}</p>
+      <Button variant="link" size="inline" onClick={onTryAgain}>
+        Try again
+      </Button>
     </div>
+  );
+}
+
+/** The quiet heading of a group under the list of Spaces. */
+function FootHeading({ id, icon, children }: { id: string; icon: ReactNode; children: ReactNode }) {
+  return (
+    <h3
+      id={id}
+      className="flex h-7 items-center gap-1.5 px-2.5 text-xs font-medium text-muted-foreground [&_svg]:shrink-0"
+    >
+      {icon}
+      <span className="truncate">{children}</span>
+    </h3>
   );
 }
 
 /**
  * A doc the list no longer has, whose edits were never synced: its page
- * offers to save them as a new private doc or discard them. Its title went
+ * offers to save them as a new doc in Personal or discard them. Its title went
  * with the list, so the row names what is left.
  */
 function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }) {
@@ -513,7 +622,7 @@ function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }
         aria-current={current ? "page" : undefined}
         onClick={onOpen}
         className={cn(
-          "flex h-[30px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 pl-[26px] text-left text-sm font-normal text-sidebar-foreground",
+          "flex h-[30px] w-full min-w-0 items-center gap-1.5 rounded-sm pr-2 pl-7 text-left text-sm font-normal text-sidebar-foreground",
           "hover:not-aria-[current=page]:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
           "aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-medium",
           "[&_svg]:shrink-0 [&_svg]:text-muted-foreground aria-[current=page]:[&_svg]:text-sidebar-foreground",
@@ -526,32 +635,32 @@ function UnsentRow({ current, onOpen }: { current: boolean; onOpen: () => void }
   );
 }
 
-/**
- * Footer creation bar pinned under the lists: New (a blank Private doc,
- * opened with its title focused), New from template, and Import file.
- */
-function NewDocButton({
+/** New, pinned under the list (boards A1 and 9), and its menu; `children` as {@link RowMenu}'s. */
+function NewButton({
   pending,
-  onCreate,
-  onNewFromTemplate,
-  onImportFile,
+  children,
 }: {
   pending: boolean;
-  onCreate: () => void;
-  onNewFromTemplate: () => void;
-  onImportFile: () => void;
+  children: (then: (run: () => void) => void) => ReactNode;
 }) {
+  const afterMenu = useAfterMenuClose();
   return (
-    <div className="flex shrink-0 items-center gap-1 pt-1">
-      <button
-        type="button"
-        aria-label="New doc"
-        disabled={pending}
-        onClick={onCreate}
-        className={cn(
-          "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-normal text-sidebar-foreground",
-          "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
-        )}
+    <DropdownMenu
+      onOpenChange={afterMenu.onOpenChange}
+      onOpenChangeComplete={afterMenu.onOpenChangeComplete}
+    >
+      <DropdownMenuTrigger
+        render={
+          <button
+            ref={afterMenu.trigger}
+            type="button"
+            disabled={pending}
+            className={cn(
+              "flex h-8 w-full shrink-0 items-center gap-2 rounded-sm px-2.5 text-left text-sm font-normal text-sidebar-foreground",
+              "hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60 aria-expanded:bg-accent",
+            )}
+          />
+        }
       >
         <PlusIcon
           aria-hidden="true"
@@ -559,44 +668,36 @@ function NewDocButton({
           className="size-[15px] text-muted-foreground"
         />
         New
-      </button>
-      <button
-        type="button"
-        aria-label="New from template"
-        title="New from template"
-        disabled={pending}
-        onClick={onNewFromTemplate}
-        className={cn(
-          "flex size-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground",
-          "hover:bg-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
-        )}
-      >
-        <LayoutTemplateIcon aria-hidden="true" strokeWidth={2} className="size-4" />
-      </button>
-      <button
-        type="button"
-        aria-label="Import file"
-        title="Import file (.md, .html, .txt)"
-        disabled={pending}
-        onClick={onImportFile}
-        className={cn(
-          "flex size-8 shrink-0 items-center justify-center rounded-sm text-muted-foreground",
-          "hover:bg-accent hover:text-sidebar-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-60",
-        )}
-      >
-        <FileUpIcon aria-hidden="true" strokeWidth={2} className="size-4" />
-      </button>
-    </div>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className={newMenuClass}>
+        {children(afterMenu.afterClose)}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
-function QuietLine({ status = false, children }: { status?: boolean; children: ReactNode }) {
+/** A line in place of a list's rows; what is dropped on it goes in `place`. */
+function QuietRow({
+  status = false,
+  place,
+  children,
+}: {
+  status?: boolean;
+  place: DocPlace;
+  children: ReactNode;
+}) {
+  const { mark, drop } = useDropTarget((dragged) =>
+    dragged.kind === "space" ? null : { spot: { kind: "into", place }, zone: "on" },
+  );
   return (
-    <p
-      role={status ? "status" : undefined}
-      className="py-1.5 pr-2 pl-[26px] text-detail text-muted-foreground"
+    <li
+      {...drop}
+      className={cn(
+        "flex min-h-7 items-center rounded-sm py-1 pr-2 pl-7 text-detail text-muted-foreground",
+        dropRowClass(mark, false),
+      )}
     >
-      {children}
-    </p>
+      <span role={status ? "status" : undefined}>{children}</span>
+    </li>
   );
 }

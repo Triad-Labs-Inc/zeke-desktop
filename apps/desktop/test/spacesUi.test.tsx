@@ -12,6 +12,7 @@ import {
   installEditorShims,
   oneAccount,
   openDocsPlace,
+  sidebar,
   workspacesAs,
 } from "./docsFixtures.tsx";
 import { fakeDoc } from "./fakeDocs.ts";
@@ -126,30 +127,35 @@ const launchEngine = (options: Parameters<typeof stubZeke>[0] = {}) => {
 const spacesList = () => within(docsNav()).getByRole("list", { name: "Spaces" });
 const homeOf = (name: string) => screen.findByRole("main", { name });
 const rowsOf = (main: HTMLElement) =>
-  within(within(main).getByRole("list", { name: "Documents" }))
-    .getAllByRole("button")
-    .map((row) => row.querySelector(".truncate")?.textContent);
+  [...within(main).getByRole("list", { name: "Documents" }).querySelectorAll("[data-row]")].map(
+    (row) => row.querySelector(".truncate")?.textContent,
+  );
 
-describe("The Spaces section of the Docs sidebar (A1)", () => {
-  it("sits between Private and Shared in channels, says a viewer's role, and holds Space docs", async () => {
+describe("The sidebar's one list of Spaces (board 14)", () => {
+  it("lists Personal first, then each Space with how many are in it or what the person may do", async () => {
     launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
     const nav = docsNav();
-    const headings = within(nav)
-      .getAllByRole("heading", { level: 3 })
-      .map((heading) => heading.textContent);
-    expect(headings).toEqual(["Private", "Spaces", "Shared in channels"]);
+    expect(within(nav).queryAllByRole("heading")).toEqual([]);
     const list = spacesList();
+    const opened = () =>
+      [...list.querySelectorAll<HTMLElement>("[aria-expanded]:not([aria-haspopup])")].map(
+        (button) => button.getAttribute("aria-label"),
+      );
+    expect(opened()).toEqual([
+      "Hide the documents of Personal",
+      "Show the documents of Board materials",
+      "Show the documents of Q1 planning",
+    ]);
     expect(
       within(list).getByRole("button", { name: /^Board materials\s*,\s*Can view$/ }),
     ).toBeTruthy();
-    // A Space's doc is in its Space, not under Private or Shared in channels.
-    expect(
-      within(within(nav).getByRole("list", { name: "Private" })).queryByText(
-        "Planning offsite notes",
-      ),
-    ).toBeNull();
+    expect(within(list).getByRole("button", { name: /^Q1 planning.*6 members$/ })).toBeTruthy();
+    // A Space's doc is in its Space, not in Personal.
+    const personal = within(list).getByRole("list", { name: "Personal" });
+    expect(within(personal).getByText("My notes")).toBeTruthy();
+    expect(within(personal).queryByText("Planning offsite notes")).toBeNull();
     await user.click(
       within(list).getByRole("button", { name: "Show the documents of Q1 planning" }),
     );
@@ -160,19 +166,19 @@ describe("The Spaces section of the Docs sidebar (A1)", () => {
 });
 
 describe("The Spaces overview (A1)", () => {
-  it("opens from the Spaces heading: each Space, what is inside, members and role", async () => {
+  it("opens from the Spaces title: Personal, each Space, what is inside, members and role", async () => {
     launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(docsNav()).getByRole("button", { name: "Spaces" }));
+    await user.click(within(sidebar()).getByRole("button", { name: "Spaces" }));
     const main = await homeOf("Spaces");
     expect(within(main).getByRole("heading", { level: 1 }).textContent).toBe("Spaces");
     expect(
       within(main).getByText(
-        "Shared collections of docs, slides and sheets. Each member has one role for everything in a Space.",
+        "Places for docs, slides and sheets. A Space is yours alone until you add people, who each get one role for everything in it.",
       ),
     ).toBeTruthy();
-    expect(within(main).getByRole("heading", { level: 2 }).textContent).toBe("Your Spaces 2");
+    expect(within(main).getByRole("heading", { level: 2 }).textContent).toBe("All Spaces 3");
     const rows = within(main).getAllByRole("row").slice(1);
     expect(
       rows.map((row) =>
@@ -181,6 +187,7 @@ describe("The Spaces overview (A1)", () => {
           .map((cell) => cell.textContent),
       ),
     ).toEqual([
+      ["APersonal", "1 doc", "Only you", ""],
       ["Q1 planningBusiness review, revenue model, offsite", "2 docs · 1 deck", "6", "Can edit"],
       ["Board materials", "Empty", "4", "Can view"],
     ]);
@@ -194,7 +201,7 @@ describe("The Spaces overview (A1)", () => {
     });
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(docsNav()).getByRole("button", { name: "Spaces" }));
+    await user.click(within(sidebar()).getByRole("button", { name: "Spaces" }));
     const main = await homeOf("Spaces");
     await user.click(within(main).getByRole("button", { name: "Try again" }));
     expect(zeke.spaceCalls.map((call) => call.name)).toContain("refreshSpaces");
@@ -206,7 +213,7 @@ describe("A Space's home (A2)", () => {
     const zeke = launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     expect(zeke.spaceCalls.find((call) => call.name === "openSpaceHome")?.args).toEqual([
       adaAccount.id,
       engineId,
@@ -227,7 +234,7 @@ describe("A Space's home (A2)", () => {
     expect(within(main).queryByText("Owner")).toBeNull();
     const rowOf = (name: string) =>
       within(within(main).getByRole("list", { name: "Documents" })).getByRole("button", {
-        name: new RegExp(name),
+        name: new RegExp(`^${name}`),
       });
     const first = rowOf("Q4 business review");
     expect(first.textContent).toContain("Slides");
@@ -258,9 +265,7 @@ describe("A Space's home (A2)", () => {
     expect(within(main).getByText("No documents match “offsitezzz”.")).toBeTruthy();
     await user.keyboard("{Escape}");
 
-    const rows = within(within(main).getByRole("list", { name: "Documents" })).getAllByRole(
-      "button",
-    );
+    const rows = [...main.querySelectorAll<HTMLElement>("[data-row]")];
     rows[0]?.focus();
     await user.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(rows[1]);
@@ -279,7 +284,7 @@ describe("A Space's home (A2)", () => {
     const zeke = launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     const main = await homeOf("Q1 planning");
     await user.click(within(main).getByRole("button", { name: "New" }));
     const items = await screen.findAllByRole("menuitem");
@@ -288,6 +293,7 @@ describe("A Space's home (A2)", () => {
       "SlidesA deck to present",
       "SheetNumbers, tables, charts",
       "WhiteboardLoose ideas, sketches",
+      "Choose files…",
       "New from template…",
       "Import file…",
       "Move a document here…",
@@ -305,7 +311,7 @@ describe("A Space's home (A2)", () => {
     );
     await waitFor(() => expect(zeke.docCalls.some((call) => call.name === "openDoc")).toBe(true));
     // The doc is the docs list's at once: back in the Space, it is listed.
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     expect(rowsOf(await homeOf("Q1 planning"))).toContain("Untitled doc");
   });
 
@@ -318,7 +324,7 @@ describe("A Space's home (A2)", () => {
     });
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     const main = await homeOf("Q1 planning");
     await user.click(within(main).getByRole("button", { name: "New" }));
     const items = await screen.findAllByRole("menuitem");
@@ -334,9 +340,7 @@ describe("A Space's home (A2)", () => {
     launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(
-      within(spacesList()).getByRole("button", { name: /^Board materials\s*,\s*Can view$/ }),
-    );
+    await user.click(within(spacesList()).getByRole("button", { name: /^Board materials/ }));
     const main = await homeOf("Board materials");
     expect(within(main).getByText("Nothing here yet.")).toBeTruthy();
     expect(within(main).queryByRole("button", { name: /New/ })).toBeNull();
@@ -355,9 +359,7 @@ describe("A Space's home (A2)", () => {
     });
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(
-      within(spacesList()).getByRole("button", { name: /^Board materials\s*,\s*Can view$/ }),
-    );
+    await user.click(within(spacesList()).getByRole("button", { name: /^Board materials/ }));
     const main = await homeOf("Board materials");
     expect(await within(main).findByText("Zeke could not load your docs.")).toBeTruthy();
     expect(within(main).queryByText("Nothing here yet.")).toBeNull();
@@ -370,7 +372,7 @@ describe("A Space's home (A2)", () => {
     const zeke = launchEngine({ spaceHomes: {} });
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     const main = await homeOf("Q1 planning");
     expect(within(main).getByRole("status").textContent).toBe("Loading this Space…");
     const view = adaSpaces(spaceList.workspace?.spaces ?? [], {
@@ -398,11 +400,11 @@ describe("Last edited by on a Space's home (A2)", () => {
     const zeke = launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     const main = await homeOf("Q1 planning");
     const rowOf = (name: string) =>
       within(within(main).getByRole("list", { name: "Documents" })).getByRole("button", {
-        name: new RegExp(name),
+        name: new RegExp(`^${name}`),
       });
     expect(rowOf("Planning offsite notes").textContent).toContain("You");
 
@@ -458,7 +460,7 @@ describe("A Space's home across workspaces", () => {
     const zeke = launchEngine({ workspaces: inBoth(engineId) });
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     expect(await within(await homeOf("Q1 planning")).findByText("6 members")).toBeTruthy();
     const opened = () => zeke.spaceCalls.filter((call) => call.name === "openSpaceHome").length;
     expect(opened()).toBe(1);
@@ -485,22 +487,21 @@ describe("A Space's home across workspaces", () => {
   });
 });
 
-describe("Create a Space (A4)", () => {
+describe("New Space (board 15)", () => {
   it("needs a name, adds first members with one role, and opens the new, empty Space", async () => {
     const zeke = launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(docsNav()).getByRole("button", { name: "Create a Space" }));
-    const dialog = await screen.findByRole("dialog", { name: "Create a Space" });
-    const create = within(dialog).getByRole("button", { name: "Create Space" });
+    await user.click(within(sidebar()).getByRole("button", { name: "New Space" }));
+    const dialog = await screen.findByRole("dialog", { name: "New Space" });
+    const create = within(dialog).getByRole("button", { name: "Create" });
     expect(create).toHaveProperty("disabled", true);
     await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Customer research");
     expect(create).toHaveProperty("disabled", false);
-    await user.type(
-      within(dialog).getByRole("textbox", { name: "Description optional" }),
-      "Interview notes and synthesis",
-    );
-    await user.type(within(dialog).getByRole("combobox", { name: "Members" }), "pri");
+    // Nobody picked: just theirs, and no role to choose.
+    expect(within(dialog).getByText("Just you for now. You can add people any time.")).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: /Can edit/ })).toBeNull();
+    await user.type(within(dialog).getByRole("combobox", { name: "People" }), "pri");
     await user.keyboard("{Enter}");
     expect(within(dialog).getByRole("button", { name: "Remove Priya Raman" })).toBeTruthy();
     await user.click(within(dialog).getByRole("button", { name: /Can edit/ }));
@@ -512,7 +513,7 @@ describe("Create a Space (A4)", () => {
         engineId,
         {
           name: "Customer research",
-          description: "Interview notes and synthesis",
+          description: null,
           memberIds: ["u-priya"],
           role: "comment",
         },
@@ -525,7 +526,7 @@ describe("Create a Space (A4)", () => {
     expect(within(main).getByText("You can edit").closest("p")?.textContent).toBe(
       "You can edit · You made this Space",
     );
-    expect(screen.queryByRole("dialog", { name: "Create a Space" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "New Space" })).toBeNull();
   });
 
   it("leaves search results to show the dialog", async () => {
@@ -540,8 +541,8 @@ describe("Create a Space (A4)", () => {
     );
     await user.keyboard("{Control>}{Enter}{/Control}");
     await screen.findByRole("main", { name: "Search results" });
-    await user.click(within(docsNav()).getByRole("button", { name: "Create a Space" }));
-    expect(await screen.findByRole("dialog", { name: "Create a Space" })).toBeTruthy();
+    await user.click(within(sidebar()).getByRole("button", { name: "New Space" }));
+    expect(await screen.findByRole("dialog", { name: "New Space" })).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Search results" })).toBeNull();
   });
 
@@ -550,23 +551,21 @@ describe("Create a Space (A4)", () => {
     const zeke = launchEngine({ createSpaceWaitsFor: slow.promise });
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(docsNav()).getByRole("button", { name: "Create a Space" }));
-    const dialog = await screen.findByRole("dialog", { name: "Create a Space" });
+    await user.click(within(sidebar()).getByRole("button", { name: "New Space" }));
+    const dialog = await screen.findByRole("dialog", { name: "New Space" });
     await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Later");
-    await user.click(within(dialog).getByRole("button", { name: "Create Space" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
     await waitFor(() =>
       expect(zeke.spaceCalls.some((call) => call.name === "createSpace")).toBe(true),
     );
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Create a Space" })).toBeNull(),
-    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New Space" })).toBeNull());
     await act(async () => {
       slow.resolve();
       await slow.promise;
     });
     // The Space was made (the sidebar lists it), but the page did not move to it.
-    expect(await within(spacesList()).findByRole("button", { name: "Later" })).toBeTruthy();
+    expect(await within(spacesList()).findByRole("button", { name: /^Later/ })).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Later" })).toBeNull();
   });
 
@@ -576,33 +575,33 @@ describe("Create a Space (A4)", () => {
     });
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(docsNav()).getByRole("button", { name: "Create a Space" }));
-    let dialog = await screen.findByRole("dialog", { name: "Create a Space" });
+    await user.click(within(sidebar()).getByRole("button", { name: "New Space" }));
+    let dialog = await screen.findByRole("dialog", { name: "New Space" });
     await user.keyboard("{Escape}");
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Create a Space" })).toBeNull(),
-    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New Space" })).toBeNull());
     expect(zeke.spaceCalls.some((call) => call.name === "createSpace")).toBe(false);
 
-    await user.click(within(docsNav()).getByRole("button", { name: "Spaces" }));
-    await user.click(await screen.findByRole("button", { name: "New Space" }));
-    dialog = await screen.findByRole("dialog", { name: "Create a Space" });
+    await user.click(within(sidebar()).getByRole("button", { name: "Spaces" }));
+    await user.click(
+      await within(await homeOf("Spaces")).findByRole("button", { name: "New Space" }),
+    );
+    dialog = await screen.findByRole("dialog", { name: "New Space" });
     await user.type(within(dialog).getByRole("textbox", { name: "Name" }), "Design");
-    await user.click(within(dialog).getByRole("button", { name: "Create Space" }));
+    await user.click(within(dialog).getByRole("button", { name: "Create" }));
     expect(await within(dialog).findByText("You can't do that in this workspace.")).toBeTruthy();
   });
 });
 
 describe("Leaving the Spaces", () => {
-  it("returns to the plain Docs page when Docs is chosen again", async () => {
+  it("returns to the start page when Spaces is chosen again", async () => {
     launchEngine();
     const user = userEvent.setup();
     await openDocsPlace(user);
-    await user.click(within(spacesList()).getByRole("button", { name: "Q1 planning" }));
+    await user.click(within(spacesList()).getByRole("button", { name: /^Q1 planning/ }));
     expect(await homeOf("Q1 planning")).toBeTruthy();
     const places = screen.getByRole("navigation", { name: "Places" });
     await user.click(within(places).getByRole("button", { name: "Spaces" }));
-    expect(await homeOf("Docs")).toBeTruthy();
+    expect(await homeOf("Start in Spaces")).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Q1 planning" })).toBeNull();
   });
 });
@@ -619,7 +618,7 @@ describe("A Space's docs in ⌘T", () => {
     await user.keyboard("{Control>}t{/Control}");
     let dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     const recent = within(dialog).getByRole("group", { name: "Recent docs" });
-    const row = within(recent).getByRole("option", { name: /Q4 business review/ });
+    const row = within(recent).getByRole("option", { name: /^Q4 business review/ });
     expect(row.textContent).toContain("Slides · Q1 planning");
     expect(row.querySelector('svg[data-kind="slides"]')).not.toBeNull();
     await user.keyboard("{Escape}");
@@ -631,13 +630,13 @@ describe("A Space's docs in ⌘T", () => {
     dialog = await screen.findByRole("dialog", { name: "Search Analytical Engine" });
     await user.keyboard("offsite");
     const docs = within(dialog).getByRole("group", { name: "Docs" });
-    const match = within(docs).getByRole("option", { name: /Planning offsite notes/ });
+    const match = within(docs).getByRole("option", { name: /^Planning offsite notes/ });
     expect(match.textContent).toContain("Doc · Q1 planning");
     expect(match.querySelector('svg[data-kind="doc"]')).not.toBeNull();
     await user.keyboard("{Enter}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Search Analytical Engine" })).toBeNull(),
     );
-    expect(await screen.findByRole("navigation", { name: "Docs" })).toBeTruthy();
+    expect(await screen.findByRole("navigation", { name: "Spaces" })).toBeTruthy();
   });
 });

@@ -4550,6 +4550,15 @@ export const slackSharedInvites = pgTable(
 );
 
 /**
+ * An item's place in the list it is arranged in: a key that sorts between its
+ * neighbours' (`docOrder.ts` in `@zeke/shared`), or `null` for one nobody
+ * placed yet, which shows on top. Compared byte by byte in every locale.
+ */
+const orderKey = customType<{ data: string; driverData: string }>({
+  dataType: () => 'text COLLATE "C"',
+});
+
+/**
  * One person's folder of their own docs in one workspace (`docFolders.ts`).
  * Folders are private: nobody else sees them, owners and admins included,
  * and they hold one level only. The unique `(id, workspace_id, owner_id)`
@@ -4567,6 +4576,8 @@ export const docFolders = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
+    /** Its place among its owner's docs and folders outside Spaces. */
+    position: orderKey("position"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
@@ -4654,6 +4665,8 @@ export const spaceMembers = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     userId: text("user_id").notNull(),
     role: text("role", { enum: docAccessRoles }).notNull(),
+    /** The Space's place in this member's own list of Spaces. */
+    position: orderKey("position"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
@@ -4676,6 +4689,48 @@ export const spaceMembers = pgTable(
     index("space_members_workspace_id_user_id_idx").on(table.workspaceId, table.userId),
     // The same list as `docAccessRoles` in `@zeke/shared/docRules`.
     check("space_members_role_check", sql`${table.role} in ${valueList(docAccessRoles)}`),
+  ],
+);
+
+/**
+ * A folder in a Space, one level, shared by everyone in it
+ * (`spaceFolders.ts`). The unique `(id, workspace_id, space_id)` is what
+ * `docs` references, so a document can only sit in a folder of its own
+ * Space.
+ */
+export const spaceFolders = pgTable(
+  "space_folders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    spaceId: uuid("space_id").notNull(),
+    name: text("name").notNull(),
+    /** Its place among the documents and folders at the Space's top. */
+    position: orderKey("position"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    unique("space_folders_id_workspace_id_space_id_key").on(
+      table.id,
+      table.workspaceId,
+      table.spaceId,
+    ),
+    foreignKey({
+      name: "space_folders_space_fkey",
+      columns: [table.spaceId, table.workspaceId],
+      foreignColumns: [spaces.id, spaces.workspaceId],
+    }).onDelete("cascade"),
+    // A Space's folders (`listSpaces`), and the foreign key above.
+    index("space_folders_space_id_workspace_id_idx").on(table.spaceId, table.workspaceId),
+    // `docFolderNameMaxLength` in `@zeke/shared/docRules`; change both together.
+    check(
+      "space_folders_name_check",
+      sql`${table.name} = btrim(${table.name}) and char_length(${table.name}) between 1 and ${sql.raw(String(docFolderNameMaxLength))}`,
+    ),
   ],
 );
 
@@ -4742,11 +4797,17 @@ export const spacePublishes = pgTable(
  *
  * `folder_id` is its owner's own folder. It stays on record while the doc is
  * shared — hidden from non-owners — so the doc returns to that folder among
- * its owner's Private docs once made private. A doc in a Space has none. The
- * foreign keys to `doc_folders` and `spaces` have no
+ * its owner's Private docs once made private. A doc in a Space has none;
+ * `space_folder_id` is its folder there. The
+ * foreign keys to `doc_folders`, `spaces` and `space_folders` have no
  * `ON DELETE` action: Postgres' `SET NULL` without a column list would
- * null `workspace_id` too, so `deleteDocFolder` and `deleteSpace` clear their
- * column before deleting the parent row.
+ * null `workspace_id` too, so `deleteDocFolder`, `deleteSpace` and
+ * `deleteSpaceFolder` clear their column before deleting the parent row.
+ *
+ * A trigger (`docs_leave_place`, in its own migration) clears `position`
+ * and `space_folder_id` when a write moves the doc to another place and
+ * left them: a Worker from before the order knows neither column, and its
+ * moves would keep the old place's key, or fail on the foreign key.
  *
  * `updated_at` moves with any change of the row; `edited_at` with a change
  * of the text. `edited_by_user_id` is who made the latest edit the doc's
@@ -4766,6 +4827,9 @@ export const docs = pgTable(
       .references(() => users.id, { onDelete: "cascade" }),
     folderId: uuid("folder_id"),
     spaceId: uuid("space_id"),
+    spaceFolderId: uuid("space_folder_id"),
+    /** Its place among the docs and folders beside it (`placeOrder.ts`). */
+    position: orderKey("position"),
     kind: text("kind", { enum: docKinds }).default("doc").notNull(),
     title: text("title").default("").notNull(),
     formatVersion: integer("format_version").default(docStartFormatVersion).notNull(),
@@ -4788,6 +4852,11 @@ export const docs = pgTable(
       columns: [table.spaceId, table.workspaceId],
       foreignColumns: [spaces.id, spaces.workspaceId],
     }),
+    foreignKey({
+      name: "docs_space_folder_fkey",
+      columns: [table.spaceFolderId, table.workspaceId, table.spaceId],
+      foreignColumns: [spaceFolders.id, spaceFolders.workspaceId, spaceFolders.spaceId],
+    }),
     // What `doc_access` references, so an entry always shares its doc's workspace.
     unique("docs_id_workspace_id_key").on(table.id, table.workspaceId),
     // One person's own docs in one workspace, most recent first (`listDocs`).
@@ -4804,6 +4873,10 @@ export const docs = pgTable(
     index("docs_workspace_id_space_id_updated_at_idx")
       .on(table.workspaceId, table.spaceId, table.updatedAt)
       .where(sql`${table.spaceId} is not null`),
+    // The docs in one Space folder (`placeOrder.ts`, `deleteSpaceFolder`, and `docs_space_folder_fkey`).
+    index("docs_workspace_id_space_folder_id_idx")
+      .on(table.workspaceId, table.spaceFolderId)
+      .where(sql`${table.spaceFolderId} is not null`),
     // The words of a doc's title, over the same expression as
     // `doc_blocks_search_idx`, for the Docs tab of search (`searchDocs.ts`).
     index("docs_title_search_idx").using("gin", searchVectorOf(table.title)),
@@ -4811,6 +4884,11 @@ export const docs = pgTable(
     check(
       "docs_title_check",
       sql`${table.title} = btrim(${table.title}) and char_length(${table.title}) <= ${sql.raw(String(docTitleMaxLength))}`,
+    ),
+    // The foreign key does not look at a row whose `space_id` is null.
+    check(
+      "docs_space_folder_check",
+      sql`${table.spaceFolderId} is null or ${table.spaceId} is not null`,
     ),
     check("docs_format_version_check", sql`${table.formatVersion} >= 1`),
     // The same list as `docKinds` in `@zeke/shared/docRules`.

@@ -6,6 +6,7 @@ import {
   docSendDelayMillis,
   docSnapshotDelayMillis,
   docSyncNoticesOf,
+  isRescueCopyTooLarge,
   type LocalOutcome,
   makeDocSession,
   mergedDocState,
@@ -27,7 +28,7 @@ import { ServerApi } from "../ServerApi.ts";
 import { Workspaces } from "../workspaces/Workspaces.ts";
 import { makeDocConnectionRunner } from "./docConnection.ts";
 import { docNotices } from "./docNotices.ts";
-import { saveRescueCopy } from "./docRescue.ts";
+import { readRoomStateVector, saveRescueCopy, uploadDocState } from "./docRescue.ts";
 import { DocSocket, type DocSocketConnection } from "./DocSocket.ts";
 
 /**
@@ -833,6 +834,38 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         });
       });
 
+    const sendUpdate = (
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      update: Uint8Array,
+    ): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        const lookup = yield* findSession(accounts, accountId);
+        if (serverAddress === undefined || !lookup.found || isRescueCopyTooLarge(update)) {
+          return false;
+        }
+        const { token } = lookup.session;
+        return yield* uploadDocState(
+          docSocket,
+          serverAddress,
+          { token, workspaceId, docId },
+          update,
+        );
+      });
+
+    const readStateVector = (
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<Uint8Array | undefined> =>
+      Effect.gen(function* () {
+        const lookup = yield* findSession(accounts, accountId);
+        if (serverAddress === undefined || !lookup.found) return undefined;
+        const { token } = lookup.session;
+        return yield* readRoomStateVector(docSocket, serverAddress, { token, workspaceId, docId });
+      });
+
     const discardUnsentDocUpdates = (accountId: string, workspaceId: string, docId: string) =>
       oneAtATime(
         Effect.gen(function* () {
@@ -948,6 +981,8 @@ const makeDocSync = (options: { readonly serverAddress: string | undefined }) =>
         }),
       saveUnsentDocCopy,
       duplicateWhiteboard,
+      sendUpdate,
+      readStateVector,
       discardUnsentDocUpdates,
       docsListed,
       followUnsent: (follower) =>
@@ -1008,6 +1043,22 @@ export class DocSync extends Context.Service<
       title: string,
       bytes: Uint8Array,
     ): Effect.Effect<DocsAnswer<SavedDocCopy<Doc>>>;
+    /**
+     * Merges `update` into a doc the person may edit, open here or not, over
+     * a connection of its own; whether its room stored it.
+     */
+    sendUpdate(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+      update: Uint8Array,
+    ): Effect.Effect<boolean>;
+    /** The Yjs state vector of a doc's room, open here or not; `undefined` when it was not reached. */
+    readStateVector(
+      accountId: string,
+      workspaceId: string,
+      docId: string,
+    ): Effect.Effect<Uint8Array | undefined>;
     /** Forgets the doc's unsent edits and copy; an open doc starts again from the room's. */
     discardUnsentDocUpdates(
       accountId: string,

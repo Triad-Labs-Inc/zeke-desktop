@@ -51,6 +51,13 @@ export interface LiveMentionNotice {
   readonly here: boolean;
 }
 
+/** How many people have one document of a Space open now (`LiveSpaceDocCount`). */
+export interface SpaceDocCount {
+  readonly spaceId: string;
+  readonly docId: string;
+  readonly count: number;
+}
+
 /** Every notice of `LiveNotice`, with the fields the phone reads. */
 export type LiveNotice =
   | {
@@ -60,6 +67,8 @@ export type LiveNotice =
         readonly userId: string;
         readonly presence: LivePresence;
       }>;
+      /** Every open document of the person's Spaces; left out by an older server. */
+      readonly hereNow?: ReadonlyArray<SpaceDocCount>;
     }
   | {
       readonly _tag: "ChannelMessage";
@@ -110,17 +119,8 @@ export type LiveNotice =
   | { readonly _tag: "DocsChanged" }
   | { readonly _tag: "SpacesChanged" }
   | { readonly _tag: "DocCommentsChanged"; readonly docId: string }
-  /**
-   * How many people have a Space's document open. Typed only so this
-   * union matches `@zeke/shared`'s (`wire.test.ts`); the phone shows no
-   * per-doc counts, so the reader never returns it.
-   */
-  | {
-      readonly _tag: "SpaceDocHereNow";
-      readonly spaceId: string;
-      readonly docId: string;
-      readonly count: number;
-    }
+  /** The count of a Space's document changed; `0` once the last person closed it. */
+  | ({ readonly _tag: "SpaceDocHereNow" } & SpaceDocCount)
   /** A channel's pins changed: its count of shown pins is now `pinnedCount`. */
   | { readonly _tag: "PinsChanged"; readonly channelId: string; readonly pinnedCount: number }
   /**
@@ -174,6 +174,19 @@ const readMentions = (value: unknown): LiveMentionNotice | undefined => {
 const optionalMentions = (value: unknown): LiveMentionNotice | null | undefined =>
   value === undefined ? null : readMentions(value);
 
+const readSpaceDocCount = (value: unknown): SpaceDocCount | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { spaceId, docId, count } = value;
+  return typeof spaceId === "string" &&
+    typeof docId === "string" &&
+    typeof count === "number" &&
+    Number.isInteger(count)
+    ? { spaceId, docId, count }
+    : undefined;
+};
+
 const readHello = (body: Record<string, unknown>): LiveNotice | undefined => {
   const { protocolVersion } = body;
   const people = readEach(body["people"], (item) => {
@@ -183,8 +196,13 @@ const readHello = (body: Record<string, unknown>): LiveNotice | undefined => {
     const { userId, presence } = item;
     return typeof userId === "string" && isPresence(presence) ? { userId, presence } : undefined;
   });
-  return Number.isInteger(protocolVersion) && typeof protocolVersion === "number" && people
-    ? { _tag: "Hello", protocolVersion, people }
+  const hereNow =
+    body["hereNow"] === undefined ? null : readEach(body["hereNow"], readSpaceDocCount);
+  if (people === undefined || hereNow === undefined) {
+    return undefined;
+  }
+  return Number.isInteger(protocolVersion) && typeof protocolVersion === "number"
+    ? { _tag: "Hello", protocolVersion, people, ...(hereNow === null ? {} : { hereNow }) }
     : undefined;
 };
 
@@ -343,6 +361,10 @@ const readNotice = (body: Record<string, unknown>): LiveNotice | undefined => {
     case "DocsChanged":
     case "SpacesChanged":
       return { _tag: body["_tag"] };
+    case "SpaceDocHereNow": {
+      const count = readSpaceDocCount(body);
+      return count === undefined ? undefined : { _tag: "SpaceDocHereNow", ...count };
+    }
     case "DocCommentsChanged": {
       const { docId } = body;
       return isUuid(docId) ? { _tag: "DocCommentsChanged", docId } : undefined;

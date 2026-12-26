@@ -189,7 +189,7 @@ export const openFileNoFollow = (
   }
 };
 
-const openFileNoFollowAsync = async (
+export const openFileNoFollowAsync = async (
   filePath: string,
   options?: OpenFileNoFollowOptions,
 ): Promise<{ readonly handle: FileHandle; readonly stat: Stats }> => {

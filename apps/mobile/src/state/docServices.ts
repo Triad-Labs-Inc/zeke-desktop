@@ -13,18 +13,19 @@ import {
 } from "../lib/failureCopy.ts";
 import type { LiveNotice } from "../lib/liveNotices.ts";
 import type { AppActivity, LiveStatus, SetTimer } from "../lib/liveRoom.ts";
-import type {
-  BoardCommentAnchor,
-  Doc,
-  DocComment,
-  DocCommentAnchor,
-  DocCommentList,
-  DocCommentReply,
-  DocDetails,
-  DocRole,
-  DocShareTarget,
-  DocVersionDetail,
-  DocVersionList,
+import {
+  type BoardCommentAnchor,
+  type Doc,
+  type DocComment,
+  type DocCommentAnchor,
+  type DocCommentList,
+  type DocCommentReply,
+  type DocDetails,
+  docOfDetails,
+  type DocRole,
+  type DocShareTarget,
+  type DocVersionDetail,
+  type DocVersionList,
 } from "../lib/wire.ts";
 import {
   type DocSync,
@@ -173,29 +174,6 @@ export interface NewDocCommentReply {
   readonly body: string;
   readonly mentionedUserIds: ReadonlyArray<string>;
 }
-
-/** The doc as a docs list has it, from its details: what the phone keeps of it. */
-const listedOf = (details: DocDetails): Doc => ({
-  _tag: "Doc",
-  id: details.id,
-  kind: details.kind,
-  spaceId: details.spaceId,
-  title: details.title,
-  ownerId: details.ownerId,
-  ownerName: details.ownerName,
-  isOwner: details.isOwner,
-  isShared: details.isShared,
-  hasPublicLink: details.hasPublicLink,
-  role: details.role,
-  folderId: details.folderId,
-  sharedChannelIds: details.sharedChannelIds,
-  sharedChannels: details.sharedChannels,
-  sharedPeople: details.sharedPeople,
-  formatVersion: details.formatVersion,
-  createdAt: details.createdAt,
-  updatedAt: details.updatedAt,
-  editedAt: details.editedAt,
-});
 
 export const createDocServices = (options: DocServicesOptions) => {
   let binding: WorkspaceBinding | null = null;
@@ -374,7 +352,7 @@ export const createDocServices = (options: DocServicesOptions) => {
         : { ok: false, problem };
     }
     // A successful write is a server write, so it beats any details read started before it finished.
-    await keepNewestDoc(bound, kind === "write" ? ++metaSeq : asked, listedOf(result.value));
+    await keepNewestDoc(bound, kind === "write" ? ++metaSeq : asked, docOfDetails(result.value));
     return { ok: true, value: result.value };
   };
 

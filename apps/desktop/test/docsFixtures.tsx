@@ -68,7 +68,7 @@ export const engineDocs = (
 ) => docsView(adaAccount.id, engineId, docs, folders, unsentDocIds);
 
 export const sidebar = () => screen.getByRole("complementary", { name: "Workspace" });
-export const docsNav = () => within(sidebar()).getByRole("navigation", { name: "Docs" });
+export const docsNav = () => within(sidebar()).getByRole("navigation", { name: "Spaces" });
 
 /** Goes to Spaces (the Docs place) from the rail, and waits for its sidebar. */
 export async function openDocsPlace(user: UserEvent) {
@@ -76,8 +76,25 @@ export async function openDocsPlace(user: UserEvent) {
   await user.click(within(places).getByRole("button", { name: "Spaces" }));
   return within(await screen.findByRole("complementary", { name: "Workspace" })).findByRole(
     "navigation",
-    { name: "Docs" },
+    { name: "Spaces" },
   );
+}
+
+/**
+ * Goes to Spaces and clicks the doc called `title`: in the sidebar's list,
+ * or on Shared with me for one someone else shared.
+ */
+export async function pickDoc(user: UserEvent, title: string) {
+  const nav = await openDocsPlace(user);
+  const name = new RegExp(`^${title}`);
+  const own = within(nav).queryByRole("button", { name });
+  if (own !== null) {
+    await user.click(own);
+    return;
+  }
+  await user.click(within(nav).getByRole("button", { name: "Shared with me" }));
+  const main = await screen.findByRole("main", { name: "Shared with me" });
+  await user.click(within(main).getByRole("button", { name }));
 }
 
 /**
@@ -88,13 +105,13 @@ export async function openDocsPlace(user: UserEvent) {
 export async function openDocsSidebar(user: UserEvent) {
   const places = await screen.findByRole("navigation", { name: "Places" });
   await user.click(within(places).getByRole("button", { name: "Spaces" }));
-  const toggle = screen.queryByRole("button", { name: "Show Docs sidebar" });
+  const toggle = screen.queryByRole("button", { name: "Show Spaces sidebar" });
   if (toggle !== null) {
     await user.click(toggle);
   }
   return within(await screen.findByRole("complementary", { name: "Workspace" })).findByRole(
     "navigation",
-    { name: "Docs" },
+    { name: "Spaces" },
   );
 }
 

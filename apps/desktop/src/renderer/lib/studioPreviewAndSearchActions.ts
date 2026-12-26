@@ -11,7 +11,11 @@ import {
 } from "@zeke/shared/studioDocumentContracts";
 import { studioFileKindForPath } from "@zeke/shared/studioFileUrls";
 import type { StoreApi } from "zustand/vanilla";
-import type { StudioDocumentIpcAnswer, StudioDocumentPatchResult } from "../../studioIpc.ts";
+import type {
+  StudioDocumentIpcAnswer,
+  StudioDocumentPatchResult,
+  StudioEditMarkdownFileResult,
+} from "../../studioIpc.ts";
 import { dataUrlOf } from "./studioDocEditing.ts";
 import { livePreviewPayloadAfterPatch, refreshesLivePreviewInPlace } from "./studioLivePreview.ts";
 import { upsertRunFile } from "./studioPatches.ts";
@@ -117,6 +121,33 @@ const exportDisclosure = (
     ? { fileId, versionNumber, title: `Downloaded ${fileName}`, warnings }
     : null;
 
+/** What Edit says over the doc it opened; `null` when there is nothing the person has to know. */
+const editedDisclosure = (
+  fileId: string,
+  outcome: StudioEditMarkdownFileResult["outcome"],
+  notes: ReadonlyArray<string>,
+): StudioPreviewDisclosure | null => {
+  const shown = { fileId, versionNumber: null };
+  switch (outcome) {
+    case "opened":
+      return {
+        ...shown,
+        title: "This is the doc you made from this file before",
+        warnings: ["The file hasn't changed since, so no new doc was made."],
+      };
+    case "made-again":
+      return {
+        ...shown,
+        title: "The file changed, so this is a new doc",
+        warnings: ["The doc you made from it before is still in your files.", ...notes],
+      };
+    default:
+      return notes.length === 0
+        ? null
+        : { ...shown, title: "Not all of the file could come along", warnings: notes };
+  }
+};
+
 const untitledTitleOf: Readonly<Record<StudioDocumentKind, string>> = {
   doc: "Untitled",
   slides: "Untitled deck",
@@ -143,6 +174,7 @@ export const createStudioPreviewAndSearchActions = (
     | "revealLibraryFile"
     | "saveLibraryFileCopy"
     | "saveDocumentExport"
+    | "editMarkdownFile"
     | "importSpreadsheetCopy"
     | "dismissPreviewDisclosure"
     | "importSlidesImage"
@@ -159,6 +191,7 @@ export const createStudioPreviewAndSearchActions = (
     | "openFilesDrawer"
     | "closeFilesDrawer"
     | "takeTitleFocus"
+    | "takeTextFocus"
     | "patchDocument"
     | "exportDocumentToDownloads"
     | "showDocumentExport"
@@ -809,8 +842,10 @@ export const createStudioPreviewAndSearchActions = (
         const gen = state.scopeGeneration;
         set({ busyAction: true, actionError: null });
         try {
-          // Main writes the saved version: an open editor's last edits go into it first.
-          const isSaved = await saveStudioFile(state.scope, fileId);
+          // Main writes the latest saved version: an open editor's last edits go into it
+          // first. An earlier version the person picked never holds them.
+          const isSaved =
+            versionNumber !== undefined || (await saveStudioFile(state.scope, fileId));
           if (get().scopeGeneration !== gen) {
             return false;
           }
@@ -918,6 +953,58 @@ export const createStudioPreviewAndSearchActions = (
             });
           }
           return false;
+        }
+      },
+
+      editMarkdownFile: async (fileId, contentSha256) => {
+        const api = getApi();
+        const { scope, scopeGeneration: gen, activeView, selectedChatId } = get();
+        if (api === undefined || scope === null) {
+          return;
+        }
+        const isStillOpen = () => {
+          const { previewTarget } = get();
+          return previewTarget?.fileId === fileId && previewTarget.versionNumber === null;
+        };
+        set({ busyAction: true, actionError: null });
+        const answer = await api
+          .editStudioMarkdownFile({
+            fileId,
+            contentSha256,
+            ...(activeView === "chats" && selectedChatId !== null
+              ? { chatId: selectedChatId }
+              : {}),
+            expectedScope: scope,
+          })
+          .catch(() => ({
+            ok: false as const,
+            message: "Couldn't open this file for editing. Try again.",
+          }));
+        if (get().scopeGeneration !== gen) {
+          return;
+        }
+        if (!answer.ok) {
+          set({ busyAction: false, actionError: answer.message });
+          // It may be refused because the agent saved it again: show how it is now.
+          if (isStillOpen()) {
+            await openFilePreviewInternal(fileId, null, null, true);
+          }
+          return;
+        }
+        const { file, outcome, notes } = answer.data;
+        const opensIt = isStillOpen();
+        const disclosure = editedDisclosure(file.fileId, outcome, notes);
+        set((prev) => ({
+          busyAction: false,
+          libraryFiles: prev.libraryFiles.some((entry) => entry.fileId === file.fileId)
+            ? prev.libraryFiles
+            : [file, ...prev.libraryFiles],
+          ...(opensIt
+            ? { pendingTextFocusFileId: file.fileId, previewDisclosure: disclosure }
+            : {}),
+        }));
+        if (opensIt) {
+          await openFilePreview(file.fileId, null);
         }
       },
 
@@ -1045,10 +1132,13 @@ export const createStudioPreviewAndSearchActions = (
         return new Blob([new Uint8Array(bytes)], { type: docImageContentTypeOf(kind) });
       },
 
-      reportUnsaved: (title, docScope) => {
+      reportUnsaved: (title, docScope, why) => {
         if (sameStudioScope(get().scope, docScope)) {
           set({
-            actionError: `Your last changes to “${title}” were not saved, because a newer version of Zeke saved it. Update Zeke to edit it.`,
+            actionError:
+              why === "newer-app"
+                ? `Your last changes to “${title}” were not saved, because a newer version of Zeke saved it. Update Zeke to edit it.`
+                : `Your last changes to “${title}” could not be saved.`,
           });
         }
       },
@@ -1324,6 +1414,14 @@ export const createStudioPreviewAndSearchActions = (
           return false;
         }
         set({ pendingTitleFocusFileId: null });
+        return true;
+      },
+
+      takeTextFocus: (fileId) => {
+        if (get().pendingTextFocusFileId !== fileId) {
+          return false;
+        }
+        set({ pendingTextFocusFileId: null });
         return true;
       },
 

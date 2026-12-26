@@ -109,6 +109,32 @@ describe("studioDocumentGuide", () => {
     }
   });
 
+  it("doc guide validates against its wire schema, and its examples are what the tools take", () => {
+    const guide = getStudioDocumentGuide("doc");
+    assert.isTrue(
+      Option.isSome(Schema.decodeUnknownOption(StudioDocumentGuideResultSchema)(guide)),
+    );
+    const { create, patch } = guide.examples;
+    const created = Schema.decodeUnknownOption(StudioDocumentCreateRequestSchema)(create);
+    assert.isTrue(Option.isSome(created));
+    const ops = isRecord(patch) && Array.isArray(patch["ops"]) ? patch["ops"] : [];
+    const { docOps } = guide.contract;
+    const schema = JSON.stringify(studioDocumentToolSchemas);
+    assert.strictEqual(ops.length, 3);
+    for (const op of ops) {
+      if (!isRecord(op) || typeof op["op"] !== "string" || !isRecord(docOps)) throw new Error("op");
+      const { op: name, ...fields } = op;
+      assert.deepStrictEqual(Object.keys(fields), Object.keys(docOps[name] ?? {}));
+      assert.include(schema, `"op":{"const":"${name}"}`);
+    }
+  });
+
+  it("document tools say what they do in no more words than every harness takes", () => {
+    for (const { name, description } of studioDocumentToolSchemas) {
+      assert.isAtMost(description.length, 1_024, name);
+    }
+  });
+
   it("whiteboard guide validates against its wire schema and documents what every operation of its examples takes", () => {
     const guide = getStudioDocumentGuide("whiteboard");
     assert.isTrue(

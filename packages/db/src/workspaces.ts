@@ -300,8 +300,17 @@ export const findWorkspaceMember = (input: {
  * author's `users` row, which no write in this package locks.
  *
  * Doc writes (`docs.ts`) lock member rows (step 2), then one `docs` row.
- * Space writes (`spaces.ts`) lock member rows (step 2), then one `spaces` row,
- * then `docs` (or `space_members`); no write locks `docs` before `spaces`.
+ * Space writes (`spaces.ts`) lock member rows (step 2), then their `spaces`
+ * rows, then `docs` (or `space_members`); no write locks `docs` before
+ * `spaces`. Several `spaces` rows are locked in one statement in id order:
+ * by a departure, the editors sweep, and a doc moved out of a Space.
+ * A write that takes several `docs` rows (arranging, a doc put in a place,
+ * a folder's or a Space's deletion) first locks every place those rows are
+ * in: the `spaces` row `FOR UPDATE`, or for a person's own docs their member
+ * row. A move locks the place the doc leaves as well as the one it enters,
+ * since it holds the doc while it writes to others (`placeOrder.ts`).
+ * A person's own order of Spaces locks their `space_members` rows in Space
+ * id order after their member row.
  * Turning a doc's public link on puts the `workspaces` row `FOR SHARE`
  * between the two, and the workspace's public links switch locks the
  * actor's member row, then the `workspaces` row `FOR NO KEY UPDATE`, and

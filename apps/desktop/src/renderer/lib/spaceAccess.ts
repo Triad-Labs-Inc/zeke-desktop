@@ -88,32 +88,6 @@ export function memberControlsOf(
 export const leaveBlockedReason = (members: ReadonlyArray<Member>, viewerId: string) =>
   isLastEditor(members, viewerId) ? lastEditorNotices.leave : null;
 
-/** What the delete rule of a Space document needs to know of its Space. */
-export interface SpaceOfDoc {
-  readonly createdBy: string | null;
-  readonly role: DocRole;
-  /** Its members, once its home was read; `null` before. */
-  readonly members: ReadonlyArray<{ readonly userId: string }> | null;
-}
-
-/**
- * Whether the person may delete a document in a Space: its owner, or the
- * Space's creator (each a member, as the person is); when neither is a
- * member any more, anyone who can edit. Unknown members offer nothing
- * beyond what the person's own place says.
- */
-export function canDeleteSpaceDoc(doc: DocEncoded, space: SpaceOfDoc, viewerId: string): boolean {
-  if (doc.isOwner || (space.createdBy !== null && space.createdBy === viewerId)) {
-    return true;
-  }
-  if (space.members === null || space.role !== "edit") {
-    return false;
-  }
-  const isIn = (userId: string | null) =>
-    userId !== null && space.members?.some((member) => member.userId === userId) === true;
-  return !isIn(doc.ownerId) && !isIn(space.createdBy);
-}
-
 /** A Space the person may move a document into: one where they can edit. */
 export interface SpaceChoice {
   readonly id: string;

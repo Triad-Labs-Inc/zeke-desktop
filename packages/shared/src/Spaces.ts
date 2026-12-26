@@ -53,6 +53,41 @@ export const spaceLeavePath = (workspaceId: string, spaceId: string) =>
 export const docSpacePlacePath = (workspaceId: string, docId: string) =>
   `${docPath(workspaceId, docId)}/space`;
 
+/**
+ * `PUT` with {@link ArrangeSpaceRequest} puts the Space after another one in
+ * the person's own list, which nobody else sees. Any member. Answers the
+ * whole {@link SpaceList}.
+ */
+export const spacePositionPath = (workspaceId: string, spaceId: string) =>
+  `${spacePath(workspaceId, spaceId)}/position`;
+
+/** `POST` with {@link SpaceFolderNameRequest} creates a folder in the Space (editors). Answers the {@link SpaceFolder}. */
+export const spaceFoldersPath = (workspaceId: string, spaceId: string) =>
+  `${spacePath(workspaceId, spaceId)}/folders`;
+
+/**
+ * One folder of a Space (editors): `PATCH` with {@link SpaceFolderNameRequest}
+ * renames it, `DELETE` deletes it ({@link SpaceFolderDeleted}); its documents
+ * move to the Space's top.
+ */
+export const spaceFolderPath = (workspaceId: string, spaceId: string, folderId: string) =>
+  `${spaceFoldersPath(workspaceId, spaceId)}/${encodeURIComponent(folderId)}`;
+
+/**
+ * `PUT` with `ArrangeRequest` puts the folder after another item at the
+ * Space's top (editors). Answers the {@link SpaceFolder}.
+ */
+export const spaceFolderPositionPath = (workspaceId: string, spaceId: string, folderId: string) =>
+  `${spaceFolderPath(workspaceId, spaceId, folderId)}/position`;
+
+/**
+ * `PUT` with {@link SetDocSpaceFolderRequest} puts a document of a Space in
+ * one of the Space's folders, or out of any, on top: anyone who can edit in
+ * the Space, whoever owns the document. Answers the `Doc`.
+ */
+export const docSpaceFolderPath = (workspaceId: string, docId: string) =>
+  `${docPath(workspaceId, docId)}/space-folder`;
+
 /** How many first members a new Space may be created with at once. */
 export const spaceFirstMembersMax = 200;
 
@@ -82,15 +117,40 @@ export const UpdateSpaceRequest = Schema.Struct({
 /** `POST` to {@link spaceMembersPath}. */
 export const SetSpaceMemberRequest = Schema.Struct({ userId: Schema.String, role: DocRole });
 
-/** `PUT` to {@link docSpacePlacePath}. */
-export const MoveDocToSpaceRequest = Schema.Struct({ spaceId: Schema.String });
+/**
+ * `PUT` to {@link docSpacePlacePath}: on top of the Space, or of its folder
+ * `folderId`. For a doc already in the Space, a missing `folderId` changes
+ * nothing.
+ */
+export const MoveDocToSpaceRequest = Schema.Struct({
+  spaceId: Schema.String,
+  folderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+/**
+ * `PUT` to {@link docSpaceFolderPath}: `null` for the Space's top. With
+ * `spaceId`, the Space the caller has the doc in, a doc its owner moved to
+ * another one meanwhile is refused with `DocPlaceChanged`.
+ */
+export const SetDocSpaceFolderRequest = Schema.Struct({
+  folderId: Schema.NullOr(Schema.String),
+  spaceId: Schema.optionalKey(Schema.String),
+});
+
+/** `POST` to {@link spaceFoldersPath} and `PATCH` to {@link spaceFolderPath}: a name as a doc folder's. */
+export const SpaceFolderNameRequest = Schema.Struct({ name: Schema.String });
+
+/** `PUT` to {@link spacePositionPath}: the id of the Space to go right after, `null` for the top. */
+export const ArrangeSpaceRequest = Schema.Struct({ after: Schema.NullOr(Schema.String) });
 
 /**
  * `POST` to {@link spaceDocsPath}: a missing title is an empty one, a
- * missing kind a prose doc, a missing seed an empty document (`DocSeed`).
+ * missing kind a prose doc, a missing seed an empty document (`DocSeed`),
+ * a missing `folderId` the Space's top.
  */
 export const CreateSpaceDocRequest = Schema.Struct({
   title: Schema.optionalKey(Schema.String),
+  folderId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   kind: Schema.optionalKey(DocKind),
   seed: Schema.optionalKey(DocSeed),
 });
@@ -105,6 +165,18 @@ export const SpaceMember = Schema.Struct({
 
 export type SpaceMember = typeof SpaceMember.Type;
 
+/** A folder in a Space, one level, the same for everyone in the Space. */
+export const SpaceFolder = Schema.TaggedStruct("SpaceFolder", {
+  id: Schema.String,
+  name: Schema.String,
+  /** Its order key among the documents and folders at the Space's top, as `Doc`'s `position`. */
+  position: Schema.NullOr(Schema.String),
+  createdAt: Schema.DateTimeUtcFromString,
+  updatedAt: Schema.DateTimeUtcFromString,
+});
+
+export type SpaceFolder = typeof SpaceFolder.Type;
+
 const spaceFields = {
   id: Schema.String,
   name: Schema.String,
@@ -116,6 +188,14 @@ const spaceFields = {
   /** Whether the person may delete it now: its creator while a member, else any editor. */
   canDelete: Schema.Boolean,
   memberCount: Schema.Int,
+  /**
+   * Its order key in the person's own list of Spaces (`byOrder` in
+   * `docOrder.ts`), `null` while they never placed it. Missing from a server
+   * from before the order.
+   */
+  position: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Its folders, by name. Missing from a server from before Space folders. */
+  folders: Schema.optionalKey(Schema.Array(SpaceFolder)),
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
 };
@@ -148,6 +228,11 @@ export const SpaceDeleted = Schema.TaggedStruct("SpaceDeleted", { id: Schema.Str
 
 export type SpaceDeleted = typeof SpaceDeleted.Type;
 
+/** `DELETE` {@link spaceFolderPath}: the folder is gone; its documents are at the Space's top. */
+export const SpaceFolderDeleted = Schema.TaggedStruct("SpaceFolderDeleted", { id: Schema.String });
+
+export type SpaceFolderDeleted = typeof SpaceFolderDeleted.Type;
+
 /** `POST` {@link spaceLeavePath}: the person is no longer in the Space. */
 export const SpaceLeft = Schema.TaggedStruct("SpaceLeft", { id: Schema.String });
 
@@ -173,6 +258,12 @@ export class SpaceActionNotAllowed extends Schema.TaggedError<
   SpaceActionNotAllowed,
   { readonly brand: unique symbol }
 >()("SpaceActionNotAllowed", { message: Schema.String }) {}
+
+/** The Space has no such folder: one answer for every case, a folder of another Space included. */
+export class SpaceFolderNotFound extends Schema.TaggedError<
+  SpaceFolderNotFound,
+  { readonly brand: unique symbol }
+>()("SpaceFolderNotFound", { message: Schema.String }) {}
 
 /** The change would leave the Space with nobody who can edit it. */
 export class SpaceLastEditor extends Schema.TaggedError<

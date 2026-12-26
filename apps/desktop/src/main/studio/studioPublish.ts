@@ -592,6 +592,10 @@ export const makeStudioSourceDeps = (
       if (!read.ok) {
         return { ok: false, reason: "not-publishable", message: read.message } as const;
       }
+      if (contentSha256 !== undefined && read.data.version.sha256 !== contentSha256) {
+        const message = studioPublishNotices.docChanged;
+        return { ok: false, reason: "changed", message } as const;
+      }
       return { ok: true, scope: active, envelope: read.data.document } as const;
     }),
   recordCopy: (studioScope, fileId, copy) =>

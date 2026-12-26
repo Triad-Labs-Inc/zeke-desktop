@@ -32,12 +32,11 @@ export const studioPrivateCopyKinds: Partial<Record<DocKind, StudioPrivateCopyKi
     copied: "All sheets, formulas, formatting and charts",
     agentsCanEdit: true,
   },
-  // Agents cannot edit a prose doc in Studio yet, so its confirmation never says they can.
   doc: {
     studioKind: "doc",
     noun: "doc",
     copied: "Document text, formatting and images",
-    agentsCanEdit: false,
+    agentsCanEdit: true,
   },
   slides: {
     studioKind: "slides",

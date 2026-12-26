@@ -21,7 +21,6 @@ import {
 } from "./studioCharts.ts";
 import {
   isSafeDocumentId,
-  studioAgentDocumentKinds,
   studioDocumentElementKinds,
   studioDocumentExportFormats,
   studioDocumentFailureCodes,
@@ -71,8 +70,6 @@ export type StudioDocumentFileRef = typeof StudioDocumentFileRef.Type;
 
 export const StudioDocumentKindSchema = Schema.Literals(studioDocumentKinds);
 export type StudioDocumentKind = typeof StudioDocumentKindSchema.Type;
-
-export const StudioAgentDocumentKindSchema = Schema.Literals(studioAgentDocumentKinds);
 
 export const StudioDocumentElementKindSchema = Schema.Literals(studioDocumentElementKinds);
 export type StudioDocumentElementKind = typeof StudioDocumentElementKindSchema.Type;
@@ -215,6 +212,10 @@ export const StudioDocumentPatchOpSchema = Schema.Union([
     op: Schema.Literal("replace_body"),
     body: Schema.Record(Schema.String, Schema.Unknown),
   }),
+  Schema.Struct({
+    op: Schema.Literal("merge_body"),
+    body: Schema.Record(Schema.String, Schema.Unknown),
+  }),
 ]);
 export type StudioDocumentPatchOpWire = typeof StudioDocumentPatchOpSchema.Type;
 
@@ -292,7 +293,7 @@ export const StudioDocumentHistoryRestoreRequestSchema = Schema.Struct({
 });
 
 export const StudioDocumentGuideRequestSchema = Schema.Struct({
-  kind: StudioAgentDocumentKindSchema,
+  kind: StudioDocumentKindSchema,
 });
 
 /** Accepts either a canonical `sheetId` or a valid Excel-compatible worksheet tab name. */
@@ -423,7 +424,7 @@ export const StudioDocumentDiagnosticsSchema = Schema.Union([
 export type StudioDocumentDiagnosticsWire = typeof StudioDocumentDiagnosticsSchema.Type;
 
 export const StudioDocumentGuideResultSchema = Schema.Struct({
-  kind: StudioAgentDocumentKindSchema,
+  kind: StudioDocumentKindSchema,
   schemaVersion: PositiveInt,
   summary: Schema.String,
   workflow: Schema.Array(Schema.String),
@@ -610,6 +611,7 @@ export const StudioDocumentOpFailureSchema = Schema.Struct({
       Schema.isMaxLength(studioMaxDocumentValidationIssues),
     ),
   ),
+  blocks: Schema.optionalKey(Schema.Array(Schema.Record(Schema.String, Schema.Unknown))),
 });
 export type StudioDocumentOpFailureWire = typeof StudioDocumentOpFailureSchema.Type;
 

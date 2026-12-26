@@ -3,12 +3,14 @@ import {
   DocCommentNotFound,
   DocFolderNotFound,
   DocNotFound,
+  DocPlaceChanged,
   DocVersionNotFound,
   InvalidWorkspaceRequest,
   NotSignedIn,
   PublicDocLinkNotFound,
   PublicDocLinksDisabled,
   SpaceActionNotAllowed,
+  SpaceFolderNotFound,
   SpaceLastEditor,
   SpaceMemberNotAddable,
   SpaceNotFound,
@@ -29,6 +31,9 @@ export const callNotices = {
   unreachable: "Zeke could not reach the server. Try again in a moment.",
   spaceGone: "This Space is not available any more.",
   spaceNotAllowed: "Your role in this Space does not allow this.",
+  folderGone: "This folder is not available any more.",
+  badFolderName: "A folder name needs 1 to 100 characters.",
+  placeChanged: "The list changed in the meantime. Try again.",
   lastEditor: "A Space needs at least one person who can edit it.",
   memberNotAddable: "This person cannot be added to this Space.",
   workspaceNotAllowed: "You can't do that in this workspace.",
@@ -56,6 +61,12 @@ export const callFailureSentence = (
   if (failure instanceof SpaceActionNotAllowed) {
     return callNotices.spaceNotAllowed;
   }
+  if (failure instanceof SpaceFolderNotFound) {
+    return callNotices.folderGone;
+  }
+  if (failure instanceof DocPlaceChanged) {
+    return callNotices.placeChanged;
+  }
   if (failure instanceof SpaceLastEditor) {
     return callNotices.lastEditor;
   }
@@ -80,10 +91,8 @@ export const docNotices = {
   ...callNotices,
   notLoaded: "Zeke could not load your docs.",
   docGone: "This doc is not available any more.",
-  folderGone: "This folder is not available any more.",
   notAllowed: "You can't do that with this doc.",
   badTitle: `A title can be at most ${docTitleMaxLength} characters.`,
-  badFolderName: "A folder name needs 1 to 100 characters.",
   noServer: "This app has no server to save docs to.",
   nothingToSave: "There are no unsaved edits to save.",
   stillEditable: "You can still edit this doc, so your edits are saved to it.",

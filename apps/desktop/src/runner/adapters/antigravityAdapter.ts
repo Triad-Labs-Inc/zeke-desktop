@@ -33,7 +33,11 @@ import {
   type TrackedAcpToolCall,
   validateGoogleAuthUrl,
 } from "./antigravityProtocol.ts";
-import { installAntigravityCli, signInToAntigravity } from "./antigravitySetup.ts";
+import {
+  installAntigravityCli,
+  signInToAntigravity,
+  updateAntigravityCli,
+} from "./antigravitySetup.ts";
 import {
   findAntigravityTurnFailure,
   isAntigravityWork,
@@ -64,6 +68,7 @@ import {
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
+import { unsupportedSetupStep } from "./vendorCliInstall.ts";
 
 /**
  * Antigravity harness adapter speaking standard ACP over stdio to the user's
@@ -393,16 +398,24 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal) => {
+    runSetupStep: (step, abortSignal, _browser, update) => {
       const deps = {
         probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
         tracker: probeTracker,
         configDir: options.configDir ?? null,
         ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
       };
-      return step === "install"
-        ? installAntigravityCli(deps, abortSignal)
-        : signInToAntigravity(deps, abortSignal);
+      switch (step) {
+        case "install":
+          return installAntigravityCli(deps, abortSignal);
+        case "update":
+          return updateAntigravityCli(deps, update, abortSignal);
+        case "sign_in":
+          return signInToAntigravity(deps, abortSignal);
+        case "sign_out":
+          return Promise.resolve(unsupportedSetupStep("agy logout"));
+      }
+      return step satisfies never;
     },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {

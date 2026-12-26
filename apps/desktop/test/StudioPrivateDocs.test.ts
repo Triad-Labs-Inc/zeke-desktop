@@ -10,13 +10,11 @@ import {
 import {
   PublishToSpaceRequest,
   type StudioDocumentAssetRef,
-  type StudioDocumentOpResponse,
-  StudioDocumentOpResponseSchema,
-  studioDocumentToolSchemas,
+  type StudioDocumentPatchOp,
 } from "@zeke/shared";
 import { studioDocBodyOf } from "@zeke/shared/studioDocs";
 import { Effect, Schema } from "effect";
-import { writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach } from "vitest";
 import * as Y from "yjs";
@@ -42,7 +40,7 @@ afterEach(cleanupTempDirs);
 /**
  * Private prose docs in Studio (`.doc.json`): saved, reopened and restored
  * with their images, found by Studio's search by their words (never their
- * stored state), never created or edited by an agent, and published to a
+ * stored state), never taken from an agent's work folder, and published to a
  * Space and copied back with their content and images, with nothing of
  * this computer in what is sent and nothing of the Space's in the copy.
  */
@@ -274,6 +272,7 @@ describe("A private doc in Studio", () => {
           ],
         );
 
+        yield* docOps.readDocument({ scope: scopeA, caller: "agent" }, { fileId });
         const restored = yield* docOps.execute(
           { scope: scopeA, caller: "agent" },
           {
@@ -287,13 +286,17 @@ describe("A private doc in Studio", () => {
         assert.isTrue(afterRestore.ok);
         if (!afterRestore.ok) return;
         assert.strictEqual(afterRestore.data.version.versionNumber, 3);
-        assert.deepStrictEqual(afterRestore.data.document.body, created.document.body);
-        assert.deepStrictEqual(afterRestore.data.document.assets, created.document.assets);
+        const restoredBody = studioDocBodyOf(afterRestore.data.document.body)!;
+        assert.deepStrictEqual(textOf(restoredBody.snapshot), ["Launch plan", "First draft", ""]);
+        assert.deepStrictEqual(
+          [...collectDocImageIdsFromYjsUpdate(Buffer.from(restoredBody.snapshot, "base64"))],
+          ["img-a"],
+        );
         const latest = yield* studio.readLibraryFilePreview({ expectedScope: scopeA, fileId });
         assert.isTrue(latest.ok && latest.data.kind === "doc");
         if (!latest.ok || latest.data.kind !== "doc") return;
-        // v1 declared only its own image.
-        assert.deepStrictEqual(Object.keys(latest.data.resolvedAssets), ["img-a"]);
+        // The image v1 did not have stays declared: undoing in an open editor can show it again.
+        assert.sameMembers(Object.keys(latest.data.resolvedAssets), ["img-a", "img-b"]);
         assert.include(
           latest.data.resolvedAssets["img-a"]?.dataUrl ?? "",
           Buffer.from(red).toString("base64"),
@@ -386,121 +389,392 @@ describe("A private doc in Studio", () => {
   );
 });
 
-/** An agent's title change of the doc `ref` names. */
-const patchOf = (ref: string) => ({
-  operation: "patch",
-  fileId: ref,
-  expectedBaseVersionNumber: 1,
-  ops: [{ op: "set_title", title: "Taken over" }],
+/** An editor's copy of a doc: what it opened, with `edit` made on it. */
+const editedFrom = (snapshot: string, edit: (fragment: Y.XmlFragment) => void) => {
+  const ydoc = decodeYDocFromUpdate(Buffer.from(snapshot, "base64"));
+  ydoc.transact(() => edit(ydoc.getXmlFragment(docYjsFragmentName)));
+  const update = Y.encodeStateAsUpdate(ydoc);
+  ydoc.destroy();
+  return update;
+};
+
+const mergeOf = (update: Uint8Array) => ({ op: "merge_body" as const, body: bodyOf(update, 3) });
+
+const declare = (assetId: string, libraryFileId: string) => ({
+  op: "upsert_asset" as const,
+  asset: { assetId, libraryFileId },
 });
 
-const decodeDocOpResponses = Schema.decodeUnknownSync(Schema.Array(StudioDocumentOpResponseSchema));
+/** Writes `words` after what the block at `index` holds. */
+const writeAt = (index: number, words: string) => (fragment: Y.XmlFragment) => {
+  const text = textAt(fragment, index);
+  text.insert(text.length, words);
+};
 
-describe("Agents and private docs", () => {
-  it("are never offered the doc kind", () => {
-    const create = studioDocumentToolSchemas.find((tool) => tool.operation === "create");
-    const serialized = JSON.stringify(studioDocumentToolSchemas);
-    assert.isDefined(create);
-    assert.notInclude(serialized, '"doc"');
-    assert.notInclude(serialized, ".doc.json");
+/** A doc of `blocks`, how to save an edit of it as an editor does, and what the file holds. */
+const openDoc = (blocks: ReadonlyArray<Block>) =>
+  Effect.gen(function* () {
+    const studio = yield* Studio;
+    const docOps = makeTestDocumentOps(yield* StudioStore, yield* StudioDirectories);
+    const created = yield* createDoc({ title: "Plan", body: bodyOf(docState(blocks)) });
+    const { fileId } = created.file;
+    const save = (
+      update: Uint8Array,
+      beside: ReadonlyArray<StudioDocumentPatchOp> = [],
+      expectedBaseVersionNumber = 1,
+    ) =>
+      studio.patchDocument({
+        expectedScope: scopeA,
+        fileId,
+        expectedBaseVersionNumber,
+        ops: [...beside, mergeOf(update)],
+      });
+    const read = Effect.gen(function* () {
+      const answer = yield* studio.readDocument({ expectedScope: scopeA, fileId });
+      if (!answer.ok) return yield* Effect.die(new Error(answer.message));
+      const { document, version } = answer.data;
+      const { snapshot } = studioDocBodyOf(document.body)!;
+      return { document, snapshot, text: textOf(snapshot), number: version.versionNumber };
+    });
+    const history = Effect.gen(function* () {
+      const answer = yield* docOps.listDocumentHistory({ scope: scopeA }, { fileId });
+      if (!answer.ok) return yield* Effect.die(new Error(answer.message));
+      return answer.data.checkpoints;
+    });
+    const { snapshot: opened } = studioDocBodyOf(created.document.body)!;
+    return { studio, docOps, created, fileId, save, read, history, opened };
   });
 
-  it.effect("cannot create a doc or patch one by file id, path or name", () =>
+describe("Saves of a private doc that were made apart", () => {
+  it.effect("are merged, each into one version, whatever version they began from", () =>
     Effect.gen(function* () {
-      const harness = makeStudioHarness({
-        adapters: () => [makeFakeAdapter({ provider: "claude-code" })],
-      });
+      const harness = makeStudioHarness();
       yield* Effect.gen(function* () {
-        const studio = yield* Studio;
-        const created = yield* createDoc({
-          title: "Private plan",
-          relativePath: "notes/Private-plan.doc.json",
-          body: bodyOf(docState([{ paragraph: "Mine alone" }])),
+        const { save, read, history, opened } = yield* openDoc([
+          { paragraph: "One" },
+          { paragraph: "Two" },
+        ]);
+        const [fileId] = yield* addImages([png(4, 4)]);
+        const first = yield* save(editedFrom(opened, writeAt(0, " by me")), [
+          { op: "set_title", title: "My plan" },
+        ]);
+        assert.isTrue(first.ok, first.ok ? "" : first.message);
+        const second = yield* save(
+          editedFrom(opened, (fragment) => {
+            writeAt(1, " by them")(fragment);
+            const image = new Y.XmlElement("docImage");
+            image.setAttribute("imageId", "img-a");
+            fragment.push([image]);
+          }),
+          [{ op: "upsert_asset", asset: { assetId: "img-a", libraryFileId: fileId! } }],
+        );
+        assert.isTrue(second.ok, second.ok ? "" : second.message);
+        if (!second.ok) return;
+        assert.strictEqual(second.data.previousVersionNumber, 2);
+        const now = yield* read;
+        assert.deepStrictEqual(now.text, ["One by me", "Two by them", ""]);
+        assert.strictEqual(now.number, 3);
+        assert.strictEqual(now.document.title, "My plan");
+        assert.deepStrictEqual(second.data.document, now.document);
+        assert.deepStrictEqual(
+          (yield* history).map((point) => point.summary),
+          ["Edited in Docs", "Edited in Docs", "Created"],
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect(
+    "lose nothing when many arrive at once, and make no version for one that says nothing new",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const { save, read, opened } = yield* openDoc([{ paragraph: "Start" }]);
+          const words = Array.from({ length: 8 }, (_, index) => `word${index}`);
+          const updates = words.map((word) => editedFrom(opened, writeAt(0, ` ${word}`)));
+          const answers = yield* Effect.all(
+            updates.map((update) => save(update)),
+            { concurrency: "unbounded" },
+          );
+          assert.isTrue(answers.every((answer) => answer.ok));
+          const now = yield* read;
+          for (const word of words) assert.include(now.text[0], word);
+          assert.strictEqual(now.number, 1 + words.length);
+          // One held across a workspace switch may arrive after its words did.
+          const again = yield* save(updates[3]!);
+          assert.isTrue(again.ok);
+          assert.deepStrictEqual(yield* read, now);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect("come as one when two editors' were held, with the title and pictures of both", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const { studio, fileId, read, opened } = yield* openDoc([{ paragraph: "Start" }]);
+        const [red, blue] = yield* addImages([png(4, 4, "red"), png(6, 3, "blue")]);
+        const editsOf = (words: string, title: string, assetId: string, libraryFileId: string) => [
+          { op: "set_title" as const, title },
+          { op: "upsert_asset" as const, asset: { assetId, libraryFileId } },
+          mergeOf(
+            editedFrom(opened, (fragment) => {
+              writeAt(0, words)(fragment);
+              const image = new Y.XmlElement("docImage");
+              image.setAttribute("imageId", assetId);
+              fragment.push([image]);
+            }),
+          ),
+        ];
+        const answer = yield* studio.patchDocument({
+          expectedScope: scopeA,
+          fileId,
+          expectedBaseVersionNumber: 1,
+          ops: [
+            ...editsOf(" closed", "First title", "img-a", red!),
+            ...editsOf(" reopened", "Second title", "img-b", blue!),
+          ],
         });
-        const fileId = created.file.fileId;
-        const steps = [
-          { operation: "create", kind: "doc", title: "Agent doc" },
+        assert.isTrue(answer.ok, answer.ok ? "" : answer.message);
+        const now = yield* read;
+        assert.include(now.text[0], " closed");
+        assert.include(now.text[0], " reopened");
+        assert.strictEqual(now.document.title, "Second title");
+        assert.sameMembers(
+          now.document.assets.map(({ assetId }) => assetId),
+          ["img-a", "img-b"],
+        );
+        assert.strictEqual(now.number, 2);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("never keep a doc near the size limit from going back to an earlier version", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        // Many short blocks, so that what a restore adds beside the words counts.
+        const blocks = Array.from({ length: 3_800 }, (_, index) => ({
+          paragraph: `${index} ${"Lorem ipsum dolor sit amet, ".repeat(12)}`,
+        }));
+        const { docOps, fileId, save, read, history, opened } = yield* openDoc(blocks);
+        const size = Buffer.from(opened, "base64").byteLength;
+        assert.isAbove(size, 1_440_000);
+        const emptied = yield* save(
+          editedFrom(opened, (fragment) => {
+            fragment.delete(1, fragment.length - 1);
+            writeAt(0, "All gone")(fragment);
+          }),
+        );
+        assert.isTrue(emptied.ok, emptied.ok ? "" : emptied.message);
+        const restored = yield* docOps.restoreDocumentHistory(
+          { scope: scopeA },
+          { fileId, checkpointId: (yield* history).at(-1)!.checkpointId },
+        );
+        assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
+        const { text } = yield* read;
+        assert.strictEqual(text.length, blocks.length);
+        assert.strictEqual(text[0], blocks[0]!.paragraph);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect("stay on top of a restore: it takes back what was saved, never what was not yet", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const { docOps, fileId, save, read, history, opened } = yield* openDoc([
+          { paragraph: "First draft" },
+          { paragraph: "End" },
+        ]);
+        const saved = editedFrom(opened, writeAt(0, ", then more"));
+        yield* save(saved, [{ op: "set_title", title: "Later title" }]);
+        const unsaved = editedFrom(Buffer.from(saved).toString("base64"), writeAt(1, " unsaved"));
+
+        const created = (yield* history).at(-1)!;
+        yield* docOps.readDocument({ scope: scopeA, caller: "agent" }, { fileId });
+        const restored = yield* docOps.restoreDocumentHistory(
+          { scope: scopeA, caller: "agent" },
+          { fileId, checkpointId: created.checkpointId },
+        );
+        assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
+        const now = yield* read;
+        assert.deepStrictEqual(now.text, ["First draft", "End"]);
+        assert.strictEqual(now.document.title, "Plan");
+        assert.deepStrictEqual(
+          (yield* history).map((point) => [point.summary, point.isCurrent]),
+          [
+            ["Restored an earlier version", true],
+            ["Edited in Docs", false],
+            ["Created", false],
+          ],
+        );
+        const late = yield* save(unsaved, [], 2);
+        assert.isTrue(late.ok, late.ok ? "" : late.message);
+        assert.deepStrictEqual((yield* read).text, ["First draft", "End unsaved"]);
+
+        // The restore can itself be taken back.
+        const before = (yield* history).find((point) => point.seq === created.seq + 1)!;
+        yield* docOps.restoreDocumentHistory(
+          { scope: scopeA },
+          { fileId, checkpointId: before.checkpointId },
+        );
+        assert.deepStrictEqual((yield* read).text, ["First draft, then more", "End"]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
+
+  it.effect(
+    "put the live file back when a restore finds it gone, though the doc reads the same",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const { docOps, created, fileId, save, read, history, opened } = yield* openDoc([
+            { paragraph: "One" },
+          ]);
+          const directories = yield* StudioDirectories;
+          const livePath = path.join(directories.scopeDir(scopeA), created.file.storagePath);
+          const update = editedFrom(opened, writeAt(0, " and two"));
+          yield* save(update);
+          const restoreNewest = Effect.gen(function* () {
+            const { checkpointId } = (yield* history)[0]!;
+            return yield* docOps.restoreDocumentHistory(
+              { scope: scopeA },
+              { fileId, checkpointId },
+            );
+          });
+          // With the file in place there is nothing to do.
+          assert.isTrue((yield* restoreNewest).ok);
+          assert.strictEqual((yield* read).number, 2);
+
+          rmSync(livePath);
+          const restored = yield* restoreNewest;
+          assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
+          const live: unknown = JSON.parse(readFileSync(livePath, "utf8"));
+          assert.deepStrictEqual(live, (yield* read).document);
+          assert.deepStrictEqual((yield* read).text, ["One and two"]);
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "go back with a restore to the pictures of then, though their ids name others now",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeStudioHarness();
+        yield* Effect.gen(function* () {
+          const { docOps, fileId, save, read, history, opened } = yield* openDoc([
+            { paragraph: "Start" },
+          ]);
+          const [red, blue] = yield* addImages([png(4, 4, "red"), png(6, 3, "blue")]);
+          const withPicture = editedFrom(opened, (fragment) => {
+            const image = new Y.XmlElement("docImage");
+            image.setAttribute("imageId", "img-a");
+            fragment.push([image]);
+          });
+          yield* save(withPicture, [declare("img-a", red!)]);
+          const { checkpointId } = (yield* history)[0]!;
+          yield* save(withPicture, [declare("img-a", blue!), declare("img-b", blue!)]);
+          const filesOf = (yield* read).document.assets.map((asset) => asset.libraryFileId);
+          assert.deepStrictEqual(filesOf, [blue, blue]);
+
+          const restored = yield* docOps.restoreDocumentHistory(
+            { scope: scopeA },
+            { fileId, checkpointId },
+          );
+          assert.isTrue(restored.ok, restored.ok ? "" : restored.message);
+          assert.deepStrictEqual(
+            (yield* read).document.assets.map((asset) => [asset.assetId, asset.libraryFileId]),
+            [
+              ["img-a", red],
+              ["img-b", blue],
+            ],
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect("go on top of a file another app wrote, even one written while they are saved", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const { docOps, created, fileId, save, read, opened } = yield* openDoc([
+          { paragraph: "One" },
+          { paragraph: "Two" },
+        ]);
+        const directories = yield* StudioDirectories;
+        const livePath = path.join(directories.scopeDir(scopeA), created.file.storagePath);
+        const writeOutside = (words: string) => {
+          const update = editedFrom(opened, writeAt(0, words));
+          writeFileSync(livePath, JSON.stringify({ ...created.document, body: bodyOf(update) }));
+        };
+        writeOutside(" outside");
+        const answer = yield* save(editedFrom(opened, writeAt(1, " mine")));
+        assert.isTrue(answer.ok, answer.ok ? "" : answer.message);
+        assert.deepStrictEqual((yield* read).text, ["One outside", "Two mine"]);
+
+        let runs = 0;
+        const changed = yield* docOps.changeDoc(
+          { scope: scopeA },
           {
-            operation: "create",
-            kind: "slides",
-            title: "Disguised",
-            initialDocument: {
-              schemaVersion: 1,
-              kind: "doc",
-              docId: "agent-doc",
-              title: "Disguised",
-              elements: [],
-              assets: [],
-              charts: [],
-              metadata: {},
+            fileId,
+            checkpointSummary: "Changed",
+            change: ({ update }) => {
+              runs += 1;
+              if (runs === 1) writeOutside(" once more");
+              const snapshot = Buffer.from(update).toString("base64");
+              return { ok: true, update: editedFrom(snapshot, writeAt(1, " again")) };
             },
           },
-          patchOf(fileId),
-          patchOf("notes/Private-plan.doc.json"),
-          patchOf("Private-plan.doc.json"),
-          {
-            operation: "patch",
-            fileId,
-            expectedBaseVersionNumber: 1,
-            ops: [{ op: "replace_body", body: bodyOf(docState([{ paragraph: "Agent text" }])) }],
-          },
-        ];
-        const chat = yield* studio.createChat({ expectedScope: scopeA, title: "Agent" });
-        if (!chat.ok) throw new Error(chat.message);
-        const started = yield* studio.startRun({
-          chatId: chat.data.chatId,
-          clientRequestId: "req-agent-doc",
-          prompt: "Edit my private doc",
-          target: makeBaseTarget(
-            { fakeScenario: "document_ops_workflow", documentOpsSteps: steps },
-            "claude-code",
-            "fake-model-v1",
-          ),
-        });
-        if (!started.ok) throw new Error(started.message);
-        yield* waitForEffect(() =>
-          studio
-            .getChatPage(chat.data.chatId)
-            .pipe(
-              Effect.map(
-                (page) =>
-                  page.ok &&
-                  page.data.runs.some(
-                    (run) => run.runId === started.data.run.runId && run.status === "completed",
-                  ),
-              ),
-            ),
         );
-        const page = yield* studio.getChatPage(chat.data.chatId);
-        if (!page.ok) throw new Error(page.message);
-        const reply = page.data.messages.find((message) => message.role === "assistant");
-        const responses: ReadonlyArray<StudioDocumentOpResponse> = decodeDocOpResponses(
-          JSON.parse(reply?.content ?? "[]"),
-        );
-        assert.strictEqual(responses.length, steps.length);
-        for (const response of responses) {
-          assert.isFalse(response.ok, JSON.stringify(response));
-          if (response.ok) continue;
-          assert.oneOf(response.error, ["unsupported_format", "invalid_payload"]);
-        }
-        assert.strictEqual(
-          responses[0]?.ok === false ? responses[0].error : "",
-          "unsupported_format",
-        );
-        for (const index of [2, 3, 4, 5]) {
-          const response = responses[index];
-          assert.strictEqual(response?.ok === false ? response.error : "", "unsupported_format");
-        }
+        assert.isTrue(changed.ok, changed.ok ? "" : changed.message);
+        assert.strictEqual(runs, 2);
+        const { text } = yield* read;
+        assert.include(text[0], " once more");
+        assert.include(text[1], " again");
+      }).pipe(Effect.provide(harness.layer));
+    }),
+  );
 
-        // The doc is as the user saved it, and the agent made nothing.
-        const versions = yield* studio.listLibraryFileVersions({ expectedScope: scopeA, fileId });
-        assert.deepStrictEqual(versions.ok ? versions.data.length : -1, 1);
-        const read = yield* studio.readDocument({ expectedScope: scopeA, fileId });
-        if (!read.ok) throw new Error(read.message);
-        assert.strictEqual(read.data.document.title, "Private plan");
-        assert.deepStrictEqual(read.data.document.body, created.document.body);
-        const files = yield* studio.listLibraryFiles({ expectedScope: scopeA });
-        assert.deepStrictEqual(files.ok ? files.data.map((file) => file.fileId) : [], [fileId]);
+  it.effect("change nothing when they do not read, and are for a doc only", () =>
+    Effect.gen(function* () {
+      const harness = makeStudioHarness();
+      yield* Effect.gen(function* () {
+        const { studio, save, read, opened } = yield* openDoc([{ paragraph: "One" }]);
+        const before = yield* read;
+        // Part of an editor's state, without what it builds on.
+        const ydoc = decodeYDocFromUpdate(Buffer.from(opened, "base64"));
+        writeAt(0, " a")(ydoc.getXmlFragment(docYjsFragmentName));
+        const seen = Y.encodeStateVector(ydoc);
+        writeAt(0, " b")(ydoc.getXmlFragment(docYjsFragmentName));
+        const part = Y.encodeStateAsUpdate(ydoc, seen);
+        for (const update of [part, new Uint8Array([1, 2, 3])]) {
+          const answer = yield* save(update);
+          assert.strictEqual(answer.ok ? "" : answer.error, "invalid_payload");
+        }
+        const mixed = yield* save(editedFrom(opened, writeAt(0, "!")), [
+          { op: "remove_asset", assetId: "img-a" },
+        ]);
+        assert.strictEqual(mixed.ok ? "" : mixed.error, "invalid_payload");
+        const undeclared = yield* save(docState([{ image: "img-unknown" }]));
+        assert.strictEqual(undeclared.ok ? "" : undeclared.error, "unauthorized_asset");
+        assert.deepStrictEqual(yield* read, before);
+
+        const deck = yield* studio.createDocument({
+          expectedScope: scopeA,
+          kind: "slides",
+          title: "Deck",
+        });
+        if (!deck.ok) throw new Error(deck.message);
+        const wrongKind = yield* studio.patchDocument({
+          expectedScope: scopeA,
+          fileId: deck.data.file.fileId,
+          expectedBaseVersionNumber: 1,
+          ops: [mergeOf(docState([{ paragraph: "Words" }]))],
+        });
+        assert.strictEqual(wrongKind.ok ? "" : wrongKind.error, "invalid_payload");
       }).pipe(Effect.provide(harness.layer));
     }),
   );

@@ -153,6 +153,12 @@ export const ConversationCandidate = Schema.TaggedStruct("ConversationCandidate"
   email: Schema.String,
   image: Schema.NullOr(Schema.String),
   role: WorkspaceRole,
+  /**
+   * Whether the signed-in person may share a doc with them, or add them to a
+   * Space (`canShareDocWithPerson`): not when only an old conversation still
+   * reaches them. Missing from a server from before it.
+   */
+  canShareWith: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ConversationCandidate = typeof ConversationCandidate.Type;

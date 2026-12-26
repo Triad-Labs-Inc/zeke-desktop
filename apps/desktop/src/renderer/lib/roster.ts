@@ -1,5 +1,4 @@
-/** "Grace" from "Grace Hopper": the first word of a name, or the name itself. */
-export const firstNameOf = (name: string) => name.trim().split(/\s+/)[0] || name;
+export { firstNameOf } from "@zeke/shared/docPlaces";
 
 /**
  * Who is in a channel, in words: "Priya and Maya are here.", "Priya, Maya,

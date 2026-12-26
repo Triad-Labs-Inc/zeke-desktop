@@ -25,6 +25,7 @@ import type {
   WorkspacesViewEncoded,
   WorkspaceStorageViewEncoded,
 } from "@zeke/shared";
+import { addedFilesHandedOver, type AddedFilesView } from "../addedFilesIpc.ts";
 import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from "electron";
 import type { DocCommentsChangedEvent, DocSessionEvent } from "../docsIpc.ts";
 import type { EditCommand } from "../editMenuIpc.ts";
@@ -664,13 +665,24 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.renameDoc, { accountId, workspaceId, docId, title }),
   moveDoc: (accountId, workspaceId, docId, folderId) =>
     ipcRenderer.invoke(IpcChannel.moveDoc, { accountId, workspaceId, docId, folderId }),
+  setDocSpaceFolder: (accountId, workspaceId, docId, folderId, spaceId) =>
+    ipcRenderer.invoke(IpcChannel.setDocSpaceFolder, {
+      accountId,
+      workspaceId,
+      docId,
+      folderId,
+      spaceId,
+    }),
+  arrangeDoc: (accountId, workspaceId, docId, after, place) =>
+    ipcRenderer.invoke(IpcChannel.arrangeDoc, { accountId, workspaceId, docId, after, place }),
   deleteDoc: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.deleteDoc, { accountId, workspaceId, docId }),
-  createSpaceDoc: (accountId, workspaceId, spaceId, kind, options) =>
+  createSpaceDoc: (accountId, workspaceId, spaceId, kind, folderId = null, options) =>
     ipcRenderer.invoke(IpcChannel.createSpaceDoc, {
       accountId,
       workspaceId,
       spaceId,
+      folderId,
       ...(kind === undefined ? {} : { kind }),
       ...(options?.title === undefined ? {} : { title: options.title }),
       ...(options?.seed === undefined ? {} : { seed: options.seed }),
@@ -679,6 +691,8 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.createDocFolder, { accountId, workspaceId, name }),
   renameDocFolder: (accountId, workspaceId, folderId, name) =>
     ipcRenderer.invoke(IpcChannel.renameDocFolder, { accountId, workspaceId, folderId, name }),
+  arrangeDocFolder: (accountId, workspaceId, folderId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeDocFolder, { accountId, workspaceId, folderId, after }),
   deleteDocFolder: (accountId, workspaceId, folderId) =>
     ipcRenderer.invoke(IpcChannel.deleteDocFolder, { accountId, workspaceId, folderId }),
   getDocDetails: (accountId, workspaceId, docId, options) =>
@@ -694,8 +708,14 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.unshareDoc, { accountId, workspaceId, docId, target }),
   makeDocPrivate: (accountId, workspaceId, docId) =>
     ipcRenderer.invoke(IpcChannel.makeDocPrivate, { accountId, workspaceId, docId }),
-  moveDocToSpace: (accountId, workspaceId, docId, spaceId) =>
-    ipcRenderer.invoke(IpcChannel.moveDocToSpace, { accountId, workspaceId, docId, spaceId }),
+  moveDocToSpace: (accountId, workspaceId, docId, spaceId, folderId = null) =>
+    ipcRenderer.invoke(IpcChannel.moveDocToSpace, {
+      accountId,
+      workspaceId,
+      docId,
+      spaceId,
+      folderId,
+    }),
   setDocPublicLink: (accountId, workspaceId, docId, enabled) =>
     ipcRenderer.invoke(IpcChannel.setDocPublicLink, { accountId, workspaceId, docId, enabled }),
   searchDocShareSlackPeople: (accountId, workspaceId, query) =>
@@ -808,11 +828,51 @@ const api: ZekeApi = {
     ipcRenderer.invoke(IpcChannel.removeSpaceMember, { accountId, workspaceId, spaceId, userId }),
   leaveSpace: (accountId, workspaceId, spaceId) =>
     ipcRenderer.invoke(IpcChannel.leaveSpace, { accountId, workspaceId, spaceId }),
+  arrangeSpace: (accountId, workspaceId, spaceId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeSpace, { accountId, workspaceId, spaceId, after }),
+  createSpaceFolder: (accountId, workspaceId, spaceId, name) =>
+    ipcRenderer.invoke(IpcChannel.createSpaceFolder, { accountId, workspaceId, spaceId, name }),
+  renameSpaceFolder: (accountId, workspaceId, spaceId, folderId, name) =>
+    ipcRenderer.invoke(IpcChannel.renameSpaceFolder, {
+      accountId,
+      workspaceId,
+      spaceId,
+      folderId,
+      name,
+    }),
+  deleteSpaceFolder: (accountId, workspaceId, spaceId, folderId) =>
+    ipcRenderer.invoke(IpcChannel.deleteSpaceFolder, { accountId, workspaceId, spaceId, folderId }),
+  arrangeSpaceFolder: (accountId, workspaceId, spaceId, folderId, after) =>
+    ipcRenderer.invoke(IpcChannel.arrangeSpaceFolder, {
+      accountId,
+      workspaceId,
+      spaceId,
+      folderId,
+      after,
+    }),
   onSpacesChanged: (listener) => {
     const handler = (_event: IpcRendererEvent, view: SpacesViewEncoded) => listener(view);
     ipcRenderer.on(IpcChannel.spacesChanged, handler);
     return () => {
       ipcRenderer.off(IpcChannel.spacesChanged, handler);
+    };
+  },
+  addedFiles: () => ipcRenderer.invoke(IpcChannel.getAddedFiles),
+  addSpaceFiles: (to, files) =>
+    ipcRenderer.invoke(IpcChannel.addSpaceFiles, {
+      to,
+      files: files
+        .slice(0, addedFilesHandedOver)
+        .map((file) => ({ path: webUtils.getPathForFile(file), name: file.name })),
+    }),
+  chooseSpaceFiles: (to) => ipcRenderer.invoke(IpcChannel.chooseSpaceFiles, { to }),
+  tryAddedFilesAgain: (ids) => ipcRenderer.invoke(IpcChannel.tryAddedFilesAgain, { ids }),
+  dismissAddedFiles: (ids) => ipcRenderer.invoke(IpcChannel.dismissAddedFiles, { ids }),
+  onAddedFilesChanged: (listener) => {
+    const handler = (_event: IpcRendererEvent, view: AddedFilesView) => listener(view);
+    ipcRenderer.on(IpcChannel.addedFilesChanged, handler);
+    return () => {
+      ipcRenderer.off(IpcChannel.addedFilesChanged, handler);
     };
   },
   onDocSessionEvent: (listener) => {

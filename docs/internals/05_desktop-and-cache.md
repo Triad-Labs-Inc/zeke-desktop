@@ -70,7 +70,10 @@
   The revision number and `latest_version_id` stay the optimistic lock behind `version_conflict`,
   but the window never shows them; agents bring earlier states back with `document_history_*`,
   through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
-  first. Reading or exporting an older revision number answers not found once a newer save exists.
+  first. A run's patches of a doc that follow one another keep one checkpoint, the last, or they would
+  push out the person's own; so nothing may hold on to a checkpoint's id. A restore, or a
+  point with somebody else's save after it, is never replaced that way. Reading or exporting an older
+  revision number answers not found once a newer save exists.
 - **No person is ever shown or given a Zeke file's own JSON:** every kind downloads in the formats
   people know, the same words and order in every menu
   ([downloadFormats.ts](../../apps/desktop/src/downloadFormats.ts)). Main refuses to open, reveal or
@@ -78,13 +81,74 @@
   an agent's export tool offers `json` and `svg`. A doc's writers
   ([docFile.ts](../../apps/desktop/src/main/docFiles/docFile.ts)) are the same in Studio and in
   Spaces, never write its comments, and say which pictures they had to leave out.
-- **A Markdown file is shown as a doc but never becomes one:** the preview pane and Publish to a Space
-  both make a doc from the same bytes
+- **A Markdown file is shown as a doc and never written from one:** the preview pane, Edit, Publish
+  to a Space and dropping one there all make a doc from the same bytes
   ([markdownDoc.ts](../../packages/doc-format/src/markdownDoc.ts)), so what a person reads is what
-  arrives. Publishing names the content that was shown by its hash, and Main refuses any other,
+  they get. Both actions name the content that was shown by its hash, and Main refuses any other,
   since the agent may save at any moment. It goes one way. A doc cannot hold all of Markdown (deep
-  headings, pictures, links to local files), so writing one back would lose words nobody deleted,
-  and the agent keeps working on its own copy in the chat folder.
+  headings, pictures, links to local files), so writing one back would lose words nobody deleted.
+- **The id of a doc made by Edit comes from the file and its content**
+  ([studioEditMarkdown.ts](../../apps/desktop/src/main/studio/studioEditMarkdown.ts)): it is what ties
+  the two together, so nothing else may make that id.
+- **Which doc a thread works on in place of a file is kept in `edited_files`, never only in what its
+  agent was told once:** a new session or another agent knows nothing of that.
+- **What an agent writes for people is a doc; what belongs to code is a file:** that rule
+  (`studioDocWritingRule` in
+  [studioDocumentContracts.ts](../../packages/shared/src/studioDocumentContracts.ts)) has to say the
+  same in the instructions and in the tools' descriptions, as a resumed session hears only the latter.
+- **A private doc's saves are merged, not locked:** an editor's save (`merge_body`) says what it
+  holds as Yjs state, and `changeDoc`
+  ([studioDocumentOps.ts](../../apps/desktop/src/main/studio/studioDocumentOps.ts)) merges it into
+  what the file holds by then, so no base version is stale. Everything that writes a doc goes
+  through it. Plain Yjs would drop what one side writes in a block the other deletes or turns into
+  another kind, and can leave a doc the schema refuses;
+  [docMerge.ts](../../packages/doc-format/src/docMerge.ts) puts those words back in a paragraph of
+  their own and repairs the rest, and every merge of a private doc must use it. Main and an open
+  editor often find the same damage at the same time, so a repair must come out the same wherever
+  it is made: its Yjs client id is a hash of the very items it wrote
+  ([docMergeClients.ts](../../packages/doc-format/src/docMergeClients.ts)). Never hash a description
+  of them instead: Yjs takes an id it knows for an item it has, so one detail left out leaves two
+  copies different for good, with nothing to tell. What a repair copied also says which characters it
+  is a copy of, in the block's id or an attribute of the run
+  ([docMergeRuns.ts](../../packages/doc-format/src/docMergeRuns.ts)), so the next merge can tell that
+  the person has deleted them since, and an editor's undo can take back words where a repair wrote
+  them again ([docMergeEditor.ts](../../packages/doc-format/src/docMergeEditor.ts)).
+- **Restoring a doc is an edit, never the old bytes:** an open editor has seen those, and its next
+  save would undo the restore. So it replaces all that was saved, block by block, and words not
+  saved yet stay in theirs. It writes under client ids of its own, by which an editor knows to end
+  its undo history: undoing would put back words the restore already did, or had taken away. A
+  restore that only deletes therefore writes something too, which nobody sees. The old bytes are used
+  only when both together are over the size limit, or the doc as it is does not read. They, like a
+  file another app put in the doc's place, have nothing to merge with: an editor opens them afresh,
+  and one with unsaved edits keeps what it had.
+- **Agents change a private doc by block, in Markdown, not by revision:** a patch applies to the
+  doc as it is now and is refused only when a block it changes, or the title, is not as that chat
+  last saw it ([studioDocAgents.ts](../../apps/desktop/src/main/studio/studioDocAgents.ts)).
+  Harnesses send several calls at once, so only a read and the agent's own writing count as seeing,
+  never a refusal that shows the block, and a call goes by what the chat had seen when it arrived.
+  Bringing back an earlier point takes the whole doc away and brings back what was deleted, so an
+  agent must have seen all of it as it stands: which blocks there are and their order too, not only
+  that those it finds are as it read them. A patch is applied at once in every
+  permission mode, without asking, but never in a thread that may only read. Agents never get or send
+  the doc's file: a raw state would bypass the block check and could name any picture. What Markdown cannot say reads as a line that moves or goes whole. The same call
+  sent again in one run changes nothing while what it made is still there, since an agent whose
+  answer never arrived tries again. So a run at work never forgets a call it saved, whatever other
+  runs do, and the call is noted when SQLite has the version, as saving can still fail after that. A
+  Space's doc has no agent path.
+- **A file dropped on a Space becomes a document in Main, and never leaves the computer itself:**
+  only the finished document's seed is sent
+  ([AddedFiles.ts](../../apps/desktop/src/main/addedFiles/AddedFiles.ts)). When the answer to a create
+  is lost, its document is known by the Yjs client id of its seed in the room's state vector, never by
+  its title: a server that writes a created seed afresh, under another id, would have files added
+  twice.
+- **The Word reader is the way back from the writer:**
+  [readDocx.ts](../../apps/desktop/src/main/docFiles/readDocx.ts) knows quotes and lists by the exact
+  indents the writer gives them, so change both together, or a doc downloaded from Zeke stops reading
+  back the same.
+- **Who will see something is never said from a list on screen,** which may be old: ask the server
+  who is in the Space (`membersNow` in
+  [onlyYouAcross.ts](../../apps/desktop/src/renderer/lib/onlyYouAcross.ts)), and give no number until
+  it answers.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
@@ -92,7 +156,7 @@
   the only place for content copied from a Space; publishing goes through `withoutFrozenCards`
   ([studioBoards.ts](../../packages/shared/src/studioBoards.ts); see
   [02_auth-and-isolation.md](02_auth-and-isolation.md)). A version saved elsewhere is merged
-  into the open board item by item, so a whiteboard never shows the conflict banner a doc does
+  into the open board item by item, so a whiteboard never shows a conflict banner
   ([studioBoardSession.ts](../../apps/desktop/src/renderer/lib/studioBoardSession.ts)). One in a
   newer app's format makes the open board read-only: this app never writes over it.
 - **Agents change a private whiteboard by operations, not by revision:** `{ boardOps }`
@@ -112,6 +176,21 @@
   edit in another app only counts by the values it leaves. Asking for more in the same chat after a
   run ended keeps what it changed; a message that was already queued says nothing about it, so both
   stay to settle.
+- **What an agent changed in a private doc is kept beside it, never in it:** `doc_run_changes`
+  ([studioDocRunOps.ts](../../apps/desktop/src/main/studio/store/studioDocRunOps.ts)) holds each
+  run's calls as the blocks before and after, written in the version's own transaction; checkpoints
+  can't stand in, as a run keeps only its latest. A version saved without saying what it means for
+  these rows forgets them, since Undo could otherwise put in twice what is back already. So a new way
+  to save a doc goes through `changeDoc`. Runs can be undone in any order, and an Undo makes some
+  blocks anew, so it has to write their new ids into what is kept of the other runs.
+- **`doc_call_traces` holds ids and hashes of every agent's call and no words,** so it may outlive a
+  deleted thread.
+- **The marks of an agent's changes are ProseMirror decorations**
+  ([changeMarks.ts](../../packages/doc-editor/src/changeMarks.ts)), so copying, publishing and
+  downloading never see them. They are found by the Yjs id of a block's element, since a change that
+  comes in through Yjs replaces the whole body in the editor.
+- **Publishing a doc sends the version on the screen or none:** an agent may save another while the
+  dialog is open, so the request names the version's hash, as it does for a Markdown file.
 - **A question from the whiteboard is an ordinary run:** its message keeps the person's words and,
   apart from them, which board and items they asked about; main writes the rest of the prompt when
   the run begins, from the board as it is then
@@ -392,9 +471,10 @@
   answer, before it ends the agent's process.
 - **Self-describing harnesses & sticky permissions (`HarnessAdapter.ts`, `studioState.ts`):**
   Five local harnesses plug into the same `HarnessAdapter` registry (`claude-code`, `codex`,
-  `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to
-  those CLIs directly; Zeke never stores provider credentials or opens a CLI's own login files,
-  and asks each CLI for its status through its vendor's interface. A harness inherits only its own
+  `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Each CLI
+  does its own sign-in and keeps the login. Studio may start that sign-in after a click, but Zeke
+  never stores provider credentials or opens a CLI's own login files, and asks each CLI for its
+  status through its vendor's interface. A harness inherits only its own
   vendor's auth variables ([providerEnv.ts](../../apps/desktop/src/runner/providerEnv.ts)). Zeke
   itself sends a chat's words only to the provider the person runs it on, titles included. An agent
   may still read the person's other Studio threads in that workspace, whatever provider either runs
@@ -407,6 +487,20 @@
   ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts),
   [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts),
   [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)).
+- **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`, `claudeSignIn.ts`):** the unmodified CLI runs its
+  own sign-in and Studio believes only a fresh check of it. When the CLI leaves opening its page to
+  Studio, main opens it and only if `validateSignInUrl` knows the host. That address holds the
+  sign-in's one-time state, so it never reaches the window or a log. Claude Code's page
+  comes back to this Mac by itself only when it is the one Claude asks a browser to open, so a stand-in
+  `BROWSER` notes that one; the page Claude prints ends in a code, which Studio passes to Claude's
+  input and keeps nowhere. A CLI that did not answer also reads as signed out, so a sign-out goes by
+  the CLI's own answer, never by the status Studio shows. Signing out is for the whole
+  Mac, so main first ends that provider's runs in every workspace.
+- **Updating the CLIs (`studioCliUpdates.ts`):** looked up only when the person asks. A CLI updates
+  itself only when its own installer put it there, since running it over Homebrew's or npm's copy
+  would leave two; those get that package manager's command to copy, and an unrecognised install gets
+  nothing. The newest version comes from where that very install updates from: Homebrew is often
+  behind the vendor. OpenCode 2 changes OpenCode 1's saved chats, so no update crosses between them.
 - **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
   itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
   login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through
