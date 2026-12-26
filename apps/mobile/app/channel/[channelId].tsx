@@ -490,7 +490,7 @@ function ChannelChat({
                     { backgroundColor: colors.surface, borderColor: colors.border },
                   ]}
                 >
-                  <BellOff size={9} color={colors.tertiary} strokeWidth={iconStroke.strong} />
+                  <BellOff size={9} color={colors.secondary} strokeWidth={iconStroke.strong} />
                 </View>
               ) : null}
             </View>
@@ -510,7 +510,7 @@ function ChannelChat({
               paddingHorizontal: spacing.gutter,
               gap: spacing.sm,
               borderBottomColor: colors.border,
-              backgroundColor: pressed ? colors.hover : colors.threadTint,
+              backgroundColor: pressed ? colors.hover : colors.notice,
             },
           ]}
         >
@@ -864,8 +864,8 @@ function MenuRow({
     >
       <Glyph
         size={20}
-        color={starred ? colors.tertiary : colors.secondary}
-        fill={starred ? colors.tertiary : "none"}
+        color={starred ? colors.onSurface : colors.secondary}
+        fill={starred ? colors.onSurface : "none"}
         strokeWidth={iconStroke.regular}
       />
       <AppText style={styles.fill} numberOfLines={1}>

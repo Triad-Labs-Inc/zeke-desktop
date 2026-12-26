@@ -88,7 +88,7 @@ export function MessageBody({
               key={at}
               accessibilityRole="link"
               onPress={() => openLink(piece.url)}
-              style={[styles.link, { color: colors.tertiaryInk }]}
+              style={[styles.link, { color: colors.action }]}
             >
               {inlines(piece.children, at)}
             </Text>
@@ -100,10 +100,8 @@ export function MessageBody({
           }
           const chipStyle: TextStyle =
             look.chip === "you"
-              ? { backgroundColor: colors.tertiary, color: colors.primaryForeground }
-              : look.chip === "other"
-                ? { backgroundColor: colors.highlight, color: colors.mention }
-                : { backgroundColor: colors.surfaceMuted, color: colors.onSurface };
+              ? { backgroundColor: colors.mentionChipYou, color: colors.onSurface }
+              : { backgroundColor: colors.mentionChip, color: colors.onSurface };
           return (
             <Text key={at}>
               <Text style={[styles.chip, chipStyle]}>{` ${look.label} `}</Text>

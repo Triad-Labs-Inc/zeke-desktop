@@ -321,10 +321,10 @@ function SearchScreen({ scope }: { readonly scope: SearchScope | null }) {
           },
         ]}
       >
-        <AppText variant="footnote" color="mention">
+        <AppText variant="footnote" color="action">
           {`Search all of ${workspaceName === "" ? "this workspace" : workspaceName}`}
         </AppText>
-        <ArrowRight size={14} color={colors.mention} strokeWidth={iconStroke.regular} />
+        <ArrowRight size={14} color={colors.action} strokeWidth={iconStroke.regular} />
       </Pressable>
     );
 
@@ -425,7 +425,7 @@ function SearchScreen({ scope }: { readonly scope: SearchScope | null }) {
               hitSlop={6}
               style={[
                 styles.scopeChip,
-                { backgroundColor: colors.threadTint, borderColor: colors.border, gap: 4 },
+                { backgroundColor: colors.notice, borderColor: colors.border, gap: 4 },
               ]}
             >
               <AppText variant="footnote" numberOfLines={1} style={styles.scopeLabel}>
@@ -481,7 +481,7 @@ function SearchScreen({ scope }: { readonly scope: SearchScope | null }) {
           }}
           hitSlop={8}
         >
-          <AppText variant="callout" color="mention">
+          <AppText variant="callout" color="action">
             Cancel
           </AppText>
         </Pressable>

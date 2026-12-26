@@ -422,7 +422,9 @@ function PublicLink({
               value={on}
               disabled={!ready}
               onValueChange={onTurn}
-              trackColor={{ false: colors.toggleOff, true: colors.online }}
+              trackColor={{ false: colors.controlBorder, true: colors.action }}
+              ios_backgroundColor={colors.controlBorder}
+              thumbColor={colors.onAction}
             />
           </View>
         </Pressable>
@@ -460,18 +462,18 @@ function PublicLink({
               styles.copyButton,
               {
                 borderRadius: radii.md,
-                backgroundColor: colors.primary,
+                backgroundColor: colors.action,
                 paddingHorizontal: spacing.md,
                 opacity: pressed ? 0.8 : 1,
               },
             ]}
           >
-            <Copy size={15} color={colors.primaryForeground} strokeWidth={iconStroke.strong} />
+            <Copy size={15} color={colors.onAction} strokeWidth={iconStroke.strong} />
             <AppText
               variant="callout"
               numberOfLines={1}
               maxFontSizeMultiplier={1.4}
-              style={[styles.strong, { color: colors.primaryForeground }]}
+              style={[styles.strong, { color: colors.onAction }]}
             >
               {copyWords}
             </AppText>

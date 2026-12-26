@@ -93,8 +93,8 @@ export function ActionMenuHost() {
             style={[
               styles.sheetCard,
               {
-                backgroundColor: colors.surface,
-                borderColor: colors.border,
+                backgroundColor: colors.popover,
+                borderColor: colors.popoverBorder,
                 paddingBottom: Math.max(insets.bottom, spacing.md),
               },
             ]}
@@ -103,7 +103,7 @@ export function ActionMenuHost() {
               <View
                 style={[
                   styles.sheetHeader,
-                  { borderBottomColor: colors.border, paddingHorizontal: spacing.lg },
+                  { borderBottomColor: colors.popoverBorder, paddingHorizontal: spacing.lg },
                 ]}
               >
                 <AppText
@@ -126,8 +126,8 @@ export function ActionMenuHost() {
                 style={({ pressed }) => [
                   styles.sheetRow,
                   index > 0 && { borderTopWidth: StyleSheet.hairlineWidth },
-                  { borderTopColor: colors.border, paddingHorizontal: spacing.lg },
-                  pressed && { backgroundColor: colors.hover },
+                  { borderTopColor: colors.popoverBorder, paddingHorizontal: spacing.lg },
+                  pressed && { backgroundColor: colors.popoverSelected },
                 ]}
               >
                 <AppText
@@ -139,7 +139,7 @@ export function ActionMenuHost() {
                 </AppText>
               </Pressable>
             ))}
-            <View style={[styles.sheetDivider, { backgroundColor: colors.surfaceMuted }]} />
+            <View style={[styles.sheetDivider, { backgroundColor: colors.popoverBorder }]} />
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Cancel"
@@ -147,7 +147,7 @@ export function ActionMenuHost() {
               style={({ pressed }) => [
                 styles.sheetRow,
                 { paddingHorizontal: spacing.lg },
-                pressed && { backgroundColor: colors.hover },
+                pressed && { backgroundColor: colors.popoverSelected },
               ]}
             >
               <AppText variant="body" color="secondary" style={styles.strong}>
@@ -187,8 +187,8 @@ export function ActionMenuHost() {
             style={[
               styles.promptCard,
               {
-                backgroundColor: colors.surface,
-                borderColor: colors.border,
+                backgroundColor: colors.popover,
+                borderColor: colors.popoverBorder,
               },
             ]}
           >
@@ -218,7 +218,7 @@ export function ActionMenuHost() {
                 {
                   color: colors.onSurface,
                   backgroundColor: colors.surfacePaper,
-                  borderColor: colors.border,
+                  borderColor: colors.borderStrong,
                   borderRadius: radii.md,
                 },
               ]}
@@ -234,7 +234,7 @@ export function ActionMenuHost() {
                   style={({ pressed }) => [
                     styles.promptButton,
                     { borderRadius: radii.sm },
-                    pressed && { backgroundColor: colors.hover },
+                    pressed && { backgroundColor: colors.popoverSelected },
                   ]}
                 >
                   <AppText variant="callout" color="removed">
@@ -250,7 +250,7 @@ export function ActionMenuHost() {
                   style={({ pressed }) => [
                     styles.promptButton,
                     { borderRadius: radii.sm },
-                    pressed && { backgroundColor: colors.hover },
+                    pressed && { backgroundColor: colors.popoverSelected },
                   ]}
                 >
                   <AppText variant="callout" color="secondary">
@@ -264,7 +264,7 @@ export function ActionMenuHost() {
                   style={({ pressed }) => [
                     styles.promptButton,
                     { borderRadius: radii.sm },
-                    pressed && { backgroundColor: colors.hover },
+                    pressed && { backgroundColor: colors.popoverSelected },
                   ]}
                 >
                   <AppText variant="callout" color="onSurface" style={styles.strong}>

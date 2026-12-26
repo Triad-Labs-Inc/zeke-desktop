@@ -32,8 +32,8 @@ export function MentionPicker({
       style={[
         styles.box,
         {
-          backgroundColor: colors.surface,
-          borderColor: colors.border,
+          backgroundColor: colors.popover,
+          borderColor: colors.popoverBorder,
           borderRadius: radii.lg,
           marginHorizontal: spacing.gutter,
         },
@@ -72,12 +72,12 @@ export function MentionPicker({
                   paddingHorizontal: spacing.md,
                   paddingVertical: spacing.sm,
                   gap: spacing.md,
-                  backgroundColor: pressed ? colors.hover : "transparent",
+                  backgroundColor: pressed ? colors.popoverSelected : "transparent",
                 },
               ]}
             >
               {option.kind === "broadcast" ? (
-                <View style={[styles.symbol, { backgroundColor: colors.surfaceMuted }]}>
+                <View style={[styles.symbol, { backgroundColor: colors.selected }]}>
                   <AppText variant="callout" color="secondary">
                     @
                   </AppText>
@@ -105,7 +105,7 @@ export function MentionPicker({
                   </AppText>
                 )}
                 {option.kind === "broadcast" && option.warn ? (
-                  <AppText variant="caption" color="tertiaryInk" numberOfLines={2}>
+                  <AppText variant="caption" color="onSurface" numberOfLines={2}>
                     {option.broadcast === "channel"
                       ? `This notifies all ${peopleInChannel} people here.`
                       : "This notifies everyone here who is online."}

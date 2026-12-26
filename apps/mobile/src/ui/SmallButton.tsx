@@ -38,7 +38,7 @@ export function SmallButton({
         {
           borderRadius: radii.md,
           paddingHorizontal: spacing.md,
-          borderColor: colors.border,
+          borderColor: colors.borderStrong,
           backgroundColor: pressed ? colors.hover : colors.surface,
         },
         inactive && !busy && styles.disabled,

@@ -12,7 +12,7 @@ import type { Channel, Conversation, ConversationLastEntryPreview } from "./wire
  * rows, the rolled-up marks of a collapsed section, and the tab badges.
  * No React Native here, so the rules run in Vitest.
  *
- * Unread is a clay dot, never a count; mentions are a number. A muted
+ * Unread is an ink dot, never a count; mentions are a number. A muted
  * channel or conversation (its own setting "Nothing") is subdued: no dot,
  * only its mentions. Titles and previews use the words the desktop app
  * uses (`@zeke/shared`).
@@ -82,7 +82,7 @@ export interface SidebarRow {
   readonly isFavorite: boolean;
   /** Muted by the person: shown subdued, with its mentions alone. */
   readonly muted: boolean;
-  /** The clay dot; never on a muted row. */
+  /** The ink dot; never on a muted row. */
   readonly unread: boolean;
   readonly mentionCount: number;
   /** Synced with Slack: a mark in the chat's header; Home and DMs only say it to a screen reader. */

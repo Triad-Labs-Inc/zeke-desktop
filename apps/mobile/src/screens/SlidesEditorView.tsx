@@ -309,13 +309,13 @@ export function SlidesEditorView({
             style={({ pressed }) => [
               styles.presentPill,
               {
-                backgroundColor: pressed ? colors.hover : colors.slidesSurface,
+                backgroundColor: pressed ? colors.hover : colors.actionSoft,
                 gap: spacing.xs,
               },
             ]}
           >
-            <Play size={14} color={colors.slides} strokeWidth={iconStroke.strong} />
-            <AppText variant="footnote" style={[styles.strong, { color: colors.slides }]}>
+            <Play size={14} color={colors.action} strokeWidth={iconStroke.strong} />
+            <AppText variant="footnote" style={[styles.strong, { color: colors.action }]}>
               Present
             </AppText>
           </Pressable>
@@ -436,12 +436,12 @@ export function SlidesEditorView({
                             {
                               left: pin.x * stageSize.width - 12,
                               top: pin.y * stageSize.height - 12,
-                              backgroundColor: colors.highlight,
+                              backgroundColor: colors.action,
                               borderColor: colors.surface,
                             },
                           ]}
                         >
-                          <AppText variant="caption" style={styles.strong}>
+                          <AppText variant="caption" color="onAction" style={styles.strong}>
                             {String(pin.commentIds.length)}
                           </AppText>
                         </Pressable>
@@ -548,7 +548,7 @@ export function SlidesEditorView({
                   style={[
                     styles.thumb,
                     {
-                      borderColor: at === current ? colors.slides : colors.border,
+                      borderColor: at === current ? colors.action : colors.border,
                       borderWidth: at === current ? 2 : StyleSheet.hairlineWidth,
                     },
                   ]}

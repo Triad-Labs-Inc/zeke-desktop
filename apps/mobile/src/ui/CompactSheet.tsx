@@ -109,7 +109,7 @@ export function CompactSheet({
           <View
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={[styles.grabber, { backgroundColor: colors.toggleOff }]}
+            style={[styles.grabber, { backgroundColor: colors.borderStrong }]}
           />
           {title === undefined ? null : (
             <View style={[styles.heading, { paddingHorizontal: spacing.gutter }]}>

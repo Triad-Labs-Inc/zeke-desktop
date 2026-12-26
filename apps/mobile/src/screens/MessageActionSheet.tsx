@@ -309,10 +309,10 @@ export function MessageActionSheet({
                     >
                       <side.Glyph
                         size={14}
-                        color={colors.tertiaryInk}
+                        color={colors.action}
                         strokeWidth={iconStroke.regular}
                       />
-                      <AppText variant="footnote" color="tertiaryInk">
+                      <AppText variant="footnote" color="action">
                         {side.label}
                       </AppText>
                     </Pressable>

@@ -29,7 +29,7 @@ export function SearchField({
         {
           color: colors.onSurface,
           backgroundColor: colors.surface,
-          borderColor: colors.border,
+          borderColor: colors.borderStrong,
           borderRadius: radii.md,
           paddingHorizontal: spacing.md,
         },

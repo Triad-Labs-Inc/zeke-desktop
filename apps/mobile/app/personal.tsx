@@ -124,7 +124,7 @@ export default function Personal() {
                 accessibilityHint="Makes something in Personal"
                 onPress={() => setNewOpen(true)}
               >
-                <Plus size={18} color={colors.primaryForeground} strokeWidth={iconStroke.chevron} />
+                <Plus size={18} color={colors.onAction} strokeWidth={iconStroke.chevron} />
               </RoundIconButton>
             </>
           )

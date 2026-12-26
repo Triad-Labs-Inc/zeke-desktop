@@ -4,7 +4,7 @@ import { useTheme } from "../theme/ThemeProvider.tsx";
 import { AppText } from "./AppText.tsx";
 
 /**
- * The small marks of a row and a tab: the clay unread dot, the mention
+ * The small marks of a row and a tab: the ink unread dot, the mention
  * count, the dot of someone online, and the quiet pill labels (`EXT`, `Archived`).
  */
 
@@ -12,7 +12,7 @@ import { AppText } from "./AppText.tsx";
 const ringOf = (ringColor: string | undefined) =>
   ringColor === undefined ? null : { borderWidth: 2, borderColor: ringColor };
 
-/** The clay dot: something unread, never how much. */
+/** The ink dot: something unread, never how much. */
 function UnreadDot({ ringColor }: { readonly ringColor: string | undefined }) {
   const { colors } = useTheme();
   const size = ringColor === undefined ? 8 : 12;
@@ -24,7 +24,7 @@ function UnreadDot({ ringColor }: { readonly ringColor: string | undefined }) {
           width: size,
           height: size,
           borderRadius: size / 2,
-          backgroundColor: colors.tertiary,
+          backgroundColor: colors.badge,
         },
         ringOf(ringColor),
       ]}
@@ -52,12 +52,12 @@ function CountBadge({
       accessibilityLabel={unreadCountWords(count, noun[0], noun[1])}
       style={[
         styles.badge,
-        { backgroundColor: colors.tertiary },
+        { backgroundColor: colors.badge },
         ringColor === undefined ? null : styles.ringedBadge,
         ringOf(ringColor),
       ]}
     >
-      <AppText variant="caption" style={[styles.badgeText, { color: colors.primaryForeground }]}>
+      <AppText variant="caption" style={[styles.badgeText, { color: colors.onBadge }]}>
         {unreadCountLabel(count)}
       </AppText>
     </View>
@@ -99,8 +99,8 @@ export function OnlineDot() {
 }
 
 /**
- * A quiet word in a soft pill: `Archived` on a channel, and `EXT`, in slate
- * (`tone="external"`), on one shared with another company.
+ * A quiet word in a soft pill: `Archived` on a channel, and a heavier `EXT`
+ * (`tone="external"`) on one shared with another company.
  */
 export function QuietLabel({
   label,
@@ -119,12 +119,12 @@ export function QuietLabel({
       style={[
         styles.label,
         external ? styles.externalLabel : null,
-        { backgroundColor: external ? colors.externalSurface : colors.surfaceMuted },
+        { backgroundColor: colors.surfaceMuted },
       ]}
     >
       <AppText
         variant="caption"
-        color={external ? "externalInk" : "secondary"}
+        color="secondary"
         style={[styles.labelText, external ? styles.externalText : null]}
       >
         {label}

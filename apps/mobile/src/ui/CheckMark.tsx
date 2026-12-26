@@ -4,16 +4,10 @@ import { iconStroke } from "../theme/tokens.ts";
 import { Check } from "./icons.ts";
 
 /** The tick at the end of the chosen row of a list of choices; an empty slot of its size otherwise. */
-export function CheckMark({
-  checked,
-  color = "tertiaryInk",
-}: {
-  readonly checked: boolean;
-  readonly color?: "tertiaryInk" | "primary";
-}) {
+export function CheckMark({ checked }: { readonly checked: boolean }) {
   const { colors } = useTheme();
   return checked ? (
-    <Check size={size} color={colors[color]} strokeWidth={iconStroke.strong} />
+    <Check size={size} color={colors.onSurface} strokeWidth={iconStroke.strong} />
   ) : (
     <View style={styles.slot} />
   );

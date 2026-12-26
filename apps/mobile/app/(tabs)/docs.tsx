@@ -149,7 +149,7 @@ export default function Spaces() {
           }
           onPress={() => setSheet("new")}
         >
-          <Plus size={18} color={colors.primaryForeground} strokeWidth={iconStroke.chevron} />
+          <Plus size={18} color={colors.onAction} strokeWidth={iconStroke.chevron} />
         </RoundIconButton>
       </View>
 

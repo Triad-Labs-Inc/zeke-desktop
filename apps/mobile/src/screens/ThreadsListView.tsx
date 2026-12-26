@@ -26,7 +26,7 @@ function ThreadSeparator() {
 
 /**
  * Threads: the threads the person follows, newest reply first,
- * with where each is, its parent and newest reply, and the clay dot for
+ * with where each is, its parent and newest reply, and the ink dot for
  * one with news. Pull to refresh; tap to open the thread.
  */
 export function ThreadsListView() {
@@ -149,7 +149,7 @@ export function ThreadsListView() {
                   {lines.latest}
                 </AppText>
               )}
-              <AppText variant="caption" color="tertiaryInk">
+              <AppText variant="caption" color="onSurface">
                 {replyCountLabel(item.replyCount)}
               </AppText>
             </Pressable>

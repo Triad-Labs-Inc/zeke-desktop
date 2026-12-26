@@ -213,7 +213,7 @@ function PictureTile({
             {read.problem}
           </AppText>
           {read.canRetry ? (
-            <AppText variant="footnote" color="tertiaryInk" style={styles.bold}>
+            <AppText variant="footnote" color="action" style={styles.bold}>
               Try again
             </AppText>
           ) : null}

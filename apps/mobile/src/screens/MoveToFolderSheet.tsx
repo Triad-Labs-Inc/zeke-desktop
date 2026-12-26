@@ -69,7 +69,7 @@ export function MoveToFolderSheet({
                 {target.name}
               </AppText>
               <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                <CheckMark checked={target.current} color="primary" />
+                <CheckMark checked={target.current} />
               </View>
             </Pressable>
             <Divider />

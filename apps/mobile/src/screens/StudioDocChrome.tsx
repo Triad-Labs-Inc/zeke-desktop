@@ -150,7 +150,7 @@ export function StudioDocHeader({
             )}
             <AppText
               variant="footnote"
-              color={here == null ? "secondary" : "online"}
+              color={here == null ? "secondary" : "added"}
               numberOfLines={1}
             >
               {words.filter(Boolean).join(" · ")}

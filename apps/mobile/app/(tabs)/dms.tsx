@@ -78,7 +78,7 @@ export default function DirectMessages() {
         >
           <ListFilter
             size={18}
-            color={unreadOnly ? colors.mention : colors.onSurface}
+            color={unreadOnly ? colors.action : colors.onSurface}
             strokeWidth={iconStroke.regular}
           />
         </RoundIconButton>

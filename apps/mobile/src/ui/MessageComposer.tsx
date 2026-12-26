@@ -271,7 +271,7 @@ export function MessageComposer({
       />
       {editing === null ? null : (
         <View style={[styles.row, { paddingHorizontal: spacing.gutter, gap: spacing.md }]}>
-          <AppText variant="footnote" color="tertiaryInk" style={styles.fill}>
+          <AppText variant="footnote" color="onSurface" style={styles.fill}>
             Editing message
           </AppText>
           <Pressable
@@ -335,14 +335,14 @@ export function MessageComposer({
             style={[
               styles.box,
               {
-                borderColor: alsoSend ? colors.tertiary : colors.secondary,
-                backgroundColor: alsoSend ? colors.tertiary : "transparent",
+                borderColor: alsoSend ? colors.action : colors.controlBorder,
+                backgroundColor: alsoSend ? colors.action : "transparent",
                 borderRadius: radii.sm / 2,
               },
             ]}
           >
             {alsoSend ? (
-              <Check size={12} color={colors.primaryForeground} strokeWidth={iconStroke.checkbox} />
+              <Check size={12} color={colors.onAction} strokeWidth={iconStroke.checkbox} />
             ) : null}
           </View>
           <AppText variant="footnote" color="secondary">
@@ -355,7 +355,7 @@ export function MessageComposer({
           styles.pill,
           {
             backgroundColor: colors.surface,
-            borderColor: colors.border,
+            borderColor: colors.borderStrong,
             marginHorizontal: spacing.gutter,
           },
         ]}
@@ -406,19 +406,19 @@ export function MessageComposer({
           onPress={submit}
           style={[
             styles.round,
-            { backgroundColor: canSubmit ? colors.primary : colors.surfaceMuted },
+            { backgroundColor: canSubmit ? colors.action : colors.surfaceMuted },
           ]}
         >
           {editing === null ? (
             <ArrowUp
               size={18}
-              color={canSubmit ? colors.primaryForeground : colors.disabled}
+              color={canSubmit ? colors.onAction : colors.disabled}
               strokeWidth={iconStroke.strong}
             />
           ) : (
             <Check
               size={18}
-              color={canSubmit ? colors.primaryForeground : colors.disabled}
+              color={canSubmit ? colors.onAction : colors.disabled}
               strokeWidth={iconStroke.strong}
             />
           )}

@@ -266,7 +266,7 @@ function SavedRow({
               { backgroundColor: colors.secondary, paddingHorizontal: spacing.xl },
             ]}
           >
-            <AppText variant="callout" style={{ color: colors.primaryForeground }}>
+            <AppText variant="callout" style={{ color: colors.onSwipe }}>
               {main.label}
             </AppText>
           </Pressable>

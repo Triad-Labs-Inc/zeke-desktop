@@ -15,7 +15,7 @@ import { RowAvatar } from "./RowAvatar.tsx";
  * How a row is drawn:
  * - `compact`: Home's Favorites, Channels and Direct messages, one line;
  *   a read row is quiet, an unread one (under Unreads only) is bold.
- * - `unread`: Home's Unread, a larger picture, the time in clay and a line
+ * - `unread`: Home's Unread, a larger picture, the time in ink and a line
  *   of what is new.
  * - `dm`: the DMs tab, the largest picture and two lines of the last entry.
  */
@@ -90,7 +90,7 @@ export function SidebarRowView({
       <AppText
         variant="caption"
         maxFontSizeMultiplier={1.4}
-        style={{ color: emphasized && !row.muted ? colors.mention : colors.secondary }}
+        style={{ color: emphasized && !row.muted ? colors.onSurface : colors.secondary }}
       >
         {timeLabel}
       </AppText>
@@ -230,7 +230,7 @@ export function SidebarRowView({
             { backgroundColor: colors.secondary, paddingHorizontal: spacing.xl },
           ]}
         >
-          <AppText variant="callout" style={{ color: colors.primaryForeground }}>
+          <AppText variant="callout" style={{ color: colors.onSwipe }}>
             Hide
           </AppText>
         </Pressable>

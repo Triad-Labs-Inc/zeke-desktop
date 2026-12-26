@@ -4,7 +4,7 @@ import { resolveScheme, type Theme, themeFor, type ThemePreference } from "./tok
 
 const ThemeContext = createContext<Theme>(themeFor("light"));
 
-/** Gives screens the Warm Paper tokens for the scheme iOS shows, or the one chosen. */
+/** Gives screens the tokens for the scheme iOS shows, or the one chosen. */
 export function ThemeProvider({
   preference = "system",
   children,

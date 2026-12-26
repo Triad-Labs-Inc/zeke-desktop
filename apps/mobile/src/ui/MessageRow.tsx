@@ -33,7 +33,7 @@ import { SlackMark } from "./SlackMark.tsx";
 const avatarSize = 36;
 const messageAccessibilityActions = [{ name: "longpress", label: "Message actions" }];
 
-/** A day separator in quiet capitals between hairlines, or the clay New line above the first unread message. */
+/** A day separator in quiet capitals between hairlines, or the New line above the first unread message. */
 export const StreamDivider = memo(function StreamDivider({
   label,
   unread,
@@ -42,7 +42,7 @@ export const StreamDivider = memo(function StreamDivider({
   readonly unread: boolean;
 }) {
   const { colors, spacing } = useTheme();
-  const ink = unread ? colors.tertiary : colors.secondary;
+  const ink = unread ? colors.onSurface : colors.secondary;
   return (
     <View
       accessibilityRole="header"
@@ -51,11 +51,15 @@ export const StreamDivider = memo(function StreamDivider({
         { paddingHorizontal: spacing.gutter, paddingVertical: 14, gap: spacing.md },
       ]}
     >
-      <View style={[styles.rule, { backgroundColor: unread ? colors.tertiary : colors.border }]} />
+      <View
+        style={[styles.rule, { backgroundColor: unread ? colors.borderStrong : colors.border }]}
+      />
       <AppText variant="label" style={[styles.upper, { color: ink }]}>
         {label}
       </AppText>
-      <View style={[styles.rule, { backgroundColor: unread ? colors.tertiary : colors.border }]} />
+      <View
+        style={[styles.rule, { backgroundColor: unread ? colors.borderStrong : colors.border }]}
+      />
     </View>
   );
 });
@@ -108,7 +112,7 @@ function PreviewCard({ preview }: { readonly preview: LinkPreview }) {
  * One message of a list: its author and time (unless it continues a run),
  * its text or the tombstone, its previews, reactions, thread line and
  * Slack state. A history line is one quiet sentence. A pinned message sits
- * on the warm thread tint between hairlines, with "Pinned by Ada · Dec 3"
+ * on the notice grey between hairlines, with "Pinned by Ada · Dec 3"
  * above it: never a coloured stripe at its side.
  */
 export const MessageRow = memo(function MessageRow({
@@ -185,11 +189,7 @@ export const MessageRow = memo(function MessageRow({
           paddingTop: grouped && pin === null ? 3 : pin === null ? 14 : 8,
           paddingBottom: pin === null ? 3 : 8,
           gap: spacing.md,
-          backgroundColor: pressed
-            ? colors.hover
-            : pin === null
-              ? "transparent"
-              : colors.threadTint,
+          backgroundColor: pressed ? colors.hover : pin === null ? "transparent" : colors.notice,
         },
         pin === null
           ? null
@@ -307,14 +307,14 @@ export const MessageRow = memo(function MessageRow({
                 style={[
                   styles.pill,
                   {
-                    borderColor: reaction.reacted ? colors.tertiary : colors.border,
-                    backgroundColor: reaction.reacted ? colors.threadTint : colors.surface,
+                    borderColor: reaction.reacted ? colors.action : colors.border,
+                    backgroundColor: reaction.reacted ? colors.actionSoft : colors.surface,
                     gap: spacing.xs,
                   },
                 ]}
               >
                 <AppText variant="footnote">{reaction.emoji}</AppText>
-                <AppText variant="caption" color={reaction.reacted ? "tertiaryInk" : "secondary"}>
+                <AppText variant="caption" color={reaction.reacted ? "action" : "secondary"}>
                   {String(reaction.count)}
                 </AppText>
               </Pressable>
@@ -353,7 +353,7 @@ export const MessageRow = memo(function MessageRow({
                 </View>
               ))}
             </View>
-            <AppText variant="footnote" color="tertiaryInk" style={styles.bold}>
+            <AppText variant="footnote" color="onSurface" style={styles.bold}>
               {replyCountLabel(thread.replyCount)}
             </AppText>
             <AppText variant="caption" color="secondary">

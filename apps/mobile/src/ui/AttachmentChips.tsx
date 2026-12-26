@@ -114,7 +114,7 @@ export function AttachmentChips({
                       styles.fill,
                       {
                         width: `${String(Math.round(fraction * 100))}%`,
-                        backgroundColor: colors.tertiary,
+                        backgroundColor: colors.action,
                       },
                     ]}
                   />
@@ -127,7 +127,7 @@ export function AttachmentChips({
                   onPress={() => onRetry(upload.id)}
                   hitSlop={8}
                 >
-                  <AppText variant="caption" color="tertiaryInk" style={styles.action}>
+                  <AppText variant="caption" color="action" style={styles.action}>
                     Retry
                   </AppText>
                 </Pressable>

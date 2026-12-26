@@ -215,15 +215,15 @@ export function DocKeyboardBar({
             styles.comment,
             {
               borderRadius: radii.md,
-              backgroundColor: toolbar.canComment ? colors.primary : "transparent",
-              borderColor: toolbar.canComment ? colors.primary : colors.border,
+              backgroundColor: toolbar.canComment ? colors.action : "transparent",
+              borderColor: toolbar.canComment ? colors.action : colors.border,
             },
           ]}
         >
           <View style={styles.commentInner}>
             <MessageSquare
               size={16}
-              color={toolbar.canComment ? colors.primaryForeground : colors.disabled}
+              color={toolbar.canComment ? colors.onAction : colors.disabled}
               strokeWidth={iconStrokeWidth}
             />
             <AppText
@@ -233,7 +233,7 @@ export function DocKeyboardBar({
               style={[
                 styles.commentText,
                 {
-                  color: toolbar.canComment ? colors.primaryForeground : colors.disabled,
+                  color: toolbar.canComment ? colors.onAction : colors.disabled,
                   fontWeight: toolbar.canComment ? "600" : "500",
                 },
               ]}

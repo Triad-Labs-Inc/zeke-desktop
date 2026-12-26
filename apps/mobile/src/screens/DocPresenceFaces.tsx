@@ -29,7 +29,7 @@ export const DocPresenceFaces = memo(function DocPresenceFaces({
 function PresentFaces({ others }: { readonly others: ReadonlyArray<DocPresencePerson> }) {
   const { colors, scheme, spacing } = useTheme();
   const [open, setOpen] = useState(false);
-  const stack = presenceStackOf(others, scheme, colors.docCanvas);
+  const stack = presenceStackOf(others, scheme, colors.surfacePaper);
   if (stack.label === null) {
     return null;
   }
@@ -51,7 +51,7 @@ function PresentFaces({ others }: { readonly others: ReadonlyArray<DocPresencePe
               styles.circle,
               styles.more,
               styles.stacked,
-              { backgroundColor: colors.surfaceMuted, borderColor: colors.docCanvas },
+              { backgroundColor: colors.surfaceMuted, borderColor: colors.surfacePaper },
             ]}
           >
             <AppText

@@ -19,8 +19,9 @@ Zeke Desktop aims for a calm, plain-language interface:
   Extra tokens (such as `--online`, `--avatar-1`..`--avatar-6`, `--rail`, `--pane-border`,
   `--quiet-button`, `--inset`, `--control-border`, `--waiting`) live in `styles.css` so theme pastes never
   overwrite them. Always pick avatar tints deterministically via `lib/avatarTint.ts`. The mobile app
-  copies the six tints into `apps/mobile/src/theme/tokens.ts` (its test reads `styles.css`) and
-  shares the hash through `@zeke/shared/avatarTints`, so a teammate has one colour on both.
+  has its own tokens (`apps/mobile/src/theme/tokens.ts`), and `themeTokens.test.ts` holds them, the
+  six tints included, to the values in these stylesheets. It shares the hash through
+  `@zeke/shared/avatarTints`, so a teammate has one colour on both.
 - **Type scale:** 12px is the floor. `text-xs` and `text-sm` are Tailwind's; `styles.css` adds only the
   sizes it lacks (`--text-*`). A new one must also go in `customTextSizes` in `lib/utils.ts`, or `cn`
   takes it for a colour and drops the real one. 11px (`text-2xs`) is for count and pin numbers

@@ -134,7 +134,7 @@ export default function Inbox() {
           <View
             style={[
               {
-                backgroundColor: colors.threadTint,
+                backgroundColor: colors.notice,
                 borderRadius: radii.md,
                 padding: spacing.md,
                 gap: spacing.sm,
@@ -157,7 +157,7 @@ export default function Inbox() {
                 }}
                 hitSlop={8}
               >
-                <AppText variant="footnote" color="tertiaryInk" style={styles.strong}>
+                <AppText variant="footnote" color="action" style={styles.strong}>
                   Turn on
                 </AppText>
               </Pressable>
@@ -261,7 +261,7 @@ export default function Inbox() {
                   </AppText>
                   <AppText
                     variant="caption"
-                    style={{ color: row.unread ? colors.mention : colors.secondary }}
+                    style={{ color: row.unread ? colors.onSurface : colors.secondary }}
                   >
                     {row.timeLabel}
                   </AppText>

@@ -13,7 +13,7 @@ const kindGlyphs: Readonly<Record<DocKind, Icon>> = {
 
 /**
  * A document's kind as a rounded tile, 36 points square: a doc in neutral
- * ink, a deck in clay, a sheet in sage, a whiteboard in ochre, each on its own
+ * ink, a deck in violet, a sheet in green, a whiteboard in teal, each on its own
  * soft ground. The row it sits in says the title, so the tile is hidden from VoiceOver.
  */
 export function KindTile({ kind, size = 36 }: { readonly kind: DocKind; readonly size?: number }) {
