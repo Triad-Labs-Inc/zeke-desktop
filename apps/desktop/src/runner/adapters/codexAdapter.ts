@@ -38,6 +38,7 @@ import {
   openOrResumeCodexThread,
   resolveCodexTurnOptions,
 } from "./codexProtocol.ts";
+import { signInToCodex, signOutOfCodex } from "./codexSignIn.ts";
 import {
   type ActiveTurnController,
   codexToolCallRefusal,
@@ -66,7 +67,7 @@ import {
 } from "./jsonRpcTransport.ts";
 import { type CodexModelCatalog, createProbeTracker } from "./modelDiscovery.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
-import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
+import { installVendorCli, updateVendorCli } from "./vendorCliInstall.ts";
 
 /**
  * Codex harness adapter backed by user-installed `codex app-server --stdio`.
@@ -621,24 +622,43 @@ export const makeCodexAdapter = (options: CodexAdapterOptions = {}): HarnessAdap
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal) =>
-      step === "install"
-        ? installVendorCli(
+    runSetupStep: (step, abortSignal, browser, update) => {
+      const deps = {
+        configDir: options.configDir ?? null,
+        probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
+        tracker: probeTracker,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      const cli = {
+        ...deps,
+        provider: "codex" as const,
+        cliLabel: "Codex CLI",
+        installerLabel: "OpenAI's installer",
+        configDirEnvKey: "CODEX_HOME",
+      };
+      switch (step) {
+        case "install":
+          return installVendorCli(cli, abortSignal);
+        case "update":
+          return updateVendorCli(
             {
-              provider: "codex",
-              cliLabel: "Codex CLI",
-              installerLabel: "OpenAI's installer",
-              configDirEnvKey: "CODEX_HOME",
-              configDir: options.configDir ?? null,
-              probe: (signal) => prober.probeForRun({ bypassCache: true, signal }),
-              tracker: probeTracker,
-              ...(options.discoveryDeps !== undefined
-                ? { discoveryDeps: options.discoveryDeps }
-                : {}),
+              ...cli,
+              // Codex looks for the install to update under CODEX_HOME, which may be another's.
+              envFor: (realBinaryPath) => {
+                const home = /^(.+)\/packages\/standalone\//.exec(realBinaryPath)?.[1];
+                return home !== undefined ? { CODEX_HOME: home } : {};
+              },
             },
+            update,
             abortSignal,
-          )
-        : Promise.resolve(unsupportedSignInResult("codex login")),
+          );
+        case "sign_in":
+          return signInToCodex(deps, abortSignal, browser);
+        case "sign_out":
+          return signOutOfCodex(deps, abortSignal);
+      }
+      return step satisfies never;
+    },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(

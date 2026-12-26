@@ -8,6 +8,7 @@ import {
   type StudioChat,
   type StudioHandoffPreview,
   type StudioRun,
+  type StudioProvider,
   type StudioScope,
   type StudioSettings,
 } from "@zeke/shared";
@@ -120,7 +121,12 @@ import type { StudioSlidesPdfPrinter } from "./studioSlidesPdfExport.ts";
 import type { StudioBoardPreviewRenderer } from "./studioBoardPreview.ts";
 import type { StudioSlidesPreviewRenderer } from "./studioSlidesPreview.ts";
 import { recoverInterruptedScopeStorage } from "./studioScopeRecovery.ts";
-import { runScopedStudioProviderAction } from "./studioProviderActions.ts";
+import { type FetchText, fetchTextFromWeb } from "./studioCliUpdates.ts";
+import {
+  type CheckedCliUpdates,
+  type RunningSignIns,
+  runScopedStudioProviderAction,
+} from "./studioProviderActions.ts";
 import {
   buildEmptyStudioSnapshot,
   buildPatchesInside,
@@ -184,6 +190,8 @@ export class StudioConfig extends Context.Service<
     readonly ghBinary?: string | null;
     /** Tests wait less for a provider's usage limit, and set the clock. */
     readonly providerLimitTiming?: ProviderLimitTiming;
+    /** Tests answer for the vendors' version pages. */
+    readonly fetchText?: FetchText;
     /** Tests wait less before a message wakes its thread. */
     readonly mailboxDelays?: StudioMailboxDelays;
   }
@@ -340,6 +348,9 @@ const makeStudio = Effect.gen(function* () {
   const accounts = yield* Accounts;
   const workspaces = yield* Workspaces;
   const browser = yield* SystemBrowser;
+  const signIns: RunningSignIns = new Map();
+  const signingOut = new Set<StudioProvider>();
+  const cliUpdates: CheckedCliUpdates = new Map();
   const clipboard = yield* Clipboard;
   const store = yield* StudioStore;
   const directories = yield* StudioDirectories;
@@ -515,6 +526,7 @@ const makeStudio = Effect.gen(function* () {
     hasLiveModels: (provider) => capabilities.hasLiveModels(provider),
     ensureRunnerCredentialsSynced: (provider) => capabilities.ensureRunnerSynced(provider),
     isProviderDisconnected: (provider, scope) => capabilities.isDisconnected(provider, scope),
+    isProviderSigningOut: (provider) => signingOut.has(provider),
     // `fileOps` is made below, before anything can be asked.
     boardAsks: {
       admit: (scope, request) => fileOps.boardAsks.admit(scope, request),
@@ -1862,6 +1874,10 @@ const makeStudio = Effect.gen(function* () {
         supervisor,
         browser,
         clipboard,
+        signIns,
+        signingOut,
+        cliUpdates,
+        fetchText: config.fetchText ?? fetchTextFromWeb,
       }),
 
     hasAccountData: (accountId) =>
