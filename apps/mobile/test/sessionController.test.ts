@@ -50,6 +50,7 @@ const serverOrigin = "https://work.zeke.so";
  * plugin does, and answers per bearer token.
  */
 const fakeServer = () => {
+  const savedDrafts = new Map<string, unknown>();
   const challenges = new Map<string, { readonly challenge: string; readonly user: typeof ada }>();
   const tokens = new Map<string, typeof ada>();
   const workspacesOf = new Map<string, Array<Workspace>>();
@@ -181,7 +182,7 @@ const fakeServer = () => {
       case `GET /api/workspaces/${acmeWorkspace.id}/drafts`:
         return user === undefined
           ? json(401, {})
-          : json(200, { _tag: "MessageDraftsList", drafts: [] });
+          : json(200, { _tag: "MessageDraftsList", drafts: [...savedDrafts.values()] });
       case "GET /api/me/analytics-preference":
         return user === undefined
           ? json(401, {})
@@ -206,10 +207,21 @@ const fakeServer = () => {
         tokens.delete(request.headers["authorization"]?.replace("Bearer ", "") ?? "");
         return json(200, {});
       default: {
-        const draftId = /\/channels\/[^/]+\/drafts\/([^/]+)$/.exec(path)?.[1];
-        return draftId !== undefined && user !== undefined
-          ? json(200, { _tag: "MessageDraftSaved", draftId, updatedAt: "2026-12-26T10:00:00.000Z" })
-          : json(404, {});
+        const [, channelId, id] = /\/channels\/([^/]+)\/drafts\/([^/]+)$/.exec(path) ?? [];
+        if (id === undefined || user === undefined) {
+          return json(404, {});
+        }
+        const updatedAt = "2026-12-26T10:00:00.000Z";
+        savedDrafts.set(id, {
+          _tag: "MessageDraft",
+          id,
+          channelId,
+          parentMessageId: null,
+          text: fields.get("text"),
+          picked: [],
+          updatedAt,
+        });
+        return json(200, { _tag: "MessageDraftSaved", draftId: id, updatedAt });
       }
     }
   };
