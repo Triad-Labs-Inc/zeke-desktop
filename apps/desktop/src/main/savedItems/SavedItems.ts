@@ -38,14 +38,14 @@ import {
 } from "./savedItemsLists.ts";
 
 /**
- * The person's saved messages ("Later") in the selected workspace, kept
+ * The person's saved messages in the selected workspace, kept
  * live, saving and unsaving messages, changing saved items, and showing a
  * reminder's notification. The rules of the list are in
  * `savedItemsLists.ts`; this file holds it, loads it and acts.
  *
  * - It holds and loads the list as `selectedWorkspaceList.ts` does for
- *   every list of the selected workspace, so the rail's Later badge (due
- *   reminders) shows from any place.
+ *   every list of the selected workspace, so the count on Home's Saved
+ *   shows from any place.
  * - Every live `SavedItemsChanged` of the workspace held, and every
  *   catch-up, reads the first page again a moment later; its `dueCount`
  *   shows at once.
@@ -73,9 +73,9 @@ export class SavedItemsListener extends Context.Service<
 export const savedItemsNotices = {
   notLoaded: "Zeke could not load your saved messages.",
   notLoadedMore: "Zeke could not load more saved messages. Try again in a moment.",
-  signedOut: "Sign in again to save messages for later.",
+  signedOut: "Sign in again to save messages.",
   notSaved: "Zeke could not save that message. Try again in a moment.",
-  notUnsaved: "Zeke could not remove that from Later. Try again in a moment.",
+  notUnsaved: "Zeke could not remove that from Saved. Try again in a moment.",
   notChanged: "Zeke could not change that saved message. Try again in a moment.",
   gone: "That message is no longer here.",
   itemGone: "That saved message is no longer in your list.",
@@ -459,7 +459,7 @@ export class SavedItems extends Context.Service<
       messageId: string,
       remindAt: DateTime.Utc | null | undefined,
     ): Effect.Effect<SavedItemAnswer>;
-    /** Removes message `messageId` of channel `key` from Later. */
+    /** Removes message `messageId` of channel `key` from Saved. */
     unsaveMessage(key: ChannelKey, messageId: string): Effect.Effect<SavedItemAnswer>;
     /** Changes one saved item's status, reminder, or both. */
     updateItem(

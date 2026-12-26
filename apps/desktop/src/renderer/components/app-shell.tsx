@@ -11,7 +11,7 @@ import { useFollowedThreads } from "../lib/useFollowedThreads.ts";
 import { useDocs } from "../lib/useDocs.ts";
 import { useStudioSync } from "../lib/studioStore.ts";
 import { inboxOf, useInbox } from "../lib/useInbox.ts";
-import { savedItemsOf, useSavedItems } from "../lib/useSavedItems.ts";
+import { useSavedItems } from "../lib/useSavedItems.ts";
 import { useAppearance } from "../lib/useAppearance.ts";
 import { useChannels } from "../lib/useChannels.ts";
 import { ComposerChoicesContext, useComposerChoices } from "../lib/useComposerChoices.ts";
@@ -284,7 +284,6 @@ export function AppShell() {
                 notificationSettings={notificationSettings}
                 unread={unread}
                 inboxUnread={inboxOf(inbox.view, selectedEntry)?.unreadCount ?? 0}
-                laterDue={savedItemsOf(savedItems.view, selectedEntry)?.counts.due ?? 0}
                 onJoinWithCode={() => {
                   if (canvasScreen !== null) {
                     settings.close();

@@ -10,12 +10,12 @@ import { Predicate } from "effect";
 import * as PagedList from "../workspaceLists/pagedList.ts";
 
 /**
- * The selected workspace's saved messages ("Later"), as pure functions
+ * The selected workspace's saved messages, as pure functions
  * over one value: `SavedItems` holds it, runs the loads and the changes,
  * and calls these with what they answer. Loading, paging and starting over
  * are a paged list's (`pagedList.ts`); the tab (`status`) and the
  * Reminders switch are its query, and start it over, keeping the counts
- * for the rail's badge and the tabs.
+ * for Home's Saved and the tabs.
  *
  * A change the person made shows at once from the server's answer: the
  * item takes its new place (or leaves a tab it no longer belongs to), and

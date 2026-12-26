@@ -93,11 +93,11 @@ import { MessageComposer } from "./message-composer.tsx";
 import { MessagePane } from "./message-list.tsx";
 import { FileDropOverlay, useFileDrop } from "./file-drop.tsx";
 import { draftPlaceOf } from "../lib/useAttachments.ts";
-import { ThreadPanel, type ThreadPaneHeader } from "./thread-panel.tsx";
+import { type ThreadBeside, ThreadPanel, type ThreadPaneHeader } from "./thread-panel.tsx";
 import { type PickedPaneParts, ThreadsPane, type ThreadsViewPane } from "./threads-pane.tsx";
 import { ArchivedBar, CouldNotLoad, LeftWorkspaceBar, ReadingBar } from "./channel-bars.tsx";
 import { InboxPane, type InboxViewPane } from "./inbox-pane.tsx";
-import { LaterPane, type LaterViewPane } from "./later-pane.tsx";
+import { SavedPage, type SavedViewPane } from "./saved-page.tsx";
 import { ChannelSearchDrawer } from "./channel-search-drawer.tsx";
 import { ChannelPinsDrawer } from "./channel-pins-drawer.tsx";
 import { Button } from "./ui/button.tsx";
@@ -108,13 +108,14 @@ import type { ConversationDocsTab } from "../lib/useConversationDocsTab.ts";
 
 /**
  * What the channel page shows: the channel's own page, or, beside a list,
- * only what was picked there (Home's Threads view, the Inbox).
+ * only what was picked there (Home's Threads view, the Inbox, and Saved,
+ * whose list is in the page too).
  */
 export type ChannelPageView =
   | { readonly kind: "channel" }
   | { readonly kind: "threads"; readonly pane: ThreadsViewPane }
   | { readonly kind: "inbox"; readonly pane: InboxViewPane }
-  | { readonly kind: "later"; readonly pane: LaterViewPane };
+  | { readonly kind: "saved"; readonly pane: SavedViewPane };
 
 const channelView: ChannelPageView = { kind: "channel" };
 
@@ -174,7 +175,8 @@ const noMessages: ReadonlyArray<MessageViewEncoded> = [];
  * and text box, to that list's pane, which shows only what was picked:
  * Home's Threads view its thread (`ThreadsPane`), the Inbox its item's
  * thread or its channel's list without the channel's header
- * (`InboxPane`), with the same rules for posting as here.
+ * (`InboxPane`), Saved its list with the thread on the right (`SavedPage`),
+ * with the same rules for posting as here.
  */
 export function ChannelPage({
   entry,
@@ -584,6 +586,7 @@ export function ChannelPage({
     target: ChannelEntry,
     open: NonNullable<typeof thread>,
     pane: ThreadPaneHeader | undefined,
+    beside?: ThreadBeside,
   ) => (
     <ThreadPanel
       key={`thread ${channelKey(entry, target)} ${open.parentMessageId}`}
@@ -598,11 +601,12 @@ export function ChannelPage({
       typing={whoIsTyping(entry, target, { channels, members, messages, live }, (typing) =>
         threadTypers(typing, open.parentMessageId),
       )}
-      focusWhenClosed={focusHeading}
+      focusWhenClosed={beside?.focusWhenClosed ?? focusHeading}
       mentions={composerMentions}
       editBlocked={editBlocked}
       canPost={canPost}
       pane={pane}
+      beside={beside}
       // A search result's reply, beside the main list only: from the
       // Inbox or Home's Threads, the page shows the channel first.
       reveal={
@@ -725,25 +729,32 @@ export function ChannelPage({
       viewerId: entry.accountId,
       channel,
       openThreadParentId: thread?.parentMessageId ?? null,
-      threadPanel: (target, header) =>
-        thread === null ? null : threadPanel(target, thread, header),
+      threadPanel: (target, header, beside) =>
+        thread === null ? null : threadPanel(target, thread, header, beside),
     };
-    const pickedLaterMessage =
-      view.kind === "later" && view.pane.pick !== null && thread !== null
-        ? view.pane.pick.target.messageId === null
-          ? thread.parent?.id === view.pane.pick.target.parentMessageId
-            ? thread.parent
-            : undefined
-          : thread.replies.find((reply) => reply.id === view.pane.pick?.target.messageId)
-        : undefined;
-    const pickedLaterSaved =
-      pickedLaterMessage === undefined ? undefined : pickedLaterMessage.isSaved === true;
+    const savedTarget = view.kind === "saved" ? pages.savedPick?.target : undefined;
+    const pickedSavedMessage =
+      savedTarget === undefined || thread === null
+        ? undefined
+        : [...(thread.parent === null ? [] : [thread.parent]), ...thread.replies].find(
+            (each) => each.id === (savedTarget.messageId ?? savedTarget.parentMessageId),
+          );
+    const isPickedSaved =
+      pickedSavedMessage === undefined ? undefined : pickedSavedMessage.isSaved === true;
     return (
       <MentionPeopleContext value={mentionPeople}>
         {view.kind === "threads" ? (
           <ThreadsPane parts={parts} pane={view.pane} />
-        ) : view.kind === "later" ? (
-          <LaterPane parts={parts} pane={view.pane} pickedSaved={pickedLaterSaved} />
+        ) : view.kind === "saved" ? (
+          <SavedPage
+            // Afresh for each workspace, as its list is.
+            key={`${entry.accountId} ${entry.workspace.id}`}
+            entry={entry}
+            pages={pages}
+            parts={parts}
+            pane={view.pane}
+            isPickedSaved={isPickedSaved}
+          />
         ) : (
           <InboxPane parts={parts} pane={view.pane} listColumn={listColumn} />
         )}

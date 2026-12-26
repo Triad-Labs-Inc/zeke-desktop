@@ -4,7 +4,7 @@ import type { SavedItemAnswer, SavedItemUpdate } from "../../savedItemsIpc.ts";
 import { type MainProcessView, useMainProcessView } from "./useMainProcessView.ts";
 import type { AccountWorkspace } from "./workspaces.ts";
 
-/** The saved messages ("Later") of one workspace, as the main process keeps them. */
+/** The saved messages of one workspace, as the main process keeps them. */
 export type WorkspaceSavedItems = NonNullable<SavedItemsViewEncoded["workspace"]>;
 export type SavedItemEntry = WorkspaceSavedItems["items"][number];
 
@@ -61,7 +61,7 @@ export function applySavedItemUpdate(
 /**
  * The saved messages, as the main process keeps them (see
  * `useMainProcessView`). The main process loads them for the active
- * workspace by itself, so the rail's Later badge shows from any place, and
+ * workspace by itself, so the count on Home's Saved shows from any place, and
  * follows the live connection; the window shows them and changes them.
  */
 export function useSavedItems(): SavedItemsController {
@@ -166,3 +166,18 @@ export const savedItemTargetOf = (item: SavedItemEntry) => ({
   parentMessageId: item.parentMessageId ?? item.messageId,
   messageId: item.parentMessageId === null ? null : item.messageId,
 });
+
+/** Where a saved message is: "in #launch", or which kind of conversation it is in. */
+export function savedPlaceWords(item: SavedItemEntry, viewerId: string): string {
+  if (item.channelKind === "channel" && item.channelName !== null) {
+    return `in #${item.channelName}`;
+  }
+  const others =
+    item.people.filter((person) => person.userId !== viewerId).length +
+    (item.slackPeople?.length ?? 0);
+  return others === 0
+    ? "in your notes"
+    : others === 1
+      ? "in a direct message"
+      : "in a group conversation";
+}

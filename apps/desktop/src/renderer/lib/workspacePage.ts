@@ -15,7 +15,7 @@ export type WorkspacePage =
   | "pick-conversation"
   | "invite"
   | "inbox"
-  | "later"
+  | "saved"
   | "docs"
   | "studio"
   | "threads"
@@ -26,7 +26,7 @@ export type WorkspacePage =
 const pagePlaces: ReadonlySet<Place> = new Set<Place>([
   "browse-channels",
   "inbox",
-  "later",
+  "saved",
   "docs",
   "studio",
 ]);

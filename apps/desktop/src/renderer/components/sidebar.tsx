@@ -1,7 +1,7 @@
 import type { FollowedThreadsViewEncoded, LiveViewEncoded, UnreadViewEncoded } from "@zeke/shared";
 import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canHideConversation } from "@zeke/shared/workspacePermissions";
-import { ChevronRightIcon, EllipsisIcon, ListFilterIcon, XIcon } from "lucide-react";
+import { BookmarkIcon, ChevronRightIcon, EllipsisIcon, ListFilterIcon, XIcon } from "lucide-react";
 import { type ReactNode, type RefObject, useId, useRef } from "react";
 import { followedThreadsOf } from "../lib/useFollowedThreads.ts";
 import type { MainProcessView } from "../lib/useMainProcessView.ts";
@@ -34,8 +34,7 @@ import type { DocsController } from "../lib/useDocs.ts";
 import { useStudioStore } from "../lib/studioStore.ts";
 import { StudioSidebar } from "./studio/studio-sidebar.tsx";
 import { InboxDirectory } from "./inbox-directory.tsx";
-import { LaterDirectory } from "./later-directory.tsx";
-import type { SavedItemsController } from "../lib/useSavedItems.ts";
+import { type SavedItemsController, savedItemsOf } from "../lib/useSavedItems.ts";
 import type { InboxController } from "../lib/useInbox.ts";
 import type { NotificationSettingsController } from "../lib/useNotificationSettings.ts";
 import { ChannelLabel } from "./channels.tsx";
@@ -62,7 +61,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { HomeViewSwitch, ThreadsDirectory } from "./threads-directory.tsx";
 
 /**
- * The look of a page in the sidebar: each channel, and the sections of
+ * The look of a page in the sidebar: Saved, each channel, and the sections of
  * Settings, each 28 high with 2 between them. Hover is lighter
  * than the page on screen, which keeps its own colour while hovered.
  */
@@ -83,8 +82,8 @@ export const sidebarColumnClass =
   "relative flex shrink-0 flex-col gap-4 border-r border-sidebar-border bg-sidebar px-2 py-3.5";
 
 /**
- * The column in the DMs place (`DmsDirectory`), the Inbox
- * (`InboxDirectory`) and Later (`LaterDirectory`): shares the same user-resizable width as Home and
+ * The column in the DMs place (`DmsDirectory`) and the Inbox
+ * (`InboxDirectory`): shares the same user-resizable width as Home and
  * Settings (`useSidebarWidth`), with its own horizontal padding.
  */
 export const directoryColumnClass =
@@ -95,13 +94,12 @@ export const directoryColumnClass =
  * themselves); Docs, like Home, sits in the padded sidebar column.
  */
 export const usesDirectoryColumn = (directory: WorkspaceDirectory | null) =>
-  directory === "dms" || directory === "inbox" || directory === "later";
+  directory === "dms" || directory === "inbox";
 
 /** The gap between a directory's own parts. */
 const directoryGapClass: Readonly<Record<WorkspaceDirectory, string | undefined>> = {
   dms: "gap-2",
   inbox: "gap-0",
-  later: "gap-0",
   docs: undefined,
   studio: undefined,
 };
@@ -123,7 +121,7 @@ const sectionTitles: Readonly<Record<SidebarSectionKey, string>> = {
 /**
  * The workspace's sidebar: the selected workspace's name, then the rail's
  * place. In Home: Chats | Threads, the view menu ("View options") and New
- * message, then four sections that collapse (Shared channels, Favorites,
+ * message, then Saved and four sections that collapse (Shared channels, Favorites,
  * Channels, Direct messages; see `sidebarSections.ts` for what
  * goes where). In DMs, the list of direct messages (`DmsDirectory`) in
  * place of all of it, in the Inbox its items (`InboxDirectory`), in Docs
@@ -162,7 +160,7 @@ export function Sidebar({
   threads: MainProcessView<FollowedThreadsViewEncoded>;
   /** The Inbox, listed in the Inbox place. */
   inbox: InboxController;
-  /** The saved messages, listed in Later. */
+  /** The saved messages, for the count on Home's Saved. */
   savedItems: SavedItemsController;
   /** The workspace's docs, listed in the Docs place. */
   docs: DocsController;
@@ -197,8 +195,6 @@ export function Sidebar({
             notificationSettings={notificationSettings}
           />
         );
-      case "later":
-        return <LaterDirectory entry={entry} pages={pages} savedItems={savedItems} />;
       case "studio":
         return <StudioSidebar key={entryKey(entry)} pages={pages} />;
     }
@@ -248,6 +244,7 @@ export function Sidebar({
               live={live}
               unread={unread}
               threads={threads}
+              savedCount={savedItemsOf(savedItems.view, selected)?.counts.inProgress ?? 0}
             />
           )}
         </>
@@ -337,6 +334,7 @@ function HomeSidebar({
   live,
   unread,
   threads,
+  savedCount,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -345,6 +343,8 @@ function HomeSidebar({
   unread: UnreadViewEncoded | undefined;
   /** The followed threads: the Threads view, and the dot on its switch. */
   threads: MainProcessView<FollowedThreadsViewEncoded>;
+  /** How many saved messages are in progress. */
+  savedCount: number;
 }) {
   const inThreads = pages.homeView === "threads";
   const threadsUnread = followedThreadsOf(threads.view, entry)?.hasUnread ?? false;
@@ -382,6 +382,7 @@ function HomeSidebar({
           preferences={preferences}
           setPreferences={setPreferences}
           viewMenuButton={viewMenuButton}
+          savedCount={savedCount}
         />
       )}
     </>
@@ -390,7 +391,7 @@ function HomeSidebar({
 
 /**
  * Chats view under the Home switcher: the "Unreads only" chip while that
- * filter is on, then the four collapsible channel/DM sections.
+ * filter is on, Saved, then the four collapsible channel/DM sections.
  */
 function HomeChatsNav({
   entry,
@@ -401,6 +402,7 @@ function HomeChatsNav({
   preferences,
   setPreferences,
   viewMenuButton,
+  savedCount,
 }: {
   entry: AccountWorkspace;
   channels: ChannelsController;
@@ -410,6 +412,7 @@ function HomeChatsNav({
   preferences: SidebarPreferences;
   setPreferences: (next: SidebarPreferences) => void;
   viewMenuButton: RefObject<HTMLButtonElement | null>;
+  savedCount: number;
 }) {
   const shown = channelsOf(channels, entry);
   const shownLive = liveOf(live, entry);
@@ -468,6 +471,31 @@ function HomeChatsNav({
         aria-label="Workspace pages"
         className="flex min-h-0 flex-col overflow-y-auto [scrollbar-gutter:stable]"
       >
+        <ul className="flex flex-col gap-0.5">
+          <li>
+            <button
+              type="button"
+              aria-current={pages.page === "saved" ? "page" : undefined}
+              onClick={() => pages.go("saved")}
+              className={pageButtonClass}
+            >
+              <BookmarkIcon aria-hidden="true" />
+              Saved
+              {savedCount === 0 ? null : (
+                <>
+                  <span
+                    aria-hidden="true"
+                    data-saved-count=""
+                    className="ml-auto text-xs text-muted-foreground tabular-nums"
+                  >
+                    {savedCount}
+                  </span>
+                  <span className="sr-only">, {savedCount} in progress</span>
+                </>
+              )}
+            </button>
+          </li>
+        </ul>
         {sections.map((section) => {
           const hasActions = section.key === "channels" || section.key === "directMessages";
           // Shared channels and Favorites show only with something in

@@ -5,7 +5,7 @@ import { isThreadPicked } from "../lib/followedThreads.ts";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { markReadRequestOf } from "../lib/inboxItems.ts";
 import { type InboxController, inboxOf } from "../lib/useInbox.ts";
-import { type SavedItemsController, savedItemsOf } from "../lib/useSavedItems.ts";
+import type { SavedItemsController } from "../lib/useSavedItems.ts";
 import type { SlackController } from "../lib/useSlack.ts";
 import { accountNameOf, type AccountsController, hasUsableAccount } from "../lib/useAccounts.ts";
 import {
@@ -54,7 +54,8 @@ import { StudioPage } from "./studio/studio-page.tsx";
 
 /**
  * The main column: the selected workspace's Invite page, its Inbox,
- * Browse channels (`ChannelBrowsePage`), the doc open in Docs (`DocPage`,
+ * Browse channels (`ChannelBrowsePage`), Saved (`SavedPage`, through the
+ * channel page), the doc open in Docs (`DocPage`,
  * which opens it while shown and closes it once gone), or its selected channel's page,
  * as `pages.page` says: in DMs, a quiet line
  * until a conversation is picked; in Home's Threads view, the thread
@@ -96,7 +97,7 @@ export function MainArea({
   unread: UnreadViewEncoded | undefined;
   /** The Inbox, for the item picked there and its Mark read. */
   inbox: InboxController;
-  /** The saved messages, for the item picked in Later and its changes. */
+  /** The saved messages, listed in Saved. */
   savedItems: SavedItemsController;
   /** The workspace's docs, and the one open in Docs. */
   docs: DocsController;
@@ -295,22 +296,11 @@ export function MainArea({
           },
         });
       }
-      case "later": {
-        const pick = pages.laterPick;
+      case "saved":
         return channelPage({
-          kind: "later",
+          kind: "saved",
           pane: {
-            pick,
-            item:
-              pick === null
-                ? undefined
-                : savedItemsOf(savedItems.view, selected)?.items.find(
-                    (item) => item.id === pick.savedItemId,
-                  ),
-            lastUpdate: savedItems.lastUpdateFor(accountId, workspaceId, pick?.savedItemId),
-            actionError: savedItems.actionErrorFor(accountId, workspaceId),
-            onUpdate: (savedItemId, update) =>
-              savedItems.updateItem(accountId, workspaceId, savedItemId, update),
+            savedItems,
             onOpenIn: (target) => {
               pages.open({
                 place: target.isConversation ? "dms" : "home",
@@ -320,7 +310,6 @@ export function MainArea({
             },
           },
         });
-      }
       case "docs": {
         const people = membersOf(members, selected)?.members ?? noMembers;
         const messageable = candidatesOf(channels, selected);

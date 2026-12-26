@@ -41,7 +41,7 @@ import { installPinsAndSavedRoutes, savedItem } from "./pinsAndSavedRoutes.ts";
 import { makeWorkspacesWorld, serverAddressOf, waitForWorkspaces } from "./workspacesFakes.ts";
 
 /**
- * Pins and "Save for later" in the main process (`Pins.ts`,
+ * Pins and saved messages in the main process (`Pins.ts`,
  * `SavedItems.ts`), over the fake server and the fake room: reading a
  * channel's pins, a pin showing at once on its row and in the channel's
  * count, a refusal said in plain words, the room's `PinsChanged`; the
@@ -296,7 +296,7 @@ describe("Pins", () => {
   );
 });
 
-describe("Saved for later", () => {
+describe("Saved messages", () => {
   it.effect("loads by itself for the selected workspace, with its counts, and its tabs ask", () =>
     Effect.gen(function* () {
       const setup = adaWorld();

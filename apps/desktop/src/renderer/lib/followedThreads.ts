@@ -30,7 +30,7 @@ export function threadPlaceOf(thread: PlaceFields, viewerId: string): ThreadPlac
 }
 
 /** "1 file", "3 files". */
-const filesWords = (count: number) => (count === 1 ? "1 file" : `${count} files`);
+export const filesWords = (count: number) => (count === 1 ? "1 file" : `${count} files`);
 
 /** A message's name for its writer: "You", their name, or "Deleted account". */
 export function writerOf(

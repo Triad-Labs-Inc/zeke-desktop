@@ -2,7 +2,7 @@ import type { SavedItemsViewEncoded } from "@zeke/shared";
 import type { SavedItemStatus } from "@zeke/shared/savedItemRules";
 
 /**
- * The IPC of "Save for later" ("Later" in the rail), apart from `ipc.ts`
+ * The IPC of saved messages (Saved, in Home), apart from `ipc.ts`
  * (which spreads these names into `IpcChannel` and whose `ZekeApi`
  * extends {@link SavedItemsZekeApi}), so that file stays small.
  */
@@ -89,7 +89,7 @@ export interface SavedItemsZekeApi {
   /** "Show more". */
   loadMoreSavedItems(accountId: string, workspaceId: string): Promise<SavedItemsViewEncoded>;
   /**
-   * Saves the message for later, with a reminder at `remindAt` (ISO 8601
+   * Saves the message, with a reminder at `remindAt` (ISO 8601
    * in UTC) or none; saving it again puts it back in progress.
    */
   saveMessage(
@@ -99,7 +99,7 @@ export interface SavedItemsZekeApi {
     messageId: string,
     remindAt?: string | null,
   ): Promise<SavedItemAnswer>;
-  /** Removes the message from Later. */
+  /** Removes the message from Saved. */
   unsaveMessage(
     accountId: string,
     workspaceId: string,
@@ -119,7 +119,7 @@ export interface SavedItemsZekeApi {
     workspaceId: string,
     savedItemId: string,
   ): Promise<SavedItemAnswer>;
-  /** Shows the item's channel and its thread beside the Later list. */
+  /** Shows the item's channel and its thread beside the list. */
   openSavedItem(accountId: string, workspaceId: string, target: SavedItemTarget): Promise<void>;
   /** Calls `listener` with every new view; returns a function that stops it. */
   onSavedItemsChanged(listener: (view: SavedItemsViewEncoded) => void): () => void;

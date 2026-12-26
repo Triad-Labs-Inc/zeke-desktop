@@ -18,11 +18,11 @@ import {
 } from "./fakeZeke.tsx";
 
 /*
- * Pinning and "Save for later" in the window: the header's pinned count
- * and its Pinned drawer, the pinned cue on a row, the bar's Save and the
- * More menu's Save, Remind me and Pin (by who may), and Later on the rail:
- * its badge of due reminders, its tabs and groups, its cards' Complete,
- * and the pane's reminder strip with Snooze and Clear.
+ * Pinning and saving messages in the window: the header's pinned count and
+ * its Pinned drawer, the pinned cue on a row, the bar's Save and the More
+ * menu's Save, Remind me and Pin (by who may), and Saved in Home: its row
+ * and number, its tabs, its rows' Complete, and the panel on the right with
+ * its reminder strip, Snooze and Clear.
  */
 
 installDialogShims();
@@ -309,7 +309,7 @@ describe("Pins on the channel page", () => {
       role: "member",
     });
     menu = await openMore(user, await rowOf("Lunch?"));
-    expect(menuWords(menu)).toContain("Save for laterS");
+    expect(menuWords(menu)).toContain("SaveS");
     expect(menuWords(menu).some((words) => (words ?? "").startsWith("Pin"))).toBe(false);
     await user.keyboard("{Escape}");
     cleanup();
@@ -336,7 +336,7 @@ describe("Pins on the channel page", () => {
   });
 });
 
-describe("Save for later in the list", () => {
+describe("Save in the list", () => {
   it("saves from the bar's bookmark, and shows a saved one filled", async () => {
     const zeke = renderWith({
       messages: messagesWith([message(2, "Lunch?"), message(3, "Ship it", { isSaved: true })]),
@@ -345,7 +345,7 @@ describe("Save for later in the list", () => {
     const row = await rowOf("Lunch?");
     await user.hover(row);
     const bar = within(row).getByRole("toolbar", { name: "Message actions" });
-    const save = within(bar).getByRole("button", { name: "Save for later" });
+    const save = within(bar).getByRole("button", { name: "Save" });
     expect(save.getAttribute("aria-pressed")).toBe("false");
     await user.click(save);
     expect(zeke.savedCalls.at(-1)).toEqual({
@@ -400,7 +400,7 @@ describe("Save for later in the list", () => {
   });
 });
 
-const laterView = (
+const savedView = (
   items: ReadonlyArray<ReturnType<typeof savedItem>>,
   extra: Partial<NonNullable<SavedItemsViewEncoded["workspace"]>> = {},
 ): SavedItemsViewEncoded => ({
@@ -435,145 +435,253 @@ const plainItem = savedItem("22222222-2222-4222-8222-222222222222", "m-2", gener
   text: "Lunch?",
 });
 
-describe("Later", () => {
-  it("sits under Inbox on the rail, with a badge of due reminders only", async () => {
-    renderWith({ savedItems: laterView([dueItem, plainItem]) });
+const sidebar = () => screen.getByRole("complementary", { name: "Workspace" });
+const savedRow = () => within(sidebar()).findByRole("button", { name: /^Saved/ });
+const placeButton = (name: string) =>
+  within(screen.getByRole("navigation", { name: "Places" })).getByRole("button", { name });
+
+/** Opens Saved from Home's sidebar, and resolves to its page. */
+async function openSaved(user: ReturnType<typeof userEvent.setup>) {
+  await screen.findByRole("navigation", { name: "Places" });
+  await user.click(await savedRow());
+  return screen.findByRole("main", { name: "Saved" });
+}
+
+const itemButton = (id: string) => {
+  const found = document.querySelector<HTMLElement>(`[data-saved-item="${id}"]`);
+  if (found === null) throw new Error("No such saved message");
+  return found;
+};
+
+const dueThread = {
+  parentMessageId: "m-1",
+  parent: message(1, "Deploy is scheduled for Friday", { isSaved: true }),
+  replies: [],
+  status: "loaded",
+  hasOlder: false,
+  olderStatus: "idle",
+  unsent: [],
+  newAfterSequence: null,
+  following: false,
+} as const;
+
+/** The messages view once the main process opened the due item's thread. */
+const dueOpened = (parent: MessageEncoded = dueThread.parent) =>
+  messagesWith([parent], { thread: { ...dueThread, parent } });
+
+const panel = () => screen.findByRole("complementary", { name: "Thread" });
+
+describe("Saved in Home", () => {
+  it("is a row under Chats with how many are in progress, and nothing at 0; the rail has no Later", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem, plainItem]) });
     const places = await screen.findByRole("navigation", { name: "Places" });
-    const later = within(places).getByRole("button", { name: /^Later/ });
-    expect(later.querySelector("[data-rail-count]")?.textContent).toBe("1");
-    expect(later.textContent).toContain("1 reminder due");
-    cleanup();
-    renderWith({ savedItems: laterView([plainItem]) });
-    const quiet = within(await screen.findByRole("navigation", { name: "Places" })).getByRole(
-      "button",
-      { name: /^Later/ },
-    );
-    expect(quiet.querySelector("[data-rail-count]")).toBeNull();
+    expect(within(places).queryByRole("button", { name: /Later|Saved/ })).toBeNull();
+    const row = await savedRow();
+    expect(row.querySelector("[data-saved-count]")?.textContent).toBe("2");
+    expect(row.textContent).toContain("2 in progress");
+    // A due reminder is the Inbox's to say.
+    expect(row.textContent).not.toContain("due");
+
+    act(() => zeke.pushSavedItems(savedView([])));
+    expect(row.querySelector("[data-saved-count]")).toBeNull();
+    expect(row.textContent).toBe("Saved");
   });
 
-  it("lists in progress as Due & upcoming then Saved, with tabs and Reminders", async () => {
-    const zeke = renderWith({ savedItems: laterView([dueItem, plainItem]) });
+  it("opens its list in the middle, Home staying lit and the sidebar staying Home's", async () => {
+    renderWith({ savedItems: savedView([dueItem, plainItem]) });
     const user = userEvent.setup();
-    await user.click(
-      within(await screen.findByRole("navigation", { name: "Places" })).getByRole("button", {
-        name: /^Later/,
-      }),
-    );
-    const due = await screen.findByRole("region", { name: "Due & upcoming" });
-    expect(within(due).getByText(/Overdue/)).toBeTruthy();
-    expect(within(due).getByText("Deploy is scheduled for Friday")).toBeTruthy();
-    const saved = screen.getByRole("region", { name: "Saved" });
-    expect(within(saved).getByText("Lunch?")).toBeTruthy();
-    expect(document.querySelector('[data-reminder-pill="due"]')).toBeTruthy();
+    const page = await openSaved(user);
+    expect((await savedRow()).getAttribute("aria-current")).toBe("page");
+    expect(placeButton("Home").getAttribute("aria-current")).toBe("page");
+    const general = within(sidebar()).getByRole("button", { name: "general" });
+    expect(general.getAttribute("aria-current")).toBeNull();
 
-    await user.click(screen.getByRole("radio", { name: "Archived" }));
+    expect(page.textContent).toContain("Only you can see this");
+    const rows = within(within(page).getByRole("list", { name: "Saved messages" })).getAllByRole(
+      "listitem",
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Grace in #general");
+    expect(rows[0]?.textContent).toContain("Deploy is scheduled for Friday");
+    expect(rows[0]?.querySelector('[data-reminder-chip="due"]')?.textContent).toMatch(/^Due /);
+    expect(rows[1]?.querySelector("[data-reminder-chip]")).toBeNull();
+
+    // A channel leaves it.
+    await user.click(general);
+    expect(await screen.findByRole("heading", { level: 1, name: "general" })).toBeTruthy();
+    expect((await savedRow()).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("has its tabs in order, with the count, and the Reminders switch", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem, plainItem]) });
+    const user = userEvent.setup();
+    const page = await openSaved(user);
+    const tabs = within(page).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["In progress2", "Completed", "Archived"]);
+    await user.click(within(page).getByRole("tab", { name: "Archived" }));
     expect(zeke.savedCalls.at(-1)).toEqual({
       name: "setSavedItemsStatus",
       args: [adaAccount.id, engineId, "archived"],
     });
-    await user.click(screen.getByRole("button", { name: "Reminders" }));
-    expect(zeke.savedCalls.at(-1)?.name).toBe("setSavedItemsRemindersOnly");
+    await user.click(within(page).getByRole("button", { name: "Reminders" }));
+    expect(zeke.savedCalls.at(-1)).toEqual({
+      name: "setSavedItemsRemindersOnly",
+      args: [adaAccount.id, engineId, true],
+    });
   });
 
-  it("says so calmly when a tab holds nothing", async () => {
-    renderWith({ savedItems: laterView([], { status: "completed" }) });
+  it("says so calmly when a tab holds nothing, and offers Try again when it did not load", async () => {
+    const zeke = renderWith({ savedItems: savedView([], { status: "completed" }) });
     const user = userEvent.setup();
-    await user.click(
-      within(await screen.findByRole("navigation", { name: "Places" })).getByRole("button", {
-        name: /^Later/,
-      }),
-    );
-    expect(await screen.findByText("No completed items")).toBeTruthy();
+    const page = await openSaved(user);
+    expect(within(page).getByText("No completed items")).toBeTruthy();
+    const problem = "Zeke could not load your saved messages.";
+    act(() => zeke.pushSavedItems(savedView([], { loadStatus: "error", error: problem })));
+    expect(within(page).getByRole("alert").textContent).toBe(problem);
+    await user.click(within(page).getByRole("button", { name: "Try again" }));
+    expect(zeke.savedCalls.at(-1)?.name).toBe("refreshSavedItems");
   });
 
-  it("completes from a card, and opens a picked one beside the list with its reminder strip", async () => {
-    const thread = {
-      parentMessageId: "m-1",
-      parent: message(1, "Deploy is scheduled for Friday", { isSaved: true }),
-      replies: [],
-      status: "loaded",
-      hasOlder: false,
-      olderStatus: "idle",
-      unsent: [],
-      newAfterSequence: null,
-      following: false,
-    } as const;
-    const zeke = renderWith({ savedItems: laterView([dueItem, plainItem]) });
+  it("is a stop for Back, Forward and Recents, and Threads leads out of it", async () => {
+    renderWith({ savedItems: savedView([plainItem]) });
     const user = userEvent.setup();
-    await user.click(
-      within(await screen.findByRole("navigation", { name: "Places" })).getByRole("button", {
-        name: /^Later/,
-      }),
-    );
-    await screen.findByRole("region", { name: "Due & upcoming" });
-    const card = document.querySelector<HTMLElement>(`[data-saved-item="${dueItem.id}"]`);
-    const cardRow = card?.closest("li");
-    if (card === null || cardRow === null || cardRow === undefined) throw new Error("No card");
-    await user.click(within(cardRow).getByRole("button", { name: "Complete Grace's message" }));
+    await openSaved(user);
+    await user.click(placeButton("Inbox"));
+    await screen.findByRole("main", { name: "Inbox" });
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    expect(await screen.findByRole("main", { name: "Saved" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Recents" }));
+    const recents = await screen.findByRole("menu", { name: "Recents" });
+    expect(within(recents).getByRole("menuitem", { name: "Saved" })).toBeTruthy();
+    await user.keyboard("{Escape}");
+
+    await user.click(within(sidebar()).getByRole("radio", { name: "Threads" }));
+    expect(await screen.findByRole("main", { name: "Thread" })).toBeTruthy();
+    expect(placeButton("Home").getAttribute("aria-current")).toBe("page");
+    await user.click(within(sidebar()).getByRole("radio", { name: "Chats" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "general" })).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Go back" }));
+    expect(await screen.findByRole("main", { name: "Saved" })).toBeTruthy();
+  });
+
+  it("completes from a row, and says why when that failed", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem, plainItem]) });
+    const user = userEvent.setup();
+    const page = await openSaved(user);
+    const row = itemButton(dueItem.id).closest("li");
+    if (row === null) throw new Error("No row");
+    await user.click(within(row).getByRole("button", { name: "Complete Grace's message" }));
     expect(zeke.savedCalls.at(-1)).toEqual({
       name: "updateSavedItem",
       args: [adaAccount.id, engineId, dueItem.id, { status: "completed" }],
     });
+    const problem = "Zeke could not change that saved message. Try again in a moment.";
+    vi.spyOn(window.zeke, "updateSavedItem").mockResolvedValue({ ok: false, message: problem });
+    await user.click(within(row).getByRole("button", { name: "Complete Grace's message" }));
+    expect((await within(page).findByRole("alert")).textContent).toBe(problem);
+  });
+});
 
-    await user.click(card);
-    await waitFor(() =>
-      expect(zeke.savedCalls.some((call) => call.name === "openSavedItem")).toBe(true),
-    );
-    expect(zeke.savedCalls.find((call) => call.name === "openSavedItem")?.args[2]).toEqual({
-      channelId: general.id,
-      parentMessageId: "m-1",
-      messageId: null,
+describe("A saved message on the right of the list", () => {
+  it("opens its thread there, with Snooze, Clear and Archive, and stays once it left the tab", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem, plainItem]) });
+    const user = userEvent.setup();
+    const page = await openSaved(user);
+    await user.click(itemButton(dueItem.id));
+    expect(zeke.savedCalls.at(-1)).toEqual({
+      name: "openSavedItem",
+      args: [
+        adaAccount.id,
+        engineId,
+        { channelId: general.id, parentMessageId: "m-1", messageId: null },
+      ],
     });
-    act(() => {
-      // Simulate opening an item saved on another device whose cached local
-      // thread message has isSaved unset: LaterPane must not crash with a
-      // re-render loop when pane.item is still present.
-      const { isSaved: _dropped, ...unsavedParent } = thread.parent;
-      zeke.pushMessages(
-        messagesWith([unsavedParent], {
-          thread: { ...thread, parent: unsavedParent },
-        }),
-      );
-    });
-    const strip = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>("[data-reminder-strip]");
-      if (found === null) throw new Error("No reminder strip yet");
-      return found;
-    });
-    expect(strip.textContent).toContain("Reminder due");
+    expect(itemButton(dueItem.id).getAttribute("aria-current")).toBe("true");
+    expect((await savedRow()).getAttribute("aria-current")).toBe("page");
+    // A cached copy from before another device saved it does not say so.
+    const { isSaved: _dropped, ...unsavedParent } = dueThread.parent;
+    act(() => zeke.pushMessages(dueOpened(unsavedParent)));
+    const side = await panel();
+    // The list stays beside it.
+    expect(within(page).getByRole("list", { name: "Saved messages" })).toBeTruthy();
+    expect(side.textContent).not.toContain("Removed from Saved");
+
+    const strip = side.querySelector<HTMLElement>("[data-reminder-strip]");
+    if (strip === null) throw new Error("No reminder strip");
+    expect(strip.textContent).toMatch(/^Reminder due · \d/);
     await user.click(within(strip).getByRole("button", { name: "Snooze 1h" }));
-    const snooze = zeke.savedCalls.at(-1);
-    expect(snooze?.name).toBe("updateSavedItem");
-    expect(snooze?.args[3]).toHaveProperty("remindAt");
+    expect(zeke.savedCalls.at(-1)?.args[3]).toHaveProperty("remindAt");
     await user.click(within(strip).getByRole("button", { name: "Clear" }));
     expect(zeke.savedCalls.at(-1)?.args[3]).toEqual({ remindAt: null });
-    const pane = screen.getByRole("main", { name: "Later" });
-    expect(within(pane).getByRole("button", { name: /Open in channel/ })).toBeTruthy();
-    await user.click(within(pane).getByRole("button", { name: "Archive" }));
+    await user.click(within(side).getByRole("button", { name: "Archive" }));
     expect(zeke.savedCalls.at(-1)?.args[3]).toEqual({ status: "archived" });
-    // Once the archived item leaves the In progress list, the pane reflects its
-    // archived status (Move to In progress) and hides the overdue reminder strip.
+    act(() => zeke.pushSavedItems(savedView([plainItem])));
+    expect(await within(side).findByRole("button", { name: "Move to In progress" })).toBeTruthy();
+    expect(side.querySelector("[data-reminder-strip]")).toBeNull();
+    expect((await savedRow()).textContent).toContain("1 in progress");
+  });
+
+  it("closes with Escape or Close, the focus back on its row and the list staying", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem, plainItem]) });
+    const closed = vi.spyOn(window.zeke, "closeThread");
+    const user = userEvent.setup();
+    const page = await openSaved(user);
+    await user.click(itemButton(dueItem.id));
+    act(() => zeke.pushMessages(dueOpened()));
+    const box = await within(await panel()).findByRole("textbox", { name: "Reply in thread" });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(within(page).queryByRole("complementary")).toBeNull());
+    expect(closed).toHaveBeenCalledWith(adaAccount.id, engineId, general.id);
+    expect(document.activeElement).toBe(itemButton(dueItem.id));
+
+    // Its row gone meanwhile: the page's heading takes the focus.
+    await user.click(itemButton(dueItem.id));
+    act(() => zeke.pushMessages(dueOpened()));
+    await panel();
+    act(() => zeke.pushSavedItems(savedView([plainItem])));
+    await user.click(screen.getByRole("button", { name: "Close thread" }));
+    await waitFor(() => expect(within(page).queryByRole("complementary")).toBeNull());
+    expect(document.activeElement).toBe(within(page).getByRole("heading", { name: "Saved" }));
+  });
+
+  it("says a message was removed from Saved, and keeps its thread", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem]) });
+    const user = userEvent.setup();
+    await openSaved(user);
+    await user.click(itemButton(dueItem.id));
+    act(() => zeke.pushMessages(dueOpened()));
+    const side = await panel();
     act(() => {
-      zeke.pushSavedItems({
-        _tag: "SavedItemsView",
-        workspace: {
-          accountId: adaAccount.id,
-          workspaceId: engineId,
-          status: "in_progress",
-          remindersOnly: false,
-          items: [plainItem],
-          counts: { inProgress: 1, archived: 1, completed: 0, due: 0 },
-          hasMore: false,
-          reloading: false,
-          loadingMore: false,
-          loadStatus: "loaded",
-          error: null,
-        },
-      });
+      zeke.pushSavedItems(savedView([]));
+      zeke.pushMessages(dueOpened({ ...dueThread.parent, isSaved: false }));
     });
-    await waitFor(() =>
-      expect(within(pane).getByRole("button", { name: "Move to In progress" })).toBeTruthy(),
-    );
-    expect(document.querySelector("[data-reminder-strip]")).toBeNull();
+    expect(await within(side).findByText("Removed from Saved")).toBeTruthy();
+    expect(within(side).queryByRole("button", { name: "Archive" })).toBeNull();
+  });
+
+  it("says so when the message's channel cannot be opened any more, and can be closed", async () => {
+    const elsewhere = savedItem("33333333-3333-4333-8333-333333333333", "m-7", "c-gone", {
+      text: "From a channel you left",
+    });
+    renderWith({ savedItems: savedView([elsewhere]) });
+    const user = userEvent.setup();
+    const page = await openSaved(user);
+    await user.click(itemButton(elsewhere.id));
+    expect(await within(page).findByText(/Zeke could not open this message/)).toBeTruthy();
+    await user.click(within(page).getByRole("button", { name: "Close thread" }));
+    expect(within(page).queryByRole("complementary")).toBeNull();
+    expect(document.activeElement).toBe(itemButton(elsewhere.id));
+  });
+
+  it("goes to where the message was written with Open in channel", async () => {
+    const zeke = renderWith({ savedItems: savedView([dueItem]) });
+    const user = userEvent.setup();
+    await openSaved(user);
+    await user.click(itemButton(dueItem.id));
+    act(() => zeke.pushMessages(dueOpened()));
+    await user.click(within(await panel()).getByRole("button", { name: "Open in channel" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "general" })).toBeTruthy();
+    expect((await savedRow()).getAttribute("aria-current")).toBeNull();
   });
 });
