@@ -493,6 +493,31 @@ describe("words a Word file must not lose silently", () => {
   });
 });
 
+describe("a paragraph in the Title style", () => {
+  const styles = '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/></w:style>';
+  const titled = (inside: string) =>
+    lines(`<w:p><w:pPr><w:pStyle w:val="Title"/></w:pPr>${inside}</w:p>${words("Then")}`, {
+      styles,
+      pictures: { bars: ["bars.png", barsPng()] },
+    });
+  const comment = '<w:r><w:commentReference w:id="1"/></w:r>';
+
+  it("gives the doc its title, and its picture the start of the text", async () => {
+    const { title, content, leftOut } = await titled(`${runOf(said("Plan"))}${picture("bars")}`);
+    expect(title).toBe("Plan");
+    expect(content).toMatchObject([{ attrs: { imageId: "picture-1" } }, one("Then")]);
+    expect(leftOut).toEqual(nothingLeftOut);
+  });
+
+  it("is read once when it is no title after all", async () => {
+    const long = await titled(`${runOf(said("Annual review ".repeat(30)))}${comment}`);
+    expect([long.title, long.leftOut.comments]).toEqual([null, 1]);
+    const bare = await titled(`${picture("bars")}${comment}`);
+    expect([bare.title, bare.leftOut.comments]).toEqual([null, 1]);
+    expect(bare.content).toMatchObject([{ attrs: { imageId: "picture-1" } }, one("Then")]);
+  });
+});
+
 describe("a Word file made to do harm, or none at all", () => {
   it("is refused: no zip, no Word file, entities, bombs and paths out of it", async () => {
     expect(await refusal(new Uint8Array(0))).toBe("malformed_zip");
@@ -560,6 +585,10 @@ describe("a Word file made to do harm, or none at all", () => {
       wordFile(`<w:p>${begin.repeat(40_000)}${"<w:r><w:t>x</w:t></w:r>".repeat(40_000)}</w:p>`),
       wordFile(
         `<w:p>${begin}${'<w:r><w:instrText xml:space="preserve">          </w:instrText></w:r>'.repeat(40_000)}</w:p>`,
+      ),
+      // Fields in fields, each with a long code, around many runs.
+      wordFile(
+        `<w:p>${`${begin}<w:r><w:instrText xml:space="preserve">${" ".repeat(5_000)}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>`.repeat(20)}${"<w:r><w:t>x</w:t></w:r>".repeat(100_000)}</w:p>`,
       ),
     ]);
     for (const [at, file] of files.entries()) {

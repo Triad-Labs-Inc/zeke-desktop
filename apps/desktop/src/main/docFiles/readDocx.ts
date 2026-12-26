@@ -225,6 +225,8 @@ interface RunPlace {
 interface Field {
   code: string;
   shows: boolean;
+  /** Where it goes, once its code is over; `null` for one that is no link. */
+  href: string | null;
 }
 
 class DocxReader {
@@ -261,6 +263,8 @@ class DocxReader {
   /** The quotes and lists the next paragraph may go on in, outermost first. */
   #open: Array<OpenQuote | OpenList> = [];
   #fields: Array<Field> = [];
+  /** The paragraph in the Title style, read to see whether it is one: it is never read twice. */
+  #titleRead: { readonly node: XmlNode; readonly inline: Inline } | null = null;
   /** Fields begun past {@link deepestField}, for their ends to be told apart. */
   #fieldsPast = 0;
   #characters = 0;
@@ -547,15 +551,19 @@ class DocxReader {
     ) {
       return { title: null, content: children };
     }
-    const title = this.#inline(first, { href: null, style, plain: true })
-      .nodes.map((node) => (node.isText ? (node.text ?? "") : " "))
+    const inline = this.#inline(first, { href: null, style, plain: true });
+    this.#titleRead = { node: first, inline };
+    const title = inline.nodes
+      .map((node) => (node.isText ? (node.text ?? "") : " "))
       .join("")
       .replace(/\s+/g, " ")
       .trim();
     // One too long for a doc stays in its text, as a heading.
-    return title === "" || normalizeDocTitle(title) === null
-      ? { title: null, content: children }
-      : { title, content: children.toSpliced(at, 1) };
+    if (title === "" || normalizeDocTitle(title) === null) {
+      return { title: null, content: children };
+    }
+    this.#pushImages(this.#root, inline.images, xmlChild(first, "pPr"));
+    return { title, content: children.toSpliced(at, 1) };
   }
 
   #blocks(children: ReadonlyArray<XmlNode>) {
@@ -615,7 +623,10 @@ class DocxReader {
     this.#countParagraphChanges(properties);
     const isCode = this.#hasStyle(style, codeStyles);
     const level = this.#headingLevel(node, style);
-    const inline = this.#inline(node, { href: null, style, plain: isCode || level !== null });
+    const inline =
+      node === this.#titleRead?.node
+        ? this.#titleRead.inline
+        : this.#inline(node, { href: null, style, plain: isCode || level !== null });
     if (this.#isOurs && inline.nodes.length === 0 && isTableGap(properties)) return;
     const sign = level === null && !isCode ? this.#signOf(node, style) : null;
     const indent = this.#indentOf(node, style);
@@ -661,11 +672,15 @@ class DocxReader {
         );
       }
     }
-    for (const image of inline.images) {
+    this.#pushImages(into, inline.images, properties);
+    if (inline.breakAfter) into.blocks.push(this.#schema.node("horizontalRule"));
+  }
+
+  #pushImages(into: OpenBlocks, images: ReadonlyArray<OpenImage>, properties: XmlNode | undefined) {
+    for (const image of images) {
       image.attrs["align"] = alignOf(properties) ?? "left";
       into.blocks.push(image);
     }
-    if (inline.breakAfter) into.blocks.push(this.#schema.node("horizontalRule"));
   }
 
   #countParagraphChanges(properties: XmlNode | undefined) {
@@ -1054,13 +1069,18 @@ class DocxReader {
   #fieldMark(node: XmlNode) {
     const type = xmlNamespacedAttr(node, "fldCharType");
     if (type === "begin") {
-      if (this.#fields.length < deepestField) this.#fields.push({ code: "", shows: false });
+      if (this.#fields.length < deepestField)
+        this.#fields.push({ code: "", shows: false, href: null });
       else this.#fieldsPast += 1;
     } else if (type === "end") {
       if (this.#fieldsPast > 0) this.#fieldsPast -= 1;
       else this.#fields.pop();
-    } else if (type === "separate" && this.#fieldsPast === 0 && this.#fields.length > 0) {
-      this.#fields.at(-1)!.shows = true;
+    } else if (type === "separate" && this.#fieldsPast === 0) {
+      const field = this.#fields.at(-1);
+      if (field === undefined || field.shows) return;
+      field.shows = true;
+      // Read once here: every run inside asks where it goes.
+      field.href = fieldLinkOf(field.code);
     }
   }
 
@@ -1085,12 +1105,7 @@ class DocxReader {
       );
     const fonts = child(properties, "rFonts");
     const font = attrOf(fonts, "ascii") ?? attrOf(fonts, "hAnsi") ?? "";
-    const href =
-      place.href ??
-      this.#fields.reduce<string | null>(
-        (found, each) => (each.shows ? (fieldLinkOf(each.code) ?? found) : found),
-        null,
-      );
+    const href = place.href ?? this.#fields.findLast((each) => each.href !== null)?.href ?? null;
     let marks: ReadonlyArray<Mark> | undefined;
     const add = (text: string) => {
       if (text === "" || this.#fields.some((each) => !each.shows)) return;
@@ -1160,8 +1175,13 @@ class DocxReader {
             break;
           case "instrText": {
             const field = this.#fields.at(-1);
-            if (field !== undefined && !field.shows && this.#fieldsPast === 0) {
-              field.code = (field.code + node.text).slice(0, longestFieldCode);
+            if (
+              field !== undefined &&
+              !field.shows &&
+              this.#fieldsPast === 0 &&
+              field.code.length < longestFieldCode
+            ) {
+              field.code += node.text.slice(0, longestFieldCode);
             }
             break;
           }
