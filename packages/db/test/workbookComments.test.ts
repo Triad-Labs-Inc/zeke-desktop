@@ -110,6 +110,7 @@ describe("a workbook's cell comments", () => {
                 unreadsOnly: false,
                 includeDocs: true,
                 includePublicDocLinks: true,
+                includeSavedReminders: false,
                 limit: 10,
                 docKinds,
               }),
@@ -136,7 +137,12 @@ describe("a workbook's cell comments", () => {
             unreadCount: 3,
           });
           const countFor = (docKinds: ReadonlyArray<DocKind>) =>
-            countInboxUnread(member, { includeDocs: true, includePublicDocLinks: true, docKinds });
+            countInboxUnread(member, {
+              includeDocs: true,
+              includePublicDocLinks: true,
+              includeSavedReminders: false,
+              docKinds,
+            });
           assert.deepStrictEqual(
             {
               prose: yield* countFor(["doc"]),

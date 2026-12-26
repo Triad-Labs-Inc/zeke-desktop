@@ -6,6 +6,7 @@ import {
   docCommentNewestEventAt,
   docCommentUnread,
 } from "./inboxDocComments.ts";
+import { isInboxReminder, isUnreadReminder, savedReminderJoins } from "./inboxSavedReminders.ts";
 import {
   docComments,
   docPublicLinks,
@@ -16,6 +17,7 @@ import {
   messageMentions,
   messageReactions,
   messages,
+  savedItems,
   slackPeople,
   slackReactions,
   threadReads,
@@ -32,9 +34,9 @@ import type { WorkspaceMember } from "./workspaces.ts";
 /**
  * The branches of the Inbox's statement (`inbox.ts`), one per kind of
  * item, each answering the same columns for the page and the unread
- * count: `kind`, `id` (the message: a mention, a thread's parent, or the
- * reacted message; the comment for a doc comment), `activity_at`, `item_key`, `is_unread` and `seen` (a
- * thread's seen position, else 0).
+ * count: `kind`, `id` (the message: a mention, a thread's parent, the
+ * reacted message, or the saved one; the comment for a doc comment),
+ * `activity_at`, `item_key`, `is_unread` and `seen` (a thread's seen position, else 0).
  *
  * Each branch reads from the person's own rows through its own index and
  * is cut to the page before they meet:
@@ -50,9 +52,13 @@ import type { WorkspaceMember } from "./workspaces.ts";
  *   on now, each with its newest event that concerns them
  *   (`inboxDocComments.ts`, which says who a comment concerns);
  * - doc public links: the public links someone else turned on of docs
- *   they own (`docPublicLinks.ts`), by `enabled_at`.
+ *   they own (`docPublicLinks.ts`), by `enabled_at`;
+ * - saved reminders: their own saved messages whose reminder has fired
+ *   (`saved_items_reminded_idx`), by when it did. They asked for these, so
+ *   `savedItemReach` alone decides, and a muted channel or their own
+ *   message shows too (`inboxSavedReminders.ts`).
  *
- * Every branch keeps only the channels the person may read now
+ * Every other branch keeps only the channels the person may read now
  * (`readablePlace`), not muted (`channel_members.notify` `nothing`), and
  * only while their member row is active (`me`, empty otherwise). Never a deleted message, a history
  * line, or the person's own message (a reaction item is about their own
@@ -69,6 +75,8 @@ export interface Branches {
   readonly docComments: "all" | "mentions" | false;
   /** Doc public link items: links someone else turned on of the person's own docs. */
   readonly docPublicLinks: boolean;
+  /** Saved reminder items: the person's saved messages whose reminder has fired. */
+  readonly savedReminders: boolean;
 }
 
 /**
@@ -96,7 +104,7 @@ export interface BranchFilters {
  */
 export const inboxPrelude = (
   member: WorkspaceMember,
-  options: Pick<InboxDocItems, "includeDocs" | "docKinds">,
+  options: Pick<InboxAskedKinds, "includeDocs" | "docKinds">,
 ) => {
   const parts: Array<SQL> = [
     activeMemberCte(member),
@@ -325,6 +333,25 @@ export const docPublicLinksBranch = (filters: BranchFilters) => {
   )`;
 };
 
+/** The person's saved messages whose reminder has fired, by when it did. */
+const savedRemindersBranch = (filters: BranchFilters) => {
+  const { member } = filters;
+  const firedAt = sql`reminder.reminded_at`;
+  const itemKey = keyOf("saved_reminder", sql`reminder.message_id`);
+  return sql`(
+    select 'saved_reminder' as kind, reminder.message_id as id, ${firedAt} as activity_at,
+      ${itemKey} as item_key, ${isUnreadReminder} as is_unread, 0::bigint as seen
+    from ${savedItems} as reminder
+    ${savedReminderJoins}
+    where reminder.workspace_id = ${member.workspaceId}::uuid
+      and reminder.user_id = ${member.userId}
+      and ${isInboxReminder}
+      ${pastInboxCursor(firedAt, itemKey, filters.before)}
+      ${onlyUnread(filters, isUnreadReminder)}
+    ${orderAndLimit(firedAt, filters.limit)}
+  )`;
+};
+
 /** Optional materialized branch CTEs shared between a page and its unread count. */
 export interface SharedBranchCtes {
   readonly mentions?: string;
@@ -392,31 +419,35 @@ export const inboxBranches = (
         : docPublicLinksBranch(filters),
     );
   }
+  if (which.savedReminders) {
+    parts.push(savedRemindersBranch(filters));
+  }
   return sql.join(parts, sql` union all `);
 };
 
 /**
- * Which doc items a client can show. Each kind of item came to the Inbox
+ * Which of the newer kinds of item a client can show. Each came to the Inbox
  * after builds that decode it strictly, so each is asked for on its own:
  * doc comments with `includeDocs`, doc public links with
- * `includePublicDocLinks`. A doc comment shows only on a doc of
- * `docKinds`, the kinds the client can open (`parseDocKinds`).
+ * `includePublicDocLinks`, saved reminders with `includeSavedReminders`.
+ * A doc comment shows only on a doc of `docKinds`, the kinds the client can open (`parseDocKinds`).
  */
-export interface InboxDocItems {
+export interface InboxAskedKinds {
   readonly includeDocs: boolean;
   readonly includePublicDocLinks: boolean;
+  readonly includeSavedReminders: boolean;
   readonly docKinds: ReadonlyArray<DocKind>;
 }
 
 /**
  * How many items of the whole Inbox are unread, up to `unreadCountCap`:
- * each branch stops at the cap, and the count at the cap too. Doc items
- * count only when `kinds` asks for them, so a client that cannot show
+ * each branch stops at the cap, and the count at the cap too. The newer
+ * kinds count only when `kinds` asks for them, so a client that cannot show
  * them is never left with an unread count it cannot clear.
  */
 export const unreadCountOf = (
   member: WorkspaceMember,
-  kinds: InboxDocItems,
+  kinds: InboxAskedKinds,
   shared?: SharedBranchCtes,
 ) => sql`(
   select count(*) from (
@@ -427,6 +458,7 @@ export const unreadCountOf = (
         reactions: true,
         docComments: kinds.includeDocs ? "all" : false,
         docPublicLinks: kinds.includePublicDocLinks,
+        savedReminders: kinds.includeSavedReminders,
       },
       {
         member,

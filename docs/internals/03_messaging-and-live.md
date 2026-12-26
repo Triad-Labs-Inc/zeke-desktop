@@ -64,6 +64,13 @@ Every message has two monotonic coordinates inside its channel:
 - **Reminders** fire by Postgres' clock from a per-minute Cron Trigger (`savedReminderSweep.ts`):
   the claim stamps `reminded_at` with `FOR UPDATE SKIP LOCKED`, so nothing fires twice, and an item
   out of reach is stamped but never told or pushed.
+- **A reminder that fired is an Inbox item** until its message is completed, archived, removed or
+  gets a new reminder. It is read by its own `reminder_read_at`, never by comparing `reminded_at`
+  with "Mark all as read": the stamp is older than the commit that shows it, so one firing beside a
+  mark would read as read, unseen.
+- **A new kind of Inbox item is asked for by a query flag of its own** (`includeSavedReminders`) and
+  counts only with it: builds from before it refuse a page holding an item they do not know. A server
+  from before a flag refuses the flag in turn, so an app that must work with one asks again without.
 
 ## Link previews
 

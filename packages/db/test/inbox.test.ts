@@ -100,6 +100,7 @@ const makeTeam = Effect.gen(function* () {
         unreadsOnly: input.unreadsOnly ?? false,
         includeDocs: true,
         includePublicDocLinks: true,
+        includeSavedReminders: false,
         docKinds: ["doc"],
         limit: input.limit ?? 100,
         before: input.before,
@@ -438,6 +439,7 @@ describe("listWorkspaceInbox", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: true,
+            includeSavedReminders: false,
             docKinds: ["doc"],
             limit: 10,
           });
@@ -743,6 +745,7 @@ describe("the Inbox's plan", () => {
             unreadsOnly: false,
             includeDocs: false,
             includePublicDocLinks: false,
+            includeSavedReminders: false,
             docKinds: ["doc"],
             limit: 30,
           });

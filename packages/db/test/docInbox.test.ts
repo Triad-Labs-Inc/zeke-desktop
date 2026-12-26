@@ -89,6 +89,7 @@ const makeTeam = (name = "Fernhill") =>
           unreadsOnly: false,
           includeDocs: input.includeDocs ?? true,
           includePublicDocLinks: input.includePublicDocLinks ?? true,
+          includeSavedReminders: false,
           docKinds: ["doc"],
           limit: input.limit ?? 100,
         }),
@@ -187,6 +188,7 @@ describe("doc comments in the Inbox", () => {
             yield* countInboxUnread(member, {
               includeDocs: false,
               includePublicDocLinks: false,
+              includeSavedReminders: false,
               docKinds: ["doc"],
             }),
             0,
@@ -195,6 +197,7 @@ describe("doc comments in the Inbox", () => {
             yield* countInboxUnread(member, {
               includeDocs: true,
               includePublicDocLinks: false,
+              includeSavedReminders: false,
               docKinds: ["doc"],
             }),
             1,
@@ -413,6 +416,7 @@ describe("doc comments in the Inbox", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: true,
+            includeSavedReminders: false,
             docKinds: ["doc"],
             limit: 100,
           });
@@ -708,6 +712,7 @@ describe("doc comments in the Inbox", () => {
               unreadsOnly: false,
               includeDocs: true,
               includePublicDocLinks: true,
+              includeSavedReminders: false,
               docKinds: ["doc"],
               limit: 1,
               before,
@@ -799,6 +804,7 @@ describe("doc comments in the Inbox's plan", () => {
             unreadsOnly: false,
             includeDocs: true,
             includePublicDocLinks: true,
+            includeSavedReminders: false,
             docKinds: ["doc"],
             limit: 30,
           });

@@ -45,12 +45,13 @@ export const inboxItemKinds = [
   "reaction",
   "doc_comment",
   "doc_public_link",
+  "saved_reminder",
 ] as const;
 
 export type InboxItemKind = (typeof inboxItemKinds)[number];
 
 /** The kinds of item about a message, marked read by channel and message. */
-export const inboxMessageItemKinds = ["mention", "thread", "reaction"] as const;
+export const inboxMessageItemKinds = ["mention", "thread", "reaction", "saved_reminder"] as const;
 
 export type InboxMessageItemKind = (typeof inboxMessageItemKinds)[number];
 

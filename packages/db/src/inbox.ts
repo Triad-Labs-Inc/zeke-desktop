@@ -9,7 +9,7 @@ import {
   docCommentsBranch,
   docPublicLinksBranch,
   type InboxCursor,
-  type InboxDocItems,
+  type InboxAskedKinds,
   inboxBranches,
   inboxPrelude,
   mentionsBranch,
@@ -20,6 +20,7 @@ import {
 } from "./inboxBranches.ts";
 import { docCommentItemJoin } from "./inboxDocComments.ts";
 import { docPublicLinkItemJoin } from "./inboxDocPublicLinks.ts";
+import { savedReminderItemJoin } from "./inboxSavedReminders.ts";
 import { type InboxItemDetails, type InboxRow, isItemRow, toInboxItem } from "./inboxRows.ts";
 import { channels, messages, slackPeople, users } from "./schema.ts";
 import {
@@ -49,8 +50,10 @@ import type { WorkspaceMember } from "./workspaces.ts";
  * - a doc comment is read up to its own `doc_comment_inbox_reads` row
  *   (`inboxDocComments.ts`); a doc public link once its owner marked it
  *   read (`doc_public_links.owner_read_at`, `docPublicLinks.ts`);
- * - any item is read once marked read here (`inbox_item_reads`; a thread
- *   through its seen position) or when "Mark all as read" came at or after
+ * - a saved reminder by its own `saved_items.reminder_read_at`, which
+ *   "Mark all as read" writes too (`inboxSavedReminders.ts` says why);
+ * - any other item is read once marked read here (`inbox_item_reads`; a
+ *   thread through its seen position) or when "Mark all as read" came at or after
  *   its activity (`inbox_reads`). Newer activity is unread again: a new
  *   reaction to a message, a new reply in a thread.
  *
@@ -58,7 +61,7 @@ import type { WorkspaceMember } from "./workspaces.ts";
  * Inbox never moves a channel's read position.
  */
 
-export type { InboxCursor, InboxDocItems } from "./inboxBranches.ts";
+export type { InboxCursor, InboxAskedKinds } from "./inboxBranches.ts";
 export type {
   InboxDocCommentDetails,
   InboxDocPublicLinkDetails,
@@ -78,17 +81,17 @@ export interface InboxPageDetails {
 
 /** A cursor's item key as {@link listWorkspaceInbox} answers it: a kind and a uuid (a message's, a doc comment's or a doc's). */
 export const inboxCursorItemKey =
-  /^(mention|thread|reaction|doc_comment|doc_public_link):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+  /^(mention|thread|reaction|doc_comment|doc_public_link|saved_reminder):[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** What {@link listWorkspaceInbox} is asked. */
-export interface InboxQuery extends InboxDocItems {
+export interface InboxQuery extends InboxAskedKinds {
   readonly filter: InboxFilter;
   readonly unreadsOnly: boolean;
   readonly before?: InboxCursor | undefined;
   readonly limit: number;
 }
 
-const branchesOf = (filter: InboxFilter, kinds: InboxDocItems): Branches => ({
+const branchesOf = (filter: InboxFilter, kinds: InboxAskedKinds): Branches => ({
   mentions: filter === "all" || filter === "mentions",
   threads: filter === "all" || filter === "threads",
   reactions: filter === "all" || filter === "reactions",
@@ -100,6 +103,7 @@ const branchesOf = (filter: InboxFilter, kinds: InboxDocItems): Branches => ({
         ? "mentions"
         : false,
   docPublicLinks: kinds.includePublicDocLinks && filter === "all",
+  savedReminders: kinds.includeSavedReminders && filter === "all",
 });
 
 /** How the message `msg` mentions the person, for a mention item. */
@@ -252,7 +256,8 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
       doc_item.doc_author_id, doc_item.doc_author_name, doc_item.doc_author_image,
       doc_item.doc_excerpt, doc_item.doc_excerpt_cut, doc_item.doc_reason,
       link_item.link_doc_id, link_item.link_doc_title, link_item.link_by_id,
-      link_item.link_by_name, link_item.link_by_image
+      link_item.link_by_name, link_item.link_by_image,
+      reminder_item.saved_item_id, reminder_item.saved_doc_card
     from page
     left join ${messages} as msg
       on msg.id = page.id and page.kind not in ('doc_comment', 'doc_public_link')
@@ -263,6 +268,7 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
     ${reactionsOf(member)}
     ${docCommentItemJoin(member, input.filter === "mentions")}
     ${docPublicLinkItemJoin(member)}
+    ${savedReminderItemJoin(member)}
   ) as item on true
   order by item.activity_at desc, item.item_key desc`;
 };
@@ -271,7 +277,7 @@ export const inboxStatement = (member: WorkspaceMember, input: InboxQuery) => {
  * The statement of {@link countInboxUnread}: the whole Inbox's unread
  * count for the person, up to `unreadCountCap`.
  */
-const unreadCountStatement = (member: WorkspaceMember, kinds: InboxDocItems) =>
+const unreadCountStatement = (member: WorkspaceMember, kinds: InboxAskedKinds) =>
   sql`with ${inboxPrelude(member, kinds)} select ${unreadCountOf(member, kinds)} as unread_count`;
 
 /**
@@ -279,8 +285,9 @@ const unreadCountStatement = (member: WorkspaceMember, kinds: InboxDocItems) =>
  * newest activity first (the item's key breaking ties), after `before`
  * (the `nextBefore` of the page before) or from the newest. `filter`
  * keeps one kind; with `unreadsOnly`, only the unread items; doc comment
- * items only with `includeDocs` and doc public link items only with
- * `includePublicDocLinks`, in the page and the count.
+ * items only with `includeDocs`, doc public link items only with
+ * `includePublicDocLinks` and saved reminder items only with
+ * `includeSavedReminders`, in the page and the count.
  * `unreadCount` is the whole Inbox's, whatever the page or filter. One
  * statement; see `inboxBranches.ts` for who sees what.
  *
@@ -327,11 +334,12 @@ export const listWorkspaceInbox = (
 /**
  * How many items of `member`'s whole Inbox are unread, up to
  * `unreadCountCap`; doc comments only with `includeDocs`, doc public
- * links only with `includePublicDocLinks`.
+ * links only with `includePublicDocLinks`, saved reminders only with
+ * `includeSavedReminders`.
  */
 export const countInboxUnread = (
   member: WorkspaceMember,
-  kinds: InboxDocItems,
+  kinds: InboxAskedKinds,
 ): Effect.Effect<number, DatabaseError, Database> =>
   Effect.gen(function* () {
     const drizzle = drizzleOf(yield* Database);

@@ -1,0 +1,2 @@
+ALTER TABLE "saved_items" ADD COLUMN "reminder_read_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "saved_items_reminded_idx" ON "saved_items" ("workspace_id","user_id","reminded_at") WHERE "status" = 'in_progress' and "reminded_at" is not null;

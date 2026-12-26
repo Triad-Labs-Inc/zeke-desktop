@@ -11,12 +11,14 @@ import {
   inboxReactorsNamed,
 } from "./inboxFilters.ts";
 import {
+  DocSharedCard,
   MessageAuthor,
   MessageId,
   MessageReactionPerson,
   ShownEmoji,
   SlackAuthor,
 } from "./Messages.ts";
+import { SavedItemId } from "./SavedItems.ts";
 import { placeFields, threadPreviewFields } from "./Threads.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -38,9 +40,13 @@ import { workspacePath } from "./Workspaces.ts";
  * - A doc public link: someone else turned on the public link of a doc
  *   the person owns. Only while the link is on; turning it on again is
  *   unread again.
+ * - A saved reminder: a message the person saved whose reminder has fired
+ *   (`SavedItems.ts`), by when it fired, until they complete, archive or
+ *   remove it or set a new reminder, which is unread again once it fires.
  *
  * Only what they may read now, never in a channel they muted, never a
- * deleted message or their own. Read state (`isUnread`) follows what they
+ * deleted message or their own (a reminder they asked for shows for both a
+ * muted channel and their own message). Read state (`isUnread`) follows what they
  * read elsewhere: a mention is read once the channel (or its thread) is
  * read past it, a thread once its replies are seen, and any item once
  * marked read here or covered by "Mark all as read". Reading the Inbox
@@ -89,7 +95,8 @@ export type InboxCursor = typeof InboxCursor.Type;
  * `GET` a page of the person's Inbox in the workspace ({@link InboxPage}),
  * newest activity first. `filter` keeps one kind (`all` by default);
  * `unreadsOnly` keeps the unread items; `includeDocs` adds doc comment
- * items and `includePublicDocLinks` doc public link items to the page and
+ * items, `includePublicDocLinks` doc public link items and
+ * `includeSavedReminders` saved reminder items to the page and
  * the unread count (builds from before each kind decode `InboxPage`
  * strictly, so the server leaves each out unless asked); doc comment
  * items are only on docs of `kinds` (prose docs only when left out);
@@ -104,6 +111,7 @@ export const workspaceInboxPath = (
     readonly unreadsOnly?: boolean;
     readonly includeDocs?: boolean;
     readonly includePublicDocLinks?: boolean;
+    readonly includeSavedReminders?: boolean;
     /** The doc kinds the client can open; prose docs only when left out. */
     readonly kinds?: ReadonlyArray<DocKind>;
     readonly limit?: number;
@@ -130,6 +138,9 @@ export const workspaceInboxPath = (
   if (options.includePublicDocLinks === true) {
     query.set("includePublicDocLinks", "1");
   }
+  if (options.includeSavedReminders === true) {
+    query.set("includeSavedReminders", "1");
+  }
   if (options.kinds !== undefined) {
     query.set(docKindsQueryName, options.kinds.join(","));
   }
@@ -152,15 +163,16 @@ export const workspaceInboxReadPath = (workspaceId: string) =>
  * `POST`, with no body: every item of the Inbox read now, answered with
  * {@link InboxMarkedAllRead}. Later activity is unread again. The
  * person's own connections in the workspace then hear `InboxChanged`.
- * With `includeDocs` the unread count answered counts doc comments, and
- * with `includePublicDocLinks` doc public links, as `workspaceInboxPath`
- * does.
+ * With `includeDocs` the unread count answered counts doc comments, with
+ * `includePublicDocLinks` doc public links, and with
+ * `includeSavedReminders` saved reminders, as `workspaceInboxPath` does.
  */
 export const workspaceInboxMarkAllReadPath = (
   workspaceId: string,
   options: {
     readonly includeDocs?: boolean;
     readonly includePublicDocLinks?: boolean;
+    readonly includeSavedReminders?: boolean;
     readonly kinds?: ReadonlyArray<DocKind>;
   } = {},
 ) => {
@@ -170,6 +182,9 @@ export const workspaceInboxMarkAllReadPath = (
   }
   if (options.includePublicDocLinks === true) {
     query.set("includePublicDocLinks", "1");
+  }
+  if (options.includeSavedReminders === true) {
+    query.set("includeSavedReminders", "1");
   }
   if (options.kinds !== undefined) {
     query.set(docKindsQueryName, options.kinds.join(","));
@@ -305,6 +320,29 @@ export const InboxDocPublicLink = Schema.TaggedStruct("InboxDocPublicLink", {
 
 export type InboxDocPublicLink = typeof InboxDocPublicLink.Type;
 
+/**
+ * A message the person saved whose reminder has fired. `activityAt` is
+ * when it fired. `savedItemId` is what completing it or a new reminder
+ * changes (`savedItemPath`). The message is as `InboxMention` has it, with
+ * its doc card for a card (`docShared`, else `null`), whose text is empty.
+ */
+export const InboxSavedReminder = Schema.TaggedStruct("InboxSavedReminder", {
+  ...itemFields,
+  savedItemId: SavedItemId,
+  messageId: MessageId,
+  sequence: Sequence,
+  parentMessageId: Schema.NullOr(MessageId),
+  author: Schema.NullOr(MessageAuthor),
+  slackAuthor: Schema.NullOr(SlackAuthor),
+  excerpt: Schema.String,
+  excerptCut: Schema.Boolean,
+  createdAt: Schema.DateTimeUtcFromString,
+  fileCount: Count,
+  docShared: Schema.NullOr(DocSharedCard),
+});
+
+export type InboxSavedReminder = typeof InboxSavedReminder.Type;
+
 /** One item of the Inbox. */
 export const InboxItem = Schema.Union([
   InboxMention,
@@ -312,6 +350,7 @@ export const InboxItem = Schema.Union([
   InboxReaction,
   InboxDocComment,
   InboxDocPublicLink,
+  InboxSavedReminder,
 ]);
 
 export type InboxItem = typeof InboxItem.Type;
@@ -337,6 +376,8 @@ export type InboxPage = typeof InboxPage.Type;
  * kind, channel, and message (a thread's parent). For a thread,
  * `lastReplySequence` is the last reply the person saw (the item's), so a
  * reply that came since stays new; left out, the thread's last reply.
+ * Only a client that shows saved reminders marks one, so the unread count
+ * answered to that always counts them.
  */
 export const MarkInboxMessageItemReadRequest = Schema.Struct({
   kind: InboxMessageItemKind,
@@ -347,6 +388,8 @@ export const MarkInboxMessageItemReadRequest = Schema.Struct({
   includeDocs: Schema.optionalKey(Schema.Boolean),
   /** Whether the unread count answered counts doc public links (`workspaceInboxPath`). */
   includePublicDocLinks: Schema.optionalKey(Schema.Boolean),
+  /** Whether the unread count answered counts saved reminders (`workspaceInboxPath`). */
+  includeSavedReminders: Schema.optionalKey(Schema.Boolean),
 });
 
 export type MarkInboxMessageItemReadRequest = typeof MarkInboxMessageItemReadRequest.Type;
@@ -363,6 +406,8 @@ export const MarkInboxDocCommentReadRequest = Schema.Struct({
   commentId: DocCommentId,
   /** Whether the unread count answered counts doc public links (`workspaceInboxPath`). */
   includePublicDocLinks: Schema.optionalKey(Schema.Boolean),
+  /** Whether the unread count answered counts saved reminders (`workspaceInboxPath`). */
+  includeSavedReminders: Schema.optionalKey(Schema.Boolean),
 });
 
 export type MarkInboxDocCommentReadRequest = typeof MarkInboxDocCommentReadRequest.Type;
@@ -378,6 +423,8 @@ export const MarkInboxDocPublicLinkReadRequest = Schema.Struct({
   docId: DocId,
   /** Whether the unread count answered counts doc comments; `true` when left out. */
   includeDocs: Schema.optionalKey(Schema.Boolean),
+  /** Whether the unread count answered counts saved reminders (`workspaceInboxPath`). */
+  includeSavedReminders: Schema.optionalKey(Schema.Boolean),
 });
 
 export type MarkInboxDocPublicLinkReadRequest = typeof MarkInboxDocPublicLinkReadRequest.Type;

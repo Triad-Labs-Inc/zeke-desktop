@@ -2,12 +2,14 @@ import { sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database, type DatabaseError, drizzleOf, toDatabaseError } from "./Database.ts";
 import type { ChannelAccess, NoChannelAccess } from "./channels.ts";
+import { isInboxReminder, isUnreadReminder, savedReminderJoins } from "./inboxSavedReminders.ts";
 import { checkCanRead } from "./messageRows.ts";
 import {
   inboxItemReads,
   inboxReads,
   messageMentions,
   messages,
+  savedItems,
   workspaceMembers,
 } from "./schema.ts";
 import { markThreadRead, type ThreadSeen } from "./threadReads.ts";
@@ -24,9 +26,11 @@ import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
  *   position: a reaction never counts as unread anywhere else;
  * - a thread: the person's seen position in it, as opening it does
  *   (`markThreadRead`), so the Threads view clears too;
+ * - a saved reminder: the saved item's `reminder_read_at`, so the next
+ *   time its reminder fires it is unread again;
  * - "Mark all as read": the workspace's `inbox_reads` time, Postgres'
- *   `now()`, never moved back. It writes nothing per item, so it costs one
- *   row whatever the Inbox holds, and later activity is unread again. The
+ *   `now()`, never moved back. It writes nothing per item, except for the
+ *   few unread saved reminders, and later activity is unread again. The
  *   Threads view keeps its own "New" until the threads are opened.
  *
  * Each takes only the person's own row locks (and the key-share locks of
@@ -38,7 +42,8 @@ import { activeMember, uuidShape, type WorkspaceMember } from "./workspaces.ts";
  * The item is not one of the person's in this channel: an id that is not
  * a uuid, not a message of the channel, deleted, a history line, a
  * message that does not mention them (a mention), not theirs (a
- * reaction item), or not a thread parent (a thread). One error for all.
+ * reaction item), not a thread parent (a thread), or not saved with a
+ * reminder that has fired (a saved reminder). One error for all.
  */
 export class InboxItemNotFound extends Schema.TaggedError<
   InboxItemNotFound,
@@ -53,7 +58,7 @@ export class InboxMemberGone extends Schema.TaggedError<
 
 /** What {@link markInboxItemRead} marks. */
 export type InboxItemToRead =
-  | { readonly kind: "mention" | "reaction"; readonly messageId: string }
+  | { readonly kind: "mention" | "reaction" | "saved_reminder"; readonly messageId: string }
   | {
       readonly kind: "thread";
       readonly messageId: string;
@@ -75,6 +80,23 @@ const stillMember = (workspaceId: string, userId: string) => sql`exists (
     and ${workspaceMembers.userId} = ${userId}
     and ${activeMember}
 )`;
+
+/**
+ * Marks the person's saved reminder of `messageId` read, as it fired last:
+ * answers its message's id, or no row when it is no item of theirs there.
+ */
+const markReminderRead = (access: ChannelAccess, messageId: string) => sql`
+  update ${savedItems} as marked set reminder_read_at = marked.reminded_at
+  where marked.workspace_id = ${access.workspaceId}::uuid
+    and marked.user_id = ${access.userId}
+    and marked.channel_id = ${access.channelId}::uuid
+    and marked.message_id = ${messageId}::uuid
+    and exists (
+      select 1 from ${savedItems} as reminder
+      ${savedReminderJoins}
+      where reminder.id = marked.id and ${isInboxReminder}
+    )
+  returning marked.message_id`;
 
 /**
  * Marks one Inbox item read for the person, in the channel `access` names.
@@ -112,7 +134,9 @@ export const markInboxItemRead = (
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
       .execute<{ readonly message_id: string }>(
-        sql`insert into ${inboxItemReads}
+        item.kind === "saved_reminder"
+          ? markReminderRead(access, item.messageId)
+          : sql`insert into ${inboxItemReads}
             (workspace_id, channel_id, message_id, user_id, kind, read_at)
           select ${messages.workspaceId}, ${messages.channelId}, ${messages.id},
             ${access.userId}, ${item.kind}, now()
@@ -142,6 +166,10 @@ export const markInboxItemRead = (
  * one), so every item with activity until then reads as read, and answers
  * the mark as stored, to the microsecond. A member row no longer active
  * writes nothing and fails with {@link InboxMemberGone}.
+ *
+ * The saved reminders this statement sees unread are marked one by one: one
+ * that fires beside it stays unread. A row locked meanwhile is skipped, not
+ * waited for: it is being read, changed or deleted.
  */
 export const markAllInboxRead = (
   member: WorkspaceMember,
@@ -150,7 +178,18 @@ export const markAllInboxRead = (
     const drizzle = drizzleOf(yield* Database);
     const [row] = yield* drizzle
       .execute<{ readonly marked_all_read_at: string }>(
-        sql`insert into ${inboxReads} (workspace_id, user_id, marked_all_read_at)
+        sql`with unread as (
+            select reminder.id from ${savedItems} as reminder
+            ${savedReminderJoins}
+            where reminder.workspace_id = ${member.workspaceId}::uuid
+              and reminder.user_id = ${member.userId}
+              and ${isInboxReminder} and ${isUnreadReminder}
+            for update of reminder skip locked
+          ), marked_reminders as (
+            update ${savedItems} as marked set reminder_read_at = marked.reminded_at
+            from unread where marked.id = unread.id
+          )
+          insert into ${inboxReads} (workspace_id, user_id, marked_all_read_at)
           select ${member.workspaceId}::uuid, ${member.userId}, now()
           where ${stillMember(member.workspaceId, member.userId)}
           on conflict (workspace_id, user_id) do update

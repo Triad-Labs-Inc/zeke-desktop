@@ -346,6 +346,7 @@ export {
   InboxPage,
   InboxReaction,
   InboxReactionEmoji,
+  InboxSavedReminder,
   InboxThread,
   MarkInboxDocCommentReadRequest,
   MarkInboxDocPublicLinkReadRequest,

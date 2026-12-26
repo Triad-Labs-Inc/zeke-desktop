@@ -10,7 +10,7 @@ import {
   findDocAccess,
   findWorkspaceMember,
   getDoc,
-  type InboxDocItems,
+  type InboxAskedKinds,
   type InboxDocPublicLinkDetails,
   type InboxItemDetails,
   InboxItemNotFound,
@@ -46,9 +46,10 @@ import { atLocalDatabase, insertUser, timeout } from "./testDatabase.ts";
 const user = (userId: string) => ({ kind: "user", userId }) as const;
 
 /** What a build that shows every doc item asks for. */
-const allDocKinds: InboxDocItems = {
+const allDocKinds: InboxAskedKinds = {
   includeDocs: true,
   includePublicDocLinks: true,
+  includeSavedReminders: false,
   docKinds: ["doc"],
 };
 
@@ -67,7 +68,7 @@ const makeTeam = (name = "Fernhill") =>
       Effect.flatMap(memberOf(userId), (member) => findDocAccess(member, docId));
     const inbox = (
       userId: string,
-      kinds: InboxDocItems = allDocKinds,
+      kinds: InboxAskedKinds = allDocKinds,
       filter: "all" | "mentions" = "all",
     ) =>
       Effect.flatMap(memberOf(userId), (member) =>
@@ -75,7 +76,7 @@ const makeTeam = (name = "Fernhill") =>
       );
     const linkItems = (
       userId: string,
-      kinds: InboxDocItems = allDocKinds,
+      kinds: InboxAskedKinds = allDocKinds,
       filter: "all" | "mentions" = "all",
     ) =>
       Effect.map(inbox(userId, kinds, filter), (page) => ({
@@ -85,7 +86,7 @@ const makeTeam = (name = "Fernhill") =>
         ),
         unreadCount: page.unreadCount,
       }));
-    const unread = (userId: string, kinds: InboxDocItems = allDocKinds) =>
+    const unread = (userId: string, kinds: InboxAskedKinds = allDocKinds) =>
       Effect.flatMap(memberOf(userId), (member) => countInboxUnread(member, kinds));
     return { workspace, founder, add, memberOf, docOf, inbox, linkItems, unread };
   });

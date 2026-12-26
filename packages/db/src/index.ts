@@ -963,7 +963,7 @@ export {
   type InboxCursor,
   inboxCursorItemKey,
   type InboxDocCommentDetails,
-  type InboxDocItems,
+  type InboxAskedKinds,
   type InboxDocPublicLinkDetails,
   type InboxItemDetails,
   type InboxPageDetails,
