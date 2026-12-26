@@ -16,6 +16,7 @@ import {
   WorkspaceNotFound,
   workspaceSearchPath,
 } from "@zeke/shared";
+import { maxMentionedPeople } from "@zeke/shared/mentionTokens";
 import { ageEndedMessageDraftsForTests, messageDraftRowsForTests } from "@zeke/db/testing";
 import { DateTime, Effect } from "effect";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
@@ -296,11 +297,14 @@ describe("the draft routes", () => {
           assert.deepStrictEqual(takeTold(team), []);
           assert.lengthOf(yield* drafts(team, team.ada), 0);
 
-          // The longest text there is, each character six bytes in JSON.
+          // The longest there is of each, each character six bytes in JSON.
+          const long = (length: number) => "\\u4e2d".repeat(length);
+          const person = `{"userId":"${long(500)}","name":"${long(500)}","slack":true}`;
+          const picked = Array.from({ length: maxMentionedPeople }, () => person).join(",");
           const longest = yield* team.fetch(channelDraftPath(team.workspaceId, general, draftId), {
             method: "PUT",
             headers: jsonHeaders(team.ada.token),
-            body: `{"text":"${"\\u4e2d".repeat(messageMaxLength)}"}`,
+            body: `{"text":"${long(messageMaxLength)}","picked":[${picked}]}`,
           });
           yield* expectJson(longest, 200, MessageDraftSaved);
         }),

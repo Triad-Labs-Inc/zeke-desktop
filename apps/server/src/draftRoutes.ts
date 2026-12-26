@@ -50,10 +50,10 @@ const encodeMessageDraftEnded = HttpServerResponse.schemaJson(MessageDraftEnded)
 
 /**
  * The most body bytes a draft may take: a message's 60,000
- * (`maxMessageBodySize` in `messageRoutes.ts`) and its picked people, whose
- * names are far shorter than the longest a name may be.
+ * (`maxMessageBodySize` in `messageRoutes.ts`), and 50 picked people with an
+ * id and a name of 500 characters, each six bytes at most in JSON: 300,000.
  */
-const maxDraftBodySize = ByteSize.kibibytes(128);
+const maxDraftBodySize = ByteSize.kibibytes(384);
 
 const invalidSaveRequest = new InvalidWorkspaceRequest({
   message: `Send JSON like { "text": "…" } with a text of at most ${formatCharacterCount(messageMaxLength)} characters that holds no NUL character or lone surrogate. For a thread's draft, add "parentMessageId": "<uuid>". For the people picked in it, add "picked": [{ "userId": "…", "name": "…" }], at most ${maxMentionedPeople}.`,
