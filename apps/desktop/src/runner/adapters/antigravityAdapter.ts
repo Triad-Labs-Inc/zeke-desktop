@@ -64,6 +64,7 @@ import {
   type StudioDocumentMcpHttpServerHandle,
 } from "./studioDocumentMcpHttp.ts";
 import { withParagraphBreaks } from "./paragraphBreaks.ts";
+import { unsupportedSetupStep } from "./vendorCliInstall.ts";
 
 /**
  * Antigravity harness adapter speaking standard ACP over stdio to the user's
@@ -400,9 +401,15 @@ export const makeAntigravityAdapter = (options: AntigravityAdapterOptions = {}):
         configDir: options.configDir ?? null,
         ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
       };
-      return step === "install"
-        ? installAntigravityCli(deps, abortSignal)
-        : signInToAntigravity(deps, abortSignal);
+      switch (step) {
+        case "install":
+          return installAntigravityCli(deps, abortSignal);
+        case "sign_in":
+          return signInToAntigravity(deps, abortSignal);
+        case "sign_out":
+          return Promise.resolve(unsupportedSetupStep("agy logout"));
+      }
+      return step satisfies never;
     },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {

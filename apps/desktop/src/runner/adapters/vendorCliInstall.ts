@@ -168,7 +168,8 @@ export const installVendorCli = async (
   return done;
 };
 
-export const unsupportedSignInResult = (authCommand: string): ProviderSetupResult => ({
+/** A step this tool leaves to the person, who runs its own command. */
+export const unsupportedSetupStep = (command: string): ProviderSetupResult => ({
   outcome: "failed",
-  message: `Studio can't sign in for this tool automatically. Run \`${authCommand}\` in Terminal instead.`,
+  message: `Studio can't do this for you. Run \`${command}\` in Terminal instead.`,
 });

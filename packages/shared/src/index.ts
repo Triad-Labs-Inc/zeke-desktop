@@ -1488,6 +1488,7 @@ export {
   ProviderSetupFinishedEvent,
   type ProviderSetupResult,
   ProviderSetupStep,
+  ProviderSignInReadyEvent,
   ReadyEvent,
   RetireSessionsCommand,
   RunnerEnvelope,

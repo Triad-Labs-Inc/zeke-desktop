@@ -1055,7 +1055,11 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         activeSetups.get(provider)?.abort("superseded");
         const abort = new AbortController();
         activeSetups.set(provider, abort);
-        void run(step, abort.signal)
+        void run(step, abort.signal, (url) => {
+          if (!abort.signal.aborted) {
+            queue.emit({ _tag: "ProviderSignInReady", probeId, url });
+          }
+        })
           .catch(() => ({
             outcome: "failed" as const,
             message: "That setup step stopped unexpectedly. Try again.",

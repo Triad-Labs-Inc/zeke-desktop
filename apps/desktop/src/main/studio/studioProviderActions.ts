@@ -1,5 +1,6 @@
 import {
   defaultProviderInstanceId,
+  type ProviderSetupResult,
   type ProviderSetupStep,
   type RunnerModelInfo,
   type RunnerProviderCapability,
@@ -8,7 +9,7 @@ import {
   studioProviderPermissionModes,
   type StudioScope,
 } from "@zeke/shared";
-import { Effect, type Semaphore } from "effect";
+import { Deferred, Effect, type Semaphore } from "effect";
 import type {
   StudioAnswer,
   StudioProviderActionRequest,
@@ -18,6 +19,7 @@ import {
   hasGuidedSetupStep,
   piInstallCommand,
   piUpdateCommand,
+  validateSignInUrl,
   vendorInstallCommands,
 } from "../../studio/providerSetup.ts";
 import type { SystemBrowser } from "../accounts/Accounts.ts";
@@ -34,10 +36,12 @@ import { scopeKeyOf, studioDisabledAnswer } from "./studioProjection.ts";
  * provider setup actions, each started by a click.
  *
  * Security & privacy invariants:
- * - Nothing installs or signs in without a click. `install` and `sign_in` run
+ * - Nothing installs, signs in or signs out without a click. Those steps run
  *   only for `hasGuidedSetupStep` providers, through the vendor's own installer
- *   and sign-in; everyone else copies trusted vendor text or opens a static
+ *   and CLI; everyone else copies trusted vendor text or opens a static
  *   allowlisted vendor page.
+ * - A sign-in page opens only when `validateSignInUrl` knows it as the vendor's.
+ *   Its address holds one-time state, so it stays in Main and out of logs.
  * - `disconnect` disables a provider inside Zeke Studio and retires active
  *   Studio sessions without ever signing out the user's local CLI.
  * - `mergeProviderCapabilities` never attaches cached models across a changed
@@ -303,12 +307,68 @@ export const executeStudioProviderAction = (
     return { ok: true as const, data: { capabilities } };
   });
 
-/**
- * Orchestrates a scoped provider setup action, holding `scopeSyncMutex` only
- * for auth/scope checks and fast state mutations while running slow run
- * cancellations, CLI probes, and browser/clipboard operations outside the lock.
- */
-export const runScopedStudioProviderAction = (deps: {
+/** The vendor pages of the sign-ins running now, for the person to open again. */
+export type OpenSignInPages = Map<StudioProvider, string>;
+
+const setupFailed = (message: string): ProviderSetupResult => ({ outcome: "failed", message });
+
+/** Runs one setup step, opening the vendor's sign-in page when the CLI hands one over. */
+const runSetupStep = (deps: {
+  readonly provider: StudioProvider;
+  readonly step: ProviderSetupStep;
+  readonly supervisor: Pick<RunnerSupervisorService, "runProviderSetup" | "cancelProviderSetup">;
+  readonly browser: SystemBrowser["Service"];
+  readonly signInPages: OpenSignInPages;
+}): Effect.Effect<ProviderSetupResult> =>
+  Effect.gen(function* () {
+    const { provider, step, supervisor, browser, signInPages } = deps;
+    if (step !== "sign_in") {
+      return yield* supervisor.runProviderSetup(provider, step);
+    }
+    const handedOver = yield* Deferred.make<string>();
+    let opened: string | null = null;
+    let problem: string | null = null;
+    const openPage = Effect.gen(function* () {
+      const url = validateSignInUrl(provider, yield* Deferred.await(handedOver));
+      if (url === null) {
+        problem = `Studio didn't recognize that sign-in page, so it didn't open it. Run \`${fallbackAuthCommands[provider]}\` in Terminal instead.`;
+      } else {
+        opened = url;
+        signInPages.set(provider, url);
+        yield* browser.open(url).pipe(
+          Effect.catch(() =>
+            Effect.sync(() => {
+              problem = "Zeke could not open your browser. Try again.";
+            }),
+          ),
+        );
+      }
+      if (problem !== null) {
+        yield* supervisor.cancelProviderSetup(provider);
+      }
+    });
+    const result = yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* Effect.forkScoped(openPage);
+        return yield* supervisor.runProviderSetup(provider, step, (url) => {
+          Deferred.doneUnsafe(handedOver, Effect.succeed(url));
+        });
+      }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          // A newer sign-in may have replaced this one's page.
+          if (opened !== null && signInPages.get(provider) === opened) {
+            signInPages.delete(provider);
+          }
+        }),
+      ),
+    );
+    return problem !== null && result.outcome !== "done" ? setupFailed(problem) : result;
+  });
+
+/** `beginSignOut` closes the provider to runs until this action ends. */
+const runProviderAction = (deps: {
   readonly request: StudioProviderActionRequest;
   readonly enabled: boolean;
   readonly scopeSyncMutex: Semaphore.Semaphore;
@@ -324,6 +384,10 @@ export const runScopedStudioProviderAction = (deps: {
   >;
   readonly browser: typeof SystemBrowser.Service;
   readonly clipboard: typeof Clipboard.Service;
+  readonly signInPages: OpenSignInPages;
+  /** The tools being signed out; the dispatcher starts no run for one of them. */
+  readonly signingOut: Set<StudioProvider>;
+  readonly beginSignOut: () => void;
 }): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
   Effect.gen(function* () {
     const {
@@ -339,6 +403,9 @@ export const runScopedStudioProviderAction = (deps: {
       supervisor,
       browser,
       clipboard,
+      signInPages,
+      signingOut,
+      beginSignOut,
     } = deps;
 
     type ActionPhase =
@@ -358,7 +425,10 @@ export const runScopedStudioProviderAction = (deps: {
           readonly kind: "setup";
           readonly step: ProviderSetupStep;
           readonly activeScope: StudioScope;
-        };
+          /** The runs a sign-out ends: the CLI is signed out for every workspace at once. */
+          readonly preparedCancel: PreparedRunCancellation | null;
+        }
+      | { readonly kind: "open_sign_in"; readonly url: string };
 
     const phase: ActionPhase = yield* scopeSyncMutex.withPermits(1)(
       Effect.gen(function* () {
@@ -426,7 +496,24 @@ export const runScopedStudioProviderAction = (deps: {
           yield* capabilities.prepareRecheckProvider(request.provider);
           return { kind: "probe" as const, activeScope };
         }
-        if (request.action === "install" || request.action === "sign_in") {
+        if (request.action === "open_sign_in") {
+          const url = signInPages.get(request.provider);
+          return url === undefined
+            ? {
+                kind: "answer" as const,
+                answer: {
+                  ok: false as const,
+                  error: "invalid_state" as const,
+                  message: "There is no sign-in page to open right now.",
+                },
+              }
+            : { kind: "open_sign_in" as const, url };
+        }
+        if (
+          request.action === "install" ||
+          request.action === "sign_in" ||
+          request.action === "sign_out"
+        ) {
           if (!hasGuidedSetupStep(request.provider, request.action)) {
             return {
               kind: "answer" as const,
@@ -437,7 +524,33 @@ export const runScopedStudioProviderAction = (deps: {
               },
             };
           }
-          return { kind: "setup" as const, step: request.action, activeScope };
+          if (request.action === "sign_out") {
+            if (signingOut.has(request.provider)) {
+              return {
+                kind: "answer" as const,
+                answer: {
+                  ok: false as const,
+                  error: "invalid_state" as const,
+                  message: "Studio is already signing this tool out.",
+                },
+              };
+            }
+            // Closed before its runs are listed, so none can start in between and be missed.
+            beginSignOut();
+          }
+          return {
+            kind: "setup" as const,
+            step: request.action,
+            activeScope,
+            preparedCancel:
+              request.action === "sign_out"
+                ? dispatcher.prepareCancelMatchingRuns(
+                    (entry) => entry.provider === request.provider,
+                    "provider_signed_out",
+                    true,
+                  )
+                : null,
+          };
         }
         return {
           kind: "local" as const,
@@ -470,13 +583,35 @@ export const runScopedStudioProviderAction = (deps: {
       }
       return { ok: true as const, data: { capabilities: phase.updated } };
     }
+    if (phase.kind === "open_sign_in") {
+      return yield* browser.open(phase.url).pipe(
+        Effect.as({ ok: true as const, data: {} }),
+        Effect.catch(() =>
+          Effect.succeed({
+            ok: false as const,
+            error: "internal_error" as const,
+            message: "Zeke could not open your browser.",
+          }),
+        ),
+      );
+    }
     if (phase.kind === "setup") {
+      if (phase.preparedCancel !== null) {
+        yield* dispatcher.completeCancelMatchingRuns(phase.preparedCancel);
+      }
       yield* supervisor.start;
-      const setup = yield* supervisor.runProviderSetup(request.provider, phase.step);
-      if (setup.outcome !== "done") {
+      const setup = yield* runSetupStep({
+        provider: request.provider,
+        step: phase.step,
+        supervisor,
+        browser,
+        signInPages,
+      });
+      // A sign-out can remove the login and still end as failed, when something else gives access.
+      if (setup.outcome !== "done" && phase.step !== "sign_out") {
         return { ok: true as const, data: { setup } };
       }
-      // A new install or sign-in may be another account, so earlier sessions must not resume.
+      // The account may have changed or gone, so earlier sessions must not resume.
       yield* scopeSyncMutex.withPermits(1)(capabilities.prepareRecheckProvider(request.provider));
       const fresh = yield* capabilities.getCapabilities(true, phase.activeScope);
       return { ok: true as const, data: { setup, capabilities: fresh } };
@@ -494,4 +629,32 @@ export const runScopedStudioProviderAction = (deps: {
       connectProvider: () => Effect.succeed(phase.cachedCapabilities),
       recheckProvider: () => Effect.succeed(phase.cachedCapabilities),
     });
+  });
+
+/**
+ * Orchestrates a scoped provider setup action, holding `scopeSyncMutex` only
+ * for auth/scope checks and fast state mutations while running slow run
+ * cancellations, CLI probes, and browser/clipboard operations outside the lock.
+ */
+export const runScopedStudioProviderAction = (
+  deps: Omit<Parameters<typeof runProviderAction>[0], "beginSignOut">,
+): Effect.Effect<StudioAnswer<StudioProviderActionResult>> =>
+  // Suspended, so each run of this Effect ends only a sign-out it began itself.
+  Effect.suspend(() => {
+    let began = false;
+    return runProviderAction({
+      ...deps,
+      beginSignOut: () => {
+        began = true;
+        deps.signingOut.add(deps.request.provider);
+      },
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          if (began) {
+            deps.signingOut.delete(deps.request.provider);
+          }
+        }),
+      ),
+    );
   });
