@@ -1,4 +1,5 @@
 import type { ChannelNotify } from "@zeke/shared/notifySettings";
+import { isUtcInstantText } from "@zeke/shared/utcInstants";
 import { isChannelNotify, isIntAtLeast, isRecord, isUuid, readEach } from "./wire.ts";
 
 /**
@@ -131,6 +132,12 @@ export type LiveNotice =
       readonly _tag: "SavedItemsChanged";
       readonly dueCount: number;
       readonly remindedItemId: string | null;
+    }
+  /** One of the person's drafts was saved, or sent or deleted (`updatedAt` is `null`). */
+  | {
+      readonly _tag: "MessageDraftChanged";
+      readonly draftId: string;
+      readonly updatedAt: string | null;
     }
   | {
       readonly _tag: "Presence";
@@ -395,6 +402,13 @@ const readNotice = (body: Record<string, unknown>): LiveNotice | undefined => {
       return isIntAtLeast(dueCount, 0) &&
         (remindedItemId === null || typeof remindedItemId === "string")
         ? { _tag: "SavedItemsChanged", dueCount, remindedItemId }
+        : undefined;
+    }
+    case "MessageDraftChanged": {
+      const { draftId, updatedAt } = body;
+      return isUuid(draftId) &&
+        (updatedAt === null || (typeof updatedAt === "string" && isUtcInstantText(updatedAt)))
+        ? { _tag: "MessageDraftChanged", draftId, updatedAt }
         : undefined;
     }
     case "Typing":

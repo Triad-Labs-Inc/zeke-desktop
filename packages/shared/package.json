@@ -42,6 +42,7 @@
     "./linkPreviewRules": "./src/linkPreviewRules.ts",
     "./mentionClaims": "./src/mentionClaims.ts",
     "./mentionTokens": "./src/mentionTokens.ts",
+    "./messageDraftRules": "./src/messageDraftRules.ts",
     "./messageFileRules": "./src/messageFileRules.ts",
     "./messageFileUrls": "./src/messageFileUrls.ts",
     "./messageLinks": "./src/messageLinks.ts",

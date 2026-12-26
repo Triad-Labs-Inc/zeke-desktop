@@ -28,6 +28,7 @@ import {
 } from "./conversationLists.ts";
 import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
 import { checkedLatestPosition, checkedPosition, livePositionNow } from "./messagePositions.ts";
+import { endMessageDraft } from "./messageDrafts.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
 import { linkPreviewUrlsIn, storedLinkPreviewsOf } from "./linkPreviewRows.ts";
 import {
@@ -305,6 +306,10 @@ export const checkConversationPerson = (
  * not in Slack) says
  * so to its author, never silently. A channel not synced costs one index
  * probe.
+ *
+ * Drafts (`messageDrafts.ts`): with `draftId`, that draft of the sender ends
+ * in this transaction, so it is gone exactly when the message is there; a
+ * retry ends it too. A send without one touches no draft.
  */
 export const sendMessage = (
   access: ChannelAccess,
@@ -318,6 +323,8 @@ export const sendMessage = (
     readonly fileIds?: ReadonlyArray<string>;
     /** `SLACK_BOT=on`: Zeke Sync may post for a sender without an account. */
     readonly slackBot?: boolean;
+    /** The draft it was written as, a uuid; none when left out. */
+    readonly draftId?: string | undefined;
   },
 ): Effect.Effect<
   SentMessage,
@@ -362,6 +369,11 @@ export const sendMessage = (
           // the channel", which the server answers as "Join this channel
           // before you post in it."
           return yield* new WorkspaceRoleNotAllowed();
+        }
+        if (input.draftId !== undefined) {
+          // Before a retry is answered: a Worker from before drafts may have
+          // saved the message and left its draft.
+          yield* endMessageDraft(tx, access, input.draftId);
         }
         // A deleted message is found too, so a retry never saves its text again.
         // Probe the unique index first so the >99.9% non-retry path skips the

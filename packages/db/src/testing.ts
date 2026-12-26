@@ -26,6 +26,7 @@ import type { DeletedMessage, MessageDeleteOutcome } from "./messageDeletes.ts";
 import {
   channelMembers,
   channels,
+  messageDrafts,
   messageFiles,
   messageMentions,
   messages,
@@ -832,6 +833,28 @@ export const makeSavedRemindersDueForTests = (
       .update(savedItems)
       .set({ remindAt: sql`now() - make_interval(mins => ${minutes})` })
       .where(inArray(savedItems.id, [...savedItemIds]))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Every row of a workspace's drafts, ended ones too, which no shipped read answers. For tests only. */
+export const messageDraftRowsForTests = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    return yield* drizzle
+      .select()
+      .from(messageDrafts)
+      .where(eq(messageDrafts.workspaceId, workspaceId))
+      .pipe(Effect.mapError(toDatabaseError));
+  });
+
+/** Moves a workspace's ended drafts `days` into the past, as time passing does. For tests only. */
+export const ageEndedMessageDraftsForTests = (workspaceId: string, days: number) =>
+  Effect.gen(function* () {
+    const drizzle = drizzleOf(yield* Database);
+    yield* drizzle
+      .update(messageDrafts)
+      .set({ endedAt: sql`${messageDrafts.endedAt} - make_interval(days => ${days})` })
+      .where(and(eq(messageDrafts.workspaceId, workspaceId), isNotNull(messageDrafts.endedAt)))
       .pipe(Effect.mapError(toDatabaseError));
   });
 

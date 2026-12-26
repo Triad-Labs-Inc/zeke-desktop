@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect";
 import { ChannelId } from "./Channels.ts";
-import { channelUnreadPositionFields, MessageId, ShownEmoji } from "./Messages.ts";
+import { channelUnreadPositionFields, MessageDraftId, MessageId, ShownEmoji } from "./Messages.ts";
 import { ChannelNotify } from "./NotificationSettings.ts";
 import { workspacePath } from "./Workspaces.ts";
 
@@ -655,6 +655,22 @@ export const LiveSavedItemsChanged = Schema.TaggedStruct("SavedItemsChanged", {
 
 export type LiveSavedItemsChanged = typeof LiveSavedItemsChanged.Type;
 
+/**
+ * One of the person's drafts was saved (`updatedAt`, as the save answered
+ * it), or sent or deleted (`null`): drop the draft for `null`, and read the
+ * drafts again (`workspaceDraftsPath`) for a time the app does not have for
+ * it already, as the device that saved it does. Sent only to the person's
+ * own connections in that workspace. It holds no text and names no place,
+ * since no text ever passes through the room. An app that does not know it
+ * ignores it.
+ */
+export const LiveMessageDraftChanged = Schema.TaggedStruct("MessageDraftChanged", {
+  draftId: MessageDraftId,
+  updatedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+});
+
+export type LiveMessageDraftChanged = typeof LiveMessageDraftChanged.Type;
+
 /** Every notice the room sends to an app, as JSON text. */
 export const LiveNotice = Schema.Union([
   LiveHello,
@@ -678,6 +694,7 @@ export const LiveNotice = Schema.Union([
   LiveSpaceDocHereNow,
   LivePinsChanged,
   LiveSavedItemsChanged,
+  LiveMessageDraftChanged,
   LivePresenceNotice,
   LiveTypingNotice,
   LiveThreadTypingNotice,
