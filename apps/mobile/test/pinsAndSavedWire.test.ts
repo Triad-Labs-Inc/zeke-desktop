@@ -20,7 +20,7 @@ import {
 } from "@zeke/shared";
 import { messageNotPinnableRefusal, pinLimitRefusal } from "@zeke/shared/pinRules";
 import { savedItemNotFoundRefusal, savedReminderRefusals } from "@zeke/shared/savedItemRules";
-import { Option, Schema } from "effect";
+import { DateTime, Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { createApiClient } from "../src/lib/apiClient.ts";
 import { cacheMigrations, openCacheDb } from "../src/lib/cacheDb.ts";
@@ -206,6 +206,25 @@ describe("pins and saved items on the wire", () => {
     ).toBeUndefined();
     expect(
       readLiveNotice(JSON.stringify({ _tag: "SavedItemsChanged", dueCount: 1 })),
+    ).toBeUndefined();
+  });
+
+  it("reads MessageDraftChanged as the room writes it", () => {
+    const draftId = uuidOf(1, 6);
+    const updatedAt = "2026-12-01T10:00:00.123Z";
+    for (const [written, read] of [
+      [DateTime.makeUnsafe(updatedAt), updatedAt],
+      [null, null],
+    ] as const) {
+      const text = writeLiveNotice({ _tag: "MessageDraftChanged", draftId, updatedAt: written });
+      expect(readLiveNotice(text)).toEqual({
+        _tag: "MessageDraftChanged",
+        draftId,
+        updatedAt: read,
+      });
+    }
+    expect(
+      readLiveNotice(JSON.stringify({ _tag: "MessageDraftChanged", draftId, updatedAt: "now" })),
     ).toBeUndefined();
   });
 

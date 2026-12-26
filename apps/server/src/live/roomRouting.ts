@@ -9,7 +9,7 @@ import {
   liveHeartbeatSeconds,
   liveProtocolVersion,
 } from "@zeke/shared";
-import { Option, Predicate } from "effect";
+import { DateTime, Option, Predicate } from "effect";
 import { isTypingMessage, typingNotice } from "./clientMessages.ts";
 import {
   decodeStoredEndedSession,
@@ -179,6 +179,8 @@ export type {
  *   channel, by the same test: everyone it reaches may read the pins.
  * - `SavedItemsChanged`: the connections of the one person whose saved
  *   items changed; nobody else learns what anyone saved.
+ * - `MessageDraftChanged`: likewise, the connections of the one person whose
+ *   draft it is; nobody else learns that anyone is writing one.
  * - `SpaceDocHereNow`, and the counts in `Hello`: only connections whose
  *   note lists the doc's Space (`spaceIds`). A workspace owner or admin
  *   who is not in it hears nothing, not even that the doc exists; someone
@@ -1439,6 +1441,13 @@ export const applyCommand = (state: RoomState, command: RoomCommand, now: number
       _tag: "SavedItemsChanged",
       dueCount: command.dueCount,
       remindedItemId: command.remindedItemId ?? null,
+    });
+  }
+  if (command.kind === "MessageDraftChanged") {
+    return toOwnConnections(state, now, command.userId, {
+      _tag: "MessageDraftChanged",
+      draftId: command.draftId,
+      updatedAt: command.updatedAt === null ? null : DateTime.makeUnsafe(command.updatedAt),
     });
   }
   // A kind this room does not know, from a Worker newer than it during a

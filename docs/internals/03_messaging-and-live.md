@@ -72,6 +72,22 @@ Every message has two monotonic coordinates inside its channel:
   counts only with it: builds from before it refuse a page holding an item they do not know. A server
   from before a flag refuses the flag in turn, so an app that must work with one asks again without.
 
+## Drafts
+
+- **Drafts** are one person's (`packages/db/src/messageDrafts.ts`; what an app must do is in
+  [MessageDrafts.ts](../../packages/shared/src/MessageDrafts.ts)), one per box: a channel's own or a
+  thread's. The last save to arrive wins, with no merging.
+- A sent or deleted draft must never come back, although its saves may arrive after it, from a device
+  that was offline for days or has a wrong clock. So a draft carries an id its device made, and the
+  send ends that id in the transaction that inserts the message, leaving a row without text that
+  refuses it for a month. Never replace this with a comparison of times, and never delete those
+  rows sooner than the sweep does. What the server cannot tell is that a new draft in the same box
+  came after the one before: each app sends one box's requests one at a time, in order.
+- That id is not the message's `client_message_id`: two devices can send one draft with different
+  words, and both messages must be kept.
+- Draft text stays between the person and Postgres: no search, notification, log, analytics event,
+  agent or room notice may carry it, and no owner or admin may read it.
+
 ## Link previews
 
 Fetched server-side after a message send or edit (`apps/server/src/LinkPreviews.ts`) with strict

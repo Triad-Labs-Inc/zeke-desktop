@@ -28,6 +28,7 @@ import {
 } from "./conversationLists.ts";
 import { latestChangeOf, latestPositionOf, latestSequenceOf } from "./latestSequence.ts";
 import { checkedLatestPosition, checkedPosition, livePositionNow } from "./messagePositions.ts";
+import { endMessageDraft } from "./messageDrafts.ts";
 import { attachFiles, type MessageFileNotFound, type MessageFileNotReady } from "./messageFiles.ts";
 import { linkPreviewUrlsIn, storedLinkPreviewsOf } from "./linkPreviewRows.ts";
 import {
@@ -161,6 +162,8 @@ export interface SentMessage {
    * answered with the message saved before, which writes nothing.
    */
   readonly mentionRows: MentionRowsWritten | null;
+  /** This send ended the draft it named: `false` for none, one of another box, and a retry. */
+  readonly draftEnded: boolean;
   /**
    * In a channel synced with Slack, the job that posts it there as its
    * author (`slackOutbound.ts`), for the server to hand the live queue;
@@ -305,6 +308,11 @@ export const checkConversationPerson = (
  * not in Slack) says
  * so to its author, never silently. A channel not synced costs one index
  * probe.
+ *
+ * Drafts (`messageDrafts.ts`): with `draftId`, that draft of the sender ends
+ * in this transaction, so it is gone exactly when the message is there; a
+ * retry ends it too. A draft of another box than the message's own is left
+ * alone, and a send without one touches no draft.
  */
 export const sendMessage = (
   access: ChannelAccess,
@@ -318,6 +326,8 @@ export const sendMessage = (
     readonly fileIds?: ReadonlyArray<string>;
     /** `SLACK_BOT=on`: Zeke Sync may post for a sender without an account. */
     readonly slackBot?: boolean;
+    /** The draft it was written as, a uuid; none when left out. */
+    readonly draftId?: string | undefined;
   },
 ): Effect.Effect<
   SentMessage,
@@ -392,6 +402,8 @@ export const sendMessage = (
               latestPosition: latest.latestPosition,
               conversationPeopleIds,
               mentionRows: null,
+              // The send that saved the message ended its draft; this one may name another.
+              draftEnded: false,
             };
           }
         }
@@ -434,6 +446,13 @@ export const sendMessage = (
         if (fileIds.length > 0) {
           yield* attachFiles(tx, access, { messageId: inserted.messageId, fileIds });
         }
+        // The draft it was written as is over, if that is of the box the message goes to.
+        const draftEnded =
+          input.draftId !== undefined &&
+          (yield* endMessageDraft(tx, access, input.draftId, {
+            channelId: access.channelId,
+            parentMessageId,
+          }));
         // The job decides when it runs what can go (`slackOutbound.ts` in
         // `apps/server`): a reply needs its thread in Slack; files go with
         // the text.
@@ -502,6 +521,7 @@ export const sendMessage = (
           latestPosition: inserted.position,
           conversationPeopleIds,
           mentionRows: inserted.mentionRows,
+          draftEnded,
           ...(slackJobId === undefined ? {} : { slackJobId }),
         };
         return sent;

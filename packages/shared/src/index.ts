@@ -297,6 +297,7 @@ export {
   MessageReply,
   MessageText,
   MessageCaption,
+  MessageDraftId,
   MessageFileIds,
   emptyTextMessage,
   MarkChannelReadRequest,
@@ -402,6 +403,25 @@ export {
   pinnedMessagesPageSize,
 } from "./pinRules.ts";
 export {
+  channelDraftPath,
+  DraftPickedPerson,
+  MessageDraft,
+  MessageDraftEnded,
+  MessageDraftLimitReached,
+  MessageDraftSaved,
+  MessageDraftsList,
+  SaveMessageDraftRequest,
+  SaveMessageDraftResult,
+  workspaceDraftPath,
+  workspaceDraftsPath,
+} from "./MessageDrafts.ts";
+export {
+  isEmptyDraftText,
+  maxMessageDrafts,
+  messageDraftLimitRefusal,
+  messageDraftPlaceRefusal,
+} from "./messageDraftRules.ts";
+export {
   messageSavePath,
   SavedItem,
   SavedItemCounts,
@@ -472,6 +492,7 @@ export {
   LiveMembersChanged,
   LiveMentionNotice,
   LiveMessageReacted,
+  LiveMessageDraftChanged,
   LiveMessagesChanged,
   LiveNotice,
   LiveNotificationSettingsChanged,

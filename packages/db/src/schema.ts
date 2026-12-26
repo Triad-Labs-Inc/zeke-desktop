@@ -2053,6 +2053,90 @@ export const savedItems = pgTable(
   ],
 );
 
+/** Someone picked from the mention picker in a draft: `DraftPickedPerson` in `@zeke/shared`. */
+export interface StoredDraftPick {
+  readonly userId: string;
+  readonly name: string;
+  readonly slack?: true;
+}
+
+/**
+ * A person's unsent drafts (`messageDrafts.ts` says the rules), under the id
+ * their device gave each: one live row at most per person and box, a
+ * channel's own (`parent_message_id` null) or a thread's.
+ *
+ * A row with `ended_at` is a draft that was sent or deleted. It holds only
+ * that its id is over, no text and no place, and is what refuses a save of
+ * it still on its way for as long as it stays (`endedDraftKeptDays`).
+ *
+ * The person's `workspace_members` key cascades, so the rows go when they
+ * leave or are removed; the channel's and the parent's cascade too. A draft
+ * where the person may not write now stays, unlisted, and shows again when
+ * they may.
+ */
+export const messageDrafts = pgTable(
+  "message_drafts",
+  {
+    workspaceId: uuid("workspace_id").notNull(),
+    userId: text("user_id").notNull(),
+    id: uuid("id").notNull(),
+    channelId: uuid("channel_id"),
+    parentMessageId: uuid("parent_message_id"),
+    text: text("text").notNull(),
+    picked: jsonb("picked").$type<ReadonlyArray<StoredDraftPick>>().default([]).notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (table) => [
+    // The person is part of the key: an id is a device's choice, so one
+    // person's says nothing about another's.
+    primaryKey({ columns: [table.workspaceId, table.userId, table.id] }),
+    foreignKey({
+      name: "message_drafts_workspace_member_fkey",
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [workspaceMembers.workspaceId, workspaceMembers.userId],
+    }).onDelete("cascade"),
+    // The channel and the row always belong to the same workspace.
+    foreignKey({
+      name: "message_drafts_channel_fkey",
+      columns: [table.channelId, table.workspaceId],
+      foreignColumns: [channels.id, channels.workspaceId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "message_drafts_parent_fkey",
+      columns: [table.parentMessageId, table.channelId],
+      foreignColumns: [messages.id, messages.channelId],
+    }).onDelete("cascade"),
+    // One live draft per box, and a person's list. Nulls never conflict in
+    // a unique index, so no thread is written as the nil uuid.
+    uniqueIndex("message_drafts_box_idx")
+      .on(
+        table.workspaceId,
+        table.userId,
+        table.channelId,
+        sql`coalesce(${table.parentMessageId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+      )
+      .where(sql`${table.endedAt} is null`),
+    // The channel's foreign key when a channel is deleted.
+    index("message_drafts_channel_id_idx").on(table.channelId),
+    // The parent's foreign key, and the sweep of drafts of deleted threads.
+    index("message_drafts_parent_message_id_idx")
+      .on(table.parentMessageId)
+      .where(sql`${table.parentMessageId} is not null`),
+    // The ended rows old enough to forget, for the sweep.
+    index("message_drafts_ended_at_idx")
+      .on(table.endedAt)
+      .where(sql`${table.endedAt} is not null`),
+    // A live draft has a box; an ended one keeps nothing but its id.
+    check(
+      "message_drafts_ended_check",
+      sql`case when ${table.endedAt} is null then ${table.channelId} is not null
+        else ${table.channelId} is null and ${table.parentMessageId} is null
+          and ${table.text} = '' and ${table.picked} = '[]'::jsonb end`,
+    ),
+  ],
+);
+
 /**
  * What a person marked read in their Inbox of one workspace, as a whole
  * (`inbox.ts` says the rules): "Mark all as read" stores Postgres' time,

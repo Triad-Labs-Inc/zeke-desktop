@@ -25,6 +25,7 @@ export const refusalStatuses = {
   PinLimitReached: 409,
   MessageNotPinnable: 400,
   SavedItemNotFound: 404,
+  MessageDraftLimitReached: 409,
   ReplyNotAllowed: 403,
   TooManyReactions: 409,
   ReactingTooFast: 429,

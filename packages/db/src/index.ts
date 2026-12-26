@@ -520,6 +520,18 @@ export {
   unpinMessage,
 } from "./pins.ts";
 export {
+  deleteMessageDraft,
+  listMessageDrafts,
+  type MessageDraftDetails,
+  MessageDraftInOtherBox,
+  MessageDraftLimitExceeded,
+  MessageDraftPlaceNotWritable,
+  type MessageDraftSweepScope,
+  type MessageDraftToSave,
+  saveMessageDraft,
+  sweepMessageDrafts,
+} from "./messageDrafts.ts";
+export {
   claimDueSavedReminders,
   releaseClaimedSavedReminder,
   type ClaimedSavedReminder,

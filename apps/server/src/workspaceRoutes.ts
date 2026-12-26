@@ -36,6 +36,7 @@ import { Slack } from "./Slack.ts";
 import { tellNotesChanged, tellWorkspaceDeleted } from "./tellRooms.ts";
 import { tellDocsDeleted } from "./tellDocRooms.ts";
 import { routeWorkspaceInbox } from "./inboxRoutes.ts";
+import { routeWorkspaceDrafts } from "./draftRoutes.ts";
 import { routeWorkspaceSaved } from "./savedItemRoutes.ts";
 import { routeWorkspaceSearch } from "./searchRoutes.ts";
 import { routeSpaces } from "./spaceRoutes.ts";
@@ -87,6 +88,8 @@ import { Workspaces } from "./Workspaces.ts";
  *   `GET <id>/saved/due-count`, `PATCH` and `DELETE <id>/saved/<savedItemId>`
  *   (saving a message is under its channel's messages, as its pin is:
  *   `pinRoutes.ts`).
+ * - The draft routes (`draftRoutes.ts`): `GET <id>/drafts` and
+ *   `DELETE <id>/drafts/<draftId>` (saving one is under its channel).
  * - The conversation routes (`conversationRoutes.ts`): everything under
  *   `<id>/conversations`, and `GET <id>/conversation-candidates`.
  * - The live routes (`liveRoutes.ts`): `GET <id>/live`, the WebSocket, and
@@ -266,6 +269,9 @@ const routeUnderWorkspace = (method: string, segments: ReadonlyArray<string>) =>
   }
   if (collection === "saved") {
     return routeWorkspaceSaved(method, workspaceId, underWorkspace.slice(1));
+  }
+  if (collection === "drafts") {
+    return routeWorkspaceDrafts(method, workspaceId, underWorkspace.slice(1));
   }
   if (collection === "whiteboard-cards") {
     return routeWhiteboardCards(method, workspaceId, underWorkspace.slice(1));
