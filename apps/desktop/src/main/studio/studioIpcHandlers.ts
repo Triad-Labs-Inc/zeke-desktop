@@ -507,6 +507,7 @@ const decodeProviderAction = Schema.decodeUnknownOption(
   Schema.Struct({
     provider: StudioProvider,
     action: Schema.Literals(studioProviderActionKinds),
+    code: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4_096))),
     expectedScope: Schema.optionalKey(ExpectedScope),
   }),
 );

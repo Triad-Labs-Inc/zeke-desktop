@@ -23,6 +23,7 @@ import {
   type HarnessAdapter,
   type HarnessRegistryService,
   type ProviderSessionsService,
+  type SignInBrowser,
 } from "./HarnessAdapter.ts";
 import { makeProcessHost, type ProcessHostService } from "./ProcessHost.ts";
 import { readOnlyDenial, readOnlyDocumentTools, readOnlyTarget } from "./readOnlyRun.ts";
@@ -667,7 +668,10 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
   let closed = false;
 
   const activeRuns = new Map<string, ActiveRunEntry>();
-  const activeSetups = new Map<StudioProvider, AbortController>();
+  const activeSetups = new Map<
+    StudioProvider,
+    { readonly abort: AbortController; submitCode?: (code: string) => Promise<string | null> }
+  >();
   const activeTitleGenerations = new Set<{
     readonly abort: AbortController;
     readonly timer: ReturnType<typeof setTimeout>;
@@ -852,7 +856,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
     }
     abortAllActiveRuns(reason);
     for (const setup of activeSetups.values()) {
-      setup.abort("runner_teardown");
+      setup.abort.abort("runner_teardown");
     }
     activeSetups.clear();
     for (const title of activeTitleGenerations) {
@@ -1040,7 +1044,7 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         return;
       }
       case "RunProviderSetup": {
-        const { probeId, provider, step } = payload;
+        const { probeId, provider, step, update } = payload;
         const run = registry.get(provider)?.runSetupStep;
         if (shuttingDown || run === undefined) {
           queue.emit({
@@ -1052,16 +1056,27 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
           return;
         }
         // The newest click wins, so a step whose window went away cannot block a retry.
-        activeSetups.get(provider)?.abort("superseded");
+        activeSetups.get(provider)?.abort.abort("superseded");
         const abort = new AbortController();
-        activeSetups.set(provider, abort);
-        void run(step, abort.signal)
+        const setup: NonNullable<ReturnType<typeof activeSetups.get>> = { abort };
+        activeSetups.set(provider, setup);
+        const browser: SignInBrowser = {
+          openPage: (page) => {
+            if (!abort.signal.aborted) {
+              queue.emit({ _tag: "ProviderSignInReady", probeId, ...page });
+            }
+          },
+          onCode: (handler) => {
+            setup.submitCode = handler;
+          },
+        };
+        void run(step, abort.signal, browser, update)
           .catch(() => ({
             outcome: "failed" as const,
             message: "That setup step stopped unexpectedly. Try again.",
           }))
           .then((result) => {
-            if (activeSetups.get(provider) === abort) {
+            if (activeSetups.get(provider) === setup) {
               activeSetups.delete(provider);
             }
             queue.emit({
@@ -1074,8 +1089,18 @@ export const startRunnerRuntime = (options: RunnerRuntimeOptions): RunnerRuntime
         return;
       }
       case "CancelProviderSetup":
-        activeSetups.get(payload.provider)?.abort("cancelled");
+        activeSetups.get(payload.provider)?.abort.abort("cancelled");
         return;
+      case "SubmitSignInCode": {
+        const { probeId, provider, code } = payload;
+        const submitCode = activeSetups.get(provider)?.submitCode;
+        void (submitCode?.(code) ?? Promise.resolve("That sign-in has ended. Start it again."))
+          .catch(() => "That code could not be used. Try again.")
+          .then((refusal) => {
+            queue.emit({ _tag: "SignInCodeAnswered", probeId, refusal });
+          });
+        return;
+      }
       case "RetireSessions": {
         sessions.retire({
           provider: payload.provider,

@@ -11,6 +11,7 @@ import type {
   HarnessAdapter,
   HarnessAdapterDescriptor,
 } from "../HarnessAdapter.ts";
+import { piInstallCommand } from "../../studio/providerSetup.ts";
 import { resolveFinderSafePathAsync } from "../pathResolver.ts";
 import { resolveConfigDir } from "../providerEnv.ts";
 import { refuseUnheldRun } from "../readOnlyRun.ts";
@@ -120,7 +121,7 @@ export const piDescriptor: HarnessAdapterDescriptor = {
   canEnforceNewFileOnly: false,
   supportsAllowOnce: true,
   supportsModelDiscovery: true,
-  installHint: "npm install -g @mariozechner/pi-coding-agent",
+  installHint: piInstallCommand,
   authHint: "pi",
   supportedPermissionModes: studioProviderPermissionModes.pi,
 };
@@ -223,7 +224,7 @@ const buildPiCapability = (overrides: {
     models: discovered !== undefined ? discovered.map((m) => m.id) : piFallbackModels,
     ...(discovered !== undefined ? { modelInfos: discovered } : {}),
     authCommand: "pi",
-    installCommand: "npm install -g @mariozechner/pi-coding-agent",
+    installCommand: piInstallCommand,
     detail: overrides.detail,
   };
 };
@@ -349,7 +350,7 @@ export const makePiAdapter = (options: PiAdapterOptions = {}): HarnessAdapter =>
             provider: "pi",
             binaryName: "pi",
             minimumVersion: piMinimumVersion,
-            installCommand: "npm install -g @mariozechner/pi-coding-agent",
+            installCommand: piInstallCommand,
             authCommand: "pi",
             configDirEnvKey: piConfigDirEnvKey,
             fallbackModels: piFallbackModels,

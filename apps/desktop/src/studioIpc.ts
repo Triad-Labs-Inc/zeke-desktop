@@ -276,7 +276,14 @@ export const studioProviderActionKinds = [
   "disconnect",
   "recheck",
   "install",
+  "check_update",
+  "update",
+  "copy_update",
   "sign_in",
+  "sign_out",
+  "open_sign_in",
+  "open_sign_in_code",
+  "submit_sign_in_code",
   "cancel_setup",
 ] as const;
 
@@ -1009,14 +1016,29 @@ export interface StudioRecoverRunRequest extends StudioExpectedScopeGuard {
 export interface StudioProviderActionRequest extends StudioExpectedScopeGuard {
   readonly provider: StudioProvider;
   readonly action: StudioProviderActionKind;
+  /** The one-time code a person pasted, with `submit_sign_in_code` only. */
+  readonly code?: string;
+}
+
+/** What a check for a newer version of one CLI found. */
+export interface StudioCliUpdate {
+  /** The version it was checked for; the answer says nothing about any other. */
+  readonly checkedVersion: string | null;
+  /** The newest version for this install, or `null` when it could not be found out. */
+  readonly latestVersion: string | null;
+  /** How to get it, when it is newer: Studio can `update`, or the person `copy`s a command. */
+  readonly action: "update" | "copy" | null;
 }
 
 export interface StudioProviderActionResult {
   readonly copiedText?: string;
   readonly openedUrl?: string;
   readonly capabilities?: ReadonlyArray<RunnerProviderCapability>;
-  /** How an `install` or `sign_in` step ended. */
+  readonly update?: StudioCliUpdate;
+  /** How an `install`, `update`, `sign_in` or `sign_out` step ended. */
   readonly setup?: ProviderSetupResult;
+  /** Why a pasted code can't be used, or `null` once the CLI has it. */
+  readonly codeRefusal?: string | null;
 }
 
 export interface StudioPickAttachmentsRequest extends StudioExpectedScopeGuard {
