@@ -1,3 +1,4 @@
+import { ShapesIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { avatarTint } from "../lib/avatarTint.ts";
 import { roleWords } from "../lib/docShare.ts";
@@ -6,9 +7,9 @@ import { contentsLine, docsListViewOf, docsOfSpace, spacesListViewOf } from "../
 import type { DocsController } from "../lib/useDocs.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
 import { cn } from "../lib/utils.ts";
-import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocsSidebarToggle } from "./docs-sidebar-toggle.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { Button } from "./ui/button.tsx";
 
 /**
@@ -50,7 +51,7 @@ export function SpacesOverview({
     >
       <div className="flex h-11 shrink-0 items-center gap-2 px-4 text-sm text-muted-foreground">
         <DocsSidebarToggle />
-        <SpaceIcon className="size-[15px]" />
+        <ShapesIcon aria-hidden="true" className="size-[15px]" />
         <span>Spaces</span>
       </div>
       <div className="flex justify-center px-6 pt-7 pb-10 @container sm:px-10">
@@ -58,7 +59,7 @@ export function SpacesOverview({
           {notices}
           <header className="flex flex-col gap-2.5 pb-6">
             <span className="flex size-[52px] items-center justify-center rounded-lg bg-muted text-foreground">
-              <SpaceIcon className="size-[26px]" strokeWidth={1.7} />
+              <ShapesIcon aria-hidden="true" className="size-[26px]" strokeWidth={1.7} />
             </span>
             <h1
               tabIndex={-1}
@@ -99,11 +100,7 @@ export function SpacesOverview({
             </thead>
             <tbody>
               <OverviewRow
-                icon={
-                  <span className="-mx-px flex">
-                    <InitialAvatar userId={viewerId} name={viewerName} size="2xs" />
-                  </span>
-                }
+                icon={<InitialAvatar userId={viewerId} name={viewerName} size="2xs" />}
                 name="Personal"
                 description={null}
                 contents={contentsOf(personalDocs)}
@@ -120,7 +117,7 @@ export function SpacesOverview({
               {listed.map((space) => (
                 <OverviewRow
                   key={space.id}
-                  icon={<SpaceIcon className="size-4 text-foreground" />}
+                  icon={<SpaceTile name={space.name} />}
                   name={space.name}
                   description={space.description}
                   members={

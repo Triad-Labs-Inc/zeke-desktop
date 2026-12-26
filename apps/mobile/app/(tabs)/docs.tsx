@@ -49,13 +49,14 @@ import {
   ChevronLeft,
   FolderPlus,
   type Icon,
-  Layers,
   Plus,
   Search,
+  Shapes,
   Users,
 } from "../../src/ui/icons.ts";
 import { RoundIconButton } from "../../src/ui/RoundIconButton.tsx";
 import { SmallButton } from "../../src/ui/SmallButton.tsx";
+import { SpaceTile } from "../../src/ui/SpaceTile.tsx";
 import { useMinuteClock } from "../../src/ui/useMinuteClock.ts";
 
 /**
@@ -235,7 +236,7 @@ export default function Spaces() {
                 {spaces.spaces.map((space) => (
                   <PlaceRow
                     key={space.id}
-                    leading={<PlaceTile Glyph={Layers} />}
+                    leading={<SpaceTile name={space.name} size={tileSize} />}
                     name={space.name}
                     line={spaceLine(space, docs, { filter, docsKnown, spacesKnown, hereNow })}
                     onPress={() => router.push(spacePath(space.id))}
@@ -296,7 +297,7 @@ export default function Spaces() {
         title="New"
         onNew={(kind) => void docActions.newDoc(null, kind)}
         actions={[
-          { key: "space", label: "New Space", Glyph: Layers, onPress: () => setSheet("space") },
+          { key: "space", label: "New Space", Glyph: Shapes, onPress: () => setSheet("space") },
           {
             key: "folder",
             label: "New folder",

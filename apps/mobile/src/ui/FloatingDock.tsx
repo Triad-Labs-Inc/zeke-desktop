@@ -17,11 +17,11 @@ import {
   House,
   type Icon,
   Inbox,
-  Layers,
   MessageCircle,
   MessageSquareText,
   Plug,
   Search,
+  Shapes,
   SquarePen,
 } from "./icons.ts";
 import { type CountNoun, UnreadMarks } from "./Marks.tsx";
@@ -284,7 +284,7 @@ export function FloatingDock({
             onPress={() => openFromMore("/later")}
           />
           <MoreRow
-            Glyph={Layers}
+            Glyph={Shapes}
             label="Spaces"
             hint="Your Spaces, docs, decks, sheets and whiteboards"
             onPress={() => goTo("docs")}

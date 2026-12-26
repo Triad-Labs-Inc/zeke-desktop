@@ -9,6 +9,8 @@ export interface ColorTokens {
   readonly surfacePaper: string;
   readonly surfaceMuted: string;
   readonly border: string;
+  /** An edge that must be found by itself, as Zeke Desktop's `--control-border`. */
+  readonly controlBorder: string;
   readonly onSurface: string;
   readonly secondary: string;
   /** Ink for a control that cannot be used now, such as Comment with nothing selected. */
@@ -56,6 +58,7 @@ export const lightColors: ColorTokens = {
   surfacePaper: "#F7F6F3",
   surfaceMuted: "#F1F1EF",
   border: "#E9E9E7",
+  controlBorder: "#82807B",
   onSurface: "#37352F",
   secondary: "#72716E",
   disabled: "#B5B4B0",
@@ -100,6 +103,7 @@ export const darkColors: ColorTokens = {
   surfacePaper: "#191816",
   surfaceMuted: "#2A2927",
   border: "#2E2C2A",
+  controlBorder: "#827E78",
   onSurface: "#F2F1EF",
   secondary: "#A39F9A",
   disabled: "#6F6D69",

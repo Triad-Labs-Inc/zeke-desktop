@@ -582,6 +582,11 @@ describe("Moving a shared doc into a Space", () => {
     await user.click(inNav("Options for Launch checklist"));
     await user.click(await screen.findByRole("menuitem", { name: "Move to a Space…" }));
     const dialog = await screen.findByRole("dialog", { name: /^Move “Launch checklist”/ });
+    // Named once: the letter beside the name is not read out.
+    const choice = within(dialog).getByRole("radio", { name: /^Side project/ });
+    expect(choice.closest("label")?.querySelector('[data-slot="space-tile"]')?.textContent).toBe(
+      "S",
+    );
     const box = within(dialog).getByRole("region", { name: "Who can open it after the move" });
     expect(await within(box).findByText(/Its own sharing ends:/)).toBeTruthy();
     expect(box.textContent).toContain("Only you, until you add people to Side project.");

@@ -613,6 +613,8 @@ describe("dragging in the sidebar", () => {
     const { user, zeke } = await open();
     await user.click(row("Show the documents of Q1 planning"));
     pickUp(row(/^Side project/));
+    // Its letter, then its name.
+    expect(screen.getByTestId("drag-label").textContent).toBe("SSide project");
     // Over a doc of the open Space: the line is the Space's.
     over(row("Review"), 0.9);
     expect(lines()).toHaveLength(1);

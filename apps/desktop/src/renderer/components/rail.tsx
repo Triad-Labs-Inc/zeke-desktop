@@ -3,12 +3,12 @@ import { unreadCountLabel, unreadCountWords } from "@zeke/shared/unreadCounts";
 import { canBrowseChannels, canInvitePeople } from "@zeke/shared/workspacePermissions";
 import {
   BookmarkIcon,
-  FolderIcon,
   HouseIcon,
   InboxIcon,
   type LucideIcon,
   MessagesSquareIcon,
   SettingsIcon,
+  ShapesIcon,
   UserPlusIcon,
   UsersRoundIcon,
 } from "lucide-react";
@@ -148,7 +148,7 @@ export function Rail({
                 onClick={() => pages.go("later")}
               />
               <RailPlace
-                icon={FolderIcon}
+                icon={ShapesIcon}
                 label="Spaces"
                 active={pages.place === "docs"}
                 onClick={() => {

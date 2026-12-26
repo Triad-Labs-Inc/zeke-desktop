@@ -1,4 +1,4 @@
-import { CloudOffIcon, FileTextIcon, PlusIcon } from "lucide-react";
+import { CloudOffIcon, FileTextIcon, PlusIcon, ShapesIcon } from "lucide-react";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CreatableDocKind } from "../../desktopDocKinds.ts";
 import type { DocEncoded } from "../../docsIpc.ts";
@@ -48,13 +48,13 @@ import {
   RowMenu,
   rowMenuButtonClass,
 } from "./docs-sidebar-rows.tsx";
-import { SpaceIcon } from "./doc-kind-mark.tsx";
 import { DocsSidebarTopRows } from "./docs-sidebar-top-rows.tsx";
 import { newMenuClass, PersonalNewItems } from "./documents-home.tsx";
 import { createInFolder } from "./home-menus.tsx";
 import { Notice } from "./notice.tsx";
 import { InitialAvatar } from "./person-avatar.tsx";
 import { SpaceGroupRow } from "./space-sidebar-rows.tsx";
+import { SpaceTile } from "./space-tile.tsx";
 import { Button } from "./ui/button.tsx";
 import {
   DropdownMenu,
@@ -337,7 +337,7 @@ export function DocsSidebar({
       previous={null}
       name="Personal"
       icon={
-        // 18 across, in the 16 a Space's icon takes.
+        // 18 across, in the 16 an icon takes.
         <span className="-mx-px flex">
           <InitialAvatar userId={entry.accountId} name={viewerName} size="2xs" />
         </span>
@@ -381,11 +381,10 @@ export function DocsSidebar({
         previous={tree.spaces[index - 1]?.space.id ?? null}
         name={space.name}
         icon={
-          <SpaceIcon
-            className={cn(
-              "size-4",
-              current || open ? "text-sidebar-foreground" : "text-muted-foreground",
-            )}
+          // 18 across, in the 16 an icon takes, as Personal's face.
+          <SpaceTile
+            name={space.name}
+            className={cn("-mx-px", (current || open) && "text-sidebar-foreground")}
           />
         }
         mark={spaceMarkOf(space)}
@@ -502,7 +501,10 @@ export function DocsSidebar({
         ) : null}
         {tree.unplaced.length === 0 ? null : (
           <section aria-labelledby={unplacedHeading} className="flex flex-col pt-3">
-            <FootHeading id={unplacedHeading} icon={<SpaceIcon className="size-3" />}>
+            <FootHeading
+              id={unplacedHeading}
+              icon={<ShapesIcon aria-hidden="true" className="size-3" />}
+            >
               In a Space not loaded yet
             </FootHeading>
             <ul aria-labelledby={unplacedHeading} className="flex flex-col gap-px">
