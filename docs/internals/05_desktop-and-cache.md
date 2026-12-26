@@ -392,9 +392,10 @@
   answer, before it ends the agent's process.
 - **Self-describing harnesses & sticky permissions (`HarnessAdapter.ts`, `studioState.ts`):**
   Five local harnesses plug into the same `HarnessAdapter` registry (`claude-code`, `codex`,
-  `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Users sign in to
-  those CLIs directly; Zeke never stores provider credentials or opens a CLI's own login files,
-  and asks each CLI for its status through its vendor's interface. A harness inherits only its own
+  `antigravity`, `opencode` 1.x & 2.x, and `pi`), sharing `credentialLock.ts`. Each CLI
+  does its own sign-in and keeps the login. Studio may start that sign-in after a click, but Zeke
+  never stores provider credentials or opens a CLI's own login files, and asks each CLI for its
+  status through its vendor's interface. A harness inherits only its own
   vendor's auth variables ([providerEnv.ts](../../apps/desktop/src/runner/providerEnv.ts)). Zeke
   itself sends a chat's words only to the provider the person runs it on, titles included. An agent
   may still read the person's other Studio threads in that workspace, whatever provider either runs
@@ -407,6 +408,20 @@
   ([claudePermissionMediator.ts](../../apps/desktop/src/runner/adapters/claudePermissionMediator.ts),
   [codexProtocol.ts](../../apps/desktop/src/runner/adapters/codexProtocol.ts),
   [shellCommandPolicy.ts](../../apps/desktop/src/runner/adapters/shellCommandPolicy.ts)).
+- **Signing in from Studio (`providerSetupStep.ts`, `codexSignIn.ts`, `claudeSignIn.ts`):** the unmodified CLI runs its
+  own sign-in and Studio believes only a fresh check of it. When the CLI leaves opening its page to
+  Studio, main opens it and only if `validateSignInUrl` knows the host. That address holds the
+  sign-in's one-time state, so it never reaches the window or a log. Claude Code's page
+  comes back to this Mac by itself only when it is the one Claude asks a browser to open, so a stand-in
+  `BROWSER` notes that one; the page Claude prints ends in a code, which Studio passes to Claude's
+  input and keeps nowhere. A CLI that did not answer also reads as signed out, so a sign-out goes by
+  the CLI's own answer, never by the status Studio shows. Signing out is for the whole
+  Mac, so main first ends that provider's runs in every workspace.
+- **Updating the CLIs (`studioCliUpdates.ts`):** looked up only when the person asks. A CLI updates
+  itself only when its own installer put it there, since running it over Homebrew's or npm's copy
+  would leave two; those get that package manager's command to copy, and an unrecognised install gets
+  nothing. The newest version comes from where that very install updates from: Homebrew is often
+  behind the vendor. OpenCode 2 changes OpenCode 1's saved chats, so no update crosses between them.
 - **Antigravity setup and terms (`antigravitySetup.ts`):** Studio installs and signs in to `agy`
   itself, only after a click: Google's own installer, then ACP `authenticate`, so `agy` keeps the
   login. [Google's terms](https://antigravity.google/terms) allow the unmodified program through

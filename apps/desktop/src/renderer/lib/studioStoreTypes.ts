@@ -59,6 +59,7 @@ import type {
   StudioImportSlidesImageRequest,
   StudioInvalidatedEvent,
   StudioLibraryFilePreviewPayload,
+  StudioCliUpdate,
   StudioProviderActionKind,
   StudioProviderActionResult,
   StudioRecoverMode,
@@ -191,8 +192,19 @@ export type StudioPreviewLoadState =
       readonly message: string;
     };
 
+/** The steps one Set up click can go through, in order. */
+export type StudioSetupStep = "install" | "sign_in";
+
 export interface StudioProviderSetupState {
-  readonly phase: "installing" | "signing_in" | null;
+  readonly steps: ReadonlyArray<StudioSetupStep>;
+  /** The step at work, or the one that failed when `error` is set. */
+  readonly step: StudioSetupStep;
+  readonly error: string | null;
+}
+
+/** What the last check for a newer version of one CLI found, and an update at work. */
+export interface StudioProviderUpdateState extends StudioCliUpdate {
+  readonly updating: boolean;
   readonly error: string | null;
 }
 
@@ -299,8 +311,10 @@ export interface StudioStoreState {
   readonly loadingHandoffPreview: boolean;
   readonly pendingHandoff: StudioPendingHandoff | null;
   readonly actionError: string | null;
-  /** One-click setup in progress, or why it last failed. Shared by every card for the provider. */
+  /** One-click setup at work, or why it last failed; none otherwise. Shared by every card for the provider. */
   readonly providerSetup: Readonly<Partial<Record<StudioProvider, StudioProviderSetupState>>>;
+  /** Filled only when the person asks. It is about this Mac, so it outlives a workspace switch. */
+  readonly providerUpdates: Readonly<Partial<Record<StudioProvider, StudioProviderUpdateState>>>;
 }
 
 export type StudioDownloadsExportAnswer =
@@ -346,7 +360,17 @@ export interface StudioStoreActions {
   ) => Promise<StudioProviderActionResult | null>;
   /** Installs what is missing, then signs in. Safe to call again after a failure. */
   readonly setUpProvider: (provider: StudioProvider) => Promise<void>;
+  /** Stops setup at work, or clears why it failed. */
   readonly cancelProviderSetup: (provider: StudioProvider) => void;
+  /** Reads every installed CLI's version again and looks up its newest one. */
+  readonly checkProviderUpdates: () => Promise<void>;
+  /** Lets the CLI update itself, once a check has found something newer. */
+  readonly updateProvider: (provider: StudioProvider) => Promise<void>;
+  readonly cancelProviderUpdate: (provider: StudioProvider) => void;
+  /** Passes on the code pasted for a running sign-in: `null` once taken, else why not. */
+  readonly submitSignInCode: (provider: StudioProvider, code: string) => Promise<string | null>;
+  /** Signs the CLI itself out: `null` once done, else the reason it did not. */
+  readonly signOutProvider: (provider: StudioProvider) => Promise<string | null>;
   readonly sendPrompt: (prompt: string, targetOverride?: RunTarget) => Promise<boolean>;
   readonly requestHandoffOrSend: (rawPrompt: string) => Promise<boolean>;
   readonly confirmHandoff: () => Promise<boolean>;
@@ -668,7 +692,13 @@ export type StudioApiProvider = () => StudioZekeApi | undefined;
 
 export const initialScopedFields = (): Omit<
   StudioStoreState,
-  "scope" | "scopeGeneration" | "visible" | "enabled" | "capabilities" | "runnerPhase"
+  | "scope"
+  | "scopeGeneration"
+  | "visible"
+  | "enabled"
+  | "capabilities"
+  | "runnerPhase"
+  | "providerUpdates"
 > => ({
   loadingSnapshot: false,
   snapshotLoaded: false,
@@ -793,5 +823,6 @@ export const initialStudioStoreState = (): StudioStoreState => ({
   enabled: false,
   capabilities: [],
   runnerPhase: "idle",
+  providerUpdates: {},
   ...initialScopedFields(),
 });

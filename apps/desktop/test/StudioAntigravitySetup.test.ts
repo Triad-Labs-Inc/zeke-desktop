@@ -1,5 +1,9 @@
 import { it as effectIt } from "@effect/vitest";
-import { defaultRunnerLimits, type RunnerProviderCapability } from "@zeke/shared";
+import {
+  defaultRunnerLimits,
+  type ProviderSetupStep,
+  type RunnerProviderCapability,
+} from "@zeke/shared";
 import { Effect, Fiber } from "effect";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -196,7 +200,7 @@ describe("Provider setup wiring", () => {
     const reasons: Array<unknown> = [];
     const adapter = {
       ...makeFakeAdapter({ provider: "antigravity" }),
-      runSetupStep: (_step: "install" | "sign_in", signal: AbortSignal) =>
+      runSetupStep: (_step: ProviderSetupStep, signal: AbortSignal) =>
         new Promise<{ readonly outcome: "cancelled"; readonly message: null }>((resolve) => {
           signal.addEventListener("abort", () => {
             reasons.push(signal.reason);
