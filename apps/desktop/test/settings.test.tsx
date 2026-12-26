@@ -128,6 +128,10 @@ describe("Opening and closing Settings", () => {
     act(() => zeke.pushOpenSettings("slack"));
     expect(await settingsPage("General")).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Slack" })).toBeNull();
+    // Back leaves it by its key here too.
+    await userEvent.setup().keyboard("{Control>}[[{/Control}");
+    await waitFor(() => expect(screen.queryByRole("main", { name: "General" })).toBeNull());
+    expect(screen.getByText("Loading your workspaces…")).toBeTruthy();
   });
 
   it("returns to the page that was showing with Escape and with Back", async () => {

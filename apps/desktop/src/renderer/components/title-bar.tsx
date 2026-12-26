@@ -124,13 +124,7 @@ export function TitleBar({
     // A plain element, not a landmark: the page's header is the channel's.
     <div className="window-drag grid h-(--title-bar-height) shrink-0 grid-cols-[1fr_minmax(0,440px)_1fr] items-center gap-3 border-b border-sidebar-border bg-sidebar px-4 inset-title-bar:pl-(--traffic-lights-inset)">
       {selected === undefined ? (
-        <>
-          <div className="flex items-center gap-1">
-            <HistoryButtons pages={pages} backHere={closeSettings} />
-          </div>
-          <div />
-          <div />
-        </>
+        <EmptyTitleBar pages={pages} closeSettings={closeSettings} />
       ) : (
         // Its own state for each workspace: Search opens empty in another.
         <WorkspaceTitleBar
@@ -145,6 +139,28 @@ export function TitleBar({
         />
       )}
     </div>
+  );
+}
+
+/** The bar with no workspace on screen, over Settings: Back alone does something, by its key too. */
+function EmptyTitleBar({
+  pages,
+  closeSettings,
+}: {
+  pages: WorkspacePageController;
+  closeSettings: (() => void) | null;
+}) {
+  useShortcut(closeSettings === null ? null : backKeys, () => closeSettings?.(), {
+    when: noModalDialog,
+  });
+  return (
+    <>
+      <div className="flex items-center gap-1">
+        <HistoryButtons pages={pages} backHere={closeSettings} />
+      </div>
+      <div />
+      <div />
+    </>
   );
 }
 
