@@ -162,9 +162,18 @@ const lowerFirst = (words: string) => words.charAt(0).toLowerCase() + words.slic
 
 /**
  * Who the person's own doc is shared with, in a few plain words: "Jonah",
- * "Priya, #launch", "Priya, Jonah, #launch", "Priya, Jonah and 2 others".
+ * "Priya, #launch", "Priya, Jonah, #launch", "Priya, Jonah and 2 others",
+ * then its public link: "Priya, public link", or "Public link" alone.
  */
 export function notesAudience(doc: Doc): string {
+  if (!doc.hasPublicLink) {
+    return listAudience(doc);
+  }
+  return doc.isShared ? `${listAudience(doc)}, public link` : "Public link";
+}
+
+/** Who is on the doc's own list, as {@link notesAudience} names them. */
+function listAudience(doc: Doc): string {
   const names = [
     ...doc.sharedPeople.map((person) => firstNameOf(person.name)),
     ...doc.sharedChannels.map((channel) => `#${channel.name}`),
@@ -179,15 +188,18 @@ export function notesAudience(doc: Doc): string {
   return `${names.slice(0, 2).join(", ")} and ${names.length - 2} others`;
 }
 
+/** Whether anyone but the owner can open a doc: its list, its Space or its public link. */
+const othersCanOpen = (doc: Doc) => doc.isShared || doc.hasPublicLink;
+
 /** The person's own docs: Private ones ("Only you"), then Shared ones with who has each. */
 export function docsForNotesSpace(docs: ReadonlyArray<Doc>) {
   const own = byEdited(docs).filter((doc) => doc.isOwner);
   return {
     privateRows: own
-      .filter((doc) => !doc.isShared)
+      .filter((doc) => !othersCanOpen(doc))
       .map((doc): ConversationDocRow => ({ doc, audience: "Only you" })),
     sharedRows: own
-      .filter((doc) => doc.isShared)
+      .filter(othersCanOpen)
       .map((doc): ConversationDocRow => ({ doc, audience: notesAudience(doc) })),
   };
 }

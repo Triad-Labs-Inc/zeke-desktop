@@ -189,6 +189,23 @@ describe("conversationDocsOf", () => {
     ).toBeNull();
   });
 
+  it("lists a doc with only a public link in the notes as Shared, never as Only you", () => {
+    const listed = docOf(2, { isShared: true, sharedPeople: people("Priya Raman") });
+    const docs = conversationDocsOf(
+      { kind: "notes" },
+      [docOf(1, { hasPublicLink: true }), { ...listed, hasPublicLink: true }, docOf(3)],
+      ada.id,
+    );
+    if (docs?.kind !== "notes") {
+      throw new Error("The notes always have their tab.");
+    }
+    expect(docs.privateRows.map(({ doc }) => doc.id)).toEqual([docIdOf(3)]);
+    expect(docs.sharedRows.map(({ audience }) => audience)).toEqual([
+      "Public link",
+      "Priya, public link",
+    ]);
+  });
+
   it("lists in the notes every doc the person made, Private then Shared, and never someone else's", () => {
     const place = docsTabPlaceOf(
       { kind: "conversation", conversation: conversationOf([ada], { isNotes: true }) },
