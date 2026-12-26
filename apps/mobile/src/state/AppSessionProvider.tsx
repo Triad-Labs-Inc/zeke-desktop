@@ -91,6 +91,12 @@ export const useWorkspaceMembers = (): ReadonlyArray<Member> => {
   return useSyncExternalStore(workspace.subscribe, () => workspace.getSnapshot().members);
 };
 
+/** The id of the workspace the person is in, alone: re-renders only when it changes. */
+export const useWorkspaceId = (): string | null => {
+  const { workspace } = useController();
+  return useSyncExternalStore(workspace.subscribe, () => workspace.getSnapshot().workspaceId);
+};
+
 /**
  * The session's entry for the workspace the person is in (its name and
  * their role), or `undefined` while the list loads. Subscribes only to the
@@ -99,10 +105,7 @@ export const useWorkspaceMembers = (): ReadonlyArray<Member> => {
 export const useCurrentWorkspace = (): Workspace | undefined => {
   const controller = useController();
   const session = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-  const workspaceId = useSyncExternalStore(
-    controller.workspace.subscribe,
-    () => controller.workspace.getSnapshot().workspaceId,
-  );
+  const workspaceId = useWorkspaceId();
   return session.workspaces.status === "loaded"
     ? session.workspaces.workspaces.find(({ id }) => id === workspaceId)
     : undefined;
@@ -176,8 +179,8 @@ export const useThreadsList = (): {
 
 /**
  * The person's saved messages in the workspace they are in, re-rendered on
- * every change, and their actions: Later's list, the due count, and every
- * save. The session keeps one, so the More button and Later share it.
+ * every change, and their actions: the list, its number, and every save.
+ * The session keeps one, so Home's button and the list share it.
  */
 export const useSavedItems = (): {
   readonly saved: SavedItemsSnapshot;
@@ -188,13 +191,13 @@ export const useSavedItems = (): {
   return { saved: snapshot, actions: savedItems };
 };
 
-/** How many saved items are due, alone: re-renders only when it changes (the More button's dot). */
-export const useSavedDueCount = (): number => {
+/** How many saved messages are in progress, alone: re-renders only when it changes (Home's button). */
+export const useSavedInProgressCount = (): number => {
   const { savedItems } = useController();
-  return useSyncExternalStore(savedItems.subscribe, () => savedItems.getSnapshot().dueCount);
+  return useSyncExternalStore(savedItems.subscribe, () => savedItems.getSnapshot().inProgressCount);
 };
 
-/** The saved items' actions alone, for a screen that saves without showing Later. */
+/** The saved items' actions alone, for a screen that saves without showing the list. */
 export const useSavedItemsActions = (): SavedItemsController => useController().savedItems;
 
 /** The account's notification settings, re-rendered on every change, and their actions. */

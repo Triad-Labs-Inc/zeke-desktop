@@ -167,7 +167,7 @@ export const createInboxController = (services: InboxServices) => {
   const pendingReads = new Set<string>();
   /** The epoch each item was marked read in, so a list read that started before keeps the mark. */
   const markedIn = new Map<string, number>();
-  /** The epoch each reminder was settled in, so a list read that started before never brings it back. */
+  /** The epoch each message's reminder was settled in, so a list read that started before never brings it back. */
   const settledIn = new Map<string, number>();
   let markAllPending = false;
   let markAllEpoch = 0;
@@ -206,7 +206,11 @@ export const createInboxController = (services: InboxServices) => {
   const withoutSettled = (items: ReadonlyArray<InboxItem>, startEpoch: number) =>
     settledIn.size === 0
       ? items
-      : items.filter(({ itemKey }) => (settledIn.get(itemKey) ?? 0) <= startEpoch);
+      : items.filter(
+          (item) =>
+            item["_tag"] !== "InboxSavedReminder" ||
+            (settledIn.get(item.messageId) ?? 0) <= startEpoch,
+        );
 
   const loadFirst = async () => {
     const started = generation;
@@ -542,14 +546,20 @@ export const createInboxController = (services: InboxServices) => {
     },
 
     /**
-     * The saved message of a reminder was completed or snoozed here, or is
-     * gone: its item goes at once, off the count if it was unread, whether
-     * or not the list can be read again now.
+     * The server took a change of a saved message, made on any screen of
+     * this phone, or no longer has it: its reminder goes at once, off the
+     * count if it was unread, whether or not the list can be read again
+     * now. One still due, as after a reopen, comes back with that read.
      */
-    reminderSettled: (item: InboxItem) => {
-      const shown = snapshot.items.find(({ itemKey }) => itemKey === item.itemKey);
+    reminderSettled: (messageId: string) => {
+      if (binding === null) {
+        return;
+      }
+      const shown = snapshot.items.find(
+        (item) => item["_tag"] === "InboxSavedReminder" && item.messageId === messageId,
+      );
       countEpoch += 1;
-      settledIn.set(item.itemKey, countEpoch);
+      settledIn.set(messageId, countEpoch);
       update({
         items: snapshot.items.filter((entry) => entry !== shown),
         unreadCount: Math.max(0, snapshot.unreadCount - (shown?.isUnread === true ? 1 : 0)),

@@ -413,9 +413,7 @@ describe("inbox controller and saved reminders", () => {
     // A read that started before the change answers after it.
     hub.emit({ _tag: "InboxChanged" });
     await settle();
-    if (reminder !== undefined) {
-      inbox.reminderSettled(reminder);
-    }
+    inbox.reminderSettled(uuidOf(1, 4));
     expect(numbersOf(inbox.getSnapshot().items)).toEqual([2]);
     expect(inbox.getSnapshot().unreadCount).toBe(1);
     net

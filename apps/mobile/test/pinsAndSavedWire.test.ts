@@ -40,14 +40,15 @@ import {
   customReminderCheck,
   customReminderInstant,
   defaultCustomReminder,
-  laterCardOf,
-  laterEmptyText,
-  laterSectionsOf,
-  laterTabOptions,
   reminderAllowed,
   reminderInstant,
   reminderLabel,
   reminderPresets,
+  savedActionsOf,
+  savedButtonLabel,
+  savedEmptyText,
+  savedRowOf,
+  savedTabOptions,
   snoozedReminder,
 } from "../src/lib/savedItemsModel.ts";
 import {
@@ -473,7 +474,17 @@ describe("pins model", () => {
   });
 });
 
-describe("reminders and Later", () => {
+const member = (id: string, name: string) => ({
+  userId: id,
+  name,
+  image: null,
+  isInWorkspace: true,
+});
+
+const offered = (status: SavedItem["status"], remindAt: string | null) =>
+  savedActionsOf({ status, remindAt }).map(({ label }) => label);
+
+describe("reminders and the Saved list", () => {
   // A Wednesday afternoon, in the phone's time zone.
   const now = new Date(2026, 11, 9, 14, 30);
 
@@ -535,49 +546,84 @@ describe("reminders and Later", () => {
     expect(reminderLabel(isoOf(new Date(2026, 11, 9, 16)), false, nowMs)).toBe("Today, 4:00 PM");
     expect(reminderLabel(isoOf(new Date(2026, 11, 10, 9)), false, nowMs)).toBe("Tomorrow, 9:00 AM");
     expect(reminderLabel(isoOf(new Date(2026, 11, 17, 9)), false, nowMs)).toBe("Dec 17, 9:00 AM");
-    expect(reminderLabel(isoOf(new Date(2026, 11, 9, 11)), true, nowMs)).toBe("Overdue · 11:00 AM");
+    expect(reminderLabel(isoOf(new Date(2026, 11, 9, 11)), true, nowMs)).toBe("Due 11:00 AM");
     expect(reminderLabel(isoOf(new Date(2026, 11, 3, 11)), true, nowMs)).toBe(
-      "Overdue · Dec 3, 11:00 AM",
+      "Due Dec 3, 11:00 AM",
     );
     expect(snoozedReminder(nowMs)).toBe(reminderInstant(new Date(nowMs + 3_600_000)));
   });
 
-  it("splits In progress into Due & upcoming and Saved, and words each card", () => {
+  it("words each row, its tabs with the number, and an empty list", () => {
+    const direct = { channelKind: "conversation", channelName: null, channelVisibility: "private" };
     const items = [
       readSavedItem(savedItemBody(1, { remindAt: localTime(12), isDue: true })),
       readSavedItem(savedItemBody(2, { remindAt: localTime(18) })),
       readSavedItem(
-        savedItemBody(3, { parentMessageId: uuidOf(9, 1), replyCount: 0, fileCount: 2 }),
+        savedItemBody(3, {
+          ...direct,
+          people: [member(ada.id, "Ada"), member("bramUser02", "Bram")],
+          parentMessageId: uuidOf(9, 1),
+          replyCount: 0,
+          fileCount: 2,
+        }),
+      ),
+      readSavedItem(
+        savedItemBody(4, {
+          ...direct,
+          people: [member(ada.id, "Ada"), member("bramUser02", "Bram"), member("c", "Cleo")],
+        }),
       ),
     ].filter((item): item is SavedItem => item !== undefined);
-    expect(
-      laterSectionsOf(items, "in_progress").map(({ title, data }) => [title, data.length]),
-    ).toEqual([
-      ["Due & upcoming", 2],
-      ["Saved", 1],
-    ]);
-    expect(laterSectionsOf(items, "archived")).toMatchObject([{ title: null }]);
-    expect(laterSectionsOf([], "in_progress")).toEqual([]);
     const context = { viewerId: ada.id, now: now.getTime(), nameOf: () => undefined };
-    const [due, upcoming, saved] = items.map((item) => laterCardOf(item, context));
+    const [due, upcoming, dm, group] = items.map((item) => savedRowOf(item, context));
     expect(due).toMatchObject({
       place: "#general",
       author: "Bram",
-      reminder: { tone: "overdue" },
+      title: "Bram in #general",
+      reminder: { tone: "overdue", label: "Due 12:00 PM" },
     });
-    expect(due?.reminder?.label).toMatch(/^Overdue · /);
+    expect(due?.accessibilityLabel).toMatch(/^Bram, #general, .*, Due 12:00 PM, /);
     expect(upcoming?.reminder).toMatchObject({ tone: "upcoming", label: "Today, 6:00 PM" });
-    expect(saved).toMatchObject({ reminder: null, notes: "In a thread · 2 files" });
-    expect(laterTabOptions({ ...counts, inProgress: 3 }).map(({ label }) => label)).toEqual([
-      "In progress · 3",
-      "Archived",
+    expect(upcoming?.accessibilityLabel).toContain("Reminder Today, 6:00 PM");
+    expect(dm).toMatchObject({
+      reminder: null,
+      place: "Direct message",
+      title: "Bram, direct message",
+    });
+    expect(dm?.accessibilityLabel).toContain("In a thread · 2 files");
+    expect(group?.place).toBe("Bram, Cleo");
+
+    expect(savedTabOptions({ ...counts, inProgress: 3 }).map(({ label }) => label)).toEqual([
+      "In progress 3",
       "Completed",
+      "Archived",
     ]);
-    expect(laterTabOptions(null)[0]?.label).toBe("In progress");
-    expect(laterEmptyText("in_progress", false).title).toBe("Nothing saved for later");
-    expect(laterEmptyText("archived", true).title).toBe("No reminders set");
-    expect(laterEmptyText("archived", false).title).toBe("No archived items");
-    expect(laterEmptyText("completed", false).title).toBe("No completed items");
+    expect(savedTabOptions(null)[0]?.label).toBe("In progress");
+    expect(savedEmptyText("in_progress", false).title).toBe("Nothing saved");
+    expect(savedEmptyText("archived", true).title).toBe("No reminders set");
+    expect(savedEmptyText("archived", false).title).toBe("No archived items");
+    expect(savedEmptyText("completed", false).title).toBe("No completed items");
+    expect(savedButtonLabel(4)).toBe("Saved, 4 in progress");
+    expect(savedButtonLabel(0)).toBe("Saved");
+  });
+
+  it("offers what fits each row, completing first", () => {
+    expect(offered("in_progress", null)).toEqual([
+      "Complete",
+      "Remind me…",
+      "Archive",
+      "Remove from Saved",
+    ]);
+    expect(offered("in_progress", localTime(18))).toEqual([
+      "Complete",
+      "Remind me…",
+      "Snooze 1h",
+      "Clear reminder",
+      "Archive",
+      "Remove from Saved",
+    ]);
+    expect(offered("completed", localTime(18))).toEqual(["Reopen", "Archive", "Remove from Saved"]);
+    expect(offered("archived", null)).toEqual(["Move to In progress", "Remove from Saved"]);
   });
 });
 

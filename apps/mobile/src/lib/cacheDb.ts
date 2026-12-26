@@ -951,7 +951,7 @@ export const openCacheDb = async (driver: SqliteDriver) => {
 
     /**
      * Marks the account's cached copy of `messageId` saved for later or not,
-     * whether or not its channel is open (an unsave from Later, a save on
+     * whether or not its channel is open (an unsave from the Saved list, a save on
      * another screen). A deleted message is never marked saved. Answers
      * whether a row changed.
      */
@@ -1170,8 +1170,8 @@ export const openCacheDb = async (driver: SqliteDriver) => {
 
     /**
      * Drops what the account kept of one workspace it left: its channels,
-     * people, messages, drafts, docs and the messages and doc edits waiting
-     * to be sent there, which could never be sent now.
+     * people, messages, drafts, docs, the number of saved messages, and the
+     * messages and doc edits waiting to be sent there, which could never be sent now.
      */
     clearWorkspaceData: (accountId: string, workspaceId: string) =>
       transaction(async () => {
@@ -1181,6 +1181,10 @@ export const openCacheDb = async (driver: SqliteDriver) => {
             workspaceId,
           ]);
         }
+        await driver.run("DELETE FROM kv_meta WHERE account_id = ? AND key = ?", [
+          accountId,
+          metaKeys.savedInProgress(workspaceId),
+        ]);
         // Drafts are keyed by `draftKeyOf`, which starts with the account and
         // workspace and a space; compared as text, never with LIKE, whose
         // `_` and `%` an id could hold.
@@ -1498,4 +1502,6 @@ export const deviceMetaKeys = {
 export const metaKeys = {
   /** The workspace the account last entered, to open it again next time. */
   lastWorkspaceId: "last_workspace_id",
+  /** How many saved messages of the workspace were in progress when the server last said. */
+  savedInProgress: (workspaceId: string) => `saved_in_progress:${workspaceId}`,
 } as const;

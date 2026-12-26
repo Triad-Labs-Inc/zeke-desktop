@@ -64,6 +64,8 @@ export interface ChatServices {
   readonly setTimer: SetTimer;
   /** Saves and unsaves, told to every open conversation and thread. */
   readonly savedMarks: SavedMarks;
+  /** Tells the Inbox the server took a change of a saved message, by its message. */
+  readonly reminderSettled: (messageId: string) => void;
 }
 
 /** How many messages a page asks for. */

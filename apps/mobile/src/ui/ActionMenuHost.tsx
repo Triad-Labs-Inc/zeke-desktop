@@ -10,7 +10,13 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme/ThemeProvider.tsx";
-import { type MenuItem, registerActionMenuHost, type TextPromptOptions } from "./actionMenu.ts";
+import { useWorkspaceId } from "../state/AppSessionProvider.tsx";
+import {
+  dismissActionMenu,
+  type MenuItem,
+  registerActionMenuHost,
+  type TextPromptOptions,
+} from "./actionMenu.ts";
 import { AppText } from "./AppText.tsx";
 
 type ActiveDialog =
@@ -20,7 +26,9 @@ type ActiveDialog =
 /**
  * Themed modal action sheet and text prompt host for Android, where
  * `ActionSheetIOS` and `Alert.prompt` do not exist. Mounted once inside
- * `ThemeProvider` in `app/_layout.tsx`; renders nothing on iOS.
+ * `ThemeProvider` in `app/_layout.tsx`; renders nothing on iOS. On both it
+ * closes a menu left open when the person's workspace changes or goes, so
+ * none of its names stay on the screen.
  */
 export function ActionMenuHost() {
   const { colors, radii, spacing } = useTheme();
@@ -30,6 +38,15 @@ export function ActionMenuHost() {
   // Guards against duplicate presses or `onSubmitEditing` + button tap firing
   // twice before React unmounts the modal.
   const settledRef = useRef<ActiveDialog | null>(null);
+  const workspaceId = useWorkspaceId();
+  const lastWorkspaceId = useRef(workspaceId);
+
+  useEffect(() => {
+    if (lastWorkspaceId.current !== workspaceId) {
+      lastWorkspaceId.current = workspaceId;
+      dismissActionMenu();
+    }
+  }, [workspaceId]);
 
   useEffect(() => {
     if (Platform.OS === "ios") {
@@ -43,6 +60,7 @@ export function ActionMenuHost() {
         setDraft(options.value ?? "");
         setActive({ kind: "prompt", options });
       },
+      dismiss: () => setActive(null),
     });
   }, []);
 

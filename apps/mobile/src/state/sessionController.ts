@@ -466,13 +466,14 @@ export const createSessionController = (services: SessionServices) => {
     },
     setTimer: services.live.setTimer,
     savedMarks: createSavedMarks(),
+    reminderSettled: inbox.reminderSettled,
   };
 
   // One list for Home's Threads row and the Threads screen: one fetch and one live listener.
   const threads = createThreadsController(chat);
   threads.start();
 
-  // One due count for the More button and Later, and every save of a message.
+  // One number for Home's Saved button and the Saved list, and every save of a message.
   const savedItems = createSavedItemsController(chat);
   savedItems.start();
 
@@ -1115,7 +1116,7 @@ export const createSessionController = (services: SessionServices) => {
     /** The threads the person follows in the workspace they are in, for Home and Threads. */
     threads,
 
-    /** The person's saved messages in the workspace they are in: Later, and the More button's dot. */
+    /** The person's saved messages in the workspace they are in: the list, and the number on Home's button. */
     savedItems,
 
     /** Zeke Sync for the workspace the person is in: their Slack account, DM sync and links. */

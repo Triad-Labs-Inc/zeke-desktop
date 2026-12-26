@@ -11,9 +11,9 @@ import { relativeTimeLabel } from "./sidebarModel.ts";
 import type { SavedItem, SavedItemCounts } from "./wire.ts";
 
 /**
- * "Save for later" on the phone: the reminder choices and how a reminder
- * reads, in the phone's time zone, and what Later's sections and cards
- * show. Times go to the server as ISO 8601 instants in UTC; the server
+ * Saved messages on the phone: the reminder choices and how a reminder
+ * reads, in the phone's time zone, and what the Saved list's rows show and
+ * offer. Times go to the server as ISO 8601 instants in UTC; the server
  * checks them with its own clock (`savedReminderProblemOf`), and the sheet
  * greys out a choice that check would refuse.
  */
@@ -148,8 +148,8 @@ const sameDay = (left: Date, right: Date) =>
   left.getDate() === right.getDate();
 
 /**
- * How a reminder reads on a card: "Overdue · 2:00 PM" (or "Overdue · Dec 3,
- * 2:00 PM" from another day) once due, else "Today, 4:00 PM", "Tomorrow,
+ * How a reminder reads on a row: "Due 2:00 PM" (or "Due Dec 3, 2:00 PM"
+ * from another day) once due, else "Today, 4:00 PM", "Tomorrow,
  * 9:00 AM", or "Dec 17, 9:00 AM".
  */
 export const reminderLabel = (remindAt: string, isDue: boolean, now: number): string => {
@@ -157,9 +157,7 @@ export const reminderLabel = (remindAt: string, isDue: boolean, now: number): st
   const today = new Date(now);
   const time = timeLabel(at.getTime());
   if (isDue) {
-    return sameDay(at, today)
-      ? `Overdue · ${time}`
-      : `Overdue · ${shortDayLabel(at.getTime(), now)}, ${time}`;
+    return sameDay(at, today) ? `Due ${time}` : `Due ${shortDayLabel(at.getTime(), now)}, ${time}`;
   }
   if (sameDay(at, today)) {
     return `Today, ${time}`;
@@ -175,10 +173,10 @@ export const reminderLabel = (remindAt: string, isDue: boolean, now: number): st
 export const snoozedReminder = (nowMs: number) => reminderInstant(new Date(nowMs + 3_600_000));
 
 // ---------------------------------------------------------------------------
-// Later.
+// The Saved list.
 
-/** Later's tabs, in order: In progress (with its count), Archived, Completed. */
-export const laterTabOptions = (
+/** The list's tabs, in order: In progress (with its count), Completed, Archived. */
+export const savedTabOptions = (
   counts: SavedItemCounts | null,
 ): ReadonlyArray<{ readonly value: SavedItemStatus; readonly label: string }> => [
   {
@@ -186,43 +184,39 @@ export const laterTabOptions = (
     label:
       counts === null || counts.inProgress === 0
         ? savedItemStatusLabels.in_progress
-        : `${savedItemStatusLabels.in_progress} · ${counts.inProgress}`,
+        : `${savedItemStatusLabels.in_progress} ${counts.inProgress}`,
   },
-  { value: "archived", label: savedItemStatusLabels.archived },
   { value: "completed", label: savedItemStatusLabels.completed },
+  { value: "archived", label: savedItemStatusLabels.archived },
 ];
 
-export interface LaterSection {
-  readonly key: "reminders" | "saved" | "all";
-  /** "Due & upcoming", "Saved", or `null` for a list of one section. */
-  readonly title: string | null;
-  readonly data: ReadonlyArray<SavedItem>;
-}
+/** What a saved message's row offers; the first is also its swipe. */
+export type SavedActionKey =
+  "complete" | "reopen" | "remind" | "snooze" | "clear" | "archive" | "remove";
 
-/**
- * Later's sections: in progress, the items with a reminder ("Due &
- * upcoming", due first, as the server orders them) above the rest
- * ("Saved"); every other status one list. An empty section is left out.
- */
-export const laterSectionsOf = (
-  items: ReadonlyArray<SavedItem>,
-  status: SavedItemStatus,
-): ReadonlyArray<LaterSection> => {
-  if (status !== "in_progress") {
-    return items.length === 0 ? [] : [{ key: "all", title: null, data: items }];
-  }
-  const reminders = items.filter((item) => item.remindAt !== null);
-  const saved = items.filter((item) => item.remindAt === null);
-  return [
-    ...(reminders.length === 0
-      ? []
-      : [{ key: "reminders" as const, title: "Due & upcoming", data: reminders }]),
-    ...(saved.length === 0 ? [] : [{ key: "saved" as const, title: "Saved", data: saved }]),
-  ];
-};
+export const savedActionsOf = (
+  item: Pick<SavedItem, "status" | "remindAt">,
+): ReadonlyArray<{ readonly key: SavedActionKey; readonly label: string }> => [
+  item.status === "in_progress"
+    ? { key: "complete", label: "Complete" }
+    : { key: "reopen", label: item.status === "archived" ? "Move to In progress" : "Reopen" },
+  ...(item.status === "in_progress" ? [{ key: "remind" as const, label: "Remind me…" }] : []),
+  ...(item.status === "in_progress" && item.remindAt !== null
+    ? [
+        { key: "snooze" as const, label: "Snooze 1h" },
+        { key: "clear" as const, label: "Clear reminder" },
+      ]
+    : []),
+  ...(item.status === "archived" ? [] : [{ key: "archive" as const, label: "Archive" }]),
+  { key: "remove", label: "Remove from Saved" },
+];
 
-/** What an empty Later says, by tab and filter. */
-export const laterEmptyText = (
+/** What a screen reader says for Home's Saved button: its name, and how many are in progress. */
+export const savedButtonLabel = (inProgressCount: number) =>
+  inProgressCount > 0 ? `Saved, ${inProgressCount} in progress` : "Saved";
+
+/** What an empty list says, by tab and filter. */
+export const savedEmptyText = (
   status: SavedItemStatus,
   remindersOnly: boolean,
 ): { readonly title: string; readonly body: string } => {
@@ -234,45 +228,47 @@ export const laterEmptyText = (
   }
   switch (status) {
     case "archived":
-      return { title: "No archived items", body: "Items you archive show here." };
+      return { title: "No archived items", body: "Messages you archive show here." };
     case "completed":
-      return { title: "No completed items", body: "Items you mark done show here." };
+      return { title: "No completed items", body: "Messages you complete show here." };
     default:
       return {
-        title: "Nothing saved for later",
-        body: "Long-press a message and choose Save for later to keep it here.",
+        title: "Nothing saved",
+        body: "Press and hold a message and choose Save to keep it here.",
       };
   }
 };
 
-/** How a card's reminder pill looks: overdue in the problem tint, upcoming in clay. */
+/** How a row's reminder chip looks: overdue in the problem tint, upcoming quiet. */
 export type ReminderTone = "overdue" | "upcoming";
 
-export interface LaterCardView {
-  /** "#design", or a conversation's title. */
+export interface SavedRowView {
+  /** "#design", "Direct message", or a group conversation's title. */
   readonly place: string;
-  /** When the message was written: "2h", "Dec 3". */
-  readonly timeLabel: string;
   readonly author: string;
+  /** Names the message over its menu and the reminder sheet: "Ada in #design". */
+  readonly title: string;
   readonly excerpt: string;
-  /** "2 replies · 1 file", or "" with neither. */
-  readonly notes: string;
   readonly reminder: { readonly label: string; readonly tone: ReminderTone } | null;
   readonly accessibilityLabel: string;
 }
 
 const filesWords = (count: number) => (count === 1 ? "1 file" : `${count} files`);
 
-/** One Later card's words. */
-export const laterCardOf = (
+/** One row's words. What the row leaves out (when, replies, files) a screen reader still says. */
+export const savedRowOf = (
   item: SavedItem,
   context: {
     readonly viewerId: string;
     readonly now: number;
     readonly nameOf: (userId: string) => string | undefined;
   },
-): LaterCardView => {
-  const place = threadPlaceLabel(item, context.viewerId);
+): SavedRowView => {
+  const others = item.people.filter(({ userId }) => userId !== context.viewerId);
+  const place =
+    item.channelKind === "conversation" && others.length + item.slackPeople.length === 1
+      ? "Direct message"
+      : threadPlaceLabel(item, context.viewerId);
   const author = item.author?.name ?? item.slackAuthor?.name ?? "Unknown person";
   const plain = plainMentionText(item.text, context.nameOf).replace(/\s+/gu, " ").trim();
   const excerpt =
@@ -300,16 +296,20 @@ export const laterCardOf = (
   const time = relativeTimeLabel(Date.parse(item.messageCreatedAt), context.now);
   return {
     place,
-    timeLabel: time,
     author,
+    title: place === "Direct message" ? `${author}, direct message` : `${author} in ${place}`,
     excerpt,
-    notes,
     reminder,
     accessibilityLabel: [
-      `${author} in ${place}`,
+      author,
+      place,
       excerpt,
       notes,
-      reminder === null ? null : `Reminder ${reminder.label}`,
+      reminder === null
+        ? null
+        : reminder.tone === "overdue"
+          ? reminder.label
+          : `Reminder ${reminder.label}`,
       time,
     ]
       .filter((part): part is string => part !== null && part !== "")

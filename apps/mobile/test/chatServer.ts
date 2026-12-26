@@ -695,6 +695,7 @@ export const chatSetup = async (
       return () => clearTimeout(timer);
     },
     savedMarks: createSavedMarks(),
+    reminderSettled: () => undefined,
   };
   return {
     server,

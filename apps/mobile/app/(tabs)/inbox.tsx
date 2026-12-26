@@ -80,14 +80,11 @@ export default function Inbox() {
       actions.setUnreadsOnly(next.unreadsOnly);
     }
   };
-  const updateReminder = async (
-    item: InboxSavedReminder,
+  const updateReminder = (
+    { savedItemId, messageId }: InboxSavedReminder,
     change: Parameters<typeof savedActions.updateItem>[1],
   ) => {
-    const result = await savedActions.updateItem({ id: item.savedItemId }, change);
-    if (result.ok || result.gone === true) {
-      actions.reminderSettled(item);
-    }
+    void savedActions.updateItem({ id: savedItemId, messageId }, change);
   };
   const nothingToMark = inbox.unreadCount === 0 || inbox.markingAllRead;
 
@@ -325,7 +322,7 @@ export default function Inbox() {
                   accessibilityLabel={`Complete ${whose}`}
                   disabled={busy}
                   onPress={() => {
-                    void updateReminder(item, { status: "completed" });
+                    updateReminder(item, { status: "completed" });
                   }}
                 />
                 <CardAction
@@ -334,7 +331,7 @@ export default function Inbox() {
                   accessibilityLabel={`Snooze 1h, ${whose}`}
                   disabled={busy}
                   onPress={() => {
-                    void updateReminder(item, { remindAt: snoozedReminder(Date.now()) });
+                    updateReminder(item, { remindAt: snoozedReminder(Date.now()) });
                   }}
                 />
               </View>

@@ -242,7 +242,7 @@ function PinnedCard({
         <CardAction
           label={item.isSaved ? "Saved" : "Save"}
           leading={item.isSaved ? BookmarkCheck : Bookmark}
-          accessibilityLabel={item.isSaved ? "Remove from Later" : "Save for later"}
+          accessibilityLabel={item.isSaved ? "Remove from Saved" : "Save"}
           selected={item.isSaved}
           disabled={busy}
           onPress={onToggleSaved}
