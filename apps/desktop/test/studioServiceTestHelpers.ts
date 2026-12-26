@@ -7,6 +7,7 @@ import { Clipboard } from "../src/main/members/Members.ts";
 import { RunnerSupervisor } from "../src/main/studio/RunnerSupervisor.ts";
 import { StudioStore, type StudioStoreService } from "../src/main/studio/store/StudioStore.ts";
 import { Studio, StudioConfig, StudioListener } from "../src/main/studio/Studio.ts";
+import type { FetchText } from "../src/main/studio/studioCliUpdates.ts";
 import type { StudioMailboxDelays } from "../src/main/studio/studioMailbox.ts";
 import type { ProviderLimitTiming } from "../src/main/studio/studioProviderLimits.ts";
 import type { StudioModelCacheStore } from "../src/main/studio/studioCapabilityCache.ts";
@@ -84,6 +85,8 @@ export const makeStudioHarness = (options?: {
   /** The `gh` Studio's PR loop runs; missing pins none, so tests never reach a real one. */
   readonly ghBinary?: string | null;
   readonly mailboxDelays?: StudioMailboxDelays;
+  /** The vendors' version pages; missing answers none, so tests never reach the web. */
+  readonly fetchText?: FetchText;
   readonly providerLimitTiming?: ProviderLimitTiming;
   readonly pickFiles?: () => Effect.Effect<ReadonlyArray<string>, StudioDirectoryError>;
   readonly pickFolder?: () => Effect.Effect<string | null, StudioDirectoryError>;
@@ -375,6 +378,7 @@ export const makeStudioHarness = (options?: {
           StudioConfig,
           StudioConfig.of({
             enabled: options?.enabled ?? true,
+            fetchText: options?.fetchText ?? (() => Promise.reject(new Error("no web in tests"))),
             ...(options?.modelCache !== undefined ? { modelCache: options.modelCache } : {}),
             ...(options?.indexWorkerFactory !== undefined
               ? { indexWorkerFactory: options.indexWorkerFactory }

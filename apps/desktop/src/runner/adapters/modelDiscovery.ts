@@ -24,7 +24,11 @@ import { tmpdir } from "node:os";
 import type { Readable, Writable } from "node:stream";
 import { isProcessGroupAlive, isSafeTargetPgid, killProcessGroup } from "../ProcessHost.ts";
 import { isRecord, raceWithAbort } from "./adapterUtils.ts";
-import { createJsonRpcTransport, type JsonRpcTransport } from "./jsonRpcTransport.ts";
+import {
+  createJsonRpcTransport,
+  type JsonRpcNotification,
+  type JsonRpcTransport,
+} from "./jsonRpcTransport.ts";
 
 /**
  * Live model catalog discovery for Studio's local CLI harnesses.
@@ -794,6 +798,9 @@ export const runJsonRpcProbe = async <T>(options: {
   readonly timeoutMillis: number;
   readonly tracker?: ProbeTracker;
   readonly signal?: AbortSignal;
+  readonly onNotification?: (notification: JsonRpcNotification) => void;
+  /** The CLI ended, or the probe timed out or was aborted. */
+  readonly onClose?: () => void;
   readonly run: (transport: JsonRpcTransport, remainingMillis: () => number) => Promise<T | null>;
 }): Promise<T | null> => {
   if (options.signal?.aborted === true) {
@@ -812,6 +819,8 @@ export const runJsonRpcProbe = async <T>(options: {
     stdout: handle.child.stdout,
     maxLineBytes: maxProbeLineBytes,
     maxTotalBytes: maxProbeStdoutBytes,
+    ...(options.onNotification !== undefined ? { onNotification: options.onNotification } : {}),
+    ...(options.onClose !== undefined ? { onClose: options.onClose } : {}),
   });
 
   handle.child.on("error", () => {

@@ -36,6 +36,7 @@ import {
   isRecord,
   resolveEffectivePrompt,
 } from "./adapterUtils.ts";
+import { signInToClaude, signOutOfClaude } from "./claudeSignIn.ts";
 import {
   hasStudioTools,
   makeStudioDocumentSdkMcpServer,
@@ -62,7 +63,7 @@ import {
   makeCredentialLock,
 } from "./credentialLock.ts";
 import { type ActiveProbeHandle, createProbeTracker } from "./modelDiscovery.ts";
-import { installVendorCli, unsupportedSignInResult } from "./vendorCliInstall.ts";
+import { installVendorCli, updateVendorCli } from "./vendorCliInstall.ts";
 
 /**
  * Claude Code adapter backed by `@anthropic-ai/claude-agent-sdk`.
@@ -363,24 +364,32 @@ export const makeClaudeCodeAdapter = (options: ClaudeCodeAdapterOptions = {}): H
 
     probeCapability: (): Promise<RunnerProviderCapability> => prober.probeFresh(),
 
-    runSetupStep: (step, abortSignal) =>
-      step === "install"
-        ? installVendorCli(
-            {
-              provider: "claude-code",
-              cliLabel: "Claude Code",
-              installerLabel: "Anthropic's installer",
-              configDirEnvKey: "CLAUDE_CONFIG_DIR",
-              configDir: configuredDir,
-              probe: (signal) => prober.probeForRun({ bypassCache: true, signal }),
-              tracker: probeTracker,
-              ...(options.discoveryDeps !== undefined
-                ? { discoveryDeps: options.discoveryDeps }
-                : {}),
-            },
-            abortSignal,
-          )
-        : Promise.resolve(unsupportedSignInResult("claude auth login")),
+    runSetupStep: (step, abortSignal, browser, update) => {
+      const deps = {
+        configDir: configuredDir,
+        probe: (signal: AbortSignal) => prober.probeForRun({ bypassCache: true, signal }),
+        tracker: probeTracker,
+        ...(options.discoveryDeps !== undefined ? { discoveryDeps: options.discoveryDeps } : {}),
+      };
+      const cli = {
+        ...deps,
+        provider: "claude-code" as const,
+        cliLabel: "Claude Code",
+        installerLabel: "Anthropic's installer",
+        configDirEnvKey: "CLAUDE_CONFIG_DIR",
+      };
+      switch (step) {
+        case "install":
+          return installVendorCli(cli, abortSignal);
+        case "update":
+          return updateVendorCli(cli, update, abortSignal);
+        case "sign_in":
+          return signInToClaude(deps, abortSignal, browser);
+        case "sign_out":
+          return signOutOfClaude(deps, abortSignal);
+      }
+      return step satisfies never;
+    },
 
     retireSessions: async ({ configDir, credentialGeneration }) => {
       await credentialLock.withWriteLock(
