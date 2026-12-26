@@ -14,9 +14,12 @@ import {
   edited,
   list,
   markdownOf,
+  node,
   nodeOf,
+  paragraph,
   picture,
   schema,
+  text,
   textAt,
   words,
 } from "./studioDocFixtures.ts";
@@ -25,6 +28,16 @@ const idsOf = (doc: StudioDocState) => allBlocks(doc).map(({ id }) => id);
 
 const takenBack = (now: StudioDocState, calls: ReadonlyArray<StudioDocChanges>) =>
   markdownOf(takeBackStudioDocChanges(now, calls).doc);
+
+const heading = (value: string) => node("heading", { level: 2 }, text(value));
+
+/** A block an agent split, after a person wrote in its first half and the rest was taken back. */
+const splitThenEdited = (before: string, markdown: string) => {
+  const doc = docOf([words(before)]);
+  const answer = applied(doc, { op: "replace_blocks", blocks: idsOf(doc), markdown });
+  const since = edited(answer.doc, (fragment) => textAt(fragment, 0).insert(0, "My "));
+  return takenBack(since, [answer.changes]);
+};
 
 describe("Taking back what an agent changed", () => {
   it("puts back only the blocks nobody edited since, and tells which it left", () => {
@@ -123,21 +136,82 @@ describe("Taking back what an agent changed", () => {
     for (const word of ["- a\n- ", "b", "too"]) expect(items).toContain(word);
   });
 
-  it("never loses words that went from one block to another, the first edited since", () => {
-    const doc = docOf([words("unusual"), words("two")]);
-    const { doc: after, changes } = applied(doc, {
-      op: "replace_blocks",
-      blocks: idsOf(doc),
-      markdown: "first\n\nlast unusual",
+  it("puts back what nobody edited, though the agent used words of what stays", () => {
+    const doc = docOf(
+      [
+        paragraph(
+          text("Goal:", { type: "bold" }),
+          text(
+            " give people clear, up-to-date pages for the questions they ask most, one piece a week from 4 January.",
+          ),
+        ),
+        heading("Week 1 · 4 January"),
+        words(
+          "Fix the claims that disagree with each other. Start with the pricing page, then the comparison pages.",
+        ),
+        heading("Week 2 · 11 January"),
+        words(
+          "Publish the guide to approval-controlled agents. It answers the question we get most from larger teams.",
+        ),
+        words("Ask two customers for a quote each."),
+        heading("Week 3 · 18 January"),
+        words("Publish Pricing and fit, and update the comparison table."),
+        heading("Week 4 · 25 January"),
+        words(
+          "Publish the Slack and Google Drive guide. Look back at what people read most and plan February.",
+        ),
+      ],
+      "January content plan",
+    );
+    const ids = idsOf(doc);
+    const { doc: after, changes } = applied(
+      doc,
+      {
+        op: "replace_blocks",
+        blocks: [ids[4]],
+        markdown:
+          "Launch week for the new pricing. Publish Pricing and fit on Monday, with the comparison table at the top.",
+      },
+      { op: "delete_blocks", blocks: [ids[5]] },
+      {
+        op: "replace_blocks",
+        blocks: [ids[7]],
+        markdown: "Publish the guide to approval-controlled agents, moved here from week 2.",
+      },
+    );
+    const since = edited(after, (fragment) => {
+      const week3 = textAt(fragment, 6);
+      const clause = ", moved here from week 2";
+      week3.delete(week3.length - clause.length - 1, clause.length);
+      week3.insert(week3.length, " Ask Priya to review it first.");
     });
-    expect(markdownOf(after)).toEqual(["first", "last unusual"]);
-    // Whichever block has the words now, they are there after the other was edited.
-    for (const at of [0, 1]) {
-      const since = edited(after, (fragment) => textAt(fragment, at).insert(0, "my "));
-      const back = markdownOf(takeBackStudioDocChanges(since, [changes]).doc).join(" ");
-      for (const word of ["my", "unusual"]) expect(back).toContain(word);
-    }
-    expect(markdownOf(takeBackStudioDocChanges(after, [changes]).doc)).toEqual(["unusual", "two"]);
+    const back = takeBackStudioDocChanges(since, [changes]);
+    expect(back.restored).toBe(2);
+    expect(back.kept).toMatchObject([{ kind: "changed", id: ids[7] }]);
+    const [kept] = back.kept;
+    expect(kept?.kind === "changed" && schema.nodeFromJSON(kept.before).textContent).toBe(
+      "Publish Pricing and fit, and update the comparison table.",
+    );
+    const week3 = "Publish the guide to approval-controlled agents. Ask Priya to review it first.";
+    expect(markdownOf(back.doc)).toEqual(
+      markdownOf(doc).map((markdown, at) => (at === 7 ? week3 : markdown)),
+    );
+  });
+
+  it("keeps a short text or eight words in a row that the agent moved, not a sentence it wrote over", () => {
+    const long = "the plan we agreed on with all three teams in june";
+    expect(splitThenEdited("Ship it now. Goals", "Ship it now.\n\n## Goals")).toEqual([
+      "My Ship it now.",
+      "## Goals",
+    ]);
+    const first = "Ship it now and tell all who were waiting for it since last year.";
+    expect(splitThenEdited(`${first} Keep ${long}.`, `${first}\n\nDrop ${long}, or not.`)).toEqual([
+      `My ${first}`,
+      `Drop ${long}, or not.`,
+    ]);
+    expect(
+      splitThenEdited("Ship it now. Publish it.", "Ship it now.\n\nPublish it on Monday."),
+    ).toEqual(["My Ship it now."]);
   });
 
   it("keeps the half of a sentence the agent moved, though each of its words is elsewhere too", () => {

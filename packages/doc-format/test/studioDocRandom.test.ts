@@ -188,7 +188,7 @@ const people = "the launch budget plan team is still open for may in june small 
   " ",
 );
 /** The sentences of a doc written with few words, so that each word and most pairs stand in many. */
-const sentenceOf = (dice: Dice) => `${dice.list(4, 7, () => dice.pick(people)).join(" ")}.`;
+const sentenceOf = (dice: Dice) => `${dice.list(4, 12, () => dice.pick(people)).join(" ")}.`;
 
 /** What an agent does with whole sentences: it splits, joins, swaps, moves, deletes and turns into headings. */
 const sentenceOps = (dice: Dice, doc: StudioDocState): Array<StudioDocOp> => {

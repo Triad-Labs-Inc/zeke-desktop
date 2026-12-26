@@ -180,9 +180,17 @@ const run = (seed: number, tally: Tally): ReadonlyArray<string> => {
     save(back.change);
     const after = readState(saved);
     expect(after.toJSON()).toEqual(readState(back.doc.update).toJSON());
-    // Undo is never a reason for a person's word to go.
+    // A word the agent had put in a sentence of its own goes with it only when its old block
+    // stays, and then the person is offered that one's old text.
+    const offered = new Set(
+      back.kept.flatMap((each) =>
+        "before" in each ? [...wordsIn(schema.nodeFromJSON(each.before))] : [],
+      ),
+    );
     const left = wordsIn(after);
-    expect([...before].filter((word) => !left.has(word))).toEqual([]);
+    const gone = [...before].filter((word) => !left.has(word));
+    expect(gone.filter((word) => !offered.has(word))).toEqual([]);
+    for (const word of gone) deleted.add(word);
     tally.takenBack += back.restored;
     tally.kept += back.kept.length;
     calls = [];
