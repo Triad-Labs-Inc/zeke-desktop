@@ -147,7 +147,7 @@ export function SpaceHome({
         {notices}
         <div className="flex flex-col items-start gap-3 py-10">
           <p className="text-sm text-muted-foreground">This Space is not available any more.</p>
-          <Button variant="outline" onClick={() => docs.showSpaces({ kind: "overview" })}>
+          <Button variant="outline" onClick={() => docs.showSpaces(null)}>
             Back to Spaces
           </Button>
         </div>

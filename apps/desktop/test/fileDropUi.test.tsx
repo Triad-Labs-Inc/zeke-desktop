@@ -188,9 +188,9 @@ describe("Files over Spaces", () => {
     );
   });
 
-  it("go to Personal from the start page, which then shows it", async () => {
+  it("go to Personal from the Spaces page, which then shows it", async () => {
     const { zeke } = await open();
-    const page = screen.getByRole("main", { name: "Start in Spaces" });
+    const page = screen.getByRole("main", { name: "Spaces" });
     await over(page, 1);
     expect(cover()?.textContent).toBe("Add 1 file to PersonalOnly you will see it.");
     await drop(page, ["a.md"]);
@@ -389,7 +389,7 @@ describe("Files not added", () => {
 });
 
 describe("Bringing files in", () => {
-  it("offers the system's chooser on the start page, and shows Personal once something is chosen", async () => {
+  it("offers the system's chooser on the Spaces page, and shows Personal once something is chosen", async () => {
     const { user, zeke } = await open({ choosesFiles: true });
     await user.click(screen.getByRole("button", { name: "choose one" }));
     expect(zeke.addedFilesCalls[0]).toEqual({ name: "chooseSpaceFiles", args: [to(personal)] });
@@ -426,11 +426,11 @@ describe("Bringing files in", () => {
     ]);
   });
 
-  it("stays on the start page when nothing is chosen, and invites someone new by name", async () => {
+  it("stays on the Spaces page when nothing is chosen, and invites someone new by name", async () => {
     const { user } = await open({ docs: engineDocs([], []) });
     expect(screen.getByText("Bring in what you already have")).toBeDefined();
     await user.click(screen.getByRole("button", { name: "choose files" }));
-    expect(screen.getByRole("main", { name: "Start in Spaces" })).toBeDefined();
+    expect(screen.getByRole("main", { name: "Spaces" })).toBeDefined();
   });
 });
 

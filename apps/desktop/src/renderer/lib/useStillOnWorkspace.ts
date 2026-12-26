@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef } from "react";
  * For an action that awaits the main process: `snapshot()` notes the
  * workspace on screen now and answers whether it still is, so what the
  * action does after its answer (close its dialog, open the Spaces
- * overview, read the docs again) never lands in a workspace the person
+ * page, read the docs again) never lands in a workspace the person
  * switched to meanwhile. Once the component unmounts it answers `false`:
  * its ref stops following the workspace then, and whatever replaced the
  * component (another Space's dialog) is not the action's to change.
