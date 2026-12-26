@@ -71,8 +71,9 @@
   but the window never shows them; agents bring earlier states back with `document_history_*`,
   through the same serialized, non-clobbering restore a version uses, which saves `Before restore`
   first. A run's patches of a doc that follow one another keep one checkpoint, the last, or they would
-  push out the person's own; so nothing may hold on to a checkpoint's id. A restore, and any point
-  with somebody else's save after it, stays. Reading or exporting an older revision number answers not found once a newer save exists.
+  push out the person's own; so nothing may hold on to a checkpoint's id. A restore, or a
+  point with somebody else's save after it, is never replaced that way. Reading or exporting an older
+  revision number answers not found once a newer save exists.
 - **No person is ever shown or given a Zeke file's own JSON:** every kind downloads in the formats
   people know, the same words and order in every menu
   ([downloadFormats.ts](../../apps/desktop/src/downloadFormats.ts)). Main refuses to open, reveal or
@@ -119,12 +120,13 @@
   never a refusal that shows the block, and a call goes by what the chat had seen when it arrived.
   Bringing back an earlier point takes the whole doc away and brings back what was deleted, so an
   agent must have seen all of it as it stands: which blocks there are and their order too, not only
-  that those it finds are as it read them. A patch is applied at once in every permission mode, without asking, but never in a thread that may
-  only read. Agents never get or send the doc's file: a raw state would bypass the block check and could
-  name any picture. What Markdown cannot say reads as a line that moves or goes whole. The same call
+  that those it finds are as it read them. A patch is applied at once in every
+  permission mode, without asking, but never in a thread that may only read. Agents never get or send
+  the doc's file: a raw state would bypass the block check and could name any picture. What Markdown cannot say reads as a line that moves or goes whole. The same call
   sent again in one run changes nothing while what it made is still there, since an agent whose
   answer never arrived tries again. So a run at work never forgets a call it saved, whatever other
-  runs do, and the call is noted when SQLite has the version, as saving can still fail after that. A Space's doc has no agent path.
+  runs do, and the call is noted when SQLite has the version, as saving can still fail after that. A
+  Space's doc has no agent path.
 - **A private whiteboard's file is JSON, not Yjs state:** unlike a prose doc's, so a person can read
   it and a small edit is a small difference
   ([whiteboardFile.ts](../../packages/doc-format/src/whiteboardFile.ts)). It holds a Space board's
