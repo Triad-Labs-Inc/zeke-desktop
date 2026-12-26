@@ -1,6 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Predicate } from "effect";
-import { type LiveNotice, liveCheckDeadlineSeconds, liveCloseCodes } from "@zeke/shared";
+import { DateTime, Predicate } from "effect";
+import {
+  type LiveNotice,
+  liveCheckDeadlineSeconds,
+  liveCloseCodes,
+  writeLiveNotice,
+} from "@zeke/shared";
 import type { RoomCommand } from "../src/live/roomProtocol.ts";
 import {
   applyCommand,
@@ -1149,6 +1154,43 @@ describe("a change of someone's saved items", () => {
       ).deliveries,
       [],
     );
+  });
+});
+
+describe("a change of someone's draft", () => {
+  it("reaches only that person's connections, and names nothing but the draft and its time", () => {
+    const state = withSecondAda();
+    const draftId = "0b1c2d3e-4f50-4617-8829-3a4b5c6d7e8f";
+    const updatedAt = "2026-12-01T10:00:00.123Z";
+    const outcome = applyCommand(
+      state,
+      { kind: "MessageDraftChanged", userId: "ada", draftId, updatedAt },
+      now,
+    );
+    assert.strictEqual(outcome.state, state);
+    const notice = {
+      _tag: "MessageDraftChanged",
+      draftId,
+      updatedAt: DateTime.makeUnsafe(updatedAt),
+    } as const;
+    assert.deepStrictEqual(outcome.deliveries, [
+      { connectionId: "ada-1", notice },
+      { connectionId: "ada-2", notice },
+    ]);
+    assert.strictEqual(
+      writeLiveNotice(notice),
+      JSON.stringify({ _tag: "MessageDraftChanged", draftId, updatedAt }),
+    );
+    const ended = applyCommand(
+      state,
+      { kind: "MessageDraftChanged", userId: "ada", draftId, updatedAt: null },
+      now,
+    );
+    assert.deepStrictEqual(ended.deliveries[0]?.notice, {
+      _tag: "MessageDraftChanged",
+      draftId,
+      updatedAt: null,
+    });
   });
 });
 

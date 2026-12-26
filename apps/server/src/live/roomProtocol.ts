@@ -335,6 +335,10 @@ export interface RoomReaction {
  *   one of their reminders fired (`remindedItemId`): tell their own
  *   connections, and nobody else's, with their due count. A room from
  *   before it ignores it.
+ * - `MessageDraftChanged`: the person `userId`'s draft was saved, or sent
+ *   or deleted (`updatedAt` is `null`): tell their own connections, and
+ *   nobody else's. It never carries the draft's text or place. A room from
+ *   before it ignores it.
  *
  * During a deploy an older Worker can call a newer room and the reverse,
  * so a field added to a command must read as "none" when missing (the
@@ -482,6 +486,13 @@ export type RoomCommand =
       readonly userId: string;
       readonly dueCount: number;
       readonly remindedItemId: string | null;
+    }
+  | {
+      readonly kind: "MessageDraftChanged";
+      readonly userId: string;
+      readonly draftId: string;
+      /** When it was saved, in ISO 8601. */
+      readonly updatedAt: string | null;
     };
 
 /** What the check route hands the room: the person's note, read again, and the session it checked. */

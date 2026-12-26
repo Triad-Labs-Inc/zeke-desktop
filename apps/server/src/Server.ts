@@ -46,6 +46,7 @@ import { MessageFiles } from "./MessageFiles.ts";
 import { Messages } from "./Messages.ts";
 import { Inbox } from "./Inbox.ts";
 import { Pins } from "./Pins.ts";
+import { MessageDrafts } from "./MessageDrafts.ts";
 import { SavedItems } from "./SavedItems.ts";
 import { savedReminderSchedule, savedReminderSweep } from "./savedReminderSweep.ts";
 import { Search } from "./Search.ts";
@@ -250,6 +251,7 @@ const makeDatabaseServices = (
       search: Search.fromDatabase(database),
       pins: Pins.fromDatabase(database),
       savedItems: SavedItems.fromDatabase(database),
+      messageDrafts: MessageDrafts.fromDatabase(database),
       routingNotes: RoutingNotes.fromDatabase(database),
       slack: Slack.fromDatabase(database, {
         publicOrigin,
@@ -296,6 +298,7 @@ const servicesWithoutDatabase = {
   search: Search.unavailable,
   pins: Pins.unavailable,
   savedItems: SavedItems.unavailable,
+  messageDrafts: MessageDrafts.unavailable,
   routingNotes: RoutingNotes.unavailable,
   linkPreviews: LinkPreviews.none,
   slack: Slack.unavailable,
@@ -434,6 +437,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
       search,
       pins,
       savedItems,
+      messageDrafts,
       routingNotes,
       linkPreviews,
       retentionSweep,
@@ -536,6 +540,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
               // "Keep messages" (`messageRetentionSweep.ts`): after the files
               // sweep, so the bytes it leaves wait for the next run's.
               retentionSweep(store, messageFiles, budget).pipe(Effect.provideService(Rooms, rooms)),
+              messageDrafts.sweep,
               // Space publishes left unfinished for a day: their rooms are
               // wiped, from what the run has left, before the Spaces sweep.
               abandonedPublishesSweep(spaces, budget).pipe(
@@ -624,6 +629,7 @@ export default class Server extends Cloudflare.Worker<Server>()(
               Context.add(Push, push),
               Context.add(Pins, pins),
               Context.add(SavedItems, savedItems),
+              Context.add(MessageDrafts, messageDrafts),
             ),
           ),
           Effect.provideService(Inbox, inbox),
